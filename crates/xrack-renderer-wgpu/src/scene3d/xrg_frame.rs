@@ -76,6 +76,9 @@ struct Signature {
     reorder: bool,
 }
 impl Signature {
+    fn choices(&self) -> u8 {
+        u8::from(self.receiver) | (u8::from(self.reorder) << 1)
+    }
     fn add(&mut self, plan: Plan, shape: impl Hash) {
         self.views += 1;
         self.receiver |= plan.receiver_taps != 0;
@@ -99,7 +102,7 @@ impl Signature {
 pub(crate) struct Controller {
     tune: bool,
     shared: bool,
-    forward: bool,
+    forward: u8,
     namespace: u64,
     size: [u32; 2],
     validation: Option<(u64, crate::specialization::FrameCheck)>,
@@ -179,7 +182,7 @@ impl Controller {
         Some(Box::new(Self {
             tune,
             shared,
-            forward: false,
+            forward: 0,
             namespace: digest.finish(),
             size: [0; 2],
             validation: None,
@@ -291,13 +294,18 @@ impl Controller {
     pub(crate) fn begin_measurement(&mut self) -> Option<mpsc::SyncSender<Option<u64>>> {
         if self.shared {
             let previous = self.previous?;
-            let family = crate::specialization::Family::new(
+            let mut family = crate::specialization::Family::new(
                 "forward graph",
                 2,
                 ("joint", Strategy::Joint),
                 ("original", Strategy::Original),
-            )
-            .with_third(("receiver", Strategy::Receiver));
+            );
+            // A view with only reorderable geometry or AO can explore
+            // overlap without a specialized shadow receiver (and vice versa).
+            // The middle candidate is distinct only with both rewrites.
+            if self.forward == 3 {
+                family = family.with_third(("receiver", Strategy::Receiver));
+            }
             let key = (previous, self.namespace);
             if !self.tune {
                 if let Some(hint) = family.cached(self.size, key) {
@@ -305,7 +313,7 @@ impl Controller {
                 }
                 return None;
             }
-            let proposal = if self.forward {
+            let proposal = if self.forward != 0 {
                 let p = family.propose(self.size, key, true)?;
                 self.choice = p.value;
                 (!p.stable()).then_some(p)
@@ -357,8 +365,8 @@ impl Controller {
 
     pub fn end(&mut self, queue: &wgpu::Queue, submitted: bool) {
         self.previous = if submitted { self.shape.key() } else { None };
-        self.forward = self.previous.is_some();
-        if self.shared && self.tune && submitted && self.shape.views > 0 {
+        self.forward = self.shape.choices();
+        if self.shared && submitted && self.shape.views > 0 && (self.tune || self.forward != 0) {
             self.previous = Some(self.shape.digest.finish());
         }
         if let Some((expected, valid)) = self.validation.take() {
@@ -458,6 +466,23 @@ mod tests {
         let mut sig = Signature::default();
         sig.add(Plan::default(), 1280);
         assert_eq!(sig.key(), None);
+        assert_eq!(sig.choices(), 0);
+        sig.add(
+            Plan {
+                ao_first: true,
+                ..Plan::default()
+            },
+            1280,
+        );
+        assert_eq!(sig.choices(), 2);
+        sig.add(
+            Plan {
+                receiver_taps: 4,
+                ..Plan::default()
+            },
+            1280,
+        );
+        assert_eq!(sig.choices(), 3);
         let original = Strategy::Original.apply(plan);
         assert!(!original.ao_first && original.receiver_taps == 0);
         let shader = Strategy::Receiver.apply(plan);

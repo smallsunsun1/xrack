@@ -6,6 +6,19 @@ use std::hash::Hash;
 #[cfg(xrg_live)]
 pub(crate) type FrameCheck = std::rc::Rc<std::cell::Cell<bool>>;
 
+/// Immutable compiler output and workload identity, reusable while the
+/// source, extents and device limits remain unchanged. Never cache a ticket.
+#[derive(Clone, Copy)]
+pub(crate) struct Prepared<T: Copy> {
+    family: Family<T>,
+    request: super::Request,
+}
+impl<T: Copy> Prepared<T> {
+    pub fn propose(&self) -> Option<Proposal<T>> {
+        self.family.select(self.request)
+    }
+}
+
 pub(crate) struct Proposal<T: Copy> {
     #[cfg(xrg_live)]
     options: [T; 3],
@@ -32,14 +45,21 @@ impl<T: Copy> Family<T> {
         work: impl Hash,
         whole: bool,
     ) -> Option<Proposal<T>> {
+        self.select(self.request(size, work, whole))
+    }
+    pub(crate) fn prepare(&self, size: [u32; 2], work: impl Hash) -> Prepared<T> {
+        Prepared {
+            family: *self,
+            request: self.request(size, work, false),
+        }
+    }
+    fn select(&self, request: super::Request) -> Option<Proposal<T>> {
         let frame = ACTIVE.with_borrow(Clone::clone)?;
         #[cfg(all(test, xrg_live))]
         if frame.service.0.borrow().independent {
             return None;
         }
-        let decision = frame
-            .service
-            .select(&frame.device, self.request(size, work, whole));
+        let decision = frame.service.select(&frame.device, request);
         Some(Proposal {
             #[cfg(xrg_live)]
             options: self.choices.map(|(_, v)| v),

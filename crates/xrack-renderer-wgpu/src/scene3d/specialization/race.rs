@@ -151,6 +151,21 @@ impl Race {
             (i ^ (i / 2)) & 1
         }
     }
+    /// Consume only a draw on which next() would return no ticket. A drift,
+    /// a due probe or an expired hold must always go through the full policy.
+    pub fn reuse(&mut self) -> bool {
+        if self.hold == 0
+            || self.stale != 0
+            || !self.settled()
+            || self.baseline.is_none()
+            || self.hold.is_multiple_of(PROBE_INTERVAL)
+            || self.eligible.count_ones() < 2
+        {
+            return false;
+        }
+        self.hold -= 1;
+        true
+    }
     /// Called only when the preceding ticket is resolved. One draw per
     /// 16 checks monitors drift without timing every stable frame.
     pub fn next(&mut self) -> Option<usize> {
@@ -296,6 +311,37 @@ mod tests {
             frame,
             shape: 77,
         }
+    }
+    #[test]
+    fn specialization_reuse_preserves_every_probe_and_drift_confirmation() {
+        let mut fast = Race::new(3, 0);
+        let mut slow = Race::new(3, 0);
+        let baseline = sample(100_000, 500_000);
+        for r in [&mut fast, &mut slow] {
+            assert!(r.restore(0, baseline));
+        }
+        let mut skipped = 0;
+        for _ in 0..HOLD {
+            let request = if fast.reuse() {
+                skipped += 1;
+                None
+            } else {
+                fast.next()
+            };
+            assert_eq!(request, slow.next());
+            if request.is_some() {
+                fast.accept(baseline);
+                slow.accept(baseline);
+            }
+        }
+        assert_eq!(skipped, HOLD - HOLD / PROBE_INTERVAL);
+        assert!(!fast.reuse());
+        assert_eq!(fast.next(), slow.next());
+        assert!(fast.restore(0, baseline));
+        assert_eq!(fast.next(), Some(0));
+        fast.accept(sample(250_000, 500_000));
+        assert!(!fast.reuse());
+        assert_eq!(fast.next(), Some(0));
     }
     fn round(r: &mut Race, times: [Sample; 3]) -> Outcome {
         let mut last = Outcome::Invalid;

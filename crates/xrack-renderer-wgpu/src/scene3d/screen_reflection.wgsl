@@ -230,9 +230,13 @@ fn trace(@builtin(position) position: vec4<f32>) -> TraceOutput {
     if dot(surface.xyz, surface.xyz) < 0.5 || surface.w >= settings.trace.z {
         return TraceOutput(vec4<f32>(0.0), vec4<f32>(0.0));
     }
-    let n = normalize(surface.xyz);
     let center_uv = (vec2<f32>(pixel) + 0.5) / settings.extents.xy;
     let origin = point(center_uv, scene_depth(pixel));
+    return reflect_from(surface, origin);
+}
+
+fn reflect_from(surface: vec4<f32>, origin: vec3<f32>) -> TraceOutput {
+    let n = normalize(surface.xyz);
     var eye_ray = select(normalize(origin), vec3<f32>(0.0, 0.0, 1.0), orthographic());
     if MATRIX_CLIP_PROJECTION {
         let viewer = settings.depth_mapping.viewer;

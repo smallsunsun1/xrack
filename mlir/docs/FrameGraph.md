@@ -22,6 +22,21 @@ A pass declares resources before recording. An entry with `keep = true`, an impo
 
 Buffer ranges are in bytes. Single-sample color images use half-open ranges of `layer * mips + mip`. Use a separate declaration for each disjoint range or an entire resource with `all`. A read of an uninitialized region, a conflicting use in one pass, a foreign handle or a missing export fails compilation. Byte counts estimate payload size before driver alignment. They exclude imported objects and driver allocations.
 
+## Shared immutable expressions
+
+Use [`rdg::CommonGraph<K, D>`](../../crates/xrack-renderer-wgpu/src/rdg/common.rs) when independent features describe pure computations on the same immutable versions. Every call to `import` creates a new version. Reuse that ID for readers of the same snapshot. Create a fresh ID after a write, a resolve or a different viewport. The kernel key includes all parameters, sampler state and shader semantics. The descriptor key includes result format, extent, sample count and usage.
+
+```rust
+let mut values = rdg::CommonGraph::default();
+let depth = values.import(("depth", size));
+let a = values.pure("unproject", ("xyz", size), &[depth])?;
+let b = values.pure("unproject", ("xyz", size), &[depth])?;
+let plan = values.compile(&[a, b])?;
+assert!(plan.shared(a, b));
+```
+
+The live renderer interns equal typed keys for the XRG image optimizer. Native builds use structural value numbering. Input order matters. `order()` lists live operations once in dependency order and `producer(id)` resolves an alias to the surviving value. Use `used_mlir()` to identify the selected compiler. The plan is a description only. Its owner provides an implementation that can execute the shared work. Keep callbacks, mutable resources and external side effects outside this graph.
+
 ## Scheduling to a memory budget
 
 Use `g.compile_packed(false, Some(bytes))` to inspect a single-queue schedule or `rdg::Arena::packed(device, &g, Some(bytes))` to allocate it. A limit of `None` still enables scheduling. The ordinary `compile` and `Arena::new` methods retain declaration order. Native plugin registration uses packing after the Rust or live MLIR planner has supplied a legal starting order, unless `XRACK_RENDER_OPTIMIZER=native` is selected.
@@ -31,6 +46,16 @@ Packing searches up to 64 live passes and 256 declared resources. The beam retai
 Each descriptor class needs at least as many slots as the largest set used in one pass or the set exported together. The sum gives `lower_bound_bytes`. When `minimum_storage_proven()` returns true, the assignment meets that lower bound for whole-resource reuse with these fixed pass declarations and exact descriptor compatibility. Changing formats, tiling, suballocation or rewriting the shaders can change the bound. A gap means that optimality is unknown. Insights also shows `baseline_bytes` and `schedules_tested`.
 
 The four-branch copy regression moves each extraction next to its producer. Four 1 MiB scratch buffers and four 4-byte outputs originally needed 4,194,320 bytes. The packed order needs 1,048,592 bytes and reproduces every output word. These figures count buffer payload only.
+
+### Learning pass costs on the GPU
+
+Use [`rdg::TimedArena`](../../crates/xrack-renderer-wgpu/src/rdg/feedback.rs) for repeated execution of the same graph. Create it once with `TimedArena::new(device, queue, &graph, limit)?`, import resources, then call `encode` using the normal arena callback. Submit encoders in order. Inspect `arena().plan()` and reacquire any exported buffer or texture after encoding because a rewrite may change its backing. Imported resources survive a rewrite.
+
+With encoder timestamps and 2–64 live passes, the executor discards one warm-up and takes five complete per-pass GPU measurements. It considers declaration order, memory-oriented orders and a schedule prioritizing the longest downstream paths. Each candidate goes through hazard, barrier, wait and slot placement again. The single-queue cost model ranks allocated bytes and time spent holding transient storage when estimated execution times tie. A caller-supplied budget limits each allocation plan. The original plan sets the ceiling by default. In-flight resources and query storage are outside this payload count.
+
+The executor validates the proposed order with another warm-up and five GPU spans. It restores the original order if at least four spans exceed the previous median and the new median is slower by more than both 5% and 2 µs. Four consecutive invalid readings also stop calibration. Use `medians_ns()`, `settled()` and `reverted()` to inspect the result. A settled arena stops issuing timestamps. Recreate it when the workload changes substantially. Without encoder timestamps, the executor keeps the initial legal order.
+
+`schedule(false)` returns the current execution plan, including a rollback. A backend with a separate compute lane can request `schedule(true)` to rank orders by estimated completion across both queues using measured pass durations and explicit dependencies. Queue retirement clocks guard aliasing. Ordinary `encode` remains single queue. For an eligible compute root, [`into_overlap`](#reusable-dual-queue-graphs) can execute the split and time it.
 
 ## Recording and barriers
 
@@ -55,7 +80,40 @@ The ordinary frame uses a compile-time critical-path schedule for every occupanc
 
 On Windows or Linux x86-64 Vulkan, the device requests a second queue in the same family when supported. Other adapters take the serial path. Build a plan with `g.compile(lane.independent())`. A compute root must have no incoming dependencies and exactly one full `StorageWrite` buffer, and have a downstream consumer on a different lane for asynchronous submission. The WGSL entry is `main` with one writable `array<u32>` at group 0 binding 0. Call `lane.launch(&plan, producer_index, wgsl, groups)`, submit independent graphics work and call `job.join()` before consuming the returned wgpu buffer. The Vulkan path performs an initialization submission and host wait at launch. It then uses a binary semaphore and a copy to join the result. Dropping an unjoined job waits for its fence. Use this path for substantial independent producers. Two visible queues do not guarantee concurrent hardware execution.
 
-Multi-queue planning uses a two-component clock. Queue order advances one component. Dependencies import prior completions from the other queue. A physical slot can be reused only when all accesses to the old owner precede every access to the new owner, including disjoint ranges. The planner never adds a queue wait just to save storage. This applies to plans compiled with the compute lane enabled. The current Vulkan producer still uses a private buffer and a copy at the join. The arena executes on a single queue. Scene passes borrowing frame textures and cross-family transfers remain on their existing paths.
+Multi-queue planning uses a two-component clock. Queue order advances one component. Dependencies import prior completions from the other queue. A physical slot can be reused only when all accesses to the old owner precede every access to the new owner, including disjoint ranges. The planner never adds a queue wait just to save storage. This applies to plans compiled with the compute lane enabled. The Vulkan producer uses a private buffer and a copy at the join. Scene passes borrowing frame textures and cross-family transfers remain on their existing paths.
+
+### Reusable dual-queue graphs
+
+Use the [overlap executor](../../crates/xrack-renderer-wgpu/src/rdg/overlap.rs) for repeated submission of a graph with one independent compute root. The producer must be the first live pass, write a complete private storage buffer and have no incoming dependencies or other side effects. A graphics pass must occur between that producer and the first dependent pass. Keep the WGSL and dispatch dimensions fixed for the life of the executor. The producer's buffer is zeroed before each dispatch.
+
+```rust
+let (device, queue) = lane.gpu();
+let timed = rdg::TimedArena::new(device, queue, &graph, Some(graph_budget))?;
+let mut exec = timed.into_overlap(&lane, producer, shader, groups, private_budget)?;
+exec.import_buffer(output, &readback)?;
+let index = exec.submit(rdg::QueuePolicy::Auto, |pass, bindings, encoder| {
+    record_consumer_or_graphics(pass, bindings, encoder)
+})?;
+```
+
+Conversion freezes the plan and carries imports over. The second budget covers a reusable private output slot in addition to the arena payload. The slot becomes available after an asynchronous initialization clear. The executor records all callbacks before submission. On eligible x86-64 Windows or Linux Vulkan devices it launches the compute producer on the second queue and submits the independent graphics prefix on the first. A binary semaphore gates the copy and remaining work. The command buffer, descriptor, pipeline and slot are reused only after both queues retire. A busy or unavailable slot, an insufficient staging budget or a single-queue adapter takes the serial path. The one-shot `lane.launch` API retains its original behavior.
+
+`QueuePolicy::Auto` compares GPU spans including the join on devices with comparable clocks. It uses paired warm-up, hysteresis and drift checks. `Serial` and `Overlap` request explicit paths for diagnostics. Check `used_independent()` for actual execution, `private_bytes()` for extra storage, and `poll()` for a completed sample. The intersection of the graphics and compute timestamps includes stalls, so a positive intersection alone does not imply improved throughput. The [GPU test](../../crates/xrack-renderer-wgpu/src/rdg/overlap/tests.rs) checks the simulation result, the unwritten tail, a rendered scanline and the serial fallback. Set `XRACK_TEST_QUEUE_SCALE=8` to increase the shader loop counts.
+
+### Direct storage draw
+
+For a single read-only consumer, call `with_storage_draw` on a prepared [overlap arena](../../crates/xrack-renderer-wgpu/src/rdg/overlap/direct.rs). The graph must declare the first dependent pass as a graphics pass with exactly one full `StorageRead` of the unexported result and one full `Color` write to an internal, single-layer, single-mip RGBA8Unorm or RGBA16Float image. Later passes may read the image. No other pass may read or overwrite the producer result. Ineligible requests are rejected.
+
+```rust
+let mut exec = exec.with_storage_draw(r#"
+    fn shade(pixel: vec2u) -> vec4f {
+        let value = state[pixel.x % arrayLength(&state)];
+        return vec4f(f32(value & 255u) / 255.0, 0., 0., 1.);
+    }
+"#)?;
+```
+
+The executor owns both the producer and this fullscreen draw. The callback records the other passes. On an independent submission the draw reads the private storage buffer after the semaphore wait. Its encoder is sealed before the callback resumes. On a serial submission it uses the ordinary arena buffer. Check `used_direct()` after submission. The private slot still counts toward the staging budget and is reused only after retirement. Exported images, consumer readback and synchronization still have their usual costs. The general callback path retains the copy at the join.
 
 ## Inspect a frame
 

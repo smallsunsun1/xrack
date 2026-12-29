@@ -41,6 +41,10 @@ fn trace_indirect(@builtin(position) position: vec4<f32>) -> TraceOutput {
     }
     let center_uv = (vec2<f32>(pixel) + 0.5) / settings.extents.xy;
     let origin = point(center_uv, scene_depth(pixel));
+    return indirect_from(position, origin, n, receives_bounce);
+}
+
+fn indirect_from(position: vec4<f32>, origin: vec3<f32>, n: vec3<f32>, receives_bounce: bool) -> TraceOutput {
     let basis = hemisphere(n, position.xy);
     let count = u32(settings.indirect_buffer.z);
     var bounce = vec3<f32>(0.0);
@@ -65,6 +69,43 @@ fn trace_indirect(@builtin(position) position: vec4<f32>) -> TraceOutput {
         vec4<f32>(bounce, obscured) / f32(count),
         vec4<f32>(encode_screen_normal(n), log2(origin.z), 1.0),
     );
+}
+
+struct LightingPair {
+    @location(0) specular: vec4<f32>,
+    @location(1) specular_guide: vec4<f32>,
+    @location(2) diffuse: vec4<f32>,
+    @location(3) diffuse_guide: vec4<f32>,
+}
+
+// The two traces use the same sample grid and the full packed layout.
+// Skip invalid pixels before reconstructing their camera-space position.
+@fragment
+fn trace_shared(@builtin(position) position: vec4<f32>) -> LightingPair {
+    let pixel = address(position.xy / settings.extents.zw);
+    let sample = nearest_sample(pixel);
+    let data = textureLoad(surfaces, pixel, sample);
+    let material = textureLoad(factors, pixel, sample);
+    let surface = reflection_surface(data);
+    let n = diffuse_normal(data);
+    let bounce = settings.indirect.z > 0.0 && any(full_response(material) > vec3<f32>(0.0));
+    let ambient = unpack_ambient(data.w | (material.w << 16u));
+    let occlusion = settings.indirect.w > 0.0 && any(ambient > vec3<f32>(0.0));
+    let specular = dot(surface.xyz, surface.xyz) >= 0.5 && surface.w < settings.trace.z;
+    let diffuse = dot(n, n) >= 0.5 && (bounce || occlusion);
+    var a: TraceOutput;
+    var b: TraceOutput;
+    if specular || diffuse {
+        let center = (vec2<f32>(pixel) + 0.5) / settings.extents.xy;
+        let origin = point(center, scene_depth(pixel));
+        if specular {
+            a = reflect_from(surface, origin);
+        }
+        if diffuse {
+            b = indirect_from(position, origin, n, bounce);
+        }
+    }
+    return LightingPair(a.reflection, a.guide, b.reflection, b.guide);
 }
 
 fn guide_weight(guide: vec4<f32>, n: vec3<f32>, depth: f32) -> f32 {

@@ -162,12 +162,23 @@ struct Gpu {
 
 impl Gpu {
     fn new(timed: bool) -> Result<Self> {
+        Self::with_shared(
+            timed,
+            gpu::Limits::default().max_compute_workgroup_storage_size,
+        )
+    }
+    fn with_shared(timed: bool, bytes: u32) -> Result<Self> {
         let instance =
             gpu::Instance::new(gpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
         let info = adapter.get_info();
         println!("adapter={}, backend={:?}", info.name, info.backend);
         let (device, queue) = pollster::block_on(adapter.request_device(&gpu::DeviceDescriptor {
+            required_limits: gpu::Limits {
+                max_compute_workgroup_storage_size:
+                    bytes.min(adapter.limits().max_compute_workgroup_storage_size),
+                ..Default::default()
+            },
             required_features: if timed {
                 gpu::Features::TIMESTAMP_QUERY
             } else {

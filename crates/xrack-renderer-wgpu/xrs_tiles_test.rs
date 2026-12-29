@@ -827,17 +827,26 @@ fn cascades_match_separate_rgba16f_stages() -> Result<()> {
 #[test]
 fn cascade_preserves_first_image_for_other_consumers() -> Result<()> {
     use xrg_plans::graph::naga_ir;
-    let gpu = Gpu::new(false)?;
+    let gpu = Gpu::with_shared(false, 48 * 1024)?;
     let lib = naga_ir::parse_wgsl(BLOOM)?;
-    for high in [false, true] {
-        let size = [152, 88];
+    for (high, depth) in [(false, 3usize), (true, 3), (false, 4)] {
+        let limit = gpu.device.limits().max_compute_workgroup_storage_size;
+        // A four-stage 4x4 tile retains the 46², 22² and 10² source windows.
+        if depth == 4 && limit < 16 * (46 * 46 + 22 * 22 + 10 * 10) {
+            continue;
+        }
+        let size = if depth == 4 { [272, 144] } else { [152, 88] };
         let chain = Chain::bloom(high, true);
         let refs = Inputs::new(&gpu, chain, size, false);
         let two = compile(chain, 128, 16384, false)?;
         let first = refs.kernels(&gpu, &two);
         let last_chain = Chain {
             first: chain.second,
-            second: Filter::BlurX,
+            second: if depth == 4 {
+                chain.second
+            } else {
+                Filter::BlurX
+            },
             keep: false,
         };
         let mut tail = Inputs::new(&gpu, last_chain, size.map(|v| v / 4), false);
@@ -845,21 +854,23 @@ fn cascade_preserves_first_image_for_other_consumers() -> Result<()> {
         let end = tail.kernels(&gpu, &compile(last_chain, 128, 16384, false)?);
         let mut enc = gpu.device.create_command_encoder(&Default::default());
         dispatch(&first[..2], &mut enc, None);
-        dispatch(&end[..1], &mut enc, None);
+        dispatch(&end[..depth - 2], &mut enc, None);
         gpu.queue.submit([enc.finish()]);
-        let expected = [refs.read(&gpu, 0)?, tail.read(&gpu, 0)?];
+        let expected = [refs.read(&gpu, 0)?, tail.read(&gpu, depth - 3)?];
+        let filters = [chain.first, chain.second, chain.second, chain.second];
         let cascade = naga_ir::cascade_with_output(
-            &[chain.first, chain.second, chain.second],
+            &filters[..depth],
             true,
             128,
-            16384,
+            if depth == 4 { limit } else { 16384 },
             &lib,
             false,
         )?;
         assert_ne!(cascade.bindings & (1 << 3), 0);
         let mut inputs = Inputs::new(&gpu, chain, size, false);
         inputs.levels[1] =
-            Inputs::new(&gpu, last_chain, size.map(|v| v / 4), false).levels[0].clone();
+            Inputs::new(&gpu, last_chain, size.map(|v| v / 4), false).levels[depth - 3].clone();
+        println!("cascade depth={depth} shared={}", cascade.shared_bytes);
         let groups = cascade.dispatch(size).unwrap();
         let module = gpu
             .device

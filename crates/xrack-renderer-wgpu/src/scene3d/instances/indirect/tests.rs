@@ -1,6 +1,10 @@
 use super::*;
 #[cfg(all(xrg_experiment, xrg_live, not(target_family = "wasm")))]
 mod compiler;
+#[cfg(not(target_family = "wasm"))]
+mod highlights;
+#[cfg(not(target_family = "wasm"))]
+mod screen;
 use crate::Renderer;
 use std::time::Instant;
 use xrack_layout::Interaction;

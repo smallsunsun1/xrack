@@ -10,12 +10,12 @@ struct Request {
 @group(0) @binding(0) var surface: texture_depth_2d;
 @group(0) @binding(1) var<uniform> req: Request;
 @group(0) @binding(2) var<storage,read_write> votes: array<atomic<u32>>;
+@group(0) @binding(3) var<storage,read> intervals: array<vec2f>;
 var<workgroup> bins: array<atomic<u32>,16>;
 
-@compute @workgroup_size(8,8)
-fn vote(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_index) lane:u32) {
+fn tally(id:vec3u,lane:u32,occupied:bool) {
     let at = id.xy*4u;
-    if all(at<req.rect.zw) {
+    if occupied && all(at<req.rect.zw) {
         let p=req.rect.xy+min(at+2u,req.rect.zw-1u);
         let z=textureLoad(surface,vec2i(p),0);
         if z!=bitcast<f32>(req.control.x) {
@@ -41,4 +41,19 @@ fn vote(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_index)
             atomicMax(&votes[id.z],total*16u+15u-lane);
         }
     }
+}
+
+@compute @workgroup_size(8,8)
+fn vote(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_index) lane:u32) {
+    tally(id,lane,true);
+}
+
+@compute @workgroup_size(8,8)
+fn vote_hiz(@builtin(global_invocation_id) id:vec3u,@builtin(local_invocation_index) lane:u32,
+            @builtin(workgroup_id) group:vec3u) {
+    // Each aligned 8x8 group covers a 32x32 region of the exact prepass.
+    // Use the nearest bound only to reject a completely clear tile.
+    let tile=req.rect.xy/32u+group.xy;
+    let nearest=intervals[req.control.y+tile.y*req.control.z+tile.x].x;
+    tally(id,lane,nearest!=1.0);
 }

@@ -39,6 +39,7 @@ impl Waiting {
     }
 }
 struct Entry {
+    stable: Option<Decision>,
     family: &'static str,
     whole: bool,
     key: Key,
@@ -131,6 +132,10 @@ impl Entry {
 
 pub(super) struct Controller {
     #[cfg(test)]
+    pub(super) previous: bool,
+    #[cfg(test)]
+    pub(super) reuse_hits: u32,
+    #[cfg(test)]
     pub(super) trials: u32,
     #[cfg(all(xrg_experiment, xrg_live))]
     pub(super) composition: super::joint::Composition,
@@ -153,6 +158,10 @@ impl Default for Controller {
     fn default() -> Self {
         Self {
             entries: VecDeque::new(),
+            #[cfg(test)]
+            previous: false,
+            #[cfg(test)]
+            reuse_hits: 0,
             #[cfg(test)]
             trials: 0,
             #[cfg(all(xrg_experiment, xrg_live))]
@@ -316,6 +325,7 @@ impl Controller {
                 crate::feature_profile::decision(family, "restored device profile");
             }
             Box::new(Entry {
+                stable: None,
                 key,
                 size,
                 labels,
@@ -331,6 +341,21 @@ impl Controller {
                 requested: None,
             })
         };
+        #[cfg(test)]
+        if self.previous {
+            entry.stable = None;
+        }
+        if let Some(decision) = entry.stable.take()
+            && entry.race.reuse()
+        {
+            #[cfg(test)]
+            {
+                self.reuse_hits += 1;
+            }
+            entry.stable = Some(decision);
+            self.entries.push_front(entry);
+            return decision;
+        }
         entry.race.measured = None;
         if entry.waiting.is_some() {
             entry.poll(d, &mut self.cache);
@@ -360,6 +385,15 @@ impl Controller {
                     next,
                 });
             }
+        }
+        // The medians notification belongs only to the draw that committed
+        // a comparison. Replaying it would double-count geometry decisions.
+        if entry.waiting.is_none()
+            && entry.requested.is_none()
+            && entry.race.settled()
+            && entry.race.baseline.is_some()
+        {
+            entry.stable = Some(result);
         }
         result.medians = entry.race.measured;
         if self.entries.len() >= 64
@@ -472,6 +506,7 @@ impl Controller {
             .filter(|e| Some(e.key) == decision.key)
         {
             entry.race.reject(index);
+            entry.stable = None;
             entry.waiting = None;
             entry.requested = None;
         }

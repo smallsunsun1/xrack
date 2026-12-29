@@ -62,6 +62,11 @@ pub(super) struct Prefix {
 pub(super) struct Tiles {
     mode: Mode,
     device_profile: xrg_plans::graph::cost::Device,
+    prepared: Option<(
+        (Key, usize, u8),
+        Path,
+        crate::specialization::Prepared<Path>,
+    )>,
     background: bool,
     lanes: u32,
     bytes: u32,
@@ -72,7 +77,7 @@ pub(super) struct Tiles {
     programs: [Slot<Arc<Program>>; 12],
     kernels: [Slot<Kernel>; 18],
     #[cfg(xrg_live)]
-    cascades: [Slot<Kernel>; 4],
+    cascades: [Slot<Kernel>; 8],
     cache: Option<Cache>,
     tuning: bool,
     shapes: Selector<Key, Shape>,
@@ -134,6 +139,7 @@ impl Tiles {
         .filter(|p| p.is_finite() && *p > 0.);
         Some(Self {
             mode,
+            prepared: None,
             device_profile: crate::scene3d::xrg_view::profile(device),
             period,
             background: false,
@@ -240,7 +246,11 @@ impl Tiles {
             && (level < 2
                 || (level == 2
                     && self.mode == Mode::Fused
-                    && size.iter().all(|v| v.is_multiple_of(8))))
+                    && size.iter().all(|v| v.is_multiple_of(8)))
+                || ((2..=3).contains(&level)
+                    && self.mode == Mode::Tune
+                    && self.period.is_some()
+                    && size.iter().all(|v| v.is_multiple_of(2 << level))))
     }
 
     fn program(chain: Chain, lanes: u32, bytes: u32) -> Result<Arc<Program>, String> {
@@ -337,26 +347,57 @@ impl Tiles {
         {
             return None;
         }
-        let mut estimate = Estimate::prefix(chain, base, size)?;
-        estimate.scores = self
-            .device_profile
-            .bloom_scores(estimate.scores, base.shared_bytes);
-        let seed = estimate.best();
+        // Each Tiles instance has one device and compiler library.
+        let identity = (key, levels, mask);
+        #[cfg(test)]
+        if crate::specialization::previous() {
+            self.prepared = None;
+        }
+        if self
+            .prepared
+            .as_ref()
+            .is_none_or(|(id, _, _)| *id != identity)
+        {
+            let mut estimate = Estimate::prefix(chain, base, size)?;
+            estimate.scores = self
+                .device_profile
+                .bloom_scores(estimate.scores, base.shared_bytes);
+            let seed = estimate.best();
+            let mut paths = Path::ALL;
+            paths.swap(0, seed as usize);
+            let label = |p: Path| (["raster", "split", "tile"][p as usize], p);
+            let family = crate::specialization::Family::new(
+                "Bloom prefix",
+                1,
+                label(paths[0]),
+                label(paths[1]),
+            )
+            .with_third(label(paths[2]))
+            .prepare(size, (key, base.fingerprint, levels, mask));
+            self.prepared = Some((identity, seed, family));
+        }
+        let (_, seed, family) = self.prepared?;
         let available = self.period.is_some() && self.meter.available();
         let adaptive = matches!(self.mode, Mode::Profile | Mode::Tune);
         let mut waiting = false;
         let mut managed = if adaptive && self.period.is_some() {
-            let mut paths = Path::ALL;
-            paths.swap(0, seed as usize);
-            let label = |p: Path| (["raster", "split", "tile"][p as usize], p);
-            crate::specialization::Family::new("Bloom prefix", 1, label(paths[0]), label(paths[1]))
-                .with_third(label(paths[2]))
-                .propose(size, (key, base.fingerprint, levels, mask), false)
+            family.propose()
         } else {
             None
         };
+        let limit = if self.mode == Mode::Tune && managed.is_some() {
+            plan.fusion_depth(size)
+        } else {
+            2
+        };
+        #[cfg(test)]
+        let limit = if crate::specialization::previous() {
+            2
+        } else {
+            limit
+        };
         #[cfg(xrg_live)]
-        {
+        if limit == 2 {
             managed =
                 managed.map(|p| p.participate(crate::specialization::joint::Stage::Highlights));
         }
@@ -394,12 +435,46 @@ impl Tiles {
                 ticket: None,
             },
         };
-        let fused = decision.path == Path::Tile;
+        // Compare exactly the same first N output levels on each arm.
+        // Allow a cascade to challenge raster or split even if a two-level
+        // tile lost: fusing a longer chain can eliminate additional stores.
+        #[cfg(xrg_live)]
+        let mut rewrite = if limit >= 3 && managed.as_ref().is_some_and(|p| p.stable()) {
+            let mut group = crate::specialization::Family::new(
+                "Bloom graph",
+                1,
+                ("prefix + reductions", 2usize),
+                ("fuse 3", 3usize),
+            );
+            if limit >= 4 {
+                group = group.with_third(("fuse 4", 4));
+            }
+            group
+                .propose(
+                    size,
+                    (key, levels, mask, base.fingerprint, decision.path as usize),
+                    false,
+                )
+                .map(|p| p.participate(crate::specialization::joint::Stage::Highlights))
+        } else {
+            None
+        };
+        #[cfg(xrg_live)]
+        let requested = if self.mode == Mode::Fused && plan.fusion_depth(size) >= 3 {
+            3
+        } else {
+            rewrite.as_ref().map_or(2, |p| p.value)
+        };
+        #[cfg(not(xrg_live))]
+        let requested = 2;
+        let fused = requested > 2 || decision.path == Path::Tile;
         let mut choice = Shape::Wide;
         let mut ticket = decision.ticket.map(|id| id << 1);
         let mut shape_decision = None;
         let mut launch = None;
         if self.tuning
+            && requested == 2
+            && limit == 2
             && fused
             && managed
                 .as_ref()
@@ -497,53 +572,61 @@ impl Tiles {
             + usize::from(settings.quality) * 3
             + if fused { 1 + usize::from(key.keep) } else { 0 };
         // XRG determines the longest legal chain and first-image writeback.
-        // Keep the online timing contest scoped to two levels.
+        // Each depth has its own shader and binding layout.
         let mut depth = 2;
         let mut binding_slot = slot;
-        let kernel = if decision.path == Path::Raster {
+        let kernel = if requested == 2 && decision.path == Path::Raster {
             None
         } else {
             #[cfg(xrg_live)]
-            let cascade =
-                if self.mode == Mode::Fused && plan.max_depth >= 3 && self.needs_storage(size, 2) {
-                    let target = &self.cascades[variant];
-                    let cascade = target.request(background, || {
-                        let device = device.clone();
-                        move || {
-                            let c = xrg_plans::graph::naga_ir::cascade_with_output(
-                                &[chain.first, chain.second, chain.second],
-                                key.keep,
-                                lanes.min(128),
-                                bytes,
-                                Self::library()?,
-                                false,
-                            )?;
-                            Ok(Self::build(
-                                &device,
-                                &c.shader,
-                                c.group,
-                                &[("xrs_fused", c.bindings)],
-                            ))
-                        }
-                    });
-                    if cascade.is_none() && !matches!(target.get(), Some(None)) {
+            let cascade = if requested > 2 {
+                let target = &self.cascades[(requested - 3) * 4 + variant];
+                let cascade = target.request(background, || {
+                    let device = device.clone();
+                    move || {
+                        let mut filters = [chain.second; 4];
+                        filters[0] = chain.first;
+                        let c = xrg_plans::graph::naga_ir::cascade_with_output(
+                            &filters[..requested],
+                            key.keep,
+                            lanes.min(128),
+                            bytes,
+                            Self::library()?,
+                            false,
+                        )?;
+                        Ok(Self::build(
+                            &device,
+                            &c.shader,
+                            c.group,
+                            &[("xrs_fused", c.bindings)],
+                        ))
+                    }
+                });
+                let valid = cascade.filter(|k| {
+                    pyramid.levels[requested - 1]
+                        .size
+                        .iter()
+                        .enumerate()
+                        .all(|(i, n)| n.div_ceil(k.group[i]) <= self.max_groups)
+                });
+                if valid.is_none() {
+                    if let Some(proposal) = rewrite.take() {
+                        proposal.unavailable(target.get().is_some());
                         return None;
                     }
-                    cascade.filter(|k| {
-                        pyramid.levels[2]
-                            .size
-                            .iter()
-                            .enumerate()
-                            .all(|(i, n)| n.div_ceil(k.group[i]) <= self.max_groups)
-                    })
-                } else {
-                    None
-                };
+                    if target.get().is_none() {
+                        return None;
+                    }
+                }
+                valid
+            } else {
+                None
+            };
             #[cfg(not(xrg_live))]
             let cascade: Option<&Kernel> = None;
             if let Some(k) = cascade {
-                depth = 3;
-                binding_slot = self.kernels.len() + variant;
+                depth = requested;
+                binding_slot = self.kernels.len() + (requested - 3) * 4 + variant;
                 Some(k)
             } else {
                 let target = &self.kernels[slot];
@@ -600,7 +683,20 @@ impl Tiles {
                 );
             }
         }
-        let probe = if let Some(p) = launch {
+        #[cfg(xrg_live)]
+        let graph_probe = rewrite.and_then(|p| {
+            let count = if depth > 2 {
+                1 + limit - depth
+            } else {
+                decision.path.passes() + limit - 2
+            };
+            p.arm(count)
+        });
+        #[cfg(not(xrg_live))]
+        let graph_probe: Option<Probe> = None;
+        let probe = if graph_probe.is_some() {
+            graph_probe
+        } else if let Some(p) = launch {
             p.arm(1)
         } else if let Some(p) = managed {
             p.arm(decision.path.passes())
@@ -625,7 +721,7 @@ impl Tiles {
             blend_mask: plan.blend_mask,
             probe,
         };
-        if decision.path == Path::Raster {
+        if depth == 2 && decision.path == Path::Raster {
             return Some(prefix);
         }
         let kernel = kernel?;

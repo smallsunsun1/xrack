@@ -67,6 +67,20 @@ impl Pyramid {
     pub fn filters(self, high: bool) -> Chain {
         Chain::bloom(high, self.keep_first)
     }
+
+    /// XRG proves which intermediate values have no external uses. XRS can
+    /// write the first and last images, never a live interior image. Partial
+    /// dyadic reductions keep their normalized raster sampling.
+    pub fn fusion_depth(self, size: [u32; 2]) -> usize {
+        (2..=self.levels.min(self.max_depth).min(4))
+            .rev()
+            .find(|&n| {
+                let interior = ((1u8 << (n - 1)) - 1) & !1;
+                self.blend_mask & interior == 0
+                    && size.iter().all(|&v| v != 0 && v.is_multiple_of(1 << n))
+            })
+            .unwrap_or(1)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,6 +160,10 @@ mod tests {
                     .find(|i| mask & (1 << i) != 0)
                     .map_or(n, |i| i + 1);
                 assert_eq!(plan.max_depth, stop);
+                assert_eq!(plan.fusion_depth([1280, 720]), stop.min(4));
+                assert_eq!(plan.fusion_depth([1920, 1080]), stop.min(3));
+                assert_eq!(plan.fusion_depth([644, 364]), 2);
+                assert_eq!(plan.fusion_depth([639, 359]), 1);
                 assert_eq!(plan.blend_mask, mask & ((1 << (n - 1)) - 1));
                 #[cfg(xrg_live)]
                 assert_eq!(plan, Pyramid::schedule(Backend::Mlir, n, mask).unwrap());

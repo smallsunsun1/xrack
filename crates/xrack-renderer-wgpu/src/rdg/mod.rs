@@ -12,12 +12,18 @@ pub(crate) fn adaptive() -> bool {
             && std::env::var("XRACK_RDG_ADAPTIVE").as_deref() != Ok("0")
     })
 }
+mod common;
 mod inspect;
+pub use common::{CommonGraph, CommonPlan, ValueId};
 pub(crate) use inspect::active as capturing;
 pub(crate) use inspect::observe;
 pub(crate) use inspect::record_images;
 pub use inspect::{Insights, capture};
 mod execute;
+mod feedback;
+pub use feedback::TimedArena;
+mod overlap;
+pub use overlap::{OverlapArena, QueuePolicy, QueueSample};
 mod packing;
 #[cfg(test)]
 mod tests;
@@ -321,13 +327,13 @@ impl FrameGraph {
     /// queue all work stays ordered. Multi-queue lifetime reuse requires
     /// proof of ordering across both lanes.
     pub fn compile(&self, async_compute: bool) -> Result<Plan, String> {
-        self.compile_inner(async_compute, false)
+        self.compile_inner(async_compute, false, None)
     }
 
     /// Search independent pass orders at graph construction time. The original
     /// order wins ties. A hard limit is checked before allocating GPU memory.
     pub fn compile_packed(&self, async_compute: bool, limit: Option<u64>) -> Result<Plan, String> {
-        let plan = self.compile_inner(async_compute, true)?;
+        let plan = self.compile_inner(async_compute, true, None)?;
         if let Some(cap) = limit
             && plan.allocated_bytes > cap
         {
@@ -346,7 +352,12 @@ impl FrameGraph {
         Ok(plan)
     }
 
-    fn compile_inner(&self, async_compute: bool, search: bool) -> Result<Plan, String> {
+    fn compile_inner(
+        &self,
+        async_compute: bool,
+        search: bool,
+        profile: Option<(&[u64], u64)>,
+    ) -> Result<Plan, String> {
         let keys = self.boundaries()?;
         let mut writes: Vec<Vec<Option<usize>>> =
             keys.iter().map(|k| vec![None; k.len() - 1]).collect();
@@ -410,6 +421,46 @@ impl FrameGraph {
             .filter_map(|(i, &v)| v.then_some(i))
             .collect();
         let mut best = self.place(async_compute, &keys, &uses, &mut edges, &declared)?;
+        if let Some((times, cap)) = profile {
+            if times.len() != self.tasks.len()
+                || declared
+                    .iter()
+                    .any(|&i| !(1..=1_000_000_000).contains(&times[i]))
+            {
+                return Err("incomplete or invalid GPU profile".into());
+            }
+            let floor = self.storage_floor(&best);
+            let baseline = best.allocated_bytes;
+            let mut tested = 1;
+            let mut score = feedback::cost(&best, times, async_compute);
+            let mut orders = self.orders(&declared, &edges);
+            if let Some(order) = self.critical_order(&declared, &edges, times)
+                && order != declared
+                && !orders.contains(&order)
+            {
+                orders.push(order);
+            }
+            for order in orders {
+                let candidate =
+                    self.place(async_compute, &keys, &uses, &mut edges.clone(), &order)?;
+                tested += 1;
+                if candidate.allocated_bytes > cap {
+                    continue;
+                }
+                let proposed = feedback::cost(&candidate, times, async_compute);
+                if best.allocated_bytes > cap || proposed < score {
+                    best = candidate;
+                    score = proposed;
+                }
+            }
+            if best.allocated_bytes > cap {
+                return Err("no verified GPU schedule within budget".into());
+            }
+            best.baseline_bytes = baseline;
+            best.lower_bound_bytes = Some(floor);
+            best.schedules_tested = tested;
+            return Ok(best);
+        }
         if search {
             let floor = self.storage_floor(&best);
             best.lower_bound_bytes = Some(floor);

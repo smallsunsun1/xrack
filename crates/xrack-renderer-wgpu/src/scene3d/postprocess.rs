@@ -13,7 +13,7 @@ use xrack_runtime::{
 
 use super::{
     Attachment, COLOR_FORMAT, HDR_FORMAT, append_floats, attachment_view,
-    bloom::{Bloom, BloomSettings},
+    bloom::{Bloom, BloomOutput, BloomSettings},
     buffer,
     color_capture::CaptureViews,
     custom_effect::{EffectList, EffectStats, EffectSurface, Effects},
@@ -363,6 +363,17 @@ impl super::SceneRenderer {
 }
 
 impl PostProcess {
+    #[cfg(all(test, not(target_family = "wasm")))]
+    pub(super) fn select_highlights(
+        &mut self,
+        d: &wgpu::Device,
+        q: &wgpu::Queue,
+        shared: Option<bool>,
+    ) {
+        self.bloom
+            .get_or_insert_with(|| Bloom::new(d, q))
+            .force_shared = shared;
+    }
     pub(super) fn capture_effects(
         &mut self,
         ctx: &mut GpuPaintContext<'_>,
@@ -640,16 +651,17 @@ impl PostProcess {
         let bloom_marker = settings
             .bloom
             .and_then(|_| crate::feature_profile::begin("bloom"));
-        let glow = settings.bloom.and_then(|bloom| {
+        let (glow, shared) = settings.bloom.map_or((None, None), |bloom| {
             self.bloom
                 .get_or_insert_with(|| Bloom::new(ctx.device, queue))
-                .render(
+                .highlights(
                     ctx.device,
                     ctx.encoder,
                     source,
                     source_size,
                     bloom.source,
-                    (&self.leases, None),
+                    settings.flare.as_ref().map(|flare| flare.source),
+                    &self.leases,
                 )
         });
         if let Some(m) = bloom_marker {
@@ -663,6 +675,7 @@ impl PostProcess {
                 settings.bloom.zip(glow.as_ref().map(|glow| &glow.view)),
                 flare,
                 None,
+                shared,
             )
         });
         let (flare, flare_work) = flare.map_or_else(
@@ -699,10 +712,15 @@ impl PostProcess {
         glow: Option<(BloomSettings, &wgpu::TextureView)>,
         settings: &FlareSettings,
         previous: Option<&DisplayFlare>,
+        shared: Option<BloomOutput>,
     ) -> Option<(DisplayFlare, FlareStats)> {
         let mut work = FlareStats::default();
-        let highlights = if let Some(previous) =
-            previous.filter(|old| old.settings.source == settings.source)
+        let highlights = if let Some(output) = shared {
+            work.highlight_passes = output.passes;
+            work.shared_highlights = 1;
+            work.allocations = output.allocations;
+            output.view
+        } else if let Some(previous) = previous.filter(|old| old.settings.source == settings.source)
         {
             previous.highlights.clone()
         } else if let Some((_, view)) = glow.filter(|(bloom, _)| bloom.source == settings.source) {
@@ -739,7 +757,7 @@ impl PostProcess {
         work.passes = output.passes;
         work.pixels = output.pixels;
         work.uploads = output.uploads;
-        work.allocations = output.allocations;
+        work.allocations += output.allocations;
         Some((
             DisplayFlare {
                 settings: settings.clone(),
@@ -767,6 +785,7 @@ impl PostProcess {
                 settings.bloom.zip(frame.glow.as_ref()),
                 flare,
                 Some(previous),
+                None,
             )
         {
             let frame = DisplayFrame {

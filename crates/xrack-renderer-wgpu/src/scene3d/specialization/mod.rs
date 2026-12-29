@@ -5,6 +5,8 @@ use crate::viewport_gpu_timing::profile::Probe;
 use std::{cell::RefCell, hash::Hash, rc::Rc};
 #[cfg(xrg_experiment)]
 mod compiled;
+#[cfg(xrg_experiment)]
+pub(crate) use compiled::Prepared;
 mod controller;
 #[cfg(all(xrg_experiment, xrg_live))]
 pub(crate) mod joint;
@@ -37,6 +39,7 @@ pub struct Feedback {
 
 pub(crate) const OFFLINE: &str = "offline effects";
 
+#[derive(Clone, Copy)]
 pub(crate) struct Request {
     pub family: &'static str,
     pub size: [u32; 2],
@@ -247,12 +250,24 @@ thread_local! {
 }
 #[must_use]
 pub(crate) struct FrameScope(Option<Active>);
+#[cfg(all(test, xrg_experiment))]
+pub(crate) fn previous() -> bool {
+    ACTIVE.with_borrow(|s| s.as_ref().is_some_and(|s| s.service.0.borrow().previous))
+}
 impl Drop for FrameScope {
     fn drop(&mut self) {
         ACTIVE.set(self.0.take())
     }
 }
 impl Service {
+    #[cfg(all(test, xrg_experiment, xrg_live, not(target_family = "wasm")))]
+    pub(crate) fn previous(&self) {
+        self.0.borrow_mut().previous = true;
+    }
+    #[cfg(all(test, xrg_experiment, xrg_live, not(target_family = "wasm")))]
+    pub(crate) fn reuse_hits(&self) -> u32 {
+        self.0.borrow().reuse_hits
+    }
     #[cfg(all(test, not(target_family = "wasm")))]
     pub(crate) fn started(&self) -> u32 {
         self.0.borrow().trials
@@ -332,5 +347,34 @@ impl crate::viewport_gpu_timing::profile::Pair {
             );
         }
         self.choose(device, period, counts)
+    }
+}
+
+/// One standalone queue comparison uses the same checks as a frame family.
+/// There is no local kernel objective: the interval includes the join.
+pub(crate) struct QueueTrial(race::Race);
+impl QueueTrial {
+    pub fn new() -> Self {
+        Self(race::Race::new(3, 0))
+    }
+    pub fn winner(&self) -> bool {
+        self.0.incumbent == 1
+    }
+    pub fn next(&mut self) -> Option<bool> {
+        self.0.next().map(|i| i == 1)
+    }
+    pub fn settled(&self) -> bool {
+        self.0.settled() && self.0.baseline.is_some()
+    }
+    pub fn complete(&mut self, elapsed: Option<u64>) {
+        if let Some(ns) = elapsed {
+            self.0.accept(race::Sample {
+                kernel: ns,
+                frame: ns,
+                shape: 0,
+            });
+        } else {
+            self.0.invalid_sample();
+        }
     }
 }

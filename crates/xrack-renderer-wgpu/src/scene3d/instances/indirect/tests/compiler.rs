@@ -74,6 +74,10 @@ fn benchmark_compiled_families() -> Result<()> {
         (1280, 720)
     };
     let (mut root, models) = workload(width, height);
+    let sparse = std::env::var_os("XRACK_TEST_SPARSE").is_some();
+    if sparse {
+        root.children[0].set_property("bloom-level-mask", Value::Int(9));
+    }
     let simple = std::env::var_os("XRACK_TEST_SINGLE_LIGHT").is_some();
     if simple {
         root.children[0].properties.remove("lights");
@@ -82,13 +86,18 @@ fn benchmark_compiled_families() -> Result<()> {
     for renderer in &mut engines {
         renderer.set_render_quality(crate::RenderQuality::Native);
     }
-    engines[0].specializations.independent();
-    engines[0]
-        .scene3d
-        .frame_controller
-        .as_mut()
-        .ok_or("enable XRACK_XRG_VIEW=tune")?
-        .independent();
+    let previous = std::env::var_os("XRACK_TEST_PREVIOUS").is_some();
+    if previous {
+        engines[0].specializations.previous();
+    } else {
+        engines[0].specializations.independent();
+        engines[0]
+            .scene3d
+            .frame_controller
+            .as_mut()
+            .ok_or("enable XRACK_XRG_VIEW=tune")?
+            .independent();
+    }
     assert!(engines[1].set_triangle_calibration(true));
     engines[1].set_triangle_calibration(false);
     let target = engines[0].device.create_texture(&wgpu::TextureDescriptor {
@@ -113,6 +122,7 @@ fn benchmark_compiled_families() -> Result<()> {
     ];
 
     let mut observed = std::collections::BTreeSet::new();
+    let mut lengths = std::collections::BTreeSet::new();
     let mut issued = 0;
     for round in 0..256 {
         // The depth cache retains both model poses. A moving view forces the
@@ -153,6 +163,11 @@ fn benchmark_compiled_families() -> Result<()> {
             );
             drop(image);
             if i == 1 {
+                lengths.insert(
+                    rows.iter()
+                        .filter(|r| r.1.to_lowercase().contains("bloom"))
+                        .count(),
+                );
                 let f = renderer.specialization_feedback();
                 let samples = f.iter().map(|e| e.accepted).sum::<u32>();
                 // Several old tickets can retire together when a parent
@@ -170,7 +185,17 @@ fn benchmark_compiled_families() -> Result<()> {
             }
         }
     }
-    assert_eq!(observed.contains("forward graph"), !simple);
+    let hits = engines[1].specializations.reuse_hits();
+    println!("reuse={hits} bloom_passes={lengths:?}");
+    assert!(hits > 0);
+    if previous {
+        assert_eq!(engines[0].specializations.reuse_hits(), 0);
+    }
+    assert!(observed.contains("forward graph"));
+    if sparse {
+        assert!(observed.contains("Bloom graph"));
+        assert!(lengths.contains(&5), "three-level reduction did not run");
+    }
     for family in ["AO workgroup", "Bloom prefix", "AO + Bloom"] {
         assert!(
             observed.contains(family),

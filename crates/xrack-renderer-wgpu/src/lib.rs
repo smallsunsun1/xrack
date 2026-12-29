@@ -629,6 +629,14 @@ impl RenderDevice {
             wgpu::Limits::default()
         }
         .using_resolution(supported_limits.clone());
+        // Only the optional long XRS reductions require more than the
+        // portable shared-memory budget. This limit reserves no allocation.
+        #[cfg(all(xrg_experiment, xrg_live))]
+        if crate::optimization::setting("XRACK_XRG_BLOOM").as_deref() == Ok("tune") {
+            required_limits.max_compute_workgroup_storage_size = supported_limits
+                .max_compute_workgroup_storage_size
+                .min(48 * 1024);
+        }
         // Programmable materials use samplerless loads and share the device's
         // sampled-texture budget with the built-in material and lighting maps.
         required_limits.max_sampled_textures_per_shader_stage = required_limits
@@ -704,6 +712,9 @@ impl RenderDevice {
                 | wgpu::Features::TEXTURE_COMPRESSION_ASTC);
         // Query scopes are only opened for diagnostics or explicit calibration.
         required_features |= features & wgpu::Features::TIMESTAMP_QUERY;
+        if features.contains(wgpu::Features::TIMESTAMP_QUERY) {
+            required_features |= features & wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+        }
         required_features |= features & wgpu::Features::INDIRECT_FIRST_INSTANCE;
         if texture_tables {
             required_features |= texture_table_features;

@@ -9,6 +9,7 @@ use super::{
     postprocess::{DisplayLeases, RETAINED_VIEW_SIZES},
 };
 
+mod shared;
 #[cfg(xrg_experiment)]
 mod tiles;
 
@@ -141,12 +142,16 @@ struct Level {
 struct Pyramid {
     size: [u32; 2],
     levels: Vec<Level>,
+    branch: Vec<shared::Scratch>,
     #[cfg(xrg_experiment)]
     tile_bindings: [Option<tiles::Bindings>; 2],
     source_binding: Option<(wgpu::TextureView, [[f32; 4]; 2], wgpu::BindGroup)>,
 }
 
 pub(super) struct Bloom {
+    shared_plan: Option<shared::Plan>,
+    #[cfg(test)]
+    pub(super) force_shared: Option<bool>,
     #[cfg(xrg_experiment)]
     tiles: Option<tiles::Tiles>,
     pyramids: VecDeque<Pyramid>,
@@ -179,6 +184,9 @@ impl Bloom {
     pub fn new(device: &wgpu::Device, _queue: &wgpu::Queue) -> Self {
         let (shader, extract, reduce, expand) = Self::filters(device);
         Self {
+            shared_plan: None,
+            #[cfg(test)]
+            force_shared: None,
             #[cfg(xrg_experiment)]
             tiles: tiles::Tiles::selected(device, _queue),
             pyramids: VecDeque::new(),
@@ -206,8 +214,40 @@ impl Bloom {
         settings: HighlightSettings,
         (leases, protected): (&DisplayLeases, Option<&wgpu::TextureView>),
     ) -> Option<BloomOutput> {
+        self.pyramid(
+            device,
+            encoder,
+            source,
+            size,
+            settings,
+            (leases, protected),
+            None,
+        )
+        .map(|x| x.0)
+    }
+
+    fn pyramid(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &wgpu::TextureView,
+        size: [u32; 2],
+        settings: HighlightSettings,
+        (leases, protected): (&DisplayLeases, Option<&wgpu::TextureView>),
+        branch: Option<usize>,
+    ) -> Option<(BloomOutput, Option<BloomOutput>)> {
         let index = self.pyramids.iter().position(|entry| {
             entry.size == size
+                && (branch.is_none()
+                    || (entry.levels.iter().all(|l| {
+                        l.view
+                            .texture()
+                            .usage()
+                            .contains(wgpu::TextureUsages::COPY_SRC)
+                    }) && entry
+                        .branch
+                        .first()
+                        .is_none_or(|b| !leases.contains(&b.view))))
                 && entry.levels.first().is_none_or(|first| {
                     !leases.contains(&first.view) && protected != Some(&first.view)
                 })
@@ -217,6 +257,7 @@ impl Bloom {
             .unwrap_or_else(|| Pyramid {
                 size,
                 levels: Vec::new(),
+                branch: Vec::new(),
                 #[cfg(xrg_experiment)]
                 tile_bindings: [None, None],
                 source_binding: None,
@@ -234,6 +275,11 @@ impl Bloom {
             let size = previous.map(|side| side.div_ceil(2));
             let usage =
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+            let usage = if branch.is_some() {
+                usage | wgpu::TextureUsages::COPY_SRC
+            } else {
+                usage
+            };
             #[cfg(xrg_experiment)]
             let usage = if self
                 .tiles
@@ -322,6 +368,18 @@ impl Bloom {
         if let Some(probe) = prefix.and_then(|p| p.probe) {
             probe.finish(encoder);
         }
+        // Reconstruct the shorter branch while all source levels are still
+        // unmodified. The longer pyramid can then expand in place.
+        let other = branch.map(|n| {
+            shared::reconstruct(
+                device,
+                encoder,
+                &self.expand,
+                &self.sampler,
+                &mut pyramid.branch,
+                &active[..n.min(active.len())],
+            )
+        });
         for index in (1..active.len()).rev() {
             let (larger, smaller) = active.split_at_mut(index);
             let next = &mut smaller[0];
@@ -333,7 +391,9 @@ impl Bloom {
                         device,
                         &self.shader,
                         "expand_only",
-                        true,
+                        // This level is overwritten in full. In particular
+                        // the fused producer may have skipped its old image.
+                        false,
                         "XRack 3D bloom filter",
                     )
                 });
@@ -345,24 +405,27 @@ impl Bloom {
             filter.draw(encoder, &larger[index - 1].view, input);
         }
         let area = |level: &Level| level.size.into_iter().map(u64::from).product::<u64>();
-        Some(BloomOutput {
-            view: active.first()?.view.clone(),
-            passes: (2 * active.len() - 1 - (start - compute_passes.max(1))) as u64,
-            allocations,
-            pixels: active.iter().map(area).sum::<u64>()
-                + active.iter().rev().skip(1).map(area).sum::<u64>()
-                - if compute_passes == 1 {
-                    active
-                        .iter()
-                        .take(start - 1)
-                        .enumerate()
-                        .filter(|(level, _)| blend_mask & (1 << level) == 0)
-                        .map(|(_, level)| area(level))
-                        .sum::<u64>()
-                } else {
-                    0
-                },
-        })
+        Some((
+            BloomOutput {
+                view: active.first()?.view.clone(),
+                passes: (2 * active.len() - 1 - (start - compute_passes.max(1))) as u64,
+                allocations,
+                pixels: active.iter().map(area).sum::<u64>()
+                    + active.iter().rev().skip(1).map(area).sum::<u64>()
+                    - if compute_passes == 1 {
+                        active
+                            .iter()
+                            .take(start - 1)
+                            .enumerate()
+                            .filter(|(level, _)| blend_mask & (1 << level) == 0)
+                            .map(|(_, level)| area(level))
+                            .sum::<u64>()
+                    } else {
+                        0
+                    },
+            },
+            other,
+        ))
     }
 }
 

@@ -3,13 +3,13 @@
 use super::*;
 #[derive(Clone)]
 pub struct ComputeLane {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    pub(super) device: wgpu::Device,
+    pub(super) queue: wgpu::Queue,
     #[cfg(all(
         target_arch = "x86_64",
         any(target_os = "windows", target_os = "linux")
     ))]
-    native: Option<super::vulkan::Lane>,
+    pub(super) native: Option<super::vulkan::Lane>,
 }
 
 pub(crate) async fn request(
@@ -65,6 +65,10 @@ impl Producer {
 }
 
 impl ComputeLane {
+    /// Allocate graph imports and register a TimedArena on this lane's device.
+    pub fn gpu(&self) -> (&wgpu::Device, &wgpu::Queue) {
+        (&self.device, &self.queue)
+    }
     pub fn serial(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         Self {
             device: device.clone(),
@@ -92,16 +96,13 @@ impl ComputeLane {
             false
         }
     }
-    /// Dispatch an independent WGSL producer with one group-zero binding-zero
-    /// array<u32>. No borrowed resources, external writes, or indirect commands.
-    /// Device creation and storage initialization are not on the hot draw path.
-    pub fn launch(
+    pub(super) fn compile(
         &self,
         plan: &Plan,
         producer: usize,
         source: &str,
         groups: [u32; 3],
-    ) -> Result<Producer, String> {
+    ) -> Result<(u64, Vec<u32>), String> {
         use wgpu::naga::{self, AddressSpace, ShaderStage, TypeInner};
         let stage = plan
             .passes
@@ -170,6 +171,42 @@ impl ComputeLane {
         {
             return Err("expected one writable array<u32>".into());
         }
+
+        #[cfg(all(
+            target_arch = "x86_64",
+            any(target_os = "windows", target_os = "linux")
+        ))]
+        if self.native.is_some() && plan.passes.iter().any(|p| p.waits.contains(&producer)) {
+            use naga::{back::spv, proc::BoundsCheckPolicy};
+            let mut options = spv::Options::default();
+            options.bounds_check_policies.index = BoundsCheckPolicy::ReadZeroSkipWrite;
+            options.bounds_check_policies.buffer = BoundsCheckPolicy::ReadZeroSkipWrite;
+            let words = spv::write_vec(
+                &m,
+                &info,
+                &options,
+                Some(&spv::PipelineOptions {
+                    shader_stage: ShaderStage::Compute,
+                    entry_point: "main".into(),
+                }),
+            )
+            .map_err(|e| e.to_string())?;
+
+            return Ok((size, words));
+        }
+        Ok((size, Vec::new()))
+    }
+    /// Dispatch an independent WGSL producer with one group-zero binding-zero
+    /// array<u32>. No borrowed resources, external writes, or indirect commands.
+    /// Device creation and storage initialization are not on the hot draw path.
+    pub fn launch(
+        &self,
+        plan: &Plan,
+        producer: usize,
+        source: &str,
+        groups: [u32; 3],
+    ) -> Result<Producer, String> {
+        let (size, _words) = self.compile(plan, producer, source, groups)?;
         let d = &self.device;
         let buffer = d.create_buffer(&wgpu::BufferDescriptor {
             label: Some("XRG private producer"),
@@ -186,20 +223,6 @@ impl ComputeLane {
         if let Some(lane) = &self.native
             && plan.passes.iter().any(|p| p.waits.contains(&producer))
         {
-            use naga::{back::spv, proc::BoundsCheckPolicy};
-            let mut options = spv::Options::default();
-            options.bounds_check_policies.index = BoundsCheckPolicy::ReadZeroSkipWrite;
-            options.bounds_check_policies.buffer = BoundsCheckPolicy::ReadZeroSkipWrite;
-            let words = spv::write_vec(
-                &m,
-                &info,
-                &options,
-                Some(&spv::PipelineOptions {
-                    shader_stage: ShaderStage::Compute,
-                    entry_point: "main".into(),
-                }),
-            )
-            .map_err(|e| e.to_string())?;
             // Bring wgpu's initialization tracker up to date before lending a
             // fresh buffer to a foreign command pool. Never race a lazy clear.
             let mut encoder = d.create_command_encoder(&Default::default());
@@ -210,7 +233,7 @@ impl ComputeLane {
                 timeout: None,
             })
             .map_err(|e| e.to_string())?;
-            let job = super::vulkan::Flight::launch(lane.clone(), d, buffer, &words, groups)?;
+            let job = super::vulkan::Flight::launch(lane.clone(), d, buffer, &_words, groups)?;
             return Ok(Producer {
                 queue: self.queue.clone(),
                 work: Work::Async(job),

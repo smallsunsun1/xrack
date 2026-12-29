@@ -2,7 +2,10 @@
 @group(0) @binding(4) var factors: XRACK_SCREEN_TEXTURE<u32>;
 
 fn surface_at(pixel: vec2<i32>, sample: u32) -> vec4<f32> {
-    let data = textureLoad(surfaces, pixel, sample);
+    return reflection_surface(textureLoad(surfaces, pixel, sample));
+}
+
+fn reflection_surface(data: vec4<u32>) -> vec4<f32> {
     let roughness = f32(data.z & 16383u) / 16383.0;
     if (data.z & 16384u) == 0u || roughness >= settings.trace.z {
         return vec4<f32>(0.0);
@@ -16,7 +19,10 @@ fn response_at(pixel: vec2<i32>, sample: u32) -> vec3<f32> {
 }
 
 fn indirect_normal(pixel: vec2<i32>, sample: u32) -> vec3<f32> {
-    let data = textureLoad(surfaces, pixel, sample);
+    return diffuse_normal(textureLoad(surfaces, pixel, sample));
+}
+
+fn diffuse_normal(data: vec4<u32>) -> vec3<f32> {
     if (data.z & 32768u) == 0u {
         return vec3<f32>(0.0);
     }

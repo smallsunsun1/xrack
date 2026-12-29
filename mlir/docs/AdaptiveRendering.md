@@ -1,6 +1,6 @@
 # Choosing XRG and XRS at runtime
 
-The experimental renderer supports [SSAO workgroup dynamic optimization](DynamicWindows.md) and Bloom path selection. Bloom treats the first two levels of the pyramid as selection units. The three paths are original pixel rendering, two times of Compute dispatch, and one fusion dispatch using the workgroup's shared memory. The regular renderer does not link this logic.
+The experimental renderer supports [SSAO workgroup dynamic optimization](DynamicWindows.md) and Bloom path selection. Bloom starts with the first two levels of the pyramid and can extend the comparison to a longer legal prefix. The three paths are original pixel rendering, two times of Compute dispatch, and one fusion dispatch using the workgroup's shared memory. The regular renderer does not link this logic.
 
 ## Configuration
 
@@ -20,7 +20,7 @@ When building the application for `//crates/xrack-renderer-wgpu:xrg_renderer`, s
 | `XRACK_XRG_AO=tune` | For SSAO softening, choose 8×8, 16×4, or 32×4 workgroups |
 | `XRACK_XRG_BLOOM=auto` | Only using static cost estimation, no additional queries are requested |
 | `XRACK_XRG_BLOOM=profile` | Using the same estimation as the initial value, adjust using the online GPU timestamp |
-| `XRACK_XRG_BLOOM=tune` | After the fusion path wins, then review the workgroup size |
+| `XRACK_XRG_BLOOM=tune` | Compare longer legal cascades, or tune workgroup size for a winning two-level tile |
 | `XRACK_XRG_PROFILE_CACHE` | Optional cache directory for persisting measurement results for profiles and tunes |
 | `XRACK_XRG_BLOOM=split` or `tile` | Forced selection of the corresponding feasible solution, facilitating re-measurement |
 | `XRACK_XRG_TRACE=1` | Output sample numbers, workload, preliminary selections, execution paths, timing, and final decisions |
@@ -44,9 +44,31 @@ In a live MLIR renderer, `XRACK_RENDER_OPTIMIZER=profile` enables the managed fo
 
 XRS publishes up to three `xrs.candidate_groups` after checking filter footprints, lane count and shared memory, or after successful guarded window predication. The target revalidates the entire window entry and device dispatch limits. Changing a Bloom group requires lowering its own halo, barrier and binding plan. The renderer requests those programs only after tile fusion wins. A pending or failed pipeline never receives credit for the fallback's timing.
 
-The forward comparison controls receiver specialization, early AO or geometry and eligible submission overlap together. It accepts a measurement only when the predicted graph matches the submitted one. Once the graph and both local selectors stabilize, the [joint comparison](../../crates/xrack-renderer-wgpu/src/scene3d/specialization/joint.rs) tests the two local winners against their measured runners-up together. It rejects missing, duplicate or changed members. This bounded search does not enumerate every combination. The forward strategy requires both a receiver and an ordering alternative. AO and Bloom can still run their joint comparison in a single-light scene. If only cached local winners are known, joint exploration waits for fresh measurements of the alternatives.
+The forward comparison controls receiver specialization, early AO or geometry and eligible submission overlap together. It accepts a measurement only when the predicted graph matches the submitted one. Once the graph and both local selectors stabilize, the [joint comparison](../../crates/xrack-renderer-wgpu/src/scene3d/specialization/joint.rs) tests the two local winners against their measured runners-up together. It rejects missing, duplicate or changed members. This bounded search does not enumerate every combination. The forward selector can compare two plans when only receiver specialization or only pass reordering is available. With both opportunities it also tries the receiver-only plan. AO and Bloom can run a joint comparison independently of that search. If only cached local winners are known, joint exploration waits for fresh measurements of the alternatives.
 
 Inspect `renderer.specialization_feedback()` for candidate labels, kernel and frame medians, deferrals and rejected samples. Set `XRACK_XRG_VIEW=auto` to read the measured frame choice without starting a new frame search. Fixed paths remain available. The ignored GPU test `benchmark_compiled_families` alternates the previous independent selectors with the shared schedule, using the same device and moving camera. Run with the three tune switches above, one test thread and a fresh process per round. Each `mix` row contains frame index, arm (0 independent, 1 shared), CPU submission, completion, GPU span, Bloom span and AO softening in nanoseconds.
+
+### Stable workloads and long Bloom chains
+
+AO windows cache their compiled candidate list per radius and extent. Bloom caches the device estimate and candidate key for the most recent extent, quality, writeback, extraction mode and level mask. Stable decisions reuse the winning choice until the next scheduled confirmation. Pending results, drift, expiry and rejected programs return to the normal controller. The fast path never replays a timing ticket or a completed comparison event.
+
+When XRG finds an unobserved interior level, the Bloom graph can compare its current prefix plus raster reductions against one fused three- or four-stage dispatch. The final dimensions must divide exactly by the cumulative stride. The first result can still be exported for reconstruction. XRS validates the full footprint and storage budget again before the renderer uses a candidate. A four-stage low-quality 4×4 tile needs 43,200 bytes of shared memory. Unsupported variants fall back. Reconstruction overwrites unselected levels without reading or blending their old values. Reconstruction targets are still allocated.
+
+For the mixed comparison use `XRACK_TEST_PREVIOUS=1` with `benchmark_compiled_families` to keep both arms on shared scheduling and bypass the stable cache and longer graph search on arm 0. Add `XRACK_TEST_SPARSE=1` for a four-level mask of 9, or `XRACK_TEST_SINGLE_LIGHT=1` to isolate scheduling without receiver specialization. These switches only affect tests.
+
+### Common highlights for Bloom and lens flare
+
+The [shared prefix](../../crates/xrack-renderer-wgpu/src/scene3d/bloom/shared.rs) applies when the two effects use the same HDR source, thresholds, gain, bleed, channel mode and filter quality with different dense pyramid depths. Equal settings reuse the complete result as before. Sparse masks or differing parameters run independently.
+
+The longer pyramid supplies the raw levels of the shorter branch. The branch copies just the blend destinations it needs, then uses the same expansion pipeline before the long branch overwrites those levels. Both display outputs honor retained-view leases. The GPU selector compares whole frames to include the extra texture copies. For five Bloom levels and three flare levels the shared path uses 11 render passes and two copies in place of 14 render passes. `shared_highlights_compare_pixels_and_time` checks both depth orders and compares the two paths on alternating frames.
+
+### Shared screen-space lighting
+
+The [immutable graph](FrameGraph.md#shared-immutable-expressions) checks whether reflections and indirect lighting can reuse the pixel address, nearest sample, surface metadata and reconstructed view position. With equal trace grids, full packed metadata and four supported HDR attachments the renderer compares a combined draw against separate SSR and GI draws. Both return separate color and guide textures. Indirect occlusion shares the GI rays. Denoising, extra bounces and compositing retain their normal dependencies. Unsupported layouts and differing grids use separate draws.
+
+The combined choice starts first on eligible timestamp-capable devices. Inspect `SSR + GI` in the specialization report. `shared_screen_receivers_compare_pixels_and_time` exercises both choices and a mismatched-grid fallback. Add `XRACK_TEST_HD=1` for 1080p.
+
+A viewport Hi-Z result can feed triangle visibility and directional shadow demand. The latter can reject a whole aligned 32×32 region only when its nearest bound is exactly clear. Partial tiles retain the original sampling rule. Reversed depth, unaligned scissors, missing mips and incompatible extents bypass this shortcut. A standalone AO prepass and the later opaque lighting resolve have different depth versions and retain distinct inputs.
 
 ## Standalone Bloom encoders
 

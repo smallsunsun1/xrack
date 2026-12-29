@@ -185,6 +185,7 @@ impl Profile {
 pub(super) struct Windows {
     pass: WindowPass,
     initial: Group,
+    prepared: [Option<(Key, crate::specialization::Prepared<Group>)>; 2],
     background: bool,
     programs: [Slot<Arc<naga_ir::Window>>; 2],
     pub(super) slots: [[Slot<Evaluator>; 3]; 2],
@@ -196,6 +197,7 @@ impl Windows {
         Self {
             pass,
             initial: Group::Square,
+            prepared: [None; 2],
             background,
             programs: Default::default(),
             slots: Default::default(),
@@ -264,22 +266,36 @@ impl Windows {
         let program = Self::program(&self.programs[slot], key.radius, self.pass, self.background)?;
         let variants = &self.slots[slot];
         let managed = self.profile.as_ref().and_then(|p| {
-            crate::specialization::Family::generated(
-                "AO workgroup",
-                1,
-                program.candidates,
-                p.initial,
-                |group| {
-                    let g = Group::ALL.into_iter().find(|g| g.shape() == group)?;
-                    let within = size
-                        .into_iter()
-                        .zip(group)
-                        .all(|(n, k)| n.div_ceil(k) <= p.max_dispatch);
-                    within.then_some((["8x8", "16x4", "32x4"][g.index()], g))
-                },
-            )?
-            .propose(size, (key.radius, program.steps, program.candidates), false)
-            .map(|p| p.participate(crate::specialization::joint::Stage::Soften))
+            let prepared = &mut self.prepared[slot];
+            #[cfg(test)]
+            if crate::specialization::previous() {
+                *prepared = None;
+            }
+            if prepared.as_ref().is_none_or(|(k, _)| *k != key) {
+                let family = crate::specialization::Family::generated(
+                    "AO workgroup",
+                    1,
+                    program.candidates,
+                    p.initial,
+                    |group| {
+                        let g = Group::ALL.into_iter().find(|g| g.shape() == group)?;
+                        let within = size
+                            .into_iter()
+                            .zip(group)
+                            .all(|(n, k)| n.div_ceil(k) <= p.max_dispatch);
+                        within.then_some((["8x8", "16x4", "32x4"][g.index()], g))
+                    },
+                )?;
+                *prepared = Some((
+                    key,
+                    family.prepare(size, (key.radius, program.steps, program.candidates)),
+                ));
+            }
+            prepared
+                .as_ref()?
+                .1
+                .propose()
+                .map(|p| p.participate(crate::specialization::joint::Stage::Soften))
         });
         let decision = if managed.is_none() && program.candidates[0] != [0, 0] {
             self.profile.as_mut().and_then(|p| p.choose(device, key))

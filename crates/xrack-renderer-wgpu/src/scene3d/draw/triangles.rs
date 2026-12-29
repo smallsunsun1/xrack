@@ -145,7 +145,9 @@ impl TrianglePass<'_> {
         inputs: DepthInputs<'_>,
     ) -> render_world::triangles::Draws {
         let ordinary_depth =
-            if self.scene_depth && self.eligible && !inputs.lightmapped && !inputs.indirect {
+            // A supplied receiver already owns the visibility intervals for
+            // this draw. Do not reduce a second attachment only to discard it.
+            if inputs.receiver.is_none() && self.scene_depth && self.eligible && !inputs.lightmapped && !inputs.indirect {
                 world::ScenePyramid::record(
                     inputs.pyramid,
                     ctx.device,

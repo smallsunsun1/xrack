@@ -11,6 +11,7 @@ pub(crate) struct Lane {
     queue: Arc<Mutex<vk::Queue>>,
     family: u32,
     raw: ash::Device,
+    pub(super) clock: bool,
 }
 pub(crate) fn open(
     adapter: &wgpu::Adapter,
@@ -21,7 +22,7 @@ pub(crate) fn open(
     }
     // SAFETY: preserve the HAL feature chain and first queue. Increase the
     // count only for a compute-capable family advertising a second queue.
-    let (open, family) = unsafe {
+    let (open, family, clock) = unsafe {
         let hal = adapter.as_hal::<Vulkan>()?;
         let available = hal
             .shared_instance()
@@ -46,7 +47,17 @@ pub(crate) fn open(
                 })),
             )
             .ok()?;
-        (opened, family?)
+        let family = family?;
+        let props = hal
+            .shared_instance()
+            .raw_instance()
+            .get_physical_device_properties(hal.raw_physical_device());
+        // Compare clocks only when both queues expose the full common
+        // nanosecond counter and no scaling or wrap reconstruction is needed.
+        let clock = available[family as usize].timestamp_valid_bits == 64
+            && props.limits.timestamp_compute_and_graphics != 0
+            && props.limits.timestamp_period == 1.0;
+        (opened, family, clock)
     };
     // SAFETY: same adapter and descriptor as the HAL open above. Queue 1
     // exists only if the callback requested it and device creation succeeded.
@@ -58,6 +69,7 @@ pub(crate) fn open(
         queue,
         Lane {
             raw,
+            clock,
             family,
             queue: Arc::new(Mutex::new(second)),
         },
@@ -68,6 +80,8 @@ pub(super) struct Flight {
     lane: Lane,
     device: wgpu::Device,
     buffer: wgpu::Buffer,
+    command: vk::CommandBuffer,
+    times: vk::QueryPool,
     pool: vk::CommandPool,
     module: vk::ShaderModule,
     pipeline: vk::Pipeline,
@@ -89,6 +103,7 @@ impl Drop for Flight {
                 let _ = d.wait_for_fences(&[self.fence], true, u64::MAX);
             }
             d.destroy_command_pool(self.pool, None);
+            d.destroy_query_pool(self.times, None);
             d.destroy_pipeline(self.pipeline, None);
             d.destroy_shader_module(self.module, None);
             d.destroy_pipeline_layout(self.layout, None);
@@ -110,11 +125,25 @@ impl Flight {
         words: &[u32],
         groups: [u32; 3],
     ) -> Result<Self, String> {
+        let mut job = Self::prepare(lane, d, buffer, words, groups, false)?;
+        job.start()?;
+        Ok(job)
+    }
+    fn prepare(
+        lane: Lane,
+        d: &wgpu::Device,
+        buffer: wgpu::Buffer,
+        words: &[u32],
+        groups: [u32; 3],
+        timed: bool,
+    ) -> Result<Self, String> {
         let raw = lane.raw.clone();
         let mut job = Self {
             lane,
             device: d.clone(),
             buffer,
+            times: vk::QueryPool::null(),
+            command: vk::CommandBuffer::null(),
             pool: vk::CommandPool::null(),
             module: vk::ShaderModule::null(),
             pipeline: vk::Pipeline::null(),
@@ -219,12 +248,21 @@ impl Flight {
                         .command_buffer_count(1),
                 )
                 .map_err(error)?[0];
-            raw.begin_command_buffer(
-                command,
-                &vk::CommandBufferBeginInfo::default()
-                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
-            )
-            .map_err(error)?;
+            job.command = command;
+            raw.begin_command_buffer(command, &vk::CommandBufferBeginInfo::default())
+                .map_err(error)?;
+            if timed && job.lane.clock {
+                job.times = raw
+                    .create_query_pool(
+                        &vk::QueryPoolCreateInfo::default()
+                            .query_type(vk::QueryType::TIMESTAMP)
+                            .query_count(3),
+                        None,
+                    )
+                    .map_err(error)?;
+                raw.cmd_reset_query_pool(command, job.times, 0, 3);
+                raw.cmd_write_timestamp(command, vk::PipelineStageFlags::TOP_OF_PIPE, job.times, 0);
+            }
             raw.cmd_fill_buffer(command, handle, 0, job.buffer.size(), 0);
             let barrier = vk::MemoryBarrier::default()
                 .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
@@ -247,7 +285,23 @@ impl Flight {
                 &sets,
                 &[],
             );
+            if job.times != vk::QueryPool::null() {
+                raw.cmd_write_timestamp(
+                    command,
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    job.times,
+                    1,
+                );
+            }
             raw.cmd_dispatch(command, groups[0], groups[1], groups[2]);
+            if job.times != vk::QueryPool::null() {
+                raw.cmd_write_timestamp(
+                    command,
+                    vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                    job.times,
+                    2,
+                );
+            }
             raw.end_command_buffer(command).map_err(error)?;
             job.ready = raw
                 .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
@@ -255,16 +309,30 @@ impl Flight {
             job.fence = raw
                 .create_fence(&vk::FenceCreateInfo::default(), None)
                 .map_err(error)?;
-            let signal = [job.ready];
-            let commands = [command];
+        }
+        Ok(job)
+    }
+
+    fn start(&mut self) -> Result<(), String> {
+        // SAFETY: a slot is returned only after the primary wait and copy
+        // retire. The prior signal was consumed and the command is idle.
+        unsafe {
+            let raw = &self.lane.raw;
+            raw.reset_fences(&[self.fence]).map_err(error)?;
+            let signal = [self.ready];
+            let commands = [self.command];
             let submit = vk::SubmitInfo::default()
                 .command_buffers(&commands)
                 .signal_semaphores(&signal);
-            let q = job.lane.queue.lock().map_err(|_| "compute lane poisoned")?;
-            raw.queue_submit(*q, &[submit], job.fence).map_err(error)?;
-            job.submitted = true;
+            let q = self
+                .lane
+                .queue
+                .lock()
+                .map_err(|_| "compute lane poisoned")?;
+            raw.queue_submit(*q, &[submit], self.fence).map_err(error)?;
+            self.submitted = true;
         }
-        Ok(job)
+        Ok(())
     }
     pub(super) fn join(mut self, queue: &wgpu::Queue) -> Result<wgpu::Buffer, String> {
         let size = self.buffer.size();
@@ -289,5 +357,132 @@ impl Flight {
         self.submitted = false;
         queue.on_submitted_work_done(move || drop(self));
         Ok(output)
+    }
+}
+
+// A single reusable slot per graph bounds transient storage. If it is in
+// flight the caller records the ordinary serial graph, without a fence wait.
+pub(super) struct Slot {
+    buffer: wgpu::Buffer,
+    idle: Arc<Mutex<Option<Flight>>>,
+    pub(super) timed: bool,
+}
+
+impl Slot {
+    pub(super) fn new(
+        lane: Lane,
+        d: &wgpu::Device,
+        q: &wgpu::Queue,
+        buffer: wgpu::Buffer,
+        words: &[u32],
+        groups: [u32; 3],
+        timed: bool,
+    ) -> Result<Self, String> {
+        let timed = timed && lane.clock;
+        let job = Flight::prepare(lane, d, buffer.clone(), words, groups, timed)?;
+        let idle = Arc::new(Mutex::new(None));
+        let output = idle.clone();
+        // Publish the buffer only once the wgpu initialization clear retires.
+        // No raw queue can touch it while the tracker still owes a clear.
+        let mut init = d.create_command_encoder(&Default::default());
+        init.clear_buffer(&job.buffer, 0, None);
+        q.submit([init.finish()]);
+        q.on_submitted_work_done(move || {
+            if let Ok(mut s) = output.lock() {
+                *s = Some(job);
+            }
+        });
+        Ok(Self {
+            idle,
+            timed,
+            buffer,
+        })
+    }
+    // Only the sealed executor may bind the private native buffer. A public
+    // callback could otherwise retain a clone across queue submissions.
+    pub(super) fn read_group(
+        &self,
+        d: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+    ) -> wgpu::BindGroup {
+        d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("RDG private read"),
+            layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: self.buffer.as_entire_binding(),
+            }],
+        })
+    }
+    pub(super) fn available(&self) -> bool {
+        self.idle.lock().is_ok_and(|s| {
+            s.as_ref().is_some_and(|job| {
+                // SAFETY: the callback retired the waiting primary submission.
+                // Check the native fence too before resetting it for another use.
+                !job.submitted
+                    || unsafe { job.lane.raw.get_fence_status(job.fence) }.unwrap_or(false)
+            })
+        })
+    }
+    pub(super) fn copy(
+        &self,
+        enc: &mut wgpu::CommandEncoder,
+        out: &wgpu::Buffer,
+    ) -> Result<(), String> {
+        let s = self.idle.lock().map_err(|_| "compute slot poisoned")?;
+        let job = s.as_ref().ok_or("compute slot busy")?;
+        enc.copy_buffer_to_buffer(&job.buffer, 0, out, 0, job.buffer.size());
+        Ok(())
+    }
+    pub(super) fn submit(
+        &mut self,
+        queue: &wgpu::Queue,
+        first: wgpu::CommandBuffer,
+        last: impl IntoIterator<Item = wgpu::CommandBuffer>,
+        stamp: Option<std::sync::mpsc::SyncSender<Option<[u64; 3]>>>,
+    ) -> Result<wgpu::SubmissionIndex, String> {
+        let mut job = self
+            .idle
+            .lock()
+            .map_err(|_| "compute slot poisoned")?
+            .take()
+            .ok_or("compute slot busy")?;
+        job.start()?;
+        queue.submit([first]);
+        // SAFETY: same device, same queue family. The producer semaphore
+        // covers the complete native dispatch. A racing primary submit can
+        // only move this wait earlier, never beyond the consumer.
+        unsafe { queue.as_hal::<Vulkan>() }
+            .ok_or("expected Vulkan queue")?
+            .add_wait_semaphore(job.ready, None, vk::PipelineStageFlags::ALL_COMMANDS);
+        let index = queue.submit(last);
+        let idle = self.idle.clone();
+        queue.on_submitted_work_done(move || {
+            if let Some(tx) = stamp {
+                let mut ticks = [0u64; 3];
+                // SAFETY: query writes precede the signal and the consumer
+                // submission has completed. Never wait on an unavailable result.
+                let times = if job.times != vk::QueryPool::null()
+                    && unsafe {
+                        job.lane.raw.get_query_pool_results(
+                            job.times,
+                            0,
+                            &mut ticks,
+                            vk::QueryResultFlags::TYPE_64,
+                        )
+                    }
+                    .is_ok()
+                {
+                    Some(ticks)
+                } else {
+                    None
+                };
+                let _ = tx.try_send(times);
+            }
+            if let Ok(mut s) = idle.lock() {
+                *s = Some(job);
+            }
+        });
+        Ok(index)
     }
 }

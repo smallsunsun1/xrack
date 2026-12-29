@@ -72,8 +72,27 @@ impl Arena {
         Self::allocate(device, graph, plan)
     }
 
-    fn allocate(device: &wgpu::Device, graph: &FrameGraph, plan: Plan) -> Result<Self, String> {
+    pub(super) fn allocate(
+        device: &wgpu::Device,
+        graph: &FrameGraph,
+        plan: Plan,
+    ) -> Result<Self, String> {
+        Self::allocate_with_copy(device, graph, plan, None)
+    }
+    fn allocate_with_copy(
+        device: &wgpu::Device,
+        graph: &FrameGraph,
+        plan: Plan,
+        copy: Option<Resource>,
+    ) -> Result<Self, String> {
         let mut usage = vec![(B::empty(), T::empty()); plan.slots.len()];
+        if let Some(id) = copy {
+            let slot = plan
+                .lifetime(id)
+                .and_then(|v| v.slot)
+                .ok_or("producer needs a transient slot")?;
+            usage[slot].0 |= B::COPY_DST;
+        }
         for p in &plan.passes {
             for u in &graph.tasks[p.index].uses {
                 if let Some(slot) = plan.lifetime(u.resource).and_then(|r| r.slot) {
@@ -148,6 +167,26 @@ impl Arena {
     pub fn plan(&self) -> &Plan {
         &self.plan
     }
+    pub(super) fn replace_plan(&mut self, graph: &FrameGraph, plan: Plan) -> Result<(), String> {
+        self.replace_with_copy(graph, plan, None)
+    }
+    pub(super) fn replace_with_copy(
+        &mut self,
+        graph: &FrameGraph,
+        plan: Plan,
+        copy: Option<Resource>,
+    ) -> Result<(), String> {
+        let mut next = Self::allocate_with_copy(&self.device, graph, plan, copy)?;
+        for (desc, handle) in self.desc.iter().zip(&self.handles) {
+            if desc.imported
+                && let Some(handle) = handle
+            {
+                next.bind(desc.id, handle.clone())?;
+            }
+        }
+        *self = next;
+        Ok(())
+    }
     fn bind(&mut self, id: Resource, handle: Physical) -> Result<(), String> {
         let d = self
             .desc
@@ -205,13 +244,13 @@ impl Arena {
     pub fn import_texture(&mut self, id: Resource, t: &wgpu::Texture) -> Result<(), String> {
         self.bind(id, Physical::Texture(t.clone()))
     }
-    fn buffer(&self, id: Resource) -> Result<&wgpu::Buffer, String> {
+    pub(super) fn buffer(&self, id: Resource) -> Result<&wgpu::Buffer, String> {
         match self.handles.get(id.0) {
             Some(Some(Physical::Buffer(b))) => Ok(b),
             _ => Err("unbound buffer".into()),
         }
     }
-    fn texture(&self, id: Resource) -> Result<&wgpu::Texture, String> {
+    pub(super) fn texture(&self, id: Resource) -> Result<&wgpu::Texture, String> {
         match self.handles.get(id.0) {
             Some(Some(Physical::Texture(t))) => Ok(t),
             _ => Err("unbound image".into()),
@@ -232,6 +271,53 @@ impl Arena {
             .exported
             .then(|| self.texture(id).ok())
             .flatten()
+    }
+    pub(super) fn storage_target(&self, cut: usize, source: Resource) -> Result<Resource, String> {
+        let pass = &self.plan.passes[cut];
+        let task = &self.tasks[pass.index];
+        if pass.pipe != Pipe::Graphics
+            || task.uses.len() != 2
+            || self.desc[source.0].exported
+            || self.plan.passes[cut + 1..].iter().any(|p| {
+                self.tasks[p.index]
+                    .uses
+                    .iter()
+                    .any(|u| u.resource == source)
+            })
+        {
+            return Err("direct draw requires the sole reader of a private producer".into());
+        }
+        let whole = |u: &Use| {
+            u.range.start == 0
+                && (u.range.end == u64::MAX || u.range.end == self.desc[u.resource.0].kind.units())
+        };
+        if !task
+            .uses
+            .iter()
+            .any(|u| u.resource == source && u.access == Access::StorageRead && whole(u))
+        {
+            return Err("expected a full read-only storage input".into());
+        }
+        let dst = task
+            .uses
+            .iter()
+            .find(|u| u.access == Access::Color && whole(u))
+            .ok_or("expected a single color output")?
+            .resource;
+        if self.desc[dst.0].imported
+            || !matches!(
+                self.desc[dst.0].kind,
+                Kind::Image {
+                    mips: 1,
+                    layers: 1,
+                    format: wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba16Float,
+                    ..
+                }
+            )
+        {
+            return Err("expected an internal 2D RGBA8 or RGBA16F color target".into());
+        }
+        Ok(dst)
     }
     fn transitions(&self, p: &Scheduled, encoder: &mut wgpu::CommandEncoder) -> Result<(), String> {
         let mut buffers = Vec::new();
@@ -290,7 +376,7 @@ impl Arena {
     ) -> Result<(), String> {
         self.record(&self.plan.passes, encoder, record)
     }
-    fn record(
+    pub(super) fn record(
         &self,
         passes: &[Scheduled],
         encoder: &mut wgpu::CommandEncoder,
