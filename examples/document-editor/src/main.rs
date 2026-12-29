@@ -11,7 +11,7 @@ use xrack::{
 #[cfg(not(xrack_bazel))]
 xrack::include_modules!();
 #[cfg(xrack_bazel)]
-use document_editor_ui::{EditCommand, Editor, PageSection};
+use document_editor_ui::{EditCommand, Editor, PageSection, TextPreview};
 
 #[cfg(test)]
 mod derive_example;
@@ -381,6 +381,9 @@ fn connect_images(ui: &mut Editor, session: Rc<RefCell<EditorState>>) {
 #[derive(clap::Parser)]
 #[command(about = "Edit text, Markdown, supported HTML and XRack documents")]
 struct Options {
+    /// Try live Markdown and HTML input without opening or saving a document.
+    #[arg(long, conflicts_with_all = ["input", "export_xrdoc"])]
+    text_demo: bool,
     /// Render the initial view to a PNG and exit.
     #[arg(long, value_name = "PNG")]
     snapshot: Option<std::path::PathBuf>,
@@ -402,8 +405,11 @@ struct Options {
 fn main() -> Result<(), String> {
     use clap::Parser;
     let args = Options::parse();
-    let document = if let Some(path) = args.input {
-        storage::read(&path).map_err(|e| e.to_string())?
+    if args.text_demo {
+        return display(TextPreview::new(), &args, [1920, 1200]);
+    }
+    let document = if let Some(path) = &args.input {
+        storage::read(path).map_err(|e| e.to_string())?
     } else {
         let initial = StyledText::from_markdown(SAMPLE).map_err(|e| e.to_string())?;
         RichDocument::from_styled_text(initial).map_err(|e| e.to_string())?
@@ -414,13 +420,21 @@ fn main() -> Result<(), String> {
     }
     let _registration = word_meter::register()?;
     let ui = editor(document).map_err(|e| e.to_string())?;
-    if let Some(locale) = args.locale {
+    display(ui, &args, [1840, 1400])
+}
+
+fn display(
+    ui: impl xrack::Component + 'static,
+    args: &Options,
+    pixels: [u32; 2],
+) -> Result<(), String> {
+    if let Some(locale) = &args.locale {
         let context = xrack::LocaleContext::default();
-        context.set_locale(&locale)?;
+        context.set_locale(locale)?;
         xrack::Component::set_locale_context(&ui, context);
     }
-    if let Some(path) = args.snapshot {
-        let mut view = xrack::offscreen_view(ui, [1840, 1400], 2.0)?;
+    if let Some(path) = &args.snapshot {
+        let mut view = xrack::offscreen_view(ui, pixels, 2.0)?;
         return view.snapshot()?.save_png(path);
     }
     xrack::run(ui)

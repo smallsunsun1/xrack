@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)]
     [string] $Executable,
     [ValidateSet('en-US', 'zh-CN')]
-    [string] $Locale = 'en-US'
+    [string] $Locale = 'en-US',
+    [switch] $TextDemo
 )
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName UIAutomationClient
@@ -53,19 +54,64 @@ function Get-DraftRange($Range, [int]$Offset, [int]$Length) {
     return $part
 }
 
+function Test-DraftPreview($Root, $Nodes, $Language) {
+    $caption, $preview, $link, $updatedLink = if ($Language -eq 'zh-CN') {
+        '原文', '预览', '路线图', '查看小桥的位置'
+    } else {
+        'Source', 'Preview', 'trail map', 'Find the footbridge'
+    }
+    $edit = [System.Windows.Automation.ControlType]::Edit
+    $hyperlink = [System.Windows.Automation.ControlType]::Hyperlink
+    $fields = @{}
+    $html = $null
+    $found = $false
+    foreach ($node in $Nodes) {
+        $name = $node.Current.Name
+        $type = $node.Current.ControlType
+        if ($type -eq $edit) {
+            $range = $node.GetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern).DocumentRange
+            $fields[$name] = $range.GetText(-1)
+        } elseif ($type -eq $hyperlink -and $name -eq $link) {
+            $found = $true
+        } elseif ($type -eq [System.Windows.Automation.ControlType]::Button -and $name -eq 'HTML') {
+            $html = $node
+        }
+    }
+    if (!$found -or !$html -or !$fields[$caption] -or !$fields[$preview] -or
+        !$fields[$caption].Contains('(#map)') -or $fields[$preview].Contains('(#map)')) {
+        throw "Missing visible label, source text, formatted preview or link in $Language"
+    }
+    $html.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    $until = [DateTime]::UtcNow.AddSeconds(10)
+    do {
+        Start-Sleep -Milliseconds 100
+        $fresh = $Root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        $links = @($fresh | Where-Object { $_.Current.ControlType -eq $hyperlink } | ForEach-Object { $_.Current.Name })
+        if ($links -contains $updatedLink -and $links -notcontains $link) {
+            Write-Output "Passed $Language UI Automation for label association, source, preview and HTML switch."
+            return
+        }
+    } while ([DateTime]::UtcNow -lt $until)
+    throw "Link projection did not update after invoking HTML for $Language"
+}
+
 $exe = (Resolve-Path -LiteralPath $Executable).Path
 $folder = [System.IO.Directory]::CreateTempSubdirectory('xrack-uia-')
 $picture = Join-Path $folder.FullName 'mountains.png'
 $document = Join-Path $folder.FullName 'sample.md'
 $instance = $null
 try {
-    Copy-Item -LiteralPath "$PSScriptRoot/../media/assets/landscape.png" -Destination $picture
-    $alt = 'Morning mountains · 清晨'
-    $source = "**06:20** *wind* 中文 👩‍💻 العربية" + [Environment]::NewLine +
-        [Environment]::NewLine + "![$alt](mountains.png)"
-    [System.IO.File]::WriteAllText($document, $source)
-    $meterName = if ($Locale -eq 'zh-CN') { '显示字符数' } else { 'Show character count' }
-    $arguments = @('--locale', $Locale, ('"' + $document + '"'))
+    if ($TextDemo) {
+        $arguments = @('--locale', $Locale, '--text-demo')
+    } else {
+        Copy-Item -LiteralPath "$PSScriptRoot/../media/assets/landscape.png" -Destination $picture
+        $alt = 'Morning mountains · 清晨'
+        $source = "**06:20** *wind* 中文 👩‍💻 العربية" + [Environment]::NewLine +
+            [Environment]::NewLine + "![$alt](mountains.png)"
+        [System.IO.File]::WriteAllText($document, $source)
+        $meterName = if ($Locale -eq 'zh-CN') { '显示字符数' } else { 'Show character count' }
+        $arguments = @('--locale', $Locale, ('"' + $document + '"'))
+    }
     $instance = Start-Process -FilePath $exe -ArgumentList $arguments -WindowStyle Hidden -PassThru -WorkingDirectory $folder.FullName
     $until = [DateTime]::UtcNow.AddSeconds(35)
     $nodes = $null
@@ -80,6 +126,10 @@ try {
         Start-Sleep -Milliseconds 120
     } while ([DateTime]::UtcNow -lt $until)
     if ($nodes.Count -le 6) { throw 'No populated Windows UI Automation tree' }
+    if ($TextDemo) {
+        Test-DraftPreview $root $nodes $Locale
+        return
+    }
 
     $imageFound = $false
     $richEditable = $false

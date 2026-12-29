@@ -35,6 +35,19 @@ cargo test --manifest-path examples/document-editor/Cargo.toml --workspace
 cargo run --manifest-path examples/document-editor/Cargo.toml
 ```
 
+## Live text preview
+
+```sh
+bazel run --config=fast-ui //examples/document-editor:document-editor -- --text-demo --locale en-US
+bazel run --config=fast-ui //examples/document-editor:document-editor -- --text-demo --locale zh-CN
+```
+
+Edit the source on the left. The right side renders the current Markdown or HTML fragment. Switch formats to try the other sample and switch back to recover your own edits. The two drafts live in memory. This mode never opens or saves a document. Add `--snapshot /absolute/path/preview.png` to capture the initial screen.
+
+While an input method is composing, the preview uses the displayed string. The left footer shows marked text. Committing or cancelling ends the preview, and changing formats starts a fresh document revision. Select text in the preview to copy it. Point at a link to inspect its destination or activate it to keep the destination in the footer. No browser opens.
+
+`TextPreview` in [editor.xr](editor.xr) uses `Strings.from-markdown`, `Strings.from-html`, `display-text`, `preedit-text`, `line-count`, `hovered-link` and `accessible-labelled-by`. No Rust callback parses or rewrites a draft. Image resolution and file import are separate features of the main editor.
+
 ## Try it
 
 1. Select text across a paragraph break. Toggle **Bold** and **Italic**, then undo once to keep only the bold change. **Code** uses a monospace font. **Color…** changes the foreground and **Auto color** restores the inherited color. Canceling the picker restores the original anchor and caret. A replaced draft invalidates the picker's old selection.

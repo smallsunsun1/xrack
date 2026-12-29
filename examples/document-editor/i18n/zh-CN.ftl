@@ -61,3 +61,26 @@ status = { $state ->
     [described] 已更新图片替代文本
    *[other] { $state }
     }
+
+demo-window = Draft · 实时预览
+demo-title = 实时预览
+demo-source = 原文
+demo-output = 预览
+demo-select = 全选
+demo-copy = 复制选区
+demo-lines = { $count } 行
+demo-composing = 正在输入“{ $text }”
+demo-target = 已选链接　{ $href }
+demo-hint = 在左侧编辑，在右侧选择文字。将鼠标悬停在链接上可查看目标地址。
+demo-markdown-source = **沿河散步**
+
+    周六早上 8:30 在公园的 *南门* 集合。沿着旧铁路向下走，就能看见河面。
+
+    记得带上相机，穿一双好走的鞋。最后 500 米是一段碎石路。
+
+    查看[路线图](#map)和[集合地点](#gate)。
+demo-html-source =
+    <p><b>雨后的栈道</b></p>
+    <p>木栈道重新开放了。从观鸟亭旁的<i>东侧小径</i>出发，一直走到小桥。</p>
+    <p>日落前的光线最适合拍照，桥边偶尔能看到翠鸟。</p>
+    <p><a href="#bridge">查看小桥的位置</a></p>

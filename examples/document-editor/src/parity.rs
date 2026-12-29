@@ -17,6 +17,64 @@ fn editor_program() -> Program {
 }
 
 #[test]
+fn text_preview_keeps_both_sources_and_never_saves_the_preedit() {
+    let _guard = word_meter::register().unwrap();
+    let size = Size::new(960., 600.);
+    let mut aot = UiDriver::headless(TextPreview::new(), size);
+    let mut live = UiDriver::headless(editor_program().create("TextPreview").unwrap(), size);
+    let markdown = "**North** [station](#map)";
+    let html = "<i>South</i> &amp; <b>East</b>";
+    let check = |aot: &UiDriver<TextPreview, _>,
+                 live: &UiDriver<xrack_interpreter::Instance, _>,
+                 source: &str,
+                 expected: &str| {
+        assert_eq!(aot.component().get_source(), source);
+        assert_eq!(aot.component().get_plain(), expected);
+        assert_eq!(
+            live.component().get("source").unwrap(),
+            Value::String(source.to_owned())
+        );
+        assert_eq!(
+            live.component().get("plain").unwrap(),
+            Value::String(expected.to_owned())
+        );
+        for node in ["article", "input", "info"] {
+            assert_eq!(
+                aot.node(node).text("text"),
+                live.node(node).text("text"),
+                "{node}"
+            );
+        }
+        assert!(aot.component().get_source_lines() > 0 && aot.component().get_preview_lines() > 0);
+    };
+    assert!(!aot.component().get_source().is_empty());
+    aot.click("input");
+    live.click("input");
+    aot.fill_focused(markdown);
+    live.fill_focused(markdown);
+    check(&aot, &live, markdown, "North station");
+    assert!(aot.begin_composition(97) && live.begin_composition(97));
+    assert!(aot.update_composition(97, "bei") && live.update_composition(97, "bei"));
+    check(&aot, &live, markdown, "North stationbei");
+    assert_eq!(aot.component().get_marked(), "bei");
+    aot.update(|ui| ui.invoke_choose_format(true));
+    live.update(|ui| {
+        ui.invoke("choose-format", &[Value::Bool(true)]).unwrap();
+    });
+    assert!(!aot.finish_composition(97, "北") && !live.finish_composition(97, "北"));
+    assert!(aot.component().get_marked().is_empty());
+    aot.fill_focused(html);
+    live.fill_focused(html);
+    check(&aot, &live, html, "South & East");
+    aot.click("markdown");
+    live.click("markdown");
+    check(&aot, &live, markdown, "North station");
+    aot.click("html");
+    live.click("html");
+    check(&aot, &live, html, "South & East");
+}
+
+#[test]
 fn images_and_description_actions_match_in_both_backends() {
     use xrack::{Image, LoadedImage, RecordList, RecordValue};
     let _guard = word_meter::register().unwrap();

@@ -372,3 +372,135 @@ export component Editor inherits Window {
         }
     }
 }
+
+// A standalone live formatting example. Neither the document host nor its
+// undo stack is involved. Each source format keeps its own editable draft.
+export component TextPreview inherits Window {
+    title <- @tr("demo-window");
+    width: 960px; height: 600px;
+    background: #f1f4f0;
+    color-scheme: light;
+    accent-color: #11634e;
+    in-out property <string> source: "";
+    private property <string> alternate: "";
+    mounted => {
+        root.source = @tr("demo-markdown-source");
+        root.alternate = @tr("demo-html-source");
+    }
+    out property <bool> html-mode: false;
+    out property <int> revision: 1;
+    out property <string> marked <- input.preedit-text;
+    out property <string> displayed <- input.display-text;
+    out property <int> source-lines <- input.line-count;
+    out property <int> preview-lines <- article.line-count;
+    out property <string> destination: "";
+    out property <string> hovered <- article.hovered-link;
+    private property <string> current <- input.input-method-composing ? root.displayed : root.source;
+    out property <styled-text> rich <- root.html-mode ? Strings.from-html(root.current) : Strings.from-markdown(root.current);
+    out property <string> plain <- Strings.plain-text(root.rich);
+    public function choose-format(use-html: bool) {
+        if root.html-mode != use-html {
+            let saved = root.source;
+            root.source = root.alternate;
+            root.alternate = saved;
+            root.html-mode = use-html;
+            root.revision += 1;
+            root.destination = "";
+        }
+    }
+
+    VerticalLayout {
+        padding: 28px; spacing: 18px;
+        HorizontalLayout {
+            height: 48px; spacing: 14px;
+            Label { text: "Draft"; font-size: 28px; font-weight: 700; color: #123b32; vertical-alignment: center; }
+            Label { text <- @tr("demo-title"); font-size: 18px; color: #4c655b; vertical-alignment: center; accessible-heading-level: 1; }
+            Rectangle { horizontal-stretch: 1; }
+            markdown := Button {
+                text: "Markdown"; width: 126px; height: 40px; border-radius: 9px;
+                background <- root.html-mode ? #e1e9e3 : #145c49;
+                color <- root.html-mode ? #315048 : #ffffff;
+                font-weight: 600;
+                clicked => { root.choose-format(false); }
+            }
+            html := Button {
+                text: "HTML"; width: 94px; height: 40px; border-radius: 9px;
+                background <- root.html-mode ? #145c49 : #e1e9e3;
+                color <- root.html-mode ? #ffffff : #315048;
+                font-weight: 600;
+                clicked => { root.choose-format(true); }
+            }
+        }
+        HorizontalLayout {
+            vertical-stretch: 1; spacing: 16px;
+            Rectangle {
+                horizontal-stretch: 1; min-width: 0px; preferred-width: 0px;
+                background: #ffffff; border-color: #cedad2; border-width: 1px; border-radius: 14px;
+                VerticalLayout {
+                    width: 100%; height: 100%; padding: 18px; spacing: 14px;
+                    HorizontalLayout {
+                        height: 32px;
+                        title := Label {
+                            horizontal-stretch: 1; text <- @tr("demo-source");
+                            color: #25463e; font-size: 17px; font-weight: 700; vertical-alignment: center;
+                        }
+                        Tool { caption <- @tr("demo-select"); triggered => { input.focus(); input.select-all(); } }
+                    }
+                    input := TextArea {
+                        vertical-stretch: 1; font-size: 17px;
+                        accessible-labelled-by: title;
+                        cursor-color: #00765b;
+                        padding: 14px; wrap: word-wrap;
+                        color: #233b36; background: #f8faf7;
+                        border-width: 1px; border-radius: 8px;
+                        border-color <- input.has-focus ? #178565 : #e0e8e2;
+                        persistent-selection: true;
+                        text <-> root.source; document-revision <- root.revision;
+                        edited(value) => { root.destination = ""; }
+                    }
+                    Label {
+                        height: 22px; font-size: 14px; color: #516960; overflow: elide;
+                        text <- root.marked != "" ? @tr("demo-composing", text: root.marked) : @tr("demo-lines", count: root.source-lines);
+                    }
+                }
+            }
+            Rectangle {
+                horizontal-stretch: 1; min-width: 0px; preferred-width: 0px;
+                background: #ffffff; border-color: #cedad2; border-width: 1px; border-radius: 14px;
+                VerticalLayout {
+                    width: 100%; height: 100%; padding: 18px; spacing: 14px;
+                    HorizontalLayout {
+                        height: 32px;
+                        Label {
+                            horizontal-stretch: 1; text <- @tr("demo-output"); accessible-heading-level: 2;
+                            color: #25463e; font-size: 17px; font-weight: 700; vertical-alignment: center;
+                        }
+                        Tool { caption <- @tr("demo-copy"); available <- article.can-copy; triggered => { article.copy(); } }
+                    }
+                    ScrollView {
+                        vertical-stretch: 1; horizontal-scroll-bar-policy: always-off;
+                        accessible-name <- @tr("demo-output");
+                        VerticalLayout {
+                            alignment: start; padding: 10px; width: 100%;
+                            article := StyledText {
+                                accessible-name <- @tr("demo-output");
+                                text <- root.rich; wrap: word-wrap; selectable: true; persistent-selection: true;
+                                font-size: 19px; color: #213c33; link-color: #00765b;
+                                link-activated(href) => { root.destination = href; }
+                            }
+                        }
+                    }
+                    Label {
+                        height: 22px; font-size: 14px; color: #516960; overflow: elide;
+                        text <- @tr("demo-lines", count: root.preview-lines);
+                    }
+                }
+            }
+        }
+        info := Label {
+            height: 26px; font-size: 15px; vertical-alignment: center; overflow: elide;
+            color: #225849;
+            text <- root.hovered != "" ? root.hovered : (root.destination != "" ? @tr("demo-target", href: root.destination) : @tr("demo-hint"));
+        }
+    }
+}

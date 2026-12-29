@@ -61,3 +61,29 @@ status = { $state ->
     [described] Description updated
    *[other] { $state }
     }
+
+demo-window = Draft · Live preview
+demo-title = Live preview
+demo-source = Source
+demo-output = Preview
+demo-select = Select all
+demo-copy = Copy selection
+demo-lines = { $count ->
+    [one] 1 line
+   *[other] { $count } lines
+    }
+demo-composing = Composing “{ $text }”
+demo-target = Link selected — { $href }
+demo-hint = Edit the source or select text in the preview. Hover over a link to see its destination.
+demo-markdown-source = **A walk by the river**
+
+    Meet at the *south gate* at 8:30. The path follows the old railway down to the water.
+
+    Bring a camera and comfortable shoes. The last 500 metres are on gravel.
+
+    See the [trail map](#map) and [meeting point](#gate).
+demo-html-source =
+    <p><b>After the rain</b></p>
+    <p>The boardwalk has reopened. Take the <i>east path</i> past the bird hide.</p>
+    <p>Listen for kingfishers around the footbridge. The best light is just before sunset.</p>
+    <p><a href="#bridge">Find the footbridge</a></p>

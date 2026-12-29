@@ -16,6 +16,7 @@ bazel test --config=fast-ui //crates/xrack-runtime:property_test \
   //tests/mobile:composition_host_parity_test
 
 bazel test --config=fast-ui //tests:gpu_test \
+  --test_arg=text_view_matches_the_painted_caret \
   --test_arg=styled_ime_uses_the_same_mixed_script \
   --test_arg=ime_anchor_respects_the_visible_part \
   --test_arg=styled_editor_uses_the_same_glyph \
@@ -28,6 +29,18 @@ bazel test --config=fast-ui //tests:gpu_test \
 - [Editor identity](../../crates/xrack-layout/src/tests/editor_identity.rs) and [cell editing](../../tests/ui/controls/batch_cells.rs) cover pending input after changing documents, selection or row identity. The [two execution backends](../../examples/document-editor/src/parity.rs) must agree even when both documents have the same text.
 - [GPU checks](../../tests/rendering/gpu/gpu_control_states.rs) compare mixed-script preedit against its formatted equivalent and check the anchor in a clipped editor. The committed text and undo stack must stay unchanged until a commit.
 - [Desktop accessibility](../../crates/xrack-platform-winit/src/accessibility_text.rs) exposes committed text with grapheme-aligned runs. Test the operating system provider as well as the internal tree. Different platforms expose different subsets of character attributes.
+
+## Live preview and text queries
+
+Run `bazel run --config=fast-ui //examples/document-editor:document-editor -- --text-demo --locale zh-CN`. Repeat with `en-US`. The UI is defined in [editor.xr](../../examples/document-editor/editor.xr).
+
+1. Select a word in the source. Start Pinyin and inspect the replacement, preview and candidate anchor before committing. Cancel and confirm the original selection is intact.
+2. Start another composition, switch drafts, then switch back. Check both drafts, including the case where both source strings are identical. No late event from the first draft may change the second.
+3. Try a long wrapped draft with Arabic, Chinese, a combining accent and a joined emoji. Resize the window and scroll. Check the caret, candidate anchor and selection handles at both display scales. Allow the native IME to place its popup on either side of the anchor.
+4. Point at each link and move to the other link, padding, an overlapping control and outside the window. Activation should only display the destination. Check that copying a selection omits markup and link addresses.
+5. Inspect the input's label relationship in the system tree. It should name the visible source caption. A decorative or hidden label must not leave a dangling relation after a refresh.
+
+The shared `TextSurfaceDemo` fixture compares interpreted and generated component state. The GPU probe checks local cursor bounds against the renderer's native anchor after scrolling. Both use synthetic text events. Record actual IME, screen reader and device results separately.
 
 ## Windows provider checks
 
