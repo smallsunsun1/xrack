@@ -357,6 +357,26 @@ impl StyledText {
         ))
     }
 
+    pub(super) fn with_edited_links(
+        &self,
+        links: Vec<StyledLink>,
+    ) -> Result<Self, StyledTextError> {
+        if links == self.links() {
+            return Ok(self.clone());
+        }
+        if !valid_ranges(self.text(), links.iter().map(|l| (l.start, l.end))) {
+            return Err(StyledTextError::InvalidLinkRange);
+        }
+        let (text, runs, _) = self.shared_parts();
+        Ok(Self::from_owned_document(
+            text,
+            runs,
+            links.into(),
+            self.shared_paragraphs(),
+            self.shared_images(),
+        ))
+    }
+
     /// Split a UTF-8 range at each change of style, image or link, including plain
     /// gaps. Offsets refer to the whole string, even for a single visual line.
     /// An invalid range yields no spans.

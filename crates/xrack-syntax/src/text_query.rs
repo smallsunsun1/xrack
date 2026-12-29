@@ -19,6 +19,7 @@ pub const LENGTH: Requirements = 128;
 pub const HOVER: Requirements = 256;
 pub const FORMATTING: Requirements = 512;
 pub const PARAGRAPH: Requirements = 1024;
+pub const SELECTION_LINK: Requirements = 2048;
 
 pub fn requirements(name: &str) -> Option<Requirements> {
     Some(match name {
@@ -31,6 +32,7 @@ pub fn requirements(name: &str) -> Option<Requirements> {
         "position-at" | "position-to-rectangle" => POSITIONS,
         "hovered-link" => HOVER,
         "link-at" => LINKS,
+        "selection-link" => FORMATTING | SELECTION_LINK,
         "paragraph-alignment"
         | "heading-level"
         | "list-marker"
@@ -39,6 +41,14 @@ pub fn requirements(name: &str) -> Option<Requirements> {
         | "paragraph-space-before"
         | "paragraph-space-after" => PARAGRAPH,
         "selection-bold"
+        | "selection-font-family"
+        | "selection-font-size"
+        | "selection-text-color"
+        | "selection-text-background"
+        | "selection-font-family-state"
+        | "selection-font-size-state"
+        | "selection-text-color-state"
+        | "selection-text-background-state"
         | "selection-italic"
         | "selection-underline"
         | "selection-strikethrough"

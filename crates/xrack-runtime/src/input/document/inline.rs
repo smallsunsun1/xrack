@@ -14,6 +14,7 @@ pub enum RichTextFormat {
     FontSize(Option<crate::InlineFontSize>),
     FontFamily(Option<crate::FontFamilyName>),
     ToggleBaseline(crate::TextBaseline),
+    Link(Option<String>),
     Paragraph(crate::ParagraphFormat),
     Clear,
 }
@@ -37,13 +38,31 @@ impl RichTextFormat {
                 }
             }
             Self::Clear => style = TextStyle::default(),
-            Self::Paragraph(_) => {}
+            Self::Paragraph(_) | Self::Link(_) => {}
         }
         style
     }
 }
 
 impl StyledText {
+    /// Copy the selected content immediately after itself. A copied whole
+    /// list item continues the local counter instead of restarting it.
+    #[doc(hidden)]
+    pub fn duplicate_fragment(&self, range: Range<usize>) -> Result<Self, DocumentError> {
+        self.check_editor_range(&range)?;
+        let mut fragment = self.clipped(range.clone());
+        if self.text()[range].ends_with(['\r', '\n'])
+            && let Some(item) = fragment.paragraph_style_at(0).list
+            && matches!(item.kind, super::ListKind::Numbered { .. })
+        {
+            fragment = fragment.with_paragraph_format(
+                0..0,
+                super::ParagraphFormat::List(Some(item.continuation())),
+            )?;
+        }
+        Ok(fragment)
+    }
+
     pub(super) fn check_editor_range(&self, range: &Range<usize>) -> Result<(), DocumentError> {
         if range.start > range.end
             || range.end > self.text().len()
@@ -149,6 +168,9 @@ impl StyledText {
     ) -> Result<Self, DocumentError> {
         if let RichTextFormat::Paragraph(paragraph) = format {
             return self.with_paragraph_format(range, paragraph);
+        }
+        if let RichTextFormat::Link(href) = format {
+            return self.with_link(range, href.as_deref());
         }
         self.check_editor_range(&range)?;
         if range.is_empty() {

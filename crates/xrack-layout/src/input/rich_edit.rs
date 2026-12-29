@@ -8,6 +8,7 @@ pub(super) struct EditRequest<'a> {
     pub source: EditSource,
     pub now: Instant,
     fragment: Option<&'a StyledText>,
+    select_inserted: bool,
 }
 
 impl<'a> EditRequest<'a> {
@@ -17,6 +18,7 @@ impl<'a> EditRequest<'a> {
             source,
             now,
             fragment: None,
+            select_inserted: false,
         }
     }
 
@@ -32,6 +34,16 @@ impl<'a> EditRequest<'a> {
             // Never use style offsets from a string altered by filtering.
             if fragment.text() != edit.inserted {
                 return None;
+            }
+            if self.select_inserted {
+                let focus = TextPosition {
+                    offset: edit.start + edit.inserted.len(),
+                    trailing: true,
+                };
+                editor.set_selection(&edit.text, edit.start, focus);
+                if editor.selection(&edit.text) != (edit.start..focus.offset) {
+                    return None;
+                }
             }
             document.with_fragment(range, fragment)
         } else if self.source == EditSource::Paste {
@@ -136,6 +148,9 @@ impl Interaction {
         }
         self.sync_editor(scene);
         match command {
+            RichTextCommand::DuplicateSelection => {
+                self.duplicate_selection(component, scene, &target, now)
+            }
             RichTextCommand::Insert(fragment) => {
                 self.insert_formatted_text(component, scene, &fragment, now)
             }
@@ -174,9 +189,47 @@ impl Interaction {
             source: EditSource::Atomic,
             now,
             fragment: Some(&fragment),
+            select_inserted: false,
         };
         self.apply_text_edit_at(scene, &target, request, |target, text, document| {
             deliver_edit(component, scene, target, text, document)
+        })
+    }
+
+    fn duplicate_selection(
+        &mut self,
+        component: &mut impl Component,
+        scene: &Node,
+        target: &Target,
+        now: Instant,
+    ) -> bool {
+        let Some(document) = target.node_in(scene).and_then(Node::editable_styled_text) else {
+            return false;
+        };
+        let Some(editor) = &self.editor else {
+            return false;
+        };
+        let range = editor.selection(document.text());
+        if range.is_empty() {
+            return false;
+        }
+        let at = range.end as i64;
+        let Ok(fragment) = document.duplicate_fragment(range) else {
+            return false;
+        };
+        let request = EditRequest {
+            action: EditAction::ReplaceRange {
+                start: at,
+                end: at,
+                text: fragment.text(),
+            },
+            source: EditSource::Atomic,
+            now,
+            fragment: Some(&fragment),
+            select_inserted: true,
+        };
+        self.apply_text_edit_at(scene, target, request, |target, text, value| {
+            deliver_edit(component, scene, target, text, value)
         })
     }
 
@@ -203,7 +256,12 @@ impl Interaction {
         let selection = editor.selection(text);
         let history = self.history.entry(EditorKey::new(scene, target));
         history.observe_content(text, Some(document));
-        if selection.is_empty() && !matches!(format, RichTextFormat::Paragraph(_)) {
+        if selection.is_empty()
+            && !matches!(
+                format,
+                RichTextFormat::Paragraph(_) | RichTextFormat::Link(_)
+            )
+        {
             let Ok(inherited) = document.typing_style_at(selection.start) else {
                 return false;
             };

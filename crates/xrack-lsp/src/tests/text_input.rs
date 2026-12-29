@@ -652,6 +652,10 @@ fn rich_text_marks_and_clipboard_are_scoped_to_rich_surfaces() {
             "selection-monospace",
             "selection-superscript",
             "selection-subscript",
+            "selection-font-family-state",
+            "selection-font-size-state",
+            "selection-text-color-state",
+            "selection-text-background-state",
         ] {
             assert_eq!(
                 reads.iter().any(|i| i["label"] == name
@@ -839,6 +843,9 @@ fn formatted_commands_require_a_writable_styled_owner_and_typed_arguments() {
                 "toggle-superscript",
                 "toggle-subscript",
                 "set-heading-level",
+                "set-link",
+                "remove-link",
+                "duplicate-selection",
                 "set-paragraph-space-before",
                 "set-paragraph-space-after",
                 "set-paragraph-alignment",

@@ -7,6 +7,7 @@ mod export;
 mod images;
 pub use images::{INLINE_OBJECT, InlineImage, StyledImage};
 mod inline;
+mod links;
 mod lists;
 pub(super) use lists::list_numbers;
 pub use lists::{ListItem, ListKind, ListMarker};

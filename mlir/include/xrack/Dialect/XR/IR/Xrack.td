@@ -664,7 +664,7 @@ def XR_GameActionReadOp : XR_ExpressionOp<"game_action_read",
 }
 def XR_TextQueryOp : XR_ExpressionOp<"text_query",
     (ins Variadic<AnyTypeOf<[XR_Length, XR_Int]>>:$inputs, StrAttr:$owner),
-    AnyTypeOf<[XR_Int, XR_Bool, XR_Length, XR_String, XR_StyledText, XR_Bounds2D, XR_CheckState, XR_TextHorizontalAlignment]>,
+    AnyTypeOf<[XR_Int, XR_Bool, XR_Length, XR_String, XR_StyledText, XR_Bounds2D, XR_CheckState, XR_TextHorizontalAlignment, XR_Color]>,
     [MemoryEffects<[MemRead]>]> { let hasVerifier = 1; }
 def XR_Camera2DQueryOp : XR_ExpressionOp<"camera_2d_query",
     (ins Variadic<XR_Point2D>:$inputs, StrAttr:$owner), XR_Point2D,

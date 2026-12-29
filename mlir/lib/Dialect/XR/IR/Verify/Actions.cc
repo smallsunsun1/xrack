@@ -587,7 +587,7 @@ LogicalResult TextCommandOp::verify() {
        method == "set-paragraph-space-after") && args.size() == 1 &&
       isa<LengthType>(args[0].getType()))
     return success();
-  if ((method == "append-text" || method == "set-font-family") &&
+  if ((method == "append-text" || method == "set-font-family" || method == "set-link") &&
       args.size() == 1 && isa<StringType>(args[0].getType()))
     return success();
   if (method == "insert-formatted-text" && args.size() == 1 &&
@@ -607,7 +607,7 @@ LogicalResult TextCommandOp::verify() {
                   "reset-paragraph-alignment",
                   "set-bulleted-list", "set-task-list", "toggle-task",
                   "indent-list", "outdent-list", "clear-list",
-                  "clear-formatting"}, true)
+                  "remove-link", "duplicate-selection", "clear-formatting"}, true)
           .Cases({"select-all", "select-word", "clear-selection", "undo", "redo", "cut", "copy", "paste",
                   "cancel-edit", "clear-text"}, true)
           .Default(false))

@@ -672,3 +672,146 @@ fn inline_image_binding_command_selection_and_replacement_match_both_backends() 
     });
     p.assert_property("icon", Demo::get_icon, StyledText::from_plain_text("Leaf"));
 }
+
+fn change_link(p: &mut Pair, href: &str) {
+    p.aot.update(|ui| ui.invoke_change_link(href.into()));
+    p.interpreter.update(|ui| {
+        ui.invoke("change-link", &[Value::String(href.into())])
+            .unwrap();
+    });
+}
+
+#[test]
+fn formatted_selection_reads_expose_uniform_mixed_and_inherited_typography() {
+    use xrack_runtime::Length;
+    let mut p = make();
+    select(&mut p, 0, 5);
+    p.assert_property("target-link", Demo::get_target_link, "#n".into());
+    p.assert_property("face-state", Demo::get_face_state, CheckState::Unchecked);
+    p.assert_property("selected-size", Demo::get_selected_size, Length(0.));
+    set_family(&mut p, "Georgia");
+    set_size(&mut p, 25.5);
+    command(&mut p, "decorate", |ui| ui.invoke_decorate());
+    command(&mut p, "highlight", |ui| ui.invoke_highlight());
+    p.assert_property("selected-face", Demo::get_selected_face, "Georgia".into());
+    p.assert_property("selected-size", Demo::get_selected_size, Length(25.5));
+    p.assert_property("selected-fg", Demo::get_selected_fg, Color(0xb53326ff));
+    p.assert_property("selected-bg", Demo::get_selected_bg, Color(0xffeb9dff));
+    let check = |p: &Pair, state| {
+        p.assert_property("fg-state", Demo::get_fg_state, state);
+        p.assert_property("bg-state", Demo::get_bg_state, state);
+        p.assert_property("face-state", Demo::get_face_state, state);
+        p.assert_property("size-state", Demo::get_size_state, state);
+    };
+    check(&p, CheckState::Checked);
+    select(&mut p, 7, 1);
+    check(&p, CheckState::PartiallyChecked);
+    p.assert_property("target-link", Demo::get_target_link, String::new());
+    p.assert_property("selected-face", Demo::get_selected_face, String::new());
+    p.assert_property("selected-size", Demo::get_selected_size, Length(0.));
+    p.assert_property("selected-fg", Demo::get_selected_fg, Color(0));
+    select(&mut p, 11, 11);
+    check(&p, CheckState::Unchecked);
+    let before = document(&p);
+    set_family(&mut p, "Arial");
+    set_size(&mut p, 36.);
+    p.assert_property("selected-face", Demo::get_selected_face, "Arial".into());
+    p.assert_property("selected-size", Demo::get_selected_size, Length(36.));
+    assert_eq!(document(&p), before);
+    select(&mut p, 2, 2);
+    p.assert_property("selected-face", Demo::get_selected_face, "Georgia".into());
+    p.assert_property("selected-size", Demo::get_selected_size, Length(25.5));
+}
+
+#[test]
+fn formatted_duplicate_and_edit_partial_link_keep_one_undo_history() {
+    let mut p = make();
+    let original = document(&p);
+    select(&mut p, 4, 1);
+    change_link(&mut p, "#east");
+    p.assert_property("target-link", Demo::get_target_link, "#east".into());
+    let updated = document(&p);
+    assert_eq!(updated.links().len(), 3);
+    assert_eq!(updated.runs(), original.runs());
+    p.assert_property("edits", Demo::get_edits, 0);
+    command(&mut p, "duplicate", |ui| ui.invoke_duplicate());
+    let copy = document(&p);
+    assert_eq!(copy.text(), "Nortorth and South");
+    p.assert_property("selected", Demo::get_selected, "ort".into());
+    p.assert_property("caret", Demo::get_caret, 7);
+    p.assert_property("target-link", Demo::get_target_link, "#east".into());
+    p.assert_property("weight", Demo::get_weight, CheckState::Checked);
+    p.assert_property("edits", Demo::get_edits, 1);
+    command(&mut p, "unlink", |ui| ui.invoke_unlink());
+    p.assert_property("target-link", Demo::get_target_link, String::new());
+    assert_eq!(document(&p).text(), copy.text());
+    undo(&mut p);
+    assert_eq!(document(&p), copy);
+    undo(&mut p);
+    p.assert_property("selected", Demo::get_selected, "ort".into());
+    p.assert_property("caret", Demo::get_caret, 1);
+    assert_eq!(document(&p), updated);
+    undo(&mut p);
+    assert_eq!(document(&p), original);
+    redo(&mut p);
+    redo(&mut p);
+    assert_eq!(document(&p), copy);
+    p.assert_property("caret", Demo::get_caret, 7);
+    change_link(&mut p, "javascript:alert(1)");
+    assert_eq!(document(&p), copy);
+    select(&mut p, 13, 13);
+    command(&mut p, "duplicate", |ui| ui.invoke_duplicate());
+    assert_eq!(document(&p), copy);
+    change_link(&mut p, "https://example.test/south");
+    let linked = document(&p);
+    assert_eq!(
+        &linked.text()[linked.links().last().unwrap().start..],
+        "South"
+    );
+}
+
+#[test]
+fn formatted_duplicate_numbered_lines_and_images_respects_permissions_and_limits() {
+    use xrack_runtime::{ImageAsset, ListMarker, LoadedImage};
+    let mut p = make();
+    let source = StyledText::from_html_with_inline_images(
+        "<ol start='7'><li>Red<img src='p' width='20' alt='leaf'></li><li>Blue</li></ol>",
+        |_| {
+            Ok(ImageAsset::Loaded(
+                LoadedImage::from_rgba8([1, 1], vec![255; 4]).unwrap(),
+            ))
+        },
+    )
+    .unwrap();
+    p.set("note", source.clone(), |ui| ui.set_note(source.clone()));
+    select(&mut p, 0, 7);
+    for (name, on) in [("locked", true), ("locked", false)] {
+        p.set(name, on, |ui| ui.set_locked(on));
+        if on {
+            command(&mut p, "duplicate", |ui| ui.invoke_duplicate());
+            change_link(&mut p, "#blocked");
+            assert_eq!(document(&p), source);
+        }
+    }
+    select(&mut p, 0, 7);
+    p.set("limit", 12_i64, |ui| ui.set_limit(12));
+    command(&mut p, "duplicate", |ui| ui.invoke_duplicate());
+    assert_eq!(document(&p), source);
+    p.assert_property("selected", Demo::get_selected, "Red\u{fffc}\n".into());
+    p.set("limit", 64_i64, |ui| ui.set_limit(64));
+    command(&mut p, "duplicate", |ui| ui.invoke_duplicate());
+    let after = document(&p);
+    assert_eq!(
+        after.plain_text_with_alternatives(),
+        "Redleaf\nRedleaf\nBlue"
+    );
+    assert_eq!(after.inline_images().len(), 2);
+    for (at, n) in [(0, 7), (7, 8), (14, 9)] {
+        assert_eq!(after.list_marker_at(at), Some(ListMarker::Numbered(n)));
+    }
+    p.assert_property("caret", Demo::get_caret, 14);
+    p.assert_property("selected", Demo::get_selected, "Red\u{fffc}\n".into());
+    undo(&mut p);
+    assert_eq!(document(&p), source);
+    p.assert_property("caret", Demo::get_caret, 7);
+}

@@ -1448,6 +1448,7 @@ LogicalResult verification::verifyReferences(ComponentOp component,
                   "set-heading-level",
                   "set-bulleted-list", "set-numbered-list", "set-task-list",
                   "toggle-task", "indent-list", "outdent-list", "clear-list",
+                  "set-link", "remove-link", "duplicate-selection",
                   "insert-formatted-text"}, true)
           .Default(false);
       if (richEdit && !hasWritableStyledContent(target)) {

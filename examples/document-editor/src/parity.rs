@@ -547,3 +547,66 @@ fn formatted_scratchpad_is_a_host_free_two_way_editor_in_both_backends() {
         );
     }
 }
+
+#[test]
+fn formatted_note_link_tools_retain_the_selection_while_editing_the_address() {
+    let _guard = word_meter::register().unwrap();
+    let program = editor_program();
+    for locale in ["zh-CN", "en-US"] {
+        let language = xrack::LocaleContext::default();
+        language.set_locale(locale).unwrap();
+        let compiled = RichPad::new();
+        let interpreted = program.create("RichPad").unwrap();
+        xrack::Component::set_locale_context(&compiled, language.clone());
+        xrack::Component::set_locale_context(&interpreted, language);
+        let size = Size::new(960., 724.);
+        let mut a = UiDriver::headless(compiled, size);
+        let mut b = UiDriver::headless(interpreted, size);
+        let note = a.component().get_note();
+        for id in ["select", "show-links", "link-address-field"] {
+            a.click(id);
+            b.click(id);
+        }
+        a.fill_focused("#field");
+        b.fill_focused("#field");
+        a.click("apply-link-tool");
+        b.click("apply-link-tool");
+        let linked = a.component().get_note();
+        assert_eq!(
+            b.component().get("note").unwrap(),
+            Value::StyledText(linked.clone())
+        );
+        assert_eq!(linked.text(), note.text());
+        assert_eq!(
+            linked.selection_link(0..linked.text().len()),
+            Some("#field")
+        );
+        assert_eq!(linked.runs(), note.runs());
+        assert_eq!(linked.paragraphs(), note.paragraphs());
+        a.click("duplicate-tool");
+        b.click("duplicate-tool");
+        let repeated = a.component().get_note();
+        assert_eq!(
+            b.component().get("note").unwrap(),
+            Value::StyledText(repeated.clone())
+        );
+        assert_eq!(repeated.text(), note.text().repeat(2));
+        assert_eq!(a.component().get_selected(), note.text());
+        a.click("undo");
+        b.click("undo");
+        assert_eq!(a.component().get_note(), linked);
+        a.click("remove-link-tool");
+        b.click("remove-link-tool");
+        assert!(a.component().get_note().links().is_empty());
+        assert_eq!(
+            b.component().get("note").unwrap(),
+            Value::StyledText(a.component().get_note())
+        );
+        a.click("undo");
+        b.click("undo");
+        a.click("undo");
+        b.click("undo");
+        assert_eq!(a.component().get_note(), note);
+        assert_eq!(b.component().get("note").unwrap(), Value::StyledText(note));
+    }
+}

@@ -13601,11 +13601,16 @@ fn typography_commands_and_selection_properties_remain_typed_in_raw_mlir() {
         out property <CheckState> hi <- body.selection-superscript;
         out property <CheckState> lo <- body.selection-subscript;
         out property <int> level <- body.heading-level;
+        out property <string> link <- body.selection-link;
+        out property <length> selected-size <- body.selection-font-size;
+        out property <color> selected-color <- body.selection-text-color;
+        out property <CheckState> bg <- body.selection-text-background-state;
         out property <length> before <- body.paragraph-space-before;
         out property <length> after <- body.paragraph-space-after;
         out property <TextHorizontalAlignment> alignment <- body.paragraph-alignment;
         public function choose(name:string, size:length) {
             body.set-font-family(name); body.set-font-size(size);
+            body.set-link(name); body.remove-link(); body.duplicate-selection();
             body.set-heading-level(2); body.set-paragraph-alignment(TextHorizontalAlignment.center);
             body.set-paragraph-space-before(4px); body.set-paragraph-space-after(12px);
             body.reset-paragraph-alignment();
@@ -13645,6 +13650,12 @@ fn typography_commands_and_selection_properties_remain_typed_in_raw_mlir() {
         }
         for (from, to) in [
             ("set-font-family(name)", "set-font-family(size)"),
+            ("set-link(name)", "set-link(size)"),
+            ("duplicate-selection()", "duplicate-selection(1)"),
+            ("remove-link()", "remove-link(false)"),
+            ("<color> selected-color", "<string> selected-color"),
+            ("<length> selected-size", "<int> selected-size"),
+            ("<CheckState> bg", "<bool> bg"),
             ("set-heading-level(2)", "set-heading-level(true)"),
             (
                 "set-paragraph-space-before(4px)",

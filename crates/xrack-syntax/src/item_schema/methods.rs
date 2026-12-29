@@ -254,6 +254,24 @@ pub(crate) const RICH_TEXT_EDITING: &[BuiltinSignature] = &[
         "Set 0px through 512px of space after each selected paragraph. Wrapped lines keep their natural height."
     ),
     method!(
+        "set-link",
+        ["destination: string"],
+        None,
+        "Link the selection or the word at the caret to an HTTP, HTTPS, mailto or fragment destination. Requires two-way styled-content."
+    ),
+    method!(
+        "remove-link",
+        [],
+        None,
+        "Remove links from the selected text or the word at the caret, keeping the other marks."
+    ),
+    method!(
+        "duplicate-selection",
+        [],
+        None,
+        "Insert an exact formatted copy after the current selection and select the copy. An empty selection is unchanged."
+    ),
+    method!(
         "set-bulleted-list",
         [],
         None,

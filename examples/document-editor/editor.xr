@@ -540,6 +540,19 @@ export component RichPad inherits Window {
     private property <bool> has-selection <- body.selection-start-offset != body.selection-end-offset;
     private property <string> family: "sans-serif";
     private property <bool> list-tools: false;
+    private property <bool> link-tools: false;
+    private property <string> link-address: "";
+    private function edit-link() {
+        root.list-tools = false;
+        root.link-tools = !root.link-tools;
+        root.link-address = body.selection-link;
+    }
+    private function apply-link() {
+        if root.ready && Strings.trim(root.link-address) != "" {
+            body.focus();
+            body.set-link(Strings.trim(root.link-address));
+        }
+    }
     private function use-family(name:string) {
         body.focus();
         if name=="" { body.reset-font-family(); }
@@ -554,6 +567,8 @@ export component RichPad inherits Window {
     Shortcut { sequence: "Primary+B"; enabled <- root.ready && body.has-focus; activated => { body.toggle-bold(); } }
     Shortcut { sequence: "Primary+I"; enabled <- root.ready && body.has-focus; activated => { body.toggle-italic(); } }
     Shortcut { sequence: "Primary+U"; enabled <- root.ready && body.has-focus; activated => { body.toggle-underline(); } }
+    Shortcut { sequence: "Primary+K"; enabled <- root.ready && body.has-focus; activated => { root.edit-link(); } }
+    Shortcut { sequence: "Primary+D"; enabled <- root.ready && root.has-selection && body.has-focus; activated => { body.duplicate-selection(); } }
 
     VerticalLayout {
         padding: 28px; spacing: 16px;
@@ -598,7 +613,7 @@ export component RichPad inherits Window {
                         vertical-alignment: center;
                     }
                     family-picker := ComboBox {
-                        width: 174px; height: 34px; editable: true;
+                        width: 146px; height: 34px; editable: true;
                         current-index: -1;
                         model: ["Georgia", "Arial", "Times New Roman", "Microsoft YaHei", "SimSun", "Noto Sans CJK SC", "serif", "sans-serif"];
                         edit-text <-> root.family;
@@ -609,16 +624,37 @@ export component RichPad inherits Window {
                     }
                     inherit-face := Tool { caption <- @tr("pad-inherit"); available <- root.ready; triggered => { root.family = "sans-serif"; root.use-family(""); } }
                     Rectangle { width: 1px; background: #dfe7e2; }
-                    small-text := Tool { caption <- @tr("pad-size-small"); available <- root.ready; triggered => { body.focus(); body.set-font-size(15px); } }
-                    regular-text := Tool { caption <- @tr("pad-body"); available <- root.ready; triggered => { body.focus(); body.reset-font-size(); } }
-                    large-text := Tool { caption <- @tr("pad-size-large"); available <- root.ready; triggered => { body.focus(); body.set-font-size(24px); } }
-                    title-text := Tool { caption <- @tr("pad-size-title"); available <- root.ready; triggered => { body.focus(); body.set-font-size(32px); } }
+                    small-text := Tool {
+                        caption <- @tr("pad-size-small"); available <- root.ready;
+                        mark <- body.selection-font-size == 15px ? CheckState.checked : CheckState.unchecked;
+                        triggered => { body.focus(); body.set-font-size(15px); }
+                    }
+                    regular-text := Tool {
+                        caption <- @tr("pad-body"); available <- root.ready;
+                        mark <- body.selection-font-size-state == CheckState.unchecked ? CheckState.checked : CheckState.unchecked;
+                        triggered => { body.focus(); body.reset-font-size(); }
+                    }
+                    large-text := Tool {
+                        caption <- @tr("pad-size-large"); available <- root.ready;
+                        mark <- body.selection-font-size == 24px ? CheckState.checked : CheckState.unchecked;
+                        triggered => { body.focus(); body.set-font-size(24px); }
+                    }
+                    title-text := Tool {
+                        caption <- @tr("pad-size-title"); available <- root.ready;
+                        mark <- body.selection-font-size == 32px ? CheckState.checked : CheckState.unchecked;
+                        triggered => { body.focus(); body.set-font-size(32px); }
+                    }
                     Rectangle { horizontal-stretch: 1; }
                     show-lists := Tool {
                         caption <- root.list-tools ? @tr("pad-paragraph-tools") : @tr("pad-list-tools");
                         available <- root.ready;
                         mark <- root.list-tools ? CheckState.checked : CheckState.unchecked;
-                        triggered => { root.list-tools = !root.list-tools; }
+                        triggered => { root.link-tools = false; root.list-tools = !root.list-tools; }
+                    }
+                    show-links := Tool {
+                        caption <- @tr("pad-links"); available <- root.ready;
+                        mark <- root.link-tools ? CheckState.checked : CheckState.unchecked;
+                        triggered => { root.edit-link(); }
                     }
                     Rectangle { width: 1px; background: #dfe7e2; }
                     raised := Tool { caption <- @tr("pad-superscript"); mark <- body.selection-superscript; available <- root.ready; triggered => { body.focus(); body.toggle-superscript(); } }
@@ -701,7 +737,30 @@ export component RichPad inherits Window {
                         color: #145c49; font-size: 14px; vertical-alignment: center; overflow: elide;
                     }
                 }
-                if !root.list-tools: HorizontalLayout {
+                if root.link-tools: HorizontalLayout {
+                    height: 34px; spacing: 8px;
+                    Label { text <- @tr("pad-address"); vertical-alignment: center; color: #34594d; }
+                    link-address-field := LineEdit {
+                        horizontal-stretch: 1; min-width: 80px; preferred-width: 0px;
+                        text <-> root.link-address; placeholder-text <- @tr("pad-link-hint");
+                        accessible-name <- @tr("pad-address");
+                        accepted => { root.apply-link(); }
+                    }
+                    apply-link-tool := Tool {
+                        caption <- @tr("apply"); available <- root.ready && Strings.trim(root.link-address) != "";
+                        triggered => { root.apply-link(); }
+                    }
+                    remove-link-tool := Tool {
+                        caption <- @tr("pad-remove-link");
+                        available <- root.ready && (root.has-selection || body.selection-link != "");
+                        triggered => { body.focus(); body.remove-link(); root.link-address = ""; }
+                    }
+                    duplicate-tool := Tool {
+                        caption <- @tr("pad-duplicate"); available <- root.ready && root.has-selection;
+                        triggered => { body.focus(); body.duplicate-selection(); }
+                    }
+                }
+                if !root.list-tools && !root.link-tools: HorizontalLayout {
                     height: 34px; spacing: 6px;
                     normal-block := Tool {
                         caption <- @tr("pad-paragraph"); available <- root.ready;
@@ -752,7 +811,8 @@ export component RichPad inherits Window {
                         font-size: 14px; color: #145c49; overflow: elide;
                         text <- body.hovered-link != "" ? @tr("link-preview", href: body.hovered-link) :
                             (root.destination != "" ? @tr("demo-target", href: root.destination) :
-                                (root.has-selection ? @tr("pad-selection") : @tr("pad-insertion")));
+                                (body.selection-font-family != "" ? body.selection-font-family :
+                                    (root.has-selection ? @tr("pad-selection") : @tr("pad-insertion"))));
                     }
                     Label {
                         text <- @tr("demo-lines", count: body.line-count);

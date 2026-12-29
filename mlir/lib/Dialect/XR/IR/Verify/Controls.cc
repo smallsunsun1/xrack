@@ -367,7 +367,9 @@ static bool selectionFormatting(llvm::StringRef name) {
   return name == "selection-bold" || name == "selection-italic" ||
          name == "selection-underline" || name == "selection-strikethrough" ||
          name == "selection-monospace" || name == "selection-superscript" ||
-         name == "selection-subscript";
+         name == "selection-subscript" || name == "selection-font-family-state" ||
+         name == "selection-font-size-state" || name == "selection-text-color-state" ||
+         name == "selection-text-background-state";
 }
 
 bool verification::supportsTextQuery(ItemKind kind, llvm::StringRef name) {
@@ -375,6 +377,9 @@ bool verification::supportsTextQuery(ItemKind kind, llvm::StringRef name) {
   bool styled = kind == ItemKind::StyledText;
   bool label = kind == ItemKind::Text || kind == ItemKind::Label;
   if (name == "link-at" || name == "hovered-link" || selectionFormatting(name) ||
+      name == "selection-link" || name == "selection-font-family" ||
+      name == "selection-font-size" || name == "selection-text-color" ||
+      name == "selection-text-background" ||
       name == "paragraph-alignment" || name == "heading-level" ||
       name == "paragraph-space-before" || name == "paragraph-space-after" ||
       name == "list-depth" || name == "list-marker" || name == "task-checked")
@@ -405,6 +410,11 @@ LogicalResult TextQueryOp::verify() {
          isa<LengthType>(type)) ||
         (name == "list-depth" && isa<IntType>(type)) ||
         (name == "list-marker" && isa<StringType>(type)) ||
+        ((name == "selection-link" || name == "selection-font-family") &&
+         isa<StringType>(type)) ||
+        (name == "selection-font-size" && isa<LengthType>(type)) ||
+        ((name == "selection-text-color" || name == "selection-text-background") &&
+         isa<ColorType>(type)) ||
         (name == "task-checked" && isa<BoolType>(type)) ||
         ((name == "content-width" || name == "content-height") && isa<LengthType>(type)) ||
         ((name == "display-text" || name == "preedit-text" || name == "hovered-link") &&

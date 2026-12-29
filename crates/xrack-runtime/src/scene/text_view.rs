@@ -25,7 +25,7 @@ pub struct TextViewLink {
     pub href: Rc<str>,
 }
 
-#[derive(Clone, Copy, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 struct SelectionMarks {
     bold: CheckState,
     italic: CheckState,
@@ -34,12 +34,44 @@ struct SelectionMarks {
     monospace: CheckState,
     superscript: CheckState,
     subscript: CheckState,
+    family: SelectionAttribute<Option<crate::FontFamilyName>>,
+    size: SelectionAttribute<Option<crate::InlineFontSize>>,
+    foreground: SelectionAttribute<Option<crate::Color>>,
+    background: SelectionAttribute<Option<crate::Color>>,
+}
+
+fn explicit_state<T>(attribute: SelectionAttribute<Option<T>>) -> CheckState {
+    match attribute {
+        SelectionAttribute::Mixed => CheckState::PartiallyChecked,
+        SelectionAttribute::Uniform(Some(_)) => CheckState::Checked,
+        _ => CheckState::Unchecked,
+    }
+}
+
+fn uniform<T>(attribute: SelectionAttribute<Option<T>>) -> Option<T> {
+    if let SelectionAttribute::Uniform(value) = attribute {
+        value
+    } else {
+        None
+    }
 }
 
 impl SelectionMarks {
-    fn read(document: &StyledText, range: std::ops::Range<usize>) -> Self {
+    fn read(
+        document: &StyledText,
+        range: std::ops::Range<usize>,
+        typing: Option<crate::TextStyle>,
+    ) -> Self {
         let mut marks = [SelectionAttribute::Empty; 7];
-        document.visit_selected_styles(range, |style| {
+        let mut family = SelectionAttribute::Empty;
+        let mut size = SelectionAttribute::Empty;
+        let mut foreground = SelectionAttribute::Empty;
+        let mut background = SelectionAttribute::Empty;
+        let mut collect = |style: crate::TextStyle| {
+            family.include(style.font_family);
+            size.include(style.font_size);
+            foreground.include(style.color);
+            background.include(style.background);
             let flags = [
                 style.bold,
                 style.italic,
@@ -52,7 +84,12 @@ impl SelectionMarks {
             for (mark, flag) in marks.iter_mut().zip(flags) {
                 mark.include(flag);
             }
-        });
+        };
+        if let Some(style) = typing.filter(|_| range.is_empty()) {
+            collect(style);
+        } else {
+            document.visit_selected_styles(range, collect);
+        }
         let [
             bold,
             italic,
@@ -67,6 +104,10 @@ impl SelectionMarks {
             SelectionAttribute::Mixed => CheckState::PartiallyChecked,
         });
         Self {
+            family,
+            size,
+            foreground,
+            background,
             bold,
             italic,
             underline,
@@ -90,6 +131,7 @@ pub struct TextView {
     map: Property<Option<Rc<dyn TextPositionMap>>>,
     links: Property<Rc<[TextViewLink]>>,
     hovered: Property<Rc<str>>,
+    selected_link: Property<Rc<str>>,
     marks: Property<SelectionMarks>,
     paragraph: Property<crate::ParagraphStyle>,
     list_marker: Property<Option<crate::ListMarker>>,
@@ -189,23 +231,18 @@ impl TextView {
         selection: Option<(&StyledText, std::ops::Range<usize>)>,
         typing: Option<crate::TextStyle>,
     ) {
-        self.marks.set_if_changed(selection.map_or_else(
-            SelectionMarks::default,
-            |(doc, range)| {
-                if let Some(style) = typing.filter(|_| range.is_empty()) {
-                    return SelectionMarks {
-                        bold: style.bold.into(),
-                        italic: style.italic.into(),
-                        underline: style.underline.into(),
-                        monospace: style.monospace.into(),
-                        superscript: (style.baseline == crate::TextBaseline::Superscript).into(),
-                        subscript: (style.baseline == crate::TextBaseline::Subscript).into(),
-                        strikethrough: style.strikethrough.into(),
-                    };
-                }
-                SelectionMarks::read(doc, range)
-            },
-        ));
+        if self.observes(text_query::SELECTION_LINK) {
+            let href = selection
+                .as_ref()
+                .and_then(|(doc, range)| doc.selection_link(range.clone()))
+                .unwrap_or_default();
+            update(&self.selected_link, href);
+        }
+        self.marks.set_if_changed(
+            selection.map_or_else(SelectionMarks::default, |(doc, range)| {
+                SelectionMarks::read(doc, range, typing)
+            }),
+        );
     }
 
     pub fn clear(&self) {
@@ -302,6 +339,36 @@ impl TextView {
     }
     pub fn selection_subscript(&self) -> CheckState {
         self.marks.get(Default::default).subscript
+    }
+
+    pub fn selection_link(&self) -> String {
+        self.selected_link.get(Default::default).to_string()
+    }
+    pub fn selection_font_family(&self) -> String {
+        uniform(self.marks.get(Default::default).family)
+            .map(|v| v.as_str().to_owned())
+            .unwrap_or_default()
+    }
+    pub fn selection_font_size(&self) -> Length {
+        Length(uniform(self.marks.get(Default::default).size).map_or(0., |v| v.pixels().into()))
+    }
+    pub fn selection_text_color(&self) -> crate::Color {
+        uniform(self.marks.get(Default::default).foreground).unwrap_or_default()
+    }
+    pub fn selection_text_background(&self) -> crate::Color {
+        uniform(self.marks.get(Default::default).background).unwrap_or_default()
+    }
+    pub fn selection_font_family_state(&self) -> CheckState {
+        explicit_state(self.marks.get(Default::default).family)
+    }
+    pub fn selection_font_size_state(&self) -> CheckState {
+        explicit_state(self.marks.get(Default::default).size)
+    }
+    pub fn selection_text_color_state(&self) -> CheckState {
+        explicit_state(self.marks.get(Default::default).foreground)
+    }
+    pub fn selection_text_background_state(&self) -> CheckState {
+        explicit_state(self.marks.get(Default::default).background)
     }
 
     pub fn text_length(&self) -> i64 {

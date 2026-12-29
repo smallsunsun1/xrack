@@ -465,6 +465,7 @@ pub enum TextCommand {
 pub enum RichTextCommand {
     Format(crate::RichTextFormat),
     Insert(crate::StyledText),
+    DuplicateSelection,
 }
 
 /// Commands lowered from XR focus and editor methods.
@@ -518,6 +519,9 @@ pub enum FocusCommandMethod {
     IndentList,
     OutdentList,
     ClearList,
+    SetLink,
+    RemoveLink,
+    DuplicateSelection,
     ClearFormatting,
     InsertFormattedText,
 }
@@ -572,6 +576,9 @@ impl FocusCommandMethod {
             "indent-list" => Self::IndentList,
             "outdent-list" => Self::OutdentList,
             "clear-list" => Self::ClearList,
+            "set-link" => Self::SetLink,
+            "remove-link" => Self::RemoveLink,
+            "duplicate-selection" => Self::DuplicateSelection,
             "clear-formatting" => Self::ClearFormatting,
             "insert-formatted-text" => Self::InsertFormattedText,
             _ => return None,
@@ -639,6 +646,9 @@ impl FocusCommandMethod {
                 | Self::IndentList
                 | Self::OutdentList
                 | Self::ClearList
+                | Self::SetLink
+                | Self::RemoveLink
+                | Self::DuplicateSelection
                 | Self::ClearFormatting
                 | Self::InsertFormattedText
         )
@@ -647,6 +657,9 @@ impl FocusCommandMethod {
     pub fn rich_command(self, operand: Option<crate::Value>) -> Option<RichTextCommand> {
         use crate::{DocumentMark, RichTextFormat, Value};
         Some(RichTextCommand::Format(match (self, operand) {
+            (Self::SetLink, Some(Value::String(href))) => RichTextFormat::Link(Some(href)),
+            (Self::RemoveLink, None) => RichTextFormat::Link(None),
+            (Self::DuplicateSelection, None) => return Some(RichTextCommand::DuplicateSelection),
             (Self::ToggleBold, None) => RichTextFormat::Toggle(DocumentMark::Bold),
             (Self::ToggleItalic, None) => RichTextFormat::Toggle(DocumentMark::Italic),
             (Self::ToggleUnderline, None) => RichTextFormat::Toggle(DocumentMark::Underline),

@@ -93,6 +93,27 @@ impl Instance {
                             Value::TextHorizontalAlignment(view.paragraph_alignment())
                         }
                         ("heading-level", []) => Value::Int(view.heading_level()),
+                        ("selection-link", []) => Value::String(view.selection_link()),
+                        ("selection-font-family", []) => {
+                            Value::String(view.selection_font_family())
+                        }
+                        ("selection-font-size", []) => Value::Length(view.selection_font_size()),
+                        ("selection-text-color", []) => Value::Color(view.selection_text_color()),
+                        ("selection-text-background", []) => {
+                            Value::Color(view.selection_text_background())
+                        }
+                        ("selection-font-family-state", []) => {
+                            Value::CheckState(view.selection_font_family_state())
+                        }
+                        ("selection-font-size-state", []) => {
+                            Value::CheckState(view.selection_font_size_state())
+                        }
+                        ("selection-text-color-state", []) => {
+                            Value::CheckState(view.selection_text_color_state())
+                        }
+                        ("selection-text-background-state", []) => {
+                            Value::CheckState(view.selection_text_background_state())
+                        }
                         ("paragraph-space-before", []) => {
                             Value::Length(view.paragraph_space_before())
                         }

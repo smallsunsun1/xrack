@@ -1487,3 +1487,113 @@ fn inline_image_clipboard_uses_only_preloaded_assets_with_matching_plain_offsets
     );
     assert!(parse("AB", "<b>AB</b>").unwrap().runs()[0].style.bold);
 }
+
+#[test]
+fn formatted_link_changes_preserve_reverse_selection_and_cut_only_covered_destinations() {
+    let source=StyledText::from_html_with_inline_images(
+        r##"<p style="margin-bottom:8px"><a href="#old"><b>North</b></a> gate</p><p style="margin-top:4px"><img src="map" alt="Map">岸</p>"##,
+        |_|Ok(pixel())).unwrap();
+    let replace = source.with_link(1..4, Some("#new")).unwrap();
+    assert_eq!(
+        replace
+            .links()
+            .iter()
+            .map(|l| (l.start, l.end, l.href.as_ref()))
+            .collect::<Vec<_>>(),
+        [(0, 1, "#old"), (1, 4, "#new"), (4, 5, "#old")]
+    );
+    assert!(std::ptr::eq(replace.runs(), source.runs()));
+    assert!(std::ptr::eq(replace.paragraphs(), source.paragraphs()));
+    assert!(std::ptr::eq(
+        replace.inline_images(),
+        source.inline_images()
+    ));
+    assert_eq!(replace.selection_link(1..4), Some("#new"));
+    assert_eq!(replace.selection_link(0..4), None);
+    assert_eq!(replace.selection_link(5..5), Some("#old"));
+    assert_eq!(replace.with_link(1..4, None).unwrap().links().len(), 2);
+    assert_eq!(replace.with_link(0..5, Some("#old")).unwrap(), source);
+    let selected = 2..source.text().len();
+    let flat = source
+        .with_link(selected.clone(), Some("https://example.test/map"))
+        .unwrap();
+    assert_eq!(flat.links().len(), 3);
+    assert_eq!(
+        flat.selection_link(selected.clone()),
+        Some("https://example.test/map")
+    );
+    assert!(
+        flat.links()
+            .iter()
+            .all(|link| !flat.text()[link.start..link.end].contains('\n'))
+    );
+    let mut blocks = RichDocument::from_styled_text(source.clone()).unwrap();
+    blocks.select_offsets(selected.end, selected.start).unwrap();
+    blocks
+        .set_selection_link(Some("https://example.test/map"))
+        .unwrap();
+    assert_eq!(blocks.styled_text().unwrap(), flat);
+    assert!(blocks.undo());
+    assert_eq!(blocks.styled_text().unwrap(), source);
+    assert_eq!(
+        blocks.selection_offsets().unwrap(),
+        (selected.end, selected.start)
+    );
+    assert!(blocks.redo());
+    assert_eq!(blocks.styled_text().unwrap(), flat);
+    for bad in [
+        "",
+        "file:///private",
+        "https://a:b@example.test",
+        "javascript:alert(1)",
+        "/bad",
+        "#x\ny",
+        "https://example.test\\local",
+    ] {
+        assert!(blocks.set_selection_link(Some(bad)).is_err());
+        assert_eq!(blocks.styled_text().unwrap(), flat);
+    }
+    assert!(blocks.undo());
+    assert_eq!(blocks.styled_text().unwrap(), source);
+}
+
+#[test]
+fn formatted_link_at_the_caret_handles_complete_words_emoji_and_crlf() {
+    let doc = StyledText::from_plain_text("Red and e\u{301} 👩‍💻\r\nlast");
+    for (at, word) in [
+        (0, "Red"),
+        (3, "Red"),
+        (4, "and"),
+        (8, "e\u{301}"),
+        (12, "👩‍💻"),
+        (doc.text().len(), "last"),
+    ] {
+        let linked = doc.with_link(at..at, Some("#x")).unwrap();
+        let item = &linked.links()[0];
+        assert_eq!(&doc.text()[item.start..item.end], word);
+        assert_eq!(linked.with_link(at..at, None).unwrap(), doc);
+    }
+    assert!(doc.with_link(9..9, Some("#n")).is_err());
+    let gap = StyledText::from_plain_text(" \n ");
+    assert_eq!(gap.with_link(1..1, Some("#n")).unwrap(), gap);
+    let doc = StyledText::from_plain_text("ab\r\ncd");
+    let changed = doc
+        .with_link(1..5, Some("mailto:docs@example.test"))
+        .unwrap();
+    assert_eq!(
+        changed
+            .links()
+            .iter()
+            .map(|l| (l.start, l.end))
+            .collect::<Vec<_>>(),
+        [(1, 2), (4, 5)]
+    );
+    let long = StyledText::from_plain_text("a\n".repeat(2000));
+    assert!(
+        long.with_link(
+            0..long.text().len(),
+            Some(&format!("#{}", "long".repeat(140)))
+        )
+        .is_err()
+    );
+}

@@ -255,6 +255,15 @@ export component FormattedEditorDemo inherits Window {
     out property <length> before-space <- field.paragraph-space-before;
     out property <length> after-space <- field.paragraph-space-after;
     out property <int> mirror-level <- mirror.heading-level;
+    out property <string> target-link <- field.selection-link;
+    out property <string> selected-face <- field.selection-font-family;
+    out property <length> selected-size <- field.selection-font-size;
+    out property <color> selected-fg <- field.selection-text-color;
+    out property <color> selected-bg <- field.selection-text-background;
+    out property <CheckState> face-state <- field.selection-font-family-state;
+    out property <CheckState> size-state <- field.selection-font-size-state;
+    out property <CheckState> fg-state <- field.selection-text-color-state;
+    out property <CheckState> bg-state <- field.selection-text-background-state;
     out property <int> depth <- field.list-depth;
     out property <string> marker <- field.list-marker;
     out property <bool> completed <- field.task-checked;
@@ -294,6 +303,9 @@ export component FormattedEditorDemo inherits Window {
     public function bullets() {field.set-bulleted-list();}
     public function numbers(start:int) {field.set-numbered-list(start);}
     public function make-tasks() {field.set-task-list();}
+    public function change-link(value:string) { field.set-link(value); }
+    public function unlink() { field.remove-link(); }
+    public function duplicate() { field.duplicate-selection(); }
     public function check-task() {field.toggle-task();}
     public function indent() {field.indent-list();}
     public function outdent() {field.outdent-list();}

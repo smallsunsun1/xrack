@@ -14,8 +14,9 @@ pub enum DocumentMark {
 
 /// A selection can cover plain text, formatted runs and multiple paragraphs.
 /// Empty ranges and paragraph separators alone have no formatting.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SelectionAttribute<T> {
+    #[default]
     Empty,
     Uniform(T),
     Mixed,
