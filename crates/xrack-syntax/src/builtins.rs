@@ -2801,6 +2801,21 @@ operations!(ColorFunction {
 });
 
 impl StringFunction {
+    /// Size the interpreter's borrowed and owned argument slots from the
+    /// same signatures as type checking, completions and reference help.
+    pub const MAX_PARAMETERS: usize = {
+        let mut largest = 0;
+        let mut index = 0;
+        while index < FUNCTIONS.len() {
+            let f = &FUNCTIONS[index];
+            if matches!(f.kind, FunctionKind::String(_)) && f.parameters.len() > largest {
+                largest = f.parameters.len();
+            }
+            index += 1;
+        }
+        largest
+    };
+
     pub const fn result(self) -> crate::ast::Type {
         use crate::ast::Type;
         match self {

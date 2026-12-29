@@ -81,9 +81,10 @@ impl Instance {
         inputs: &[Expr],
         args: &[Value],
     ) -> Result<Value> {
-        let mut owned = [None, None, None];
-        let mut shared = [None, None, None];
-        let mut refs = [&Value::Bool(false); 3];
+        const N: usize = xrack_syntax::builtins::StringFunction::MAX_PARAMETERS;
+        let mut owned = [const { None }; N];
+        let mut shared = [const { None }; N];
+        let mut refs = [&Value::Bool(false); N];
         if inputs.len() > refs.len() {
             return Err(evaluation("invalid string function arity"));
         }
