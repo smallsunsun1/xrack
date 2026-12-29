@@ -171,7 +171,9 @@ impl FocusObservers {
                         &text[range.clone()]
                     };
                     handle.publish_text_selection(editor.caret(text), range, selected);
-                    handle.publish_text_commands(Default::default());
+                    if node.editable_styled_text().is_none() || !active {
+                        handle.publish_text_commands(Default::default());
+                    }
                 } else {
                     handle.clear_text_state();
                 }
@@ -232,6 +234,35 @@ impl FocusObservers {
 
     #[doc(hidden)]
     pub fn sync_text_editor(&self, input: &Interaction, scene: &Node) {
+        // A focusable toolbar can observe can-undo/can-copy while the editor
+        // retains its selection. Revalidate against the live owner every time.
+        for selection in &input.retained_selections {
+            let source = &selection.source;
+            if source.document.is_none() {
+                continue;
+            }
+            let Some(handle) = source
+                .handle()
+                .filter(|handle| handle.observes_text_commands())
+            else {
+                continue;
+            };
+            let commands = source
+                .target
+                .node_in(scene)
+                .filter(|node| self.active && source.matches(node))
+                .map(|node| {
+                    input.text_command_availability(
+                        scene,
+                        &source.target,
+                        node,
+                        &source.text,
+                        !selection.editor.selection(&source.text).is_empty(),
+                    )
+                })
+                .unwrap_or_default();
+            handle.publish_text_commands(commands);
+        }
         let Some(entry) = self.entries.iter().find(|entry| entry.direct) else {
             return;
         };

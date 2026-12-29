@@ -201,3 +201,35 @@ fn formatted_edits_respect_focus_permissions_limits_and_external_style_changes()
     command(&mut p, "bold", |ui| ui.invoke_bold());
     assert!(document(&p).runs().is_empty());
 }
+
+#[test]
+fn formatted_persistent_history_survives_keyboard_toolbar_focus_but_not_a_new_owner() {
+    let mut p = make();
+    p.set("persistent", true, |ui| ui.set_persistent(true));
+    let source = document(&p);
+    select(&mut p, 5, 0);
+    insert(&mut p, "<u>北</u>");
+    p.assert_property("caret", Demo::get_caret, 3);
+    command(&mut p, "focus-toolbar", |ui| ui.invoke_focus_toolbar());
+    assert_eq!(p.aot.focused(), Some("strong"));
+    assert_eq!(p.interpreter.focused(), Some("strong"));
+    p.assert_property("back", Demo::get_back, true);
+    p.assert_property("caret", Demo::get_caret, 3);
+    command(&mut p, "resume-undo", |ui| ui.invoke_resume_undo());
+    p.assert_property("note", Demo::get_note, source.clone());
+    p.assert_property("caret", Demo::get_caret, 0);
+    p.assert_property("selected", Demo::get_selected, "North".into());
+    command(&mut p, "focus-toolbar", |ui| ui.invoke_focus_toolbar());
+    p.assert_property("forward", Demo::get_forward, true);
+    p.set("locked", true, |ui| ui.set_locked(true));
+    p.assert_property("forward", Demo::get_forward, false);
+    p.set("locked", false, |ui| ui.set_locked(false));
+    p.assert_property("forward", Demo::get_forward, true);
+    let plain = StyledText::from_plain_text(source.text());
+    p.set("note", plain.clone(), |ui| ui.set_note(plain.clone()));
+    p.assert_property("forward", Demo::get_forward, false);
+    p.assert_property("selected", Demo::get_selected, String::new());
+    command(&mut p, "resume", |ui| ui.invoke_resume());
+    redo(&mut p);
+    p.assert_property("note", Demo::get_note, plain);
+}

@@ -1417,6 +1417,7 @@ struct PersistentEditor {
     target: Target,
     focus: Option<xrack_runtime::FocusTarget>,
     text: String,
+    document: Option<xrack_runtime::StyledText>,
     password: bool,
 }
 
@@ -1428,6 +1429,7 @@ impl PersistentEditor {
             target,
             focus: node.focus_target().cloned(),
             text: text_input_value(node).to_owned(),
+            document: node.editable_styled_text().cloned(),
             password: node.is_password(),
         }
     }
@@ -1449,6 +1451,7 @@ impl PersistentEditor {
             && (is_text_input(node.kind) || combo_editable(node) || node.selectable_styled_text())
             && self.focus.as_ref() == node.focus_target()
             && node.is_password() == self.password
+            && self.document.as_ref() == node.editable_styled_text()
             && text_input_value(node) == self.text
     }
 }

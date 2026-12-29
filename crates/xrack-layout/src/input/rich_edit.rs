@@ -186,6 +186,9 @@ impl Interaction {
             state,
         );
         history.push_content(next, record, Group::Atomic, now, Some(&updated));
+        if let Some(source) = &mut self.persistent_editor {
+            source.document = Some(updated);
+        }
         true
     }
 }

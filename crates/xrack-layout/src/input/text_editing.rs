@@ -88,7 +88,9 @@ impl Interaction {
         };
         let Some(editor) = old else { return };
         let state = editor.selection_state(&source.text);
-        if state.collapsed() {
+        // A rich toolbar may take keyboard or accessibility focus between
+        // commands, including at a collapsed caret after a paste.
+        if state.collapsed() && source.document.is_none() {
             return;
         }
         let mut saved = TextEdit::default();
@@ -102,7 +104,9 @@ impl Interaction {
                 &source.text[range.clone()]
             };
             handle.publish_text_selection(saved.caret(&source.text), range, text);
-            handle.publish_text_commands(Default::default());
+            if source.document.is_none() {
+                handle.publish_text_commands(Default::default());
+            }
         }
         self.retained_selections.push(RetainedSelection {
             source,
@@ -440,6 +444,7 @@ impl Interaction {
             self.dismissed_combo_draft = None;
             if let Some(source) = &mut self.persistent_editor {
                 source.text.clone_from(&next);
+                source.document.clone_from(&updated);
             }
             if matches!(item_paint(node), ItemPaint::SearchEntry) {
                 self.search_query = (!next.is_empty()).then(|| next.clone());
@@ -595,6 +600,7 @@ impl Interaction {
             .restore_selection(&next, selection);
         if let Some(source) = &mut self.persistent_editor {
             source.text.clone_from(&next);
+            source.document.clone_from(&restored);
         }
         if matches!(item_paint(node), ItemPaint::SearchEntry) {
             self.search_query = (!next.is_empty()).then(|| next.clone());

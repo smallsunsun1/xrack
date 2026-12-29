@@ -233,6 +233,7 @@ export component FormattedEditorDemo inherits Window {
     in property <bool> locked: false;
     in property <bool> blocked: false;
     in property <bool> rich-paste: true;
+    in property <bool> persistent: false;
     in property <int> limit: 2048;
     out property <int> edits: 0;
     out property <string> last: "";
@@ -261,11 +262,15 @@ export component FormattedEditorDemo inherits Window {
     public function undo-edit() { field.undo(); }
     public function redo-edit() { field.redo(); }
     public function other-edit() { other.focus(); other.select-all(); other.toggle-italic(); }
+    public function resume() { field.focus(); }
+    public function resume-undo() { field.focus(); field.undo(); }
+    public function focus-toolbar() { strong.focus(); }
     field := TextArea {
         x: 16px; y: 12px; width: 360px; height: 108px;
         padding: 6px; font-size: 16px;
         styled-content <-> root.note;
         copy-with-formatting: true; paste-with-formatting <- root.rich-paste;
+        persistent-selection <- root.persistent;
         read-only <- root.locked; enabled <- !root.blocked;
         document-revision <- root.revision;
         maximum-length <- root.limit;

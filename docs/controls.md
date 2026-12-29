@@ -331,6 +331,8 @@ Formatting commands act on the focused, enabled, writable editor. They leave the
 
 At a caret, mark, foreground and highlight commands set the style for subsequent input, including IME preedit. Moving the caret or explicitly selecting text clears that override. Undo and redo restore the text, styles, links and selection together. Replacing the bound value externally invalidates incompatible history even if the text is identical. Use the bound property for style changes. The `edited(value)` event reports changes to the committed string only.
 
+For a toolbar that can take keyboard or accessibility focus, set `persistent-selection: true` on the writable styled editor and call `body.focus()` before the action. The editor retains the selected range or insertion caret, and `can-undo`, `can-redo` and clipboard availability remain tied to that same document. Replacing it, changing its revision or removing the editor invalidates the retained state.
+
 The [rich notes example](../examples/document-editor/README.md#rich-notes) includes toolbar commands, shortcuts and formatted paste. The HTML subset accepts `color` and `background-color` on `span` with six-digit RGB values. Rust callers can apply `RichTextFormat::Background` to a `StyledText` range or call `RichDocument::set_text_background` on an existing document selection.
 
 ### Editing text with a separate model
