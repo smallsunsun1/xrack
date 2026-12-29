@@ -431,6 +431,80 @@ fn reconstruction_preserves_hdr_bloom_and_focus_on_explicit_requests() -> Result
 }
 
 #[test]
+#[ignore = "requires a graphics adapter for simultaneous viewport reconstruction"]
+fn render_feature_reconstruction_keeps_view_histories_independent() -> Result<()> {
+    use crate::{RenderFeature, RenderQuality, register_render_feature};
+    let mut renderer = setup()?;
+    renderer.set_render_quality(RenderQuality::Native);
+    let _top = register_render_feature(
+        "quality/top",
+        RenderFeature::temporal_reconstruction(RenderQuality::Balanced),
+    )?;
+    let _bottom = register_render_feature(
+        "quality/bottom",
+        RenderFeature::temporal_reconstruction(RenderQuality::Quality),
+    )?;
+    let mut root = scene(256, false);
+    let top = &mut root.children[0];
+    top.set_property("width", Length(1280.).into());
+    top.set_property("height", Length(720.).into());
+    top.set_property(
+        "scene-tone-map",
+        Value::SceneToneMap(xrack_runtime::SceneToneMap::None),
+    );
+    top.set_property("ray-tracing", Value::Bool(false));
+    top.set_property(
+        "render-extensions",
+        Value::StringList(vec!["quality/top".into()]),
+    );
+    let mut bottom = top.clone();
+    bottom.set_property("y", Length(720.).into());
+    bottom.set_property("camera-yaw", Value::Float(36.));
+    bottom.set_property("scene-background", Value::Color(Color(0x481a59ff)));
+    bottom.set_property(
+        "render-extensions",
+        Value::StringList(vec!["quality/bottom".into()]),
+    );
+    root.children.push(bottom);
+    let input = Interaction::default();
+    let draw = |renderer: &mut Renderer, root: &Node, count, reused| -> Result<()> {
+        let before = renderer.scene_draw_stats();
+        let image = renderer.snapshot(root, 1280, 1440, 1., &input)?;
+        let after = renderer.scene_draw_stats();
+        assert_eq!(
+            after.reconstructed_frames - before.reconstructed_frames,
+            count
+        );
+        assert_eq!(after.history_frames - before.history_frames, reused);
+        assert_eq!(
+            after.motion_reconstruction_frames - before.motion_reconstruction_frames,
+            reused
+        );
+        let (first, second) = image.rgba.split_at(1280 * 720 * 4);
+        assert_ne!(&first[..4], &second[..4]);
+        Ok(())
+    };
+    draw(&mut renderer, &root, 2, 0)?;
+    draw(&mut renderer, &root, 2, 2)?;
+    let both = renderer.scene3d.reconstruction.history_bytes();
+    assert!(both >= (960 * 540 + 1088 * 612) * 16);
+    assert!(renderer.frame_cache_usage().viewport_bytes >= both);
+    root.children[0].set_property("camera-yaw", Value::Float(64.));
+    draw(&mut renderer, &root, 2, 1)?;
+    root.children[1].set_property("scene-effect-history-revision", Value::Int(7));
+    draw(&mut renderer, &root, 2, 1)?;
+    root.children[0].set_property("visible", Value::Bool(false));
+    draw(&mut renderer, &root, 1, 1)?;
+    assert!(renderer.scene3d.reconstruction.history_bytes() < both);
+    root.children[0].set_property("visible", Value::Bool(true));
+    draw(&mut renderer, &root, 2, 1)?;
+    renderer.scene3d.reconstruction.finish(false);
+    assert_eq!(renderer.scene3d.reconstruction.history_bytes(), 0);
+    draw(&mut renderer, &root, 2, 0)?;
+    Ok(())
+}
+
+#[test]
 fn reconstruction_uses_motion_and_discards_old_depth_on_cuts_and_preset_changes() -> Result<()> {
     use crate::RenderQuality;
     let mut renderer = setup()?;

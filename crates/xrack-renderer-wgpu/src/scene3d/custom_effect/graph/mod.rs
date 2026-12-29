@@ -420,6 +420,9 @@ impl Effects {
     ) -> Option<Frame> {
         // Opt in only registered, validated image graphs. Existing authored
         // effects keep their default path and explicit overrides still win.
+        if list.compiled.is_some() {
+            return None;
+        }
         let backend = self
             .graph
             .backend
@@ -493,7 +496,7 @@ impl Effects {
                 let program = effect_program(
                     &mut self.pipelines,
                     ctx.device,
-                    p.source,
+                    ShaderInput::Authored(p.source),
                     (DepthInput::None, false),
                     (count, 0, ShaderTextureKinds::PLANAR),
                     texture.1,

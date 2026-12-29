@@ -3,7 +3,6 @@
 use super::*;
 use crate::scene3d::xrs_profile;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use crate::viewport_gpu_timing::profile::{Meter, Probe};
 use xrg_plans::graph::{
@@ -79,34 +78,7 @@ impl Joined {
             &data,
             wgpu::BufferUsages::UNIFORM,
         );
-        let bindings = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("XRS neighborhood inputs"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(source),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: uniform.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&dest.view),
-                },
-            ],
-        });
-        let mut pass = crate::viewport_gpu_timing::compute_pass(
-            ctx.encoder,
-            &wgpu::ComputePassDescriptor {
-                label: Some("XRS neighborhood"),
-                timestamp_writes: None,
-            },
-        );
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &bindings, &[]);
-        pass.dispatch_workgroups(w.div_ceil(group[0]), h.div_ceil(group[1]), 1);
+        dispatch_neighborhood(ctx, pipeline, *group, source, dest, &uniform);
         true
     }
 }
@@ -117,22 +89,7 @@ fn compute(
     group: [u32; 2],
     shared_bytes: u32,
 ) -> Result<KernelProgram, String> {
-    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("XRS neighborhood"),
-        source: wgpu::ShaderSource::Naga(Cow::Owned(module)),
-    });
-    let pipeline = device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("XRS neighborhood"),
-        layout: None,
-        module: &shader,
-        entry_point: Some("xrs_neighborhood"),
-        compilation_options: Default::default(),
-        cache: None,
-    });
-    if let Some(error) = pollster::block_on(scope.pop()) {
-        return Err(error.to_string());
-    }
+    let pipeline = neighborhood_pipeline(device, wgpu::ShaderSource::Naga(Cow::Owned(module)))?;
     Ok(KernelProgram::Dispatch {
         pipeline,
         group,
@@ -210,6 +167,28 @@ fn link_variant(
     let mut keys = passes.to_vec();
     let prefixes = fanout(&mut keys, parts);
     let mut eligible: Vec<_> = parts.iter().map(Option::is_some).collect();
+    // One phase for the incoming image, then one for every spatial read.
+    // Keep the per-tile window budget independent of the point batch size.
+    let mut windows = 0;
+    for (i, part) in parts.iter().enumerate() {
+        if i == 0
+            || keys[i].inputs.as_slice() != [i - 1]
+            || keys[i].desc.storage != keys[i - 1].desc.storage
+        {
+            windows = usize::from(prefixes[i].is_some());
+        }
+        if let Some(part) = part {
+            if windows == 0 || part.offsets().len() > 1 {
+                windows += 1;
+            }
+            if windows > 8 {
+                eligible[i] = false;
+                windows = 0;
+            }
+        } else {
+            windows = 0;
+        }
+    }
     if shallow {
         // Do not recursively expand a multi-stencil region in the raster
         // candidate. Keep the last neighborhood and its pointwise tail.

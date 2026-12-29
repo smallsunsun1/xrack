@@ -1,5 +1,5 @@
-//! Optional reconstruction for one large, opaque game view. The two
-//! reduced linear targets exchange roles only after successful submission.
+//! Each eligible viewport owns a pair of reduced linear targets. They
+//! exchange roles only after successful submission of the complete frame.
 use super::motion::{MotionHistory, MotionInputs};
 use super::{
     COLOR_FORMAT, CaptureRegion, HDR_FORMAT, SceneCamera,
@@ -106,30 +106,53 @@ impl Feedback {
     }
 }
 struct History {
-    key: ViewKey,
     groups: crate::render_feature::NativeGroups,
+    vendor: bool,
     revision: i64,
     camera: SceneCamera,
     size: [u32; 2],
     region: CaptureRegion,
     offset: [f32; 2],
 }
+
+struct ViewState {
+    key: ViewKey,
+    active: bool,
+    index: usize,
+    motion: Option<Rc<RefCell<MotionHistory>>>,
+    targets: Option<([u32; 2], [wgpu::TextureView; 2])>,
+    previous: Option<History>,
+    pending: Option<History>,
+}
+
+impl ViewState {
+    fn new(owner: Owner<'_>) -> Self {
+        Self {
+            key: ViewKey::new(owner),
+            active: false,
+            index: 0,
+            motion: None,
+            targets: None,
+            previous: None,
+            pending: None,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Reconstruction {
     initialized: bool,
     upscaler: super::upscaler::Upscaler,
     quality: Option<RenderQuality>,
-    motion: Option<Rc<RefCell<MotionHistory>>>,
     scale: u32,
     feedback: Option<Feedback>,
     requested: bool,
-    index: usize,
-    targets: Option<([u32; 2], [wgpu::TextureView; 2])>,
-    previous: Option<History>,
-    pending: Option<History>,
+    vendor_claimed: bool,
+    views: Vec<ViewState>,
     programs: [Option<Program>; 4],
 }
 pub(super) struct Plan {
+    slot: usize,
     pub vendor: bool,
     pub linear_output: bool,
     pub size: [u32; 2],
@@ -265,19 +288,46 @@ impl Reconstruction {
             stats.scale_presentations = controller.receipts;
         }
         self.requested = false;
-        self.pending = None;
+        self.vendor_claimed = false;
+        // An abandoned recording may already have changed its motion buffers.
+        self.views.retain(|v| !v.active);
         self.upscaler.prefix = None;
     }
     pub(super) fn finish(&mut self, ok: bool) {
-        if !ok || self.pending.is_none() {
-            self.previous = None;
-            self.pending = None;
-            self.targets = None;
-            self.motion = None;
-        } else {
-            self.previous = self.pending.take();
-            self.index ^= 1;
+        if !ok {
+            self.requested = false;
+            self.views.clear();
+            return;
         }
+        // A view missed in this submission must restart with a fresh history.
+        self.views.retain_mut(|v| {
+            let Some(pending) = v.pending.take() else {
+                return false;
+            };
+            v.previous = Some(pending);
+            v.active = false;
+            v.index ^= 1;
+            true
+        });
+    }
+
+    pub(crate) fn history_bytes(&self) -> u64 {
+        self.views
+            .iter()
+            .map(|view| {
+                let color = view
+                    .targets
+                    .iter()
+                    .flat_map(|(_, pair)| pair)
+                    .map(|t| super::resource_statistics::texture_bytes(t.texture()))
+                    .sum::<u64>();
+                let motion = view
+                    .motion
+                    .as_ref()
+                    .map_or(0, |m| m.borrow().tracked_bytes());
+                color.saturating_add(motion)
+            })
+            .sum()
     }
     fn view_scale(&self, quality: Option<RenderQuality>) -> u32 {
         match quality {
@@ -287,7 +337,7 @@ impl Reconstruction {
         }
     }
     pub(super) fn enabled_for(&self, quality: Option<RenderQuality>) -> bool {
-        self.view_scale(quality) != 0 && !self.requested
+        self.view_scale(quality) != 0
     }
     pub(super) fn allows_postprocessing(&self) -> bool {
         self.upscaler.allow_postprocessing
@@ -304,16 +354,36 @@ impl Reconstruction {
         if !self.enabled_for(groups.reconstruction) || size[0] < 1280 || size[1] < 720 {
             return None;
         }
-        self.requested = true;
+        self.requested |= matches!(groups.reconstruction, None | Some(RenderQuality::Auto));
         let scale = self.view_scale(groups.reconstruction);
         if scale == 100 {
             return None;
         }
-        let vendor = self.upscaler.available()
+        let slot = self
+            .views
+            .iter()
+            .position(|v| v.key.matches(owner))
+            .unwrap_or_else(|| {
+                self.views.push(ViewState::new(owner));
+                self.views.len() - 1
+            });
+        // Repeated recording of one owner must never overwrite its pending pair.
+        if self.views[slot].active {
+            return None;
+        }
+        // The optional native bridge can splice one prefix per submission.
+        // Other views always have an independent portable reconstruction path.
+        let vendor = !self.vendor_claimed
+            && self.upscaler.available()
             && region == CaptureRegion::Full
             && groups
                 .reconstruction
                 .is_none_or(|q| q == RenderQuality::Auto || q == self.quality());
+        self.vendor_claimed |= vendor;
+        let quality = groups
+            .reconstruction
+            .filter(|q| *q != RenderQuality::Auto)
+            .unwrap_or_else(|| self.quality());
         let raster = size.map(|n| {
             if vendor {
                 self.upscaler.vendor_raster(n)
@@ -321,23 +391,25 @@ impl Reconstruction {
                 (n * scale / 100).max(1)
             }
         });
-        let offset = if self.index == 0 {
+        let view = &mut self.views[slot];
+        view.active = true;
+        let offset = if view.index == 0 {
             [-0.25, 0.25]
         } else {
             [0.25, -0.25]
         };
-        let previous = self
+        let previous = view
             .previous
             .as_ref()
             .filter(|h| {
-                h.key.matches(owner)
+                h.vendor == vendor
                     && h.groups == groups
                     && h.revision == owner.revision
                     && h.size == size
                     && h.region == region
             })
             .filter(|_| {
-                self.targets
+                view.targets
                     .as_ref()
                     .is_some_and(|(extent, _)| *extent == raster)
             })
@@ -351,18 +423,15 @@ impl Reconstruction {
                 ])
             });
         if previous.is_none() {
-            self.motion = None;
+            view.motion = None;
         }
-        let quality = groups
-            .reconstruction
-            .filter(|q| *q != RenderQuality::Auto)
-            .unwrap_or_else(|| self.quality());
         let motion = (vendor || quality.motion()).then(|| {
-            self.motion
+            view.motion
                 .get_or_insert_with(|| Rc::new(RefCell::new(MotionHistory::tracking_depth())))
                 .clone()
         });
         Some(Plan {
+            slot,
             vendor,
             linear_output,
             motion,
@@ -370,7 +439,7 @@ impl Reconstruction {
             offset,
             previous,
             history: History {
-                key: ViewKey::new(owner),
+                vendor,
                 groups,
                 revision: owner.revision,
                 camera,
@@ -381,14 +450,15 @@ impl Reconstruction {
         })
     }
     pub(super) fn target(&mut self, device: &wgpu::Device, plan: &Plan) -> wgpu::TextureView {
-        if self
+        let view = &mut self.views[plan.slot];
+        if view
             .targets
             .as_ref()
             .is_some_and(|(size, _)| *size != plan.size)
         {
-            self.targets = None;
+            view.targets = None;
         }
-        let (_, targets) = self.targets.get_or_insert_with(|| {
+        let (_, targets) = view.targets.get_or_insert_with(|| {
             (
                 plan.size,
                 std::array::from_fn(|_| {
@@ -401,7 +471,7 @@ impl Reconstruction {
                 }),
             )
         });
-        targets[self.index].clone()
+        targets[view.index].clone()
     }
     pub(crate) fn take_prefix(&mut self) -> Option<Box<[wgpu::CommandBuffer; 2]>> {
         self.upscaler.prefix.take()
@@ -428,7 +498,8 @@ impl Reconstruction {
     ) -> bool {
         self.upscaler.used = false;
         self.upscaler.used_rr = false;
-        let Some((_, targets)) = &self.targets else {
+        let view = &mut self.views[plan.slot];
+        let Some((_, targets)) = &view.targets else {
             return false;
         };
         let vendor_history = plan.previous.is_some()
@@ -439,7 +510,7 @@ impl Reconstruction {
         {
             self.upscaler.resolve(
                 ctx,
-                &targets[self.index],
+                &targets[view.index],
                 &m.vectors,
                 depth,
                 plan.offset,
@@ -485,15 +556,15 @@ impl Reconstruction {
             wgpu::BufferUsages::UNIFORM,
         );
         let history = if use_history {
-            self.index ^ 1
+            view.index ^ 1
         } else {
-            self.index
+            view.index
         };
         let entries = [
             wgpu::BindGroupEntry {
                 binding: 0,
                 resource: wgpu::BindingResource::TextureView(
-                    enhanced.as_ref().unwrap_or(&targets[self.index]),
+                    enhanced.as_ref().unwrap_or(&targets[view.index]),
                 ),
             },
             wgpu::BindGroupEntry {
@@ -551,7 +622,10 @@ impl Reconstruction {
             pass.draw(0..3, 0..1);
         }
         let reused = use_history || (enhanced.is_some() && vendor_history);
-        self.pending = Some(plan.history);
+        view.pending = Some(History {
+            vendor: enhanced.is_some(),
+            ..plan.history
+        });
         reused
     }
 }

@@ -26,6 +26,7 @@ rust_binary(
         ":xrg_plans",
         "//crates/xrack-core:xrack_core",
         "@crates//:clap",
+        "@crates//:serde_json",
     ],
 )
 

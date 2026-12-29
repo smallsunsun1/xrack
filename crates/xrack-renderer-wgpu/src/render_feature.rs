@@ -123,6 +123,7 @@ pub struct RenderFeature(Kind);
 #[derive(Clone, Debug)]
 enum Kind {
     Images(Arc<Chain>),
+    Compiled(Arc<Chain>, CompiledEffects),
     Shadows(bool),
     AmbientOcclusion(bool),
     GlobalIllumination(bool),
@@ -135,6 +136,20 @@ enum Kind {
         path: TrianglePath,
         depth_prepass: bool,
     },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct CompiledEffects {
+    pub runs: Arc<[CompiledRun]>,
+    pub metal: bool,
+}
+
+#[derive(Debug)]
+pub(crate) struct CompiledRun {
+    pub first: usize,
+    pub count: usize,
+    pub wgsl: Arc<str>,
+    pub group: Option<[u32; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -165,7 +180,7 @@ impl NativeGroups {
                 path,
                 depth_prepass,
             } => self.geometry = Some((path, depth_prepass)),
-            Kind::Images(_) => {}
+            Kind::Images(_) | Kind::Compiled(_, _) => {}
         }
     }
 
@@ -271,9 +286,208 @@ impl RenderFeature {
 
     pub(crate) fn image_chain(&self) -> Option<&Arc<Chain>> {
         match &self.0 {
-            Kind::Images(chain) => Some(chain),
+            Kind::Images(chain) | Kind::Compiled(chain, _) => Some(chain),
             _ => None,
         }
+    }
+
+    pub(crate) fn compiled(&self) -> Option<&CompiledEffects> {
+        match &self.0 {
+            Kind::Compiled(_, program) => Some(program),
+            _ => None,
+        }
+    }
+
+    // The package and the fallback must describe exactly the same uniform slice.
+    fn compiled_run(
+        source: &str,
+        first: usize,
+        count: usize,
+        compute: bool,
+    ) -> Result<CompiledRun, String> {
+        use wgpu::naga::{ShaderStage, TypeInner};
+        if !(2..=(16384 - 48) / 16).contains(&count) {
+            return Err("invalid compiled effect uniform count".into());
+        }
+        let module =
+            wgpu::naga::front::wgsl::parse_str(source).map_err(|e| e.emit_to_string(source))?;
+        // The portable store path uses quantizeToF16 for RGBA16Float writes.
+        // This operation takes and returns f32, including on devices that
+        // do not expose native f16 arithmetic to authored shaders.
+        let info = wgpu::naga::valid::Validator::new(
+            wgpu::naga::valid::ValidationFlags::all(),
+            wgpu::naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32,
+        )
+        .validate(&module)
+        .map_err(|e| e.emit_to_string(source))?;
+        let raster = [
+            (ShaderStage::Vertex, "xr_effect_vertex"),
+            (ShaderStage::Fragment, "xr_effect_fragment"),
+        ];
+        let compute_entry = [(ShaderStage::Compute, "xrs_neighborhood")];
+        let entries = if compute {
+            &compute_entry[..]
+        } else {
+            &raster[..]
+        };
+        if module.entry_points.len() != entries.len()
+            || !entries.iter().all(|&(stage, name)| {
+                module
+                    .entry_points
+                    .iter()
+                    .any(|entry| entry.stage == stage && entry.name == name)
+            })
+        {
+            return Err("invalid compiled effect entry points".into());
+        }
+        let mut bindings = 0u32;
+        let mut used = 0;
+        for (id, var) in module.global_variables.iter() {
+            let Some(binding) = &var.binding else {
+                continue;
+            };
+            if binding.group != 0 || binding.binding > 4 || bindings & (1 << binding.binding) != 0 {
+                return Err("invalid compiled effect binding".into());
+            }
+            bindings |= 1 << binding.binding;
+            if compute && !info.get_entry_point(0)[id].is_empty() {
+                used |= 1 << binding.binding;
+            }
+            if binding.binding == 0 || binding.binding == 3 {
+                use wgpu::naga::{
+                    ImageClass, ImageDimension, ScalarKind, StorageAccess, StorageFormat,
+                };
+                let class = if binding.binding == 0 {
+                    ImageClass::Sampled {
+                        kind: ScalarKind::Float,
+                        multi: false,
+                    }
+                } else {
+                    ImageClass::Storage {
+                        format: StorageFormat::Rgba16Float,
+                        access: StorageAccess::STORE,
+                    }
+                };
+                if module.types[var.ty].inner
+                    != (TypeInner::Image {
+                        dim: ImageDimension::D2,
+                        arrayed: false,
+                        class,
+                    })
+                {
+                    return Err("invalid compiled effect texture".into());
+                }
+            }
+            if binding.binding == 2 {
+                let TypeInner::Struct { members, span } = &module.types[var.ty].inner else {
+                    return Err("expected an effect uniform block".into());
+                };
+                if var.space != wgpu::naga::AddressSpace::Uniform
+                    || *span as usize != 48 + count * 16
+                    || members.len() != 9 + count
+                    || members[9..]
+                        .iter()
+                        .enumerate()
+                        .any(|(i, m)| m.offset as usize != 48 + 16 * i)
+                {
+                    return Err("compiled shader disagrees with the stage parameter layout".into());
+                }
+            }
+        }
+        if bindings != (if compute { 0b1_1111 } else { 0b1_0111 }) || (compute && used != 0b1101) {
+            return Err("missing compiled effect binding".into());
+        }
+        let group = if compute {
+            let entry = &module.entry_points[0];
+            let [x, y, z] = entry.workgroup_size;
+            if x == 0 || y == 0 || z != 1 || entry.workgroup_size_overrides.is_some() {
+                return Err("invalid neighborhood workgroup".into());
+            }
+            Some([x, y])
+        } else {
+            None
+        };
+        Ok(CompiledRun {
+            first,
+            count,
+            wgsl: source.into(),
+            group,
+        })
+    }
+
+    /// Load an offline chain. Parameters are in source order. Each optimized
+    /// range is optional and only valid for its proven sampling offsets.
+    pub fn from_compiled_effects(package: &str, parameters: &[[f32; 3]]) -> Result<Self, String> {
+        let data: serde_json::Value = serde_json::from_str(package).map_err(|e| e.to_string())?;
+        let metal = data["metal"]
+            .as_bool()
+            .ok_or("missing target rounding mode")?;
+        let stages = data["stages"].as_array().ok_or("missing effect stages")?;
+        if stages.is_empty() || stages.len() != parameters.len() {
+            return Err("expected one parameter vector per shader".into());
+        }
+        let mut runs = Vec::new();
+        match data["format"].as_str() {
+            Some("xrack.point-effects.v1") => {
+                let source = data["wgsl"].as_str().ok_or("missing compiled shader")?;
+                runs.push(Self::compiled_run(source, 0, stages.len(), false)?);
+            }
+            Some("xrack.effects.v2") => {
+                let mut next = 0;
+                for run in data["runs"].as_array().ok_or("missing compiled ranges")? {
+                    let index = |key: &str| {
+                        run[key]
+                            .as_u64()
+                            .and_then(|n| usize::try_from(n).ok())
+                            .ok_or("invalid compiled range")
+                    };
+                    let first = index("first")?;
+                    let count = index("count")?;
+                    if first < next || first > stages.len() || count > stages.len() - first {
+                        return Err("overlapping or out-of-bounds compiled range".into());
+                    }
+                    next = first + count;
+                    let compute = match run["engine"].as_str() {
+                        Some("compute") => true,
+                        Some("raster") => false,
+                        _ => return Err("unknown compiled effect engine".into()),
+                    };
+                    let source = run["wgsl"].as_str().ok_or("missing compiled shader")?;
+                    let compiled = Self::compiled_run(source, first, count, compute)?;
+                    let guards: Vec<Option<[f32; 2]>> =
+                        serde_json::from_value(run["xy"].clone()).map_err(|e| e.to_string())?;
+                    if guards.len() != count {
+                        return Err("invalid effect offset guards".into());
+                    }
+                    if guards
+                        .iter()
+                        .zip(&parameters[first..next])
+                        .all(|(xy, p)| xy.is_none_or(|guard| guard == [p[0], p[1]]))
+                    {
+                        runs.push(compiled);
+                    }
+                }
+            }
+            _ => return Err("unsupported XRack effect package".into()),
+        }
+        let mut passes = Vec::with_capacity(stages.len());
+        for (i, (stage, &params)) in stages.iter().zip(parameters).enumerate() {
+            let shader = stage.as_str().ok_or("invalid fallback effect source")?;
+            // Empty input means the previous actual output, including the
+            // tail of a compiled range. No named intermediate needs pinning.
+            let pass = RenderFeaturePass::new(i.to_string(), shader)
+                .input("")
+                .parameters(params)
+                .prepare()?;
+            passes.push(pass);
+        }
+        Ok(Self(Kind::Compiled(
+            model_passes(VecModel::from(passes), Some),
+            CompiledEffects {
+                runs: runs.into(),
+                metal,
+            },
+        )))
     }
 
     /// Validate all declarations, then keep only producers of `output`.
@@ -344,16 +558,17 @@ pub(crate) struct ImageBatch {
 // A chain-local original is observable independently of the primary input.
 // Preserve this boundary, depth and vertex contracts, and differing grids.
 fn can_join(feature: &RenderFeature) -> bool {
-    feature.image_chain().is_some_and(|chain| {
-        chain.passes().iter().all(|p| {
-            p.scale == 1.
-                && !p.depth
-                && !p.source.contains("scene_original_color")
-                && !p.source.contains("xr_effect_original")
-                && !xrack_runtime::scene_effect::needs_effect_camera(&p.source)
-                && !xrack_runtime::scene_effect::has_effect_vertex(&p.source)
+    feature.compiled().is_none()
+        && feature.image_chain().is_some_and(|chain| {
+            chain.passes().iter().all(|p| {
+                p.scale == 1.
+                    && !p.depth
+                    && !p.source.contains("scene_original_color")
+                    && !p.source.contains("xr_effect_original")
+                    && !xrack_runtime::scene_effect::needs_effect_camera(&p.source)
+                    && !xrack_runtime::scene_effect::has_effect_vertex(&p.source)
+            })
         })
-    })
 }
 
 fn join_images(features: &[(&str, u64, &RenderFeature)]) -> Option<RenderFeature> {
@@ -589,6 +804,164 @@ mod tests {
 
     #[cfg(not(target_family = "wasm"))]
     #[test]
+    #[ignore = "requires a graphics adapter and XRACK_TEST_XRS_SHADER"]
+    fn render_feature_offline_effect_ranges() -> Result<(), Box<dyn std::error::Error>> {
+        use xrack_runtime::{Length, Node, Value};
+        let Some(tool) = std::env::var_os("XRACK_TEST_XRS_SHADER") else {
+            return Ok(());
+        };
+        let folder = std::env::temp_dir().join(format!("xrack-feature-{}", std::process::id()));
+        std::fs::create_dir_all(&folder)?;
+        let gain = folder.join("gain.wgsl");
+        let blur = folder.join("blur.wgsl");
+        std::fs::write(&gain, GAIN)?;
+        std::fs::write(
+            &blur,
+            include_str!("../../../examples/puzzle3d/effects/blur.wgsl"),
+        )?;
+        let mut renderer = pollster::block_on(crate::Renderer::new(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))?;
+        let native = crate::RenderOptimizer::configured() == crate::RenderOptimizer::Native;
+        let metal = renderer.device.adapter_info().backend == wgpu::Backend::Metal;
+        // A sharp edge and an odd-sized viewport exercise halo clamps and
+        // partial workgroups. A solid background cannot detect a stale tap.
+        let pattern = RenderFeature::new(
+            "edge",
+            [RenderFeaturePass::new(
+                "edge",
+                "fn scene_effect(uv: vec2f) -> vec4f {
+                return vec4f(uv.x, step(0.35, uv.x + 0.15 * uv.y), uv.y, 1.0);
+            }",
+            )],
+        )?;
+        let _pattern = register_render_feature("test/pattern", pattern)?;
+        let mut node = Node::new("SceneView3D", Some("offline-view"));
+        node.properties.insert("width", Length(67.).into());
+        node.properties.insert("height", Length(53.).into());
+        node.properties.insert(
+            "render-extensions",
+            Value::StringList(vec!["test/pattern".into(), "test/ranges".into()]),
+        );
+        let mut root = Node::new("Window", None);
+        root.children.push(node);
+        let mut draw = |feature| -> Result<_, Box<dyn std::error::Error>> {
+            let _handle = register_render_feature("test/ranges", feature)?;
+            let (shot, report) = crate::measure_render_features(|| {
+                renderer.snapshot(&root, 67, 53, 1., &Default::default())
+            });
+            let stats = report
+                .samples
+                .iter()
+                .find(|s| s.name == "test/ranges")
+                .ok_or("missing range report")?;
+            Ok((shot?.rgba, stats.passes, stats.route))
+        };
+        for (name, sequence, engine, expected, route) in [
+            (
+                "single",
+                "g".to_owned(),
+                "",
+                1,
+                "offline sequential fallback",
+            ),
+            ("long", "g".repeat(11), "", 1, "aot-fused"),
+            ("split", "g".repeat(33), "", 2, "aot-segmented"),
+            ("horizontal", "gxg".into(), "raster", 1, "aot-fused"),
+            ("vertical", "gxyg".into(), "compute", 1, "aot-compute"),
+            ("automatic", "gxyxy".into(), "", 1, "aot-compute"),
+            ("windows", "x".repeat(9), "compute", 2, "aot-segmented"),
+            ("mixed", "ggfgg".into(), "", 3, "aot-segmented"),
+            (
+                "changed",
+                "gxg".into(),
+                "",
+                3,
+                "offline sequential fallback",
+            ),
+        ] {
+            let mut cmd = std::process::Command::new(&tool);
+            cmd.args(["--kind", "effects", "--emit", "feature"]);
+            if metal {
+                cmd.arg("--metal");
+            }
+            if !engine.is_empty() {
+                cmd.args(["--engine", engine]);
+            }
+            let mut parameters = Vec::new();
+            for ch in sequence.chars() {
+                let (file, offset, params) = match ch {
+                    'x' => (
+                        &blur,
+                        "1,0",
+                        [if name == "changed" { 2. } else { 1. }, 0., 0.],
+                    ),
+                    'y' => (&blur, "0,1", [0., 1., 0.]),
+                    'f' => (&blur, "0.5,0", [0.5, 0., 0.]),
+                    _ => (&gain, "0,0", [0.98, 0.995, 1.]),
+                };
+                cmd.arg("-i").arg(file).args(["--offset", offset]);
+                parameters.push(params);
+            }
+            let output = cmd.output()?;
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let package = std::str::from_utf8(&output.stdout)?;
+            let candidate = RenderFeature::from_compiled_effects(package, &parameters)?;
+            let mut raw: serde_json::Value = serde_json::from_str(package)?;
+            if name == "split" {
+                let mut invalid = raw.clone();
+                invalid["runs"][1]["first"] = 0.into();
+                assert!(
+                    RenderFeature::from_compiled_effects(&invalid.to_string(), &parameters)
+                        .is_err()
+                );
+            }
+            raw["runs"] = serde_json::json!([]);
+            let reference = RenderFeature::from_compiled_effects(&raw.to_string(), &parameters)?;
+            let (original, before, _) = draw(reference)?;
+            let (actual, after, path) = draw(candidate)?;
+            assert_eq!(before, Some(sequence.len() as u64));
+            assert!(original.chunks_exact(4).any(|p| p != &original[..4]));
+            assert_eq!(actual.len(), original.len());
+            let diff = actual
+                .iter()
+                .zip(&original)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap();
+            println!("{name} route={path} passes={after:?} max_channel_delta={diff}");
+            assert_eq!(
+                after,
+                if native { before } else { Some(expected) },
+                "{name}"
+            );
+            assert_eq!(
+                path,
+                if native {
+                    "offline sequential fallback"
+                } else {
+                    route
+                },
+                "{name}"
+            );
+            assert!(
+                diff <= if before == after { 0 } else { 1 },
+                "{name}: {diff}"
+            );
+        }
+        std::fs::remove_file(gain)?;
+        std::fs::remove_file(blur)?;
+        std::fs::remove_dir(folder)?;
+        Ok(())
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
     #[ignore = "requires a graphics adapter for viewport readback"]
     fn render_feature_viewport_matches_the_authored_chain() -> Result<(), Box<dyn std::error::Error>>
     {
@@ -612,6 +985,61 @@ mod tests {
                 .map(|image| image.rgba)
         };
         let plain = draw(&mut renderer, &root)?;
+        // The compiler's command-line smoke test supplies a gain, curve and
+        // tint package. Ordinary renderer tests do not link the compiler.
+        if let Some(path) = std::env::var_os("XRACK_TEST_EFFECT_PACKAGE") {
+            let package = std::fs::read_to_string(path)?;
+            let mut raw: serde_json::Value = serde_json::from_str(&package)?;
+            let backend_metal = renderer.device.adapter_info().backend == wgpu::Backend::Metal;
+            for gain in [0.5, 1.25] {
+                let params = [[gain, 0., 0.], [0.; 3], [1., 0.25, 0.5]];
+                let baked = RenderFeature::from_compiled_effects(&package, &params)?;
+                assert!(!can_join(&baked));
+                let mut reference = root.clone();
+                reference.children[0].set_property(
+                    "scene-effects",
+                    Value::SceneEffects(baked.image_chain().unwrap().clone()),
+                );
+                let expected = draw(&mut renderer, &reference)?;
+                assert_ne!(plain, expected);
+                let mut selected = root.clone();
+                selected.children[0].set_property(
+                    "render-extensions",
+                    Value::StringList(vec!["test/offline".into()]),
+                );
+                let handle = register_render_feature("test/offline", baked)?;
+                let (shot, report) =
+                    crate::measure_render_features(|| draw(&mut renderer, &selected));
+                let actual = shot?;
+                let sample = report
+                    .samples
+                    .iter()
+                    .find(|s| s.name == "test/offline")
+                    .ok_or("no offline effect")?;
+                let fused = backend_metal == raw["metal"].as_bool().unwrap()
+                    && crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native;
+                assert_eq!(sample.passes, Some(if fused { 1 } else { 3 }));
+                let delta = actual
+                    .iter()
+                    .zip(&expected)
+                    .map(|(a, b)| a.abs_diff(*b))
+                    .max()
+                    .unwrap_or(0);
+                println!(
+                    "offline route={} passes={:?} maximum_channel_difference={delta}",
+                    sample.route, sample.passes
+                );
+                assert!(delta <= 1);
+                drop(handle);
+            }
+            assert!(RenderFeature::from_compiled_effects(&package, &[[0.; 3]; 2]).is_err());
+            if raw["format"] == "xrack.effects.v2" {
+                raw["runs"][0]["wgsl"] = "invalid".into();
+            } else {
+                raw["wgsl"] = "invalid".into();
+            }
+            assert!(RenderFeature::from_compiled_effects(&raw.to_string(), &[[0.; 3]; 3]).is_err());
+        }
         let mut authored = root.clone();
         authored.children[0].properties.insert(
             "scene-effects",

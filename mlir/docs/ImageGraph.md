@@ -60,7 +60,7 @@ The renderer resolves native groups once before visibility and attachment select
 | `ray_tracing(bool)` | Override the view's ray request. Device capabilities, the configured backend and the global off switch still apply. |
 | `volumetric_fog(bool)` | Include or exclude authored volumes and scattering during forward shading. |
 | `bloom(bool)` | Override bloom using the view's existing threshold, quality and level settings. |
-| `temporal_reconstruction(RenderQuality)` | Set the reconstruction preset for this view. Native disables it and Auto follows the existing controller. The renderer still has a single temporal reconstruction slot and requires an eligible view of at least 1280 × 720. |
+| `temporal_reconstruction(RenderQuality)` | Set the reconstruction preset for this view. Native disables it and Auto follows the existing controller. Eligible views of at least 1280 × 720 each retain independent color, depth, motion and jitter history. |
 
 The [forward graph](../../crates/xrack-core/src/forward_view.rs) uses the effective passes after eligibility and cache checks. In an XRG live build, eligible registered groups automatically request MLIR scheduling when `XRACK_XRG_VIEW` and `XRACK_XRG` are unset. Set `XRACK_XRG_VIEW=rust` to compare with the native scheduler. A rejected plan falls back to Rust. Native groups have no fixed image pass count.
 
@@ -97,6 +97,62 @@ The first argument to `RenderFeature::new` selects the output. Passes may be dec
 Native callbacks keep their original stages. Registered graphs run once per name in list order after temporal resolve and before authored `scene-effects` and bloom. Each graph receives the previous graph's color with its own local names. The renderer rebases local producers and buffer slots for adjacent compatible full-resolution graphs. Depth, camera, custom vertices, a change of grid and explicit original-image reads preserve separate graphs. The compiler verifies each potential fusion. Named captures and views with internal passes disabled skip these graphs. Use authored effects for history, clocks, custom uniforms or material surface data.
 
 The regular renderer runs the pruned graph directly. In an XRG renderer built with `--define=xrg_live=true`, leaving `XRACK_XRG_EFFECTS` unset automatically selects MLIR planning and device-aware XRS fusion for eligible registered graphs. The optimizer can reuse intermediate storage, fold equivalent passes and fuse compatible shaders. A depth read, an unavailable compiler plan or an unsupported graph retains sequential execution. The optimization does not reorder arbitrary native callbacks. Set `XRACK_XRG_EFFECTS=off` for a sequential comparison or `XRACK_XRG_DUMP=1` to inspect compilation. Subtract successive `scene_draw_stats().custom_effect_passes` values to measure executed passes on a redrawn view.
+
+<a id="offline-point-effect-packages"></a>
+
+## Offline effect packages
+
+Use [the XRS compiler](Authoring.md) on a build machine to package one or more full-resolution WGSL color effects. The default renderer can load the resulting UTF-8 file without runtime MLIR. Version 2 (`xrack.effects.v2`) stores the input shaders in order and a list of non-overlapping optimized ranges. The loader also accepts version 1 point packages. GPU pipelines are still created on the target device.
+
+```sh
+bazel build --config=xrs-wgsl //mlir/xrg:xrs-shader
+tool="$(bazel info --config=xrs-wgsl bazel-bin)/mlir/xrg/xrs-shader"
+"$tool" --kind effects --emit feature \
+    -i mlir/examples/effects/gain.wgsl \
+    -i mlir/examples/effects/curve.wgsl \
+    -i mlir/examples/effects/tint.wgsl > grade.xrfx
+```
+
+Package the file with the application. For Rust `include_str!` in a Bazel target, include the file in `compile_data`. Supply one parameter vector per source shader, including stages with no parameters.
+
+```rust
+use xrack::renderer::{RenderFeature, SceneExtensionRegistration, register_render_feature};
+
+fn install_grade() -> Result<SceneExtensionRegistration, String> {
+    let grade = RenderFeature::from_compiled_effects(
+        include_str!("grade.xrfx"),
+        &[[1.25, 0., 0.], [0.; 3], [1., 0.25, 0.5]],
+    )?;
+    register_render_feature("app/grade", grade)
+}
+```
+
+### Neighborhoods and long chains
+
+This example specializes the two passes of the puzzle blur to horizontal and vertical texel offsets. The gain and tint still use the runtime values in their parameter vectors.
+
+```sh
+"$tool" --kind effects --emit feature --engine compute \
+    -i mlir/examples/effects/gain.wgsl --offset 0,0 \
+    -i examples/puzzle3d/effects/blur.wgsl --offset 1,0 \
+    -i examples/puzzle3d/effects/blur.wgsl --offset 0,1 \
+    -i mlir/examples/effects/tint.wgsl --offset 0,0 > blur.xrfx
+```
+
+```rust
+let blur = RenderFeature::from_compiled_effects(
+    include_str!("blur.xrfx"),
+    &[[1.25, 0., 0.], [1., 0., 0.], [0., 1., 0.], [1., 0.25, 0.5]],
+)?;
+```
+
+Without an explicit engine the compiler tries a fragment program first. If spatial replay exceeds its budget, it tries tiled compute. Use `--engine raster` to keep fragment execution. Each program covers up to 32 consecutive stages. The compiler splits longer chains and retries smaller ranges when a program exceeds its resource budget. A single effect runs directly.
+
+The sampling proof accepts integer offsets up to eight texels along each axis and at most 25 distinct taps per effect. A tile can have up to eight spatial windows. For offsets derived from `scene_effect_parameters().xy`, supply one `--offset` per input. Missing or fractional offsets leave the affected stage standalone. When runtime XY differs from a proven offset, the loader keeps the original shaders for that range. Color parameters remain editable. Other ranges can still fuse.
+
+Use `--metal` for Metal rounding. A target mismatch, unavailable HDR intermediate or `XRACK_RENDER_OPTIMIZER=native` selects the original shaders. Device pipeline rejection affects only that range. A packaged feature keeps its own boundary beside a live graph. Reports show `aot-fused` for one draw, `aot-compute` for one dispatch, `aot-segmented` for a chain containing multiple passes and at least one optimized range, or `offline sequential fallback` for the original stages.
+
+For the gain/curve/tint GPU comparison, set `--test_env=XRACK_TEST_EFFECT_PACKAGE=/absolute/path/to/grade.xrfx` on `//crates/xrack-renderer-wgpu:render_feature_test`. To exercise the compiler and renderer together, also set `--test_env=XRACK_TEST_XRS_SHADER=/absolute/path/to/xrs-shader` to a host executable accessible to the test. The test compares long chains, partial workgroups, blur, mixed ranges and changed offsets against sequential execution.
 
 ## Native plugins and private storage
 

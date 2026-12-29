@@ -191,7 +191,10 @@ impl Renderer {
     pub fn frame_cache_usage(&self) -> FrameCacheUsage {
         let transient = self.transient_usage();
         FrameCacheUsage {
-            viewport_bytes: self.viewport_textures.cached_texture_bytes(),
+            viewport_bytes: self
+                .viewport_textures
+                .cached_texture_bytes()
+                .saturating_add(self.scene3d.reconstruction.history_bytes()),
             ui_bytes: self
                 .retained_layers
                 .resident_bytes()
@@ -228,9 +231,16 @@ impl Renderer {
             )
             .saturating_add(retained);
         if usage.over_budget() > 0 {
+            let history = self.scene3d.reconstruction.history_bytes();
             usage.viewport_bytes = self
                 .viewport_textures
-                .trim_idle(usage.viewport_bytes.saturating_sub(usage.over_budget()));
+                .trim_idle(
+                    usage
+                        .viewport_bytes
+                        .saturating_sub(history)
+                        .saturating_sub(usage.over_budget()),
+                )
+                .saturating_add(history);
             self.viewport_textures.finish_canvas_frame(&mut self.canvas);
         }
         if usage.over_budget() > 0 {
@@ -268,8 +278,7 @@ impl Renderer {
         }
         self.set_layer_budget(budget.ui_layer_bytes);
         self.set_transient_cache_limit(budget.transient_cache_bytes);
-        self.viewport_textures
-            .trim_idle(budget.viewport_cache_bytes);
+        self.maintain_game_gpu_budget(budget);
         // Allow callers to tighten the shared ceiling independently after
         // installing the profile. World and atlas accounting stay separate.
         self.set_frame_cache_budget(Some(
@@ -290,8 +299,10 @@ impl Renderer {
     /// Release unused render targets only. Live, progressive and borrowed
     /// textures keep their allocations even when the target cannot be met.
     pub fn maintain_game_gpu_budget(&mut self, budget: GameGpuBudget) -> u64 {
+        let history = self.scene3d.reconstruction.history_bytes();
         self.viewport_textures
-            .trim_idle(budget.viewport_cache_bytes)
+            .trim_idle(budget.viewport_cache_bytes.saturating_sub(history))
+            .saturating_add(history)
     }
     pub fn game_gpu_usage(&self) -> GameGpuUsage {
         let resources = self.scene3d.resource_snapshot(

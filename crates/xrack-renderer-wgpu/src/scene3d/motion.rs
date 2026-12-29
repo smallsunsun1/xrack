@@ -40,6 +40,12 @@ struct MotionFrame {
 }
 
 impl MotionHistory {
+    pub(super) fn tracked_bytes(&self) -> u64 {
+        self.cached_ids()
+            .chain(self.tracked.iter().flatten().flatten().map(|a| &a.view))
+            .map(|view| super::resource_statistics::texture_bytes(view.texture()))
+            .sum()
+    }
     pub(super) fn tracking_depth() -> Self {
         Self {
             tracked: Some([None, None]),

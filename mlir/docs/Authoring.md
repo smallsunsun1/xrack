@@ -38,6 +38,8 @@ export XRACK_XRG_FUNCTIONS=warm_curve
 
 ## Round-trip an edited shader
 
+Use `--kind effects --emit feature` to export [an offline effect package](ImageGraph.md#offline-effect-packages). The compiler handles long chains, point transforms and bounded neighborhoods. Pass `--engine raster` or `--engine compute` to select the execution path. Each package also contains the original shaders for sequential execution.
+
 ```sh
 export CARGO_BAZEL_ISOLATED=false
 bazel build --config=fast-ui --config=xrs-wgsl //mlir/xrg:xrs-shader

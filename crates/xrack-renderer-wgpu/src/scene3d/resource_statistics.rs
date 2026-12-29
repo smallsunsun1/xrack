@@ -116,7 +116,9 @@ impl SceneRenderer {
         SceneResourceStats {
             frame: self.viewport_collector.frame(),
             graphics_backend,
-            viewport_cache_bytes: views.cached_texture_bytes(),
+            viewport_cache_bytes: views
+                .cached_texture_bytes()
+                .saturating_add(self.reconstruction.history_bytes()),
             scene_draw_pipelines,
             effect_pipelines: self.postprocess.effects.cached_pipelines() as u64,
             sky_compute_pipelines,

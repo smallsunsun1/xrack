@@ -15,6 +15,8 @@ fn main() -> Result<(), String> {
     #[derive(Clone, Copy, ValueEnum)]
     enum Emit {
         Wgsl,
+        /// Portable effect chain with compiled runs and the original shaders.
+        Feature,
         Before,
         After,
         Naga,
@@ -87,7 +89,139 @@ fn main() -> Result<(), String> {
         #[arg(long, value_enum, default_value = "wgsl")]
         emit: Emit,
     }
+    fn offset(text: &str) -> Result<[f32; 2], String> {
+        let (a, b) = text.split_once(',').ok_or("expected --offset x,y")?;
+        let num = |v: &str| v.parse::<f32>().map_err(|e| e.to_string());
+        let xy = [num(a)?, num(b)?];
+        if !xy.iter().all(|v| v.is_finite()) {
+            return Err("non-finite effect offset".into());
+        }
+        Ok(xy)
+    }
+
+    fn feature(args: &Args, inputs: &[String]) -> Result<(), String> {
+        use naga_ir::{NeighborhoodPath, PointEffect, TileLimit};
+        use xrack_core::scene_effect::{
+            DepthInput, ShaderTextureKinds, effect_uniform_fields, has_effect_vertex,
+            needs_effect_clock, needs_surface, shader, source_is_valid,
+        };
+        use xrg_plans::graph::images::FUSION_BATCH;
+        let mut guards = Vec::new();
+        let mut effects = Vec::new();
+        for (i, source) in inputs.iter().enumerate() {
+            let path = &args.input[i];
+            if !source_is_valid(source)
+                || !effect_uniform_fields(source).is_empty()
+                || needs_effect_clock(source)
+                || needs_surface(source)
+                || has_effect_vertex(source)
+            {
+                return Err(format!(
+                    "{}: expected a fullscreen color effect",
+                    path.display()
+                ));
+            }
+            let module = shader(source, DepthInput::None, 0, 0, ShaderTextureKinds::PLANAR);
+            let xy = args.offset.get(i).map(|s| offset(s)).transpose()?;
+            let mut guard = None;
+            // An unknown XY must fail the integral tap proof when it affects a
+            // sample coordinate. Color-only parameters remain fully dynamic.
+            let effect = PointEffect::parse(&module)
+                .or_else(|_| PointEffect::parse_neighborhood(&module, [f32::NAN; 2]))
+                .or_else(|e| {
+                    let xy = xy.ok_or(e)?;
+                    guard = Some(xy);
+                    PointEffect::parse_neighborhood(&module, xy)
+                });
+            let effect = match effect {
+                Ok(p) => Some(if args.full_strength {
+                    p.full_strength()
+                } else {
+                    p
+                }),
+                Err(reason) => {
+                    // Unsupported sampling stays in the package, invalid WGSL
+                    // must fail the build even when no fusion was possible.
+                    naga_ir::parse_wgsl(&module).map_err(|e| format!("{}: {e}", path.display()))?;
+                    eprintln!("{}: standalone stage ({reason})", path.display());
+                    None
+                }
+            };
+            effects.push(effect);
+            guards.push(guard);
+        }
+        let compile = |parts: &[&PointEffect]| -> Result<_, String> {
+            let spatial = parts.iter().any(|p| p.offsets().len() > 1);
+            if !spatial && !matches!(args.engine, Some(Engine::Compute)) {
+                return Ok((
+                    "raster",
+                    naga_ir::fuse_effects(parts, args.metal, false)?.module,
+                ));
+            }
+            let limits = TileLimit {
+                lanes: args.lanes,
+                bytes: args.shared_bytes,
+            };
+            let build =
+                |path| naga_ir::compile_neighborhood(parts, limits, path, args.metal, false);
+            if !matches!(args.engine, Some(Engine::Compute)) {
+                match build(NeighborhoodPath::Raster) {
+                    Ok(program) => return Ok(("raster", program.module)),
+                    Err(e) if args.engine.is_some() => return Err(e),
+                    Err(_) => {}
+                }
+            }
+            Ok(("compute", build(NeighborhoodPath::Compute)?.module))
+        };
+        let mut runs = Vec::new();
+        let mut first = 0;
+        while first < inputs.len() {
+            // Bound compilation work per program, not the length of a package.
+            // Avoid leaving an isolated final stage at a chunk boundary.
+            let mut parts: Vec<_> = effects[first..]
+                .iter()
+                .map_while(Option::as_ref)
+                .take(FUSION_BATCH + 2)
+                .collect();
+            parts.truncate(if parts.len() == FUSION_BATCH + 1 {
+                FUSION_BATCH - 1
+            } else {
+                FUSION_BATCH
+            });
+            let mut count = 1;
+            while parts.len() > 1 {
+                let n = parts.len();
+                let result = compile(&parts).and_then(|(engine, module)| {
+                    Ok((engine, naga_ir::write_wgsl(&module)?.source))
+                });
+                match result {
+                    Ok((engine, wgsl)) => {
+                        runs.push(serde_json::json!({
+                            "first": first, "count": n, "engine": engine,
+                            "xy": &guards[first..first+n], "wgsl": wgsl,
+                        }));
+                        count = n;
+                        break;
+                    }
+                    Err(e) => {
+                        eprintln!("splitting stages {first}..{} ({e})", first + n);
+                        parts.truncate(n.div_ceil(2));
+                    }
+                }
+            }
+            first += count;
+        }
+        let package = serde_json::json!({
+            "format": "xrack.effects.v2", "metal": args.metal,
+            "stages": inputs, "runs": runs,
+        });
+        serde_json::to_writer(std::io::stdout().lock(), &package).map_err(|e| e.to_string())
+    }
+
     let args = Args::parse();
+    if matches!(args.emit, Emit::Feature) && !matches!(args.kind, Kind::Effects) {
+        return Err("feature output requires --kind effects".into());
+    }
     if args.grade.is_some() && !matches!(args.kind, Kind::Display)
         || args.mode != 0 && !matches!(args.kind, Kind::Display)
         || args.high && !matches!(args.kind, Kind::Bloom)
@@ -111,8 +245,11 @@ fn main() -> Result<(), String> {
         .collect::<Result<Vec<_>, _>>()?;
     let names: Vec<_> = args.function.iter().map(String::as_str).collect();
     let dump = matches!(args.emit, Emit::Before | Emit::After);
-    if !args.offset.is_empty() && (args.engine.is_none() || args.offset.len() != inputs.len()) {
-        return Err("pass one --offset x,y per input and select an --engine".into());
+    if !args.offset.is_empty()
+        && ((args.engine.is_none() && !matches!(args.emit, Emit::Feature))
+            || args.offset.len() != inputs.len())
+    {
+        return Err("pass one --offset x,y per input and select --engine or --emit feature".into());
     }
     if (args.metal || args.engine.is_some()) && !matches!(args.kind, Kind::Effects) {
         return Err("--metal and --engine require --kind effects".into());
@@ -121,8 +258,11 @@ fn main() -> Result<(), String> {
         use xrack_core::scene_effect::{
             DepthInput, ShaderTextureKinds, effect_uniform_fields, shader,
         };
-        if !names.is_empty() || !(2..=8).contains(&inputs.len()) {
-            return Err("effects requires 2 to 8 scene_effect files without --function".into());
+        if !names.is_empty() {
+            return Err("effects requires scene_effect files without --function".into());
+        }
+        if matches!(args.emit, Emit::Feature) {
+            return feature(&args, &inputs);
         }
         let effects = inputs
             .iter()
@@ -135,9 +275,7 @@ fn main() -> Result<(), String> {
                 let module = shader(source, DepthInput::None, 0, 0, ShaderTextureKinds::PLANAR);
                 if args.engine.is_some() {
                     let pair = if let Some(text) = args.offset.get(i) {
-                        let (a, b) = text.split_once(',').ok_or("expected --offset x,y")?;
-                        let num = |v: &str| v.parse::<f32>().map_err(|e| e.to_string());
-                        [num(a)?, num(b)?]
+                        offset(text)?
                     } else {
                         [0.; 2]
                     };
@@ -188,6 +326,7 @@ fn main() -> Result<(), String> {
             Emit::After => print!("{}", program.after),
             Emit::Naga => println!("{:#?}", program.module),
             Emit::Wgsl => print!("{}", naga_ir::write_wgsl(&program.module)?.source),
+            Emit::Feature => return feature(&args, &inputs),
         }
         return Ok(());
     }
@@ -242,6 +381,7 @@ fn main() -> Result<(), String> {
         }
     }
     match args.emit {
+        Emit::Feature => return Err("missing point-effect chain".into()),
         Emit::Wgsl => {
             let wgsl = naga_ir::write_wgsl(&module)?;
             for (input, output) in wgsl.entries {

@@ -321,14 +321,57 @@ fn stage_uniforms(
     Ok((id, first))
 }
 
+// The portable uniform binding budget includes the 48-byte frame header.
+// Offline packages may contain any number of these independently linked runs.
+fn check_stage_count(count: usize) -> Result<(), String> {
+    if !(2..=(16 * 1024 - 48) / 16).contains(&count) {
+        return Err("expected at least two effects fitting a 16 KiB uniform block".into());
+    }
+    Ok(())
+}
+
+// Specialize once at pipeline creation. The shader must reproduce the
+// attachment's store conversion at every eliminated image boundary.
+fn store_function(module: &mut Module, rgba: Ty, metal: bool) -> FnId {
+    let b = Builder::new(Function {
+        name: Some("xrs_effect_store".into()),
+        result: Some(FunctionResult {
+            ty: rgba,
+            binding: None,
+        }),
+        ..Default::default()
+    });
+    let color = b.arg(rgba, None);
+    if metal {
+        b.ret(metal_half(&b, color, Quad, false));
+    } else {
+        let boolean = ty(module, TypeInner::Scalar(Scalar::BOOL));
+        let init = module
+            .global_expressions
+            .append(E::Literal(naga::Literal::Bool(false)), Span::UNDEFINED);
+        let setting = module.overrides.append(
+            naga::Override {
+                name: Some(crate::graph::tiles::TRUNCATE_STORE.into()),
+                id: None,
+                ty: boolean,
+                init: Some(init),
+            },
+            Span::UNDEFINED,
+        );
+        b.when(b.expr(E::Override(setting)), || {
+            b.ret(metal_half(&b, color, Quad, false));
+        });
+        b.ret(b.math(Math::QuantizeToF16, color, None, None));
+    }
+    module.functions.append(b.finish(), Span::UNDEFINED)
+}
+
 pub fn fuse_effects(
     effects: &[&PointEffect],
     metal: bool,
     dump: bool,
 ) -> Result<FusedEffects, String> {
-    if !(2..=8).contains(&effects.len()) {
-        return Err("expected 2..=8 point effects".into());
-    }
+    check_stage_count(effects.len())?;
     if effects.iter().any(|e| e.offsets().len() > 1) {
         return Err("spatial reads require a neighborhood schedule".into());
     }
@@ -350,6 +393,7 @@ pub fn fuse_effects(
         .map(|(i, p)| p.link(&mut module, i))
         .collect::<Result<Vec<_>, _>>()?;
     let rgba = ty(&mut module, vector(Quad));
+    let store = store_function(&mut module, rgba, metal);
     let (uniform, first) = stage_uniforms(&mut module, rgba, effects.len())?;
     let frag = module
         .entry_points
@@ -375,11 +419,7 @@ pub fn fuse_effects(
             ffi::XRS_SCENE if index == 0 => b.call(helper(&module, "scene_color")?, vec![uv]),
             ffi::XRS_HALF_COLOR if applied == stores + 1 => {
                 stores += 1;
-                if metal {
-                    metal_half(&b, input()?, Quad, false)
-                } else {
-                    b.math(Math::QuantizeToF16, input()?, None, None)
-                }
+                b.call(store, vec![input()?])
             }
             ffi::XRS_APPLY_EFFECT if op.b as usize == applied && applied == stores => {
                 let i = applied;

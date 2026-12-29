@@ -42,14 +42,17 @@ fn schedule(
     limit: TileLimit,
     dump: bool,
 ) -> Result<(super::super::Code, Vec<Phase>), String> {
-    if !(2..=8).contains(&effects.len()) {
-        return Err("expected 2..=8 effects".into());
-    }
+    check_stage_count(effects.len())?;
     let mut starts = vec![0];
     for (i, e) in effects.iter().enumerate().skip(1) {
         if e.offsets().len() > 1 {
             starts.push(i);
         }
+    }
+    // TileFilters bounds the number of spatial windows. A point tail does
+    // not introduce a producer window, a halo or an additional barrier.
+    if starts.len() > 8 {
+        return Err("split this chain into smaller spatial windows".into());
     }
     starts.push(effects.len());
     let code = lower(ffi::XRS_EFFECT_WINDOWS, dump, |root| {
@@ -192,7 +195,7 @@ struct Kernel<'a> {
     texture: Val,
     uniforms: Vec<Val>,
     straight: FnId,
-    metal: bool,
+    store: FnId,
     pair: Ty,
     rgba: Ty,
 }
@@ -204,11 +207,7 @@ impl Kernel<'_> {
         b.math(Math::Clamp, p, Some(b.splat(Bi, b.i(0))), Some(self.last))
     }
     fn round(&self, b: &Builder, color: Val) -> Val {
-        if self.metal {
-            metal_half(b, color, Quad, false)
-        } else {
-            b.math(Math::QuantizeToF16, color, None, None)
-        }
+        b.call(self.store, vec![color])
     }
     // Each phase starts at a spatial effect (or the first effect). Its tail
     // consists of point operations which need no additional barriers.
@@ -321,7 +320,7 @@ pub fn compile_neighborhood(
     let mut visits = 1usize;
     let mut work = 0usize;
     for phase in phases.iter().rev() {
-        work = work.saturating_add(phase.count * visits);
+        work = work.saturating_add(phase.count.saturating_mul(visits));
         visits = visits.saturating_mul(effects[phase.first].offsets().len());
     }
     if !compute && (work > 64 || visits > 128) {
@@ -426,6 +425,7 @@ pub fn compile_neighborhood(
     let settings = b.global(params);
     let size = b.load(b.at(settings, 0));
     let extent = b.cast(size, ScalarKind::Sint);
+    let store = store_function(&mut m, rgba, metal);
     let k = Kernel {
         m: &m,
         effects,
@@ -438,7 +438,7 @@ pub fn compile_neighborhood(
             .map(|i| b.load(b.at(settings, first + i as u32)))
             .collect(),
         straight: helper(&m, "xr_effect_straight_color")?,
-        metal,
+        store,
         pair,
         rgba,
     };

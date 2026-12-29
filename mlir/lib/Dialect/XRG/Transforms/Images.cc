@@ -62,6 +62,8 @@ struct FoldImages : PassWrapper<FoldImages, OperationPass<ModuleOp>> {
 // users.
 struct FuseImages : PassWrapper<FuseImages, OperationPass<ModuleOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(FuseImages)
+  // Keep the program budget in sync with graph::images::FUSION_BATCH.
+  static constexpr unsigned fusionBatch = 32;
   StringRef getArgument() const override { return "xrg-fuse-images"; }
   void runOnOperation() override {
     auto root = getOperation();
@@ -87,7 +89,7 @@ struct FuseImages : PassWrapper<FuseImages, OperationPass<ModuleOp>> {
         llvm::append_range(chain, stages.asArrayRef());
       else
         chain.push_back(producer.getId());
-      if (chain.size() >= 8)
+      if (chain.size() >= fusionBatch)
         continue;
       chain.push_back(image.getId());
       image->setAttr("xrg.stages", b.getDenseI32ArrayAttr(chain));

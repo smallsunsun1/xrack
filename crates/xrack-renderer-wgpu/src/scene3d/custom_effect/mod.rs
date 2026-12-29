@@ -20,6 +20,7 @@ use xrack_runtime::{
 };
 
 use crate::GpuPaintContext;
+use crate::render_feature::CompiledRun;
 
 #[cfg(all(xrg_experiment, xrg_live))]
 mod graph;
@@ -86,6 +87,7 @@ impl<'a> EffectSettings<'a> {
 pub(super) struct EffectList<'a> {
     single: Option<EffectSettings<'a>>,
     chain: Option<&'a Chain>,
+    compiled: Option<&'a crate::render_feature::CompiledEffects>,
     #[cfg(all(xrg_experiment, xrg_live))]
     feature: bool,
 }
@@ -103,6 +105,7 @@ impl<'a> EffectList<'a> {
             #[cfg(all(xrg_experiment, xrg_live))]
             feature: true,
             chain: feature.image_chain().map(|chain| chain.as_ref()),
+            compiled: feature.compiled(),
             single: None,
         }
     }
@@ -263,6 +266,7 @@ pub(super) struct EffectStats {
 pub(super) struct Effects {
     pub formats: OutputFormats,
     pipelines: VecDeque<Pipeline>,
+    kernels: VecDeque<OfflineKernel>,
     outputs: VecDeque<Attachment>,
     #[cfg(all(xrg_experiment, xrg_live))]
     graph: graph::Planner,
@@ -285,6 +289,7 @@ pub(super) struct EffectSurface {
 
 struct Pipeline {
     source: Box<str>,
+    compiled: bool,
     depth: DepthInput,
     reverse_depth: bool,
     buffers: usize,
@@ -302,6 +307,7 @@ struct Program {
 }
 
 struct PassInputs<'a> {
+    compiled: Option<(&'a CompiledRun, &'a [xrack_runtime::scene_effect::Pass])>,
     #[cfg(all(xrg_experiment, xrg_live))]
     joined: Option<(&'a graph::Joined, &'a Chain)>,
     input: &'a wgpu::TextureView,
@@ -364,6 +370,11 @@ impl Effects {
             .iter()
             .filter(|entry| entry.program.is_some())
             .count()
+            + self
+                .kernels
+                .iter()
+                .filter(|entry| entry.pipeline.is_some())
+                .count()
     }
 
     pub fn prepare_surface(
@@ -444,6 +455,18 @@ impl Effects {
         let pipeline_capacity = chain.chain.map_or(MAX_PIPELINES, |chain| {
             MAX_PIPELINES.max(chain.passes().len())
         });
+        let mut offline = chain
+            .compiled
+            .filter(|p| {
+                crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native
+                    && p.metal == (ctx.device.adapter_info().backend == wgpu::Backend::Metal)
+                    && self.formats.sampled(OutputFormat::Rgba16Float) == HDR_FORMAT
+                    && [original.texture().width(), original.texture().height()] == ctx.size
+                    && final_target.is_none()
+            })
+            .into_iter()
+            .flat_map(|p| p.runs.iter())
+            .peekable();
         #[cfg(all(xrg_experiment, xrg_live))]
         let planned = self.plan_effects(
             ctx,
@@ -465,6 +488,9 @@ impl Effects {
             };
         }
         let declared = chain.passes().enumerate();
+        if chain.compiled.is_some() {
+            stats.route = "offline sequential fallback";
+        }
         #[cfg(all(xrg_experiment, xrg_live))]
         let declared = planned
             .iter()
@@ -478,6 +504,46 @@ impl Effects {
             .chain(declared.take(if planned.is_some() { 0 } else { usize::MAX }));
         let mut passes = declared.peekable();
         while let Some((index, settings)) = passes.next() {
+            // The fallback chain only reads the preceding output. Advance
+            // over a compiled range once its draw or dispatch was recorded.
+            if let Some(run) = offline.next_if(|run| run.first == index)
+                && let Some(stages) = chain.chain
+            {
+                let previous = last.as_ref().map_or(original, |pass| &pass.view);
+                let inputs = PassInputs {
+                    compiled: Some((run, &stages.passes()[index..index + run.count])),
+                    #[cfg(all(xrg_experiment, xrg_live))]
+                    joined: None,
+                    original,
+                    input: previous,
+                    previous,
+                    buffers: &[],
+                    retained: &retained,
+                    destination: None,
+                    clock: EffectClock::default(),
+                    camera: None,
+                };
+                if let Some(output) = self.render_pass(
+                    ctx,
+                    inputs,
+                    (None, None),
+                    settings,
+                    pipeline_capacity,
+                    &mut stats,
+                    leases,
+                ) {
+                    stats.route = if run.count != stages.passes().len() {
+                        "aot-segmented"
+                    } else if run.group.is_some() {
+                        "aot-compute"
+                    } else {
+                        "aot-fused"
+                    };
+                    last = Some(output);
+                    passes.nth(run.count - 2);
+                    continue;
+                }
+            }
             // The tail owns the destination, the head owns the incoming image.
             let input_index = index;
             #[cfg(all(xrg_experiment, xrg_live))]
@@ -655,6 +721,7 @@ impl Effects {
             #[cfg(all(xrg_experiment, xrg_live))]
             let destination = destination.or_else(|| planned.as_ref()?.image(index).cloned());
             let inputs = PassInputs {
+                compiled: None,
                 #[cfg(all(xrg_experiment, xrg_live))]
                 joined,
                 original,
@@ -769,18 +836,36 @@ impl Effects {
         let fused = inputs.joined.and_then(|(joined, _)| joined.fragment());
         #[cfg(not(all(xrg_experiment, xrg_live)))]
         let fused: Option<&Program> = None;
-        let program = match fused {
-            Some(program) => program,
-            None => effect_program(
-                &mut self.pipelines,
-                ctx.device,
-                settings.source,
-                (kind, reverse_depth),
-                (count, nearest_buffers, kinds),
-                format,
-                pipeline_capacity,
-                stats,
-            )?,
+        let kernel = if let Some((run, _)) = inputs.compiled
+            && let Some(group) = run.group
+        {
+            Some((
+                offline_kernel(&mut self.kernels, ctx, run, group, pipeline_capacity, stats)?,
+                group,
+            ))
+        } else {
+            None
+        };
+        let program = if kernel.is_some() {
+            None
+        } else {
+            Some(match fused {
+                Some(program) => program,
+                None => effect_program(
+                    &mut self.pipelines,
+                    ctx.device,
+                    inputs
+                        .compiled
+                        .map_or(ShaderInput::Authored(settings.source), |(run, _)| {
+                            ShaderInput::Compiled(&run.wgsl)
+                        }),
+                    (kind, reverse_depth),
+                    (count, nearest_buffers, kinds),
+                    format,
+                    pipeline_capacity,
+                    stats,
+                )?,
+            })
         };
         for sampling in std::iter::once(BufferSampling::DEFAULT)
             .chain(inputs.buffers.iter().map(|buffer| buffer.sampling))
@@ -805,10 +890,16 @@ impl Effects {
         let sampler = self.samplers.get(&BufferSampling::DEFAULT)?;
         let size = effect_size(ctx.size, settings.scale);
         let history = inputs.destination.is_some();
+        let mut usage =
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        if kernel.is_some() {
+            usage |= wgpu::TextureUsages::STORAGE_BINDING;
+        }
         let output = inputs.destination.unwrap_or_else(|| {
             let previous = self.outputs.iter().position(|slot| {
                 slot.size == size
                     && slot.view.texture().format() == format
+                    && slot.view.texture().usage().contains(usage)
                     && !leases.contains(&slot.view)
                     && &slot.view != inputs.previous
                     && &slot.view != inputs.original
@@ -828,8 +919,7 @@ impl Effects {
                         size,
                         format,
                         1,
-                        wgpu::TextureUsages::RENDER_ATTACHMENT
-                            | wgpu::TextureUsages::TEXTURE_BINDING,
+                        usage,
                         "XRack scene effect output",
                     )
                 },
@@ -872,12 +962,26 @@ impl Effects {
         if let Some((joined, chain)) = inputs.joined {
             joined.append_uniforms(&mut bytes, chain);
         }
+        if let Some((_, stages)) = inputs.compiled {
+            for stage in stages {
+                let [x, y, z] = stage.parameters;
+                append_floats(&mut bytes, [x, y, z, stage.strength]);
+            }
+        }
         let uniform = buffer(
             ctx.device,
             "XRack scene effect frame",
             &bytes,
             wgpu::BufferUsages::UNIFORM,
         );
+        if let Some((pipeline, group)) = kernel {
+            dispatch_neighborhood(ctx, pipeline, group, inputs.input, &output, &uniform);
+            stats.passes += 1;
+            stats.pixels += size.into_iter().map(u64::from).product::<u64>();
+            self.outputs.push_front(output.clone());
+            return Some(output);
+        }
+        let program = program?;
         let mut entries = vec![
             wgpu::BindGroupEntry {
                 binding: 0,
@@ -1019,21 +1123,168 @@ impl Effects {
     }
 }
 
+fn dispatch_neighborhood(
+    ctx: &mut GpuPaintContext<'_>,
+    pipeline: &wgpu::ComputePipeline,
+    group: [u32; 2],
+    source: &wgpu::TextureView,
+    dest: &Attachment,
+    uniform: &wgpu::Buffer,
+) {
+    let [w, h] = dest.size;
+    let bindings = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("XRS neighborhood inputs"),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(source),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: uniform.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(&dest.view),
+            },
+        ],
+    });
+    let mut pass = crate::viewport_gpu_timing::compute_pass(
+        ctx.encoder,
+        &wgpu::ComputePassDescriptor {
+            label: Some("XRS neighborhood"),
+            timestamp_writes: None,
+        },
+    );
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, &bindings, &[]);
+    pass.dispatch_workgroups(w.div_ceil(group[0]), h.div_ceil(group[1]), 1);
+}
+
+// RGBA16Float raster stores on NVIDIA Vulkan and llvmpipe truncate.
+// Legacy packages have no precision override and retain their original path.
+const TRUNCATE_STORE: &str = "XRS_TRUNCATE_STORE";
+fn truncate_effect_stores(device: &wgpu::Device, source: &wgpu::ShaderSource<'_>) -> bool {
+    let info = device.adapter_info();
+    if info.backend != wgpu::Backend::Vulkan || (info.vendor != 0x10de && info.driver != "llvmpipe")
+    {
+        return false;
+    }
+    match source {
+        wgpu::ShaderSource::Wgsl(text) => text.contains("override XRS_TRUNCATE_STORE:"),
+        #[cfg(all(xrg_experiment, xrg_live))]
+        wgpu::ShaderSource::Naga(module) => module
+            .overrides
+            .iter()
+            .any(|(_, setting)| setting.name.as_deref() == Some(TRUNCATE_STORE)),
+        _ => false,
+    }
+}
+
+fn neighborhood_pipeline(
+    device: &wgpu::Device,
+    source: wgpu::ShaderSource<'_>,
+) -> Result<wgpu::ComputePipeline, String> {
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let truncate = truncate_effect_stores(device, &source);
+    let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("XRS neighborhood"),
+        source,
+    });
+    let pipeline = device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some("XRS neighborhood"),
+        layout: None,
+        module: &shader,
+        entry_point: Some("xrs_neighborhood"),
+        compilation_options: wgpu::PipelineCompilationOptions {
+            constants: if truncate {
+                &[(TRUNCATE_STORE, 1.)]
+            } else {
+                &[]
+            },
+            ..Default::default()
+        },
+        cache: None,
+    });
+    if let Some(error) = pollster::block_on(scope.pop()) {
+        return Err(error.to_string());
+    }
+    Ok(pipeline)
+}
+
+struct OfflineKernel {
+    source: std::sync::Arc<str>,
+    pipeline: Option<wgpu::ComputePipeline>,
+}
+
+fn offline_kernel<'a>(
+    cache: &'a mut VecDeque<OfflineKernel>,
+    ctx: &GpuPaintContext<'_>,
+    run: &CompiledRun,
+    [x, y]: [u32; 2],
+    capacity: usize,
+    stats: &mut EffectStats,
+) -> Option<&'a wgpu::ComputePipeline> {
+    let limits = ctx.device.limits();
+    if x > limits.max_compute_workgroup_size_x
+        || y > limits.max_compute_workgroup_size_y
+        || x.checked_mul(y)? > limits.max_compute_invocations_per_workgroup
+        || ctx.size[0].div_ceil(x) > limits.max_compute_workgroups_per_dimension
+        || ctx.size[1].div_ceil(y) > limits.max_compute_workgroups_per_dimension
+        || !HDR_FORMAT
+            .guaranteed_format_features(ctx.device.features())
+            .allowed_usages
+            .contains(wgpu::TextureUsages::STORAGE_BINDING)
+    {
+        return None;
+    }
+    let cached = cache
+        .iter()
+        .position(|p| p.source == run.wgsl)
+        .and_then(|i| cache.remove(i));
+    let entry = cached.unwrap_or_else(|| {
+        stats.pipelines += 1;
+        OfflineKernel {
+            source: run.wgsl.clone(),
+            pipeline: neighborhood_pipeline(
+                ctx.device,
+                wgpu::ShaderSource::Wgsl(Cow::Borrowed(&run.wgsl)),
+            )
+            .map_err(|error| tracing::warn!(%error, "XRack disabled an offline compute shader"))
+            .ok(),
+        }
+    });
+    cache.truncate(capacity - 1);
+    cache.push_front(entry);
+    cache.front()?.pipeline.as_ref()
+}
+
+enum ShaderInput<'a> {
+    Authored(&'a str),
+    Compiled(&'a str),
+}
+
 // Preflight uses the same device validation and LRU as normal execution.
 fn effect_program<'p>(
     pipelines: &'p mut VecDeque<Pipeline>,
     device: &wgpu::Device,
-    source: &str,
+    input: ShaderInput<'_>,
     (kind, reverse_depth): (DepthInput, bool),
     (count, nearest_buffers, kinds): (usize, u8, ShaderTextureKinds),
     format: wgpu::TextureFormat,
     pipeline_capacity: usize,
     stats: &mut EffectStats,
 ) -> Option<&'p Program> {
+    let (source, compiled) = match input {
+        ShaderInput::Authored(s) => (s, false),
+        ShaderInput::Compiled(s) => (s, true),
+    };
     let cached = pipelines
         .iter()
         .position(|entry| {
             entry.source.as_ref() == source
+                && entry.compiled == compiled
                 && entry.depth == kind
                 && entry.reverse_depth == reverse_depth
                 && entry.buffers == count
@@ -1045,20 +1296,33 @@ fn effect_program<'p>(
     stats.pipelines += u64::from(cached.is_none());
     let entry = cached.unwrap_or_else(|| Pipeline {
         source: source.into(),
+        compiled,
         depth: kind,
         reverse_depth,
         buffers: count,
         nearest_buffers,
         kinds,
         format,
-        program: Program::new(
-            device,
-            source,
-            (kind, reverse_depth),
-            count,
-            (nearest_buffers, kinds),
-            format,
-        )
+        program: if compiled {
+            Program::from_shader(
+                device,
+                "",
+                (DepthInput::None, false),
+                0,
+                (0, ShaderTextureKinds::PLANAR),
+                format,
+                wgpu::ShaderSource::Wgsl(Cow::Borrowed(source)),
+            )
+        } else {
+            Program::new(
+                device,
+                source,
+                (kind, reverse_depth),
+                count,
+                (nearest_buffers, kinds),
+                format,
+            )
+        }
         .map_err(|error| tracing::warn!(%error, "XRack disabled an invalid scene effect"))
         .ok(),
     });
@@ -1253,6 +1517,12 @@ impl Program {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
+        let truncate = source.is_empty() && truncate_effect_stores(device, &shader_source);
+        let constants = [
+            ("XR_EFFECT_DATA", f64::from(format.components() < 4)),
+            ("XR_EFFECT_REVERSE_DEPTH", f64::from(reverse_depth)),
+            (TRUNCATE_STORE, 1.),
+        ];
         let wgsl = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label,
             source: shader_source,
@@ -1278,10 +1548,7 @@ impl Program {
                 module: &wgsl,
                 entry_point: Some("xr_effect_fragment"),
                 compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &[
-                        ("XR_EFFECT_DATA", f64::from(format.components() < 4)),
-                        ("XR_EFFECT_REVERSE_DEPTH", f64::from(reverse_depth)),
-                    ],
+                    constants: &constants[..2 + usize::from(truncate)],
                     ..Default::default()
                 },
                 targets: &[Some(wgpu::ColorTargetState {

@@ -4,6 +4,11 @@
 use super::{Backend, Id, Op, RenderGraph, Timing};
 use std::{collections::BTreeMap, time::Instant};
 
+/// Bound the work of compiling one image program. Longer chains keep all
+/// their stages and materialize the intermediate at each batch boundary.
+/// The MLIR FuseImages pass and the reference planner agree on this budget.
+pub const FUSION_BATCH: usize = 32;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ImageDesc {
     /// Equal nonzero IDs promise identical pure work given equal operands.
@@ -169,7 +174,7 @@ impl RenderGraph {
             for pair in original.windows(2) {
                 let (a, b) = (pair[0], pair[1]);
                 let inputs = &self.nodes[b].inputs;
-                if depth < 8
+                if depth < FUSION_BATCH
                     && uses[a] == 1
                     && pointwise[a]
                     && pointwise[b]
@@ -390,7 +395,7 @@ mod tests {
     use super::*;
     #[test]
     fn fuse_chains_but_keep_shared_outputs_and_storage_boundaries() {
-        for n in 2usize..=12 {
+        for n in (2usize..=12).chain([FUSION_BATCH, FUSION_BATCH + 1, 2 * FUSION_BATCH + 3]) {
             let mut graph = RenderGraph::default();
             let mut ids = Vec::new();
             for i in 0..n {
@@ -424,8 +429,8 @@ mod tests {
             };
             let mut flags = vec![true; n];
             let p = check(&graph, &descs, &flags);
-            assert_eq!(p.tasks, n.div_ceil(8));
-            assert_eq!(p.stages(ids[n - 1]).len(), (n - 1) % 8 + 1);
+            assert_eq!(p.tasks, n.div_ceil(FUSION_BATCH));
+            assert_eq!(p.stages(ids[n - 1]).len(), (n - 1) % FUSION_BATCH + 1);
             assert_eq!(p.slots, p.tasks.min(2));
             graph.output(ids[0]).unwrap();
             assert!(check(&graph, &descs, &flags).runs(0));

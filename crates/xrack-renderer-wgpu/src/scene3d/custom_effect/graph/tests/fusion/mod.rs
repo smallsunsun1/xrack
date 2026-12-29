@@ -54,7 +54,8 @@ fn effects_require_same_pixel_and_preserve_half_conversions() -> TestResult {
         assert!(parsed(invalid).is_err(), "{invalid}");
     }
     assert!(fuse_effects(&[&a], true, false).is_err());
-    assert!(fuse_effects(&[&a; 9], true, false).is_err());
+    fuse_effects(&[&a; 11], false, false)?;
+    assert!(fuse_effects(&[&a; 1022], false, false).is_err());
     for metal in [false, true] {
         let p = fuse_effects(&[&a, &b, &c], metal, true)?;
         assert_eq!(p.before.matches("xrs.materialize").count(), 2);
@@ -94,6 +95,30 @@ fn compare(case: &str, reference: &[u8], actual: &[u8]) {
     let n = reference.len() / 4;
     println!("parity,{case},{changed},{n},{max},{}", sum / n as f64);
     assert!(max <= 0.002, "{case}: max_abs={max}");
+}
+
+#[test]
+fn render_feature_live_long_point_chains() -> TestResult {
+    let mut rig = Rig::new(false)?;
+    let src = rig.source([71, 39]);
+    let mut direct = effects(None);
+    let mut combined = fused();
+    for (count, draws) in [(11, 1), (33, 2)] {
+        let steps = chain(
+            (0..count)
+                .map(|i| pass(&i.to_string(), GAIN, "", "", 1., [0.98, 0., 0.]))
+                .collect(),
+        );
+        let (reference, old, ..) = rig.draw(&mut direct, &steps, &src, false)?;
+        let (output, new, ..) = rig.draw(&mut combined, &steps, &src, false)?;
+        assert_eq!((old.passes, new.passes), (count, draws));
+        compare(
+            "long-point-sequence",
+            &rig.pixels(&reference)?,
+            &rig.pixels(&output)?,
+        );
+    }
+    Ok(())
 }
 
 #[test]
