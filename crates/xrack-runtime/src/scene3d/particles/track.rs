@@ -1,5 +1,6 @@
 //! Immutable world-space poses sampled at a particle's birth.
-use std::sync::Arc;
+use super::distance::DistanceCurve;
+use std::sync::{Arc, OnceLock};
 
 use crate::{Point3D, Quaternion3D, RecordValue, Value, VecModel, Vector3D};
 
@@ -160,11 +161,23 @@ impl ParticleLoopClock {
 /// GPU-ready keyframes with positions, relative times, and unit quaternions.
 #[doc(hidden)]
 #[derive(Clone, Debug, Default)]
-pub struct ParticleEmissionTrack(Arc<[[f32; 8]]>);
+pub struct ParticleEmissionTrack(Option<Arc<TrackData>>);
+
+#[derive(Debug)]
+struct TrackData {
+    keys: Vec<[f32; 8]>,
+    // A changing clock or emission spacing must not rescan the track.
+    // The cutoff affects travel but not the original poses sent to the GPU.
+    distance: OnceLock<(f32, Option<Arc<DistanceCurve>>)>,
+}
 
 impl PartialEq for ParticleEmissionTrack {
     fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a.keys == b.keys,
+            (None, None) => true,
+            _ => false,
+        }
     }
 }
 
@@ -199,29 +212,88 @@ impl ParticleEmissionTrack {
             let [qx, qy, qz, qw] = orientation.components().map(|value| value as f32);
             prepared.push([x, y, z, previous, qx, qy, qz, qw]);
         }
-        Some(Self(prepared.into()))
+        Some(Self((!prepared.is_empty()).then(|| {
+            Arc::new(TrackData {
+                keys: prepared,
+                distance: OnceLock::new(),
+            })
+        })))
     }
 
     pub fn keys(&self) -> &[[f32; 8]] {
-        &self.0
+        self.0.as_ref().map_or(&[], |data| data.keys.as_slice())
     }
 
     pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.0.is_none()
+    }
+
+    pub(super) fn distance_curve(&self, cut: f32) -> Option<Arc<DistanceCurve>> {
+        let data = self.0.as_ref()?;
+        let prepare = || DistanceCurve::new(&data.keys, cut).map(Arc::new);
+        let (limit, curve) = data.distance.get_or_init(|| (cut, prepare()));
+        if *limit == cut {
+            curve.clone()
+        } else {
+            prepare()
+        }
     }
 
     pub(crate) fn duration(&self) -> f32 {
-        self.0.last().map_or(0.0, |key| key[3])
+        self.keys().last().map_or(0.0, |key| key[3])
+    }
+
+    /// A fast emitter outside the frustum can send a particle into view.
+    /// Use only the segments intersecting the live birth interval. Include
+    /// both endpoints at a discontinuity and no cross-gap velocity.
+    pub(super) fn swept_bounds(
+        &self,
+        range: [f32; 2],
+        age: f64,
+        inherit: f32,
+        cut: f32,
+    ) -> Option<[[f64; 3]; 2]> {
+        if inherit == 0. && cut == 0. {
+            return self.position_bounds(range);
+        }
+        let end = self.keys().len().checked_sub(1)?;
+        let index = |time| self.keys().partition_point(|key| key[3] <= time);
+        let i = index(range[0]).saturating_sub(1);
+        let j = index(range[1]).min(end);
+        let keys = self.keys().get(i..=j)?;
+        let first = keys.first()?;
+        let mut bounds = [std::array::from_fn(|axis| f64::from(first[axis])); 2];
+        for pair in keys.windows(2) {
+            let (a, b) = (pair[0], pair[1]);
+            let delta = [0, 1, 2].map(|axis| b[axis] - a[axis]);
+            // Leave a small margin for fused GPU arithmetic near the cutoff.
+            let travel = inherit > 0.
+                && (cut <= 0.
+                    || delta[0].hypot(delta[1]).hypot(delta[2]) <= cut * (1. + 8. * f32::EPSILON));
+            for axis in 0..3 {
+                let speed = if travel {
+                    (delta[axis] * inherit / (b[3] - a[3]).max(1e-20)).clamp(-1e8, 1e8)
+                } else {
+                    0.
+                };
+                let offset = f64::from(speed) * age * (1. + 8. * f64::from(f32::EPSILON));
+                bounds[0][axis] =
+                    bounds[0][axis].min(f64::from(a[axis].min(b[axis])) + offset.min(0.));
+                bounds[1][axis] =
+                    bounds[1][axis].max(f64::from(a[axis].max(b[axis])) + offset.max(0.));
+            }
+        }
+        Some(bounds)
     }
 
     /// Bound the part of the path used by the currently alive particles.
     pub(crate) fn position_bounds(&self, [earliest, latest]: [f32; 2]) -> Option<[[f64; 3]; 2]> {
         let positions = |key: &[f32; 8]| [key[0], key[1], key[2]].map(f64::from);
-        let points = |time| self.0.partition_point(|key| key[3] <= time);
+        let points = |time| self.keys().partition_point(|key| key[3] <= time);
         let interpolate = |time: f32, index: usize| {
-            let before = self.0.get(index.saturating_sub(1))?;
+            let before = self.keys().get(index.saturating_sub(1))?;
             let a = positions(before);
-            let Some(after) = self.0.get(index).filter(|_| index > 0) else {
+            let Some(after) = self.keys().get(index).filter(|_| index > 0) else {
                 return Some(a);
             };
             let b = positions(after);
@@ -238,7 +310,7 @@ impl ParticleEmissionTrack {
             std::array::from_fn(|axis| start[axis].min(end[axis])),
             std::array::from_fn(|axis| start[axis].max(end[axis])),
         ];
-        for key in &self.0[first..last] {
+        for key in &self.keys()[first..last] {
             for (axis, point) in positions(key).into_iter().enumerate() {
                 result[0][axis] = result[0][axis].min(point);
                 result[1][axis] = result[1][axis].max(point);
@@ -250,7 +322,29 @@ impl ParticleEmissionTrack {
 
 #[cfg(test)]
 mod tests {
-    use super::ParticleLoopClock;
+    use super::{ParticleEmissionTrack, ParticleLoopClock, Point3D, Quaternion3D};
+
+    #[test]
+    fn bounds_cover_inherited_motion_in_the_live_interval_only() {
+        let track = ParticleEmissionTrack::from_frames(
+            [(0., -3.), (1., 1.), (2., -9.), (3., 1000.)]
+                .into_iter()
+                .map(|(time, x)| Some((time, Point3D::new(x, 0., 0.), Quaternion3D::IDENTITY))),
+        )
+        .unwrap();
+        let bounds = |range, gain, cut| track.swept_bounds(range, 0.5, gain, cut).unwrap();
+        let b = bounds([0.75, 0.75], 1., 0.);
+        assert!(b[1][0] >= 3. && b[1][0] < 3.001);
+        let b = bounds([1., 1.2], 0.5, 0.);
+        assert!(b[0][0] <= -11.5 && b[1][0] <= 1.);
+        let b = bounds([1.4, 1.45], 1., 5.);
+        assert_eq!(b, [[-9., 0., 0.], [1., 0., 0.]]);
+        assert_eq!(bounds([4., 4.], 1., 0.), [[1000., 0., 0.]; 2]);
+        assert_eq!(
+            bounds([0.25, 0.75], 0., 0.),
+            track.position_bounds([0.25, 0.75]).unwrap()
+        );
+    }
 
     #[test]
     fn birth_phase_survives_particle_id_wrap_and_later_samples() {

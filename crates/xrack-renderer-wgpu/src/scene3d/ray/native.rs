@@ -180,6 +180,7 @@ pub(crate) fn shaders(multi: bool, query: bool, wave: bool, gi: bool) -> [String
             header,
             include_str!("../light_eval.wgsl"),
             include_str!("trace.wgsl"),
+            include_str!("../material_layers.wgsl"),
             include_str!("path.wgsl"),
             backend,
             if wave { include_str!("wave.wgsl") } else { "" },
@@ -228,6 +229,55 @@ pub(crate) mod tests {
     }
 
     use super::*;
+    #[test]
+    fn software_bvh_closes_shared_edges_without_growing_the_silhouette()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use wgpu::util::DeviceExt;
+        let instance =
+            w::Instance::new(w::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = pollster::block_on(crate::GpuSelection::from_env()?.select(&instance, None))?;
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&w::DeviceDescriptor::default()))?;
+        // One instance with two triangles, in a two-node hierarchy.
+        let nodes = [1u32, 2]
+            .into_iter()
+            .flat_map(|count| {
+                [
+                    -1.1f32,
+                    -1.1,
+                    -0.1,
+                    0.,
+                    1.1,
+                    1.1,
+                    0.1,
+                    f32::from_bits(count),
+                ]
+            })
+            .flat_map(f32::to_le_bytes)
+            .collect::<Vec<_>>();
+        let tree = device.create_buffer_init(&w::util::BufferInitDescriptor {
+            label: None,
+            contents: &nodes,
+            usage: w::BufferUsages::STORAGE,
+        });
+        let errors = probe_pair(
+            &device,
+            &queue,
+            concat!(include_str!("edge_test.wgsl"), include_str!("bvh.wgsl")),
+            w::BindGroupEntry {
+                binding: 3,
+                resource: tree.as_entire_binding(),
+            },
+            4096,
+        )?;
+        assert_eq!(
+            errors,
+            [0, 0],
+            "missed interior rays and false exterior hits"
+        );
+        Ok(())
+    }
+
     #[test]
     fn ray_query_triangle() -> Result<(), Box<dyn std::error::Error>> {
         let selection = crate::GpuSelection::from_env()?;
@@ -306,8 +356,7 @@ pub(crate) fn probe(
     q: &w::Queue,
     top: &w::Tlas,
 ) -> Result<[u32; 2], Box<dyn std::error::Error>> {
-    let mut enc = d.create_command_encoder(&Default::default());
-    let shader=d.create_shader_module(w::ShaderModuleDescriptor{label:Some("Ray smoke test"),source:w::ShaderSource::Wgsl(r#"
+    let source = r#"
 enable wgpu_ray_query;
 @group(0) @binding(0) var scene:acceleration_structure;
 @group(0) @binding(1) var<storage,read_write> result:array<u32>;
@@ -318,7 +367,32 @@ fn main(@builtin(global_invocation_id) id:vec3u){
   while rayQueryProceed(&rq) {}
   let h=rayQueryGetCommittedIntersection(&rq);
   result[id.x]=select(0u,h.instance_custom_data,h.kind!=0u);
-}"#.into())});
+}"#;
+    probe_pair(
+        d,
+        q,
+        source,
+        w::BindGroupEntry {
+            binding: 0,
+            resource: top.as_binding(),
+        },
+        2,
+    )
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn probe_pair(
+    d: &w::Device,
+    q: &w::Queue,
+    source: &str,
+    input: w::BindGroupEntry<'_>,
+    groups: u32,
+) -> Result<[u32; 2], Box<dyn std::error::Error>> {
+    let mut enc = d.create_command_encoder(&Default::default());
+    let shader = d.create_shader_module(w::ShaderModuleDescriptor {
+        label: Some("Ray smoke test"),
+        source: w::ShaderSource::Wgsl(source.into()),
+    });
     let pipe = d.create_compute_pipeline(&w::ComputePipelineDescriptor {
         label: None,
         layout: None,
@@ -341,10 +415,7 @@ fn main(@builtin(global_invocation_id) id:vec3u){
         label: None,
         layout: &pipe.get_bind_group_layout(0),
         entries: &[
-            w::BindGroupEntry {
-                binding: 0,
-                resource: top.as_binding(),
-            },
+            input,
             w::BindGroupEntry {
                 binding: 1,
                 resource: src.as_entire_binding(),
@@ -355,7 +426,7 @@ fn main(@builtin(global_invocation_id) id:vec3u){
         let mut pass = enc.begin_compute_pass(&Default::default());
         pass.set_pipeline(&pipe);
         pass.set_bind_group(0, &group, &[]);
-        pass.dispatch_workgroups(2, 1, 1);
+        pass.dispatch_workgroups(groups, 1, 1);
     }
     enc.copy_buffer_to_buffer(&src, 0, &dst, 0, 8);
     q.submit([enc.finish()]);

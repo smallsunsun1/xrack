@@ -4,8 +4,8 @@ use super::super::path::Features;
 use super::{Mesh, Rc, path_tangents, storage, w};
 use std::collections::HashMap;
 use xrack_runtime::scene3d::{
-    MaterialChannel, MeshAnisotropy, MeshClearcoat, MeshImage, MeshMaterial, MeshTexture,
-    MeshWorkflow, TextureChannel, TextureFilter, TextureWrap,
+    MaterialChannel, MeshAnisotropy, MeshClearcoat, MeshImage, MeshIridescence, MeshMaterial,
+    MeshSheen, MeshTexture, MeshWorkflow, TextureChannel, TextureFilter, TextureWrap,
 };
 
 fn wrap(mode: TextureWrap) -> u32 {
@@ -55,8 +55,22 @@ const MATERIAL_WORDS: usize = 4 + 9 * MAPS;
 const COAT_WORDS: usize = 7 + 9 * 3;
 // Strength, the tangent-space rotation and a directional texture.
 const BRUSH_WORDS: usize = 3 + 9;
+// Each optical layer stores four factors and two independent map records.
+const LAYER_WORDS: usize = 4 + 9 * 2;
 const FACE_WORDS: usize = 16;
 type Images = HashMap<*const MeshImage, u32>;
+
+fn fabric(mat: &MeshMaterial) -> Option<&MeshSheen> {
+    mat.pbr.as_ref()?.sheen.as_deref().filter(|s| s.is_active())
+}
+
+fn film(mat: &MeshMaterial) -> Option<&MeshIridescence> {
+    mat.pbr
+        .as_ref()?
+        .iridescence
+        .as_deref()
+        .filter(|f| f.is_active())
+}
 
 fn brushing(mat: &MeshMaterial) -> Option<&MeshAnisotropy> {
     mat.pbr
@@ -170,12 +184,28 @@ fn map_record(
     ]
 }
 
+fn layered(m: &MeshMaterial) -> bool {
+    coating(m).is_some() || brushing(m).is_some() || fabric(m).is_some() || film(m).is_some()
+}
+
 fn needed(m: &MeshMaterial) -> bool {
     map_slots(m).iter().any(Option::is_some)
-        || coating(m).is_some()
-        || brushing(m).is_some()
+        || layered(m)
         || absorption(m) != u32::MAX
         || (m.vertex_colors && m.shader.is_none())
+}
+
+/// Depth and normal history cannot detect an edited coating. Rebinding
+/// the same material for an animated mesh must still preserve history.
+pub(super) fn layer_edit(old: &super::SceneObject, new: &super::SceneObject) -> bool {
+    old.mesh != new.mesh
+        && super::reuse::shared_geometry(old, new)
+        && !old
+            .ray_sections(true)
+            .filter(|(_, m)| m.is_some_and(layered))
+            .eq(new
+                .ray_sections(true)
+                .filter(|(_, m)| m.is_some_and(layered)))
 }
 
 pub(super) fn compatible(old: &super::SceneObject, new: &super::SceneObject) -> bool {
@@ -231,6 +261,8 @@ fn encode(meshes: &[Rc<Mesh>], count: usize, limit: usize) -> Option<(Vec<u8>, F
             };
             let coat = coating(mat);
             let brush = brushing(mat);
+            let sheen = fabric(mat);
+            let film = film(mat);
             let smooth = brush.is_some() && path_tangents::rigid(o);
             let retain_color =
                 mat.vertex_colors && (mat.shader.is_none() || mat.vertex_masks.uses_vertex_masks());
@@ -238,10 +270,12 @@ fn encode(meshes: &[Rc<Mesh>], count: usize, limit: usize) -> Option<(Vec<u8>, F
                 + FACE_WORDS
                 + usize::from(smooth && retain_color) * 3
                 + usize::from(coat.is_some()) * COAT_WORDS
-                + usize::from(brush.is_some()) * BRUSH_WORDS)
+                + usize::from(brush.is_some()) * BRUSH_WORDS
+                + (usize::from(sheen.is_some()) + usize::from(film.is_some())) * LAYER_WORDS)
                 * 4;
             if reserve > limit - data.len() {
-                break;
+                // A smaller section may still fit later in this mesh.
+                continue;
             }
             let p = mat.pbr.as_ref();
             let glossy = p.is_some_and(|p| {
@@ -283,10 +317,48 @@ fn encode(meshes: &[Rc<Mesh>], count: usize, limit: usize) -> Option<(Vec<u8>, F
                 .map_or([0u32; 9], |texture| {
                     map_record(&mut data, &mut images, limit - reserve, texture, 4)
                 });
-            let textured =
-                brush_map[0] != 0 || maps.iter().chain(coat_maps.iter()).any(|t| t[0] != 0);
+            let mut layer_map = |tex: Option<&MeshTexture>, channel| {
+                tex.map_or([0; 9], |t| {
+                    map_record(&mut data, &mut images, limit - reserve, t, channel)
+                })
+            };
+            let sheen_maps = sheen.map_or([[0; 9]; 2], |v| {
+                [
+                    layer_map(v.color_texture.as_ref(), 4),
+                    layer_map(
+                        v.roughness_texture.as_ref(),
+                        map_channel(mat, MaterialChannel::SheenRoughness),
+                    ),
+                ]
+            });
+            let film_maps = film.map_or([[0; 9]; 2], |v| {
+                [
+                    layer_map(
+                        v.factor_texture.as_ref(),
+                        map_channel(mat, MaterialChannel::Iridescence),
+                    ),
+                    layer_map(
+                        v.thickness_texture.as_ref(),
+                        map_channel(mat, MaterialChannel::IridescenceThickness),
+                    ),
+                ]
+            });
+            let textured = brush_map[0] != 0
+                || maps
+                    .iter()
+                    .chain(&coat_maps)
+                    .chain(&sheen_maps)
+                    .chain(&film_maps)
+                    .any(|t| t[0] != 0);
             let attenuation = absorption(mat);
-            if coat.is_none() && brush.is_none() && !tint && attenuation == u32::MAX && !textured {
+            if coat.is_none()
+                && brush.is_none()
+                && sheen.is_none()
+                && film.is_none()
+                && !tint
+                && attenuation == u32::MAX
+                && !textured
+            {
                 continue;
             }
             let tangents = if smooth {
@@ -302,6 +374,8 @@ fn encode(meshes: &[Rc<Mesh>], count: usize, limit: usize) -> Option<(Vec<u8>, F
             features.textures |= textured;
             features.clearcoat |= coat.is_some();
             features.anisotropy |= brush.is_some();
+            features.sheen |= sheen.is_some();
+            features.iridescence |= film.is_some();
             let material = (data.len() / 4) as u32;
             let normal_scale = p
                 .and_then(|p| p.normal_map.as_ref())
@@ -314,7 +388,9 @@ fn encode(meshes: &[Rc<Mesh>], count: usize, limit: usize) -> Option<(Vec<u8>, F
                     | (u32::from(coat.is_some()) << 1)
                     | (u32::from(brush.is_some()) << 2)
                     | (u32::from(!tangents.is_empty()) << 3)
-                    | (u32::from(extra_tangents) << 4),
+                    | (u32::from(extra_tangents) << 4)
+                    | (u32::from(sheen.is_some()) << 5)
+                    | (u32::from(film.is_some()) << 6),
             ]
             .into_iter()
             .chain(maps.into_iter().flatten())
@@ -338,14 +414,6 @@ fn encode(meshes: &[Rc<Mesh>], count: usize, limit: usize) -> Option<(Vec<u8>, F
                 {
                     put(&mut data, word);
                 }
-                // A uniform coat needs no UVs or vertex colors. Reuse one neutral
-                // record for all triangles in this span instead of spending 64 B each.
-                if brush.is_none() && !tint && !mat.vertex_masks.uses_vertex_masks() && !textured {
-                    records[first..index].fill((data.len() / 4) as u32);
-                    put(&mut data, material);
-                    data.resize(data.len() + 4 * (FACE_WORDS - 1), 0);
-                    continue;
-                }
             }
             if let Some(brush) = brush {
                 let (sine, cosine) = brush.rotation.sin_cos();
@@ -355,6 +423,42 @@ fn encode(meshes: &[Rc<Mesh>], count: usize, limit: usize) -> Option<(Vec<u8>, F
                 {
                     put(&mut data, word);
                 }
+            }
+            let layers = [
+                sheen.map(|v| {
+                    (
+                        [v.color[0], v.color[1], v.color[2], v.roughness],
+                        sheen_maps,
+                    )
+                }),
+                film.map(|v| {
+                    (
+                        [v.factor, v.ior, v.thickness_nm[0], v.thickness_nm[1]],
+                        film_maps,
+                    )
+                }),
+            ];
+            for (factors, maps) in layers.into_iter().flatten() {
+                for word in factors
+                    .map(f32::to_bits)
+                    .into_iter()
+                    .chain(maps.into_iter().flatten())
+                {
+                    put(&mut data, word);
+                }
+            }
+            // Reuse a single neutral face when no layer reads UVs,
+            // tangents or painted vertices. The table is scene-budgeted.
+            if (coat.is_some() || sheen.is_some() || film.is_some())
+                && brush.is_none()
+                && !tint
+                && !mat.vertex_masks.uses_vertex_masks()
+                && !textured
+            {
+                records[first..index].fill((data.len() / 4) as u32);
+                put(&mut data, material);
+                data.resize(data.len() + 4 * (FACE_WORDS - 1), 0);
+                continue;
             }
             for (slot, i) in range.step_by(3).enumerate() {
                 if (FACE_WORDS + usize::from(extra_tangents) * 3) * 4 > limit - data.len() {
@@ -628,7 +732,8 @@ fn clearcoat_only_adds_descriptors_to_coated_sections() -> Result<(), Box<dyn st
             Features {
                 textures: textured,
                 clearcoat: true,
-                anisotropy: false
+                anisotropy: false,
+                ..Default::default()
             }
         );
         let words = bytes
@@ -700,7 +805,8 @@ fn brush_feature_bits_follow_uploaded_maps_and_preserve_scalar_fallback()
             Features {
                 textures: textured,
                 clearcoat: false,
-                anisotropy: true
+                anisotropy: true,
+                ..Default::default()
             }
         );
         let words = data
@@ -765,6 +871,155 @@ fn painted_brush_faces_keep_color_and_tangent_separate() -> Result<(), Box<dyn s
             let tangent = words[offset + FACE_WORDS + i];
             assert_eq!(tangent & 1023, 1023);
             assert_eq!(tangent >> 31, 0);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn fabric_uses_a_budgeted_section_record_and_shared_color_and_scalar_texels()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_runtime::scene3d::{MaterialChannels, MeshPbr};
+    for active in [false, true] {
+        let source = object_with_material(|mat| {
+            let color_texture = mat.base_texture.take();
+            mat.channels = MaterialChannels::from_fields([("sheen-roughness-channel", "g")]);
+            let layer = MeshSheen {
+                color: if active {
+                    [0.125, 0.375, 0.75]
+                } else {
+                    [0.; 3]
+                },
+                roughness: 0.5,
+                roughness_texture: color_texture.clone(),
+                color_texture,
+            };
+            mat.pbr = Some(MeshPbr {
+                sheen: Some(Box::new(layer)),
+                ..sample_pbr()
+            });
+        })?;
+        let meshes = [Rc::new(Mesh {
+            source,
+            packed: None,
+            pose: None,
+            count: 2,
+            hierarchy: Default::default(),
+            blas: None,
+        })];
+        let reserved = 4 * (2 + MATERIAL_WORDS + LAYER_WORDS + FACE_WORDS);
+        assert!(encode(&meshes, 2, reserved - 1).is_none());
+        let full = reserved + 4 * (1 + FACE_WORDS);
+        if !active {
+            assert!(encode(&meshes, 2, full).is_none());
+            continue;
+        }
+        for (limit, textured) in [(reserved, false), (full, true)] {
+            let (data, features) = encode(&meshes, 2, limit).ok_or("missing fabric table")?;
+            assert_eq!(
+                features,
+                Features {
+                    textures: textured,
+                    sheen: true,
+                    ..Default::default()
+                }
+            );
+            assert_eq!(data.len(), limit);
+            let words = data
+                .chunks_exact(4)
+                .map(|w| u32::from_le_bytes(w.try_into().unwrap()))
+                .collect::<Vec<_>>();
+            assert_eq!(words[0] != words[1], textured);
+            let descriptor = words[words[0] as usize] as usize;
+            assert_eq!(words[descriptor + 3], 1 << 5);
+            let start = descriptor + MATERIAL_WORDS;
+            assert_eq!(
+                &words[start..start + 4],
+                &[0.125f32, 0.375, 0.75, 0.5].map(f32::to_bits)
+            );
+            for (offset, channel) in [(4, 4), (13, 1)] {
+                assert_eq!(words[start + offset], if textured { 2 } else { 0 });
+                if textured {
+                    let flags = words[start + offset + 2];
+                    assert_eq!(flags >> 6, channel);
+                    assert_ne!(flags & 32, 0);
+                    assert_eq!(words[start + offset + 3], 2f32.to_bits());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn both_optical_layers_follow_the_brush_and_share_the_same_image()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_runtime::scene3d::{MaterialChannels, MeshPbr};
+    let source = object_with_material(|mat| {
+        let texture = mat.base_texture.take();
+        mat.channels = MaterialChannels::from_fields([
+            ("iridescence-channel", "a"),
+            ("iridescence-thickness-channel", "b"),
+        ]);
+        mat.pbr = Some(MeshPbr {
+            sheen: Some(Box::new(MeshSheen {
+                color: [1.; 3],
+                roughness: 0.15,
+                color_texture: texture.clone(),
+                ..Default::default()
+            })),
+            anisotropy: Some(Box::new(MeshAnisotropy {
+                strength: 0.75,
+                texture: None,
+                rotation: 0.,
+            })),
+            iridescence: Some(Box::new(MeshIridescence {
+                factor: 0.8,
+                ior: 1.6,
+                thickness_nm: [50., 340.],
+                factor_texture: texture.clone(),
+                thickness_texture: texture,
+            })),
+            ..sample_pbr()
+        });
+    })?;
+    let meshes = [Rc::new(Mesh {
+        source,
+        packed: None,
+        pose: None,
+        count: 2,
+        hierarchy: Default::default(),
+        blas: None,
+    })];
+    let minimum = 4 * (2 + MATERIAL_WORDS + BRUSH_WORDS + 2 * LAYER_WORDS + FACE_WORDS);
+    assert!(encode(&meshes, 2, minimum - 1).is_none());
+    for (limit, textured) in [(minimum, false), (minimum + 4 * (FACE_WORDS + 1), true)] {
+        let (data, features) = encode(&meshes, 2, limit).ok_or("missing optical layers")?;
+        assert_eq!(
+            features,
+            Features {
+                textures: textured,
+                clearcoat: false,
+                anisotropy: true,
+                sheen: true,
+                iridescence: true
+            }
+        );
+        assert_eq!(data.len(), limit);
+        let word = |i: usize| u32::from_le_bytes(data[i * 4..i * 4 + 4].try_into().unwrap());
+        let descriptor = word(word(0) as usize) as usize;
+        assert_eq!(word(descriptor + 3) & 0b1100111, 0b1100100);
+        let fiber = descriptor + MATERIAL_WORDS + BRUSH_WORDS;
+        let film = fiber + LAYER_WORDS;
+        assert_eq!(word(fiber + 3), 0.15f32.to_bits());
+        for (i, factor) in [0.8f32, 1.6, 50., 340.].into_iter().enumerate() {
+            assert_eq!(word(film + i), factor.to_bits());
+        }
+        for (slot, channel) in [(fiber + 4, 4), (film + 4, 3), (film + 13, 2)] {
+            assert_eq!(word(slot), if textured { 2 } else { 0 });
+            if textured {
+                assert_eq!(word(slot + 2) >> 6, channel);
+            }
         }
     }
     Ok(())

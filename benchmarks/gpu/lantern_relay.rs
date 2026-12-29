@@ -54,24 +54,45 @@ fn main() -> Result {
     let mut scale = 1.875;
     let mut materials = true;
     let mut local_shadows = true;
+    let mut moonlight = false;
+    let mut profile = false;
+    let mut grid_shadows = false;
     let mut snapshots = None;
+    let mut sequence = None;
     while let Some(arg) = args.next() {
         if arg == "--uhd" {
             scale = 3.75;
+        } else if arg == "--moonlight" {
+            moonlight = true;
+        } else if arg == "--profile" {
+            profile = true;
+        } else if arg == "--grid" {
+            grid_shadows = true;
         } else if arg == "--full-mask" {
             local_shadows = false;
         } else if arg == "--flat" {
             materials = false;
+        } else if arg == "--sequence" {
+            sequence = Some(std::path::PathBuf::from(
+                args.next().ok_or("missing sequence directory")?,
+            ));
         } else if arg == "--capture" {
             snapshots = Some(std::path::PathBuf::from(
                 args.next().ok_or("missing capture directory")?,
             ));
         } else {
             return Err(
-                "usage: lantern_relay_bench [--uhd] [--flat] [--full-mask] [--capture directory]"
+                "usage: lantern_relay_bench [--uhd] [--moonlight] [--profile] [--flat] [--full-mask | --grid] [--capture directory | --sequence new-directory]"
                     .into(),
             );
         }
+    }
+    if let Some(dir) = &sequence {
+        if snapshots.is_some() || profile {
+            return Err("--sequence exports a single replay without profiling or --capture".into());
+        }
+        // Never mix two runs or replace existing frames.
+        std::fs::create_dir(dir)?;
     }
     if let Some(dir) = snapshots.as_ref() {
         std::fs::create_dir_all(dir)?;
@@ -81,7 +102,12 @@ fn main() -> Result {
     app.set_realtime(false);
     app.set_demo(true);
     app.set_materials(materials);
+    app.set_moonlight(moonlight);
+    if grid_shadows && !local_shadows {
+        return Err("choose either --grid or --full-mask".into());
+    }
     app.set_local_shadows(local_shadows);
+    app.set_grid_shadows(grid_shadows);
     // Both resolutions cover the same 16:9 window. The 5:3 design area
     // keeps its aspect and logical light positions at either density.
     let view = Size::new(1024., 576.);
@@ -115,9 +141,12 @@ fn main() -> Result {
     });
     let info = renderer.adapter.get_info();
     let mut samples = [const { Vec::new() }; 4];
+    let mut phases = [const { Vec::new() }; 7];
+    let mut trail_peak = 0;
+    let mut blending = 0;
     let mut warm = 0;
     let mut last = None;
-    let rounds = 3;
+    let rounds = if sequence.is_some() { 0 } else { 3 };
     let mut warm_texels = 0;
     for round in 0..=rounds {
         app.invoke_reset();
@@ -145,18 +174,33 @@ fn main() -> Result {
                 input.apply_focus_requests(frame.scene(), frame.layout(), focus.drain());
             }
             let prepared = Instant::now();
-            renderer.draw_window_prepared(
-                frame.scene(),
-                frame.layout(),
-                &target,
-                scale,
-                &input,
-                &transitions,
-            )?;
+            let mut draw = || {
+                renderer.draw_window_prepared(
+                    frame.scene(),
+                    frame.layout(),
+                    &target,
+                    scale,
+                    &input,
+                    &transitions,
+                )
+            };
+            let measured = if profile {
+                let (result, timing) = xrack_renderer_wgpu::measure_encoding(draw);
+                result?;
+                Some(timing)
+            } else {
+                draw()?;
+                None
+            };
             let submitted = Instant::now();
             renderer.device.poll(wgpu::PollType::wait_indefinitely())?;
             let done = Instant::now();
             if round > 0 {
+                if let Some(timing) = measured {
+                    for (series, ns) in phases.iter_mut().zip(timing.wall_ns) {
+                        series.push(ns);
+                    }
+                }
                 for (values, delta) in samples.iter_mut().zip([
                     updated - start,
                     prepared - updated,
@@ -167,11 +211,16 @@ fn main() -> Result {
                 }
             } else {
                 warm += 1;
+                trail_peak = trail_peak.max(app.get_trail_count());
+                blending += usize::from(app.get_blending());
                 if score != app.get_score() {
                     score = app.get_score();
                     pickup = Some(step + 8);
                 }
-                if pickup == Some(step) || app.get_won() {
+                if let Some(dir) = &sequence {
+                    let path = dir.join(format!("frame-{step:04}.png"));
+                    check_frame(&renderer, &target, Some(&path), materials)?;
+                } else if pickup == Some(step) || app.get_won() {
                     let path = snapshots.as_ref().map(|dir| {
                         if app.get_won() {
                             dir.join("exit.png")
@@ -194,7 +243,19 @@ fn main() -> Result {
             return Err(format!("incomplete replay {round} at tick {}", app.get_ticks()).into());
         }
     }
+    if moonlight != (trail_peak > 0) || moonlight != (blending > 0) {
+        return Err("moonlight effects did not match the requested mode".into());
+    }
     drop(last);
+    if sequence.is_some() {
+        println!(
+            "{}",
+            json!({"case":"lantern-relay","frames":warm,"fps":60,"size":[width,height],
+            "moonlight":moonlight,"grid_shadows":grid_shadows,"blending_steps":blending,
+            "trail_peak":trail_peak,"adapter":info.name,"backend":format!("{:?}",info.backend)})
+        );
+        return Ok(());
+    }
     let quantiles = |mut values: Vec<u64>| {
         values.sort_unstable();
         [50, 95, 99].map(|q| values[(values.len() * q).div_ceil(100) - 1])
@@ -204,13 +265,18 @@ fn main() -> Result {
         .collect::<Vec<_>>();
     let over = totals.iter().filter(|&&t| t > 16_666_666).count();
     let stats = renderer.scene_draw_stats();
+    if grid_shadows && stats.lit_layer_texels != warm_texels {
+        return Err("static grid was redrawn".into());
+    }
     println!(
         "{}",
         json!({
             "case":"lantern-relay","size":[width,height],"design":[960,576],"scale":scale,
             "adapter":info.name,"driver":info.driver_info,"backend":format!("{:?}",info.backend),
             "rounds":rounds,"frames":totals.len(),"warmup":warm,"materials":materials,
-            "local_shadows":local_shadows,
+            "local_shadows":local_shadows&&!grid_shadows,"grid_shadows":grid_shadows,"moonlight":moonlight,"trail_peak":trail_peak,
+            "blending_steps":blending,
+            "encoding_ns_p50_p95_p99":profile.then(||phases.map(quantiles)),
             "measured_map_texels":stats.lit_layer_texels - warm_texels,
             "map_allocations":stats.item_texture_allocations,
             "map_reuses":stats.item_texture_reuses,

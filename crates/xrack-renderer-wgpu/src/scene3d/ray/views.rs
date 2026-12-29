@@ -1,0 +1,218 @@
+//! Ray programs are shared by a renderer. Motion, acceleration structures
+//! and temporal signals belong to the view which recorded them.
+use super::{GuideOutput, Inputs, ProgramCache, SceneDrawStats, Trace, w};
+use crate::scene3d::effect_history::{Owner, ViewKey};
+
+const RETAINED_VIEWS: usize = 4;
+const ADDITIONAL_BYTES: u64 = 256 * 1024 * 1024;
+
+struct Slot {
+    key: Option<ViewKey>,
+    revision: i64,
+    size: [f32; 2],
+    trace: Box<Trace>,
+}
+
+impl Slot {
+    fn new(owner: Option<Owner<'_>>) -> Self {
+        Self {
+            key: owner.map(ViewKey::new),
+            revision: owner.map_or(0, |v| v.revision),
+            size: owner.map_or([0.; 2], |v| v.logical_size),
+            trace: Box::default(),
+        }
+    }
+
+    fn matches(&self, owner: Option<Owner<'_>>) -> bool {
+        match (&self.key, owner) {
+            (Some(key), Some(v)) => {
+                self.revision == v.revision && self.size == v.logical_size && key.matches(v)
+            }
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Slots {
+    views: Vec<Slot>,
+    used: usize,
+    spill: Option<Box<Trace>>,
+}
+
+impl Slots {
+    fn select(&mut self, owner: Option<Owner<'_>>) -> &mut Trace {
+        let found = self.views.iter().position(|v| v.matches(owner));
+        if let Some(i) = found
+            && i < self.used
+        {
+            return &mut self.views[i].trace;
+        }
+        if self.used == RETAINED_VIEWS {
+            // A fifth view still draws. Repeated encodes reset their own
+            // resources before use, and this scratch state is never published.
+            return self.spill.get_or_insert_with(Box::default);
+        }
+        let i = found.unwrap_or_else(|| {
+            self.views.push(Slot::new(owner));
+            self.views.len() - 1
+        });
+        // Keep the prefix in the current frame's draw order. Previously
+        // retained cameras may be visited in a different order after a cut.
+        self.views.swap(self.used, i);
+        self.used += 1;
+        &mut self.views[self.used - 1].trace
+    }
+
+    fn finish(&mut self, submitted: bool) {
+        self.spill = None;
+        self.views.truncate(if submitted { self.used } else { 0 });
+        self.used = 0;
+        let mut remaining = None;
+        self.views.retain(|view| {
+            let pass = &view.trace;
+            if !pass.recorded || pass.history.is_none() {
+                return false;
+            }
+            // The primary view has the same budget as before. Bound the
+            // additional histories, map buffers and continuation queues.
+            let Some(bytes) = remaining.as_mut() else {
+                remaining = Some(ADDITIONAL_BYTES);
+                return true;
+            };
+            let (queue, history) = pass.working_bytes();
+            reserve(bytes, queue, history)
+        });
+    }
+}
+
+fn reserve(remaining: &mut u64, queue: u64, history: u64) -> bool {
+    let Some(left) = remaining
+        .checked_sub(queue)
+        .and_then(|n| n.checked_sub(history))
+    else {
+        return false;
+    };
+    *remaining = left;
+    true
+}
+
+#[derive(Default)]
+pub(in crate::scene3d) struct View {
+    slots: Slots,
+    cache: ProgramCache,
+}
+
+impl View {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(in crate::scene3d) fn working_bytes(&self) -> (u64, u64) {
+        self.slots
+            .views
+            .iter()
+            .map(|v| v.trace.working_bytes())
+            .fold((0u64, 0u64), |(q, h), (a, b)| {
+                (q.saturating_add(a), h.saturating_add(b))
+            })
+    }
+
+    pub(in crate::scene3d) fn motion(
+        &mut self,
+        path: &[usize],
+        owner: Option<Owner<'_>>,
+    ) -> std::rc::Rc<std::cell::RefCell<crate::scene3d::motion::MotionHistory>> {
+        self.slots.select(owner).motion(path)
+    }
+
+    pub(in crate::scene3d) fn refining(&self) -> bool {
+        self.slots
+            .views
+            .iter()
+            .any(|v| v.trace.recorded && v.trace.refining)
+    }
+
+    pub(in crate::scene3d) fn requests_sample(&self, owner: Owner<'_>) -> bool {
+        self.slots
+            .views
+            .iter()
+            .any(|v| v.matches(Some(owner)) && v.trace.requests_sample(owner.path))
+    }
+
+    pub(in crate::scene3d) fn begin_frame(&mut self) {
+        if self.slots.used != 0 {
+            // An abandoned encoder may already have changed motion or BLAS data.
+            self.slots.finish(false);
+        }
+        for slot in &mut self.slots.views {
+            slot.trace.recorded = false;
+        }
+    }
+
+    pub(in crate::scene3d) fn finish_frame(&mut self, submitted: bool) {
+        self.slots.finish(submitted);
+    }
+
+    pub(in crate::scene3d) fn record(
+        &mut self,
+        d: &w::Device,
+        e: &mut w::CommandEncoder,
+        input: Inputs<'_>,
+        stats: &mut SceneDrawStats,
+    ) -> Option<GuideOutput> {
+        self.slots
+            .select(input.owner)
+            .record(d, e, input, stats, &mut self.cache)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn owner(id: &str) -> Owner<'_> {
+        Owner {
+            path: &[0, 1],
+            id: Some(id),
+            revision: 0,
+            scope: [None; 2],
+            generation: 8,
+            capture: None,
+            logical_size: [64., 32.],
+        }
+    }
+
+    #[test]
+    fn entry_identity_includes_the_view_generation_and_capture() {
+        let mut slots = Slots::default();
+        let a = owner("view");
+        slots.select(Some(a)).refining = true;
+        assert!(slots.select(Some(a)).refining);
+        for other in [
+            owner("second"),
+            Owner { generation: 9, ..a },
+            Owner {
+                capture: Some("mirror"),
+                ..a
+            },
+        ] {
+            assert!(!slots.select(Some(other)).refining);
+        }
+        assert_eq!(slots.used, RETAINED_VIEWS);
+        assert!(slots.spill.is_none());
+        assert!(!slots.select(Some(Owner { revision: 1, ..a })).refining);
+        assert!(slots.spill.is_some());
+        assert!(slots.select(Some(a)).refining);
+        slots.finish(false);
+        assert!(slots.views.is_empty() && slots.spill.is_none());
+    }
+
+    #[test]
+    fn an_over_budget_camera_does_not_starve_a_later_small_view() {
+        let mut remaining = 2048;
+        assert!(!reserve(&mut remaining, 1024, 1025));
+        assert!(!reserve(&mut remaining, u64::MAX, 1));
+        assert_eq!(remaining, 2048);
+        assert!(reserve(&mut remaining, 1536, 512));
+        assert_eq!(remaining, 0);
+    }
+}

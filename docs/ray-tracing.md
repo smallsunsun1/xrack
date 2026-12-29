@@ -11,6 +11,16 @@ An authored `SceneView3D { ray-tracing: true; }` may opt in to portable
 traversal without changing device features. The boolean overrides the
 inherited view setting, subject to the process-wide off switch.
 
+For a game with a 3D world, UI previews and a map, set
+`XRACK_RT_SCENE_ONLY=1` before startup and bind `ray-tracing` only on
+the world view. The setting controls which view submits work. Device
+selection and the choice of compute or hardware queries are unchanged.
+The Bazel `//tests:scene3d_test` target selects this setting for the
+raster and explicit-ray fixtures. Two isolated processes also verify
+the application's automatic device policy and forced compute path
+tracing without that setting. The door test exercises explicit rays
+alongside screen-space lighting in the same renderer.
+
 ```sh
 bazel build --config=fast-ui //examples/ironwood:play //examples/ironwood:frame_bench //:studio
 bin="$(bazel info bazel-bin)"
@@ -30,8 +40,10 @@ Explicit `query` mode returns an unsupported-adapter error.
 | Setting | Values |
 | --- | --- |
 | `XRACK_RAY_TRACING` | `off`, `auto`, `query` or `compute`. Omit for the adapter policy above. |
+| `XRACK_RT_SCENE_ONLY` | Set to `1` to trace only views with an explicit `ray-tracing: true` binding. Unset or `0` keeps the inherited adapter policy. Global `off` still wins. |
 | `XRACK_RT_MODE` | `hybrid` (default) or `path`. Selecting `path` implicitly requests `auto` when no backend was supplied. |
 | `XRACK_RT_EFFECTS` | Comma-separated `shadow,ao,reflection,gi` by default. `direct` adds experimental point-light visibility. `path` selects the reference integrator. |
+| `XRACK_PT_SMOOTH_SHADOWS` | Correct the direct-light horizon on smooth convex triangles. Set to `0` to use the geometric horizon throughout. |
 | `XRACK_PT_BOUNCES` | Secondary segments per camera sample, 1–8, default 3. |
 | `XRACK_PT_ROULETTE` | Default 1. Keep the first indirect segment and probabilistically terminate low-energy suffixes. Set to 0 for a fixed bounce limit. |
 | `XRACK_PT_RESTIR` | Set to `1` for temporal random replay or `spatial` to add a compatible neighbor's path. Requires path mode, denoising and temporal history. Off by default. |
@@ -39,6 +51,7 @@ Explicit `query` mode returns an unsupported-adapter error.
 | `XRACK_PT_QUEUE` | Set to 1 for the experimental tile-local sorting pass. It disables column dispatch and the separate indirect worklist. |
 | `XRACK_PT_COMPACT` | Set to 0 to trace direct and indirect paths in the same pass. Windows NVIDIA Vulkan uses the compact worklist for full-grid RR with the indirect cache, column dispatch and no path replay. |
 | `XRACK_PT_STRIPES` | Automatic for native Windows NVIDIA Vulkan path tracing. Set to `1` for the single-dispatch reference or `2` through `32` for a column count. Explicit tile queues and software traversal keep their own dispatch. |
+| `XRACK_DLSS_RR_HIGHLIGHTS` | Set to 0 to disable the moving-light highlight correction after Ray Reconstruction. Enabled by default. |
 | `XRACK_DLSS_PROFILE` | `quality` (default), `balanced` or `performance` for explicit DLSS. See the [Vulkan integration](../crates/xrack-renderer-wgpu/native/ngx/README.md). |
 | `XRACK_PT_DENOISE` | 1 by default. Set to 0 to turn off both the spatial filter and temporal accumulation in path mode. |
 | `XRACK_RT_STRIDE` | 1–4, default 1 for path mode and 2 for hybrid. Each traced pixel gets one camera sample. Stride 2 uses a quarter of the raster sample count. |
@@ -167,7 +180,7 @@ renderer recovery.
   reduces the underlying response, including emission and transmission.
   The sampling probability and the light-sampling weight include both lobes.
   Coat descriptors occupy 34 additional words per coated material record.
-  Uncoated scenes use a shader variant without the extra lobe. Coated hits
+  Scenes without any extra layers skip the coat code. Coated hits
   bypass the diffuse radiance cache to keep moving highlights responsive.
   [The GPU check](../crates/xrack-renderer-wgpu/src/scene3d/ray/coat_test.rs)
   compares bare, polished, satin, mapped and transmissive surfaces.
@@ -182,6 +195,50 @@ renderer recovery.
   Degenerate UVs fall back to local axes. Unpainted faces store the tangent
   in spare color words. Vertex-painted brushed faces need three extra
   32-bit words when a smooth frame is available.
+- Thin-film interference follows the [glTF iridescence extension](https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Khronos/KHR_materials_iridescence/README.md).
+  Set `iridescence-factor`, `iridescence-index-of-refraction` and
+  `iridescence-thickness-maximum` (nm). The factor map multiplies strength
+  by red. A thickness map interpolates from minimum to maximum using
+  green. The `iridescence-channel` and `iridescence-thickness-channel`
+  overrides apply independently. Both maps are linear. A uniform film
+  uses the maximum thickness. Zero strength or thickness skips interference.
+  The same two-interface spectral fit evaluates metals and dielectrics in
+  the forward and path passes. Film, sheen, anisotropy and clearcoat can
+  occupy one material. An active film costs 22 words per section.
+- Changing a layer on the same mesh can leave depth, base color and
+  normal history unchanged. The renderer resets path history for that
+  view on a detected change to layered sections and passes the same cut
+  to Ray Reconstruction. A new pose with an unchanged finish can keep
+  temporal reprojection. Program storage grows with the material,
+  traversal, sampling and light-list combinations encountered by the view.
+  On DX12 the compute fallback compiles a shared program for coated,
+  brushed, fabric and thin-film surfaces to avoid a stall on each layer
+  change. Per-hit flags still select the actual lobes. Plain, opaque
+  and textured variants stay distinct. Vulkan and native queries keep
+  their exact variants. For compute traversal, set
+  `XRACK_PT_SHARED_LAYERS=0` to force specialization or `1` to force
+  sharing. `XRACK_RT_STATS=1` reports program construction time in ms
+  for each new key, including lookups in the device cache.
+- For smooth, convex triangles lit near the horizon the path pass can
+  lift a direct shadow ray using barycentrically weighted distances to
+  the vertex tangent planes. It still traces to the light. Flat, hard,
+  inward-facing and untracked normals keep geometric rejection.
+  This targets the [shadow terminator problem](https://jo.dreggn.org/home/2021_terminator.pdf).
+  It does not change silhouettes or retessellate geometry. Compare on the
+  same mesh with `XRACK_PT_SMOOTH_SHADOWS=0`.
+- Fabric sheen follows the [glTF sheen extension](https://github.com/KhronosGroup/glTF/blob/main/extensions/2.0/Khronos/KHR_materials_sheen/README.md).
+  Set `sheen-color` and `sheen-roughness` on a metallic-roughness
+  material. `sheen-color-map` uses sRGB and `sheen-roughness-map` reads
+  linear alpha by default. `sheen-roughness-channel` can select a
+  different channel. Both primary and reflected hits use the forward
+  renderer's Charlie distribution, Ashikhmin visibility and directional
+  albedo fit. The fabric layer attenuates the underlying lobes and sits
+  below clearcoat. A uniform hemisphere proposal samples broad grazing
+  reflections. Its probability participates in the BSDF and light PDFs.
+  Each active section adds 22 words. Uniform fabric can share a single
+  neutral face, and a zero tint needs no extension. Hits with sheen skip
+  diffuse cache reuse. The [GPU regression](../crates/xrack-renderer-wgpu/src/scene3d/ray/coat_test.rs)
+  includes a textured sphere behind the camera visible only in a mirror.
 - The material capture uses the raster surface shader. Primary hits and
   depth-matched visible secondary hits reuse base color, metalness,
   emission, roughness and normals. The camera receiver carries its checked
@@ -225,6 +282,33 @@ renderer recovery.
   direction, distance traveled and light range. Moderate motion refreshes
   indirect samples while preserving RR history. A sudden turn, a change in
   cone shape or a scene cut also resets reconstruction.
+  A rotating directional light has a smaller tolerance across the whole
+  scene. A change of up to 0.01 in the unit direction vector (about
+  0.57 degrees) keeps both histories. Up to 0.04 (about 2.3 degrees)
+  keeps RR history but refreshes indirect paths. Larger steps reset both.
+  The comparison is per rendered step. Changing the light's identity,
+  shadow flag or layer mask still triggers a cut. These rules apply to the
+  RR path. They do not disable direct visibility tests.
+- The vendor path also keeps pixel motion for gentle turns of an
+  orthographic camera with a fixed lens. It rejects changes of projection,
+  turns of two degrees or more, and motion that exceeds the four-percent
+  pan limit along either image axis. The translation-only fallback still
+  resets on every rotation. The [moving material benchmark](benchmarks/gpu.md#moving-layered-materials-and-ray-reconstruction)
+  checks continuous reconstruction at full output size.
+- A highlight can travel across a stationary object as a directional
+  light turns. With valid RR history, compare the current HDR input
+  against the reconstructed image at matching sample positions. A
+  quarter-width, quarter-height compute pass estimates the signed
+  difference. Each workgroup shares the moments of its 4 × 4 pixel
+  cells, then smooths them horizontally and vertically with a nine-tap
+  binomial kernel. This gives less weight to isolated
+  bright paths, noise with changing sign and pixels near silhouettes.
+  Apply the estimate before tone mapping. The result never feeds back
+  into the next reconstruction. The pass fades in with light motion.
+  Static or masked lights, cuts, other upscalers and native rendering
+  skip it. At 2560 × 1440 input the extra RGBA16F scratch target uses
+  1.76 MiB. Memory trimming drops it before the retained color history.
+  The GPU report counts these passes in `rays.dlss_rr_highlight_frames`.
   Both the cache and the path reservoir use 16 bytes per traced pixel for
   two RGBA16F histories. Above the texture width limit or a combined
   160 MiB budget, the cache is disabled and explicit replay is preserved.
@@ -298,7 +382,44 @@ weights and reuse counts, so it can introduce bias. Changing lighting or
 geometry can still cause temporal errors. Use `restir_gi=true` in the
 trace log to verify activation and compare against ordinary one-bounce GI.
 
+## View-local ray histories
+
+Each rendered camera retains its own acceleration structures, motion and
+temporal samples. Views can share compiled ray programs. Identity includes
+the scene generation, view path, row scope, element and capture names.
+A size or history revision change starts a new sequence. Missing a view
+in a submission or abandoning an encoder invalidates its temporal state.
+
+The first four recorded owners are eligible for retention. The first
+keeps its usual budget. Up to 256 MiB in additional history, continuation
+queues and material tables may persist across frames. This accounting
+excludes geometry, motion and driver-owned acceleration structures.
+Other views render without scheduling idle refinement. A repeated encode
+of one owner in the same frame cannot reuse resources still in flight.
+Set `path-accumulation-frames` separately on each `SceneView3D`.
+
 ## Incremental compute BVH
+
+For portable traversal, both primary and shadow rays evaluate triangle
+edges in a common ray space. The dominant ray axis sets the projection.
+The arithmetic budget at an edge scales with the two products in its
+determinant. It does not add a fixed distance to geometry. This uses the
+ray-space construction in [Woop, Benthin and Wald](https://jcgt.org/published/0002/01/05/paper.pdf)
+with a single-precision edge bound in WGSL. The GPU regression checks
+shared edges and the outer silhouette independently. The inline hardware
+query path still uses the device's triangle tests.
+
+
+The compute backend uses an eight-bin [surface area heuristic](https://www.pbr-book.org/4ed/Primitives_and_Intersection_Acceleration/Bounding_Volume_Hierarchies)
+for rigid meshes with at least 128 triangles. It evaluates all three axes
+and stores two or three triangles per leaf. Every split gives each child
+at least one eighth of the triangles. Degenerate ranges fall back to a
+median split. The extra work and nodes trade one-time build cost and
+memory for fewer per-ray triangle tests. At 32 bytes per node, the static
+mesh tree costs less than 32 bytes per triangle. Set `XRACK_RT_BVH=median`
+to compare the previous layout. Animated poses, small meshes and the
+instance tree keep the four-triangle or four-instance median strategy.
+Hardware Ray Query builds its own acceleration structures.
 
 When mesh identities and the top-level topology are stable, the compute
 backend keeps the immutable mesh-node tail and the GPU tree buffer. It

@@ -285,6 +285,12 @@ impl<'a> Generator<'a> {
                 let affectors = project_particle_affectors(&value, self.scene_record_fields(&ty));
                 quote!(::xrack_runtime::Value::SceneParticleAffectors(#affectors))
             }
+            Plan::EmissionTrack => {
+                let ty = operand_type(binding).ok_or("missing emission track schema")?;
+                let track =
+                    crate::particles::project_birth_keys(&value, self.scene_record_fields(&ty));
+                quote!(::xrack_runtime::Value::SceneParticleTrack(#track))
+            }
             Plan::PathPoints => quote!(
                 ::xrack_runtime::Value::ScenePathPoints(
                     ::xrack_runtime::scene3d::ScenePathPoints::from_model(
@@ -421,6 +427,10 @@ impl<'a> Generator<'a> {
             _ => None,
         };
         let fields = schema.iter().filter(|field| {
+                        if key == "emission-animation" {
+                            return xrack_syntax::builtins::SCENE_PARTICLE_EMISSION_ANIMATION_FIELDS
+                                .iter().any(|(name, _)| *name == field.name);
+                        }
                         included_fields.is_none_or(|names| names.contains(&field.name.as_str()))
                     }).map(|field| {
                         let name = field.name.as_str();

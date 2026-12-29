@@ -83,14 +83,22 @@ fn capture_depth(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f3
     return vec4<f32>(vec3<f32>(depth), 1.0);
 }
 
+// Only numeric previews cross this RGBA8 boundary. Choose a byte
+// explicitly so masks at exactly 0.5 display as 128 across backends.
+// Material sampling still reads the original high-precision attachment.
+fn capture_display_bytes(value: vec3f) -> vec4f {
+    let bytes = floor(saturate(value) * 255.0 + 0.5);
+    return vec4f(bytes / 255.0, 1.0);
+}
+
 @fragment
 fn capture_data_display(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let value = textureLoad(scene_color, vec2<i32>(position.xy), 0).rgb;
-    return vec4<f32>(clamp(value, vec3(0.0), vec3(1.0)), 1.0);
+    return capture_display_bytes(value);
 }
 
 @fragment
 fn capture_normal_display(@builtin(position) position: vec4<f32>) -> @location(0) vec4<f32> {
     let normal = textureLoad(scene_color, vec2<i32>(position.xy), 0).rgb;
-    return vec4<f32>(clamp(normal * 0.5 + vec3(0.5), vec3(0.0), vec3(1.0)), 1.0);
+    return capture_display_bytes(normal * 0.5 + vec3(0.5));
 }

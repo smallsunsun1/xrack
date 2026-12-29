@@ -1,10 +1,10 @@
 import { GameViewport2D } from "../../crates/xrack/ui/game_viewport2d.xr";
 import { Canvas, Canvas2D } from "../../crates/xrack/ui/canvas.xr";
-import { Light2D, Lights2D, LitLayer2D } from "../../crates/xrack/ui/lighting2d.xr";
+import { Light2D, Lights2D, LitLayer2D, ShadowGrid2D } from "../../crates/xrack/ui/lighting2d.xr";
 import { AnimatedSprite2D, SpriteClip2D, SpriteMarker2D,
     ParticleEmitter2D, ParticleKey2D, ParticleStyle2D } from "../../crates/xrack/ui/game2d.xr";
 import { AnimationSync, TimelineMarker } from "../../crates/xrack/ui/animation_timeline.xr";
-import { Bone2D, Joint2D, Skeleton2D } from "../../crates/xrack/ui/skeleton2d.xr";
+import { Bone2D, BoneKey2D, Joint2D, Skeleton2D } from "../../crates/xrack/ui/skeleton2d.xr";
 
 export component EffectsProbe inherits Window {
     width: 192px; height: 144px; background: #070f19;
@@ -42,7 +42,10 @@ export component EffectsProbe inherits Window {
     private property <Light2D> key <- Lights2D.point(Point2D.new(96px,48px),32px,110px,#fff8e8,1.6);
     private property <Light2D> fill <- Lights2D.point(Point2D.new(128px,48px),32px,72px,#609aff,1.5);
     private pure function setup() -> [Light2D] {
-        if root.mode == 1 { return [Lights2D.masked(root.key,"probe-shadow",1)]; }
+        if root.mode == 1 || root.mode == 12 { return [Lights2D.masked(root.key,"probe-shadow",1)]; }
+        if root.mode >= 13 && root.mode <= 15 { return []; }
+        if root.mode == 16 { return [Lights2D.local-mask(root.key,"probe-shadow",1)]; }
+        if root.mode == 17 { return [root.key,root.fill,root.key,root.key,root.key,root.key,root.key,root.fill]; }
         if root.mode == 2 { return [Lights2D.spot(root.key,0,30,80)]; }
         if root.mode == 5 { return []; }
         if root.mode == 6 { return [root.key,root.fill]; }
@@ -51,6 +54,15 @@ export component EffectsProbe inherits Window {
         if root.mode == 10 || root.mode == 11 {
             let lamp = Lights2D.point(Point2D.new(root.mode == 10 ? 64px : 128px,48px),32px,88px,#ffffff,1.5);
             return [Lights2D.local-mask(lamp,"probe-shadow",1)];
+        }
+        if root.mode >= 19 {
+            let source = root.mode == 27 ? Point2D.new(36px,12px) : Point2D.new(root.mode == 25 ? 84px : 40px,48px);
+            let near = Lights2D.point(source,48px,184px,#ff674a,1.6);
+            let red = Lights2D.masked(near,"probe-grid",1);
+            let blue = Lights2D.masked(Lights2D.point(Point2D.new(152px,48px),48px,184px,#4768ff,1.6),"probe-grid",1);
+            if root.mode == 21 { return [red,blue]; }
+            if root.mode == 22 { return [blue]; }
+            return [red];
         }
         [root.key]
     }
@@ -80,10 +92,35 @@ export component EffectsProbe inherits Window {
         output-texture: "probe-shadow"; output-texture-only: true;
         commands: [Canvas2D.rectangle(0px,0px,96px,96px,#ffffff)];
     }
+    // Eight by four cells, one vertical blocker in column three.
+    Canvas {
+        canvas-width: 32px; canvas-height: 16px;
+        output-texture: "probe-grid"; output-texture-only: true;
+        commands <- root.mode == 26 ? [Canvas2D.rectangle(0px,0px,32px,16px,#ffffff)]
+            : root.mode == 27 ? [
+                Canvas2D.rectangle(0px,0px,8px,4px,#ffffff),
+                Canvas2D.rectangle(12px,0px,20px,4px,#ffffff),
+                Canvas2D.rectangle(0px,4px,4px,4px,#ffffff),
+                Canvas2D.rectangle(8px,4px,24px,4px,#ffffff),
+                Canvas2D.rectangle(0px,8px,32px,8px,#ffffff)
+            ] : [
+            Canvas2D.rectangle(0px,0px,12px,16px,#ffffff),
+            Canvas2D.rectangle(16px,0px,16px,16px,#ffffff)
+        ];
+    }
     lit := LitLayer2D {
         width: 192px; height: 96px;
         albedo-map: "probe-color"; ambient: #000000;
-        normal-map <- root.mode == 3 ? "probe-normal" : "";
+        normal-map <- root.mode == 3 || root.mode == 14 ? "probe-normal" : "";
+        shadow-softness <- root.mode == 12 || root.mode == 16 || root.mode == 23 ? 8px : root.mode == 18 ? -1px : 0px;
+        shadow-grid <- ShadowGrid2D {
+            texture: root.mode >= 19 ? "probe-grid" : "",
+            origin: Point2D.new(root.mode == 20 ? 24px : 0px,0px),
+            tile-size: Vector2D.new(24px,24px), columns: root.mode == 24 ? 0 : 8, rows: 4,
+        };
+        sun-direction <- root.mode == 15 ? Vector3D.new(0,0,0) : Vector3D.new(1,0,0.45);
+        sun-color: #5da9ff;
+        sun-intensity <- (root.mode >= 13 && root.mode <= 15) || root.mode == 17 ? 1.5 : 0;
         orm-map <- root.mode == 4 ? "probe-orm" : "";
         emission-map <- root.mode == 5 ? "probe-emission" : "";
         lights <- root.setup();
@@ -165,4 +202,62 @@ export component ViewportProbe inherits Window {
     out property <point2d> local <- fit.to-game(root.point);
     out property <point2d> screen <- fit.to-viewport(root.local);
     out property <bool> inside <- fit.contains(root.point);
+}
+
+// Probe a switch during movement, including the first sample of a
+// replacement clip. Only the supplied incoming pose changes after a cut.
+export component MotionProbe inherits Window {
+    width: 256px; height: 144px; background: #071728;
+    in-out property <float> angle: 0;
+    in-out property <length> translation: 0px;
+    in-out property <float> weight: 0;
+    in-out property <length> spacing: 16px;
+    in-out property <length> teleport: 120px;
+    in-out property <float> rate: 0;
+    in-out property <float> carry: 0;
+    in-out property <bool> drawing: true;
+    out property <int> drained: 0;
+    in-out property <int> capacity: 64;
+    out property <bool> settling <- rig.inertializing;
+    out property <bool> ready <- rig.valid;
+    private property <Joint2D> end-joint <- rig.joint("tip");
+    private property <Joint2D> origin-joint <- rig.joint("base");
+    out property <point2d> tip <- root.end-joint.position;
+    out property <point2d> pivot <- root.origin-joint.position;
+    out property <int> count <- trail.particle-count;
+    out property <point2d> first <- trail.position-at(0);
+    out property <point2d> last <- trail.position-at(root.count - 1);
+    public pure function point(i: int) -> point2d { trail.position-at(i) }
+
+    public function sample(dt: float, fade: float) -> bool { rig.step-motion(dt,fade) }
+    public function walk(at: point2d, dt: float) { trail.advance-to(at,dt); }
+    public function anchor(at: point2d) { trail.reanchor(at); }
+    public function restart() { rig.reset-motion(); trail.reset(); }
+
+    rig := Skeleton2D {
+        bones: [
+            Bone2D { name: "base", parent: -1, anchor: Point2D.new(40px,48px), angle: 0 },
+            Bone2D { name: "arm", parent: 0, anchor: Point2D.new(0px,0px), angle: 0 },
+            Bone2D { name: "tip", parent: 1, anchor: Point2D.new(24px,0px), angle: 0 },
+        ];
+        motion <- [BoneKey2D { bone: 0, phase: 0, offset: Vector2D.new(root.translation,0px), angle: root.angle }];
+        overlay <- [rig.turn(1,0,90)];
+        root-bone: "arm"; weight <- root.weight;
+    }
+    Rectangle {
+        width: 8px; height: 8px; border-radius: 4px; background: #fffed7;
+        x <- root.tip.x - 4px; y <- root.tip.y - 4px;
+    }
+    trail := ParticleEmitter2D {
+        width: 256px; height: 144px; auto-clock: false; emitting <- root.drawing;
+        drained => { root.drained += 1; }
+        rate <- root.rate; seed: 13; capacity <- root.capacity;
+        distance-step <- root.spacing; teleport-limit <- root.teleport;
+        inherit-velocity <- root.carry;
+        continuous-style: ParticleStyle2D {
+            amount: 1, lifetime: 4, lifetime-variation: 0, direction: 0,
+            spread: 0, speed-min: 0px, speed-max: 0px, acceleration: Vector2D.new(0px,0px),
+            start-size: 7px, end-size: 7px, tint: #72ebdc,
+        };
+    }
 }

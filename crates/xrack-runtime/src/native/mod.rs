@@ -18,6 +18,7 @@ pub mod gameplay;
 pub mod graphics;
 pub mod grid;
 pub mod history;
+pub mod inertia;
 pub mod input;
 pub mod level;
 pub mod machine;

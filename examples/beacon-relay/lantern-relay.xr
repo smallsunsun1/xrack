@@ -63,8 +63,15 @@ export component LanternRelay inherits Window {
     out property <float> stage-zoom <- stage.zoom;
     signal demo-finished(success: bool, steps: int);
     in-out property <bool> materials: true;
+    in-out property <bool> moonlight: false;
+    out property <int> trail-count <- trail.particle-count;
+    out property <bool> blending <- pilot.blending;
+    out property <point2d> lantern <- root.lamp;
+    private property <int> night-presses: 0;
+    private property <bool> tracking: false;
     in-out property <bool> shadows: true;
     in property <bool> local-shadows: true;
+    in property <bool> grid-shadows: true;
     out property <bool> first: false;
     out property <bool> second: false;
     out property <bool> third: false;
@@ -111,6 +118,17 @@ export component LanternRelay inherits Window {
         Math.hypot((root.position.x - x) / 1px,(root.position.y - y) / 1px) <= 33
     }
 
+    private function clear-effects() {
+        trail.reset();
+        pilot.reset-motion();
+        root.tracking = false;
+    }
+
+    public function switch-light() {
+        root.clear-effects();
+        root.moonlight = !root.moonlight;
+    }
+
     public function reset() {
         root.first = false; root.second = false; root.third = false; root.won = false;
         root.stride = 0; root.pace = 0; root.raised = 0; root.left = false;
@@ -118,6 +136,8 @@ export component LanternRelay inherits Window {
         root.restarts = keys.action-press-count("reset");
         root.jump-request = false;
         player.teleport(Point2D.new(80px,364px)); sparks.reset();
+        root.night-presses = keys.action-press-count("night");
+        root.clear-effects();
     }
 
     mounted => { keys.focus(); }
@@ -126,7 +146,15 @@ export component LanternRelay inherits Window {
     public function step(axis: float, jump: bool) {
         let dt = 1.0 / 60;
         sparks.advance(dt);
-        if root.won { return; }
+        if root.tracking && !root.moonlight { root.clear-effects(); }
+        if root.won {
+            if root.tracking { trail.advance-to(root.lamp,dt); }
+            return;
+        }
+        if root.moonlight && !root.tracking {
+            trail.reanchor(root.lamp);
+            root.tracking = true;
+        }
         let v = Math.is-finite(axis) ? Math.clamp(axis,-1.0,1.0) : 0;
         root.ticks += 1;
         let x = root.position.x;
@@ -137,6 +165,10 @@ export component LanternRelay inherits Window {
         let phase = root.stride + move;
         root.stride = phase - Math.floor(phase);
         root.raised = Math.clamp(root.raised + (player.on-floor ? -0.12 : 0.10),0,1);
+        if root.moonlight {
+            pilot.advance-motion(player.on-floor,player.velocity.y < 0px,dt);
+            trail.advance-to(root.lamp,dt);
+        }
         if !root.first && root.near(272px,292px) {
             root.first = true; sparks.burst(Point2D.new(272px,292px),root.glitter);
         }
@@ -170,6 +202,11 @@ export component LanternRelay inherits Window {
                 }
                 return;
             }
+            let light-count = keys.action-press-count("night");
+            if light-count != root.night-presses {
+                root.night-presses = light-count;
+                root.switch-light();
+            }
             let reset-count = keys.action-press-count("reset");
             if reset-count != root.restarts { root.reset(); }
             else {
@@ -198,11 +235,14 @@ export component LanternRelay inherits Window {
             Binding { action: "left", key: "ArrowLeft" }, Binding { action: "right", key: "ArrowRight" },
             Binding { action: "left", key: "a" }, Binding { action: "right", key: "d" },
             Binding { action: "jump", key: "ArrowUp" }, Binding { action: "jump", key: "Space" },
-            Binding { action: "jump", key: "w" }, Binding { action: "reset", key: "r" }
+            Binding { action: "jump", key: "w" }, Binding { action: "reset", key: "r" },
+            Binding { action: "night", key: "n" }
         ];
         Text { x: 32px; y: 17px; text: "LANTERN RELAY"; font-weight: 800; font-size: 23px; color: #f9dfad; }
         Rectangle { x: 266px; y: 22px; width: 1px; height: 20px; background: #385366; }
         Text { x: 287px; y: 25px; text <- root.demo ? "THE TIDEHOUSE   /   DEMO" : "THE TIDEHOUSE   /   04"; font-size: 13px; color: #87babb; }
+        Pad { x: 508px; y: 14px; span: 134px; label: "Moonlight   N"; active <- root.moonlight;
+            tapped => { root.switch-light(); keys.focus(); } }
         Text { x: 720px; y: 23px; text: "BEACONS"; font-weight: 600; font-size: 14px; color: #9cbcca; }
         for n in 3: Rectangle {
             x <- 812px + n * 34px; y: 23px; width: 23px; height: 15px; border-radius: 4px;
@@ -214,7 +254,8 @@ export component LanternRelay inherits Window {
                 tiles <- root.grid; light <- root.lamp; left <- root.left;
                 pulse <- root.pulse; complete <- root.score == 3;
                 shadows <- root.shadows; materials <- root.materials;
-                local-shadows <- root.local-shadows;
+                local-shadows <- root.local-shadows; grid-shadows <- root.grid-shadows && root.local-shadows;
+                moonlight <- root.moonlight;
             }
             // The return hatch opens after collecting all three lights.
             Rectangle {
@@ -236,6 +277,25 @@ export component LanternRelay inherits Window {
                 body-width: 24px; body-height: 40px; position: Point2D.new(80px,364px);
                 speed: 240px; jump-speed: 442px; gravity: 930px;
                 jump-buffer-seconds: 0.12; coyote-seconds: 0.1; air-jumps: 1; air-jump-speed: 340px;
+            }
+            trail := ParticleEmitter2D {
+                width: 960px; height: 448px; auto-clock: false; seed: 732; capacity: 32;
+                emitting <- root.moonlight && !root.won;
+                distance-step: 5px; teleport-limit: 22px; inherit-velocity: 0.08;
+                continuous-style: ParticleStyle2D {
+                    amount: 1, lifetime: 0.35, lifetime-variation: 0.32, direction: -90, spread: 100,
+                    speed-min: 5px, speed-max: 29px, acceleration: Vector2D.new(0px, -24px),
+                    start-size: 7px, end-size: 1px, tint: #fff5b3,
+                };
+                curve: [
+                    ParticleKey2D { phase: 0, scale: 1, tint: #fffbc0, opacity: 0.98 },
+                    ParticleKey2D { phase: 0.6, scale: 0.85, tint: #ffc151, opacity: 0.78 },
+                    ParticleKey2D { phase: 1, scale: 0.4, tint: #ff8165, opacity: 0 }
+                ];
+            }
+            if root.moonlight: Rectangle {
+                x <- root.lamp.x - 38px; y <- root.lamp.y - 38px; width: 76px; height: 76px;
+                background: @radial-gradient(circle, #fff6ba98, #ffae3924 50%, #ff9f2500);
             }
             pilot := Lamplighter {
                 x <- root.position.x - 28px; y <- root.position.y - 26px;

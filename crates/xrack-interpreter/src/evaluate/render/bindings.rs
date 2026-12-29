@@ -102,6 +102,19 @@ impl Instance {
                 Plan::Emitters => self.bind_emitters(id, value, node)?,
                 Plan::ParticleModels => self.bind_particle_models(id, value, node)?,
                 Plan::Affectors => self.bind_affectors(id, value, node)?,
+                Plan::EmissionTrack => {
+                    let Value::RecordList(records) = value else {
+                        return Err(evaluation("expected particle birth keys"));
+                    };
+                    node.set_property(
+                        id,
+                        Value::SceneParticleTrack(
+                            self.program()
+                                .scene_projections
+                                .record_emission_track(&records),
+                        ),
+                    );
+                }
                 Plan::PathPoints => Self::bind_path_points(id, value, node)?,
                 Plan::SectionPlanes => Self::bind_section_planes(id, value, node)?,
                 Plan::FogVolumes => Self::bind_fog_volumes(id, value, node)?,

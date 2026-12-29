@@ -165,7 +165,10 @@ impl Controller {
             ),
             std::env::var("XRACK_XRG_PROFILE_TAG").unwrap_or_default(),
             budget,
-            include_str!("scene.wgsl"),
+            (
+                include_str!("scene.wgsl"),
+                include_str!("material_layers.wgsl"),
+            ),
             include_str!("light_eval.wgsl"),
             super::xrg_view::profile(device),
         );

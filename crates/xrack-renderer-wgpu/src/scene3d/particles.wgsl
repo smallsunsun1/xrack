@@ -529,6 +529,7 @@ struct ParticleBirth {
     origin: vec3<f32>,
     velocity: vec3<f32>,
     normal: vec3<f32>,
+    inherited: vec3<f32>,
 }
 
 fn trajectory(birth: ParticleBirth, seconds: f32) -> ParticleCenter {
@@ -671,7 +672,7 @@ fn vertex_sprite(@builtin(vertex_index) vertex: u32, @builtin(instance_index) in
 fn vector_source(index: u32) -> ParticleBirth {
     let particle = particle_at(index);
     return follow_birth(ParticleBirth(particle, particle.emitter.position_radius.xyz,
-        vector_velocity(particle.emitter, particle.seed), vec3<f32>(0.0)), index, 0u, 0u);
+        vector_velocity(particle.emitter, particle.seed), vec3<f32>(0.0), vec3<f32>(0.0)), index, 0u, 0u);
 }
 
 fn follow_birth(birth: ParticleBirth, index: u32, shape_kind: u32, velocity_mode: u32) -> ParticleBirth {
@@ -681,7 +682,7 @@ fn follow_birth(birth: ParticleBirth, index: u32, shape_kind: u32, velocity_mode
 fn place_particle_birth(particle: Particle, motion: Motion, origin: vec3<f32>, velocity: vec3<f32>, normal: vec3<f32>) -> ParticleBirth {
     // XRack particle birth track
     if motion.modes.w == 0u {
-        return ParticleBirth(particle, origin, velocity, normal);
+        return ParticleBirth(particle, origin, velocity, normal, vec3f(0.0));
     }
     let frame = transpose(mat3x4<f32>(
         bitcast<vec4<f32>>(motion.parent_x), bitcast<vec4<f32>>(motion.parent_y), bitcast<vec4<f32>>(motion.parent_z)));
@@ -693,7 +694,7 @@ fn place_particle_birth(particle: Particle, motion: Motion, origin: vec3<f32>, v
     if uses_surface_velocity(motion) || FOLLOW_SURFACE_SOURCE {
         world_normal = surface_normal(mat3x3<f32>(frame[0], frame[1], frame[2]), normal);
     }
-    return ParticleBirth(placed, frame * vec4<f32>(origin, 1.0), outgoing, world_normal);
+    return ParticleBirth(placed, frame * vec4<f32>(origin, 1.0), outgoing, world_normal, vec3f(0.0));
 }
 
 fn placed_spatial_birth(particle: Particle, motion: Motion, origin: vec3<f32>, normal: vec3<f32>, index: u32) -> ParticleBirth {
@@ -712,6 +713,9 @@ fn placed_spatial_birth(particle: Particle, motion: Motion, origin: vec3<f32>, n
         let variation = signed_random(particle.seed ^ 0x27d4eb2du) * motion.up_variation.w;
         birth.velocity = direction * (motion.axis_speed.w + variation);
     }
+    // Surface and target velocity modes modify the local launch. The
+    // tracked emitter contributes world translation once, after both.
+    birth.velocity += birth.inherited;
     return birth;
 }
 

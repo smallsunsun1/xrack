@@ -22,17 +22,90 @@ Choose the smallest working game for the behavior you want to build.
 
 For large authored worlds, see [streaming and simulation](open-world.md) for stable object keys, rate limits, checkpoint recovery, peer projections and the headless workload.
 
+## Surface study
+
+Run `bazel run -c opt //examples/puzzle3d:play_material_layers`. The left
+sphere is the base material. The right sphere adds film interference,
+fiber sheen, anisotropic reflections and clearcoat. **Sweep light**
+moves the key light. **Fine mesh** switches both spheres between coarse
+and detailed geometry so you can distinguish silhouette changes from
+changes in shading. **Reset** keeps the current rendering path.
+
+Launch with `XRACK_RT_MODE=path` and `XRACK_RAY_TRACING=auto` to start
+the study in [path tracing mode](ray-tracing.md). **Ray tracing**
+toggles the viewport request. Check `XRACK_RT_STATS=1` to confirm the
+active backend. The small comparison view uses the engine filter.
+When idle, it requests up to 64 path frames for a cleaner still image.
+Ray Reconstruction needs an eligible full-size viewport and the optional
+[NGX bundle](../crates/xrack-renderer-wgpu/native/ngx/README.md).
+
+For a moving source, run
+`bazel run //examples/puzzle3d:play_particle_trails -- --birth-track --distance`.
+Toggle **By distance** to compare regular spacing with timed births on a
+variable-speed path. Switch on **Carry 50%** to add the nozzle velocity.
+Both this player and
+`//examples/puzzle3d:play_animation_cues` use external art. Install
+each executable with its adjacent `.xrassets` inventory and the named
+`.xra` files under `content/`. Run the installed player with
+`--verify-assets` before launching a copied build.
+
+### Align a clip to a docking pad
+
+Run `bazel run //examples/puzzle3d:play_animation_cues -- --dock`.
+Select **End pose** and toggle **Motion warp**. The imported Slide clip
+travels two scene units. Its unmodified end misses either pad by 3.51
+units. **Switch pad** chooses a mirrored target and heading at the same
+clip time. The dotted path and the two jets sample the same route.
+**Exhaust** turns off both particle emitters and the engine light.
+
+[`MotionDock`](../examples/puzzle3d/animation_cues.xr) computes its
+transform from the start of the clip on every seek. Only the target or
+the warp setting changes the 17 emission keys. This keeps old particles
+on the flight path when the shuttle turns. Each nozzle has a local
+offset that rotates with the pose at birth. The demo uses a raster
+viewport with multisampling and dynamic lights.
+
+## One native player for the rendering samples
+
+Build `//examples/render-lab:xrack_render_lab` to share the renderer and
+window host across five samples. The standalone example targets remain
+available. Select the scene before initializing graphics.
+
+```sh
+bazel run -c opt //examples/render-lab:xrack_render_lab -- relay
+bazel run -c opt //examples/render-lab:xrack_render_lab -- watch
+bazel run -c opt //examples/render-lab:xrack_render_lab -- dock
+bazel run -c opt //examples/render-lab:xrack_render_lab -- trails
+bazel run -c opt //examples/render-lab:xrack_render_lab -- surface
+bazel run -c opt //examples/render-lab:xrack_render_lab -- cues
+```
+
+For a portable install, copy the executable and `xrack_render_lab.xrassets`
+from `examples/render-lab` under `bazel-bin`. Put the three listed packs in
+`content/` beside the executable. They come from `examples/beacon-relay`
+and `examples/puzzle3d` in the same output tree. Use `--verify-assets` to
+check the whole installation without starting a window. Each normal launch
+opens only the index needed by its selected component. The surface study
+uses procedural geometry. `relay` and `watch` start in moonlight and accept
+`--local-mask` for comparison.
+
 ## Lantern Relay
 
 Run `bazel run //examples/beacon-relay:play_lantern_relay`. Move with A and D
 or the left and right arrows. Press W, Up or Space to jump. Press again for
 one mid-air jump. Collect all three lights and land at the green hatch.
-R restarts the round. The pads also accept touch. Toggle **Materials** to
-compare the same scene with and without the normal and ORM maps.
-Add `-- --demo` to the Bazel run command for a five-second automatic run.
-The player reaches the exit through the same collision solver, prints the
-outcome and closes the window. Set `XRACK_FRAME_PROFILE_DIR` to an absolute
-directory before launching to capture native frame timings.
+R restarts the round. The pads also accept touch. Toggle **Materials**
+to compare the same scene with and without the normal and ORM maps.
+Press N or tap **Moonlight** for cool directional light, soft beam
+shadows, a distance-sampled spark trail and landing transitions. This
+switch leaves the collision controller, collectibles and route unchanged.
+
+Add `-- --demo --moonlight` to the Bazel run command for a five-second
+automatic run. The player goes through the same collision solver, prints
+the outcome and closes the window. The default beam traces a shared
+grid. Use `--local-mask` for the moving canvas version. Set
+`XRACK_FRAME_PROFILE_DIR` to an absolute directory before launching
+to capture native frame timings.
 
 The player fits its 960 × 576 playfield into the available window using
 [GameViewport2D](../crates/xrack/ui/game_viewport2d.xr). The collision grid

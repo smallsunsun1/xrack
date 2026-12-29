@@ -292,6 +292,10 @@ export struct RootMotionSample3D {
     rotation: quaternion3d, pose-rotation: quaternion3d, pose-scale: vector3d,
 }
 
+// Unwrapped clip seconds. Target displacement and yaw (degrees) are
+// relative to the character transform at the beginning of the window.
+export struct RootMotionWarp3D { start: float, end: float, target: vector3d, yaw: float }
+
 export struct RootMotionTranslationOverride3D { node: string, translation: vector3d }
 
 export struct RootMotionPoseOverride3D {
@@ -424,6 +428,54 @@ export component AnimationRootMotion3D inherits Rectangle {
 
     public pure function between(from: float, to: float) -> RootMotionSample3D {
         root.available && Math.is-finite(from) && Math.is-finite(to) ? root.interval(from, to) : root.invalid
+    }
+
+    // Map the trajectory itself. Subtracting two samples in the first
+    // sample's frame makes a step splittable, reversible and loop-safe.
+    private pure function warped-at(time: float, warp: RootMotionWarp3D,
+        natural: RootMotionSample3D, correction: quaternion3d) -> RootMotionSample3D {
+        let raw = time == warp.end ? natural : root.interval(warp.start,time);
+        if !raw.valid || time <= warp.start { return raw; }
+        let t = Math.min(1,(time - warp.start) / (warp.end - warp.start));
+        // Quintic easing also preserves the linear and angular velocities
+        // on either side. Rotate about the original landing position.
+        let w = t * t * t * (10 + t * (-15 + 6 * t));
+        let turn = Quaternion3D.slerp(Quaternion3D.identity(),correction,w);
+        let p = raw.displacement;
+        let end = natural.displacement;
+        let delta = Quaternion3D.rotate(turn,Vector3D.new(p.x - end.x,p.y - end.y,p.z - end.z));
+        RootMotionSample3D {
+            displacement: Vector3D.new(
+                delta.x + (1 - w) * end.x + w * warp.target.x,
+                root.horizontal-only ? 0 : delta.y + (1 - w) * end.y + w * warp.target.y,
+                delta.z + (1 - w) * end.z + w * warp.target.z),
+            rotation: Quaternion3D.compose(raw.rotation,turn),
+            ..raw
+        }
+    }
+
+    public pure function warped-between(from: float, to: float, warp: RootMotionWarp3D) -> RootMotionSample3D {
+        let span = warp.end - warp.start;
+        if !root.available || !Math.is-finite(from) || !Math.is-finite(to)
+            || !Math.is-finite(span) || span <= 0 || !Math.is-finite(warp.yaw)
+            || !Math.is-finite(warp.target.x) || !Math.is-finite(warp.target.y) || !Math.is-finite(warp.target.z)
+            || (!root.looping && (warp.start < 0 || warp.end > root.duration)) { return root.invalid; }
+        if from == to || (from <= warp.start && to <= warp.start)
+            || (from >= warp.end && to >= warp.end) { return root.interval(from,to); }
+        let natural = root.interval(warp.start,warp.end);
+        if !natural.valid { return root.invalid; }
+        let goal = Quaternion3D.from-axis-angle(Vector3D.new(0,1,0),Math.mod(warp.yaw,360));
+        let correction = Quaternion3D.compose(Quaternion3D.inverse(natural.rotation),goal);
+        let a = root.warped-at(from,warp,natural,correction);
+        let b = root.warped-at(to,warp,natural,correction);
+        if !a.valid || !b.valid { return root.invalid; }
+        let inverse = Quaternion3D.inverse(a.rotation);
+        let diff = Quaternion3D.rotate(inverse,Vector3D.new(
+            b.displacement.x - a.displacement.x, b.displacement.y - a.displacement.y,
+            b.displacement.z - a.displacement.z));
+        Math.is-finite(diff.x) && Math.is-finite(diff.y) && Math.is-finite(diff.z)
+            ? RootMotionSample3D { displacement: diff, rotation: Quaternion3D.compose(inverse,b.rotation), ..b }
+            : root.invalid
     }
 
     public pure function in-place(sample: RootMotionSample3D) -> [RootMotionTranslationOverride3D] {

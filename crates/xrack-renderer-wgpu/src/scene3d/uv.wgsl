@@ -71,6 +71,8 @@ const DIFFUSE_TRANSMISSION_MAP: u32 = 8u;
 @group(1) @binding(35) var<storage, read> metalness_pixels: PackedPixels;
 @group(1) @binding(36) var<storage, read> roughness_pixels: PackedPixels;
 
+// Keep a final return after each switch. FXC does not reliably prove an
+// exhaustive switch on a map selector returns on every control path.
 fn xr_packed_size(map: u32) -> vec2<u32> {
     switch map {
         case METALNESS_MAP: { return metalness_pixels.dimensions.xy; }
@@ -95,8 +97,9 @@ fn xr_packed_size(map: u32) -> vec2<u32> {
             if offset == 0u { return roughness_pixels.dimensions.xy; }
             return vec2(roughness_pixels.words[offset], roughness_pixels.words[offset + 1u]);
         }
-        default: { return opacity_pixels.dimensions.xy; }
+        default: {}
     }
+    return opacity_pixels.dimensions.xy;
 }
 
 fn xr_packed_offset(map: u32, level: u32) -> u32 {
@@ -123,16 +126,18 @@ fn xr_packed_offset(map: u32, level: u32) -> u32 {
             if offset == 0u { return roughness_pixels.offsets[level]; }
             return offset + 24u + roughness_pixels.words[offset + 8u + level];
         }
-        default: { return opacity_pixels.offsets[level]; }
+        default: {}
     }
+    return opacity_pixels.offsets[level];
 }
 
 fn xr_packed_word(map: u32, index: u32) -> u32 {
     switch map {
         case METALNESS_MAP, IRIDESCENCE_MAP, SHEEN_COLOR_MAP: { return metalness_pixels.words[index]; }
         case ROUGHNESS_MAP, IRIDESCENCE_THICKNESS_MAP, SHEEN_ROUGHNESS_MAP, DIFFUSE_TRANSMISSION_MAP: { return roughness_pixels.words[index]; }
-        default: { return opacity_pixels.words[index]; }
+        default: {}
     }
+    return opacity_pixels.words[index];
 }
 
 fn xr_has_opacity_map(word: u32) -> bool {

@@ -391,7 +391,11 @@ impl SceneRenderer {
             && ray::motion_requested()
             && presentation::motion_history(source.sample(), plan.reconstruction.as_ref()).is_none()
         {
-            plan.ray_motion = Some(self.ray.get_or_insert_with(Default::default).motion(path));
+            plan.ray_motion = Some(
+                self.ray
+                    .get_or_insert_with(Default::default)
+                    .motion(path, source.owner()),
+            );
         }
         if !offscreen {
             plan.publish(&mut self.stats, ctx.size, geometry.as_deref(), node);

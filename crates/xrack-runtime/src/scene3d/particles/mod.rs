@@ -2,6 +2,7 @@
 
 pub(crate) mod affectors;
 pub(crate) mod bursts;
+mod distance;
 pub(crate) mod model_blend;
 pub(crate) mod motion;
 pub(crate) mod points;
@@ -10,10 +11,12 @@ pub(crate) mod track;
 
 use std::{collections::HashMap, sync::Arc};
 
-use self::surface::ParticleSceneShape;
+use self::{distance::DistancePath, surface::ParticleSceneShape};
 
 use crate::scene3d::lighting::{SceneLightModel, record_lights};
-use crate::scene3d::particles::bursts::{BirthSpan, ParticleBurstSchedule, retain_newest};
+use crate::scene3d::particles::bursts::{
+    BirthOrigin, BirthSpan, ParticleBurstSchedule, retain_newest,
+};
 use crate::scene3d::particles::motion::ParticleMotion;
 use crate::scene3d::particles::track::{
     MAX_EMISSION_TIME, ParticleEmissionAnimation, ParticleEmissionTrack, ParticleLoopClock,
@@ -42,6 +45,9 @@ pub struct ParticleEmitterDefinition {
     pub particle_group: String,
     pub emission_track: ParticleEmissionTrack,
     pub emission_loop: bool,
+    pub distance_step: f64,
+    pub inherit_velocity: f64,
+    pub teleport_limit: f64,
     pub position: Point3D,
     pub color: Color,
     pub color_variation: [f64; 4],
@@ -148,6 +154,9 @@ impl Default for ParticleEmitterDefinition {
             particle_group: String::new(),
             emission_track: ParticleEmissionTrack::default(),
             emission_loop: false,
+            distance_step: 0.,
+            inherit_velocity: 0.,
+            teleport_limit: 0.,
             position: Point3D::default(),
             color: Color(0xffffffff),
             color_variation: [0.0; 4],
@@ -307,6 +316,9 @@ pub struct ParticleEmitter {
     pub motion: Option<ParticleMotion>,
     pub emission_track: ParticleEmissionTrack,
     emission_loop: bool,
+    distance_path: Option<DistancePath>,
+    pub inherit_velocity: f32,
+    pub teleport_limit: f32,
     pub mesh: Option<Arc<ParticleMeshSurface>>,
     scene_shape: Option<Arc<ParticleSceneShape>>,
     pub trail: Option<ParticleTrail>,
@@ -619,6 +631,9 @@ impl ParticleEmitterDefinition {
             || self.layers == 0
             || (self.color.0 & 0xff == 0 && color_variation[3] == 0.0)
             || !self.start_time.is_finite()
+            || self.distance_step != 0. && !(1e-6..=1e8).contains(&self.distance_step)
+            || !(0.0..=1.0).contains(&self.inherit_velocity)
+            || !(0.0..=1.0e8).contains(&self.teleport_limit)
             || !(0.000_001..=1.0e8).contains(&self.lifetime)
             || !(0.0..=1.0e8).contains(&self.size)
             || !(0.0..=1.0e8).contains(&end_size)
@@ -635,12 +650,23 @@ impl ParticleEmitterDefinition {
             .into_iter()
             .all(|value| (0.0..=1.0e8).contains(&value))
             || self.intensity == 0.0
-            || self.rate == 0.0 && self.bursts.is_empty()
             || ![position, velocity, spread, gravity]
                 .into_iter()
                 .flatten()
                 .all(|value| value.abs() <= 1.0e8)
         {
+            return None;
+        }
+        let distance_path = if self.follow_emitter.is_empty() {
+            DistancePath::along(
+                &self.emission_track,
+                self.distance_step,
+                self.teleport_limit as f32,
+            )
+        } else {
+            None
+        };
+        if self.rate == 0. && self.bursts.is_empty() && distance_path.is_none() {
             return None;
         }
         let mesh = if self.emitter_shape == "mesh" {
@@ -794,6 +820,9 @@ impl ParticleEmitterDefinition {
             group: (!self.particle_group.is_empty()).then(|| self.particle_group.into()),
             emission_track: self.emission_track,
             emission_loop: self.emission_loop,
+            distance_path,
+            inherit_velocity: self.inherit_velocity as f32,
+            teleport_limit: self.teleport_limit as f32,
             blend: ParticleBlend::from_name(&self.particle_blend_mode),
             sort: ParticleSortMode::from_name(&self.particle_sort_mode),
             depth_bias: if self.depth_bias.is_finite() {
@@ -1071,15 +1100,18 @@ impl ParticleEmitter {
         }
     }
 
-    fn birth_position_bounds(&self, sample: &ParticleSample) -> Option<[[f64; 3]; 2]> {
-        let track = &self.emission_track;
+    fn birth_position_bounds(&self, sample: &ParticleSample, age: f64) -> Option<[[f64; 3]; 2]> {
+        let swept = |range| {
+            self.emission_track
+                .swept_bounds(range, age, self.inherit_velocity, self.teleport_limit)
+        };
         let Some(clock) = sample.loop_clock else {
-            return track.position_bounds(sample.birth_time_range());
+            return swept(sample.birth_time_range());
         };
         let first = sample.latest_id.wrapping_sub(sample.count - 1);
         let span = f64::from(sample.count - 1) * f64::from(sample.interval.next_up());
         if first > sample.latest_id || span >= f64::from(clock.duration.next_down()) {
-            return track.position_bounds([0.0, clock.duration]);
+            return swept([0.0, clock.duration]);
         }
 
         let union = |a: [[f64; 3]; 2], b: [[f64; 3]; 2]| {
@@ -1093,12 +1125,12 @@ impl ParticleEmitter {
         let earliest = start.next_down().max(0.0);
         let latest = end.next_up().min(clock.duration);
         if start <= end {
-            track.position_bounds([earliest, latest])
+            swept([earliest, latest])
         } else {
             // The live births span the end and the start of one cycle.
             Some(union(
-                track.position_bounds([earliest, clock.duration])?,
-                track.position_bounds([0.0, latest])?,
+                swept([earliest, clock.duration])?,
+                swept([0.0, latest])?,
             ))
         }
     }
@@ -1192,7 +1224,7 @@ impl ParticleEmitter {
             bounds[1] = bounds[1].map(|value| value + travel);
         }
         if sample.birth_frame.is_none()
-            && let Some(path) = self.birth_position_bounds(sample)
+            && let Some(path) = self.birth_position_bounds(sample, oldest)
         {
             // A unit quaternion keeps all local positions inside this sphere.
             let extent = (0..3)
@@ -1391,6 +1423,14 @@ impl ParticleEmitter {
                 .filter_map(|event| event.sample(elapsed, self.seed, lifetime, budget));
             leading[1] = active.next();
             bursts.extend(active);
+        }
+        if available
+            && mounted
+            && let Some(path) = &self.distance_path
+        {
+            path.append(&mut bursts, elapsed, self.emission_loop, lifetime, budget);
+        }
+        if leading[1].is_some() || !bursts.is_empty() {
             retain_newest(&mut leading, &mut bursts, budget);
         }
         leading
@@ -1406,7 +1446,7 @@ impl ParticleEmitter {
             interval: span.interval.min(2.0 * MAX_EMISSION_TIME) as f32,
             youngest_age: span.youngest_age as f32,
             latest_id: span.latest as u32,
-            continuous: span.origin.is_none(),
+            continuous: matches!(span.origin, BirthOrigin::Rate),
             seed_salt: span.seed_salt,
             birth_clock: [0.0; 3],
             loop_clock: None,
@@ -1417,15 +1457,23 @@ impl ParticleEmitter {
             return sample;
         }
         let duration = self.emission_track.duration();
-        if self.emission_loop && duration > 0.0 {
-            sample.loop_clock = Some(if let Some(origin) = span.origin {
-                ParticleLoopClock::for_burst(origin, span.interval, duration)
-            } else {
-                ParticleLoopClock::new(self.rate, span.latest, duration)
+        if let BirthOrigin::Distance(start) = span.origin {
+            // A distance run never crosses a wrap. Keep the final key even
+            // when that exact instant is the start of the next loop.
+            sample.birth_clock = [sample.interval, start as f32, 0.];
+        } else if self.emission_loop && duration > 0.0 {
+            sample.loop_clock = Some(match span.origin {
+                BirthOrigin::Burst(start) => {
+                    ParticleLoopClock::for_burst(start, span.interval, duration)
+                }
+                _ => ParticleLoopClock::new(self.rate, span.latest, duration),
             });
         } else {
             let wrap = span.latest & !u64::from(u32::MAX);
-            let origin = span.origin.unwrap_or_default();
+            let origin = match span.origin {
+                BirthOrigin::Burst(start) => start,
+                _ => 0.,
+            };
             let time_at =
                 |tick| (origin + tick as f64 * span.interval).min(MAX_EMISSION_TIME) as f32;
             sample.birth_clock = [
@@ -1513,23 +1561,20 @@ impl Node {
         resolve_points: impl Fn(&str) -> Option<points::ParticlePointCloud>,
     ) {
         let use_local_transform = self.text("parent").is_none_or(str::is_empty);
-        let field = |name: &str| {
-            if use_local_transform && name == "position" {
-                None
-            } else {
-                self.properties.get(name)
-            }
-        };
         let surface = |key: &str, scale| cache.particle_surface(key, scale, &resolve_asset);
         let points =
             |key: &str, scale, shuffle| cache.particle_points(key, scale, shuffle, &resolve_points);
         let (name, value) = match self.kind {
             crate::ItemKind::ParticleEmitter3D => {
-                let Some(mut emitter) =
-                    prepare_particle_fields(field, cache, &resolve_asset, surface, points, |key| {
-                        cache.particle_model(key, &resolve_asset)
-                    })
-                else {
+                let Some(mut emitter) = prepare_particle_fields(
+                    |name| self.properties.get(name),
+                    use_local_transform,
+                    cache,
+                    &resolve_asset,
+                    surface,
+                    points,
+                    |key| cache.particle_model(key, &resolve_asset),
+                ) else {
                     return;
                 };
                 if emitter.emitter_id.is_empty()
@@ -1545,7 +1590,12 @@ impl Node {
             crate::ItemKind::ParticleAffector3D => {
                 let default_kind = Value::from("gravity".to_owned());
                 let field = |name: &str| {
-                    field(name).or_else(|| (name == "affector-kind").then_some(&default_kind))
+                    if use_local_transform && name == "position" {
+                        return None;
+                    }
+                    self.properties
+                        .get(name)
+                        .or_else(|| (name == "affector-kind").then_some(&default_kind))
                 };
                 let Some(affector) = affectors::prepare_affector_fields(field, surface, points)
                 else {
@@ -1654,6 +1704,7 @@ pub fn record_particles(
         }
         prepare_particle_fields(
             |name| row.field(name),
+            false,
             cache,
             &resolve_asset,
             &resolve_surface,
@@ -1665,6 +1716,7 @@ pub fn record_particles(
 
 fn prepare_particle_fields<'a>(
     field: impl Fn(&str) -> Option<&'a Value>,
+    position_in_attachment: bool,
     cache: &SceneProjectionCache,
     resolve_asset: impl Fn(&str) -> Option<MeshAsset>,
     resolve_surface: impl Fn(&str, [f32; 3]) -> Option<Arc<ParticleMeshSurface>>,
@@ -1672,10 +1724,6 @@ fn prepare_particle_fields<'a>(
     resolve_model: impl Fn(ParticleModelSource<'_>) -> Option<Arc<[Mesh3D]>>,
 ) -> Option<ParticleEmitter> {
     let defaults = ParticleEmitterDefinition::default();
-    let position = match field("position") {
-        Some(Value::Point3D(position)) => *position,
-        _ => defaults.position,
-    };
     let color = match field("color") {
         Some(Value::Color(color)) => *color,
         _ => defaults.color,
@@ -1702,6 +1750,7 @@ fn prepare_particle_fields<'a>(
         _ => String::new(),
     };
     let mut emission_track = match field("emission-track") {
+        Some(Value::SceneParticleTrack(track)) => track.clone()?,
         Some(Value::RecordList(keys)) => cache.record_emission_track(keys)?,
         None => ParticleEmissionTrack::default(),
         _ => return None,
@@ -1720,6 +1769,17 @@ fn prepare_particle_fields<'a>(
         emission_track = cache
             .particle_animation_track(&asset, ParticleEmissionAnimation::from_record(animation)?)?;
     }
+    // A plain spatial emitter uses the transform of its scene node. A
+    // world-space track bypasses that attachment, so its local nozzle
+    // offset must still be applied once, in the orientation at birth.
+    let position = if position_in_attachment && emission_track.is_empty() {
+        defaults.position
+    } else {
+        match field("position") {
+            Some(Value::Point3D(position)) => *position,
+            _ => defaults.position,
+        }
+    };
     let rgba = match field("color-variation") {
         Some(Value::Record(variation)) => {
             ["red", "green", "blue", "alpha"].map(|channel| match variation.field(channel) {
@@ -1738,6 +1798,9 @@ fn prepare_particle_fields<'a>(
         particle_group: name("particle-group"),
         emission_track,
         emission_loop: field("emission-loop") == Some(&Value::Bool(true)),
+        distance_step: float("distance-step").unwrap_or_default(),
+        inherit_velocity: float("inherit-velocity").unwrap_or_default(),
+        teleport_limit: float("teleport-limit").unwrap_or_default(),
         position,
         color,
         color_variation: rgba,

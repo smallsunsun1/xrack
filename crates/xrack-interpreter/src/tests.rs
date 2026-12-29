@@ -1055,6 +1055,39 @@ fn tumbler_literal_model_keeps_its_identity_between_render_and_selection() {
 }
 
 #[test]
+fn returning_a_local_list_with_nested_records_settles_after_one_render() {
+    let source = r#"
+        struct Segment { size: length }
+        struct Strip { width: length, parts: [Segment] }
+        export component App inherits Window {
+            in-out property <length> amount: 4px;
+            private pure function build() -> [Strip] {
+                let mut result: [Strip]=[];
+                Model.append(result,Strip { width: root.amount, parts: [Segment {size: root.amount}] });
+                result
+            }
+            private property <[Strip]> rows <- root.build();
+            private property <Strip> missing;
+            private property <Strip> first <- Model.at(root.rows,0,root.missing);
+            bar := Rectangle { width <- root.first.width; height: 12px; }
+        }
+    "#;
+    let app = load_mlir(&compile(source).to_mlir())
+        .unwrap()
+        .create("App")
+        .unwrap();
+    for w in [4., 11., 7.] {
+        app.set("amount", Value::Length(xrack_runtime::Length(w)))
+            .unwrap();
+        let scene = app.render_shared();
+        assert_eq!(scene.find("bar").unwrap().length("width"), Some(w as f32));
+        assert!(!app.scene_dirty());
+        assert!(std::rc::Rc::ptr_eq(&scene, &app.render_shared()));
+        assert!(app.take_error().is_none());
+    }
+}
+
+#[test]
 fn nested_record_lists_revalidate_edits_and_report_the_field_path() {
     let source = r#"
         export struct Child { label: string }

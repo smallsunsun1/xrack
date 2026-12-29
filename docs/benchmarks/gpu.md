@@ -66,6 +66,8 @@ an immutable baseline. The runner never promotes a candidate automatically.
 | `reflection` | Moving source and screen reflections |
 | `indirect` | Indirect lighting in a room with varying ambient light |
 | `lod` | Near and far level changes |
+| `study` | Static material study with area lighting |
+| `layers` | Optional full-frame material study with a moving camera and light |
 | `ironwood` | Four-seat combat with animated characters, simulation updates and a 3840×2160 scene |
 
 Use `--scenes shadow,lod` for a short check or `--modes off,compute,auto`
@@ -76,6 +78,59 @@ consistently across comparisons. Fixture scale does not affect Ironwood.
 The driver captures the last frame in a separate deterministic replay for
 Ironwood. These are serial CPU update, encoding and GPU completion times,
 not display rates. Logs and images are collected outside the measured interval.
+
+## Moving layered materials and Ray Reconstruction
+
+Select `layers` explicitly to keep older baseline case lists comparable.
+It uses the Surface Lab viewport with detailed meshes, sheen, thin film,
+anisotropy and clearcoat. The first sphere retains the base finish.
+The camera moves through ±16° while the key light sweeps through ±70°.
+One cycle spans 360 updates. Size is 960 × 540 times `--scale`.
+At scale 4 the scene fills the 3840 × 2160 target. Each timed update
+builds the authored scene. Only the viewport is drawn. Image readback
+starts after the last measured frame.
+
+Build `//benchmarks:gpu_bench` with `-c opt`. Run the native and
+reconstructed cases into separate, new directories. The second command
+requires the optional [NGX runtime](../../crates/xrack-renderer-wgpu/native/ngx/README.md)
+and a compatible NVIDIA Vulkan device. On Windows, follow the SDK setup,
+build with `bazel build -c opt --config=dlss //benchmarks:gpu_bench` and
+use `bazel info -c opt --config=dlss bazel-bin` as the binary directory.
+Explicit DLSS modes first look for an installation beside the executable,
+then check `benchmarks/gpu_bench.dlss/`. If that package contains a stale
+copy of the benchmark, the runner stops before creating a GPU device.
+Other presets continue to use the ordinary executable.
+
+```sh
+python3 -B tools/profiling/gpu_bench.py --bin-dir "$bin" --backend vulkan \
+  --require query --scenes layers --scale 4 --modes path-query --stride 1 \
+  --upscaler native --warmup 60 --frames 360 --rounds 3 --output layers-native
+python3 -B tools/profiling/gpu_bench.py --bin-dir "$bin" --backend vulkan \
+  --require query --scenes layers --scale 4 --modes path-query --stride 1 \
+  --upscaler dlss-rr --warmup 60 --frames 360 --rounds 3 --output layers-rr
+```
+
+`dlss-rr` selects Quality, a 2560 × 1440 input for 4K output. Use
+`--stride 1` with a path mode. Each warmup and measured step must record
+one path pass and one Ray Reconstruction evaluation. A fallback to regular
+DLSS fails the run. The engine filter stays off during reconstruction.
+This continuous route has no cuts. All steps after the first must offer
+valid history to the upscaler. The reconstruction history count is an
+engine-side eligibility check. Individual reconstructed pixels can reject
+history. A faster light turn can also invalidate the indirect radiance
+cache separately. Only dispatches that run the wavefront program count
+toward `wave_frames`. A compact path queue alone leaves `wave` false.
+
+For a moving-light comparison, set `XRACK_DLSS_RR_HIGHLIGHTS=0` on
+the process to disable the correction. The report records the setting
+and the number of frames where the pass ran. The lamp slows down at
+each end of the sweep, so this count can be lower than the number of
+frames with valid history. Use the same setting for regression gates.
+
+The report shows both resolutions, P99 completion time and the number of
+samples above 1/60 second. It measures serial offscreen throughput with
+one GPU wait per frame. Display presentation and frame generation are
+outside its scope. Compare revisions using the same preset and route.
 
 ## Other machines
 

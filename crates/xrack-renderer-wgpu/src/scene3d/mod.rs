@@ -128,7 +128,6 @@ mod resource_statistics;
 pub(super) mod retained_view;
 mod screen_depth;
 mod screen_lighting;
-pub mod specialization;
 mod screen_sky;
 mod shadow;
 mod shadow_compact;
@@ -137,6 +136,7 @@ mod shadow_tiles;
 mod sky_cube;
 mod sky_shader;
 pub(crate) mod spatial_capture;
+pub mod specialization;
 mod supersampling;
 mod temporal;
 #[cfg(test)]
@@ -258,6 +258,9 @@ pub struct SceneDrawStats {
     pub motion_binding_reuses: u64,
     /// Optional scene-query work. These counters never require a GPU readback.
     pub ray_frames: u64,
+    /// Hybrid passes encoded with wavefront traversal. Compact path
+    /// continuations also allocate queue memory but do not use this kernel.
+    pub ray_wave_frames: u64,
     pub path_frames: u64,
     pub path_bounces: u32,
     pub path_emitters: u64,
@@ -266,6 +269,8 @@ pub struct SceneDrawStats {
     pub dlss_frames: u64,
     /// Successful NVIDIA Ray Reconstruction evaluations (included in dlss_frames).
     pub dlss_rr_frames: u64,
+    /// RR frames with a moving directional light and valid motion history.
+    pub dlss_rr_highlight_frames: u64,
     pub ray_history_frames: u64,
     pub ray_instances: u64,
     pub ray_triangles: u64,
@@ -1125,6 +1130,7 @@ pub(super) fn contains_animated_effects(node: &Node) -> bool {
     node.contains_scene_feature(xrack_runtime::SceneFeature::SceneViewport)
         && (node.boolean("scene-effect-animate", false)
             && (has_effect_history(node) || has_effect_clock(node) || has_capture_feedback(node))
+            || node.int("path-accumulation-frames").is_some_and(|n| n > 1)
             || node.children.iter().any(contains_animated_effects))
 }
 
@@ -2620,6 +2626,9 @@ impl SceneRenderer {
         if !submitted {
             self.viewport_collector.clear();
         }
+        if let Some(ray) = self.ray.as_mut() {
+            ray.finish_frame(submitted);
+        }
         self.reconstruction.finish(submitted);
         self.reflections.finish_frame(submitted);
         self.stats.reflection_cubemap_bytes = self.reflections.resident_bytes();
@@ -2664,7 +2673,13 @@ impl SceneRenderer {
     }
 
     pub(super) fn animated_effects(&self) -> bool {
-        self.animated_effects
+        self.animated_effects || self.ray.as_deref().is_some_and(ray::View::refining)
+    }
+
+    pub(crate) fn requests_path_sample(&self, owner: effect_history::Owner<'_>) -> bool {
+        self.ray
+            .as_ref()
+            .is_some_and(|view| view.requests_sample(owner))
     }
 
     pub(super) fn finish_uploads(&mut self, encoder: &wgpu::CommandEncoder) {

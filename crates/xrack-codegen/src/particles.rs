@@ -1,5 +1,19 @@
 use super::*;
 
+pub(super) fn project_birth_keys(keys: &TokenStream, schema: &[Parameter]) -> TokenStream {
+    let orientation = scene_field(
+        schema,
+        "orientation",
+        "key",
+        quote!(::xrack_runtime::Quaternion3D::IDENTITY),
+    );
+    quote!(__XR_SCENE_PROJECTIONS.with(|cache|
+        cache.particle_emission_track(&(#keys), |key|
+            ::core::option::Option::Some((key.time,key.position,#orientation))
+        )
+    ))
+}
+
 pub(super) fn project_particles(
     model: &TokenStream,
     fields: &[Parameter],
@@ -19,17 +33,8 @@ pub(super) fn project_particles(
         .map_or_else(
             || quote!(::xrack_runtime::scene3d::ParticleEmissionTrack::default()),
             |schema| {
-                let orientation = scene_field(
-                    schema,
-                    "orientation",
-                    "key",
-                    quote!(::xrack_runtime::Quaternion3D::IDENTITY),
-                );
-                quote!(__XR_SCENE_PROJECTIONS.with(|cache|
-            cache.particle_emission_track(&emitter.emission_track, |key|
-                ::core::option::Option::Some((key.time, key.position, #orientation))
-            )
-        )?)
+                let track = project_birth_keys(&quote!(emitter.emission_track), schema);
+                quote!((#track)?)
             },
         );
     let animation = scene_schema(fields, records, "emission-animation").map(|schema| {

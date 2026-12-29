@@ -1,4 +1,4 @@
-import { AnimationMarker3D, AnimationPlayer3D } from "../../crates/xrack/ui/animation3d.xr";
+import { AnimationMarker3D, AnimationPlayer3D, AnimationRootMotion3D, RootMotionWarp3D } from "../../crates/xrack/ui/animation3d.xr";
 
 struct CueMaterial { unlit: bool }
 
@@ -149,4 +149,261 @@ export component AnimationCueDemo inherits Window {
         text <- Strings.format("{}  /  {} s", I18n.format-number(player.time, 2), player.duration);
         color: #accaDC;
     }
+}
+
+// A typed particle child can consume the same animated attachment as
+// a record emitter. A handwritten path can temporarily take over.
+struct MotionSource {
+    mesh: string, node: string, clip: string, sample-rate: float,
+    position: point3d, scale: vector3d, orientation: quaternion3d,
+}
+struct SourcePose { time: float, position: point3d, orientation: quaternion3d }
+
+export component MotionSourceProbe inherits Window {
+    width: 256px; height: 144px;
+    in property <string> clip: "Slide";
+    in property <bool> manual: false;
+    private property <[SourcePose]> no-keys;
+    private property <string> asset: @mesh-url("models/animated-panel.glb");
+    SceneView3D {
+        width: 256px; height: 144px;
+        ParticleSystem3D {
+            time: 1.25;
+            nozzle := ParticleEmitter3D {
+                color: #ffbb44; size: 0.24; lifetime: 1; rate: 12;
+                distance-step: 0.2; inherit-velocity: 0.6; emission-loop: true;
+                position: Point3D.new(0.5,0,-0.25);
+                emission-animation <- MotionSource {
+                    mesh: root.asset, node: "#1", clip: root.clip, sample-rate: 60,
+                    position: Point3D.new(-3,0,0), scale: Vector3D.new(3,1,1),
+                    orientation: Quaternion3D.identity(),
+                };
+                emission-track <- root.manual ? [
+                    SourcePose {time: 0, position: Point3D.new(2,0,0), orientation: Quaternion3D.identity()}
+                ] : root.no-keys;
+            }
+        }
+    }
+}
+
+// The source clip moves two units along +X. Reusing it for either bay
+// retains its timing while changing the end position and heading.
+struct ShuttleFinish {
+    base-color: color, metalness: float, roughness: float,
+    clearcoat: float, clearcoat-roughness: float,
+    iridescence-factor: float, iridescence-index-of-refraction: float,
+    iridescence-thickness-maximum: float,
+}
+
+component BerthButton inherits Button {
+    in property <bool> active;
+    in property <string> label;
+    signal chosen();
+    clicked => { root.chosen.emit(); }
+    width: 126px; height: 38px; border-radius: 8px; border-width: 1px;
+    text <- root.label;
+    background <- self.pressed ? #325363 : root.active ? #17403e : #1c293b;
+    border-color <- root.active ? #52d6b6 : #3a4b64;
+    ButtonContent {
+        Text {
+            text <- root.label; horizontal-alignment: center; vertical-alignment: center;
+            font-size: 14px; font-weight: 600; color <- root.active ? #99ffe1 : #e6eaf5;
+        }
+    }
+}
+
+export component MotionDock inherits Window {
+    width: 888px; height: 540px; resizable: false; background: #101723;
+    title: "XRack · Motion dock";
+    in-out property <float> time: 0.64;
+    in-out property <bool> playing: false;
+    in-out property <bool> warped: true;
+    in-out property <bool> alternate: false;
+    in-out property <bool> exhaust: true;
+    in property <bool> auto-clock: true;
+    private property <CueMaterial> lamp: CueMaterial { unlit: true };
+    private property <color> accent <- root.alternate ? #ffc36b : #56efd4;
+    private property <float> lane <- root.alternate ? 1.14 : -1.14;
+    private property <float> angle <- root.alternate ? -22 : 22;
+    private property <RootMotionWarp3D> goal <- RootMotionWarp3D {
+        start: 0, end: 1, target: Vector3D.new(5.32,0,root.lane), yaw: root.angle
+    };
+    private property <ShuttleFinish> shell: ShuttleFinish {
+        base-color: #f7ead3, metalness: 0.28, roughness: 0.32,
+        clearcoat: 0.62, clearcoat-roughness: 0.16, iridescence-factor: 0,
+        iridescence-index-of-refraction: 1.52, iridescence-thickness-maximum: 305,
+    };
+
+    drive := AnimationRootMotion3D {
+        source: @mesh-url("models/animated-panel.glb");
+        clip-name: "Slide"; node: "#0"; extract-yaw: true;
+    }
+    private pure function track(at: float) -> SourcePose {
+        let move = root.warped ? drive.warped-between(0,at,root.goal) : drive.between(0,at);
+        SourcePose {
+            time: at, position: Point3D.new(-2.8 + move.displacement.x,0.44,move.displacement.z),
+            orientation: move.rotation,
+        }
+    }
+    private property <SourcePose> craft <- root.track(root.time);
+    // A seek samples the original world trajectory. These immutable birth
+    // keys change with the route, not with the playback clock.
+    private property <[SourcePose]> route <- [
+        root.track(0),root.track(0.0625),root.track(0.125),root.track(0.1875),
+        root.track(0.25),root.track(0.3125),root.track(0.375),root.track(0.4375),
+        root.track(0.5),root.track(0.5625),root.track(0.625),root.track(0.6875),
+        root.track(0.75),root.track(0.8125),root.track(0.875),root.track(0.9375),root.track(1)
+    ];
+    out property <point3d> location <- root.craft.position;
+    out property <vector3d> heading <- Quaternion3D.rotate(root.craft.orientation,Vector3D.new(1,0,0));
+    out property <float> remaining <- Math.hypot(root.location.x - 2.52,root.location.z - root.lane);
+    out property <bool> aligned <- drive.available && root.remaining < 0.001;
+    public function advance(seconds: float) {
+        if root.playing && Math.is-finite(seconds) && seconds > 0 {
+            root.time = Math.min(1,root.time + seconds);
+            if root.time >= 1 { root.playing = false; }
+        }
+    }
+    public function toggle() {
+        if root.time >= 1 { root.time = 0; }
+        root.playing = !root.playing;
+    }
+    clock := FrameAnimation {
+        running <- root.auto-clock && root.playing;
+        triggered(delta, elapsed, frame) => { root.advance(delta); }
+    }
+
+    Text { x: 26px; y: 21px; text: "Motion dock"; color: #f7f5ed; font-size: 26px; font-weight: 700; }
+    Text { x: 220px; y: 30px; text: "SLIDE    /    ROOT MOTION"; color: #94a9c5; font-size: 13px; font-weight: 600; }
+    Text { x: 526px; y: 24px; width: 334px; horizontal-alignment: right;
+        color <- root.aligned ? root.accent : #e8eaf5; font-weight: 600; font-size: 18px;
+        text <- (root.alternate ? "B   /   " : "A   /   ") +
+            (root.aligned ? "Docked" : I18n.format-number(root.remaining,2) + " units to pad"); }
+
+    bay := SceneView3D {
+        x: 24px; y: 74px; width: 840px; height: 326px;
+        scene-background: #101f31; ambient-intensity: 0.39; multisampling: true;
+        camera: "view"; shadows: true; ray-tracing: false;
+        view := Camera3D {
+            position: Point3D.new(-1.5,8.4,9.6);
+            look-at-point: Point3D.new(0,-0.16,0); orthographic-height: 4.55;
+        }
+        Light3D {
+            kind: "directional"; intensity: 2.6; color: #ffe6c9; casts-shadow: true;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(-0.5,-0.83,-0.25));
+        }
+        Light3D {
+            kind: "directional"; intensity: 1.7; color: #80b9ff;
+            orientation: Quaternion3D.look-rotation(Vector3D.new(0.3,-0.7,0.6));
+        }
+        Light3D {
+            kind: "point"; color <- root.accent; range: 2.45; intensity: 1.75;
+            position <- Point3D.new(2.52,1.05,root.lane);
+        }
+        Light3D {
+            kind: "point"; color: #54dfff; range: 1.45; intensity <- root.exhaust ? 1.05 : 0;
+            position <- Point3D.new(root.location.x - 0.8,0.5,root.location.z);
+        }
+        Model3D { mesh: "primitive:box"; position: Point3D.new(0,-0.28,0);
+            scale: Vector3D.new(8.5,0.41,4.25); color: #223349; }
+        for tile in 9 : Model3D {
+            mesh: "primitive:box"; position <- Point3D.new((tile - 4) * 0.92,-0.065,0);
+            scale: Vector3D.new(0.89,0.13,4.06); color: #33465b;
+        }
+        for edge in 2 : Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(0,0.02,edge * 3.78 - 1.89);
+            scale: Vector3D.new(8.2,0.035,0.032); color: #8dbdc8; material <- root.lamp;
+        }
+        for dot in 13 : Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(-3.56 + dot * 0.57,0.018,0);
+            scale: Vector3D.new(0.25,0.024,0.05); color: #7291ae;
+        }
+        for stripe in 7 : Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(-3.84,0.026,(stripe - 3) * 0.44);
+            orientation: Quaternion3D.from-axis-angle(Vector3D.new(0,1,0),-26);
+            scale: Vector3D.new(0.38,0.028,0.16); color: #f1a546;
+        }
+        for beacon in 12 : Model3D {
+            mesh: "primitive:box"; position <- Point3D.new(-3.6 + Math.mod(beacon,6) * 1.44,0.036,beacon < 6 ? -1.89 : 1.89);
+            scale: Vector3D.new(0.32,0.04,0.078); color: #cae9f4; material <- root.lamp;
+        }
+        for guide in root.route : Model3D {
+            mesh: "primitive:sphere"; position <- Point3D.new(guide.position.x,0.048,guide.position.z);
+            scale: Vector3D.new(0.044,0.016,0.044); color <- root.accent; material <- root.lamp;
+        }
+        for side in 2 : Model3D {
+            mesh: "primitive:cylinder"; position <- Point3D.new(2.52,0.045,side * 2.28 - 1.14);
+            scale: Vector3D.new(1.79,0.08,1.79); color: #1d2a3b;
+        }
+        for side in 2 : Model3D {
+            mesh: "primitive:cylinder"; position <- Point3D.new(2.52,0.1,side * 2.28 - 1.14);
+            scale: Vector3D.new(1.66,0.038,1.66); material <- root.lamp;
+            color <- (side == 1) == root.alternate ? root.accent : #597386;
+        }
+        for side in 2 : Model3D {
+            mesh: "primitive:cylinder"; position <- Point3D.new(2.52,0.135,side * 2.28 - 1.14);
+            scale: Vector3D.new(1.5,0.04,1.5); color: #233649;
+        }
+        target := Node3D {
+            position <- Point3D.new(2.52,0.168,root.lane);
+            orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0,1,0),root.angle);
+            for rail in 2 : Model3D {
+                mesh: "primitive:box"; position <- Point3D.new(0,0,rail*0.52 - 0.26);
+                scale: Vector3D.new(0.73,0.024,0.068); material <- root.lamp; color <- root.accent;
+            }
+            Model3D { mesh: "primitive:box"; scale: Vector3D.new(0.08,0.02,0.52);
+                material <- root.lamp; color <- root.accent; }
+        }
+        shuttle := Node3D {
+            position <- root.location; orientation <- root.craft.orientation;
+            Model3D { mesh: "primitive:sphere"; scale: Vector3D.new(0.78,0.31,0.345); material <- root.shell; }
+            Model3D { mesh: "primitive:sphere"; position: Point3D.new(0.19,0.20,0);
+                scale: Vector3D.new(0.38,0.22,0.26);
+                material <- ShuttleFinish {
+                    base-color:#164c69, metalness:0.58, iridescence-factor:0.85,
+                    ..root.shell
+                };
+            }
+            for wing in 2 : Model3D {
+                mesh: "primitive:box"; position <- Point3D.new(-0.16,-0.025,wing * 0.72 - 0.36);
+                scale: Vector3D.new(0.52,0.12,0.86);
+                orientation <- Quaternion3D.from-axis-angle(Vector3D.new(0,1,0), wing == 0 ? 20 : -20);
+                color: #ff9e4a;
+            }
+            for engine in 2 : Model3D {
+                mesh: "primitive:sphere"; position <- Point3D.new(-0.28,0.025,engine*0.86 - 0.43);
+                scale: Vector3D.new(0.435,0.17,0.16); color: #e86835;
+            }
+            for nozzle in 2 : Model3D {
+                mesh: "primitive:sphere"; position <- Point3D.new(-0.61,0.025,nozzle*0.86 - 0.43);
+                scale: Vector3D.new(0.17,0.112,0.112); material <- root.lamp; color: #a4fcff;
+            }
+        }
+        ParticleSystem3D {
+            time <- root.time;
+            for jet in 2 : ParticleEmitter3D {
+                enabled <- root.exhaust;
+                position <- Point3D.new(-0.67,0.025,jet*0.86 - 0.43);
+                color: #5ce9ffed; size: 0.17; end-size: 0.035; lifetime: 0.45;
+                fade-out: 0.28; particle-blend-mode: "additive";
+                distance-step: 0.056; rate: 12; emission-track <- root.route;
+                velocity: Vector3D.new(-0.69,0,0); velocity-spread: Vector3D.new(0.15,0.12,0.08);
+                seed <- 13 + jet;
+            }
+        }
+    }
+    toggle-run := BerthButton {
+        x: 24px; y: 418px; width: 108px; label <- root.playing ? "Pause" : root.time >= 1 ? "Replay" : "Play";
+        active <- root.playing; chosen => { root.toggle(); }
+    }
+    Slider { x: 151px; y: 420px; width: 477px; height: 34px; enabled <- !root.playing;
+        minimum: 0; maximum: 1; value <-> root.time; }
+    Text { x: 644px; y: 426px; width: 85px; font-size: 16px; color: #c0cfdf;
+        text <- I18n.format-number(root.time,2) + " s"; }
+    BerthButton { x: 738px; y: 418px; label: "End pose"; chosen => { root.playing = false; root.time = 1; } }
+    BerthButton { x: 24px; y: 478px; width: 144px; label: "Motion warp"; active <- root.warped; chosen => { root.warped = !root.warped; } }
+    BerthButton { x: 180px; y: 478px; label: "Switch pad"; chosen => { root.alternate = !root.alternate; } }
+    BerthButton { x: 318px; y: 478px; label: "Exhaust"; active <- root.exhaust; chosen => { root.exhaust = !root.exhaust; } }
+    Text { x: 466px; y: 488px; width: 395px; horizontal-alignment: right; font-size: 14px; color: #97abc3;
+        text: "Compare both end poses at the same clip time."; }
 }

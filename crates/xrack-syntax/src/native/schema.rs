@@ -1118,6 +1118,11 @@ macro_rules! native_schema {
         $record!(BoneSamples {
             keys: [BoneSample] => "keys",
         });
+        $record!(InertialPose2D {
+            valid: bool => "valid",
+            active: bool => "active",
+            pose: BoneSamples => "pose",
+        });
         $record!(PoseInput {
             bind: SkeletonBind => "bind",
             motion: BoneSamples => "motion",
@@ -1482,6 +1487,11 @@ macro_rules! native_schema {
             start_size: Length => "start-size",
             end_size: Length => "end-size",
             tint: Color => "tint",
+        });
+        $record!(ParticlePath2D {
+            spacing: Length => "spacing",
+            teleport: Length => "teleport",
+            inheritance: f64 => "inheritance",
         });
         $record!(ParticleWindow {
             at: Point2D => "at",

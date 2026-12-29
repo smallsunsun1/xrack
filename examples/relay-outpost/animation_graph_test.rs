@@ -449,7 +449,23 @@ fn root_motion_clamps_and_preserves_vertical_pose_by_default() -> TestResult {
     for horizontal_only in [true, false] {
         aot.set_horizontal_only(horizontal_only);
         live.set("horizontal-only", horizontal_only.into())?;
+        let landed = aot.invoke_land(-0.25, 1.25);
+        assert!(landed.valid);
+        assert_eq!(
+            landed.displacement,
+            Vector3D::new(3., if horizontal_only { 0. } else { 2. }, 1.)
+        );
+        let Some(Value::Record(result)) =
+            live.invoke("land", &[(-0.25_f64).into(), 1.25_f64.into()])?
+        else {
+            return Err("missing landing motion".into());
+        };
+        assert_eq!(
+            result.field("displacement"),
+            Some(&Value::Vector3D(landed.displacement))
+        );
         let sample = aot.invoke_sample(-0.25, 1.25);
+        assert_eq!(landed.pose_translation, sample.pose_translation);
         assert!(sample.valid);
         assert_eq!(sample.time, 1.0);
         assert!((sample.displacement.x - 0.45).abs() < 0.00001);
@@ -683,5 +699,96 @@ fn an_authored_turn_redirects_both_actors_and_keeps_rail_collision() -> TestResu
     assert!(aot.get_depth_blocked());
     assert!((aot.get_planar_z() - 1.24).abs() < 0.005);
     assert!((aot.get_depth_z() - aot.get_planar_z()).abs() < 0.02);
+    Ok(())
+}
+
+#[test]
+fn root_warp_reaches_a_local_target_across_a_loop_and_preserves_the_pose() -> TestResult {
+    let live = interpret(
+        "RootTurnProbe",
+        "animation-graph-probe.xr",
+        include_str!("animation-graph-probe.xr"),
+    )?;
+    let mut aot = RootTurnProbe::new();
+    let start = 0.375;
+    let end = 1.125;
+    let target = Vector3D::new(-1.4, 8., 0.75);
+    let yaw = -30.;
+    let axis = Vector3D::new(1., 0., 0.);
+    let mut sample = |a: f64, b: f64, left: f64, right: f64| -> TestResult<_> {
+        let result = aot.invoke_align_turn(a, b, left, right, target, yaw);
+        let Some(Value::Record(row)) = live.invoke(
+            "align-turn",
+            &[
+                a.into(),
+                b.into(),
+                left.into(),
+                right.into(),
+                Value::Vector3D(target),
+                yaw.into(),
+            ],
+        )?
+        else {
+            return Err("missing warped step".into());
+        };
+        assert_eq!(row.field("valid"), Some(&Value::Bool(result.valid)));
+        assert_eq!(
+            row.field("displacement"),
+            Some(&Value::Vector3D(result.displacement))
+        );
+        assert_eq!(
+            row.field("rotation"),
+            Some(&Value::Quaternion3D(result.rotation))
+        );
+        if result.valid {
+            let original = aot.invoke_turn_sample(a, b);
+            assert_eq!(result.time, original.time);
+            assert_eq!(result.pose_translation, original.pose_translation);
+            assert_eq!(result.pose_scale, original.pose_scale);
+            assert_eq!(result.pose_rotation, original.pose_rotation);
+            if (a <= left && b <= left) || (a >= right && b >= right) {
+                assert_eq!(result.displacement, original.displacement);
+                assert_eq!(result.rotation, original.rotation);
+            }
+        }
+        Ok(result)
+    };
+    let near = |a: Vector3D, b: Vector3D| {
+        assert!(
+            (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() < 1e-6 && (a.z - b.z).abs() < 1e-6,
+            "{a:?} != {b:?}"
+        );
+    };
+    let warped = sample(start, end, start, end)?;
+    assert!(warped.valid);
+    near(warped.displacement, Vector3D::new(target.x, 0., target.z));
+    near(
+        warped.rotation.rotate(axis),
+        Vector3D::new(yaw.to_radians().cos(), 0., 0.5),
+    );
+    let path = [0., start, 0.46, 0.65, 0.78, 0.9375, end, 1.25, 1.8];
+    let mut reversed = path;
+    reversed.reverse();
+    for points in [path, reversed] {
+        let entire = sample(points[0], points[points.len() - 1], start, end)?;
+        let mut pos = Vector3D::new(0., 0., 0.);
+        let mut rotation = xrack_runtime::Quaternion3D::IDENTITY;
+        for step in points.windows(2) {
+            let seg = sample(step[0], step[1], start, end)?;
+            assert!(seg.valid);
+            let d = rotation.rotate(seg.displacement);
+            pos = Vector3D::new(pos.x + d.x, pos.y + d.y, pos.z + d.z);
+            rotation = seg.rotation.then(rotation);
+        }
+        near(pos, entire.displacement);
+        near(rotation.rotate(axis), entire.rotation.rotate(axis));
+    }
+    assert!(!sample(0., 0.25, start, start)?.valid);
+    assert!(!sample(0., 0.25, end, start)?.valid);
+    assert_eq!(live.take_error(), None);
+    assert!(
+        !aot.invoke_align_turn(start, end, start, end, target, f64::INFINITY)
+            .valid
+    );
     Ok(())
 }

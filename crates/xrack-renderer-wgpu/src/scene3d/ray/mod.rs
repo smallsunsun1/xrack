@@ -10,10 +10,12 @@ pub(crate) mod native;
 mod path;
 mod scene;
 mod skin;
+mod views;
 mod wave;
 use super::{HDR_FORMAT, SceneCamera, SceneDrawStats, SceneObject};
 use scene::{Scene, floats};
 use std::sync::OnceLock;
+pub(super) use views::View;
 use wgpu::{self as w, util::DeviceExt};
 use xrack_painter::renderer::programs::DevicePrograms as _;
 use xrack_runtime::scene3d::{SceneLight, SceneLightSource};
@@ -70,11 +72,18 @@ fn backend() -> Backend {
 // An authored viewport can opt into the portable BVH without requesting
 // device extensions. Native queries still require startup-time negotiation.
 pub(super) fn enabled(node: &xrack_runtime::Node, device: &w::Device) -> bool {
-    let mode = backend();
-    let inherited = mode != Backend::Default
-        || device
+    view_enabled(
+        node,
+        backend(),
+        device
             .features()
-            .contains(w::Features::EXPERIMENTAL_RAY_QUERY);
+            .contains(w::Features::EXPERIMENTAL_RAY_QUERY),
+        settings().scene_only,
+    )
+}
+
+fn view_enabled(node: &xrack_runtime::Node, mode: Backend, native: bool, scene_only: bool) -> bool {
+    let inherited = !scene_only && (mode != Backend::Default || native);
     mode != Backend::Off && node.boolean("ray-tracing", inherited)
 }
 
@@ -258,7 +267,15 @@ impl RasterLighting {
     }
 }
 
+pub(super) struct GuideOutput {
+    pub hits: w::TextureView,
+    pub reset: bool,
+    pub light_motion: f32,
+}
+
 pub(super) struct Inputs<'a> {
+    pub node: &'a xrack_runtime::Node,
+    pub owner: Option<super::effect_history::Owner<'a>>,
     pub surface: Option<&'a w::TextureView>,
     pub material: Option<&'a [w::TextureView; 2]>,
     pub rr: bool,
@@ -273,18 +290,31 @@ pub(super) struct Inputs<'a> {
     pub path: &'a [usize],
     pub motion: Option<&'a w::TextureView>,
 }
-// Allocate just the selected traversal and lighting table on the first draw.
-type MaterialPrograms = [Option<Box<Programs>>; path::Shading::PIPELINES];
+// Store only encountered combinations. Adding a layer no longer doubles
+// a per-view array, and a backend fallback cannot reuse a query pipeline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct ProgramKey {
+    shading: path::Shading,
+    multi: bool,
+    query: bool,
+    linear_lights: bool,
+    compact: bool,
+}
 
 #[derive(Default)]
-pub(super) struct View {
+struct ProgramCache {
+    // Shader programs are immutable. Acceleration structures and
+    // temporal inputs are view-owned and must not live here.
+    dispatch: [OnceLock<dispatch::Mode>; 2],
+    shared_layers: OnceLock<bool>,
+    pipelines: std::collections::HashMap<ProgramKey, Box<Programs>>,
+}
+
+#[derive(Default)]
+struct Trace {
     recorded: bool,
+    refining: bool,
     scene: Scene,
-    // Only the combinations of scheduling, material, lighting and depth
-    // sampling used by this view need a compiled program.
-    dispatch: OnceLock<dispatch::Mode>,
-    // Compact traversal, light binning, then sample count and material variant.
-    pipelines: [[Option<Box<MaterialPrograms>>; 2]; 2],
     history: Option<History>,
     motion: Option<std::rc::Rc<std::cell::RefCell<super::motion::MotionHistory>>>,
 }
@@ -295,12 +325,66 @@ fn population_cut(old: usize, new: usize) -> bool {
     old.abs_diff(new) > old.min(new) / 8
 }
 
+// The target counts complete, temporally filtered paths, including
+// the initial frame. A weak handle distinguishes scene edits from jitter
+// without keeping an entire viewport snapshot alive.
+#[derive(Default)]
+struct Refinement {
+    source: Option<xrack_runtime::SharedNodeIdentity>,
+    target: u16,
+    drawn: u16,
+}
+
+impl Refinement {
+    fn next(&mut self, node: &xrack_runtime::Node, changed: bool) -> bool {
+        let target = node
+            .int("path-accumulation-frames")
+            .unwrap_or(1)
+            .clamp(1, 256) as u16;
+        if target == 1 {
+            *self = Self::default();
+            return false;
+        }
+        let same = self.source.as_ref().is_some_and(|old| old.matches(node));
+        if self.target != target || (!same && changed) {
+            self.target = target;
+            self.drawn = 0;
+        }
+        if !same {
+            self.source = Some(node.snapshot_identity());
+        }
+        self.drawn = self.drawn.saturating_add(1);
+        self.drawn < target
+    }
+}
+
+#[test]
+fn idle_refinement_counts_frames_without_a_jitter_feedback_loop() {
+    let mut node = xrack_runtime::Node::new("SceneView3D", None);
+    let mut pass = Refinement::default();
+    assert!(!pass.next(&node, true));
+    node.set_property("path-accumulation-frames", 3_i64.into());
+    assert!(pass.next(&node, true));
+    assert!(pass.next(&node, false));
+    assert!(!pass.next(&node, true));
+    assert!(!pass.next(&node, true));
+    node.set_property("camera-yaw", 34_f64.into());
+    assert!(pass.next(&node, true));
+    node.set_property("path-accumulation-frames", 0_i64.into());
+    assert!(!pass.next(&node, true));
+    node.set_property("path-accumulation-frames", i64::MAX.into());
+    for i in 1..=256 {
+        assert_eq!(pass.next(&node, true), i < 256);
+    }
+}
+
 struct History {
     size: [u32; 2],
     extent: [u32; 2],
     path: Vec<usize>,
     frame: u32,
     still_frames: u32,
+    refinement: Refinement,
     cache_active: bool,
     geometry: [usize; 2],
     lighting: RasterLighting,
@@ -461,6 +545,9 @@ impl Programs {
                         ("PT_PLAIN", f64::from(shading == path::Shading::Plain)),
                         ("PT_CLEARCOAT", f64::from(shading.features().clearcoat)),
                         ("PT_ANISOTROPY", f64::from(shading.features().anisotropy)),
+                        ("PT_SHEEN", f64::from(shading.features().sheen)),
+                        ("PT_SMOOTH_SHADOWS", f64::from(settings().smooth_shadows)),
+                        ("PT_FILM", f64::from(shading.features().iridescence)),
                         (
                             "PT_REPLAY",
                             f64::from(path::enabled() && settings().path_resample),
@@ -562,6 +649,8 @@ struct Settings {
     path_spatial: bool,
     path_cache: bool,
     path_queue: bool,
+    smooth_shadows: bool,
+    rr_highlights: bool,
     roulette: bool,
     denoise: bool,
     range: f32,
@@ -572,6 +661,8 @@ struct Settings {
     verify_skin: bool,
     gpu_skin: bool,
     refit: bool,
+    static_sah: bool,
+    scene_only: bool,
     gbuffer: bool,
     adaptive: bool,
     temporal: bool,
@@ -622,6 +713,8 @@ fn settings() -> Settings {
             path_spatial: std::env::var("XRACK_PT_RESTIR").as_deref() == Ok("spatial"),
             path_cache: std::env::var("XRACK_PT_CACHE").as_deref() != Ok("0"),
             path_queue: std::env::var("XRACK_PT_QUEUE").as_deref() == Ok("1"),
+            smooth_shadows: std::env::var("XRACK_PT_SMOOTH_SHADOWS").as_deref() != Ok("0"),
+            rr_highlights: std::env::var("XRACK_DLSS_RR_HIGHLIGHTS").as_deref() != Ok("0"),
             bounces: number("XRACK_PT_BOUNCES").unwrap_or(3).clamp(1, 8),
             denoise: std::env::var("XRACK_PT_DENOISE").as_deref() != Ok("0"),
             stable_slots: std::env::var("XRACK_RT_SLOTS").as_deref() == Ok("1"),
@@ -636,6 +729,8 @@ fn settings() -> Settings {
             verify_skin: std::env::var("XRACK_RT_VERIFY_SKIN").as_deref() == Ok("1"),
             gpu_skin: std::env::var("XRACK_RT_GPU_SKIN").as_deref() != Ok("0"),
             refit: std::env::var("XRACK_RT_REFIT").as_deref() != Ok("0"),
+            static_sah: std::env::var("XRACK_RT_BVH").as_deref() != Ok("median"),
+            scene_only: std::env::var("XRACK_RT_SCENE_ONLY").as_deref() == Ok("1"),
             gbuffer: std::env::var("XRACK_RT_GBUFFER").as_deref() != Ok("0"),
             adaptive: std::env::var("XRACK_RT_ADAPTIVE").as_deref() != Ok("0"),
             stabilize: std::env::var("XRACK_RT_STABILIZE").as_deref() == Ok("1"),
@@ -657,9 +752,8 @@ pub(super) fn needs_surface() -> bool {
 pub(super) fn needs_material() -> bool {
     path::enabled() || super::upscaler::rr_requested()
 }
-impl View {
+impl Trace {
     /// Logical owned queue/history bytes, excluding driver acceleration structures.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn working_bytes(&self) -> (u64, u64) {
         let Some(h) = &self.history else {
             return (0, 0);
@@ -699,21 +793,23 @@ impl View {
         }
         self.motion.get_or_insert_with(Default::default).clone()
     }
-    pub fn begin_frame(&mut self) {
-        if !self.recorded {
-            self.motion = None;
-            self.history = None;
-        }
-        self.recorded = false;
+    // The next frame may be drawing a cached viewport. Only bypass the
+    // cache for the owner still accumulating, before its new trace pass.
+    pub(super) fn requests_sample(&self, path: &[usize]) -> bool {
+        !self.recorded && self.refining && self.history.as_ref().is_some_and(|h| h.path == path)
     }
-    pub fn record(
+
+    fn record(
         &mut self,
         d: &w::Device,
         e: &mut w::CommandEncoder,
         input: Inputs<'_>,
         stats: &mut SceneDrawStats,
-    ) -> Option<(w::TextureView, bool)> {
+        cache: &mut ProgramCache,
+    ) -> Option<GuideOutput> {
         let Inputs {
+            node,
+            owner: _,
             surface,
             material,
             rr,
@@ -776,7 +872,9 @@ impl View {
         let path_cache = cache_allocated;
         // Separate viewport encodes may be submitted together. Never mutate
         // an acceleration structure still referenced by an unsubmitted view.
-        if self.recorded || self.history.as_ref().is_some_and(|h| h.path != path) {
+        let repeated = self.recorded;
+        if repeated || self.history.as_ref().is_some_and(|h| h.path != path) {
+            self.refining = false;
             self.scene = Default::default();
             self.history = None;
         }
@@ -802,24 +900,51 @@ impl View {
         // light_eval.wgsl visits every light in order for counts up to
         // sixteen. Elide the cluster decoder for those exact same lists.
         let linear_lights = flags == PATH && cfg.debug == 0 && lights.len() <= 16;
-        let variant = gpu.shading.pipeline_index(multi);
-        let mode = *self
-            .dispatch
-            .get_or_init(|| dispatch::Mode::select(d, query));
+        let mode =
+            *cache.dispatch[usize::from(query)].get_or_init(|| dispatch::Mode::select(d, query));
         let work = mode.work_bytes(extent, path_cache, path_resample);
         let split_paths = work.is_some();
-        let programs = self.pipelines[usize::from(split_paths)][usize::from(linear_lights)]
-            .get_or_insert_with(|| Box::new(std::array::from_fn(|_| None)));
-        let pipeline = programs[variant].get_or_insert_with(|| {
-            Box::new(Programs::new(
+        // FXC can spend over a minute compiling one portable path
+        // variant. Reuse a layered program when changing DX12 materials.
+        // Only the program key changes. Sparse records and history use
+        // the real material set. Do not query adapter info on every frame.
+        let shared = !query
+            && flags == PATH
+            && cfg.debug == 0
+            && *cache.shared_layers.get_or_init(|| {
+                match std::env::var("XRACK_PT_SHARED_LAYERS").as_deref() {
+                    Ok("0") => false,
+                    Ok("1") => true,
+                    _ => d.adapter_info().backend == w::Backend::Dx12,
+                }
+            });
+        let key = ProgramKey {
+            shading: gpu.shading.program(shared),
+            multi,
+            query,
+            linear_lights,
+            compact: split_paths,
+        };
+        let pipeline = cache.pipelines.entry(key).or_insert_with(|| {
+            #[cfg(not(target_family = "wasm"))]
+            let start = cfg.log.then(std::time::Instant::now);
+            let program = Box::new(Programs::new(
                 d,
                 multi,
                 query,
-                gpu.shading,
+                key.shading,
                 linear_lights,
                 mode,
                 split_paths,
-            ))
+            ));
+            #[cfg(not(target_family = "wasm"))]
+            if let Some(start) = start {
+                eprintln!(
+                    "XRack ray program build_ms={:.2} shared_layers={shared} key={key:?}",
+                    start.elapsed().as_secs_f64() * 1000.
+                );
+            }
+            program
         });
         let clip = camera.clip_rows();
         if self.history.as_ref().is_none_or(|h| {
@@ -854,6 +979,7 @@ impl View {
                 path: path.to_vec(),
                 frame: 0,
                 still_frames: 0,
+                refinement:Refinement::default(),
                 cache_active:path_cache,
                 geometry: [0; 2],
                 lighting: RasterLighting::default(),
@@ -909,6 +1035,16 @@ impl View {
         } else {
             LightHistory::Reuse
         };
+        let light_motion = if rr
+            && flags == PATH
+            && cfg.rr_highlights
+            && lighting_changed
+            && light_history != LightHistory::Cut
+        {
+            h.lighting.directional_motion(lighting, camera.layer_mask())
+        } else {
+            0.
+        };
         let light_cut = population_cut(h.lighting.lights.len(), lights.len());
         if lighting_changed {
             h.lighting.lights.clone_from(lights);
@@ -926,6 +1062,7 @@ impl View {
         let moving =
             self.scene.changed || lighting_changed || (flags & PATH != 0 && h.clip != clip);
         let cut = light_cut
+            || (flags & PATH != 0 && self.scene.layer_edit)
             || h.geometry
                 .into_iter()
                 .zip(geometry)
@@ -1201,6 +1338,7 @@ impl View {
             pass.dispatch_workgroups(extent[0].div_ceil(8), extent[1].div_ceil(8), 1);
         } else if let (Some(program), Some(q)) = (&pipeline.wave, &h.queues) {
             program.record(d, e, extent, &inputs, q);
+            stats.ray_wave_frames += 1;
             if cfg.log_all {
                 q.read_counts(d, e, h.frame);
             }
@@ -1261,10 +1399,22 @@ impl View {
         pass.set_pipeline(&pipeline.filter);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);
+        // Only the first encode for this owner can advance its history.
+        // Other owners have their own finite refinement counters.
+        self.refining = !repeated
+            && flags == PATH
+            && cfg.debug == 0
+            && cfg.denoise
+            && temporal
+            && h.refinement.next(node, moving || reset);
         h.frame = h.frame.wrapping_add(1);
         h.clip = clip;
         h.clip_offset = clip_offset;
-        rr.then(|| (h.guide[curr].clone(), reset))
+        rr.then(|| GuideOutput {
+            hits: h.guide[curr].clone(),
+            reset,
+            light_motion,
+        })
     }
 }
 
@@ -1282,6 +1432,33 @@ mod tests {
         assert!(!population_cut(800, 801));
         assert!(!population_cut(0, 0));
     }
+    #[test]
+    fn scene_only_uses_the_authored_view_flag_without_changing_device_policy() {
+        for native in [false, true] {
+            for mode in [
+                Backend::Default,
+                Backend::Auto,
+                Backend::Compute,
+                Backend::Query,
+                Backend::Off,
+            ] {
+                let mut node = Node::new("SceneView3D", None);
+                let inherited = mode != Backend::Off && (mode != Backend::Default || native);
+                assert_eq!(view_enabled(&node, mode, native, false), inherited);
+                assert!(!view_enabled(&node, mode, native, true));
+                for requested in [true, false] {
+                    node.set_property("ray-tracing", Value::Bool(requested));
+                    for scene_only in [false, true] {
+                        assert_eq!(
+                            view_enabled(&node, mode, native, scene_only),
+                            requested && mode != Backend::Off
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn raster_and_ray_effects_share_one_owner_per_channel() {
         let mut node = Node::new("SceneView3D", None);

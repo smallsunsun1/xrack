@@ -285,8 +285,9 @@ fn needed(r:Receiver,kind:u32)->bool {
         case 1u:{return ((flags&1u)!=0u || debug==1u) && u.sun.w>0. && dot(r.n,u.sun.xyz)>0.;}
         case 2u:{return (flags&10u)!=0u || debug==2u || debug==4u;}
         case 3u:{return ((flags&4u)!=0u || debug==3u) && r.roughness<0.85;}
-        default:{return r.live;}
+        default:{}
     }
+    return r.live;
 }
 fn specular_direction(r:Receiver)->vec3f {
     return normalize(mix(reflect(r.view,r.n),hemisphere(r.n,r.seed+4u),r.roughness*r.roughness));
@@ -298,8 +299,9 @@ fn cast_one(r:Receiver,kind:u32)->Hit {
             return intersect(r.origin,d,min(4.,u.options.x),1u);
         }
         case 2u:{return intersect(r.origin,hemisphere(r.n,r.seed),min(8.,u.options.x),4u);}
-        default:{return intersect(r.origin,specular_direction(r),u.options.x,2u);}
+        default:{}
     }
+    return intersect(r.origin,specular_direction(r),u.options.x,2u);
 }
 fn shade_receiver(r:Receiver,hits:ResultSet,base:vec3f)->Shading {
     var result:Shading;

@@ -66,6 +66,56 @@ fn sprite_lighting_uses_linear_color_independent_masks_and_straight_alpha() -> T
     let invalid = frame(9, -1.)?;
     let west = frame(10, -1.)?;
     let east = frame(11, -1.)?;
+    let soft = frame(12, -1.)?;
+    let sun = frame(13, -1.)?;
+    let raised = frame(14, -1.)?;
+    let invalid_sun = frame(15, -1.)?;
+    let local = frame(16, -1.)?;
+    let eight = frame(17, -1.)?;
+    let fallback = frame(18, -1.)?;
+    assert_eq!(at(&soft, 64, 48), at(&base, 64, 48));
+    assert_eq!(at(&soft, 128, 48), [0; 3]);
+    for image in [&soft, &local] {
+        let left = at(image, 94, 48)[0];
+        let right = at(image, 97, 48)[0];
+        assert!(
+            left < at(&base, 94, 48)[0] && left > right && right > 12,
+            "{left} {right}"
+        );
+    }
+    // The global light is still visible with all
+    // eight slots occupied and finite invalid input falls back to black.
+    assert_eq!(at(&sun, 20, 48), at(&sun, 155, 48));
+    assert!(at(&sun, 20, 48)[2] > at(&sun, 20, 48)[0] + 10);
+    assert!(at(&raised, 20, 48)[2] > at(&sun, 20, 48)[2] + 15);
+    assert_eq!(at(&invalid_sun, 48, 48), [0; 3]);
+    assert_eq!(at(&sun, 2, 2), [7, 15, 25]);
+    assert!(at(&eight, 128, 48)[2] > at(&two, 128, 48)[2]);
+    assert!(fallback == base);
+    let grid = frame(19, -1.)?;
+    let shifted = frame(20, -1.)?;
+    let shared = frame(21, -1.)?;
+    let blue = frame(22, -1.)?;
+    let soft_grid = frame(23, -1.)?;
+    let invalid_grid = frame(24, -1.)?;
+    let inside_wall = frame(25, -1.)?;
+    assert!(at(&grid, 52, 48)[0] > 80);
+    assert_eq!(at(&grid, 84, 48), [0; 3]);
+    assert_eq!(at(&grid, 141, 48), [0; 3]);
+    assert!(at(&shifted, 84, 48)[0] > 50);
+    assert_eq!(at(&shifted, 16, 48), [0; 3]);
+    assert_eq!(at(&shared, 52, 48), at(&grid, 52, 48));
+    assert_eq!(at(&shared, 141, 48), at(&blue, 141, 48));
+    assert!(at(&shared, 141, 48)[2] > 80);
+    assert!(at(&soft_grid, 74, 48)[0] > 8 && at(&soft_grid, 74, 48)[0] < at(&grid, 68, 48)[0]);
+    assert_eq!(at(&invalid_grid, 40, 48), [0; 3]);
+    assert_eq!(at(&inside_wall, 40, 48), [0; 3]);
+    let door = frame(26, -1.)?;
+    assert!(at(&door, 105, 48)[0] > 50);
+    assert!(grid == frame(19, -1.)?);
+    let corner = frame(27, -1.)?;
+    assert!(at(&corner, 42, 18)[0] > 80);
+    assert_eq!(at(&corner, 102, 78), [0; 3]);
     assert!(at(&west, 48, 48)[0] > 80 && at(&west, 80, 48)[0] < 5);
     assert!(at(&east, 112, 48)[0] > 80 && at(&east, 144, 48)[0] < 5);
     assert_eq!(at(&west, 48, 48), at(&east, 112, 48));

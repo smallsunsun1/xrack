@@ -849,6 +849,13 @@ fn source_references<'a>(
         return item_references(node, augment_slots);
     }
     let mut references = TextureReferences::default();
+    // A material plate with no consumers inside its subtree has no
+    // dependencies to sort. Avoid obtaining each row's paint order.
+    if !node.contains_scene_feature(SceneFeature::SceneViewport)
+        && !node.contains_scene_feature(SceneFeature::SceneImageTexture)
+    {
+        return references;
+    }
     let drawing_start = xrack_runtime::canvas_drawing_start(node).unwrap_or_default();
     for (index, child, placed) in layout.children_in_paint_order(node) {
         if index >= drawing_start {
@@ -1692,7 +1699,7 @@ impl Renderer {
                         && old.feedback == feedback
                         && old.item_versions == item_versions
                         && old.mipmaps.is_some() == wants_mips
-                        && old.source == *node
+                        && (old.source.shares_storage_with(node) || old.source == *node)
                         && old.layout == *layout =>
                 {
                     self.scene3d.stats.item_texture_reuses += 1;

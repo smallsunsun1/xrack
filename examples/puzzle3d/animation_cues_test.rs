@@ -317,3 +317,67 @@ fn reverse_contacts_queued_fades_and_normalized_fallback_are_continuous() -> Tes
     assert_eq!(players.aot.get_target_time(), 0.125);
     Ok(())
 }
+
+#[test]
+fn a_spatial_emitter_uses_the_baked_gltf_source_or_a_handwritten_override() -> TestResult {
+    use xrack_runtime::{Component, Node};
+    animation_cues_ui::xrack_assets()?.verify()?;
+    const FILE: &str = "examples/puzzle3d/animation_cues.xr";
+    let preview = xrack_compiler::prepare_preview(
+        include_str!("animation_cues.xr"),
+        FILE,
+        Default::default(),
+    )?;
+    let (program, _) = Program::from_module_with_file_resources(&preview.module, FILE, None)?;
+    let live = program.create("MotionSourceProbe")?;
+    let mut aot = animation_cues_ui::MotionSourceProbe::new();
+    fn samples(root: &Node) -> TestResult<Vec<[f32; 8]>> {
+        let child = root.find("nozzle").ok_or("no nozzle")?;
+        let Some(Value::SceneParticleEmitters(group)) = child.properties.get("particle-emitters")
+        else {
+            return Ok(Vec::new());
+        };
+        let emitter = group.first().ok_or("missing emitter")?;
+        assert_eq!(emitter.inherit_velocity, 0.6);
+        assert_eq!(emitter.position, [0.5, 0., -0.25]);
+        let keys = emitter.emission_track.keys();
+        let births = emitter
+            .samples(1.25, 4096)
+            .map(|span| span.count)
+            .sum::<u32>();
+        // The rate contributes 12 live births. A stationary override adds none.
+        if keys.len() > 1 {
+            assert!(births > 12, "{births}");
+        } else {
+            assert_eq!(births, 12);
+        }
+        Ok(keys.to_vec())
+    }
+    let mut baked = None;
+    for (clip, manual) in [
+        ("Slide", false),
+        ("missing", false),
+        ("missing", true),
+        ("Slide", true),
+        ("Slide", false),
+    ] {
+        aot.set_clip(clip.into());
+        aot.set_manual(manual);
+        live.set("clip", Value::String(clip.into()))?;
+        live.set("manual", manual.into())?;
+        let keys = samples(&aot.render())?;
+        assert_eq!(keys, samples(&live.render())?, "{clip} manual={manual}");
+        if manual {
+            assert_eq!(keys, [[2., 0., 0., 0., 0., 0., 0., 1.]]);
+        } else if clip == "missing" {
+            assert!(keys.is_empty());
+        } else {
+            assert!(keys.len() >= 3);
+            assert!(keys.windows(2).all(|pair| pair[0][3] < pair[1][3]));
+            assert!(keys.windows(2).any(|pair| pair[0][0] != pair[1][0]));
+            assert_eq!(baked.get_or_insert_with(|| keys.clone()), &keys);
+        }
+        assert_eq!(live.take_error(), None);
+    }
+    Ok(())
+}

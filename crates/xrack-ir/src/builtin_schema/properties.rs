@@ -130,6 +130,7 @@ pub fn accepts_projection(
         | Plan::Emitters
         | Plan::ParticleModels
         | Plan::Affectors
+        | Plan::EmissionTrack
         | Plan::PathPoints
         | Plan::SectionPlanes
         | Plan::FogVolumes

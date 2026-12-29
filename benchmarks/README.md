@@ -34,17 +34,31 @@ It runs the same jump route as the native demo. One full warmup round
 precedes three measured rounds. Each sample covers one simulation tick,
 layout, encoding and waiting for GPU completion. The output is a 3840 × 2160
 offscreen target with a centered 3600 × 2160 playfield. The default without
-`--uhd` is 1920 × 1080. `--flat` disables the normal and ORM inputs, as in the
-player. Use `--full-mask` to compare the moving light's 424 × 424 padded local
-visibility texture with a 960 × 448 full-layer mask. `measured_map_texels`
-counts actual base-level repaints during the three measured rounds.
-The allocation, capture and reuse counters include warmup.
+`--uhd` is 1920 × 1080. `--flat` disables normal and ORM inputs.
+`--moonlight` enables the directional light, soft shadows, inertial
+animation and the moving lamp's particle trail. The JSON reports
+`trail_peak` and `blending_steps` from the warmup run.
+
+The benchmark retains the padded 424 × 424 moving mask as its baseline.
+Use `--grid` to test the player's default shared occupancy map or
+`--full-mask` for a 960 × 448 visibility map. Compare the same effect
+settings in each run. `measured_map_texels` counts actual base-level
+repaints during the three measured rounds. For this static map the grid
+case checks that none of the five inputs are redrawn after warmup.
+Allocation, capture and reuse counters include warmup.
 `--capture <directory>` saves four PNGs during warmup only. Pass an
-absolute directory to a Bazel run.
+absolute directory to a Bazel run. For an animation review, use
+`--sequence <new-directory>` instead. This exports a single run as
+`frame-0001.png` through the winning frame at 60 simulation steps per
+second. It skips the timing rounds and refuses to replace an existing
+directory. Use a separate run to measure performance.
 
 `ns_p50_p95_p99` reports total frame times in nanoseconds.
-`stage_ns_p50_p95_p99` reports, in order, simulation, preparation,
-submission and GPU wait. `over_60hz_budget` counts measured steps above
+`stage_ns_p50_p95_p99` reports simulation, preparation, submission and
+GPU wait. Optional `--profile` adds exclusive recording times in
+`encoding_ns_p50_p95_p99` in the order used by `EncodingSample`
+(other, poll, scene, scene submit, UI, encode, queue submit). Compare
+profiled runs separately. `over_60hz_budget` counts measured steps above
 16.67 ms. Compare identical viewports and drivers. This benchmark excludes
 the swapchain and display compositor.
 

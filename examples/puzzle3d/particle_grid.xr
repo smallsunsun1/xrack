@@ -56,3 +56,56 @@ export component ParticleGrid inherits Window {
         }
     }
 }
+
+// Compare a record emitter and a spatial child on the same shot.
+// At t=1.5 a single particle born midway along the path is 0.5 s old.
+struct NozzleKey { time: float, position: point3d }
+struct FlightEmitter {
+    position: point3d, color: color, size: float, rate: float, lifetime: float, fade-out: float,
+    distance-step: float, inherit-velocity: float, teleport-limit: float, emission-loop: bool, emission-track: [NozzleKey],
+    trail-segments: int, trail-duration: float, particle-model: string,
+}
+
+export component TrackFlight inherits Window {
+    width: 384px; height: 192px; background: #000000;
+    in property <float> time: 1.5;
+    in property <float> carry: 0;
+    in property <float> spacing: 0;
+    in property <float> offset: 0;
+    in property <float> cut: 0;
+    in property <bool> repeat-path: false;
+    in property <bool> fast: false;
+    in property <int> segments: 0;
+    in property <string> model-name: "";
+    private property <[NozzleKey]> keys <- [
+        NozzleKey {time: 0, position: Point3D.new(root.fast ? -12 : -2,0,0)},
+        NozzleKey {time: 2, position: Point3D.new(root.fast ? 4 : 2,0,0)},
+    ];
+    SceneView3D {
+        width: 192px; height: 192px; scene-background: #000000;
+        camera-yaw: 0; camera-pitch: 0; camera-distance: 7; camera-orthographic-height: 6;
+        particle-time <- root.time;
+        particle-emitters <- [FlightEmitter {
+            position: Point3D.new(root.offset,0,0), color: #ffc54f, size: 0.3, rate: root.spacing == 0 ? 1 : 0, lifetime: 0.95, fade-out: 0,
+            distance-step: root.spacing,
+            inherit-velocity: root.carry, teleport-limit: root.cut, emission-loop: root.repeat-path,
+            emission-track: root.keys, trail-segments: root.segments, trail-duration: 0.36,
+            particle-model: root.model-name,
+        }];
+    }
+    SceneView3D {
+        x: 192px; width: 192px; height: 192px; scene-background: #000000;
+        camera-yaw: 0; camera-pitch: 0; camera-distance: 7; camera-orthographic-height: 6;
+        ParticleSystem3D {
+            time <- root.time;
+            ParticleEmitter3D {
+                color: #ffc54f; size: 0.3; lifetime: 0.95; fade-out: 0;
+                position <- Point3D.new(root.offset,0,0);
+                rate <- root.spacing == 0 ? 1 : 0; distance-step <- root.spacing;
+                inherit-velocity <- root.carry; teleport-limit <- root.cut;
+                emission-loop <- root.repeat-path; emission-track <- root.keys;
+                trail-segments <- root.segments; trail-duration: 0.36; particle-model <- root.model-name;
+            }
+        }
+    }
+}

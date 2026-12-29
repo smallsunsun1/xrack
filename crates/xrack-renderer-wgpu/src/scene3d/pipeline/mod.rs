@@ -1280,6 +1280,8 @@ fn mesh_source(
         "\n",
         include_str!("../scene_common.wgsl"),
         "\n",
+        include_str!("../material_layers.wgsl"),
+        "\n",
         include_str!("../scene.wgsl")
     );
     let sky_radiance = include_str!("../sky_radiance.wgsl");

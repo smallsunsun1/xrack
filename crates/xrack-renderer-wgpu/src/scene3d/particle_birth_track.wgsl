@@ -64,8 +64,18 @@ fn tracked_particle_birth(particle: Particle, motion: Motion, origin: vec3<f32>,
     let a = emission_keys[max(low, 1u) - 1u];
     let b = emission_keys[min(low, count - 1u)];
     var fraction = 0.0;
-    if b.position_time.w > a.position_time.w {
-        fraction = clamp((time - a.position_time.w) / (b.position_time.w - a.position_time.w), 0.0, 1.0);
+    var inherited = vec3f(0.0);
+    let duration = b.position_time.w - a.position_time.w;
+    if duration > 0.0 {
+        let delta = b.position_time.xyz - a.position_time.xyz;
+        let carry = bitcast<f32>(motion.parent_x.z);
+        let limit = bitcast<f32>(motion.parent_y.z);
+        // A cut holds the old pose until the new key, including rotation.
+        // The upper-bound search chooses the outgoing segment at a key.
+        if limit <= 0.0 || dot(delta,delta) <= limit * limit {
+            fraction = clamp((time - a.position_time.w) / duration, 0.0, 1.0);
+            inherited = clamp(delta * carry / max(duration,1e-20),vec3f(-1e8),vec3f(1e8));
+        }
     }
     let rotation = birth_rotation(a.rotation, b.rotation, fraction);
     let position = mix(a.position_time.xyz, b.position_time.xyz, fraction);
@@ -73,5 +83,5 @@ fn tracked_particle_birth(particle: Particle, motion: Motion, origin: vec3<f32>,
     var placed = particle;
     placed.emitter.gravity = vec4<f32>(birth_vector(rotation, gravity.xyz), gravity.w);
     return ParticleBirth(placed, position + birth_vector(rotation, origin), birth_vector(rotation, velocity),
-        birth_vector(rotation, normal));
+        birth_vector(rotation, normal), inherited);
 }

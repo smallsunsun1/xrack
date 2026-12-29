@@ -17,7 +17,23 @@ export component Lamplighter inherits Rectangle {
     in property <float> running;
     in property <float> raised;
     in property <bool> left;
-    out property <bool> ready <- rig.valid && contacts.valid;
+    out property <bool> ready <- rig.valid && contacts.valid && root.sampled;
+    out property <bool> blending <- rig.inertializing;
+    private property <int> stance: 0;
+    private property <bool> sampled: true;
+    // The controller owns the trajectory. Only the limb pose changes here.
+    public function advance-motion(grounded: bool, rising: bool, dt: float) {
+        let next = grounded ? 0 : rising ? 1 : 2;
+        let transition = next == root.stance ? 0.0 : grounded ? 0.13 : 0.16;
+        root.stance = next;
+        root.sampled = rig.step-motion(dt,transition);
+    }
+
+    public function reset-motion() {
+        root.stance = 0;
+        root.sampled = true;
+        rig.reset-motion();
+    }
     width: 56px; height: 48px; background: #00000000;
     transform <- Transform2D.around(Transform2D.scale(root.left ? -1 : 1,1),Point2D.new(28px,24px));
 
@@ -51,9 +67,13 @@ export component Lamplighter inherits Rectangle {
             Bone2D {name:"Arm", parent:0, anchor:Point2D.new(6px,-6px), angle:0},
             Bone2D {name:"Lantern", parent:5, anchor:Point2D.new(0px,14px), angle:0}
         ];
-        phase <- root.stride; motion <- root.gait(0.5, 6);
+        phase <- root.stride;
+        motion <- root.stance == 0 ? root.gait(0.5, 6)
+            : root.stance == 1
+                ? [rig.turn(1,0,32), rig.turn(2,0,48), rig.turn(3,0,-74), rig.turn(4,0,92), rig.turn(5,0,-88)]
+                : [rig.turn(1,0,12), rig.turn(2,0,30), rig.turn(3,0,-38), rig.turn(4,0,23), rig.turn(5,0,-72)];
         target-phase <- contacts.target-phase;
-        target-motion <- root.gait(0.43,47); cross-fade <- root.running;
+        target-motion <- root.gait(0.43,47); cross-fade <- root.stance == 0 ? root.running : 0;
         overlay <- [rig.turn(5,0,-117)]; root-bone: "Arm"; weight <- root.raised;
     }
     private property <Joint2D> hand <- rig.joint("Lantern");

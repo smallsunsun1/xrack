@@ -1,5 +1,5 @@
 //! Direct visibility is evaluated every frame. Decide separately when
-//! indirect samples and the reconstructed image can follow a local light.
+//! indirect samples and the reconstructed image can follow a moving light.
 use super::{RasterLighting, SceneLight, SceneLightSource};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +24,22 @@ fn change(mut old: SceneLight, new: SceneLight) -> LightHistory {
     }
     let mut result = LightHistory::Reuse;
     match (&mut old.source, new.source) {
+        (
+            SceneLightSource::Directional { toward_light: axis },
+            SceneLightSource::Directional { toward_light: dir },
+        ) => {
+            // A slowly rotating key light still illuminates every receiver.
+            // Keep RR motion history for short turns, but drop the indirect
+            // cache sooner than for a local cone. These are chord distances
+            // on the unit sphere (about 2.3 and 0.57 degrees respectively).
+            let drift = distance_squared(*axis, dir);
+            if drift <= 0.04 * 0.04 {
+                *axis = dir;
+                if drift > 0.01 * 0.01 {
+                    result = LightHistory::Refresh;
+                }
+            }
+        }
         (
             SceneLightSource::Point {
                 position,
@@ -76,6 +92,26 @@ fn change(mut old: SceneLight, new: SceneLight) -> LightHistory {
 }
 
 impl RasterLighting {
+    // A turning light moves highlights even with stationary geometry.
+    // Fade the correction in over the short-turn range. The caller
+    // separately rejects cuts, changed materials and invalid reprojection.
+    pub(super) fn directional_motion(&self, new: &Self, layers: u64) -> f32 {
+        let mut drift = 0.0_f32;
+        for (old, next) in self.lights.iter().zip(&new.lights) {
+            if let (
+                SceneLightSource::Directional { toward_light: a },
+                SceneLightSource::Directional { toward_light: b },
+            ) = (old.source, next.source)
+                && next.layers & layers != 0
+                && next.radiance.iter().any(|&v| v > 0.)
+            {
+                drift = drift.max(distance_squared(a, b));
+            }
+        }
+        let amount = ((drift.sqrt() - 0.0025) / 0.0075).clamp(0., 1.);
+        amount * amount * (3. - 2. * amount)
+    }
+
     pub(super) fn history_for(&self, new: &Self) -> LightHistory {
         if self.ambient != new.ambient
             || self.background != new.background
@@ -134,6 +170,63 @@ mod tests {
         assert_eq!(original.history_for(&now), LightHistory::Cut);
         now.lights.clear();
         assert_eq!(original.history_for(&now), LightHistory::Cut);
+    }
+
+    #[test]
+    fn directional_turns_distinguish_cache_refresh_from_reconstruction_cuts() {
+        let (_, mut lamp, _) = xrack_runtime::scene3d::viewport_lighting_for_geometry(
+            &Node::new("SceneView3D", None),
+            None,
+            None,
+            u64::MAX,
+        );
+        let sun = |angle: f32| {
+            let (x, z) = angle.to_radians().sin_cos();
+            SceneLightSource::Directional {
+                toward_light: [x, 0., z],
+            }
+        };
+        lamp.source = sun(0.);
+        let mut next = lamp;
+        for (angle, expected) in [
+            (0., LightHistory::Reuse),
+            (0.25, LightHistory::Reuse),
+            (0.75, LightHistory::Refresh),
+            (-2., LightHistory::Refresh),
+            (3., LightHistory::Cut),
+            (180., LightHistory::Cut),
+            (f32::NAN, LightHistory::Cut),
+        ] {
+            next.source = sun(angle);
+            assert_eq!(change(lamp, next), expected, "turn of {angle} degrees");
+        }
+        lamp.radiance = [2.; 3];
+        let lighting = |angle| RasterLighting {
+            lights: vec![SceneLight {
+                source: sun(angle),
+                ..lamp
+            }],
+            ..Default::default()
+        };
+        let start = lighting(0.);
+        assert_eq!(start.directional_motion(&lighting(0.05), u64::MAX), 0.);
+        let ramp = start.directional_motion(&lighting(0.25), u64::MAX);
+        assert!(ramp > 0. && ramp < 1.);
+        assert_eq!(start.directional_motion(&lighting(-1.), u64::MAX), 1.);
+        assert_eq!(start.directional_motion(&lighting(-1.), 0), 0.);
+        let mut dark = lighting(1.);
+        dark.lights[0].radiance = [0.; 3];
+        assert_eq!(start.directional_motion(&dark, u64::MAX), 0.);
+        next = lamp;
+        next.source = sun(1.);
+        next.casts_shadow = !lamp.casts_shadow;
+        assert_eq!(change(lamp, next), LightHistory::Cut);
+        next.casts_shadow = lamp.casts_shadow;
+        next.layers ^= 1;
+        assert_eq!(change(lamp, next), LightHistory::Cut);
+        next.layers = lamp.layers;
+        next.radiance = [100.; 3];
+        assert_eq!(change(lamp, next), LightHistory::Cut);
     }
 
     #[test]

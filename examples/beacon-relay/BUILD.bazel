@@ -1614,7 +1614,7 @@ xr_ui_library(
     assets = _LANTERN_ART,
     external_assets = True,
     sources = _LANTERN_SOURCES,
-    visibility = ["//benchmarks:__pkg__"],
+    visibility = ["//benchmarks:__pkg__", "//examples/render-lab:__pkg__"],
 )
 
 xr_player_assets(

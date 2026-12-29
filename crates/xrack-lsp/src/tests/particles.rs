@@ -695,6 +695,83 @@ fn particle_emission_track_validates_its_nested_keys_and_completes_fields() {
 }
 
 #[test]
+fn spatial_birth_tracks_complete_and_validate_the_same_keys_as_record_emitters() {
+    let source = r#"
+        struct Key { time: float, position: point3d }
+        struct Shot { mesh: string, node: string, clip: string }
+        export component App inherits Window {
+            in property <[Key]> points;
+            in property <Shot> shot;
+            SceneView3D {
+                ParticleSystem3D {
+                    ParticleEmitter3D { emission-track <- root.points; emission-animation <- root.shot;
+                        distance-step: 1.5; inherit-velocity: 0.25; teleport-limit: 5; }
+                }
+            }
+        }
+    "#;
+    let valid = analysis::analyze(URI, source, None);
+    assert!(
+        valid.diagnostics.values().flatten().next().is_none(),
+        "{:?}",
+        valid.diagnostics
+    );
+    for (from, to, expected) in [
+        (
+            "time: float",
+            "time: int",
+            "emission-track requires a float field named `time`",
+        ),
+        (
+            "position: point3d",
+            "position: point2d",
+            "emission-track requires a point3d field named `position`",
+        ),
+        (
+            "clip: string",
+            "clip: bool",
+            "emission-animation requires a string field named `clip`",
+        ),
+    ] {
+        let result = analysis::analyze(URI, &source.replace(from, to), None);
+        assert!(
+            result
+                .diagnostics
+                .values()
+                .flatten()
+                .any(|issue| issue["message"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(expected))),
+            "{expected}: {:?}",
+            result.diagnostics
+        );
+    }
+    let properties = complete_at("component App inherits Window { SceneView3D { path-accum| } }");
+    assert!(
+        properties
+            .iter()
+            .any(|item| item["label"] == "path-accumulation-frames")
+    );
+    for field in [
+        "emission-track",
+        "emission-animation",
+        "distance-step",
+        "inherit-velocity",
+        "teleport-limit",
+    ] {
+        let snippet = format!(
+            "component App inherits Window {{ SceneView3D {{ ParticleSystem3D {{ ParticleEmitter3D {{ {}| }} }} }} }}",
+            &field[..field.len() - 1]
+        );
+        let items = complete_at(&snippet);
+        assert!(
+            items.iter().any(|item| item["label"] == field),
+            "{field} {items:?}"
+        );
+    }
+}
+
+#[test]
 fn positioned_particle_bursts_complete_rotation_and_require_a_world_position() {
     let source = r#"
         struct Burst { time: float, count: int, position: point3d, orientation: quaternion3d, seed: int }

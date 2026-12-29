@@ -3,6 +3,7 @@
 mod path_maps;
 mod path_tangents;
 mod reuse;
+mod sah;
 use super::{native, skin};
 use std::{collections::HashMap, rc::Rc};
 use wgpu::{self as w, util::DeviceExt};
@@ -78,8 +79,29 @@ struct Node {
     start: u32,
     count: u32,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Split {
+    Median,
+    SurfaceArea,
+}
+
+fn median<T: Bounded>(items: &mut [T], all: Bounds) -> usize {
+    let span = |i: usize| all.hi[i] - all.lo[i];
+    let mut axis = 0;
+    for i in 1..3 {
+        if span(i) > span(axis) {
+            axis = i;
+        }
+    }
+    let mid = items.len() / 2;
+    items.select_nth_unstable_by(mid, |a, b| {
+        a.bounds().center(axis).total_cmp(&b.bounds().center(axis))
+    });
+    mid
+}
+
 // Preorder with escape links. A miss skips the entire subtree without a GPU stack.
-fn build<T: Bounded>(items: &mut [T], base: u32, nodes: &mut Vec<Node>) {
+fn build<T: Bounded>(items: &mut [T], base: u32, nodes: &mut Vec<Node>, split: Split) {
     let mut all = Bounds::empty();
     for item in items.iter() {
         let b = item.bounds();
@@ -92,23 +114,16 @@ fn build<T: Bounded>(items: &mut [T], base: u32, nodes: &mut Vec<Node>) {
         start: base,
         count: items.len() as u32,
     });
-    if items.len() <= 4 {
-        return;
-    }
-    let span = |i: usize| all.hi[i] - all.lo[i];
-    let mut axis = 0;
-    for i in 1..3 {
-        if span(i) > span(axis) {
-            axis = i;
+    let mid = match split {
+        Split::Median if items.len() > 4 => median(items, all),
+        Split::SurfaceArea if items.len() > 3 => {
+            sah::split(items, all).unwrap_or_else(|| median(items, all))
         }
-    }
-    let mid = items.len() / 2;
-    items.select_nth_unstable_by(mid, |a, b| {
-        a.bounds().center(axis).total_cmp(&b.bounds().center(axis))
-    });
+        _ => return,
+    };
     let (left, right) = items.split_at_mut(mid);
-    build(left, base, nodes);
-    build(right, base + mid as u32, nodes);
+    build(left, base, nodes, split);
+    build(right, base + mid as u32, nodes, split);
     nodes[index].start = nodes.len() as u32;
     nodes[index].count = 0;
 }
@@ -127,15 +142,12 @@ struct Hierarchy {
 impl Hierarchy {
     // Keep leaf membership while the triangle or instance count is stable.
     // A periodic rebuild limits degradation after large pose changes.
-    fn arrange<T: Bounded + Clone>(&mut self, items: &mut [T], allow: bool) -> bool {
-        self.arrange_changed(items, allow, None)
-    }
-
-    fn arrange_changed<T: Bounded + Clone>(
+    fn arrange<T: Bounded + Clone>(
         &mut self,
         items: &mut [T],
         allow: bool,
         previous: Option<&[T]>,
+        split: Split,
     ) -> bool {
         if items.is_empty() {
             *self = Self::default();
@@ -149,7 +161,7 @@ impl Hierarchy {
                 .map(|(i, v)| (i, v.bounds()))
                 .collect();
             self.nodes.clear();
-            build(&mut keyed, 0, &mut self.nodes);
+            build(&mut keyed, 0, &mut self.nodes, split);
             self.order = keyed.into_iter().map(|(i, _)| i).collect();
             self.age = 0;
         }
@@ -267,10 +279,10 @@ impl Mesh {
         previous: Option<&Mesh>,
     ) -> Self {
         let path = super::path::enabled();
-        let smooth = path
-            && o.skin_palette().is_none()
+        let rigid = o.skin_palette().is_none()
             && o.morph_weights().is_none()
             && o.mesh.model_blend().is_none();
+        let smooth = path && rigid;
         let mut indices = o.ray_sections(path).flat_map(|(range, _)| range.step_by(3));
         let mut faces: Vec<_> = o
             .ray_section_triangles(path)
@@ -299,7 +311,15 @@ impl Mesh {
             }
             Some(native::triangles(d, e, &bytes))
         } else {
-            hierarchy.arrange(&mut faces, super::settings().refit);
+            // The static tree is built once and shared by all rigid instances.
+            // Keep cheap median builds for poses and small meshes.
+            let config = super::settings();
+            let split = if rigid && faces.len() >= 128 && config.static_sah {
+                Split::SurfaceArea
+            } else {
+                Split::Median
+            };
+            hierarchy.arrange(&mut faces, config.refit, None, split);
             None
         };
         let count = faces.len();
@@ -364,6 +384,7 @@ pub(super) struct Scene {
     pub gpu: Option<Buffers>,
     pub rebuilt: usize,
     pub changed: bool,
+    pub layer_edit: bool,
     pub triangles: usize,
     pub dropped: usize,
     pub skinned: usize,
@@ -489,6 +510,7 @@ impl Scene {
         let mut prep = None;
         let mut jobs = Vec::<skin::Job>::new();
         self.changed = true;
+        self.layer_edit = false;
         self.triangles = 0;
         self.dropped = 0;
         let mut meshes: Vec<Rc<Mesh>> = Vec::new();
@@ -701,12 +723,33 @@ impl Scene {
             return true;
         }
         self.changed = !unchanged;
+        let remapped_layers = same
+            && self.gpu.as_ref().is_some_and(|g| {
+                let f = g.shading.features();
+                f.clearcoat || f.anisotropy || f.sheen || f.iridescence
+            });
+        if self.changed
+            && (!same || remapped_layers)
+            && super::path::enabled()
+            && self.instances.len() == instances.len()
+        {
+            // Match source rows before BVH ordering. Mesh slots can merge
+            // or split when a material override is added or removed.
+            self.layer_edit = self.instances.iter().zip(&instances).any(|(a, b)| {
+                let before = &self.meshes[a.mesh];
+                let after = &meshes[b.mesh];
+                a.lighting_index == b.lighting_index
+                    && !Rc::ptr_eq(before, after)
+                    && path_maps::layer_edit(&before.source, &after.source)
+            });
+        }
         let mut ordered = instances.clone();
         if !query {
-            self.top_refit = self.hierarchy.arrange_changed(
+            self.top_refit = self.hierarchy.arrange(
                 &mut ordered,
                 super::settings().refit,
                 Some(&self.instances),
+                Split::Median,
             );
         }
         let roots = self.hierarchy.nodes.len() as u32;
@@ -1130,12 +1173,12 @@ mod tests {
     fn sparse_refit_updates_only_changed_leaves_and_ancestors() {
         let data: Vec<Face> = (0..1024).map(|i| ([[i as f32; 3]; 3], [0.; 4])).collect();
         let mut h = Hierarchy::default();
-        h.arrange(&mut data.clone(), true);
+        h.arrange(&mut data.clone(), true, None, Split::Median);
         let mut moved = data.clone();
         moved[0].0[1][0] = -20.;
         let mut full = h.clone();
-        full.arrange(&mut moved.clone(), true);
-        h.arrange_changed(&mut moved.clone(), true, Some(&data));
+        full.arrange(&mut moved.clone(), true, None, Split::Median);
+        h.arrange(&mut moved.clone(), true, Some(&data), Split::Median);
         assert!(h.dirty[0] && h.dirty.iter().filter(|x| **x).count() < 20);
         assert!(
             h.nodes
@@ -1143,7 +1186,7 @@ mod tests {
                 .zip(&full.nodes)
                 .all(|(a, b)| a.bounds == b.bounds)
         );
-        h.arrange_changed(&mut moved.clone(), true, Some(&moved));
+        h.arrange(&mut moved.clone(), true, Some(&moved), Split::Median);
         assert!(dirty_ranges(&h.dirty).is_empty());
         let scattered: Vec<_> = (0..500).map(|n| n % 5 == 0).collect();
         let ranges = dirty_ranges(&scattered);
@@ -1163,10 +1206,10 @@ mod tests {
             .map(|i| ([[i as f32; 3]; 3], [0.; 4]))
             .collect();
         let mut moved = objects.clone();
-        assert!(!h.arrange(&mut objects, true));
+        assert!(!h.arrange(&mut objects, true, None, Split::Median));
         let links: Vec<_> = h.nodes.iter().map(|n| (n.count, n.start)).collect();
         moved[5].0[1] = [-86., 37., 101.];
-        assert!(h.arrange(&mut moved, true));
+        assert!(h.arrange(&mut moved, true, None, Split::Median));
         assert_eq!(h.nodes[0].bounds.lo[0], -86.);
         assert_eq!(h.nodes[0].bounds.hi[2], 101.);
         assert_eq!(
@@ -1177,7 +1220,7 @@ mod tests {
                 .collect::<Vec<_>>()
         );
         moved.pop();
-        assert!(!h.arrange(&mut moved, true));
+        assert!(!h.arrange(&mut moved, true, None, Split::Median));
     }
     #[test]
     fn escapes_and_leaf_coverage() {
@@ -1186,7 +1229,7 @@ mod tests {
             .map(|i| ([[i as f32; 3]; 3], [0.; 4]))
             .collect();
         let mut nodes = vec![];
-        build(&mut items, 0, &mut nodes);
+        build(&mut items, 0, &mut nodes, Split::Median);
         let mut n = 0;
         for (i, node) in nodes.iter().enumerate() {
             if node.count == 0 {

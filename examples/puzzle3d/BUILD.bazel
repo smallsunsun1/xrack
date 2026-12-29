@@ -1,5 +1,6 @@
 load("@rules_python//python:defs.bzl", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+load("//bazel:game_bundle.bzl", "xr_player_assets")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
 exports_files(
@@ -498,6 +499,41 @@ exports_files(["content_layers.xr"], visibility = ["//tests:__pkg__"])
 exports_files(
     ["material_study.xr", "effects/skin_diffusion.wgsl"],
     visibility = ["//tests:__pkg__"],
+)
+
+xr_ui_library(
+    name = "material_layers_ui",
+    src = "material_layers.xr",
+    visibility = ["//benchmarks:__pkg__", "//examples/render-lab:__pkg__"],
+)
+
+rust_binary(
+    name = "play_material_layers",
+    srcs = ["play_material_layers.rs"],
+    edition = "2024",
+    deps = [
+        ":material_layers_ui",
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+    ],
+)
+
+rust_test(
+    name = "material_layers_test",
+    srcs = ["material_layers_test.rs"],
+    compile_data = ["material_layers.xr"],
+    edition = "2024",
+    tags = ["local", "manual", "no-sandbox", "requires-gpu"],
+    deps = [
+        ":material_layers_ui",
+        "//crates/xrack-assets:xrack_assets",
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "//crates/xrack-runtime:xrack_runtime",
+        "//crates/xrack-testing:xrack_testing",
+        "@crates//:pollster",
+        "@crates//:wgpu",
+    ],
 )
 
 xr_ui_library(
@@ -1297,11 +1333,19 @@ xr_ui_library(
 rust_test(
     name = "particle_grid_test",
     srcs = ["particle_grid_test.rs"],
-    compile_data = ["particle_grid.xr"],
+    compile_data = ["animation_cues.xr", "particle_grid.xr", "particle_trails.xr"],
+    data = [
+        "models/animated-panel.glb",
+        "models/particle-marks.png",
+        "//crates/xrack:ui/animation3d.xr",
+        "//crates/xrack:ui/animation_timeline.xr",
+    ],
     edition = "2024",
     tags = ["local", "manual", "no-sandbox", "requires-gpu"],
     deps = [
+        ":animation_cues_ui",
         ":particle_grid_ui",
+        ":particle_trails_ui",
         "//crates/xrack-assets:xrack_assets",
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",
@@ -1416,12 +1460,20 @@ xr_ui_library(
     name = "particle_trails_ui",
     src = "particle_trails.xr",
     assets = ["models/particle-marks.png"],
-    visibility = ["//tests:__pkg__"],
+    external_assets = True,
+    visibility = ["//examples/render-lab:__pkg__", "//tests:__pkg__"],
+)
+
+xr_player_assets(
+    name = "particle_trails_art",
+    player = "play_particle_trails",
+    packs = [":particle_trails_ui_assets"],
 )
 
 rust_binary(
     name = "play_particle_trails",
     srcs = ["play_particle_trails.rs"],
+    data = [":particle_trails_art"],
     edition = "2024",
     deps = [
         ":particle_trails_ui",
@@ -3508,12 +3560,21 @@ xr_ui_library(
     name = "animation_cues_ui",
     src = "animation_cues.xr",
     assets = ["models/animated-panel.glb"],
+    external_assets = True,
+    visibility = ["//examples/render-lab:__pkg__"],
     sources = ["//crates/xrack:ui/animation3d.xr", "//crates/xrack:ui/animation_timeline.xr"],
+)
+
+xr_player_assets(
+    name = "animation_cues_art",
+    player = "play_animation_cues",
+    packs = [":animation_cues_ui_assets"],
 )
 
 rust_binary(
     name = "play_animation_cues",
     srcs = ["play_animation_cues.rs"],
+    data = [":animation_cues_art"],
     edition = "2024",
     deps = [
         ":animation_cues_ui",

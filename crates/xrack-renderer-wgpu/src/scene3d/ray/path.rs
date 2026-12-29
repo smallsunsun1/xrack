@@ -11,24 +11,23 @@ pub(super) fn enabled() -> bool {
 
 // These bits describe records actually present in the sparse table.
 // Keep them with the buffer when a new pose reuses the same UV stream.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct Features {
     pub textures: bool,
     pub clearcoat: bool,
     pub anisotropy: bool,
+    pub sheen: bool,
+    pub iridescence: bool,
 }
 
 // Check all potentially visible surfaces, including secondary rays.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Shading {
     Plain,
     Surface { opaque: bool, features: Features },
 }
 
 impl Shading {
-    const VARIANTS: usize = 1 + (1 << 4);
-    pub const PIPELINES: usize = Self::VARIANTS * 2;
-
     pub fn classify(
         materials: impl Iterator<Item = (f32, [f32; 3])>,
         maps: Option<Features>,
@@ -53,17 +52,29 @@ impl Shading {
         }
     }
 
-    pub fn pipeline_index(self, multi: bool) -> usize {
-        let variant = match self {
-            Self::Plain => Self::VARIANTS - 1,
-            Self::Surface { opaque, features } => {
-                usize::from(features.textures)
-                    | (usize::from(opaque) << 1)
-                    | (usize::from(features.clearcoat) << 2)
-                    | (usize::from(features.anisotropy) << 3)
+    /// Share only the optional layer code. Opaque, textured and plain
+    /// paths retain their fast paths. Record flags select each lobe.
+    pub fn program(self, shared_layers: bool) -> Self {
+        if let Self::Surface {
+            opaque,
+            features: f,
+        } = self
+            && shared_layers
+            && (f.clearcoat || f.anisotropy || f.sheen || f.iridescence)
+        {
+            Self::Surface {
+                opaque,
+                features: Features {
+                    textures: f.textures,
+                    clearcoat: true,
+                    anisotropy: true,
+                    sheen: true,
+                    iridescence: true,
+                },
             }
-        };
-        usize::from(multi) + 2 * variant
+        } else {
+            self
+        }
     }
 
     pub fn features(self) -> Features {
@@ -89,28 +100,43 @@ fn shader_selection_retains_transmission_emitters_and_sparse_color_tables() {
     let colors = Shading::classify([empty].into_iter(), Some(Features::default()));
     assert_ne!(plain, colors);
     assert_eq!(mesh_light, colors);
-    let mut pipelines =
-        std::collections::BTreeSet::from([plain.pipeline_index(true), plain.pipeline_index(false)]);
-    for mask in 0..8 {
+    let mut materials = std::collections::HashSet::from([plain]);
+    for mask in 0..32 {
         let f = Features {
             textures: mask & 1 != 0,
             clearcoat: mask & 2 != 0,
             anisotropy: mask & 4 != 0,
+            sheen: mask & 8 != 0,
+            iridescence: mask & 16 != 0,
         };
         let solid = Shading::classify([empty, emitter].into_iter(), Some(f));
         let transparent = Shading::classify([empty, emitter, glass].into_iter(), Some(f));
         assert!(solid.opaque() && !transparent.opaque());
         for shading in [solid, transparent] {
             assert_eq!(shading.features(), f);
-            for multi in [false, true] {
-                assert!(pipelines.insert(shading.pipeline_index(multi)));
-            }
+            assert!(materials.insert(shading));
         }
     }
-    assert_eq!(
-        pipelines.into_iter().collect::<Vec<_>>(),
-        (0..Shading::PIPELINES).collect::<Vec<_>>()
-    );
+    assert_eq!(materials.len(), 65);
+    let mut programs = std::collections::HashSet::new();
+    for material in materials {
+        assert_eq!(material.program(false), material);
+        let shared = material.program(true);
+        assert_eq!(shared.opaque(), material.opaque());
+        assert_eq!(shared.features().textures, material.features().textures);
+        assert_eq!(shared.program(true), shared);
+        let f = material.features();
+        if !(f.clearcoat || f.anisotropy || f.sheen || f.iridescence) {
+            assert_eq!(shared, material);
+        } else {
+            let enabled = shared.features();
+            assert!(
+                enabled.clearcoat && enabled.anisotropy && enabled.sheen && enabled.iridescence
+            );
+        }
+        programs.insert(shared);
+    }
+    assert_eq!(programs.len(), 9);
 }
 
 // The acceleration geometry uses XYZ only. Each spare W lane holds

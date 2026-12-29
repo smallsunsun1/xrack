@@ -6725,8 +6725,16 @@ fn content_layers_share_model_buffers_across_views_and_filter_shadows_and_picks(
     };
     let mut gpu = renderer()?;
     let mut preview_gpu = renderer()?;
+    // With temporal rays each viewport advances its own sample sequence.
+    // Keep the same masks in a third view, but never move its hidden caster
+    // or disable its frustum culling. Compare the same samples after each edit.
+    let fixed = ContentLayersDemo::new();
+    let fixed_handle = fixed.as_weak();
+    let mut reference = PreviewScene::new(Box::new(fixed));
+    let mut reference_gpu = None;
     struct Frame {
         image: xrack_assets::Raster,
+        traced: bool,
         submitted: u64,
         layers: u64,
         clipped: u64,
@@ -6786,6 +6794,23 @@ fn content_layers_share_model_buffers_across_views_and_filter_shadows_and_picks(
             png.as_slice() == interpreted.render(&mut preview_gpu)?,
             "layer mask {mask}"
         );
+        if after.ray_frames > 0 && reference_gpu.is_none() {
+            reference_gpu = Some(renderer()?);
+        }
+        if let Some(ref_gpu) = &mut reference_gpu {
+            fixed_handle
+                .upgrade()
+                .ok_or("missing layer reference")?
+                .set_mask(mask);
+            assert!(
+                png.as_slice() == reference.render(ref_gpu)?,
+                "hidden caster or culling changed a visible sample at mask {mask}"
+            );
+            assert_eq!(
+                after.ray_history_frames,
+                ref_gpu.scene_draw_stats().ray_history_frames
+            );
+        }
         let (root, _, _) = aot.inspect_frame().ok_or("missing rendered layer scene")?;
         let models: Vec<_> = root
             .materialized_children()
@@ -6801,6 +6826,7 @@ fn content_layers_share_model_buffers_across_views_and_filter_shadows_and_picks(
         assert!(std::sync::Arc::ptr_eq(models[0], models[1]));
         Ok(Frame {
             image: xrack_assets::decode_png(&png)?,
+            traced: after.ray_frames != 0,
             submitted: after.color_instances - prior.color_instances,
             layers: after.layer_filtered_instances - prior.layer_filtered_instances,
             clipped: after.culled_instances - prior.culled_instances,
@@ -6848,17 +6874,21 @@ fn content_layers_share_model_buffers_across_views_and_filter_shadows_and_picks(
 
     let base = draw(1, -2.0, true, &["marker"])?;
     let moved = draw(1, -1.4, true, &["marker"])?;
-    assert!(
-        moved.image.rgba == base.image.rgba,
-        "excluded objects do not cast into either view"
-    );
+    if !moved.traced {
+        assert!(
+            moved.image.rgba == base.image.rgba,
+            "excluded objects do not cast into either view"
+        );
+    }
     assert_eq!(
         moved.shadow_passes, base.shadow_passes,
         "moving an excluded object reuses the shadow atlases"
     );
     let uncull = draw(1, -1.4, false, &["marker"])?;
     assert_eq!((uncull.submitted, uncull.layers, uncull.clipped), (7, 5, 0));
-    assert!(uncull.image.rgba == moved.image.rgba);
+    if !uncull.traced {
+        assert!(uncull.image.rgba == moved.image.rgba);
+    }
     Ok(())
 }
 
@@ -8184,6 +8214,42 @@ fn high_resolution_reflections_keep_complete_cubes_during_budgeted_updates_in_bo
     };
     let (small, initial) = render(64, 0, 0)?;
     assert_eq!(initial.reflection_cubemap_updates, 2);
+    // A dirty viewport takes another ray sample while it still displays
+    // the old cube. Give that sample an independent, fully published
+    // reference. The budget edit redraws the old size without resizing it.
+    let mut reference = if initial.ray_frames == 0 {
+        None
+    } else {
+        let mut fixed = ProbeBackgroundDemo::new();
+        fixed.set_caster(true);
+        fixed.set_show_sky(false);
+        let handle = fixed.as_weak();
+        let mut stable = PreviewScene::new(Box::new(fixed));
+        let mut ref_gpu = renderer()?;
+        Some(
+            move |size,
+                  faces,
+                  texels,
+                  sample: xrack_renderer_wgpu::SceneDrawStats|
+                  -> TestResult<Vec<u8>> {
+                let mut control = handle.upgrade().ok_or("missing probe reference")?;
+                control.set_probe_size(size);
+                control.set_face_budget(faces);
+                control.set_texel_budget(texels);
+                let image = stable.render(&mut ref_gpu)?.to_vec();
+                let matched = ref_gpu.scene_draw_stats();
+                assert_eq!(
+                    (sample.ray_frames, sample.ray_history_frames),
+                    (matched.ray_frames, matched.ray_history_frames),
+                    "reference must reach the same trace sample"
+                );
+                Ok(image)
+            },
+        )
+    };
+    if let Some(control) = &mut reference {
+        assert!(small == control(64, 0, 0, initial)?);
+    }
     let mut last = initial;
     let mut ready = None;
     for _ in 0..15 {
@@ -8195,7 +8261,13 @@ fn high_resolution_reflections_keep_complete_cubes_during_budgeted_updates_in_bo
             ready = Some((image, stats));
             break;
         }
-        assert!(image == small);
+        if let Some(control) = &mut reference {
+            // Replay cached frames too. A cache hit does not trace a new
+            // sample and does not retain next-frame motion history.
+            assert!(image == control(64, 1, 100_000, stats)?);
+        } else {
+            assert!(image == small);
+        }
         last = stats;
     }
     let (medium, medium_stats) =
@@ -8223,7 +8295,13 @@ fn high_resolution_reflections_keep_complete_cubes_during_budgeted_updates_in_bo
     );
 
     let (held, recording) = render(2048, 1, 100_000)?;
-    assert!(held == medium);
+    if let Some(control) = &mut reference {
+        assert!(medium == control(512, 0, 0, medium_stats)?);
+        assert!(warm == control(512, 0, 0, cached)?);
+        assert!(held == control(512, 1, 100_000, recording)?);
+    } else {
+        assert!(held == medium);
+    }
     assert_eq!(recording.reflection_last_face_size, expected_large);
     assert_eq!(
         recording.reflection_capture_faces,
@@ -28152,6 +28230,50 @@ fn lightmaps_keep_the_original_chart_and_batch_distinct_atlas_regions() -> TestR
 }
 
 #[test]
+fn unmarked_views_follow_the_verified_device_by_default() -> TestResult {
+    // Run the application's unmodified automatic policy in a separate
+    // process. Other fixtures compare raster output across independent frames.
+    if std::env::var_os("XRACK_TEST_DEVICE_POLICY").is_none() {
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "unmarked_views_follow_the_verified_device_by_default",
+                "loader_subscene_follows_component_lifetime_and_input_bindings",
+                "loader3d_mounts_scene_sources_without_rendering_candidate_controls",
+                "content_layers_share_model_buffers_across_views_and_filter_shadows_and_picks",
+                "high_resolution_reflections_keep_complete_cubes_during_budgeted_updates_in_both_backends",
+                "--test-threads=1",
+                "--nocapture",
+            ])
+            .env("XRACK_TEST_DEVICE_POLICY", "1")
+            .env_remove("XRACK_RT_SCENE_ONLY")
+            .env_remove("XRACK_RAY_TRACING")
+            .env_remove("XRACK_RT_MODE")
+            .env_remove("XRACK_RT_EFFECTS")
+            .env_remove("XRACK_RT_DEBUG")
+            .status()?;
+        assert!(status.success());
+        return Ok(());
+    }
+
+    let mut gpu = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let native = gpu
+        .device
+        .features()
+        .contains(wgpu::Features::EXPERIMENTAL_RAY_QUERY);
+    let mut preview = PreviewScene::new(Box::new(material_study_ui::MaterialStudy::new()));
+    let before = gpu.scene_draw_stats();
+    preview.render(&mut gpu)?;
+    let after = gpu.scene_draw_stats();
+    assert!(after.color_draws > before.color_draws);
+    assert_eq!(after.ray_frames - before.ray_frames, u64::from(native));
+    Ok(())
+}
+
+#[test]
 fn path_materials_integrate_emission_transmission_and_history() -> TestResult {
     // The backend is selected before the first device. Keep this experiment
     // isolated from other fixtures, including concurrent Rust test workers.
@@ -28163,6 +28285,7 @@ fn path_materials_integrate_emission_transmission_and_history() -> TestResult {
                 "--nocapture",
             ])
             .env("XRACK_TEST_PT_CHILD", "1")
+            .env_remove("XRACK_RT_SCENE_ONLY")
             .env("XRACK_RAY_TRACING", "compute")
             .env("XRACK_RT_MODE", "path")
             .env("XRACK_PT_BOUNCES", "3")
@@ -47621,10 +47744,71 @@ fn capture_mrt_schedules_upstream_reads_without_merging_dependent_outputs() -> T
     Ok(())
 }
 
+fn loader_center(png: &[u8]) -> TestResult<[u8; 4]> {
+    let image = xrack_assets::decode_png(png)?;
+    let offset = (93 * image.size[0] as usize + 160) * 4;
+    Ok(image.rgba[offset..offset + 4].try_into()?)
+}
+
+// Each loader has its own time budget. Stop drawing a completed viewport
+// while the other is still loading. Compare the first mounted images, then
+// let the caller advance both backends together on subsequent frames.
+fn first_mounted_pair(
+    (native, gpu): (&mut PreviewScene, &mut Renderer),
+    (preview, live): (&mut PreviewScene, &mut Renderer),
+    native_ready: impl Fn() -> bool,
+    native_hit: impl Fn() -> bool,
+    dynamic: &xrack_interpreter::Instance,
+    local_placeholder: Option<[u8; 4]>,
+) -> TestResult<Vec<u8>> {
+    use std::time::{Duration, Instant};
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let (mut left, mut right) = (None, None);
+    loop {
+        if left.is_none() {
+            let image = native.render_animated(gpu)?;
+            let loaded = if local_placeholder.is_some() {
+                native_ready()
+            } else {
+                native_hit()
+            };
+            if loaded {
+                left = Some(image.to_vec());
+            } else if let Some(empty) = local_placeholder {
+                assert_eq!(loader_center(image)?, empty);
+                assert!(!native_hit());
+            }
+        }
+        if right.is_none() {
+            let image = preview.render_animated(live)?;
+            let loaded = if local_placeholder.is_some() {
+                dynamic.get("state")? == Value::String("ready".into())
+            } else {
+                dynamic.get("hit")? == Value::Bool(true)
+            };
+            if loaded {
+                right = Some(image.to_vec());
+            } else if let Some(empty) = local_placeholder {
+                assert_eq!(loader_center(image)?, empty);
+                assert_eq!(dynamic.get("hit")?, Value::Bool(false));
+            }
+        }
+        if let Some(b) = &right
+            && let Some(a) = left.take()
+        {
+            assert!(&a == b, "first mounted frames differ");
+            return Ok(a);
+        }
+        assert!(Instant::now() < deadline, "subscene never mounted");
+        if local_placeholder.is_none() {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
 #[test]
 fn loader_subscene_follows_component_lifetime_and_input_bindings() -> TestResult {
     use loader_subscene_ui::LoaderSubsceneDemo;
-    use std::time::{Duration, Instant};
     use xrack_renderer_wgpu::RenderDevice;
 
     const SOURCE: &str = "examples/puzzle3d/loader_subscene.xr";
@@ -47647,11 +47831,6 @@ fn loader_subscene_follows_component_lifetime_and_input_bindings() -> TestResult
     ))?;
     let mut gpu = Renderer::with_device(device.clone())?;
     let mut preview_gpu = Renderer::with_device(device)?;
-    let center = |png: &[u8]| -> TestResult<[u8; 4]> {
-        let image = xrack_assets::decode_png(png)?;
-        let offset = (93 * image.size[0] as usize + 160) * 4;
-        Ok(image.rgba[offset..offset + 4].try_into()?)
-    };
     let empty = {
         let left = aot.render_animated(&mut gpu)?;
         let right = interpreted.render_animated(&mut preview_gpu)?;
@@ -47660,33 +47839,17 @@ fn loader_subscene_follows_component_lifetime_and_input_bindings() -> TestResult
         assert_eq!(dynamic.get("state")?, Value::String("loading".into()));
         assert!(!app.get_hit());
         assert_eq!(dynamic.get("hit")?, Value::Bool(false));
-        center(left)?
+        loader_center(left)?
     };
-    // Each loader has a per-frame time budget. Compare the completed scenes
-    // once both backends have mounted, even if one needs an extra frame.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mounted = loop {
-        let left = aot.render_animated(&mut gpu)?;
-        let right = interpreted.render_animated(&mut preview_gpu)?;
-        let aot_ready = app.get_state() == "ready";
-        let interpreter_ready = dynamic.get("state")? == Value::String("ready".into());
-        if aot_ready && interpreter_ready {
-            assert!(left == right, "completed loader frames differ");
-            break center(left)?;
-        }
-        if !aot_ready {
-            assert_eq!(center(left)?, empty);
-            assert!(!app.get_hit());
-        }
-        if !interpreter_ready {
-            assert_eq!(center(right)?, empty);
-            assert_eq!(dynamic.get("hit")?, Value::Bool(false));
-        }
-        assert!(
-            Instant::now() < deadline,
-            "local subscenes never finished loading"
-        );
-    };
+    let mounted_image = first_mounted_pair(
+        (&mut aot, &mut gpu),
+        (&mut interpreted, &mut preview_gpu),
+        || app.get_state() == "ready",
+        || app.get_hit(),
+        &dynamic,
+        Some(empty),
+    )?;
+    let mounted = loader_center(&mounted_image)?;
     assert_ne!(mounted, empty);
     assert!(app.get_hit());
     assert_eq!(dynamic.get("hit")?, Value::Bool(true));
@@ -47700,7 +47863,7 @@ fn loader_subscene_follows_component_lifetime_and_input_bindings() -> TestResult
             assert_eq!(dynamic.get("state")?, Value::String(app.get_state().into()));
             assert_eq!(dynamic.get("hit")?, Value::Bool(app.get_hit()));
             assert_eq!(dynamic.get("loads")?, Value::Int(app.get_loads()));
-            center(left)
+            loader_center(left)
         };
 
         app.set_offset(4.0);
@@ -47741,16 +47904,15 @@ fn loader_subscene_follows_component_lifetime_and_input_bindings() -> TestResult
     let url = format!("{}#SceneDepot", std::fs::canonicalize(SOURCE)?.display());
     app.set_external_url(url.clone().into());
     dynamic.set("external-url", Value::String(url))?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        aot.render_animated(&mut gpu)?;
-        interpreted.render_animated(&mut preview_gpu)?;
-        if app.get_hit() && dynamic.get("hit")? == Value::Bool(true) {
-            break;
-        }
-        assert!(Instant::now() < deadline, "external subscene never mounted");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    first_mounted_pair(
+        (&mut aot, &mut gpu),
+        (&mut interpreted, &mut preview_gpu),
+        || app.get_state() == "ready",
+        || app.get_hit(),
+        &dynamic,
+        None,
+    )?;
+    // Verify the second temporal sample as well as the first.
     let left = aot.render_animated(&mut gpu)?;
     assert!(left == interpreted.render_animated(&mut preview_gpu)?);
     assert_eq!(app.get_state(), "ready");
@@ -47795,11 +47957,6 @@ fn loader3d_mounts_scene_sources_without_rendering_candidate_controls() -> TestR
     ))?;
     let mut gpu = Renderer::with_device(device.clone())?;
     let mut preview_gpu = Renderer::with_device(device)?;
-    let center = |png: &[u8]| -> TestResult<[u8; 4]> {
-        let image = xrack_assets::decode_png(png)?;
-        let offset = (93 * image.size[0] as usize + 160) * 4;
-        Ok(image.rgba[offset..offset + 4].try_into()?)
-    };
     let empty = {
         let left = aot.render_animated(&mut gpu)?;
         let right = interpreted.render_animated(&mut preview_gpu)?;
@@ -47812,40 +47969,26 @@ fn loader3d_mounts_scene_sources_without_rendering_candidate_controls() -> TestR
         assert_eq!(dynamic.get("item-ready")?, Value::Bool(false));
         assert_eq!(app.get_progress(), 0.0);
         assert_eq!(dynamic.get("progress")?, Value::Float(0.0));
-        center(left)?
+        loader_center(left)?
     };
-    // Each loader has a per-frame time budget. Compare the completed scenes
-    // once both backends have mounted, even if one needs an extra frame.
-    let deadline = Instant::now() + Duration::from_secs(5);
-    let mounted = loop {
-        let left = aot.render_animated(&mut gpu)?;
-        let right = interpreted.render_animated(&mut preview_gpu)?;
-        let aot_ready = app.get_state() == "ready";
-        let interpreter_ready = dynamic.get("state")? == Value::String("ready".into());
-        if aot_ready && interpreter_ready {
-            assert!(left == right, "completed loader frames differ");
-            let image = xrack_assets::decode_png(left)?;
-            assert!(
-                !image
-                    .rgba
-                    .chunks_exact(4)
-                    .any(|pixel| pixel == [255, 0, 255, 255])
-            );
-            break center(left)?;
-        }
-        if !aot_ready {
-            assert_eq!(center(left)?, empty);
-            assert!(!app.get_hit());
-        }
-        if !interpreter_ready {
-            assert_eq!(center(right)?, empty);
-            assert_eq!(dynamic.get("hit")?, Value::Bool(false));
-        }
-        assert!(
-            Instant::now() < deadline,
-            "local subscenes never finished loading"
-        );
-    };
+    let mounted_image = first_mounted_pair(
+        (&mut aot, &mut gpu),
+        (&mut interpreted, &mut preview_gpu),
+        || app.get_state() == "ready",
+        || app.get_hit(),
+        &dynamic,
+        Some(empty),
+    )?;
+    let mounted = loader_center(&mounted_image)?;
+    let image = xrack_assets::decode_png(&mounted_image)?;
+    assert!(
+        !image
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| *pixel == [255, 0, 255, 255])
+    );
     assert_ne!(mounted, empty);
     assert_eq!(app.get_progress(), 1.0);
     assert_eq!(dynamic.get("progress")?, Value::Float(1.0));
@@ -47861,7 +48004,7 @@ fn loader3d_mounts_scene_sources_without_rendering_candidate_controls() -> TestR
             assert_eq!(dynamic.get("state")?, Value::String(app.get_state().into()));
             assert_eq!(dynamic.get("hit")?, Value::Bool(app.get_hit()));
             assert_eq!(dynamic.get("loads")?, Value::Int(app.get_loads()));
-            center(left)
+            loader_center(left)
         };
 
         assert!(app.get_item_ready());
@@ -47995,16 +48138,15 @@ fn loader3d_mounts_scene_sources_without_rendering_candidate_controls() -> TestR
     let url = format!("{}#SceneDepot", std::fs::canonicalize(SOURCE)?.display());
     app.set_external_url(url.clone().into());
     dynamic.set("external-url", Value::String(url))?;
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        aot.render_animated(&mut gpu)?;
-        interpreted.render_animated(&mut preview_gpu)?;
-        if app.get_hit() && dynamic.get("hit")? == Value::Bool(true) {
-            break;
-        }
-        assert!(Instant::now() < deadline, "external subscene never mounted");
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    first_mounted_pair(
+        (&mut aot, &mut gpu),
+        (&mut interpreted, &mut preview_gpu),
+        || app.get_state() == "ready",
+        || app.get_hit(),
+        &dynamic,
+        None,
+    )?;
+    // Verify the second temporal sample as well as the first.
     let left = aot.render_animated(&mut gpu)?;
     assert!(left == interpreted.render_animated(&mut preview_gpu)?);
     assert_eq!(app.get_state(), "ready");
@@ -48016,7 +48158,7 @@ fn loader3d_mounts_scene_sources_without_rendering_candidate_controls() -> TestR
     dynamic.set("placement-x", Value::Float(4.0))?;
     let moved = aot.render_animated(&mut gpu)?;
     assert!(moved == interpreted.render_animated(&mut preview_gpu)?);
-    assert_eq!(center(moved)?, empty);
+    assert_eq!(loader_center(moved)?, empty);
     assert!(!app.get_hit());
     assert_eq!(dynamic.get("hit")?, Value::Bool(false));
     assert_eq!(app.get_loads(), 3);

@@ -159,6 +159,7 @@ pub enum BindingPlan {
     Emitters,
     ParticleModels,
     Affectors,
+    EmissionTrack,
     PathPoints,
     SectionPlanes,
     FogVolumes,

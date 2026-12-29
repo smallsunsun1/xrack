@@ -1929,6 +1929,7 @@ pub enum Value {
     #[doc(hidden)]
     SceneSectionPlanes(Arc<scene3d::SectionPlanes>),
     #[doc(hidden)]
+    SceneParticleTrack(Option<scene3d::ParticleEmissionTrack>),
     ScenePathPoints(scene3d::ScenePathPoints),
     #[doc(hidden)]
     SceneEffects(Arc<scene3d::effect::Chain>),

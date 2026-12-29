@@ -137,6 +137,11 @@ fn property(
                 "|v| Value::SpatialSkinJoints(Some(v))",
                 true,
             ),
+            Type::RecordList(_) if name == "emission-track" => (
+                "::xrack_runtime::scene3d::ParticleEmissionTrack",
+                "|v| Value::SceneParticleTrack(Some(v))",
+                false,
+            ),
             Type::RecordList(_) if name == "path-points" => (
                 "::xrack_runtime::scene3d::ScenePathPoints",
                 "Value::ScenePathPoints",

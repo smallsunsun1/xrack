@@ -218,8 +218,9 @@ impl ShaderProgram {
         params: [f32; 4],
         inputs: Vec<Option<wgpu::TextureView>>,
         uniforms: Option<&RecordValue>,
+        uniform_color: fn(Color) -> [f32; 4],
     ) -> Result<ShaderDraw, String> {
-        let words = pack_uniforms(&self.uniforms, uniforms, display_rgba, true)?;
+        let words = pack_uniforms(&self.uniforms, uniforms, uniform_color, true)?;
         Ok(ShaderDraw {
             program: self.clone(),
             target,
@@ -330,7 +331,14 @@ fn uniform_entry(binding: u32, bytes: u64) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn display_rgba(color: Color) -> [f32; 4] {
+// Lighting is evaluated in linear RGB. Decode each lamp once per update
+// instead of once per covered pixel. User effects keep display RGB.
+pub(super) fn linear_rgba(color: Color) -> [f32; 4] {
+    let [r, g, b] = xrack_runtime::scene3d::linear_color(color);
+    [r, g, b, f32::from(color.0 as u8) / 255.]
+}
+
+pub(super) fn display_rgba(color: Color) -> [f32; 4] {
     color
         .0
         .to_be_bytes()

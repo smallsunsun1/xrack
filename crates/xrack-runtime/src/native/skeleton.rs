@@ -23,7 +23,7 @@ pub fn bind(bones: BonesInput, root: String) -> SkeletonBind {
     SkeletonBind { order, joints }
 }
 
-fn arc(delta: f64) -> f64 {
+pub(super) fn arc(delta: f64) -> f64 {
     let delta = delta % 360.;
     if delta > 180. {
         delta - 360.

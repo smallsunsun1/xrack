@@ -145,6 +145,102 @@ class GpuLab(unittest.TestCase):
             {"study-off": baseline, "study-path-query": {"sha256": "lit"}}
         )
 
+    def test_rr_rejects_partial_fallback_and_wrong_resolution(self) -> None:
+        with patch(
+            "sys.argv",
+            (
+                "gpu_bench --output scratch --scenes layers --scale 4 --backend vulkan "
+                "--modes path-query --stride 1 --upscaler dlss-rr --frames 16 --warmup 4"
+            ).split(),
+        ):
+            args = lab.arguments()
+        with patch.dict(os.environ, {"XRACK_DLSS_PROFILE": "performance"}):
+            env = lab.environment(args, "path-query")
+        self.assertEqual(env["XRACK_UPSCALER"], "dlss")
+        self.assertEqual(env["XRACK_DLSS_PROFILE"], "quality")
+        self.assertEqual(env["XRACK_DLSS_RR"], "1")
+        self.assertEqual(env["XRACK_RT_MOTION"], "1")
+        self.assertEqual(env["XRACK_RT_STRIDE"], "1")
+        device = {
+            "scene": {
+                "raster": [2560, 1440],
+                "reconstruction_history_frames": 19,
+            },
+            "rays": {
+                "dlss_frames": 20,
+                "dlss_rr_frames": 20,
+                "frames": 20,
+                "path_frames": 20,
+                "path_bounces": 3,
+                "denoised_frames": 0,
+            },
+        }
+
+        def check() -> None:
+            lab.verify_rendering(args, "layers", "path-query", [3840, 2160], device)
+
+        check()
+        for name in ("dlss_frames", "dlss_rr_frames", "path_frames", "frames"):
+            with self.subTest(counter=name), patch.dict(device["rays"], {name: 19}):
+                with self.assertRaisesRegex(ValueError, name):
+                    check()
+        with patch.dict(device["rays"], denoised_frames=1):
+            with self.assertRaisesRegex(ValueError, "engine filter"):
+                check()
+        with patch.dict(device["scene"], reconstruction_history_frames=18):
+            with self.assertRaisesRegex(ValueError, "interrupted"):
+                check()
+        with patch.dict(device["scene"], raster=[1920, 1080]):
+            with self.assertRaisesRegex(ValueError, "Quality"):
+                check()
+        args.upscaler = "native"
+        with patch.dict(os.environ, {"XRACK_DLSS_RR": "1"}):
+            self.assertNotIn("XRACK_DLSS_RR", lab.environment(args, "path-query"))
+        with self.assertRaisesRegex(ValueError, "reduced raster"):
+            check()
+        with patch.dict(device["scene"], raster=[3840, 2160]):
+            with patch.dict(device["rays"], denoised_frames=20):
+                check()
+
+    def test_only_explicit_dlss_uses_the_matching_bazel_bundle(self) -> None:
+        exe = self.root / "gpu_bench.exe"
+        package = self.root / "gpu_bench.dlss" / exe.name
+        exe.write_bytes(b"current")
+        self.assertEqual(lab.benchmark_program(exe, "dlss-rr"), exe)
+        package.parent.mkdir()
+        package.write_bytes(exe.read_bytes())
+        for preset in ("native", "auto", "temporal"):
+            self.assertEqual(lab.benchmark_program(exe, preset), exe)
+        for preset in ("dlss", "dlss-rr"):
+            self.assertEqual(lab.benchmark_program(exe, preset), package)
+        # Same size and modification time must not hide a content change.
+        stamp = package.stat().st_mtime_ns
+        package.write_bytes(b"earlier")
+        os.utime(package, ns=(stamp, stamp))
+        with self.assertRaisesRegex(ValueError, "--config=dlss"):
+            lab.benchmark_program(exe, "dlss-rr")
+        (exe.parent / "xrack_ngx.dll").touch()
+        self.assertEqual(lab.benchmark_program(exe, "dlss-rr"), exe)
+
+    def test_layers_is_opt_in_and_requires_visible_path_work(self) -> None:
+        with patch("sys.argv", ["gpu_bench", "--output", "scratch"]):
+            self.assertNotIn("layers", lab.arguments().scenes)
+        same = {"sha256": "same"}
+        with self.assertRaisesRegex(ValueError, "layers"):
+            lab.check_path_pixels({"layers-off": same, "layers-path-query": same})
+
+    def test_layered_rr_command_rejects_an_incompatible_route(self) -> None:
+        argv = "gpu_bench --output scratch --upscaler dlss-rr --scenes layers".split()
+        for flags in (
+            "--stride 1 --modes off",
+            "--stride 1 --modes path-query --backend dx12",
+            "--stride 2 --modes path-query",
+        ):
+            with self.subTest(flags=flags), patch("sys.argv", argv + flags.split()):
+                with patch("sys.stderr"), self.assertRaises(SystemExit) as exit_code:
+                    lab.arguments()
+                self.assertEqual(exit_code.exception.code, 2)
+
     def test_compute_refit_requires_work_and_a_matching_full_upload(self) -> None:
         self.options.no_refit = True
         self.assertEqual(

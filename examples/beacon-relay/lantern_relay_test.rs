@@ -8,8 +8,17 @@ use xrack_testing::{ContactPhase, PointerDevice, PointerStep, Size, UiDriver};
 type ResultBox<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 #[test]
-fn three_beacons_jump_route_and_restart_match_the_interpreter()
--> Result<(), Box<dyn std::error::Error>> {
+fn three_beacons_jump_route_and_restart_match_the_interpreter() -> ResultBox {
+    let classic = run_route(false)?;
+    let night = run_route(true)?;
+    assert_eq!(
+        classic, night,
+        "changing the visual effects changed gameplay"
+    );
+    Ok(())
+}
+
+fn run_route(moonlight: bool) -> ResultBox<Vec<(Point2D, i64, bool)>> {
     const FILE: &str = "examples/beacon-relay/lantern-relay.xr";
     let fixture = xrack_compiler::prepare_preview(
         include_str!("lantern-relay.xr"),
@@ -22,6 +31,8 @@ fn three_beacons_jump_route_and_restart_match_the_interpreter()
     lantern_relay_ui::xrack_assets()?.verify()?;
     let mut ui = LanternRelay::new();
     ui.set_realtime(false);
+    ui.set_moonlight(moonlight);
+    live.set("moonlight", moonlight.into())?;
     let weak = ui.as_weak();
     let mut native = PreviewScene::new(Box::new(ui));
     let mut interpreted = PreviewScene::new(Box::new(live.clone()));
@@ -39,8 +50,9 @@ fn three_beacons_jump_route_and_restart_match_the_interpreter()
             "backend mismatch at {name}"
         );
         if let Some(dir) = std::env::var_os("TEST_UNDECLARED_OUTPUTS_DIR") {
+            let prefix = if moonlight { "moonlight" } else { "lantern" };
             std::fs::write(
-                std::path::PathBuf::from(dir).join(format!("lantern-{name}.png")),
+                std::path::PathBuf::from(dir).join(format!("{prefix}-{name}.png")),
                 bytes,
             )?;
         }
@@ -55,6 +67,9 @@ fn three_beacons_jump_route_and_restart_match_the_interpreter()
     );
     ui.set_materials(true);
     live.set("materials", true.into())?;
+    let mut route = Vec::new();
+    let mut cuts = 0;
+    let mut peak = 0;
     let mut jumped = 0;
     let mut goals = 0;
     let mut pulse = None;
@@ -74,9 +89,15 @@ fn three_beacons_jump_route_and_restart_match_the_interpreter()
             ("won", ui.get_won().into()),
             ("grounded", ui.get_grounded().into()),
             ("live-sparks", ui.get_live_sparks().into()),
+            ("trail-count", ui.get_trail_count().into()),
+            ("blending", ui.get_blending().into()),
+            ("lantern", Value::Point2D(ui.get_lantern())),
         ] {
             assert_eq!(live.get(key)?, expected, "{key} at {frame}");
         }
+        route.push((ui.get_position(), ui.get_score(), ui.get_grounded()));
+        cuts += u64::from(ui.get_blending());
+        peak = peak.max(ui.get_trail_count());
         if frame == 21 {
             draw("air")?;
         }
@@ -93,6 +114,9 @@ fn three_beacons_jump_route_and_restart_match_the_interpreter()
             break;
         }
     }
+    assert_eq!(cuts > 0, moonlight);
+    assert_eq!(peak > 0, moonlight);
+    assert!(peak <= 32);
     assert_eq!(goals, 3, "last position {:?}", ui.get_position());
     assert!(ui.get_won());
     draw("complete")?;
@@ -100,6 +124,12 @@ fn three_beacons_jump_route_and_restart_match_the_interpreter()
     ui.invoke_step(-1., true);
     live.invoke("step", &[Value::Float(-1.), true.into()])?;
     assert_eq!(ui.get_ticks(), won_tick);
+    for _ in 0..24 {
+        ui.invoke_step(0., false);
+        live.invoke("step", &[0_f64.into(), false.into()])?;
+    }
+    assert_eq!(ui.get_trail_count(), 0);
+    assert_eq!(live.get("trail-count")?, 0_i64.into());
     ui.invoke_reset();
     live.invoke("reset", &[])?;
     assert_eq!(
@@ -113,7 +143,10 @@ fn three_beacons_jump_route_and_restart_match_the_interpreter()
     );
     assert_eq!(live.take_error(), None);
     assert!(first == draw("reset")?);
-    Ok(())
+    assert_eq!(ui.get_moonlight(), moonlight);
+    assert!(!ui.get_blending());
+    assert_eq!(ui.get_trail_count(), 0);
+    Ok(route)
 }
 
 // Drive the public window just as a player would, including the first key
@@ -121,6 +154,7 @@ fn three_beacons_jump_route_and_restart_match_the_interpreter()
 fn routed_round<C: Component>(
     app: C,
     read: impl Fn(&C) -> ResultBox<(Point2D, bool, i64)>,
+    light: impl Fn(&C) -> ResultBox<bool>,
 ) -> ResultBox<Vec<(Point2D, bool, i64)>> {
     let mut driver = UiDriver::headless(app, Size::new(960., 576.));
     assert!(!driver.component().scene_dirty(), "mount never settled");
@@ -220,6 +254,30 @@ fn routed_round<C: Component>(
         })?;
         assert_eq!(tick(&mut driver)?.0.x, after.0.x);
     }
+    driver.resize(Size::new(960., 576.));
+    assert!(!light(driver.component())?);
+    key(&mut driver, "n", true);
+    tick(&mut driver)?;
+    assert!(light(driver.component())?);
+    tick(&mut driver)?;
+    assert!(light(driver.component())?);
+    key(&mut driver, "n", false);
+    for phase in [
+        ContactPhase::Down,
+        ContactPhase::Cancel,
+        ContactPhase::Down,
+        ContactPhase::Up,
+    ] {
+        let up = phase == ContactPhase::Up;
+        driver.dispatch_pointer_event(PointerStep {
+            contact: 11,
+            device: PointerDevice::Touch,
+            phase,
+            at: [555., 31.],
+            button: Default::default(),
+        })?;
+        assert_eq!(light(driver.component())?, !up);
+    }
     Ok(trace)
 }
 
@@ -234,17 +292,26 @@ fn routed_keyboard_and_two_contacts_work_on_first_launch() -> ResultBox {
     let (program, _) = Program::from_module_with_file_resources(&fixture.module, FILE, None)?;
     let live = program.create("LanternRelay")?;
     lantern_relay_ui::xrack_assets()?.verify()?;
-    let aot = routed_round(LanternRelay::new(), |c| {
-        Ok((c.get_position(), c.get_materials(), c.get_ticks()))
-    })?;
-    let dynamic = routed_round(live.clone(), |c| {
-        let (Value::Point2D(position), Value::Bool(materials), Value::Int(ticks)) =
-            (c.get("position")?, c.get("materials")?, c.get("ticks")?)
-        else {
-            return Err("bad public state".into());
-        };
-        Ok((position, materials, ticks))
-    })?;
+    let aot = routed_round(
+        LanternRelay::new(),
+        |c| Ok((c.get_position(), c.get_materials(), c.get_ticks())),
+        |c| Ok(c.get_moonlight()),
+    )?;
+    let dynamic = routed_round(
+        live.clone(),
+        |c| {
+            let (Value::Point2D(position), Value::Bool(materials), Value::Int(ticks)) =
+                (c.get("position")?, c.get("materials")?, c.get("ticks")?)
+            else {
+                return Err("bad public state".into());
+            };
+            Ok((position, materials, ticks))
+        },
+        |c| match c.get("moonlight")? {
+            Value::Bool(on) => Ok(on),
+            _ => Err("missing moonlight switch".into()),
+        },
+    )?;
     assert_eq!(aot, dynamic);
     assert_eq!(live.take_error(), None);
     Ok(())
@@ -372,6 +439,7 @@ fn moving_shadow_region_tracks_the_same_occluders_as_a_full_canvas() -> ResultBo
     local.set_realtime(false);
     full.set_realtime(false);
     full.set_local_shadows(false);
+    local.set_grid_shadows(false);
     let device = pollster::block_on(RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
@@ -409,6 +477,66 @@ fn moving_shadow_region_tracks_the_same_occluders_as_a_full_canvas() -> ResultBo
     assert!(
         regional > 0 && regional * 2 < original,
         "{regional} vs {original} texels"
+    );
+    Ok(())
+}
+
+#[test]
+fn shared_grid_keeps_the_route_lit_without_repainting_moving_shadow_maps() -> ResultBox {
+    lantern_relay_ui::xrack_assets()?.verify()?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut grid = Renderer::with_device(device.clone())?;
+    let mut local = Renderer::with_device(device)?;
+    let mut game = LanternRelay::new();
+    let mut reference = LanternRelay::new();
+    game.set_realtime(false);
+    reference.set_realtime(false);
+    reference.set_grid_shadows(false);
+    for night in [false, true] {
+        game.set_moonlight(night);
+        reference.set_moonlight(night);
+        game.invoke_reset();
+        reference.invoke_reset();
+        let mut first = None;
+        let mut worst = (0, 0, 0);
+        let mut sum = 0_u64;
+        for tick in 1..=221 {
+            game.invoke_demo_step();
+            reference.invoke_demo_step();
+            assert_eq!(game.get_position(), reference.get_position());
+            let a = grid.snapshot(&game.render(), 960, 576, 1., &Default::default())?;
+            let b = local.snapshot(&reference.render(), 960, 576, 1., &Default::default())?;
+            let writes = grid.scene_draw_stats().lit_layer_texels;
+            assert_eq!(
+                writes,
+                *first.get_or_insert(writes),
+                "grid redrawn at {tick}"
+            );
+            let mut changed = 0;
+            let mut delta = 0_u64;
+            for (u, v) in a.rgba.chunks_exact(4).zip(b.rgba.chunks_exact(4)) {
+                assert_eq!(u[3], v[3]);
+                let diff = [0, 1, 2].map(|c| u[c].abs_diff(v[c]));
+                if diff.iter().any(|&d| d > 4) {
+                    changed += 1;
+                }
+                delta += diff.into_iter().map(u64::from).sum::<u64>();
+            }
+            sum += delta;
+            worst = worst.max((changed, tick, delta));
+        }
+        assert!(game.get_won() && reference.get_won());
+        let mae = sum as f64 / (960. * 576. * 221. * 3.);
+        eprintln!(
+            "grid night={night}, worst over four levels {worst:?}, mean channel difference {mae:.6}"
+        );
+        assert!(mae < 0.04 && worst.0 < 1200);
+    }
+    assert!(
+        grid.scene_draw_stats().lit_layer_texels * 8 < local.scene_draw_stats().lit_layer_texels
     );
     Ok(())
 }

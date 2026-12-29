@@ -1,6 +1,6 @@
 import { AnimationBlendPoint1D, AnimationBlendSpace1D, AnimationPhaseMarker1D, AnimationState, AnimationTransition, AnimationTransitionOn, GameAnimationGraph } from "../../crates/xrack/ui/animation_graph.xr";
 import { AnimationBlendRootMotion3D, BlendedRootMotionSample3D } from "../../crates/xrack/ui/animation_blend3d.xr";
-import { AnimationRootMotion3D, RootMotionSample3D } from "../../crates/xrack/ui/animation3d.xr";
+import { AnimationRootMotion3D, RootMotionSample3D, RootMotionWarp3D } from "../../crates/xrack/ui/animation3d.xr";
 
 export component AnimationGraphProbe inherits Window {
     in-out property <bool> return-enabled: false;
@@ -89,6 +89,12 @@ export component RootMotionProbe inherits Window {
     }
 
     public pure function sample(from: float, to: float) -> RootMotionSample3D { motion.between(from, to) }
+
+    public pure function land(from: float, to: float) -> RootMotionSample3D {
+        motion.warped-between(from,to,RootMotionWarp3D {
+            start: 0, end: motion.duration, target: Vector3D.new(3,2,1), yaw: 0,
+        })
+    }
 }
 
 export component RootTurnProbe inherits Window {
@@ -98,6 +104,13 @@ export component RootTurnProbe inherits Window {
     }
 
     public pure function turn-sample(from: float, to: float) -> RootMotionSample3D { turn.between(from, to) }
+
+    public pure function align-turn(from: float, to: float, start: float, end: float,
+                                   target: vector3d, yaw: float) -> RootMotionSample3D {
+        turn.warped-between(from,to,RootMotionWarp3D {
+            start: start, end: end, target: target, yaw: yaw,
+        })
+    }
 
     gait := AnimationBlendSpace1D {}
     blend := AnimationBlendRootMotion3D {

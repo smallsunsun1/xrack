@@ -755,7 +755,7 @@ impl Batch {
                 append_floats(&mut self.motion, column);
             }
             let mut modes = motion.modes;
-            let rows = if let Some(clock) = sample.loop_clock {
+            let mut rows = if let Some(clock) = sample.loop_clock {
                 modes[3] = 3;
                 clock.words()
             } else if self.material.track.is_some() {
@@ -768,6 +768,12 @@ impl Batch {
                     .unwrap_or_default()
                     .map(|row| row.map(f32::to_bits))
             };
+            if modes[3] >= 2 {
+                // The loop clock uses XY, the linear clock uses W. These Z
+                // lanes are free only for tracks, never placement matrices.
+                rows[0][2] = emitter.inherit_velocity.to_bits();
+                rows[1][2] = emitter.teleport_limit.to_bits();
+            }
             for value in modes.into_iter().chain(rows.into_iter().flatten()) {
                 self.motion.extend_from_slice(&value.to_ne_bytes());
             }

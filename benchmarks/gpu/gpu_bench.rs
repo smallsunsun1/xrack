@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 use xrack_renderer_wgpu::{GpuSelection, Renderer, Snapshot};
-use xrack_runtime::Component;
+use xrack_runtime::{Component, Length, Node};
 use xrack_testing::{Size, UiDriver};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -18,6 +18,8 @@ enum Scene {
     Indirect,
     Lod,
     Study,
+    /// A moving camera and light over the layered material comparison.
+    Layers,
 }
 
 #[derive(Parser)]
@@ -37,6 +39,55 @@ struct Args {
     frames: u32,
     #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u32).range(1..=4))]
     scale: u32,
+}
+
+// Exercise the same authored materials and light rig as Surface Lab. A full
+// viewport lets NGX operate on the scene without including any controls.
+struct Layers {
+    app: material_layers_ui::SurfaceLab,
+    yaw: f64,
+}
+
+impl Layers {
+    const SIZE: [u32; 2] = [960, 540];
+
+    fn new() -> Self {
+        let mut app = material_layers_ui::SurfaceLab::new();
+        app.set_traced(true);
+        app.set_brushed(true);
+        app.set_coated(true);
+        Self { app, yaw: 0. }
+    }
+
+    fn advance(&mut self, tick: u32) {
+        let phase = f64::from(tick % 360).to_radians();
+        self.yaw = 16. * phase.sin();
+        self.app.set_lamp_angle(70. * phase.cos());
+    }
+}
+
+impl Component for Layers {
+    fn render(&self) -> Node {
+        let Some(mut scene) = self.app.render().find("scene").cloned() else {
+            // The driver rejects a missing color pass, including during warmup.
+            return Node::hidden();
+        };
+        let [width, height] = Self::SIZE.map(f64::from);
+        for (property, value) in [("x", 0.), ("y", 0.), ("width", width), ("height", height)] {
+            scene.set_property(property, Length(value).into());
+        }
+        scene.set_property("camera-orthographic-height", 4.4.into());
+        scene.set_property("camera-yaw", self.yaw.into());
+        let mut root = Node::new("Window", None);
+        root.set_property("width", Length(width).into());
+        root.set_property("height", Length(height).into());
+        root.children.push(scene);
+        root
+    }
+
+    fn dispatch(&mut self, _: &str, _: &str) -> bool {
+        false
+    }
 }
 
 fn benchmark<C: Component>(
@@ -64,6 +115,8 @@ fn benchmark<C: Component>(
             | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
     });
+    let require_rr = matches!(args.scene, Some(Scene::Layers))
+        && std::env::var("XRACK_DLSS_RR").as_deref() == Ok("1");
     let mut times = Vec::new();
     let mut cold = 0;
     let mut peaks = serde_json::Map::new();
@@ -85,8 +138,22 @@ fn benchmark<C: Component>(
         })?;
         let elapsed = start.elapsed().as_nanos() as u64;
         let after = gpu.scene_draw_stats();
+        if matches!(args.scene, Some(Scene::Layers)) && after.color_draws == before.color_draws {
+            return Err(format!("Surface Lab did not draw a viewport at tick {tick}").into());
+        }
         if tick >= args.warmup && after.color_draws == before.color_draws {
             return Err(format!("Fixture reused the previous 3D frame at tick {tick}").into());
+        }
+        if require_rr
+            && (after.dlss_rr_frames != before.dlss_rr_frames + 1
+                || after.path_frames != before.path_frames + 1)
+        {
+            return Err(
+                format!("Expected a path sample and Ray Reconstruction at tick {tick}").into(),
+            );
+        }
+        if require_rr && after.history_frames - before.history_frames != u64::from(tick != 0) {
+            return Err(format!("Unexpected reconstruction history reset at tick {tick}").into());
         }
         if before.ray_frames > 0 && after.ray_frames == before.ray_frames {
             return Err(format!("Expected a ray pass at tick {tick}").into());
@@ -173,7 +240,7 @@ fn run(args: Args) -> Result<Value> {
             shadow_atlas_ui::ShadowAtlasDemo,
             [408, 352],
             set_point,
-            |n: u32| n % 2 == 0
+            |n: u32| n.is_multiple_of(2)
         ),
         Scene::Reflection => exercise!(
             screen_reflections_ui::ScreenReflectionsDemo,
@@ -195,6 +262,13 @@ fn run(args: Args) -> Result<Value> {
                 &args,
             )
         }
+        Scene::Layers => benchmark(
+            &mut gpu,
+            Layers::new(),
+            Layers::SIZE,
+            Layers::advance,
+            &args,
+        ),
         Scene::Study => {
             let mut app = material_study_ui::MaterialStudy::new();
             app.set_area_light(true);

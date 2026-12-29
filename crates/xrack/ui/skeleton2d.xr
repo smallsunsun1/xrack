@@ -18,6 +18,7 @@ struct BoundBone { bone: Bone2D, inverse: transform2d, masked: bool }
 struct SkeletonBind { order: [int], joints: [BoundBone] }
 struct BoneSample { offset: vector2d, angle: float, keyed: bool }
 struct BoneSamples { keys: [BoneSample] }
+struct InertialPose2D { valid: bool, active: bool, pose: BoneSamples }
 struct PoseInput {
     bind: SkeletonBind, motion: BoneSamples, overlay: BoneSamples,
     rotations: [JointRotation2D], weight: float, mode: ActionBlend,
@@ -51,6 +52,11 @@ export component Skeleton2D inherits Object {
         KeyTable { keys: root.target-motion }, root.bind-pose.order, root.target-phase == -1 ? root.phase : root.target-phase, root.no-track);
     private property <BoneSamples> locomotion <- root.cross-fade == 0 ? root.base
         : Native.blend-bones(root.base, root.destination, root.cross-fade, root.no-track);
+    // An explicit motion step is optional. Normal live rigs stay lazy.
+    private property <InertialPose2D> empty-inertia;
+    private property <InertialPose2D> carry;
+    out property <bool> inertializing <- root.carry.active;
+    private property <BoneSamples> displayed <- root.carry.active ? root.carry.pose : root.locomotion;
     private property <BoneSamples> action <- Native.sample-bones(
         KeyTable { keys: root.overlay }, root.bind-pose.order, root.overlay-phase, root.no-track);
     private property <int> size <- Model.count(root.bones);
@@ -60,6 +66,20 @@ export component Skeleton2D inherits Object {
     out property <[Joint2D]> joints <- Model.is-empty(root.rotations)
         ? root.animated : root.solve(root.rotations);
     out property <bool> valid <- root.size > 0 && Model.count(root.joints) == root.size;
+
+    // Call once per simulation tick after setting the incoming track and phase.
+    // A positive transition starts at the previous displayed pose. Pass zero
+    // on subsequent ticks to follow the new track through the handoff.
+    public function step-motion(seconds: float, transition: float) -> bool {
+        let result = Native.step-bones(BonesInput { bones: root.bones }, root.locomotion,
+            seconds,transition,root.empty-inertia);
+        if result.valid && (root.inertializing || result.active) { root.carry = result; }
+        result.valid
+    }
+
+    public function reset-motion() {
+        if Native.clear-bones() { root.carry = root.empty-inertia; }
+    }
 
     public pure function index-of(name: string) -> int {
         for bone[i] in root.bones { if bone.name == name { return i; } }
@@ -76,7 +96,7 @@ export component Skeleton2D inherits Object {
 
     private pure function solve(rotations: [JointRotation2D]) -> [Joint2D] {
         let result = Native.solve-bones(PoseInput {
-            bind: root.bind-pose, motion: root.locomotion, overlay: root.weight > 0 ? root.action : root.no-track,
+            bind: root.bind-pose, motion: root.displayed, overlay: root.weight > 0 ? root.action : root.no-track,
             rotations: rotations, weight: root.weight, mode: root.mode,
         }, root.no-pose);
         result.joints

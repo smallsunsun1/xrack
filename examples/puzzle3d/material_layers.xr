@@ -1,0 +1,205 @@
+// Both spheres see one camera, one lighting rig and the same base finish.
+// The right sample adds independent surface layers.
+struct SurfaceFinish {
+    base-color: color, metalness: float, roughness: float,
+    sheen-color: color, sheen-roughness: float, clearcoat: float, clearcoat-roughness: float,
+    anisotropy-strength: float, anisotropy-rotation: float,
+    iridescence-factor: float, iridescence-index-of-refraction: float,
+    iridescence-thickness-minimum: float, iridescence-thickness-maximum: float,
+}
+
+struct SampleSphere { shape: string, radius: float, segments: int, rings: int }
+
+struct SurfaceSky {
+    enabled: bool, sky-top-color: color, sky-horizon-color: color, sun-energy: float,
+}
+
+component LayerSwitch inherits Button {
+    in property <string> caption;
+    in property <bool> selected;
+    signal chosen();
+    width: 142px; height: 38px; border-radius: 8px; border-width: 1px;
+    text <- root.caption;
+    background <- self.pressed ? #364454 : root.selected ? #193d3f : #1a2331;
+    border-color <- root.selected ? #57c8b0 : #38435a;
+    clicked => { root.chosen.emit(); }
+    ButtonContent {
+        Text {
+            text <- root.caption;
+            color <- root.selected ? #9ffbe1 : #d7deed;
+            horizontal-alignment: center; vertical-alignment: center;
+            font-size: 14px; font-weight: 600;
+        }
+    }
+}
+
+component SurfaceParameter inherits Rectangle {
+    in property <string> caption;
+    in property <string> reading;
+    in property <float> low;
+    in property <float> high;
+    in property <float> interval: 1;
+    in property <bool> automatic: false;
+    in-out property <float> amount;
+    width: 216px; height: 70px; background: #00000000;
+    Text { y: 3px; text <- root.caption; font-size: 14px; color: #c6cfe1; }
+    Text { y: 3px; width: 100%; text <- root.reading; font-size: 14px; font-weight: 600;
+        horizontal-alignment: right; color: #f4f6fb; }
+    Slider { y: 29px; width: 100%; height: 30px; minimum <- root.low; maximum <- root.high;
+        enabled <- !root.automatic; step <- root.interval; value <-> root.amount; }
+}
+
+export component SurfaceLab inherits Window {
+    title: "XRack · Surface study";
+    width: 1024px; height: 680px; resizable: false; background: #101723;
+    in-out property <bool> film: true;
+    in-out property <bool> fibers: true;
+    in-out property <bool> brushed: false;
+    in-out property <bool> coated: false;
+    in-out property <bool> orbit: false;
+    in-out property <bool> traced: false;
+    in-out property <bool> detailed: true;
+    in property <int> samples: 64;
+    private property <SampleSphere> sphere <- SampleSphere {
+        shape: "sphere", radius: 1,
+        segments: root.detailed ? 64 : 24, rings: root.detailed ? 40 : 12,
+    };
+    in-out property <float> lamp-angle: 58;
+    in-out property <float> roughness: 0.39;
+    in-out property <float> thickness: 360;
+    in-out property <float> metal: 0.42;
+    private property <float> phase: 0;
+    out property <float> azimuth <- root.lamp-angle;
+
+    public function reset() {
+        root.film = true; root.fibers = true; root.brushed = false; root.coated = false;
+        root.orbit = false; root.phase = 0; root.lamp-angle = 58; root.detailed = true;
+        root.roughness = 0.39; root.thickness = 360; root.metal = 0.42;
+    }
+
+    public function turn(seconds: float) {
+        if seconds > 0 && Math.is-finite(seconds) {
+            root.phase = Math.mod(root.phase + seconds * 0.85,Math.tau);
+            root.lamp-angle = 75 * Math.sin(root.phase);
+        }
+    }
+
+    sweep := FrameAnimation {
+        running <- root.orbit;
+        triggered(delta, elapsed, frame) => { root.turn(delta); }
+    }
+
+    private property <SurfaceFinish> base <- SurfaceFinish {
+        base-color: #41537e, roughness: root.roughness, metalness: root.metal,
+        sheen-color: #000, sheen-roughness: 0.63,
+        clearcoat: 0, clearcoat-roughness: 0.18,
+        anisotropy-strength: 0, anisotropy-rotation: 38,
+        iridescence-factor: 0, iridescence-index-of-refraction: 2.1,
+        iridescence-thickness-minimum: 0, iridescence-thickness-maximum: root.thickness,
+    };
+    private property <SurfaceFinish> layered <- SurfaceFinish {
+        sheen-color: root.fibers ? #ff8061 : #000,
+        clearcoat: root.coated ? 1 : 0,
+        anisotropy-strength: root.brushed ? 0.9 : 0,
+        iridescence-factor: root.film ? 1 : 0,
+        ..root.base
+    };
+    private property <SurfaceFinish> stage <- SurfaceFinish {
+        base-color: #384459, roughness: 0.78, metalness: 0, ..root.base
+    };
+
+    Text { x: 30px; y: 22px; text: "Surface study"; font-size: 27px; font-weight: 700; color: #f6f4ef; }
+    Text { x: 246px; y: 32px; text: "One light rig   /   Two finishes"; color: #9daec9; font-size: 14px; }
+    ray-switch := LayerSwitch {
+        x: 670px; y: 20px; width: 150px; caption: "Ray tracing"; selected <- root.traced;
+        chosen => { root.traced = !root.traced; }
+    }
+    turn-switch := LayerSwitch {
+        x: 833px; y: 20px; width: 161px; caption <- root.orbit ? "Pause light" : "Sweep light";
+        selected <- root.orbit;
+        chosen => {
+            if !root.orbit { root.phase = Math.asin(Math.clamp(root.lamp-angle / 75,-1,1)); }
+            root.orbit = !root.orbit;
+        }
+    }
+    scene := SceneView3D {
+        x: 24px; y: 80px; width: 976px; height: 368px;
+        camera-yaw: 0; camera-pitch: 9; camera-distance: 7; camera-orthographic-height: 3.28;
+        scene-background: #253349; scene-hdr: true; scene-tone-map: reinhard; scene-exposure: 1;
+        ambient-intensity: 0.22; shadows: true;
+        ray-tracing <- root.traced;
+        path-accumulation-frames <- root.samples;
+        environment-sky: SurfaceSky {
+            enabled: true, sky-top-color: #95b7dc, sky-horizon-color: #cdd8eb, sun-energy: 0,
+        };
+        Light3D {
+            kind: "directional"; color: #fff1dc; intensity: 3.4; casts-shadow: true;
+            orientation <- Quaternion3D.from-euler(Vector3D.new(-24,root.azimuth,0));
+        }
+        Light3D {
+            kind: "directional"; color: #7edbff; intensity: 2.4;
+            orientation: Quaternion3D.from-euler(Vector3D.new(-18,-118,0));
+        }
+        Model3D {
+            mesh: "primitive:box"; position: Point3D.new(0,-1.38,0);
+            scale: Vector3D.new(32,0.26,54); material <- root.stage;
+        }
+        base-sphere := Model3D {
+            geometry <- root.sphere; casts-shadow: true; position: Point3D.new(-2.15,-0.05,0);
+            scale: Vector3D.new(1.2,1.2,1.2); material <- root.base;
+        }
+        layered-sphere := Model3D {
+            geometry <- root.sphere; casts-shadow: true; position: Point3D.new(2.15,-0.05,0);
+            scale: Vector3D.new(1.2,1.2,1.2); material <- root.layered;
+        }
+    }
+    Rectangle { x: 511px; y: 80px; width: 1px; height: 368px; background: #d6e8ff30; }
+    for label[i] in ["A     BASE", "B     LAYERS"]: Text {
+        x <- 46px + i * 488px; y: 98px; text <- label; font-size: 13px; font-weight: 700;
+        color: #f3f8ff;
+    }
+
+    film-switch := LayerSwitch {
+        x: 30px; y: 470px; caption: "Iridescence"; selected <- root.film;
+        chosen => { root.film = !root.film; }
+    }
+    fiber-switch := LayerSwitch {
+        x: 184px; y: 470px; caption: "Sheen"; selected <- root.fibers;
+        chosen => { root.fibers = !root.fibers; }
+    }
+    brush-switch := LayerSwitch {
+        x: 338px; y: 470px; caption: "Anisotropy"; selected <- root.brushed;
+        chosen => { root.brushed = !root.brushed; }
+    }
+    coat-switch := LayerSwitch {
+        x: 492px; y: 470px; caption: "Clearcoat"; selected <- root.coated;
+        chosen => { root.coated = !root.coated; }
+    }
+    detail-switch := LayerSwitch {
+        x: 646px; y: 470px; caption: "Fine mesh"; selected <- root.detailed;
+        chosen => { root.detailed = !root.detailed; }
+    }
+    reset-button := LayerSwitch {
+        x: 886px; y: 470px; width: 108px; caption: "Reset"; selected: false;
+        chosen => { root.reset(); }
+    }
+    SurfaceParameter {
+        x: 30px; y: 541px; caption: "Light angle"; reading <- Math.round(root.azimuth) + "°";
+        low: -75; high: 75; amount <-> root.lamp-angle; automatic <- root.orbit;
+    }
+    SurfaceParameter {
+        x: 279px; y: 541px; caption: "Film thickness"; reading <- Math.round(root.thickness) + " nm";
+        low: 0; high: 800; interval: 5; amount <-> root.thickness;
+    }
+    SurfaceParameter {
+        x: 528px; y: 541px; caption: "Roughness"; reading <- Math.round(root.roughness * 100) + "%";
+        low: 0.05; high: 1; interval: 0.01; amount <-> root.roughness;
+    }
+    SurfaceParameter {
+        x: 777px; y: 541px; caption: "Metalness"; reading <- Math.round(root.metal * 100) + "%";
+        low: 0; high: 1; interval: 0.01; amount <-> root.metal;
+    }
+    Rectangle { x: 30px; y: 620px; width: 964px; height: 1px; background: #2d394c; }
+    Text { x: 30px; y: 638px; color: #aebdd3; font-size: 14px;
+        text: "Both samples share roughness and metalness. Only B uses the selected layers."; }
+}

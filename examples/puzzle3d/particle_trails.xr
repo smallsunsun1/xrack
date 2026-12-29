@@ -193,6 +193,7 @@ struct BirthEmitter {
     position: point3d, color: color, size: float, lifetime: float,
     velocity: vector3d, rate: float, bursts: [ParticleBurst], start-time: float, fade-out: float,
     emission-track: [EmissionKey], emission-loop: bool, trail-segments: int, trail-duration: float,
+    distance-step: float, inherit-velocity: float, teleport-limit: float,
     particle-model: string, particle-casts-shadow: bool,
 }
 
@@ -204,6 +205,10 @@ export component ParticleBirthTrackDemo inherits Window {
     in-out property <float> start: 0;
     in-out property <bool> running: false;
     in-out property <bool> loop-births: false;
+    in-out property <bool> carry: false;
+    in-out property <bool> by-distance: false;
+    in-out property <bool> uneven: false;
+    in-out property <float> teleport-limit: 0;
     in-out property <int> ribbons: 0;
     in-out property <string> particle-mesh: "";
     property <quaternion3d> upward <- Quaternion3D.from-axis-angle(Vector3D.new(0, 0, 1), 90);
@@ -216,7 +221,8 @@ export component ParticleBirthTrackDemo inherits Window {
         time: 0, position: Point3D.new(0, 0, 0), orientation: Quaternion3D.identity(),
     };
     property <EmissionKey> first <- Model.at(root.keys, 0, root.fallback);
-    property <EmissionKey> middle <- Model.at(root.keys, 1, root.first);
+    property <EmissionKey> midpoint <- Model.at(root.keys, 1, root.first);
+    property <EmissionKey> middle <- root.uneven ? EmissionKey { time: 1.5, ..root.midpoint } : root.midpoint;
     property <EmissionKey> last <- Model.at(root.keys, 2, root.middle);
     property <float> elapsed <- root.time - root.start;
     property <float> path-time <- root.loop-births && root.last.time > 0 && root.elapsed >= 0
@@ -224,7 +230,10 @@ export component ParticleBirthTrackDemo inherits Window {
         : root.elapsed;
     property <EmissionKey> from <- root.path-time < root.middle.time ? root.first : root.middle;
     property <EmissionKey> to <- root.path-time < root.middle.time ? root.middle : root.last;
-    property <float> fraction <- Math.clamp(
+    private property <bool> discontinuity <- root.teleport-limit > 0 &&
+        Math.hypot(Math.hypot(root.to.position.x - root.from.position.x,root.to.position.y - root.from.position.y),
+            root.to.position.z - root.from.position.z) > root.teleport-limit;
+    property <float> fraction <- root.discontinuity && root.path-time < root.to.time ? 0 : Math.clamp(
         (root.path-time - root.from.time) / Math.max(root.to.time - root.from.time, 0.000001), 0, 1);
     property <point3d> head <- Point3D.new(
         root.from.position.x + root.fraction * (root.to.position.x - root.from.position.x),
@@ -263,22 +272,35 @@ export component ParticleBirthTrackDemo inherits Window {
         particle-emitters <- [
             BirthEmitter {
                 position: Point3D.new(0, 0, 0), color: #ff42ea, size: 0.24, lifetime: 4,
-                velocity: Vector3D.new(0.5, 0, 0), rate: 2, bursts: [ParticleBurst { time: 0, count: 1 }],
-                start-time: root.start, fade-out: 0, emission-track: root.keys, emission-loop: root.loop-births,
+                velocity: Vector3D.new(0.5, 0, 0), bursts: [ParticleBurst { time: 0, count: 1 }],
+                rate: root.by-distance ? 0 : root.uneven ? 6 : 2,
+                distance-step: root.by-distance ? (root.uneven ? 0.5 : 1.5) : 0,
+                start-time: root.start, fade-out: 0, emission-loop: root.loop-births,
+                emission-track: root.uneven ? [root.first, root.middle, root.last] : root.keys,
+                inherit-velocity: root.carry ? 0.5 : 0, teleport-limit: root.teleport-limit,
                 trail-segments: root.ribbons, trail-duration: 0.4,
                 particle-model: root.particle-mesh, particle-casts-shadow: true,
             },
         ];
     }
-    Label { x <- 18px; y <- 296px; width <- 68px; height <- 34px; text <- "Time"; }
-    time-position := Slider { x <- 88px; y <- 296px; width <- 516px; height <- 34px; minimum <- 0; maximum <- 4.5; value <-> root.time; }
+    Label { x: 18px; y: 296px; width: 98px; height: 34px;
+        text <- "Time  " + I18n.format-number(root.time,2) + " s"; }
+    time-position := Slider { x <- 118px; y <- 296px; width <- 208px; height <- 34px; minimum <- 0; maximum <- 4.5; value <-> root.time; }
+    spacing-choice := CheckBox {
+        x <- 346px; y <- 296px; width <- 118px; height <- 34px;
+        text <- "By distance"; checked <-> root.by-distance;
+    }
+    speed-choice := CheckBox {
+        x <- 474px; y <- 296px; width <- 144px; height <- 34px;
+        text <- "Variable speed"; checked <-> root.uneven;
+    }
     play := Button {
         x <- 18px; y <- 344px; width <- 100px; height <- 34px;
         text <- root.running ? "Pause" : "Play";
         clicked => { root.running = !root.running; }
     }
     rewind := Button {
-        x <- 132px; y <- 344px; width <- 100px; height <- 34px; text <- "Back to start";
+        x <- 132px; y <- 344px; width <- 100px; height <- 34px; text <- "Rewind";
         clicked => { root.running = false; root.time = 0; }
     }
     ribbon-toggle := Button {
@@ -287,8 +309,12 @@ export component ParticleBirthTrackDemo inherits Window {
         clicked => { root.ribbons = root.ribbons == 0 ? 8 : 0; }
     }
     loop-choice := CheckBox {
-        x <- 380px; y <- 344px; width <- 145px; height <- 34px;
+        x <- 380px; y <- 344px; width <- 119px; height <- 34px;
         text <- "Loop spawn"; checked <-> root.loop-births;
+    }
+    carry-choice := CheckBox {
+        x <- 506px; y <- 344px; width <- 108px; height <- 34px;
+        text <- "Carry 50%"; checked <-> root.carry;
     }
 }
 

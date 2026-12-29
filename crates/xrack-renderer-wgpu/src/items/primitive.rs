@@ -1,3 +1,4 @@
+use super::shader_effect::{display_rgba, linear_rgba};
 use crate::{
     Canvas, Color, ImagePresentation, LayoutNode, Node, Paint, Path, Point, Rect, Renderer,
     WGPURenderer, canvas_transform, color, image_colorize, rectangle,
@@ -511,7 +512,7 @@ impl Renderer {
             .text("fragment-shader")
             .filter(|source| !source.is_empty())
         {
-            return self.paint_shader_effect(node, bounds, context, shader);
+            return self.paint_shader_effect(node, bounds, context, shader, display_rgba);
         }
         let Some(name) = node.text("renderer") else {
             return Ok(());
@@ -530,12 +531,15 @@ impl Renderer {
                         ..context
                     },
                     include_str!("layer_lighting.wgsl"),
+                    linear_rgba,
                 );
             }
             return Ok(());
         };
         match source.as_ref() {
-            Source::Shader(shader) => self.paint_shader_effect(node, bounds, context, shader),
+            Source::Shader(shader) => {
+                self.paint_shader_effect(node, bounds, context, shader, display_rgba)
+            }
             Source::Geometry(source) => {
                 let geometry = source(context);
                 self.paint_group(bounds, 1.0, |renderer| {
@@ -575,6 +579,7 @@ impl Renderer {
         bounds: Rect,
         context: PaintContext<'_>,
         source: &str,
+        uniform_color: fn(UiColor) -> [f32; 4],
     ) -> Result<(), String> {
         if cfg!(all(
             target_arch = "wasm32",
@@ -631,6 +636,7 @@ impl Renderer {
             ],
             inputs,
             uniforms,
+            uniform_color,
         )?;
         if self.detach_composition() {
             self.window_passes
@@ -1277,7 +1283,8 @@ impl Renderer {
                     capture_extensions.flat_map(|(_, names)| names.iter().map(String::as_str)),
                 ));
             let redraws = &self.scene3d.extension_redraws;
-            let extension_redraw = redraws.requested(effect_owner)
+            let must_draw = self.scene3d.requests_path_sample(effect_owner)
+                || redraws.requested(effect_owner)
                 || (redraws.active()
                     && reflections.captures.extension_inputs().any(|(capture, _)| {
                         redraws.requested(crate::scene3d::effect_history::Owner {
@@ -1299,7 +1306,7 @@ impl Renderer {
                     extensions,
                     automatic_camera,
                 },
-                (sampling, extension_redraw),
+                (sampling, must_draw),
             );
             if automatic {
                 self.viewport_textures

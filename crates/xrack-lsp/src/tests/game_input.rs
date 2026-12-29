@@ -827,6 +827,11 @@ fn phase_sync_lighting_and_particle_tracks_complete_from_game_imports() {
             "lighting2d.xr",
             include_str!("../../../xrack/ui/lighting2d.xr"),
         ),
+        ("canvas.xr", include_str!("../../../xrack/ui/canvas.xr")),
+        (
+            "tile_lighting.xr",
+            include_str!("../../../xrack/ui/tile_lighting.xr"),
+        ),
         (
             "animation3d.xr",
             include_str!("../../../xrack/ui/animation3d.xr"),
@@ -914,6 +919,50 @@ fn phase_sync_lighting_and_particle_tracks_complete_from_game_imports() {
             r#"import { ParticleEmitter2D as FX } from "game2d.xr"; component App inherits Window { FX { align-vel| } }"#,
             "align-velocity",
         ),
+        (
+            r#"import { ShadowGri| } from "lighting2d.xr"; component App inherits Window {}"#,
+            "ShadowGrid2D",
+        ),
+        (
+            r#"import { LitLayer2D as Layer } from "lighting2d.xr"; component App inherits Window { Layer { sun-dire| } }"#,
+            "sun-direction",
+        ),
+        (
+            r#"import { LitLayer2D as Layer } from "lighting2d.xr"; component App inherits Window { Layer { shadow-sof| } }"#,
+            "shadow-softness",
+        ),
+        (
+            r#"import { LitLayer2D as Layer } from "lighting2d.xr"; component App inherits Window { Layer { shadow-gri| } }"#,
+            "shadow-grid",
+        ),
+        (
+            r#"import { TileLight2D as Light } from "tile_lighting.xr"; component App inherits Window { lamp := Light {} property <length> w <- lamp.grid-wi|; }"#,
+            "grid-width",
+        ),
+        (
+            r#"import { Skeleton2D as Rig } from "skeleton2d.xr"; component App inherits Window { rig := Rig {} property <bool> in-flight <- rig.inertializ|; }"#,
+            "inertializing",
+        ),
+        (
+            r#"import { Skeleton2D as Rig } from "skeleton2d.xr"; component App inherits Window { rig := Rig {} Button { clicked => { rig.reset-mo| } } }"#,
+            "reset-motion",
+        ),
+        (
+            r#"import { RootMotionWarp3D as Warp } from "animation3d.xr"; component App inherits Window { property <Warp> goal: Warp { tar| }; }"#,
+            "target",
+        ),
+        (
+            r#"import { ParticleEmitter2D as Trail } from "game2d.xr"; component App inherits Window { Trail { distance-st| } }"#,
+            "distance-step",
+        ),
+        (
+            r#"import { ParticleEmitter2D as Trail } from "game2d.xr"; component App inherits Window { Trail { inherit-vel| } }"#,
+            "inherit-velocity",
+        ),
+        (
+            r#"import { ParticleEmitter2D as Trail } from "game2d.xr"; component App inherits Window { trail := Trail {} Button { clicked => { trail.rean| } } }"#,
+            "reanchor",
+        ),
     ] {
         let items = complete_in(source, Some(&workspace));
         assert!(
@@ -927,5 +976,22 @@ fn phase_sync_lighting_and_particle_tracks_complete_from_game_imports() {
         help["signatures"][0]["label"],
         "play-synced(name: string) -> bool"
     );
+    for (source, label) in [
+        (
+            r#"import { Skeleton2D } from "skeleton2d.xr"; component App inherits Window { rig := Skeleton2D {} Button { clicked => { rig.step-motion("#,
+            "step-motion(seconds: float, transition: float) -> bool",
+        ),
+        (
+            r#"import { ParticleEmitter2D } from "game2d.xr"; component App inherits Window { trail := ParticleEmitter2D {} Button { clicked => { trail.position-at("#,
+            "position-at(index: int) -> point2d",
+        ),
+        (
+            r#"import { AnimationRootMotion3D, RootMotionWarp3D } from "animation3d.xr"; component App inherits Window { motion := AnimationRootMotion3D {} Button { clicked => { motion.warped-between("#,
+            "warped-between(from: float, to: float, warp: RootMotionWarp3D) -> RootMotionSample3D",
+        ),
+    ] {
+        let help = completion::signature_help(source, (0, source.len()), Some(&workspace));
+        assert_eq!(help["signatures"][0]["label"], label, "{source}");
+    }
     std::fs::remove_dir_all(root).unwrap();
 }

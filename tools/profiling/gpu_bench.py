@@ -64,6 +64,16 @@ def environment(args: argparse.Namespace, mode: str) -> dict[str, str]:
     require = args.require
     if mode in ("off", "compute", "path-compute") and require in ("query", "dedicated"):
         require = "hardware"
+    upscaler = getattr(args, "upscaler", "native")
+    if upscaler == "dlss-rr":
+        env.update(
+            XRACK_DLSS_RR="1",
+            XRACK_DLSS_PROFILE="quality",
+            XRACK_RT_MOTION="1",
+            XRACK_RT_ADAPTIVE="0",
+        )
+    else:
+        env.pop("XRACK_DLSS_RR", None)
     env.update(
         XRACK_GPU_REQUIRE=require,
         XRACK_RAY_TRACING="query" if mode == "wave" else mode.removeprefix("path-"),
@@ -73,7 +83,7 @@ def environment(args: argparse.Namespace, mode: str) -> dict[str, str]:
         XRACK_RT_TEMPORAL="0"
         if mode.startswith("path-") and getattr(args, "no_denoise", False)
         else "1",
-        XRACK_UPSCALER=getattr(args, "upscaler", "native"),
+        XRACK_UPSCALER="dlss" if upscaler == "dlss-rr" else upscaler,
         XRACK_RT_STRIDE=str(args.stride),
         XRACK_RT_REFIT="0" if args.no_refit else "1",
         XRACK_RT_WAVEFRONT="1" if mode == "wave" else "0",
@@ -238,6 +248,38 @@ def inspect_device(args: argparse.Namespace, program: Path, folder: Path) -> Jso
     return result
 
 
+def verify_rendering(
+    args: argparse.Namespace, scene: str, mode: str, size: list[int], device: Json
+) -> None:
+    rays = device["rays"]
+    rr = args.upscaler == "dlss-rr"
+    if scene == "layers":
+        expected = [960 * args.scale, 540 * args.scale]
+        if size != expected:
+            raise ValueError("Layered viewport output changed")
+        if args.upscaler == "native" and device["scene"]["raster"] != size:
+            raise ValueError("Native output used a reduced raster")
+    if rr:
+        # This fixture draws exactly one full viewport on every tick.
+        count = args.frames + args.warmup
+        for key in ("frames", "path_frames", "dlss_frames", "dlss_rr_frames"):
+            if rays.get(key) != count:
+                raise ValueError(f"Incomplete Ray Reconstruction counter {key}")
+        if device["scene"].get("reconstruction_history_frames") != count - 1:
+            raise ValueError("Reconstruction history was interrupted during the sweep")
+        if device["scene"]["raster"] != [n * 2 // 3 for n in size]:
+            raise ValueError("Expected the DLSS Quality input resolution")
+        if rays.get("denoised_frames") != 0:
+            raise ValueError("The engine filter ran alongside Ray Reconstruction")
+    elif args.upscaler == "dlss" and not rays.get("dlss_frames"):
+        raise ValueError("DLSS was requested but no NGX frame ran")
+    if mode.startswith("path-"):
+        if rays.get("path_bounces") != args.bounces:
+            raise ValueError("Incorrect path bounce count")
+        if not rr and bool(rays.get("denoised_frames")) == args.no_denoise:
+            raise ValueError("Incorrect path denoiser selection")
+
+
 def run_scene(
     args: argparse.Namespace,
     bin_dir: Path,
@@ -344,13 +386,7 @@ def run_scene(
             intervals = info["sample_ns"]
             memory = info["peak_bytes"]
         verify_backend(args.backend, mode, device)
-        if args.upscaler == "dlss" and not device["rays"].get("dlss_frames"):
-            raise ValueError("DLSS was requested but no NGX frame ran")
-        if mode.startswith("path-"):
-            if device["rays"].get("path_bounces") != args.bounces:
-                raise ValueError("Incorrect path bounce count")
-            if bool(device["rays"].get("denoised_frames")) == args.no_denoise:
-                raise ValueError("Incorrect path denoiser selection")
+        verify_rendering(args, scene, mode, size, device)
         if fingerprint(device["adapter"]) != expected:
             raise ValueError("Adapter or driver changed between runs")
         if len(intervals) != args.frames or any(
@@ -382,6 +418,7 @@ def run_scene(
         and len(set(pixels[2::4])) < 2
     ):
         raise ValueError(f"Blank capture for {folder.name}")
+    ordered = sorted(samples)
     return {
         "scene": scene,
         "mode": mode,
@@ -393,9 +430,14 @@ def run_scene(
         "cold_ms": first_cold / 1e6,
         "fps": 1000 / statistics.mean(samples),
         "p50_ms": statistics.median(samples),
-        "p95_ms": sorted(samples)[math.ceil(0.95 * len(samples)) - 1],
+        "p95_ms": ordered[math.ceil(0.95 * len(samples)) - 1],
+        "p99_ms": ordered[math.ceil(0.99 * len(samples)) - 1],
+        "over_60hz_budget": sum(t * 60 > 1000 for t in samples),
         "sample_ms": samples,
         "resource_bytes": peaks,
+        "reconstruction_history_frames": first_device["scene"].get(
+            "reconstruction_history_frames"
+        ),
         "rays": first_device["rays"],
     }
 
@@ -536,7 +578,10 @@ img{width:100%;height:auto;max-height:460px;object-fit:contain;background:#111c2
         '<p>Serial frame completion including CPU updates and GPU wait. Image readback and memory sampling are excluded. Resource figures track engine categories, not total VRAM. <a href="summary.json">JSON</a></p>'
     )
     content.append(
-        '<div class="wrap"><table><thead><tr><th>Scene / preset</th><th>Active</th><th>FPS</th><th>P50 ms</th><th>P95 ms</th><th>P95 change</th><th>Ray history + queues MiB</th><th>Pixels Δ ≥ 8</th></tr></thead><tbody>'
+        '<div class="wrap"><table><thead><tr><th>Scene / preset</th>'
+        "<th>Active</th><th>Offscreen FPS</th><th>P50 ms</th><th>P95 ms</th>"
+        "<th>P99 ms</th><th>Over 1/60 s</th><th>P95 change</th>"
+        "<th>Ray history + queues MiB</th><th>Pixels Δ ≥ 8</th></tr></thead><tbody>"
     )
     cards = []
     for name, case in result["cases"].items():
@@ -546,10 +591,32 @@ img{width:100%;height:auto;max-height:460px;object-fit:contain;background:#111c2
         memory = case["resource_bytes"]
         size = (memory["ray_history"] + memory["ray_queues"]) / 1048576
         content.append(
-            f'<tr><td><a href="#{name}">{name}</a></td><td>{escape(case["active"])}</td><td>{case["fps"]:.2f}</td><td>{case["p50_ms"]:.2f}</td><td>{case["p95_ms"]:.2f}</td><td>{drift}</td><td>{size:.2f}</td><td>{pixels}</td></tr>'
+            f'<tr><td><a href="#{name}">{name}</a></td>'
+            f'<td>{escape(case["active"])}</td><td>{case["fps"]:.2f}</td>'
+            f'<td>{case["p50_ms"]:.2f}</td><td>{case["p95_ms"]:.2f}</td>'
+            f'<td>{case["p99_ms"]:.2f}</td>'
+            f'<td>{case["over_60hz_budget"]} / {len(case["sample_ms"])}</td>'
+            f"<td>{drift}</td><td>{size:.2f}</td><td>{pixels}</td></tr>"
         )
+        raster = " × ".join(map(str, case["raster"]))
+        output = " × ".join(map(str, case["output"]))
+        rr = case["rays"].get("dlss_rr_frames", 0)
+        rr_label = ""
+        if rr:
+            history = escape(case["reconstruction_history_frames"])
+            corrected = escape(case["rays"].get("dlss_rr_highlight_frames", 0))
+            rr_label = (
+                f" · {escape(rr)} RR evaluations · {history} with valid history"
+                f" · {corrected} highlight corrections in round one including warmup"
+            )
         cards.append(
-            f'<article id="{name}"><h3>{name}</h3><a href="{name}/image/frame.png"><img alt="{name}" loading="lazy" src="{name}/image/frame.png"></a><details><summary>Resource bytes and ray counters</summary><pre>{escape(json.dumps([memory, case["rays"]], indent=2))}</pre></details></article>'
+            f'<article id="{name}"><h3>{name}</h3>'
+            f"<p>{escape(raster)} raster · {escape(output)} output{rr_label}</p>"
+            f'<a href="{name}/image/frame.png"><img alt="{name}" '
+            f'loading="lazy" src="{name}/image/frame.png"></a>'
+            "<details><summary>Resource bytes and ray counters</summary>"
+            f'<pre>{escape(json.dumps([memory, case["rays"]], indent=2))}</pre>'
+            "</details></article>"
         )
     content.append(
         "</tbody></table></div><section>" + "".join(cards) + "</section></html>"
@@ -580,7 +647,10 @@ def arguments() -> argparse.Namespace:
         default="hardware",
     )
     p.add_argument(
-        "--scenes", type=lambda s: csv_choice(s, SCENES), default=list(SCENES)
+        "--scenes",
+        type=lambda s: csv_choice(s, (*SCENES, "layers")),
+        default=list(SCENES),
+        help="Comma-separated scenes. Add layers for the moving material comparison.",
     )
     p.add_argument(
         "--modes",
@@ -595,7 +665,9 @@ def arguments() -> argparse.Namespace:
         help="Fixture scale. Ironwood always renders at native 4K.",
     )
     p.add_argument(
-        "--upscaler", choices=("auto", "native", "temporal", "dlss"), default="native"
+        "--upscaler",
+        choices=("auto", "native", "temporal", "dlss", "dlss-rr"),
+        default="native",
     )
     p.add_argument("--bounces", type=int, choices=range(1, 9), default=3)
     p.add_argument("--no-denoise", action="store_true")
@@ -647,8 +719,21 @@ def arguments() -> argparse.Namespace:
         or "compute" not in args.modes
     ):
         p.error("--check-refit requires --baseline and the reflection-compute case")
-    if args.upscaler == "dlss" and (args.scenes != ["study"] or args.scale < 3):
-        p.error("Use --scenes study --scale 3 or 4 for DLSS validation")
+    if args.upscaler == "dlss" and (
+        not set(args.scenes).issubset({"study", "layers"}) or args.scale < 3
+    ):
+        p.error("Use study or layers with --scale 3 or 4 for DLSS validation")
+    if args.upscaler == "dlss-rr" and (
+        args.scenes != ["layers"]
+        or args.backend not in ("auto", "vulkan")
+        or any(not mode.startswith("path-") for mode in args.modes)
+        or args.stride != 1
+        or args.no_denoise
+    ):
+        p.error(
+            "Ray Reconstruction needs the layers viewport, Vulkan, "
+            "path tracing and --stride 1 with denoising enabled"
+        )
     if args.quality_only and not args.baseline:
         p.error("--quality-only requires a baseline")
     if any(
@@ -661,13 +746,38 @@ def arguments() -> argparse.Namespace:
 
 def check_path_pixels(cases: Json) -> None:
     """Catch a retained TLAS which reports work but produces only misses."""
-    off = cases.get("study-off")
-    if off is None:
-        return
-    for mode in ("path-compute", "path-query"):
-        path = cases.get(f"study-{mode}")
-        if path is not None and path["sha256"] == off["sha256"]:
-            raise ValueError(f"{mode} material output is identical to raster")
+    for scene in ("study", "layers"):
+        off = cases.get(f"{scene}-off")
+        if off is None:
+            continue
+        for mode in ("path-compute", "path-query"):
+            path = cases.get(f"{scene}-{mode}")
+            if path is not None and path["sha256"] == off["sha256"]:
+                raise ValueError(f"{scene} {mode} output is identical to raster")
+
+
+def benchmark_program(exe: Path, upscaler: str) -> Path:
+    """Prefer an explicitly installed runtime, then Bazel's matching package."""
+    if upscaler not in ("dlss", "dlss-rr") or exe.suffix.lower() != ".exe":
+        return exe
+    if (exe.parent / "xrack_ngx.dll").is_file():
+        return exe
+    staged = exe.parent / f"{exe.stem}.dlss" / exe.name
+    if not staged.is_file():
+        return exe
+    # A later ordinary build can leave an older .dlss directory in bazel-bin.
+    if exe.is_file():
+        with exe.open("rb") as current, staged.open("rb") as bundle:
+            while True:
+                chunk = current.read(1024 * 1024)
+                if bundle.read(1024 * 1024) != chunk:
+                    raise ValueError(
+                        "The staged DLSS benchmark differs from the current executable. "
+                        "Rebuild //benchmarks:gpu_bench with --config=dlss."
+                    )
+                if not chunk:
+                    break
+    return staged
 
 
 def main() -> int:
@@ -708,12 +818,17 @@ def main() -> int:
             )
         },
     }
+    if args.upscaler == "dlss-rr":
+        result["workload"]["rr_highlights"] = (
+            os.environ.get("XRACK_DLSS_RR_HIGHLIGHTS") != "0"
+        )
     try:
         exe = (
             args.bin_dir.absolute()
             / "benchmarks"
             / ("gpu_bench.exe" if os.name == "nt" else "gpu_bench")
         )
+        exe = benchmark_program(exe, args.upscaler)
         probe = inspect_device(args, exe, out)
         result["adapter"] = probe["device"]["adapter"]
         result["verified_hit_miss"] = probe["verified_hit_miss"]

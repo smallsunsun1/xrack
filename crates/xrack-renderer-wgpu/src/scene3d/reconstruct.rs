@@ -139,6 +139,7 @@ struct ViewState {
     index: usize,
     motion: Option<Rc<RefCell<MotionHistory>>>,
     targets: Option<([u32; 2], [wgpu::TextureView; 2])>,
+    highlights: Option<wgpu::TextureView>,
     previous: Option<History>,
     pending: Option<History>,
 }
@@ -151,6 +152,7 @@ impl ViewState {
             index: 0,
             motion: None,
             targets: None,
+            highlights: None,
             previous: None,
             pending: None,
         }
@@ -175,6 +177,7 @@ pub(crate) struct Reconstruction {
     vendor_claimed: bool,
     views: Vec<ViewState>,
     programs: [Option<Program>; 4],
+    highlight_program: Option<HighlightPass>,
 }
 pub(super) struct Plan {
     slot: usize,
@@ -215,24 +218,46 @@ fn continuous_lens(old: [f32; 4], new: [f32; 4]) -> bool {
     (x - 1.).abs() <= 0.015 && (y - 1.).abs() <= 0.015 && (x - y).abs() <= 1e-5
 }
 
-// Perspective motion is carried by the per-pixel vector pass. Reset on
-// projection discontinuities, teleports or camera cuts.
+// Only the vendor path can use the per-pixel vectors to handle a turn.
+// The translation-only fallback above must keep rejecting rotations.
 fn continuous_view(old: &SceneCamera, new: &SceneCamera) -> bool {
     let dot = |a: [f32; 3], b: [f32; 3]| a.into_iter().zip(b).map(|(x, y)| x * y).sum::<f32>();
     let [a, b, c, _] = old.depth_row();
     let [x, y, z, _] = new.depth_row();
     let eye = old.eye_position();
     let displacement = std::array::from_fn(|i| new.eye_position()[i] - eye[i]);
-    !old.is_orthographic()
-        && !new.is_orthographic()
-        && !old.has_custom_projection()
+    let ortho = old.is_orthographic();
+    if ortho != new.is_orthographic() {
+        return false;
+    }
+    if ortho {
+        // Preserve the four-percent pan limit even for a very narrow
+        // orthographic lens. Check the displacement along both sets of
+        // image axes so reversing the camera motion gives the same answer.
+        let lens = old.clip_lens();
+        if lens != new.clip_lens()
+            || [old, new].into_iter().any(|camera| {
+                camera
+                    .lateral_axes()
+                    .into_iter()
+                    .zip(lens)
+                    .any(|(axis, scale)| (dot(displacement, axis) * scale).abs() > 0.08)
+            })
+        {
+            return false;
+        }
+    }
+    // Bound orthographic turns to two degrees. Perspective retains its
+    // existing fifteen-degree cut test.
+    let minimum_cosine = if ortho { 0.999391 } else { 0.9659 };
+    !old.has_custom_projection()
         && !new.has_custom_projection()
         && continuous_lens(old.clip_lens(), new.clip_lens())
         && old.depth_projection() == new.depth_projection()
         && old.reverse_depth() == new.reverse_depth()
         && old.sections().same_clip(new.sections())
-        && dot([a, b, c], [x, y, z]) > 0.9659
-        && dot(old.lateral_axes()[1], new.lateral_axes()[1]) > 0.9659
+        && dot([a, b, c], [x, y, z]) > minimum_cosine
+        && dot(old.lateral_axes()[1], new.lateral_axes()[1]) > minimum_cosine
         && dot(displacement, displacement) <= 1.
 }
 
@@ -354,7 +379,10 @@ impl Reconstruction {
                     .motion
                     .as_ref()
                     .map_or(0, |m| m.borrow().tracked_bytes());
-                color.saturating_add(motion)
+                let highlights = view.highlights.as_ref().map_or(0, |a| {
+                    super::resource_statistics::texture_bytes(a.texture())
+                });
+                color.saturating_add(motion).saturating_add(highlights)
             })
             .sum()
     }
@@ -364,6 +392,15 @@ impl Reconstruction {
     pub(crate) fn trim_history(&mut self, allowance: u64) -> u64 {
         let mut bytes = self.history_bytes();
         if bytes <= allowance || self.views.iter().any(|v| v.active || v.pending.is_some()) {
+            return bytes;
+        }
+        // Scratch is cheap to rebuild and contains no temporal information.
+        // Retire it before dropping an otherwise valid camera history.
+        for view in &mut self.views {
+            view.highlights = None;
+        }
+        bytes = self.history_bytes();
+        if bytes <= allowance {
             return bytes;
         }
         for fixed in [false, true] {
@@ -577,12 +614,12 @@ impl Reconstruction {
         motion: Option<&MotionInputs>,
         depth: Option<&super::FocusDepth>,
         guides: Option<&super::upscaler::RayGuides>,
-    ) -> bool {
+    ) -> (bool, bool) {
         self.upscaler.used = false;
         self.upscaler.used_rr = false;
         let view = &mut self.views[plan.slot];
         let Some((_, targets)) = &view.targets else {
-            return false;
+            return (false, false);
         };
         let vendor_history = plan.previous.is_some()
             && motion.is_some_and(|m| m.previous_vectors.is_some())
@@ -613,23 +650,36 @@ impl Reconstruction {
             && (plan.motion.is_none() || motion.is_some());
         let previous = plan.previous.unwrap_or_default();
         let [w, h] = ctx.size.map(|v| v as f32);
+        let strength = if self.upscaler.used_rr && vendor_history {
+            guides.map_or(0., |g| g.light_motion)
+        } else {
+            0.
+        };
+        let correct = strength > 0.;
+        if !self.upscaler.used_rr {
+            view.highlights = None;
+        }
+        let field = plan.size.map(|n| n.div_ceil(4));
+        // Vendor output is already unjittered. Only the comparison against
+        // its input needs the subpixel phase, expressed in raster pixels.
+        let jitter = if enhanced.is_some() && !correct {
+            [0.; 2]
+        } else {
+            plan.offset
+        };
         let values = [
             1. / w,
             1. / h,
-            if enhanced.is_some() {
-                0.
-            } else {
-                plan.offset[0]
-            },
-            if enhanced.is_some() {
-                0.
-            } else {
-                plan.offset[1]
-            },
+            jitter[0],
+            jitter[1],
             previous[0],
             previous[1],
             f32::from(use_history),
             reinhard.unwrap_or(-1.),
+            plan.size[0] as f32 / (4 * field[0]) as f32,
+            plan.size[1] as f32 / (4 * field[1]) as f32,
+            strength,
+            0.,
         ];
         let params = super::buffer(
             ctx.device,
@@ -642,7 +692,7 @@ impl Reconstruction {
         } else {
             view.index
         };
-        let entries = [
+        let mut entries = [
             wgpu::BindGroupEntry {
                 binding: 0,
                 resource: wgpu::BindingResource::TextureView(
@@ -662,6 +712,16 @@ impl Reconstruction {
                 resource: params.as_entire_binding(),
             },
         ];
+        if correct {
+            // Vendor resolution does not use the engine history sampler.
+            // First compare its output to the current noisy input, then
+            // bind the low-frequency difference in that slot for display.
+            let pipeline = self
+                .highlight_program
+                .get_or_insert_with(|| HighlightPass::new(ctx.device));
+            let delta = pipeline.estimate(ctx, &mut view.highlights, field, &entries);
+            entries[1].resource = wgpu::BindingResource::TextureView(delta);
+        }
         let bindings = motion.map(|(m, old)| {
             let mut all = Vec::with_capacity(9);
             all.extend(entries.iter().cloned());
@@ -708,13 +768,99 @@ impl Reconstruction {
             vendor: enhanced.is_some(),
             ..plan.history
         });
-        reused
+        (reused, correct)
     }
 }
 struct Program {
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     pipeline: wgpu::RenderPipeline,
+}
+
+struct HighlightPass {
+    pipeline: wgpu::ComputePipeline,
+    layout: wgpu::BindGroupLayout,
+}
+
+impl HighlightPass {
+    fn new(device: &wgpu::Device) -> Self {
+        let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("RR highlight neighborhoods"),
+            source: wgpu::ShaderSource::Wgsl([SOURCE, HIGHLIGHTS].concat().into()),
+        });
+        let pipeline = device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("RR moving highlights"),
+            layout: None,
+            module: &shader,
+            entry_point: Some("highlight_difference"),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                zero_initialize_workgroup_memory: false,
+                ..Default::default()
+            },
+            cache: None,
+        });
+        let layout = pipeline.get_bind_group_layout(0);
+        Self { pipeline, layout }
+    }
+
+    fn estimate<'a>(
+        &self,
+        ctx: &mut GpuPaintContext<'_>,
+        slot: &'a mut Option<wgpu::TextureView>,
+        size: [u32; 2],
+        inputs: &[wgpu::BindGroupEntry<'_>; 4],
+    ) -> &'a wgpu::TextureView {
+        if slot
+            .as_ref()
+            .is_some_and(|v| [v.texture().width(), v.texture().height()] != size)
+        {
+            *slot = None;
+        }
+        let delta = slot.get_or_insert_with(|| {
+            ctx.device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("RR highlight correction"),
+                    size: wgpu::Extent3d {
+                        width: size[0],
+                        height: size[1],
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: HDR_FORMAT,
+                    usage: wgpu::TextureUsages::STORAGE_BINDING
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default())
+        });
+        let bind = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("RR light inputs"),
+            layout: &self.layout,
+            entries: &[
+                inputs[0].clone(),
+                inputs[1].clone(),
+                inputs[2].clone(),
+                inputs[3].clone(),
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: wgpu::BindingResource::TextureView(delta),
+                },
+            ],
+        });
+        let mut pass = viewport_gpu_timing::compute_pass(
+            ctx.encoder,
+            &wgpu::ComputePassDescriptor {
+                label: Some("Moving directional highlight correction"),
+                ..Default::default()
+            },
+        );
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.dispatch_workgroups(size[0].div_ceil(8), size[1].div_ceil(8), 1);
+        delta
+    }
 }
 
 impl Program {
@@ -767,9 +913,83 @@ impl Program {
         }
     }
 }
+// Only compile the storage texture and workgroup code for an active RR
+// correction. Reuse the input textures and sampler of the display pass.
+const HIGHLIGHTS: &str = r#"
+@group(0) @binding(9) var difference_map:texture_storage_2d<rgba16float,write>;
+
+// A group writes 8x8 cells. The four-cell halo supplies all nine taps
+// in each direction. The two shared arrays together occupy 6 KiB.
+var<workgroup> moments:array<vec4f,256>;
+var<workgroup> horizontal:array<vec4f,128>;
+
+// Each cell covers 4x4 input pixels. Four bilinear samples average
+// disjoint 2x2 blocks. Match their centers in the unjittered RR output.
+fn light_cell(center:vec2f,dim:vec2f)->vec4f {
+    let level=dot(current(center/dim),luma);
+    if !(level>.07) {return vec4f(0.);}
+    let bound=.4*max(level,.1);
+    var sum=vec3f(0.);
+    var energy=0.;
+    for(var y=-1;y<=1;y+=2){
+        for(var x=-1;x<=1;x+=2){
+            let at=center+vec2f(f32(x),f32(y));
+            let fresh=textureSampleLevel(history,linear_sampler,at/dim,0.).rgb;
+            let shown=current((at-params.jitter)/dim);
+            let difference=clamp(fresh-shown,vec3f(-bound),vec3f(bound));
+            sum+=difference;
+            energy+=dot(difference,difference);
+        }
+    }
+    return vec4f(sum,energy)*.25;
+}
+
+fn binomial(offset:i32)->f32 {
+    return array<f32,5>(70.,56.,28.,8.,1.)[abs(offset)]/256.;
+}
+
+@compute @workgroup_size(8,8)
+fn highlight_difference(@builtin(global_invocation_id) id:vec3u,
+       @builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) lane:u32) {
+    let dim=vec2f(textureDimensions(history));
+    // Initialize every shared element, including lanes outside the output
+    // on a partial tile. The linear sampler clamps the halo at image edges.
+    for(var i=lane;i<256u;i+=64u){
+        let at=vec2i(group.xy*8u)+vec2i(i32(i%16u),i32(i/16u))-vec2i(4);
+        moments[i]=light_cell(vec2f(at)*4.+vec2f(2.),dim);
+    }
+    workgroupBarrier();
+    for(var i=lane;i<128u;i+=64u){
+        let center=i32(i/8u)*16+i32(i%8u)+4;
+        var row=vec4f(0.);
+        for(var x=-4;x<=4;x++){row+=binomial(x)*moments[center+x];}
+        horizontal[i]=row;
+    }
+    workgroupBarrier();
+    if any(id.xy>=textureDimensions(difference_map)) {return;}
+    let at=vec2i(id.xy);
+    let level=dot(current((vec2f(at)*4.+vec2f(2.))/dim),luma);
+    var delta=vec3f(0.);
+    if level>.07 {
+        var acc=vec4f(0.);
+        for(var y=-4;y<=4;y++){acc+=binomial(y)*horizontal[i32(lane)+32+y*8];}
+        // Squared mean / mean square rejects isolated fireflies and
+        // noisy estimates with inconsistent sign or hue.
+        let coherence=dot(acc.rgb,acc.rgb)/(acc.a+.000012);
+        let relative=abs(dot(acc.rgb,luma))/max(level,.09);
+        let trust=smoothstep(.06,.55,coherence)*smoothstep(.012,.065,relative);
+        delta=acc.rgb*trust*smoothstep(.07,.20,level);
+    }
+    textureStore(difference_map,at,vec4f(delta,level));
+}
+"#;
+
 const SOURCE: &str = r#"
 override LINEAR_OUTPUT: bool = false;
-struct Params { scale: vec2f, jitter: vec2f, old_uv: vec2f, valid: f32, exposure: f32 }
+struct Params {
+    scale: vec2f, jitter: vec2f, old_uv: vec2f, valid: f32, exposure: f32,
+    field_uv: vec2f, light_motion: f32, padding: f32,
+}
 @group(0) @binding(0) var image: texture_2d<f32>;
 @group(0) @binding(1) var history: texture_2d<f32>;
 @group(0) @binding(2) var linear_sampler: sampler;
@@ -792,9 +1012,18 @@ fn finish_reconstruction(value:vec3f)->vec4f {
     }
     return vec4f(clamp(value,vec3f(0.),vec3f(1.)),1.);
 }
+const luma=vec3f(.2126,.7152,.0722);
 fn reconstruct(p:vec4f, prior:vec4f)->vec4f {
     let uv = p.xy*params.scale;
     let extent = vec2f(textureDimensions(image));
+    if params.light_motion>0. {
+        let value=textureLoad(image,vec2i(p.xy),0).rgb;
+        let delta=textureSampleLevel(history,linear_sampler,uv*params.field_uv,0.);
+        // Do not carry a correction across a high-contrast silhouette.
+        let contrast=abs(dot(value,luma)-delta.a)/max(.08,delta.a);
+        let weight=params.light_motion*(1.-smoothstep(.08,.35,contrast));
+        return finish_reconstruction(max(vec3f(0.),value+weight*delta.rgb));
+    }
     // A vendor reconstruction already produced display-resolution pixels.
     if all(params.jitter==vec2f(0.)) && params.valid==0. {
         return finish_reconstruction(textureLoad(image,vec2i(p.xy),0).rgb);
@@ -946,12 +1175,54 @@ mod tests {
         assert_eq!(f.misses, 0);
     }
     #[test]
+    fn highlight_estimation_and_portable_resolve_share_valid_shader_inputs() {
+        use wgpu::naga::{front::wgsl, valid};
+        let shader = wgsl::parse_str(&[SOURCE, HIGHLIGHTS].concat()).unwrap();
+        valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::empty())
+            .validate(&shader)
+            .unwrap();
+        for name in ["highlight_difference", "resolve", "resolve_motion"] {
+            assert!(shader.entry_points.iter().any(|p| p.name == name));
+        }
+    }
+
+    #[test]
     fn dlss_accepts_small_turns_but_resets_on_cuts_and_projection_changes() {
         let camera = |yaw, width| SceneCamera::new(yaw, 0., 9., [width, 720.]).unwrap();
         let old = camera(0., 1280.);
         assert!(continuous_view(&old, &camera(1., 1280.)));
         assert!(!continuous_view(&old, &camera(52., 1280.)));
         assert!(!continuous_view(&old, &camera(1., 1600.)));
+    }
+
+    #[test]
+    fn orthographic_turns_need_per_pixel_motion_and_a_stable_lens() {
+        let camera = |yaw: f64, height: f64, distance: f64| {
+            let mut view = xrack_runtime::Node::new("SceneView3D", None);
+            view.set_property("camera-orthographic-height", height.into());
+            view.set_property("camera-yaw", yaw.into());
+            view.set_property("camera-pitch", 9.0.into());
+            view.set_property("camera-distance", distance.into());
+            SceneCamera::for_view(&view, [960., 540.]).unwrap()
+        };
+        let a = camera(0., 4.4, 7.);
+        let b = camera(0.28, 4.4, 7.);
+        assert!(a.is_orthographic() && b.is_orthographic());
+        assert!(reproject(a.clip_rows(), b.clip_rows()).is_none());
+        assert!(continuous_view(&a, &b) && continuous_view(&b, &a));
+        for cut in [
+            camera(0.28, 4.42, 7.),
+            camera(0.28, 4.4, 10.),
+            camera(3., 4.4, 7.),
+            SceneCamera::new(0.28, 9., 7., [960., 540.]).unwrap(),
+        ] {
+            assert!(!continuous_view(&a, &cut));
+            assert!(!continuous_view(&cut, &a));
+        }
+        let tiny = camera(0., 0.5, 7.);
+        let pan = camera(1., 0.5, 7.);
+        assert!(!continuous_view(&tiny, &pan));
+        assert!(!continuous_view(&pan, &tiny));
     }
 
     #[test]

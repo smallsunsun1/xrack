@@ -4,7 +4,11 @@ use xrack_runtime::{Color, Length, Node, RecordList, RecordValue, Value, scene3d
 
 fn sphere(coat: f64, roughness: f64, yaw: f64, transmission: f64, map: &str) -> Node {
     use xrack_runtime::scene3d::{MeshImage, TextureAsset3D};
-    let brushed = map.starts_with("brush");
+    let flat = map.starts_with("plane-");
+    let film = map.starts_with("film");
+    let cloth = map.starts_with("cloth") || map == "film-stack";
+    let mirror = map.starts_with("cloth-mirror") || map == "film-mirror";
+    let brushed = map.starts_with("brush") || matches!(map, "cloth-stack" | "film-stack");
     let mut fields = vec![
         ("base-color", Value::Color(Color(0x294e58ff))),
         ("metalness", Value::Float(if brushed { 0.85 } else { 0.1 })),
@@ -21,7 +25,9 @@ fn sphere(coat: f64, roughness: f64, yaw: f64, transmission: f64, map: &str) -> 
         if matches!(map, "brush-black" | "brush-green" | "brush-red") {
             fields.push(("anisotropy-map", Value::String("coat-map".into())));
         }
-    } else if !map.is_empty() {
+    } else if flat {
+        fields.push(("normal-map", Value::String("coat-map".into())));
+    } else if !map.is_empty() && !cloth && !film {
         let role = match map {
             "tilt" => "clearcoat-normal-map",
             "polish" => "clearcoat-roughness-map",
@@ -30,6 +36,51 @@ fn sphere(coat: f64, roughness: f64, yaw: f64, transmission: f64, map: &str) -> 
         fields.push((role, Value::String("coat-map".into())));
         if map == "blue" {
             fields.push(("clearcoat-channel", Value::String("b".into())));
+        }
+    }
+    if cloth && !map.ends_with("-off") {
+        let tint = match map {
+            "cloth-blue" => 0x0000ffff,
+            "cloth-black" | "cloth-map" | "cloth-mirror-map" => 0xffffffff,
+            _ => 0xff0000ff,
+        };
+        fields.push(("sheen-color", Value::Color(Color(tint))));
+        fields.push(("sheen-roughness", Value::Float(roughness)));
+        if matches!(map, "cloth-black" | "cloth-map" | "cloth-mirror-map") {
+            fields.push(("sheen-color-map", Value::String("coat-map".into())));
+        }
+        if matches!(map, "cloth-alpha" | "cloth-green") {
+            fields.push(("sheen-roughness-map", Value::String("coat-map".into())));
+            if map == "cloth-green" {
+                fields.push(("sheen-roughness-channel", Value::String("g".into())));
+            }
+        }
+    }
+    if film {
+        fields.extend([
+            ("iridescence-factor", Value::Float(1.)),
+            (
+                "iridescence-index-of-refraction",
+                Value::Float(if map == "film-low-ior" { 1.2 } else { 2.1 }),
+            ),
+            ("iridescence-thickness-minimum", Value::Float(100.)),
+            (
+                "iridescence-thickness-maximum",
+                Value::Float(if map == "film-thin" { 100. } else { 380. }),
+            ),
+        ]);
+        if matches!(
+            map,
+            "film-black" | "film-green" | "film-blue" | "film-mirror"
+        ) {
+            fields.push(("iridescence-map", Value::String("coat-map".into())));
+            fields.push((
+                "iridescence-thickness-map",
+                Value::String("coat-map".into()),
+            ));
+        }
+        if map == "film-blue" {
+            fields.push(("iridescence-thickness-channel", Value::String("b".into())));
         }
     }
     let material = RecordValue::new(
@@ -57,14 +108,74 @@ fn sphere(coat: f64, roughness: f64, yaw: f64, transmission: f64, map: &str) -> 
         .map(|(k, v)| (k.into(), v))
         .collect(),
     );
+    let objects = if flat {
+        let sheet = object
+            .clone()
+            .with_overrides(vec![("mesh", Value::String("primitive:rectangle".into()))]);
+        if map == "plane-blocked" {
+            // A thin slab outside the measured area cuts the path to a
+            // grazing front light. The receiver has a deliberately tilted normal.
+            let wall = object.with_overrides(vec![
+                ("id", Value::String("wall".into())),
+                ("mesh", Value::String("primitive:box".into())),
+                ("x", Value::Float(2.)),
+                ("scale-x", Value::Float(0.02)),
+                ("scale-y", Value::Float(12.)),
+                ("scale-z", Value::Float(12.)),
+                (
+                    "material",
+                    Value::Record(RecordValue::new(
+                        "Finish",
+                        [
+                            ("base-color".into(), Value::Color(Color(0x000000ff))),
+                            ("metalness".into(), Value::Float(1.)),
+                        ]
+                        .into(),
+                    )),
+                ),
+            ]);
+            vec![sheet, wall]
+        } else {
+            vec![sheet]
+        }
+    } else if mirror {
+        // The camera looks along -Z from z=6. The test sphere behind it
+        // is visible only to rays reflected from the box's front surface.
+        let silver = RecordValue::new(
+            "Finish",
+            [
+                ("base-color".into(), Value::Color(Color(0xffffffff))),
+                ("metalness".into(), Value::Float(1.)),
+                ("roughness".into(), Value::Float(0.05)),
+            ]
+            .into(),
+        );
+        let panel = object.clone().with_overrides(vec![
+            ("id", Value::String("reflector".into())),
+            ("mesh", Value::String("primitive:box".into())),
+            ("material", Value::Record(silver)),
+            ("scale-x", Value::Float(10.)),
+            ("scale-y", Value::Float(7.)),
+            ("scale-z", Value::Float(0.1)),
+        ]);
+        vec![panel, object.with_overrides(vec![("z", Value::Float(11.))])]
+    } else {
+        vec![object]
+    };
     let model = record_objects(
-        &RecordList::new("Object", vec![object]),
+        &RecordList::new("Object", objects),
         |_| None,
         |key| {
             if key != "coat-map" {
                 return None;
             }
             let texel = match map {
+                "cloth-black" => vec![0, 0, 0, 255],
+                "cloth-map" | "cloth-mirror-map" => vec![255, 0, 0, 0],
+                "cloth-alpha" | "cloth-green" => vec![0, 255, 0, 64],
+                "film-green" | "film-blue" | "film-mirror" => vec![255, 0, 255, 255],
+                "film-black" => vec![0, 255, 255, 255],
+                key if key.starts_with("plane-") => vec![236, 128, 194, 255],
                 "tilt" => vec![192, 128, 237, 255],
                 "brush-black" => vec![128, 255, 0, 255],
                 "brush-red" => vec![255, 128, 255, 255],
@@ -87,6 +198,16 @@ fn sphere(coat: f64, roughness: f64, yaw: f64, transmission: f64, map: &str) -> 
         ("scene-background", Value::Color(Color(0x000000ff))),
     ] {
         view.properties.insert(k, v);
+    }
+    if flat {
+        view.properties
+            .insert("ambient-intensity", Value::Float(0.));
+        view.properties.insert("light-elevation", Value::Float(0.));
+    }
+    if mirror || flat {
+        view.properties.insert("camera-yaw", Value::Float(0.));
+        view.properties.insert("camera-pitch", Value::Float(0.));
+        view.properties.insert("camera-distance", Value::Float(6.));
     }
     root.children.push(view);
     root
@@ -119,8 +240,15 @@ fn clearcoat_changes_highlights_and_respects_material_edits() -> Result<(), Box<
     let mut snap = |name: &str, amount, rough, yaw, glass| -> Result<Vec<u8>, Box<dyn Error>> {
         let before = gpu.scene_draw_stats().path_frames;
         let map = match name {
-            "red" | "blue" | "tilt" | "polish" => name,
-            tag if tag.starts_with("brush") => name,
+            "red" | "blue" | "tilt" | "polish" | "plane-front" | "plane-back" | "plane-blocked" => {
+                name
+            }
+            tag if tag.starts_with("brush")
+                || tag.starts_with("cloth")
+                || tag.starts_with("film") =>
+            {
+                name
+            }
             _ => "",
         };
         let image = gpu.snapshot(
@@ -193,6 +321,116 @@ fn clearcoat_changes_highlights_and_respects_material_edits() -> Result<(), Box<
     assert!(direction > 100 && layered > 10);
     assert!(red_match + green_match < direction / 4);
     assert!(disabled < 15);
+
+    let base = snap("cloth-off", 0., 0.8, 88., 0.)?;
+    let red = snap("cloth-red", 0., 0.8, 88., 0.)?;
+    let blue = snap("cloth-blue", 0., 0.8, 88., 0.)?;
+    let black = snap("cloth-black", 0., 0.8, 88., 0.)?;
+    let mapped = snap("cloth-map", 0., 0.8, 88., 0.)?;
+    let low = snap("cloth-low", 0., 0.8 * 64. / 255., 88., 0.)?;
+    let alpha = snap("cloth-alpha", 0., 0.8, 88., 0.)?;
+    let green = snap("cloth-green", 0., 0.8, 88., 0.)?;
+    let stacked = snap("cloth-stack", 1., 0.35, 0., 0.)?;
+    let behind = snap("cloth-mirror-off", 0., 0.8, 113., 0.)?;
+    let reflected = snap("cloth-mirror-map", 0., 0.8, 113., 0.)?;
+    let fabric = delta(&base, &red);
+    let tint = delta(&blue, &red);
+    let rough = delta(&red, &low);
+    let layered = delta(&coated, &stacked);
+    let indirect = delta(&reflected, &behind);
+    let matches = [
+        delta(&base, &black),
+        delta(&mapped, &red),
+        delta(&alpha, &low),
+        delta(&green, &red),
+    ];
+    eprintln!(
+        "Fabric pixels base {fabric}, tint {tint}, roughness {rough}, stack {layered}, mirror {indirect}, map errors {matches:?}"
+    );
+    assert!(fabric > 80 && tint > 80 && rough > 40 && layered > 10 && indirect > 12);
+    assert!(matches.iter().all(|&different| different < 15));
+
+    let thin = snap("film-thin", 0., 0.27, 25., 0.)?;
+    let thick = snap("film-thick", 0., 0.27, 25., 0.)?;
+    let index = snap("film-low-ior", 0., 0.27, 25., 0.)?;
+    let off = snap("film-black", 0., 0.27, 25., 0.)?;
+    let green = snap("film-green", 0., 0.27, 25., 0.)?;
+    let blue = snap("film-blue", 0., 0.27, 25., 0.)?;
+    let coated = snap("film-stack", 1., 0.35, 0., 0.)?;
+    let transmitted = snap("film-glass", 0., 0.27, 25., 0.85)?;
+    let indirect = snap("film-mirror", 0., 0.8, 113., 0.)?;
+    // A thickness change can shift the green/blue interference bands
+    // while barely touching red. Compare all channels and also require
+    // an actual chromatic change, independent of an overall brightness shift.
+    let delta = |a: &[u8], b: &[u8]| {
+        a.chunks_exact(4)
+            .zip(b.chunks_exact(4))
+            .filter(|(x, y)| (0..3).any(|c| x[c].abs_diff(y[c]) > 8))
+            .count()
+    };
+    let hue = thin
+        .chunks_exact(4)
+        .zip(thick.chunks_exact(4))
+        .filter(|(x, y)| {
+            let chroma = |rgb: &[u8]| i16::from(rgb[2]) - i16::from(rgb[0]);
+            chroma(x).abs_diff(chroma(y)) > 8
+        })
+        .count();
+    assert!(hue > 30, "only {hue} pixels changed hue");
+    let response = delta(&thin, &matte);
+    let thickness = delta(&thin, &thick);
+    let ior = delta(&index, &thick);
+    let layer = delta(&coated, &stacked);
+    let refraction = delta(&transmitted, &glass);
+    let reflection = delta(&indirect, &behind);
+    let channels = [
+        delta(&off, &matte),
+        delta(&thin, &green),
+        delta(&thick, &blue),
+    ];
+    eprintln!(
+        "Film pixels base {response}, thickness {thickness}, ior {ior}, stack {layer}, glass {refraction}, mirror {reflection}, channel errors {channels:?}"
+    );
+    assert!(
+        response > 30
+            && thickness > 30
+            && ior > 30
+            && layer > 20
+            && refraction > 10
+            && reflection > 5
+    );
+    assert!(channels.iter().all(|&error| error < 15));
+
+    // A normal map must never allow light in from behind the receiver,
+    // or let a distant light shine through a thin intervening wall.
+    let front = snap("plane-front", 0., 0.55, 76., 0.)?;
+    let back = snap("plane-back", 0., 0.55, 104., 0.)?;
+    let wall = snap("plane-blocked", 0., 0.55, 76., 0.)?;
+    let energy = |rgba: &[u8]| {
+        (55..73)
+            .map(|y| {
+                rgba[(y * 192 + 87) * 4..(y * 192 + 105) * 4]
+                    .chunks_exact(4)
+                    .map(|pixel| u64::from(pixel[2]))
+                    .sum::<u64>()
+            })
+            .sum::<u64>()
+    };
+    let light = energy(&front);
+    let leak = energy(&back);
+    let blocked = energy(&wall);
+    eprintln!("Normal-mapped plane front {light}, back {leak}, occluded {blocked}");
+    assert!(light > 3000 && leak * 10 < light && blocked * 10 < light);
+    // A single missed primary hit at a shared edge exposes a bright
+    // raster pixel. A regional sum alone would miss this defect.
+    for image in [&back, &wall] {
+        let peak = (55..73)
+            .flat_map(|row| image[(row * 192 + 87) * 4..(row * 192 + 105) * 4].chunks_exact(4))
+            .flat_map(|pixel| pixel[..3].iter().copied())
+            .max()
+            .unwrap();
+        assert!(peak <= 1, "isolated light leak on receiver: {peak}");
+    }
 
     Ok(())
 }

@@ -1,0 +1,48 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("//bazel:game_bundle.bzl", "xr_player_assets")
+
+# The player links the UI libraries, never the individual example binaries.
+_ART = [
+    "//examples/beacon-relay:lantern_relay_ui_assets",
+    "//examples/puzzle3d:animation_cues_ui_assets",
+    "//examples/puzzle3d:particle_trails_ui_assets",
+]
+
+xr_player_assets(
+    name = "art",
+    packs = _ART,
+    player = "xrack_render_lab",
+)
+
+rust_binary(
+    name = "xrack_render_lab",
+    srcs = ["main.rs"],
+    data = [":art"],
+    edition = "2024",
+    deps = [
+        "//crates/xrack-platform-winit:xrack_platform_winit",
+        "//examples/beacon-relay:lantern_relay_ui",
+        "//examples/puzzle3d:animation_cues_ui",
+        "//examples/puzzle3d:material_layers_ui",
+        "//examples/puzzle3d:particle_trails_ui",
+        "@crates//:clap",
+    ],
+)
+
+rust_test(
+    name = "install_test",
+    srcs = ["install_test.rs"],
+    data = [
+        ":art",
+        ":xrack_render_lab",
+    ] + _ART,
+    edition = "2024",
+    env = {
+        "LAB_CUES": "$(rootpath //examples/puzzle3d:animation_cues_ui_assets)",
+        "LAB_MANIFEST": "$(rootpath :art)",
+        "LAB_PLAYER": "$(rootpath :xrack_render_lab)",
+        "LAB_RELAY": "$(rootpath //examples/beacon-relay:lantern_relay_ui_assets)",
+        "LAB_TRAILS": "$(rootpath //examples/puzzle3d:particle_trails_ui_assets)",
+    },
+    deps = ["@crates//:serde_json"],
+)

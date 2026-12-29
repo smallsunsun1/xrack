@@ -6,6 +6,9 @@ override PT_TEXTURES:bool=true;
 override PT_OPAQUE:bool=false;
 override PT_CLEARCOAT:bool=false;
 override PT_ANISOTROPY:bool=false;
+override PT_SHEEN:bool=false;
+override PT_FILM:bool=false;
+override PT_SMOOTH_SHADOWS:bool=true;
 // No transmission, sparse material records or emissive mesh sampling.
 // Primary PBR, punctual lights, visibility and all bounces still run.
 override PT_PLAIN:bool=false;
@@ -46,8 +49,13 @@ fn pt_environment(direction:vec3f,specular:bool)->vec3f{
 struct PathCoat {
     normal:vec3f, amount:f32, curve:vec3f, roughness:f32,
 }
+struct PathSheen {
+    color:vec3f, alpha:f32, strength:f32, view_albedo:f32,
+}
 struct PathMaterial {
     coat:PathCoat,
+    sheen:PathSheen,
+    film:ThinFilm, view_film:FilmReflection,
     brush:vec4f, // tangent direction and anisotropic strength
     color:vec3f, roughness:f32, emission:vec3f, metal:f32, transmission:f32, ior:f32,
 }
@@ -83,7 +91,7 @@ fn pt_normal(hit:Hit,p:vec3f,geometric:vec3f)->vec3f {
 fn path_material(hit:Hit)->PathMaterial {
     let face=faces[hit.tri];
     let bits=bitcast<u32>(face.color.w);
-    return PathMaterial(PathCoat(),vec4f(0.),albedo(hit),f32(bits&255u)/255.,vec3f(pt_emission(face.a.w),pt_emission(face.b.w),pt_emission(face.c.w)),
+    return PathMaterial(PathCoat(),PathSheen(),ThinFilm(),FilmReflection(),vec4f(0.),albedo(hit),f32(bits&255u)/255.,vec3f(pt_emission(face.a.w),pt_emission(face.b.w),pt_emission(face.c.w)),
         f32((bits>>8u)&255u)/255.,select(f32((bits>>16u)&255u)/255.,0.,PT_OPAQUE),1.+(f32(bits>>24u)-1.)/40.);
 }
 // Binding 11 contains the sparse map table only in the dedicated path pass.
@@ -143,6 +151,42 @@ fn pt_sample(face:u32,map:u32,b:vec3f,color:bool)->vec4f{
     let channel=flags>>6u;
     if channel<4u{return vec4f(value[channel]);}
     return value;
+}
+// Only the active sections carry this extension. Color uses sRGB
+// decoding before interpolation. The roughness map is linear.
+fn pt_sheen_at(face:u32,start:u32,bary:vec3f,nv:f32)->PathSheen {
+    var color=vec3f(pt_float(start),pt_float(start+1u),pt_float(start+2u));
+    if PT_TEXTURES {color*=pt_sample(face,start+4u,bary,true).rgb;}
+    let strength=max(color.r,max(color.g,color.b));
+    if strength<=0. {return PathSheen();}
+    var rough=pt_float(start+3u);
+    if PT_TEXTURES {rough*=pt_sample(face,start+13u,bary,false).r;}
+    let alpha=max(.005,rough*rough);
+    return PathSheen(color,alpha,strength,sheen_albedo(clamp(nv,0.,1.),alpha));
+}
+fn pt_film_at(face:u32,start:u32,bary:vec3f)->ThinFilm {
+    var amount=pt_float(start);
+    var thickness=pt_float(start+3u);
+    if PT_TEXTURES {
+        amount*=pt_sample(face,start+4u,bary,false).r;
+        if amount>0. && previous_radiance[start+13u]!=0u {
+            let t=pt_sample(face,start+13u,bary,false).r;
+            thickness=mix(pt_float(start+2u),thickness,t);
+        }
+    }
+    return ThinFilm(select(0.,amount,thickness>0.),pt_float(start+1u),thickness);
+}
+fn pt_sheen_probability(layer:PathSheen)->f32{
+    if !PT_SHEEN || layer.strength==0. {return 0.;}
+    return clamp(layer.strength*layer.view_albedo,.025*layer.strength,.85);
+}
+// Broad fiber highlights reach the horizon, where cosine sampling
+// loses support. Mix in a uniform solid-angle proposal for the layer.
+fn pt_fiber_direction(n:vec3f,seed:u32)->vec3f{
+    let phi=hash(seed)*6.2831853;
+    let z=hash(seed+1u);
+    let t=normalize(cross(n,select(vec3f(0.,1.,0.),vec3f(1.,0.,0.),abs(n.y)>.95)));
+    return z*n+sqrt(1.-z*z)*(cos(phi)*t+sin(phi)*cross(n,t));
 }
 // Recover the tangent frame from deformed edges. The cofactor columns
 // invert the instance transform up to a scale removed by normalization.
@@ -314,6 +358,14 @@ fn path_fresnel(f0:vec3f,c:f32)->vec3f {
     let a=clamp(1.-c,0.,1.);
     return f0+(1.-f0)*a*a*a*a*a;
 }
+fn pt_film(m:PathMaterial,c:f32)->FilmReflection {
+    let cosine=clamp(c,0.,1.);
+    let r=(m.ior-1.)/(m.ior+1.);
+    let dielectric=vec3f(r*r);
+    let bare=path_fresnel(dielectric,cosine);
+    let metal=path_fresnel(m.color,cosine);
+    return film_response(m.film,cosine,m.metal,dielectric,m.color,bare,metal);
+}
 // Anisotropic GGX uses the same tangent and bitangent widths in the
 // distribution, correlated masking, half-vector draw and MIS density.
 struct BrushAxes {
@@ -335,10 +387,16 @@ fn pt_base_brdf(m:PathMaterial,n:vec3f,v:vec3f,l:vec3f)->vec3f{
     let nv=max(dot(n,v),0.0001);
     if nl<=0. {return vec3f(0.);}
     let h=normalize(v+l);
-    let f=path_fresnel(path_f0(m),dot(v,h));
+    var f=path_fresnel(path_f0(m),dot(v,h));
+    var energy=1.-f;
+    if PT_FILM && m.film.strength>0. {
+        let response=pt_film(m,dot(v,h));
+        energy=vec3f(response.diffuse);
+        f=response.specular;
+    }
     let a=max(0.0025,m.roughness*m.roughness);
     let nh=clamp(dot(n,h),0.,1.);
-    let diffuse=(1.-f)*m.color*((1.-m.metal)*(1.-m.transmission)*nl/PT_PI);
+    let diffuse=energy*m.color*((1.-m.metal)*(1.-m.transmission)*nl/PT_PI);
     if PT_ANISOTROPY && m.brush.w>0. {
         let axes=pt_axes(n,m.brush,a);
         let smith=nl*pt_mask_length(axes,v,nv)+nv*pt_mask_length(axes,l,nl);
@@ -351,7 +409,15 @@ fn pt_base_brdf(m:PathMaterial,n:vec3f,v:vec3f,l:vec3f)->vec3f{
     return diffuse+specular;
 }
 fn path_brdf(m:PathMaterial,n:vec3f,v:vec3f,l:vec3f)->vec3f{
-    let base=pt_base_brdf(m,n,v,l);
+    var base=pt_base_brdf(m,n,v,l);
+    if PT_SHEEN && m.sheen.strength>0. && dot(n,l)>0. {
+        let nl=clamp(dot(n,l),0.,1.);
+        let nv=clamp(dot(n,v),.0001,1.);
+        let nh=clamp(dot(n,normalize(v+l)),0.,1.);
+        let albedo=max(sheen_albedo(nl,m.sheen.alpha),m.sheen.view_albedo);
+        let fabric=m.sheen.color*(nl*sheen_scattering(m.sheen.alpha,nv,nl,nh));
+        base=base*(1.-m.sheen.strength*albedo)+fabric;
+    }
     if !PT_CLEARCOAT || m.coat.amount==0. {return base;}
     let nl=dot(m.coat.normal,l);
     let nv=dot(m.coat.normal,v);
@@ -369,7 +435,8 @@ fn path_brdf(m:PathMaterial,n:vec3f,v:vec3f,l:vec3f)->vec3f{
 // Sample the same diffuse/GGX mixture in both directions. PDFs are per
 // steradian, including lobe selection, excluding the discrete glass event.
 fn pt_spec(m:PathMaterial,n:vec3f,v:vec3f)->f32{
-    let f=path_fresnel(path_f0(m),dot(n,v));
+    var f=path_fresnel(path_f0(m),dot(n,v));
+    if PT_FILM && m.film.strength>0. {f=m.view_film.specular;}
     return clamp(max(f.x,max(f.y,f.z)),.025,.975);
 }
 fn pt_base_pdf(m:PathMaterial,n:vec3f,v:vec3f,l:vec3f)->f32{
@@ -385,7 +452,10 @@ fn pt_base_pdf(m:PathMaterial,n:vec3f,v:vec3f,l:vec3f)->f32{
     return mix(diffuse,ggx,pt_spec(m,n,v));
 }
 fn pt_pdf(m:PathMaterial,n:vec3f,v:vec3f,l:vec3f)->f32{
-    let base=pt_base_pdf(m,n,v,l);
+    var base=pt_base_pdf(m,n,v,l);
+    if PT_SHEEN && m.sheen.strength>0. {
+        base=mix(base,.5/PT_PI,pt_sheen_probability(m.sheen));
+    }
     if !PT_CLEARCOAT || m.coat.amount==0. {return base;}
     let h=normalize(l+v);
     let nh=clamp(dot(m.coat.normal,h),0.,1.);
@@ -425,7 +495,56 @@ fn pt_fill(node:u32)->vec3f{
     }
     return fill;
 }
-fn pt_direct(m:PathMaterial,p:vec3f,geom:vec3f,n:vec3f,v:vec3f,node:u32,seed:u32,more:bool,secondary:bool)->vec3f{
+// Only query the smoothed surface where a lit normal and a triangle's
+// horizon disagree. A convex chord sits below the tangent planes of
+// its vertices. Estimate the surface height from the three signed plane
+// distances, weighted by barycentrics. Use world units under scaling.
+// See Hanika, Hacking the Shadow Terminator, Ray Tracing Gems II.
+fn pt_shadow_lift(hit:Hit,p:vec3f,g:vec3f,l:vec3f)->f32 {
+    let face=faces[hit.tri];
+    let codes=bitcast<vec3u>(vec3f(face.a.w,face.b.w,face.c.w)) & vec3u(65535u);
+    if any(codes==vec3u(0u)) || all(codes==codes.xxx) {return 0.;}
+    let local=mat3x3f(pt_vertex_normal(face.a.w),pt_vertex_normal(face.b.w),pt_vertex_normal(face.c.w));
+    let row=rows[hit.id];
+    let world=mat3x3f(row.x.xyz,row.y.xyz,row.z.xyz)*local;
+    let lengths=vec3f(length(world[0]),length(world[1]),length(world[2]));
+    let along=transpose(world)*g;
+    // Reject inside faces, hard seams and inconsistent vertex normals.
+    // A normal map alone cannot open a hole in a flat wall.
+    if any(lengths<=vec3f(1e-10)) || any(along<.8*lengths) {return 0.;}
+    let bary=pt_barycentric(hit,p);
+    if dot(world*bary,l)<=0. {return 0.;}
+    let q=to_local(row,vec4f(p,1.));
+    let heights=vec3f(dot(face.a.xyz-q,local[0]),dot(face.b.xyz-q,local[1]),
+        dot(face.c.xyz-q,local[2]))/lengths;
+    let height=dot(bary,heights);
+    // Subtract the planar interpolation error only on the convex side.
+    if !(height>0.) || any(heights<vec3f(-.1*height)) {return 0.;}
+    return .5*height;
+}
+
+fn pt_light_visible(hit:Hit,p:vec3f,g:vec3f,l:vec3f,limit:f32,mask:u32)->bool {
+    var origin=p+g*.002;
+    var direction=l;
+    var reach=limit;
+    let facing=dot(g,l);
+    if !(facing>0.) {
+        if !PT_SMOOTH_SHADOWS || facing < -.5 {return false;}
+        let amount=pt_shadow_lift(hit,p,g,l);
+        if !(amount>0.) || amount>=limit {return false;}
+        let lift=g*amount;
+        let segment=l*limit-lift;
+        reach=length(segment);
+        if !(reach>.001) {return false;}
+        origin+=lift;
+        direction=segment/reach;
+    }
+    // Converge the two cases before traversal. Near a curved horizon
+    // a wave can contain both lifted and ordinary shadow rays.
+    return !pt_blocked(origin,direction,reach,mask);
+}
+
+fn pt_direct(m:PathMaterial,hit:Hit,p:vec3f,geom:vec3f,n:vec3f,v:vec3f,node:u32,seed:u32,more:bool,secondary:bool)->vec3f{
     var result=vec3f(0.);
     let origin=p+geom*.002;
     // Same light records, spot cone and distance falloff as the forward pass.
@@ -444,13 +563,14 @@ fn pt_direct(m:PathMaterial,p:vec3f,geom:vec3f,n:vec3f,v:vec3f,node:u32,seed:u32
         if !pt_in_scope(light.scope,node){continue;}
         let incident=incident_light(light,p);
         let l=incident.axis;
-        if !pt_faces_light(m,n,l) || dot(geom,l)<=0. || incident.attenuation<=0. {continue;}
+        if !pt_faces_light(m,n,l) || incident.attenuation<=0. {continue;}
+        if !PT_SMOOTH_SHADOWS && dot(geom,l)<=0. {continue;}
         var limit=u.options.x;
         if light.position_kind.w!=0. {limit=distance(light.position_kind.xyz,p)-.003;}
         if limit<=.001 {continue;}
         let value=path_brdf(m,n,v,l)*incident.radiance;
         if !secondary || count<4u {
-            if !pt_blocked(origin,l,limit,1u) {result+=value;}
+            if pt_light_visible(hit,p,geom,l,limit,1u) {result+=value;}
             continue;
         }
         let mass=dot(value,vec3f(.2126,.7152,.0722));
@@ -462,7 +582,7 @@ fn pt_direct(m:PathMaterial,p:vec3f,geom:vec3f,n:vec3f,v:vec3f,node:u32,seed:u32
             distance_limit=limit;
         }
     }
-    if weight_sum>0. && distance_limit>.001 && !pt_blocked(origin,direction,distance_limit,1u){
+    if weight_sum>0. && distance_limit>.001 && pt_light_visible(hit,p,geom,direction,distance_limit,1u){
         result+=chosen*weight_sum;
     }
     if !PT_PLAIN && u.path_frame.emitter_power>0. {
@@ -476,9 +596,9 @@ fn pt_direct(m:PathMaterial,p:vec3f,geom:vec3f,n:vec3f,v:vec3f,node:u32,seed:u32
         let d2=dot(offset,offset);
         if d2>0.0001 && pt_faces_light(m,n,offset) {
             let l=normalize(offset);
-            // Both sides emit. Reject samples behind the geometric surface.
+            // The sampled triangle emits from either side.
             let projected=abs(dot(normalize(cross(ab,ac)),l));
-            if projected>0. && dot(geom,l)>0. && !pt_blocked(origin,l,sqrt(d2)-0.003,4u){
+            if projected>0. && pt_light_visible(hit,p,geom,l,sqrt(d2)-0.003,4u){
                 let pdf=pt_light_pdf(t.emission.rgb,d2,projected);
                 let mis=select(1.,pt_mis(pdf,pt_pdf(m,n,v,l)),more);
                 result+=path_brdf(m,n,v,l)*t.emission.rgb*(mis/pdf);
@@ -587,13 +707,19 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
             n=select(geom,shading,dot(shading,view)>1e-4);
         }
         var absorption=vec3f(1.);
-        if !PT_PLAIN && (!captured || PT_CLEARCOAT || PT_ANISOTROPY) && u.background.w>0. {
+        if !PT_PLAIN && (!captured || PT_CLEARCOAT || PT_ANISOTROPY || PT_SHEEN || PT_FILM) && u.background.w>0. {
             let record=previous_radiance[hit.tri];
             if record!=0u {
                 let descriptor=previous_radiance[record];
                 let map=descriptor+4u;
                 let flags=previous_radiance[descriptor+3u];
-                let bary=pt_barycentric(hit,p);
+                // Plain fabric and film factors need neither UVs nor
+                // vertex interpolation. A coat can use vertex masks.
+                let painted=!captured && (flags&1u)!=0u;
+                var bary=vec3f(0.);
+                if PT_TEXTURES || painted || (flags&10u)!=0u {
+                    bary=pt_barycentric(hit,p);
+                }
                 if PT_CLEARCOAT && (flags&2u)!=0u {
                     m.coat=pt_coat_at(hit,p,geom,view,record,descriptor,bary);
                 }
@@ -616,9 +742,20 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
                     }
                     if !PT_OPAQUE {m.transmission*=pt_sample(record,map+45u,bary,false).r;}
                 }
+                let start=descriptor+58u+select(0u,34u,(flags&2u)!=0u);
                 if PT_ANISOTROPY && (flags&4u)!=0u {
-                    let start=descriptor+58u+select(0u,34u,(flags&2u)!=0u);
                     m.brush=pt_brush(hit,n,record,start,bary,flags);
+                }
+                let fabric=start+select(0u,12u,(flags&4u)!=0u);
+                if PT_SHEEN && (flags&32u)!=0u {
+                    m.sheen=pt_sheen_at(record,fabric,bary,dot(n,view));
+                }
+                if PT_FILM && (flags&64u)!=0u {
+                    let film=fabric+select(0u,22u,(flags&32u)!=0u);
+                    m.film=pt_film_at(record,film,bary);
+                    // Reuse the view response for lobe selection, all of
+                    // its PDF evaluations, ambient fill and transmission.
+                    if m.film.strength>0. {m.view_film=pt_film(m,dot(n,view));}
                 }
             }
         }
@@ -631,18 +768,24 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
         let node=u32(rows[hit.id].tint.w);
         let undercoat=1.-pt_coat_weight(m.coat,dot(m.coat.normal,view));
         if camera {
-            let diffuse=(1.-path_f0(m))*m.color*((1.-m.metal)*(1.-m.transmission));
+            var energy=1.-path_f0(m);
+            if PT_FILM && m.film.strength>0. {energy=vec3f(m.view_film.diffuse);}
+            var diffuse=energy*m.color*((1.-m.metal)*(1.-m.transmission));
+            if PT_SHEEN && m.sheen.strength>0. {
+                diffuse=diffuse*(1.-m.sheen.strength*m.sheen.view_albedo)+m.sheen.color*m.sheen.view_albedo;
+            }
             sum+=diffuse*pt_fill(node)*occlusion*undercoat;
         }
         var mis=1.;
         if !PT_PLAIN && previous_pdf>0. && u.path_frame.emitter_power>0. && any(emitter>vec3f(0.)) {
             mis=pt_mis(previous_pdf,pt_light_pdf(emitter,hit.t*hit.t,abs(dot(view,geom))));
         }
-        sum+=weight*(m.emission*mis*undercoat+pt_direct(m,p,geom,n,view,node,seed,(i<bounces),!camera));
+        sum+=weight*(m.emission*mis*undercoat+pt_direct(m,hit,p,geom,n,view,node,seed,(i<bounces),!camera));
         if camera && u.path_options.z>0. {
             direct=sum;
             cacheable=captured && (!PT_CLEARCOAT || m.coat.amount==0.) &&
-                (!PT_ANISOTROPY || m.brush.w==0.) && m.transmission==0. && m.metal<.18 &&
+                (!PT_ANISOTROPY || m.brush.w==0.) && (!PT_SHEEN || m.sheen.strength==0.) &&
+                (!PT_FILM || m.film.strength==0.) && m.transmission==0. && m.metal<.18 &&
                 m.roughness>.32 && dot(view,n)>.22 && dot(n,r.n)>.995;
             if cacheable && cached.w>0. {
                 // Only the indirect term may be reused. The primary ray,
@@ -657,7 +800,9 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
         var wi=vec3f(0.);
         let coat_probability=pt_coat_probability(m.coat,view);
         let top=PT_CLEARCOAT && coat_probability>0. && hash(seed+13u)<coat_probability;
-        let glossy=top || hash(seed+6u)<spec;
+        let fiber_probability=pt_sheen_probability(m.sheen);
+        let fiber=PT_SHEEN && !top && fiber_probability>0. && hash(seed+14u)<fiber_probability;
+        let glossy=top || (!fiber && hash(seed+6u)<spec);
         // Glossy reflections need a stable parallax guide even when this
         // frame's stochastic path chose the diffuse lobe.
         let polished=PT_CLEARCOAT && m.coat.amount>.25 && m.coat.roughness<m.roughness;
@@ -665,7 +810,7 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
             let mirror=intersect(p+geom*.002,reflect(-view,select(n,m.coat.normal,polished)),u.options.x,4u);
             if valid(mirror){specular_distance=mirror.t;}
         }
-        let through=!PT_OPAQUE && !glossy && hash(seed+7u)<glass;
+        let through=!PT_OPAQUE && !glossy && !fiber && hash(seed+7u)<glass;
         previous_pdf=0.;
         if glossy {
             let rough=select(m.roughness,m.coat.roughness,top);
@@ -683,9 +828,15 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
             wi=refract(-view,n,eta);
             let transmitted=dot(wi,wi)>0.5;
             if !transmitted {wi=reflect(-view,n);}
-            let f=path_fresnel(path_f0(m),dot(view,n));
+            var f=path_fresnel(path_f0(m),dot(view,n));
+            if PT_FILM && m.film.strength>0. {f=m.view_film.specular;}
             weight*=(1.-f)*select(vec3f(1.),m.color*absorption,transmitted && entering)/(1.-spec);
             if PT_CLEARCOAT {weight*=undercoat/(1.-coat_probability);}
+            if PT_SHEEN && m.sheen.strength>0. {
+                weight*=(1.-m.sheen.strength*m.sheen.view_albedo)/(1.-fiber_probability);
+            }
+        }else if fiber {
+            wi=pt_fiber_direction(n,seed+8u);
         }else{
             wi=hemisphere(n,seed+8u);
         }

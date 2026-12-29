@@ -195,7 +195,13 @@ def scene3d_targets():
         # Authored mesh upload checks share a bounded, process-wide mesh cache.
         # Keep unrelated GPU fixtures from evicting each other's warm geometry
         # between frames. An explicit --test-threads argument can override this.
-        env = {"RUST_TEST_THREADS": "2"},
+        # An unmarked view is the raster reference for color and pass-count
+        # assertions. Explicit ray views still run on the selected adapter.
+        # A separate child checks the actual automatic application policy.
+        env = {
+            "RUST_TEST_THREADS": "2",
+            "XRACK_RT_SCENE_ONLY": "1",
+        },
         data = [
             "//examples/puzzle3d:models/amber.glb",
             "//examples/puzzle3d:models/exit.bin",

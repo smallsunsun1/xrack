@@ -683,12 +683,19 @@ impl RecordList {
             .first_key_value()
             .map(|(&key, error)| (key, error.clone()));
         let nested_error = || {
-            state.nested_error.get(|| {
+            let validate = || {
                 state.nested_revision.track();
                 state.nested.borrow().iter().find_map(|(&key, row)| {
                     validator(&self.name, row).err().map(|error| (key, error))
                 })
-            })
+            };
+            // A callback result can be a temporary list. Its validator is
+            // destroyed before the consuming binding finishes evaluating.
+            if tracked {
+                state.nested_error.get(validate)
+            } else {
+                state.nested_error.get_untracked(validate)
+            }
         };
         let Some((row, error)) = failure.or_else(|| {
             if state.nested.borrow().is_empty() {
@@ -720,6 +727,40 @@ impl fmt::Debug for RecordList {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temporary_nested_validation_does_not_invalidate_the_reader() {
+        let children = RecordList::new("Leaf", vec![]);
+        let parent = RecordValue::new(
+            "Parent",
+            [("children".into(), Value::RecordList(children.clone()))].into(),
+        );
+        let validator: Rc<RecordRowValidator> = Rc::new(|_, row| {
+            let Some(Value::RecordList(list)) = row.field("children") else {
+                return Err("children".into());
+            };
+            if list.model().is_empty() {
+                Ok(())
+            } else {
+                Err("not empty".into())
+            }
+        });
+        let reader = crate::PropertyTracker::new(|| {});
+        reader.evaluate(|| {
+            let temp = RecordList::new("Parent", vec![parent.clone()]);
+            assert!(temp.validate_rows_untracked(&validator).is_ok());
+        });
+        assert!(!reader.is_dirty());
+        let live = RecordList::new("Parent", vec![parent]);
+        reader.evaluate(|| live.validate_rows(&validator).unwrap());
+        children
+            .model()
+            .push(RecordValue::new("Leaf", Default::default()));
+        assert!(reader.is_dirty());
+        assert!(live.validate_rows_untracked(&validator).is_err());
+        children.model().clear();
+        assert!(live.validate_rows_untracked(&validator).is_ok());
+    }
 
     #[test]
     fn compiled_layout_keeps_declaration_order_aliases_and_checks_untrusted_columns() {

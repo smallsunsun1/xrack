@@ -43,8 +43,14 @@ impl<'a> Inputs<'a> {
         {
             return;
         }
-        for name in node.sampled_texture_inputs() {
-            self.include(name, zoom);
+        // Slot 12 is a world grid, read at cell centers. Keep it at
+        // design density when zooming out. A color consumer of the same
+        // name can still request a higher density via include().
+        const SHADOW_GRID: usize = 12;
+        for (slot, name) in node.sampled_texture_slots().take(SLOTS).enumerate() {
+            if !name.is_empty() {
+                self.include(name, if slot == SHADOW_GRID { 1. } else { zoom });
+            }
         }
     }
     pub(super) fn merge(&mut self, other: Self) {

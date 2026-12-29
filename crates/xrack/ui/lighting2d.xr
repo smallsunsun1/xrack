@@ -6,6 +6,12 @@ export struct Light2D {
     visibility: string, shadow-strength: float, mask-origin: point2d, mask-side: length,
 }
 
+// A named map of passable cells. Lamps whose visibility names match
+// this texture trace the same grid from their individual locations.
+export struct ShadowGrid2D {
+    texture: string, origin: point2d, tile-size: vector2d, columns: int, rows: int,
+}
+
 export global Lights2D {
     pure function point(at: point2d, height: length, radius: length, tint: color, power: float) -> Light2D {
         Light2D {
@@ -39,6 +45,8 @@ export global Lights2D {
 struct LayerLightParameters {
     origin: point2d, ambient: color, surface: vector3d, emission-gain: float, exposure: float,
     lamp-count: int, use-normal: bool, use-orm: bool, use-emission: bool, green-up: bool,
+    sun: vector3d, sun-color: color, sun-intensity: float, shadow-radius: float,
+    grid-origin: point2d, grid-pitch: vector2d, grid-size: vector2d, grid-lamps: int,
     pose0: vector3d, limits0: vector3d, cone0: vector3d, tint0: color, mask0: float, region0: vector3d,
     pose1: vector3d, limits1: vector3d, cone1: vector3d, tint1: color, mask1: float, region1: vector3d,
     pose2: vector3d, limits2: vector3d, cone2: vector3d, tint2: color, mask2: float, region2: vector3d,
@@ -58,13 +66,49 @@ export component LitLayer2D inherits CustomRender {
     in property <string> emission-map;
     in property <point2d> origin;
     in property <color> ambient: #404759;
+    // Direction towards the sun in layer coordinates (+Y down, +Z towards
+    // the viewer). This light is independent of the eight positional slots.
+    in property <vector3d> sun-direction: Vector3D.new(0,-1,1);
+    in property <color> sun-color: #ffffff;
+    in property <float> sun-intensity: 0;
+    in property <length> shadow-softness: 0px;
+    private property <float> sun-length <- Math.hypot(Math.hypot(root.sun-direction.x,root.sun-direction.y),root.sun-direction.z);
+    private property <bool> sun-valid <- Math.is-finite(root.sun-intensity) && root.sun-intensity >= 0
+        && Math.is-finite(root.sun-length) && root.sun-length > 0 && root.sun-direction.z >= 0;
+    private property <bool> radius-valid <- Math.is-finite(root.shadow-softness / 1px) && root.shadow-softness >= 0px;
     in property <float> roughness: 0.7;
     in property <float> metalness: 0;
     in property <float> normal-strength: 1;
     in property <bool> normal-green-up: true;
     in property <float> emission-strength: 1;
     in property <float> exposure: 1;
+    in property <ShadowGrid2D> shadow-grid;
     in property <[Light2D]> lights;
+    private property <bool> grid-valid <- root.shadow-grid.texture == "" || (
+        root.shadow-grid.columns > 0 && root.shadow-grid.columns <= 128
+        && root.shadow-grid.rows > 0 && root.shadow-grid.rows <= 128
+        && root.shadow-grid.tile-size.x > 0px && root.shadow-grid.tile-size.y > 0px
+        && Math.is-finite(root.shadow-grid.tile-size.x / 1px) && Math.is-finite(root.shadow-grid.tile-size.y / 1px)
+        && Math.is-finite(root.shadow-grid.origin.x / 1px) && Math.is-finite(root.shadow-grid.origin.y / 1px));
+
+    private pure function grid-lamps() -> int {
+        if root.shadow-grid.texture == "" || !root.grid-valid { return 0; }
+        let mut bits = 0;
+        let mut bit = 1;
+        for light[i] in root.lights {
+            if i >= 8 { return bits; }
+            if light.visibility == root.shadow-grid.texture && light.shadow-strength > 0 {
+                bits += bit;
+            }
+            bit += bit;
+        }
+        bits
+    }
+    private property <int> selected-grid <- root.grid-lamps();
+
+    private pure function mask-name(light: Light2D) -> string {
+        light.visibility == root.shadow-grid.texture ? "" : light.visibility
+    }
     out property <int> light-count <- Math.min(Model.count(root.lights), 8);
     out property <bool> overflow <- Model.count(root.lights) > root.light-count;
     out property <bool> valid <- root.check-inputs();
@@ -79,7 +123,7 @@ export component LitLayer2D inherits CustomRender {
     private property <Light2D> lamp7 <- root.checked(7);
 
     private pure function check-inputs() -> bool {
-        if root.albedo-map == "" || root.overflow
+        if root.albedo-map == "" || root.overflow || !root.sun-valid || !root.radius-valid || !root.grid-valid
             || !Math.is-finite(root.origin.x / 1px) || !Math.is-finite(root.origin.y / 1px)
             || !Math.is-finite(root.roughness) || !Math.is-finite(root.metalness)
             || !Math.is-finite(root.normal-strength) || !Math.is-finite(root.emission-strength)
@@ -129,16 +173,28 @@ export component LitLayer2D inherits CustomRender {
     // disable their own light instead of contaminating the other lights.
     private pure function checked(index: int) -> Light2D {
         let light = Model.at(root.lights, index, root.missing);
-        root.check-light(light) ? light : root.missing
+        root.check-light(light) && (root.grid-valid || root.shadow-grid.texture != light.visibility)
+            ? light : root.missing
     }
 
     renderer: "xrack.lit-layer-2d";
     texture-inputs <- [
         root.albedo-map, root.normal-map, root.orm-map, root.emission-map,
-        root.lamp0.visibility, root.lamp1.visibility, root.lamp2.visibility, root.lamp3.visibility, root.lamp4.visibility, root.lamp5.visibility, root.lamp6.visibility, root.lamp7.visibility,
+        root.mask-name(root.lamp0), root.mask-name(root.lamp1), root.mask-name(root.lamp2), root.mask-name(root.lamp3),
+        root.mask-name(root.lamp4), root.mask-name(root.lamp5), root.mask-name(root.lamp6), root.mask-name(root.lamp7),
+        root.selected-grid != 0 ? root.shadow-grid.texture : "",
     ];
     shader-uniforms <- LayerLightParameters {
         origin: root.origin, ambient: root.ambient,
+        sun: root.sun-valid ? Vector3D.new(root.sun-direction.x / root.sun-length,root.sun-direction.y / root.sun-length,
+            root.sun-direction.z / root.sun-length) : Vector3D.new(0,0,1),
+        sun-color: root.sun-color, sun-intensity: root.sun-valid ? root.sun-intensity : 0,
+        shadow-radius: root.radius-valid ? root.shadow-softness / 1px : 0,
+        grid-lamps: root.selected-grid,
+        grid-origin: root.selected-grid != 0 ? root.shadow-grid.origin : Point2D.new(0px,0px),
+        grid-pitch: root.selected-grid != 0 ? root.shadow-grid.tile-size : Vector2D.new(1px,1px),
+        grid-size: root.selected-grid != 0
+            ? Vector2D.new(root.shadow-grid.columns * 1px,root.shadow-grid.rows * 1px) : Vector2D.new(1px,1px),
         surface: Vector3D.new(Math.clamp(root.roughness, 0.0, 1.0), Math.clamp(root.metalness, 0.0, 1.0), Math.max(0.0, root.normal-strength)),
         exposure: Math.max(root.exposure, 0.0), emission-gain: Math.max(root.emission-strength, 0.0),
         lamp-count: root.light-count, use-normal: root.normal-map != "", use-orm: root.orm-map != "",

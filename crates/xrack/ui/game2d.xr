@@ -1539,6 +1539,7 @@ struct ParticleBirth2D {
     acceleration: vector2d, start-size: length, end-size: length, tint: color,
 }
 
+struct ParticlePath2D { spacing: length, teleport: length, inheritance: float }
 struct ParticleWindow {
     at: point2d,
     style: ParticleStyle2D,
@@ -1570,6 +1571,14 @@ export component ParticleEmitter2D inherits Rectangle {
     in property <float> rate: 0;
     in property <point2d> origin;
     in property <ParticleStyle2D> continuous-style;
+    // Use a path for time births when requested or when a spatial interval
+    // or a velocity contribution is active. Zero values preserve point emission.
+    in property <length> distance-step: 0px;
+    in property <length> teleport-limit: 0px;
+    in property <float> inherit-velocity: 0;
+    in property <bool> interpolate-origin: false;
+    private property <bool> path-mode <- root.interpolate-origin || root.distance-step > 0px
+        || root.inherit-velocity > 0;
 
     // Optional live appearance. Motion, expiry and random choices belong to the birth.
     in property <[ParticleKey2D]> curve;
@@ -1617,7 +1626,10 @@ export component ParticleEmitter2D inherits Rectangle {
         && root.valid-effect(root.origin, root.continuous-style) && Math.is-finite(root.rate)
         ? Math.clamp(root.rate, 0, 4096) : 0;
     out property <int> particle-count <- Model.count(root.particles);
-    out property <bool> active <- root.particle-count > 0 || root.emission-rate > 0;
+    private property <bool> distance-active <- root.emitting && root.limit > 0
+        && root.distance-step > 0px && Math.is-finite(root.distance-step / 1px)
+        && root.valid-effect(root.origin,root.continuous-style);
+    out property <bool> active <- root.particle-count > 0 || root.emission-rate > 0 || root.distance-active;
 
     public pure function valid-effect(at: point2d, style: ParticleStyle2D) -> bool {
         Native.valid-particles(at, style)
@@ -1632,7 +1644,12 @@ export component ParticleEmitter2D inherits Rectangle {
     }
 
     private function update(window: ParticleWindow, seconds: float, advance: bool) {
-        let delta = Native.emit-particles(ParticleCommand { advance: advance, seconds: seconds, window: window }, root.empty-change);
+        root.publish(Native.emit-particles(ParticleCommand {
+            advance: advance, seconds: seconds, window: window,
+        }, root.empty-change));
+    }
+
+    private function publish(delta: ParticleChange) {
         root.time = delta.time;
         for index in delta.removed { Model.remove(root.particles, index); }
         for particle in delta.born { Model.append(root.particles, particle); }
@@ -1649,8 +1666,33 @@ export component ParticleEmitter2D inherits Rectangle {
 
     signal drained();
 
+    public function reanchor(at: point2d) -> bool { Native.reanchor-particles(at) }
+
+    // Use explicit positions when input and simulation run on different clocks.
+    public function advance-to(at: point2d, seconds: float) {
+        if seconds > 0 && Math.is-finite(root.time + seconds) && Math.is-finite(at.x / 1px)
+            && Math.is-finite(at.y / 1px) {
+            let before = root.particle-count;
+            let window = ParticleWindow { at: at, style: root.continuous-style, count: 0,
+                rate: root.emitting ? root.rate : 0, tail: 0, seed: root.seed, limit: root.limit };
+            if root.emitting {
+                root.publish(Native.trace-particles(
+                    ParticleCommand { advance: true, seconds: seconds, window: window },
+                    ParticlePath2D { spacing: root.distance-step,
+                        teleport: root.teleport-limit, inheritance: root.inherit-velocity },
+                    root.empty-change));
+            } else {
+                // A stopped simulation breaks the path, even if no rows remain.
+                root.update(window,seconds,true);
+            }
+            if before > 0 && !root.active { root.drained.emit(); }
+        }
+    }
+
     public function advance(seconds: float) {
-        if seconds > 0 && Math.is-finite(root.time + seconds) && root.active {
+        if root.path-mode {
+            root.advance-to(root.origin,seconds);
+        } else if seconds > 0 && Math.is-finite(root.time + seconds) && root.active {
             let before = root.particle-count;
             root.update(ParticleWindow { at: root.origin, style: root.continuous-style, count: 0,
                 rate: root.emission-rate, tail: 0, seed: root.seed, limit: root.limit }, seconds, true);
@@ -1668,6 +1710,14 @@ export component ParticleEmitter2D inherits Rectangle {
     clock := FrameAnimation {
         running <- root.auto-clock && root.active;
         triggered(delta, elapsed, tick) => { root.advance(delta); }
+    }
+
+    public pure function position-at(index: int) -> point2d {
+        if index < 0 || index >= root.particle-count { return Point2D.new(0px,0px); }
+        let row = Model.at(root.particles,index,root.missing);
+        let dt = root.age(row);
+        Point2D.new(row.position.x + (row.velocity.x + row.acceleration.x * (0.5 * dt)) * dt,
+            row.position.y + (row.velocity.y + row.acceleration.y * (0.5 * dt)) * dt)
     }
 
     public pure function age(particle: ParticleBirth2D) -> float {

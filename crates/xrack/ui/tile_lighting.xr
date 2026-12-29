@@ -9,6 +9,39 @@ export component TileLight2D inherits Rectangle {
     in property <point2d> center;
     in property <length> radius: 96px;
     in property <float> strength: 1;
+    // A shared occupancy map is independent of light motion. Four logical
+    // pixels per cell leave room for texture filtering and fractional DPI.
+    out property <int> grid-rows <- root.map-columns > 0 && root.map-columns <= 128
+        && Model.count(root.tiles) % root.map-columns == 0
+        && Model.count(root.tiles) <= root.map-columns * 128
+        ? Math.floor(Model.count(root.tiles) / root.map-columns) : 0;
+    out property <length> grid-width <- root.grid-rows > 0 ? root.map-columns * 4px : 0px;
+    out property <length> grid-height <- root.grid-rows * 4px;
+    out property <[CanvasCommand]> grid-mask <- root.open-cells();
+
+    private pure function solid(tile: int) -> bool {
+        for id in root.blocking { if tile == id { return true; } }
+        false
+    }
+
+    private pure function open-cells() -> [CanvasCommand] {
+        let mut spans: [CanvasCommand] = [];
+        if root.grid-rows == 0 { return spans; }
+        let mut run = 0;
+        for tile[i] in root.tiles {
+            let x = i % root.map-columns;
+            let opaque = root.solid(tile);
+            if !opaque { run += 1; }
+            if run > 0 && (opaque || x == root.map-columns - 1) {
+                let end = opaque ? x : x + 1;
+                Model.append(spans,Canvas2D.rectangle((end - run) * 4px,
+                    Math.floor(i / root.map-columns) * 4px,run * 4px,4px,#ffffff));
+                run = 0;
+            }
+        }
+        spans
+    }
+
     // Quantize the capture origin only. Keep the light and visibility
     // polygon continuous as the parent moves between pixels.
     in property <length> mask-grid: 0px;

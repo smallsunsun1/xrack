@@ -1208,7 +1208,7 @@ impl<T: Clone> Property<T> {
     /// Evaluate a binding without caching a failed result.
     #[doc(hidden)]
     pub fn try_get<E>(&self, default: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
-        self.try_get_with(|| match &self.binding {
+        self.try_get_with(true, || match &self.binding {
             Some(binding) => Ok(binding()),
             None => default(),
         })
@@ -1276,12 +1276,28 @@ impl<T: Clone> Property<T> {
         Some(value)
     }
 
-    fn try_get_with<E>(&self, read: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
+    /// Validate a by-value snapshot without making its consumer depend
+    /// on the lifetime of this cache. The cache still tracks its own inputs.
+    pub(crate) fn get_untracked(&self, default: impl FnOnce() -> T) -> T {
+        self.try_get_with(false, || {
+            Ok::<_, std::convert::Infallible>(match &self.binding {
+                Some(binding) => binding(),
+                None => default(),
+            })
+        })
+        .unwrap_or_else(|error| match error {})
+    }
+
+    fn try_get_with<E>(&self, track: bool, read: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
         assert!(
             !self.dependency.evaluating.get(),
             "cyclic property evaluation"
         );
-        let mode = self.dependency.track();
+        let mode = if track {
+            self.dependency.track()
+        } else {
+            ReadMode::Normal
+        };
         match &*self.value.borrow() {
             Stored::Explicit(value) => {
                 if let Some(name) = self.dependency.label.get() {
@@ -1344,7 +1360,7 @@ impl<T: Clone> Property<T> {
 
 impl<T: Clone, E: Clone> Property<Result<T, E>> {
     fn get_result(&self, default: impl FnOnce() -> Result<T, E>) -> Result<T, E> {
-        self.try_get_with(|| {
+        self.try_get_with(true, || {
             match &self.binding {
                 Some(binding) => binding(),
                 None => default(),

@@ -21,6 +21,7 @@ pub(super) struct Display<'a> {
 }
 
 pub(super) struct RayScene<'a> {
+    pub node: &'a Node,
     pub path: &'a [usize],
     pub model: Option<&'a SceneModel>,
     pub objects: &'a Arc<[SceneObject]>,
@@ -186,6 +187,8 @@ impl Display<'_> {
             ctx.device,
             ctx.encoder,
             ray::Inputs {
+                node: source.node,
+                owner: self.owner,
                 queue,
                 surface: self.surface.filter(|_| source.ray_surface).map(|s| &s.view),
                 material: self.surface.and_then(|s| s.material.as_ref()),
@@ -217,14 +220,15 @@ impl Display<'_> {
                 0,
             );
         }
-        let (hits, reset) = result?;
+        let traced = result?;
         let surface = self.surface?;
         let [view, projection, _] = matrices?;
         Some(upscaler::RayGuides {
-            reset,
+            reset: traced.reset,
+            light_motion: traced.light_motion,
             base: surface.material.as_ref()?[0].clone(),
             normals: surface.view.clone(),
-            hits,
+            hits: traced.hits,
             view,
             projection,
         })
@@ -250,7 +254,7 @@ impl Display<'_> {
             });
             let jitter = plan.offset;
             let reconstruction_marker = crate::feature_profile::begin("temporal-reconstruction");
-            let used = renderer.reconstruction.resolve(
+            let (used, corrected) = renderer.reconstruction.resolve(
                 &mut GpuPaintContext {
                     target: linear.as_ref().unwrap_or(ctx.target),
                     format: if linear.is_some() {
@@ -280,6 +284,7 @@ impl Display<'_> {
                 );
             }
             renderer.stats.dlss_rr_frames += u64::from(renderer.reconstruction.used_rr());
+            renderer.stats.dlss_rr_highlight_frames += u64::from(corrected);
             renderer.stats.dlss_frames += u64::from(renderer.reconstruction.used_dlss());
             renderer.stats.reconstructed_frames += 1;
             renderer.stats.history_frames += u64::from(used);
@@ -391,6 +396,7 @@ impl Completed {
                 ctx,
                 queue,
                 display::RayScene {
+                    node: source.node,
                     path: frame.path,
                     model: model.map(Arc::as_ref),
                     objects,

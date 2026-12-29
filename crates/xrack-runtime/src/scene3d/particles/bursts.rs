@@ -132,7 +132,7 @@ impl ParticleBurst {
             latest: u64::from(latest),
             youngest_age,
             interval,
-            origin: Some(self.time),
+            origin: BirthOrigin::Burst(self.time),
             seed_salt: self.seed_salt,
             frame: self.frame,
         })
@@ -219,13 +219,21 @@ impl ParticleBurstSchedule {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum BirthOrigin {
+    Rate,
+    Burst(f64),
+    /// First emission in a run on one local track cycle, including its last pose.
+    Distance(f64),
+}
+
 /// A suffix of live particles from one stream or scheduled event.
 pub(crate) struct BirthSpan {
     pub(crate) count: u32,
     pub(crate) latest: u64,
     pub(crate) youngest_age: f64,
     pub(crate) interval: f64,
-    pub(crate) origin: Option<f64>,
+    pub(crate) origin: BirthOrigin,
     pub(crate) seed_salt: u32,
     pub(crate) frame: Option<[[f32; 4]; 3]>,
 }
@@ -250,7 +258,7 @@ impl BirthSpan {
             latest: latest as u64,
             youngest_age,
             interval,
-            origin: None,
+            origin: BirthOrigin::Rate,
             seed_salt: 0,
             frame: None,
         })

@@ -91,6 +91,7 @@ pub(super) struct Upscaler {
 
 pub(super) struct RayGuides {
     pub reset: bool,
+    pub light_motion: f32,
     pub normals: wgpu::TextureView,
     pub base: wgpu::TextureView,
     pub hits: wgpu::TextureView,

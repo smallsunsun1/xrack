@@ -154,6 +154,23 @@ impl<'a> MemberContext<'a, '_> {
             owner,
             ..
         } = self;
+        if kind == "ParticleEmitter3D"
+            && matches!(b.name.as_str(), "emission-track" | "emission-animation")
+        {
+            let value = expression(&b.value, scope, owner)?;
+            if b.name == "emission-track" {
+                validate_birth_keys(value.ty.clone(), value.span, scope)?;
+            } else {
+                validate_birth_animation(value.ty.clone(), value.span, scope)?;
+            }
+            lowered.push(LoweredMember::Binding(ir::Binding {
+                initial: b.initial,
+                name: b.name.clone(),
+                value,
+                span: b.span,
+            }));
+            return Ok(true);
+        }
         if kind == "Model3D"
             && matches!(
                 b.name.as_str(),
@@ -555,74 +572,82 @@ fn validate_emitters(value: &ir::Expr, scope: &Scope<'_>) -> Result<()> {
     if let Type::RecordList(emitter) = &value.ty
         && let Some(track) = record_field_type(&scope.records, emitter, "emission-track")
     {
-        let keys = match track {
-            Type::RecordList(name) => scope
-                .records
-                .get(name.as_ref())
-                .filter(|schema| schema.variants.is_empty()),
-            _ => None,
-        };
-        let Some(keys) = keys else {
-            return fail(
-                value.span,
-                "3D emission-track requires a list of keyframe records",
-            );
-        };
-        for (name, expected) in builtins::SCENE_PARTICLE_EMISSION_KEY_FIELDS {
-            let field = keys.fields.iter().find(|field| field.name == *name);
-            if (*name != "orientation" || field.is_some())
-                && field.map(|field| &field.ty) != Some(expected)
-            {
-                return fail(
-                    value.span,
-                    format!(
-                        "3D emission-track requires a {} field named `{name}`",
-                        expected.name()
-                    ),
-                );
-            }
-        }
+        validate_birth_keys(track, value.span, scope)?;
     }
     if let Type::RecordList(emitter) = &value.ty
         && let Some(animation) = record_field_type(&scope.records, emitter, "emission-animation")
     {
-        let schema = match animation {
-            Type::Record(name) => scope
-                .records
-                .get(name.as_ref())
-                .filter(|schema| schema.variants.is_empty()),
-            _ => None,
-        };
-        let Some(schema) = schema else {
-            return fail(value.span, "3D emission-animation requires a record");
-        };
-        if !schema
-            .fields
-            .iter()
-            .any(|field| matches!(field.name.as_str(), "mesh" | "mesh-asset"))
+        validate_birth_animation(animation, value.span, scope)?;
+    }
+    Ok(())
+}
+
+fn validate_birth_keys(track: Type, span: ast::Span, scope: &Scope<'_>) -> Result<()> {
+    let keys = match track {
+        Type::RecordList(name) => scope
+            .records
+            .get(name.as_ref())
+            .filter(|schema| schema.variants.is_empty()),
+        _ => None,
+    };
+    let Some(keys) = keys else {
+        return fail(
+            span,
+            "3D emission-track requires a list of keyframe records",
+        );
+    };
+    for (name, expected) in builtins::SCENE_PARTICLE_EMISSION_KEY_FIELDS {
+        let field = keys.fields.iter().find(|field| field.name == *name);
+        if (*name != "orientation" || field.is_some())
+            && field.map(|field| &field.ty) != Some(expected)
         {
             return fail(
-                value.span,
-                "3D emission-animation requires mesh or mesh-asset",
+                span,
+                format!(
+                    "3D emission-track requires a {} field named `{name}`",
+                    expected.name()
+                ),
             );
-        }
-        for (name, expected) in builtins::SCENE_PARTICLE_EMISSION_ANIMATION_FIELDS {
-            let field = schema.fields.iter().find(|field| field.name == *name);
-            if (matches!(*name, "node" | "clip") || field.is_some())
-                && field.map(|field| &field.ty) != Some(expected)
-            {
-                return fail(
-                    value.span,
-                    format!(
-                        "3D emission-animation requires a {} field named `{name}`",
-                        expected.name()
-                    ),
-                );
-            }
         }
     }
     Ok(())
 }
+
+fn validate_birth_animation(animation: Type, span: ast::Span, scope: &Scope<'_>) -> Result<()> {
+    let schema = match animation {
+        Type::Record(name) => scope
+            .records
+            .get(name.as_ref())
+            .filter(|schema| schema.variants.is_empty()),
+        _ => None,
+    };
+    let Some(schema) = schema else {
+        return fail(span, "3D emission-animation requires a record");
+    };
+    if !schema
+        .fields
+        .iter()
+        .any(|field| matches!(field.name.as_str(), "mesh" | "mesh-asset"))
+    {
+        return fail(span, "3D emission-animation requires mesh or mesh-asset");
+    }
+    for (name, expected) in builtins::SCENE_PARTICLE_EMISSION_ANIMATION_FIELDS {
+        let field = schema.fields.iter().find(|field| field.name == *name);
+        if (matches!(*name, "node" | "clip") || field.is_some())
+            && field.map(|field| &field.ty) != Some(expected)
+        {
+            return fail(
+                span,
+                format!(
+                    "3D emission-animation requires a {} field named `{name}`",
+                    expected.name()
+                ),
+            );
+        }
+    }
+    Ok(())
+}
+
 fn validate_captures(value: &ir::Expr, scope: &Scope<'_>) -> Result<()> {
     validate_scene_records(
         value,

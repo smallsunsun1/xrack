@@ -1409,7 +1409,11 @@ Run `bazel run //examples/beacon-relay:play_signal_works`, or open an example in
 
 #### 2D game particles
 
-Import `ParticleEmitter2D` and `ParticleStyle2D` from `xrack/ui/game2d.xr`. The launcher is assigned an impact area, calling `burst(at, style)` to generate `amount` particles in its local coordinates. Use `emitting`, `origin`, number of particles per second `rate` and `continuous-style` for successive launches. The number of particles in the continuous pattern is determined by `rate`. The colour, velocity, acceleration and lifetime of each particle is recorded at the time of launch, and the particles continue to use their original parameters.
+Import `ParticleEmitter2D` and `ParticleStyle2D` from `xrack/ui/game2d.xr`.
+Call `burst(at, style)` to create `amount` particles at a local position.
+For continuous emission set `emitting`, `origin`, `rate` and
+`continuous-style`. The emitter stores the color, velocity, acceleration
+and lifetime at birth, so changing the style only affects new particles.
 
 ```xr
 import { ParticleEmitter2D, ParticleStyle2D } from "xrack/ui/game2d.xr";
@@ -1424,9 +1428,56 @@ effects.burst(feet, ParticleStyle2D {
 });
 ```
 
-`direction` and `spread` are expressed in degrees, 0 to the right, 90 to the bottom. Speed is pixels per second, acceleration is pixels per second square. `lifetime` In seconds, `lifetime-variation` is the random reduction in the length of life. The particle is plugged in between `start-size` and `end-size` and fades out to transparency. `capacity` Default 128, range 0 to 512, phase out the earliest-born particles when exceeded.
+Angles are in degrees, with 0 pointing right and 90 down. Speed uses
+logical pixels per second and acceleration uses logical pixels per second
+squared. `lifetime` is in seconds. `lifetime-variation` randomizes the
+reduction in lifetime. Size interpolates between `start-size` and
+`end-size`. `capacity` defaults to 128 and clamps to 0–512. When full,
+the emitter removes the oldest particles first.
 
-The default is driven by frame clock. After binding `auto-clock: false`, you can call `effects.advance(delta)` in `GameClock.step`. `reset()` Empty particles and reset time and random sequences. `active` indicates that the particles are still being launched or are alive and are activated when the last batch of particles disappears after the suspension `drained()`. Ledge Hop sends dust and sparks when the role is landed and when the beacon arrives, with a single launcher for both effects. [Example:](../examples/beacon-relay/ledge-hop.xr) · [Module Source](../crates/xrack/ui/game2d.xr)
+The frame clock drives the emitter by default. Set `auto-clock: false`
+to call `effects.advance(delta)` from `GameClock.step`. `active` stays
+true while the emitter can produce particles or has live particles.
+`drained()` fires when a stopped emitter loses its last particle.
+[Ledge Hop](../examples/beacon-relay/ledge-hop.xr) reuses one emitter
+for dust and sparks.
+
+#### Emitting along a path
+
+Set `emitting` and supply a valid `continuous-style`. Use `distance-step` for
+a birth every few logical pixels, `rate` for births per second, or both.
+The emitter places each birth at the point reached at its birth time.
+Fractional distances carry around corners. `interpolate-origin: true`
+enables the same interpolation for purely timed effects. With these
+options off, `advance` keeps the original point emitter behavior.
+
+```xr
+trail := ParticleEmitter2D {
+    auto-clock: false; emitting: true; capacity: 48; seed: 732;
+    distance-step: 5px; teleport-limit: 22px; inherit-velocity: 0.08;
+    continuous-style: ParticleStyle2D {
+        amount: 1, lifetime: 0.35, lifetime-variation: 0.32, direction: -90, spread: 100,
+        speed-min: 5px, speed-max: 29px, acceleration: Vector2D.new(0px,-24px),
+        start-size: 7px, end-size: 1px, tint: #fff5b3,
+    };
+}
+```
+
+Call `trail.reanchor(start)` once, then `trail.advance-to(position, dt)`
+each simulation tick. Alternatively, bind `origin` and use `advance(dt)`
+or the frame clock. Use one clock per emitter. The first position after
+a reset establishes the start of the path. `inherit-velocity` adds a
+fraction of the segment velocity, clamped to 0–1. A segment longer than a
+positive `teleport-limit` emits only timed births at its destination with
+no inherited velocity. A stopped step breaks the path. After a pause
+without steps, reanchor before resuming to discard any skipped movement.
+
+`reanchor` keeps existing particles and the seeded sequence. `reset()`
+clears both. `position-at(i)` samples the center of a live particle,
+oldest first, and returns the origin (0, 0) for an invalid index.
+The capacity bounds the number of new rows processed in one update.
+Skipped births still advance the sequence. See the moving lantern in
+[Lantern Relay](../examples/beacon-relay/lantern-relay.xr).
 
 #### Particle curves and sprite sheets
 
@@ -1621,6 +1672,24 @@ contacts := AnimationSync {
 #### 2D skeletons and masked animation
 
 Set `Skeleton2D.target-motion` to a second list of `BoneKey2D` and bind `target-phase` to `contacts.target-phase`. The default `-1` follows `phase`. Animate `cross-fade` from 0 to 1 to mix offsets and shortest-arc rotations before the masked or additive overlay and IK. An unkeyed destination joint returns to its bind pose. With a zero weight the second track stays lazy. [Lamplighter](../examples/beacon-relay/lamplighter.xr) keeps the lamp arm independent during the transition.
+
+For an interruptible transition, call `rig.step-motion(dt, duration)`
+once per simulation tick after setting the incoming motion and phase.
+Use a positive duration in seconds on the cut and zero on normal ticks.
+The first sample records the pose. A cut preserves the displayed pose,
+then estimates the incoming velocity from its next sample. A quintic
+correction matches outgoing local velocities and decays to zero by the
+end of the transition. Rotations take the short arc across ±180 degrees.
+Changing tracks mid-transition captures the currently corrected pose
+and velocity. The old clip can stop immediately.
+
+`inertializing` reports an active correction. A change to the bind skeleton
+starts fresh. Call `reset-motion()` after seeking or teleporting. Invalid
+samples, nonpositive or nonfinite time steps and invalid durations return
+`false` without advancing history. Action masks and IK still run after
+the locomotion blend. Rigs that never call `step-motion` stay lazy.
+[Lamplighter](../examples/beacon-relay/lamplighter.xr) uses this for
+takeoff, descent and landing without moving the collision body.
 
 Import `Bone2D`, `BoneKey2D`, `Joint2D` and `Skeleton2D` from `xrack/ui/skeleton2d.xr`. In [the runner rig](../examples/beacon-relay/runner-rig.xr) the helmet, scarf, arms and boots are ordinary 2D items attached to a pose. The data and transforms work without a 3D view.
 
@@ -2492,6 +2561,20 @@ to follow the host device policy. A process-wide `XRACK_RAY_TRACING=off`
 disables ray work even for opted-in views. See [lighting ownership, hardware
 requirements and limits](ray-tracing.md).
 
+For a static product viewer, set `path-accumulation-frames: 64;` on
+`SceneView3D` and run with `XRACK_RT_MODE=path`. The renderer requests
+additional draws until it reaches the target, including the first
+draw. The default is 1 and the range is 1–256. A changed view can
+restart refinement. Extra redraws require temporal denoising.
+Up to four path-traced views can converge independently. Each has its
+own sample count and history. Additional queue, map and history data
+can occupy up to 256 MiB in total. Views that exceed the retention
+budget still draw but do not schedule extra frames. Headless hosts can use
+`Renderer::needs_redraw()` to decide whether to present another sample.
+[Surface study](../examples/puzzle3d/material_layers.xr) demonstrates
+it. Each draw still traces one path per pixel. The setting does not
+force multiple samples inside a gameplay frame.
+
 [3D Site Introduction and Runable Example](scene3d.md)
 
 `SceneView3D` is a 3D viewer participating in a normal 2D layout. `model` The list of records received. You can give any name to the record and add an application field, and the compiler will check the drawing and pick up the common field.
@@ -3206,6 +3289,33 @@ Call `motion.between(from, to)` with times in seconds. The result contains `vali
 By default the component extracts XZ motion and preserves animated Y on the visual root. Set `horizontal-only: false` to extract translation along all three axes. Apply your actor's scale and orientation to convert displacement to world space. Feed the movement to the collision controller and use the resulting position for the rendered actor. Bind `Model3D.animation-time` to the sample's `time` and `animation-node-overrides` to `motion.in-place(sample)` to remove the extracted translation from the animated pose.
 
 Enable `extract-yaw` to extract yaw around +Y from a top-level root with a right-handed basis. The sample's `rotation` is the actor-local rotation for the interval. In this mode, `displacement` is expressed in the departing root's heading frame. Rotate it by the actor's current world orientation before sweeping for collisions, then apply the sampled turn with `Quaternion3D.compose(sample.rotation, current-orientation)`. The sampler composes each loop's rotation and translation as a rigid transform. Use `motion.in-place-pose(sample)` to retain pitch, roll and scale on the visual root.
+
+For an interaction that must reach a particular spot, import
+`RootMotionWarp3D` from the same module. Keep the goal fixed in the
+actor's local frame at the start of the window. For example, the
+following step aims 1.6 scene units forward and turns 30 degrees.
+
+```xr
+let goal = RootMotionWarp3D {
+    start: 0.2, end: 0.7, target: Vector3D.new(0,0,-1.6), yaw: 30,
+};
+let delta = motion.warped-between(previous-time,current-time,goal);
+```
+
+Use unwrapped clip seconds, including when crossing loops. The window
+must have positive duration and fit inside a nonlooping clip. The
+heading change takes the shortest yaw arc. `horizontal-only` ignores
+the target's vertical component. Feed each valid delta to the same
+collision sweep and apply the turn once. An obstacle can still stop
+the actor short. The sampler corrects the trajectory about its natural
+endpoint, so steps can be split, reversed or extended past either
+boundary. The ordinary in-place translation and pose fields survive.
+[RootTurnProbe](../examples/relay-outpost/animation-graph-probe.xr)
+shows the call on a turning clip. Use
+`bazel run //examples/puzzle3d:play_animation_cues -- --dock` to compare
+the raw end pose and either target interactively. Switch **Motion warp**
+at a fixed time. **Switch pad** changes the target for the entire clip,
+including the emitter trajectory.
 
 Open [Root Motion Relay](../examples/relay-outpost/animation-relay.xr) in Live Preview and choose `RootMotionRelay`. Play or step through a loop to see the same stride applied to a 2D tile sweep and a 3D capsule. Both actors stop at a wall while the requested displacement keeps accumulating. Reverse playback moves both actors away from the wall. The native runner is `bazel run //examples/relay-outpost:play_animation_relay -- --root-motion`.
 
@@ -7906,6 +8016,67 @@ The light and collision map share one coordinate system. Only the mask's
 drawing origin changes. [Lantern Hall](../examples/beacon-relay/lantern-room.xr)
 demonstrates both forms.
 
+For directional light, set `sun-intensity` to a positive value and
+choose `sun-color`. `sun-direction` points **toward** the light. Positive
+Y is down and positive Z points out of the layer. A valid direction has
+nonnegative Z and nonzero length. The shader uses the same normal,
+roughness and metal response as the local lamps. The sun has no distance
+falloff, uses no positional slot and does not read local shadow masks.
+
+Set `shadow-softness` to the sampling radius in logical pixels. A positive
+radius uses nine samples around the receiver, for either a whole layer or
+a moving mask. Samples outside a mask have zero visibility. A zero radius
+keeps the original single lookup for image masks. The grid path below
+covers a hard edge with four subpixel samples.
+
+#### Shared tile shadows
+
+For moving point and spot lights in a tile map, supply a `ShadowGrid2D`.
+Every lamp that names the grid texture with `Lights2D.masked` traces the
+same map from its own position. Other lamps can still sample independent
+masks. Editing a tile updates the grid. Moving a lamp or changing its
+radius only changes light parameters.
+
+```xr
+import { Canvas } from "xrack/ui/canvas.xr";
+import { TileLight2D } from "xrack/ui/tile_lighting.xr";
+import { LitLayer2D, Lights2D, ShadowGrid2D } from "xrack/ui/lighting2d.xr";
+
+walls := TileLight2D {
+    tiles <- root.tiles; map-columns: 30; blocking: [1];
+    tile-width: 32px; tile-height: 32px;
+}
+Canvas {
+    canvas-width <- walls.grid-width; canvas-height <- walls.grid-height;
+    commands <- walls.grid-mask;
+    output-texture: "passable"; output-texture-only: true;
+}
+LitLayer2D {
+    width: 960px; height: 448px; albedo-map: "paint";
+    shadow-grid <- ShadowGrid2D {
+        texture: "passable", origin: Point2D.new(0px,0px),
+        tile-size: Vector2D.new(32px,32px), columns: 30, rows: walls.grid-rows,
+    };
+    shadow-softness: 3px;
+    lights <- [
+        Lights2D.masked(Lights2D.point(root.lamp,40px,190px,#ffd18a,2), "passable", 0.95)
+    ];
+}
+```
+
+The grid must be rectangular with 1–128 rows and columns. `grid-mask`
+paints horizontal runs of open cells at four logical pixels per cell.
+An empty grid, a partial row or an oversized map gives zero `grid-rows`.
+An equivalent custom texture needs at least one texel per cell and
+alpha ≥ 0.5 at open cell centers. An absent or undersized texture blocks
+all rays at the chosen shadow strength. Cells outside the grid are
+blocked. The shader tests both neighbors on a diagonal crossing and
+supports rectangular cells and translated origins. The grid takes
+priority over mask-region settings for lights naming that texture.
+Check `LitLayer2D.valid` when changing dimensions or supplying new inputs.
+A blank grid texture name disables this mode. Larger worlds can use
+individual local visibility masks or publish a window of nearby cells.
+
 The renderer fits up to 16 named 2D material inputs per window into a
 separate texture budget. The default ceiling is 160 MiB on discrete GPUs,
 96 MiB on integrated GPUs and 32 MiB on mobile, web and other adapters.
@@ -9038,19 +9209,84 @@ The launcher can add `parent: string` the name of the visible row in the viewer 
 
 When bound, the local space at which the hanger is used is the birth point, launch shape, target, velocity and gravity. GPU transforms the entire trajectory into world space at its current hang-up position, with the application of a world space influencer. Particles and dragtails already follow the attached point, allowing for a definite call time. The size of the particle and the rotation of the model itself are still set independently by the launcher. The hanged dots are updated with the glTF animation mixed, stacked and physical position, and the main view, capture and model particle shadows are repeated with the same sceneal posture. [Example of animated-pointed particles](../examples/puzzle3d/animation_blend.xr)
 
-The launcher may also declare `emission-track: [EmissionKey]` that it will read the position of the world at the time of birth of each particle. Key frames `time: float` and `position: point3d` are filled and can be added `orientation: quaternion3d` and be rotated in units when omitted. Time in relative `start-time` seconds, non-negative and strictly incremental. Position Linear interpolation value, which is inserted in the direction of the shortest four-digit arc, and uses the end point when out of range.
+#### World-space birth tracks
 
-Continuous particles and explosive particles are sampled at the respective launch time. The key frame rotation is applied to local launch deflection, velocity and gravity, and the particles that have been released continue to move along the world space trajectory. A direct jump to a time or call back can recreate the same frame. The non-empty orbit provides the full birth position, and the empty list follows the original launcher position and hanger. Each orbit contains up to 4096 key frames. Invalid orbit will disable the corresponding launcher.
+Bind `emission-track` on a `ParticleEmitter3D` or supply the same field
+on an emitter record. A track gives sprites, ribbons and mesh particles
+the emitter's transform at birth. Released particles keep their own
+trajectories when the emitter moves. A track takes precedence over a
+parent attachment. With a track, `position` is a local offset
+rotated by the pose at the time of birth. Both record emitters and
+spatial children can share a single track across multiple nozzles.
+A burst with its own world placement takes precedence over the track.
 
-The launcher `emission-loop: true` can be used to recycle handwritten or glTF baked orbits. The cycle is the relative time of the last key frame and the whole point of the cycle is re-sampled from the first gesture. When the whole point of the cycle is played, the launch clock and the age of the already existing particles continue to advance and the launched particles are moving along their respective tracks. Toggle loop switches will recreate the current frame by new rules. The zero-hour long orbit remains static. Each outbreak is carried out on the time line of the launcher. The old GPU key frame is reused for loop switches and time calls.
+```xr
+struct NozzleKey { time: float, position: point3d }
 
-Key frames can be reused after GPU upload, and will not be uploaded only at advance time. Sprites, dragtails and model particles use the orbit. Run `bazel run //examples/puzzle3d:play_particle_trails -- --birth-track` drags the time axis to observe that the moving white launcher leaves particles at different locations. [Example of birth track](../examples/puzzle3d/particle_trails.xr)
+// Inside ParticleSystem3D
+ParticleEmitter3D {
+    color: #ffc54f; size: 0.3; lifetime: 0.95; rate: 12;
+    distance-step: 0.25; inherit-velocity: 0.5; teleport-limit: 5;
+    emission-track: [
+        NozzleKey { time: 0, position: Point3D.new(-2,0,0) },
+        NozzleKey { time: 2, position: Point3D.new(2,0,0) }
+    ];
+}
+```
 
-Birth orbits can also be created from glTF animation. To `emission-animation` declare a record, fill in `mesh: string` (for example, `@mesh-url("models/animated-panel.glb")` ) or `mesh-asset: meshasset3d`, and use `clip: string` to select a clip, `node: string` to select a node. Both accept the only name or `"#index"` and the node accepts the complete path. Prefer loaded `mesh-asset` when running. Non-empty handwritten `emission-track` overrides animated sources.
+Keys have strictly increasing, nonnegative times in seconds relative to
+`start-time`. Position interpolates linearly. Optional `orientation` uses
+shortest-arc quaternion interpolation and defaults to identity. It rotates
+the launch offset, velocity and gravity. Sampling outside the key range
+holds the nearest endpoint. `emission-loop` repeats the track at the last
+key's time without resetting the particle clock. A zero-duration track
+stays still. Track time, looping, velocity inheritance and cutoff changes
+reuse the uploaded keys.
 
-Record options `position: point3d`, `orientation: quaternion3d` and `scale: vector3d` specify, respectively, that the model should be smoothed, rotated and scaled in the world. The ancestor zooms are included in the hanger position and the birth is rotated towards the level from which it originates. Animation starts in 0 seconds with the end frame used by default relative to the launcher `start-time`. `sample-rate: float` Controls sampling density, default 60 times per second, range 1-240. The bake preserves the original critical moments and steps of the ancestral chain, while other positions are interpolated between sampling points. Precedence to retain original key points when approaching the 4096 frame budget. The launcher will be deactivated by an invalid asset, segment or node.
+`inherit-velocity` adds 0–1 times the segment's world translation per
+second after the launch velocity calculation. The example above adds one
+scene unit per second along X. At a key, particles use the outgoing
+segment. Held endpoints contribute zero. With a positive `teleport-limit`,
+a longer segment holds position and rotation up to the next key and
+contributes no inherited velocity. Both settings default to zero. The
+cutoff is in scene units per key interval, so it depends on sample spacing.
 
-Rendering frames to re-orbit ready. VS Code can complete glTF clips and nodes in a row `emission-animation` record. Run `bazel run //examples/puzzle3d:play_animation_blend -- --birth-animation` toggle smoothing, step leaping, and turn to fractions, drag the time axis to see where you were born. [Example of glTF animated launch](../examples/puzzle3d/animation_blend.xr)
+`distance-step` schedules an extra birth per full step of translation
+along a handwritten or baked track. It defaults to zero (disabled).
+Use 0.000001–100000000 scene units and set `rate` to zero for distance
+alone. The example emits 16 distance births plus 24 timed births
+over two seconds. Rotation, stationary intervals, teleport cuts and
+the wrap back to the first key add no length. Unspent distance carries
+across turns and loops. A distance birth exactly at the end of a loop
+uses the last pose. Time-based births at the wrap use the first pose.
+Seeking computes the live births directly, keeping their seeds stable.
+Timed emissions, bursts and distance births share `max-particles` and
+retain the newest births. A distance source can have followers.
+A follower uses its own rate and bursts on each source particle's clock.
+
+Try `bazel run //examples/puzzle3d:play_particle_trails -- --birth-track --distance`.
+With **Variable speed**, the first half takes 1.5 seconds and the second
+takes 0.5 seconds. Toggle **By distance** at two seconds to compare equal
+spacing against an equal total number of timed emissions. Switch on
+**Carry 50%** and scrub the time slider to inspect the inherited velocity. [The test scene](../examples/puzzle3d/particle_grid.xr) compares
+an emitter list with a spatial child.
+
+For a glTF source, supply `emission-animation` with `node: string`,
+`clip: string` and either `mesh: string` or `mesh-asset: meshasset3d`.
+A loaded asset takes priority. Use a unique name or `"#index"` for the
+node and clip. A node can also use its full path. A nonempty handwritten
+track overrides the animation. Set `position: point3d`,
+`orientation: quaternion3d` and `scale: vector3d` to place the asset.
+The sampled position includes ancestor transforms. `sample-rate` accepts
+1–240 samples per second and defaults to 60. The 4096-key budget favors
+original key times and steps along the ancestor chain. Invalid tracks,
+assets, clips or nodes disable the emitter.
+
+The renderer reuses baked tracks between frames. To inspect interpolation
+and step changes, run
+`bazel run //examples/puzzle3d:play_animation_blend -- --birth-animation`.
+VS Code completes glTF nodes and clips in the emitter record.
+[Animated emission example](../examples/puzzle3d/animation_blend.xr)
 
 The particles use camera-oriented sprites to calculate position, size and fade on GPU by time and seed. CPUs each frame submit launcher parameters and current live launch batches. Batchs using the same materials and resources can be combined into a GPU drawing. A maximum of 16 launchers, 8192 particle candidate slots and a maximum of 4096 individual launchers are handled per mouth and relatively new birth records are maintained as a matter of priority.
 

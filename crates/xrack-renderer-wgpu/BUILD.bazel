@@ -35,6 +35,7 @@ filegroup(
         "src/scene3d/particles.wgsl",
         "src/scene3d/particle_display.wgsl",
         "src/scene3d/light_eval.wgsl",
+        "src/scene3d/material_layers.wgsl",
         "src/scene3d/particle_birth_track.wgsl",
         "src/scene3d/particle_instances.wgsl",
         "src/scene3d/particle_sort_tile.wgsl",
@@ -56,6 +57,7 @@ filegroup(
         "src/scene3d/ray/skin.wgsl",
         "src/scene3d/ray/query.wgsl",
         "src/scene3d/ray/bvh.wgsl",
+        "src/scene3d/ray/edge_test.wgsl",
         "src/scene3d/ray/filter.wgsl",
         "src/scene3d/reflection_filter.wgsl",
         "src/scene3d/sky_cube.wgsl",
@@ -357,7 +359,10 @@ rust_test(
     name = "ray_query_test",
     srcs = ["src/gpu_test.rs","src/gpu.rs","src/scene3d/ray/native.rs"],
     crate_root = "src/gpu_test.rs",
-    compile_data = glob(["src/scene3d/ray/*.wgsl"]) + ["src/scene3d/light_eval.wgsl"],
+    compile_data = glob(["src/scene3d/ray/*.wgsl"]) + [
+        "src/scene3d/light_eval.wgsl",
+        "src/scene3d/material_layers.wgsl",
+    ],
     edition = "2024",
     tags = ["manual", "local"],
     deps = [
