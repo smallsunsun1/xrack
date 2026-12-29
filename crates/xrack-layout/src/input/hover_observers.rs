@@ -19,7 +19,7 @@ enum Delivery {
         event: &'static str,
     },
     Link {
-        target: crate::Target,
+        target: Box<crate::Target>,
         index: Option<usize>,
     },
 }
@@ -177,7 +177,7 @@ impl HoverObservers {
         if !same && let Some(old) = self.link.take() {
             old.publish("");
             events.push(HoverDelivery(Delivery::Link {
-                target: old.target,
+                target: Box::new(old.target),
                 index: None,
             }));
         }
@@ -189,7 +189,7 @@ impl HoverObservers {
         {
             link.publish(link.href());
             events.push(HoverDelivery(Delivery::Link {
-                target: link.target.clone(),
+                target: Box::new(link.target.clone()),
                 index: link.target.text_link_index(),
             }));
         }

@@ -256,7 +256,7 @@ impl TextAreaLayout {
         Self {
             area: bounds,
             line_height: bounds.height.max(1.),
-            lines: std::sync::Arc::from([0..len]),
+            lines: std::iter::once(0..len).collect(),
             max_scroll: Point::default(),
             visual: Some(std::sync::Arc::from([line])),
             offsets: Some(std::sync::Arc::from([origin - bounds.x])),

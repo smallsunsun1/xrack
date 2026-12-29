@@ -30,6 +30,19 @@ bazel test --config=fast-ui //tests:gpu_test \
 - [GPU checks](../../tests/rendering/gpu/gpu_control_states.rs) compare mixed-script preedit against its formatted equivalent and check the anchor in a clipped editor. The committed text and undo stack must stay unchanged until a commit.
 - [Desktop accessibility](../../crates/xrack-platform-winit/src/accessibility_text.rs) exposes committed text with grapheme-aligned runs. Test the operating system provider as well as the internal tree. Different platforms expose different subsets of character attributes.
 
+## Comparing with Qt Quick
+
+Use the same font, logical size, padding, wrap mode and text on both sides. Compare the text at each caret stop and the visual line containing it. Font fallback, shaping and line heights can vary between renderers. The [XRack text controls](../controls.md#text-measurements-and-queries) use the following conventions.
+
+| Qt Quick reference | XRack equivalent | What to check |
+| --- | --- | --- |
+| [TextInput](https://doc.qt.io/qt-6/qml-qtquick-textinput.html) | `TextInput`, `LineEdit`, `SearchField`, editable `ComboBox` | Compare `display-text`, `preedit-text`, selection, overwrite and cursor placement. XRack redacts password observations even during visual reveal. |
+| [TextEdit](https://doc.qt.io/qt-6/qml-qtquick-textedit.html) and [TextArea](https://doc.qt.io/qt-6/qml-qtquick-controls-textarea.html) | `TextEdit` and `TextArea` | Exercise wrapping, content extents, local hit testing, undo and redo. `get-formatted-text` returns a typed range with styles and links. Inspect `Strings.plain-text` and the clipped runs separately. |
+| [Text](https://doc.qt.io/qt-6/qml-qtquick-text.html) | `Text`, `Label` and `StyledText` | Compare elision and explicit line limits. Use `StyledText` for markup, selection, link hits and hover notifications. |
+| [Accessible](https://doc.qt.io/qt-6/qml-qtquick-accessible.html) | `accessible-labelled-by`, `accessible-ignored`, `accessible-name` | Check the name exposed to the OS after changing the label. Verify two instances of the same component use different labels. |
+
+Convert UTF-16 positions to UTF-8 byte offsets using the same committed string. Include an emoji sequence, a combining accent and a right-to-left run. XRack rounds down to a grapheme boundary. During composition compare displayed text and committed content independently. A replacement remains provisional until commit.
+
 ## Live preview and text queries
 
 Run `bazel run --config=fast-ui //examples/document-editor:document-editor -- --text-demo --locale zh-CN`. Repeat with `en-US`. The UI is defined in [editor.xr](../../examples/document-editor/editor.xr).
@@ -57,7 +70,11 @@ bazel build --config=fast-ui //examples/document-editor:document-editor
 $bin = bazel info --config=fast-ui bazel-bin
 & ./examples/document-editor/check-windows.ps1 -Executable "$bin/examples/document-editor/document-editor.exe"
 & ./examples/document-editor/check-windows.ps1 -Executable "$bin/examples/document-editor/document-editor.exe" -Locale zh-CN
+& ./examples/document-editor/check-windows.ps1 -Executable "$bin/examples/document-editor/document-editor.exe" -TextDemo
+& ./examples/document-editor/check-windows.ps1 -Executable "$bin/examples/document-editor/document-editor.exe" -TextDemo -Locale zh-CN
 ```
+
+With `-TextDemo`, the probe reads the accessible name of the source editor and the plain text of the preview. It invokes the HTML button through UI Automation and waits for the HTML link to replace the Markdown links. It does not inject keystrokes.
 
 The [probe](../../examples/document-editor/check-windows.ps1) uses a temporary document and restricts window discovery to the process it starts. It checks editable and read-only text patterns, bold and italic ranges, format-unit navigation, mixed scripts, a named image and a working counter toggle. It does not send global keystrokes or change system accessibility settings.
 
