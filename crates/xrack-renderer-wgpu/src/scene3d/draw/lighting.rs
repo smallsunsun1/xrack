@@ -332,10 +332,38 @@ impl<'a> Passes<'_, 'a> {
             && illumination.fog.color_density[3] == 0.0
             && illumination.specular_aa == 0.0
             && shadow.atlas.slots.iter().all(|&slot| slot == 0);
+        let receiver = joint.bind(lights.lights(), shadow.atlas, reuse);
+        // Only compare a receiver that survived the actual atlas and light
+        // checks. The general shader reads exactly the same PCF tap pattern.
+        let receiver = if receiver.taps != 0
+            && !capturing
+            && known_inputs
+            && crate::optimization::setting("XRACK_XRG_VIEW").is_err()
+        {
+            crate::specialization::Family::new(
+                "shadow receiver",
+                1,
+                ("specialized", receiver),
+                ("general", Default::default()),
+            )
+            .choose_frame(
+                raster_size,
+                (
+                    receiver,
+                    lights.lights().len(),
+                    source.node.element_id(),
+                    output.hdr,
+                    output.sample_count,
+                    objects.map_or(0, |v| v.len().next_power_of_two()),
+                ),
+            )
+        } else {
+            receiver
+        };
         let output = ColorOutput {
             direct_lighting,
             compact_view: illumination.compact_view,
-            receiver: joint.bind(lights.lights(), shadow.atlas, reuse),
+            receiver,
             global_directional_count: illumination.global_directional_count,
             ..output
         };

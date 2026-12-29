@@ -345,7 +345,23 @@ impl Tiles {
         let available = self.period.is_some() && self.meter.available();
         let adaptive = matches!(self.mode, Mode::Profile | Mode::Tune);
         let mut waiting = false;
-        if adaptive
+        let mut managed = if adaptive && self.period.is_some() {
+            let mut paths = Path::ALL;
+            paths.swap(0, seed as usize);
+            let label = |p: Path| (["raster", "split", "tile"][p as usize], p);
+            crate::specialization::Family::new("Bloom prefix", 1, label(paths[0]), label(paths[1]))
+                .with_third(label(paths[2]))
+                .propose(size, (key, base.fingerprint, levels, mask), false)
+        } else {
+            None
+        };
+        #[cfg(xrg_live)]
+        {
+            managed =
+                managed.map(|p| p.participate(crate::specialization::joint::Stage::Highlights));
+        }
+        if managed.is_none()
+            && adaptive
             && self.selector.winner(key).is_none()
             && let Some(cache) = &mut self.cache
         {
@@ -364,6 +380,10 @@ impl Tiles {
             }
         }
         let decision = match self.mode {
+            _ if managed.is_some() => Decision {
+                path: managed.as_ref()?.value,
+                ticket: None,
+            },
             Mode::Profile | Mode::Tune if !waiting => self.selector.choose(key, seed, available),
             mode => Decision {
                 path: match mode {
@@ -378,7 +398,45 @@ impl Tiles {
         let mut choice = Shape::Wide;
         let mut ticket = decision.ticket.map(|id| id << 1);
         let mut shape_decision = None;
-        if self.tuning && fused {
+        let mut launch = None;
+        if self.tuning
+            && fused
+            && managed
+                .as_ref()
+                .is_some_and(|p| p.stable() && p.incumbent == p.value)
+        {
+            // The compiler tests actual halo sizes under the device budget.
+            // Each chosen shape is independently re-lowered before use.
+            if let Some(large) =
+                self.programs[8 + variant].request(background, || compile(Shape::Large))
+            {
+                launch = crate::specialization::Family::generated(
+                    "Bloom workgroup",
+                    1,
+                    large.candidates,
+                    Shape::Wide,
+                    |group| {
+                        if size
+                            .into_iter()
+                            .zip(group)
+                            .any(|(n, k)| (n / 4).div_ceil(k) > self.max_groups)
+                        {
+                            return None;
+                        }
+                        match group {
+                            [16, 12] => Some(("16x12", Shape::Large)),
+                            [16, 8] => Some(("16x8", Shape::Wide)),
+                            [8, 8] => Some(("8x8", Shape::Square)),
+                            _ => None,
+                        }
+                    },
+                )
+                .and_then(|f| f.propose(size, (key, large.fingerprint, levels, mask), false));
+                if let Some(p) = &launch {
+                    choice = p.value;
+                }
+            }
+        } else if self.tuning && fused && managed.is_none() {
             choice = self.shapes.winner(key).unwrap_or(Shape::Wide);
             if ticket.is_none() && self.selector.stable(key).is_some() {
                 let next = self.shapes.choose(key, choice, available);
@@ -388,7 +446,11 @@ impl Tiles {
             }
         }
         let defer = |selector: &mut Selector<Key>, shapes: &mut Selector<Key, Shape>| {
-            if available && adaptive && !waiting {
+            if available
+                && adaptive
+                && !waiting
+                && (decision.ticket.is_some() || shape_decision.is_some())
+            {
                 if let Some(next) = shape_decision {
                     shapes.defer(key, next);
                 } else {
@@ -402,6 +464,9 @@ impl Tiles {
             let target = &self.programs[4 * choice.index() + variant];
             let alternative = target.request(background, || compile(choice));
             if alternative.is_none() && !matches!(target.get(), Some(None)) {
+                if let Some(p) = launch.take() {
+                    p.unavailable(false);
+                }
                 defer(&mut self.selector, &mut self.shapes);
                 return None;
             }
@@ -418,6 +483,9 @@ impl Tiles {
                     } else {
                         self.selector.complete(t >> 1, None);
                     }
+                }
+                if let Some(p) = launch.take() {
+                    p.unavailable(true);
                 }
                 choice = Shape::Wide;
                 base
@@ -495,6 +563,12 @@ impl Tiles {
                     }
                 });
                 if kernel.is_none() {
+                    let failed = matches!(target.get(), Some(None));
+                    if let Some(p) = launch.take() {
+                        p.unavailable(failed);
+                    } else if let Some(p) = managed.take() {
+                        p.unavailable(failed);
+                    }
                     if !matches!(target.get(), Some(None)) {
                         defer(&mut self.selector, &mut self.shapes);
                     } else if let Some(t) = ticket {
@@ -526,19 +600,25 @@ impl Tiles {
                 );
             }
         }
-        let probe = ticket.and_then(|t| {
-            let probe = self
-                .meter
-                .begin(device, self.period?, t, decision.path.passes());
-            if probe.is_none() {
-                if t & 1 == 1 {
-                    self.shapes.complete(t >> 1, None);
-                } else {
-                    self.selector.complete(t >> 1, None);
+        let probe = if let Some(p) = launch {
+            p.arm(1)
+        } else if let Some(p) = managed {
+            p.arm(decision.path.passes())
+        } else {
+            ticket.and_then(|t| {
+                let probe = self
+                    .meter
+                    .begin(device, self.period?, t, decision.path.passes());
+                if probe.is_none() {
+                    if t & 1 == 1 {
+                        self.shapes.complete(t >> 1, None);
+                    } else {
+                        self.selector.complete(t >> 1, None);
+                    }
                 }
-            }
-            probe
-        });
+                probe
+            })
+        };
         let mut prefix = Prefix {
             compute: 0,
             depth: 1,

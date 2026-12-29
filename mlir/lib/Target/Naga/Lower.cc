@@ -173,6 +173,19 @@ bool exportBlock(Block &body, Code &code) {
 }
 } // namespace
 
+extern "C" size_t xrackXrgCandidateGroups(const void *module, uint32_t *groups,
+                                           size_t capacity) {
+  if (!module || !groups)
+    return 0;
+  auto root = unwrap(MlirModule{module});
+  auto attr = root->getAttrOfType<mlir::DenseI32ArrayAttr>("xrs.candidate_groups");
+  if (!attr || attr.size() % 2 || attr.size() > 6 ||
+      static_cast<size_t>(attr.size()) > capacity)
+    return 0;
+  llvm::copy(attr.asArrayRef(), groups);
+  return attr.size() / 2;
+}
+
 extern "C" XrsResult xrackXrgLower(const void *module, XrsPipeline kind,
                                    XrsLowered *out) {
   using namespace mlir;

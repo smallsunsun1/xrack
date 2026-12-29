@@ -646,12 +646,25 @@ fn infer_bilinear_window_and_respect_limits() {
     assert_eq!(chain.extents([0, 4]), None);
     let big = compile(chain, 128, 16384, true).unwrap();
     assert_eq!(big.group, [16, 8]);
+    assert_eq!(big.candidates, [[16, 8], [8, 8], [8, 4]]);
+    assert!(big.after.contains("xrs.candidate_groups"));
+    for [x, y] in big.candidates {
+        let variant = compile(chain, x * y, 16384, false).unwrap();
+        assert_eq!(variant.group, [x, y]);
+        assert!(variant.shared_bytes <= 16384);
+        assert_eq!(variant.bindings, big.bindings);
+    }
     assert_eq!(big.shared_bytes, 34 * 18 * 16);
     assert_eq!(big.bindings, [13, 19, 29]);
     assert_eq!(big.dispatch([17, 9]), [2, 2]);
     assert!(big.after.contains("xrs.window"));
     let small = compile(Chain::bloom(false, false), 128, 5184, false).unwrap();
     assert_eq!(small.group, [8, 8]);
+    assert_eq!(small.candidates, [[8, 8], [8, 4], [4, 4]]);
+    assert_eq!(
+        compile(chain, 16, 16384, false).unwrap().candidates,
+        [[4, 4], [0, 0], [0, 0]]
+    );
     assert_eq!(small.bindings, [13, 19, 21]);
     assert_eq!(small.bindings[2] & (1 << 3), 0);
     assert!(compile(chain, 15, 16384, false).is_err());

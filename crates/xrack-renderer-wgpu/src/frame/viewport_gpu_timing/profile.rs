@@ -166,27 +166,54 @@ enum Source {
 
 pub(crate) type FrameSample = (u64, u64);
 pub(super) struct FrameWatch {
-    index: usize,
+    region: Option<(usize, usize)>,
     tx: mpsc::SyncSender<Option<FrameSample>>,
 }
 impl FrameWatch {
     pub(super) fn publish(self, ns: Option<u64>, labels: &[(usize, String)]) {
         use std::hash::{DefaultHasher, Hash, Hasher};
-        // A raster/compute substitution changes its own pass name. Everything
-        // around the candidate, including other viewports and UI, must match.
-        let sample = ns.filter(|_| self.index < labels.len()).map(|duration| {
+        // Fold the candidate range to one placeholder. Equivalent variants
+        // may differ in pass count. Keep all surrounding passes in the key.
+        let sample = ns.and_then(|duration| {
             let mut hash = DefaultHasher::new();
-            self.index.hash(&mut hash);
+            let Some((start, count)) = self.region else {
+                // A whole-frame choice is keyed by its declared workload.
+                // Multiple views would attribute another view to this one.
+                return (labels.iter().any(|(v, _)| *v == 0)
+                    && labels.iter().all(|(v, _)| *v == 0 || *v == super::UI))
+                .then_some((0, duration));
+            };
+            let end = start.checked_add(count)?;
+            let span = labels.get(start..end)?;
+            let view = span.first()?.0;
+            if span.iter().any(|(v, _)| *v != view) {
+                return None;
+            }
+            start.hash(&mut hash);
+            view.hash(&mut hash);
             for (i, (view, label)) in labels.iter().enumerate() {
-                view.hash(&mut hash);
-                if i != self.index {
+                if !(start..end).contains(&i) {
+                    view.hash(&mut hash);
                     label.hash(&mut hash);
                 }
             }
-            (hash.finish(), duration)
+            Some((hash.finish(), duration))
         });
         let _ = self.tx.try_send(sample);
     }
+}
+
+pub(crate) fn watch_whole_frame() -> Option<mpsc::Receiver<Option<FrameSample>>> {
+    ACTIVE.with_borrow(|active| {
+        let timing = active.as_ref()?.timing.as_ref()?;
+        let mut passes = timing.passes.borrow_mut();
+        if passes.effect_frame.is_some() || timing.view != 0 {
+            return None;
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        passes.effect_frame = Some(FrameWatch { region: None, tx });
+        Some(rx)
+    })
 }
 
 pub(crate) struct Probe {
@@ -285,14 +312,40 @@ impl Probe {
             return None;
         };
         let mut passes = passes.borrow_mut();
-        if passes.effect_frame.is_some() || self.count != 1 {
+        if passes.effect_frame.is_some() {
             return None;
         }
         let (tx, rx) = mpsc::sync_channel(1);
-        passes.effect_frame = Some(FrameWatch { index: *start, tx });
+        passes.effect_frame = Some(FrameWatch {
+            region: Some((*start, self.count)),
+            tx,
+        });
         Some(rx)
     }
 
+    /// A plugin can emit a different number of tracked passes per choice.
+    /// Attribute the same exact range to the local span and the frame watch.
+    pub(crate) fn finish_region(self) {
+        let Source::Viewport(passes, start) = &self.source else {
+            return;
+        };
+        let mut passes = passes.borrow_mut();
+        let Some(count) = recorded_count(&passes).and_then(|n| n.checked_sub(*start)) else {
+            return;
+        };
+        let Some(watch) = passes.effect_frame.as_mut() else {
+            return;
+        };
+        if !(1..=16).contains(&count) || watch.region != Some((*start, self.count)) {
+            return;
+        }
+        watch.region = Some((*start, count));
+        passes.spans.push(Span {
+            start: *start,
+            count,
+            reply: self.reply.clone(),
+        });
+    }
     pub fn finish(self, encoder: &mut wgpu::CommandEncoder) {
         let reply = self.reply.clone();
         match &self.source {
@@ -483,4 +536,29 @@ fn pair_requires_consistent_benefit_and_recovers_from_missing_timestamps() {
         assert_eq!(trial.incumbent, want);
         trial.cool = 0;
     }
+}
+
+#[test]
+fn specialization_pass_signatures_exclude_only_the_selected_region() {
+    let shape = |labels: &[(usize, &str)], region| {
+        let (tx, rx) = mpsc::sync_channel(1);
+        let labels: Vec<_> = labels.iter().map(|&(v, s)| (v, s.to_owned())).collect();
+        FrameWatch { region, tx }.publish(Some(100), &labels);
+        rx.recv().unwrap()
+    };
+    let pair = shape(
+        &[(0, "depth"), (0, "mark"), (0, "update"), (0, "color")],
+        Some((1, 2)),
+    );
+    assert!(pair.is_some());
+    assert_eq!(
+        pair,
+        shape(&[(0, "depth"), (0, "full"), (0, "color")], Some((1, 1)))
+    );
+    assert_ne!(
+        pair,
+        shape(&[(0, "depth"), (0, "full"), (0, "fog")], Some((1, 1)))
+    );
+    assert!(shape(&[(0, "mark"), (1, "update")], Some((0, 2))).is_none());
+    assert!(shape(&[(0, "left"), (1, "right")], None).is_none());
 }

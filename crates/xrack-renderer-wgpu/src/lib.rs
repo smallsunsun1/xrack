@@ -80,6 +80,7 @@ pub use scene3d::item_textures::{
     SceneTextureRegistration, register_scene_texture,
 };
 pub use scene3d::ray::configure_ray_tracing;
+pub use scene3d::specialization;
 pub use scene3d::world as gpu_world;
 pub use scene3d::{InstancePick, SceneDrawStats};
 use xrack_runtime::scene3d::ENABLED as SCENE_3D_ENABLED;
@@ -494,6 +495,7 @@ pub struct Renderer {
     inspect_scene: bool,
     scene_changes: xrack_runtime::SceneChanges,
     scene3d: Box<scene3d::SceneRenderer>,
+    specializations: specialization::Service,
     #[cfg(xrg_experiment)]
     submission_planner: frame::submission::Planner,
     scene_extensions: scene3d::extensions::RegistrySnapshot,
@@ -920,7 +922,8 @@ impl Renderer {
             programs,
         } = gpu;
         let mut scene3d = scene3d::SceneRenderer::new(&adapter, device.features());
-        scene3d.preload_effect_profile(&device);
+        let specializations = specialization::Service::default();
+        scene3d.connect_specializations(&device, &specializations);
         #[cfg(all(xrg_experiment, xrg_live))]
         {
             scene3d.frame_controller = scene3d::xrg_frame::Controller::new(&device);
@@ -1013,6 +1016,7 @@ impl Renderer {
             paint_trees: Default::default(),
             cache_opaque_layers: false,
             scene3d,
+            specializations,
             #[cfg(xrg_experiment)]
             submission_planner: frame::submission::Planner::configured(),
             scene_extensions: scene3d::extensions::RegistrySnapshot::current(),
@@ -1533,8 +1537,7 @@ impl Renderer {
     }
 
     /// Calibrate the automatic resident geometry path with GPU timestamps.
-    /// Enable before rendering. An MLIR frame experiment owns the same query
-    /// stream while tuning, so the two experiments never bias one another.
+    /// The shared GPU selector rotates geometry and graph experiments.
     pub fn set_triangle_calibration(&mut self, enabled: bool) -> bool {
         let supported = self
             .device
@@ -1546,7 +1549,7 @@ impl Renderer {
                 .scene3d
                 .frame_controller
                 .as_ref()
-                .is_some_and(|c| c.is_tuning());
+                .is_some_and(|c| c.exclusive());
         let enabled =
             enabled && supported && self.scene3d.triangle_path == gpu_world::TrianglePath::Auto;
         if enabled != self.scene3d.triangle_calibration.is_some() {
@@ -2199,15 +2202,20 @@ impl Renderer {
             self.viewport_gpu_timing.measure_geometry(tx);
         }
         #[cfg(all(xrg_experiment, xrg_live))]
+        let reserved = self
+            .scene3d
+            .frame_controller
+            .as_ref()
+            .is_some_and(|c| c.exclusive());
+        #[cfg(not(all(xrg_experiment, xrg_live)))]
+        let reserved = false;
+        let _specializations = self.begin_specializations(reserved);
+        #[cfg(all(xrg_experiment, xrg_live))]
         let frame_trial = self
             .scene3d
             .frame_controller
             .as_mut()
             .and_then(|c| c.begin_measurement());
-        #[cfg(all(xrg_experiment, xrg_live))]
-        self.begin_effect_feedback(frame_trial.is_some());
-        #[cfg(not(all(xrg_experiment, xrg_live)))]
-        self.begin_effect_feedback(false);
         #[cfg(all(xrg_experiment, xrg_live))]
         if let Some(tx) = frame_trial {
             self.viewport_gpu_timing.measure(tx);

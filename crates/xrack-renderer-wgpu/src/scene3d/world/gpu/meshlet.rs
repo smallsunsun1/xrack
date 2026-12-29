@@ -843,9 +843,16 @@ impl Meshlets {
         let p = self.pyramid.as_mut().ok_or("missing depth levels")?;
         let view = self.view.take().ok_or("missing occluder pass")?;
         let (stages, probe) = if let Some(split) = &p.split {
+            let family = crate::specialization::Family::new(
+                "depth pyramid",
+                1,
+                ("combined", 0),
+                ("split", 1),
+            );
+            let counts = [p.levels.len(), split.len()];
             let (choice, probe, medians) =
                 p.schedule
-                    .choose(d, self.period, [p.levels.len(), split.len()]);
+                    .managed(d, self.period, family, p.size, (p.reverse, counts), counts);
             if let Some(times) = medians {
                 stats.depth_profile_ns = times;
                 stats.depth_profile_decisions += 1;

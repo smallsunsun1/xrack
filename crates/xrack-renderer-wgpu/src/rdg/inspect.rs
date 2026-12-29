@@ -131,7 +131,7 @@ fn escape(s: &str) -> String {
 impl Insights {
     /// Attach the most recently observed policies. No GPU waits or cache I/O.
     pub fn attach_feedback(&mut self, renderer: &crate::Renderer) {
-        self.feedback = renderer.effect_feedback();
+        self.feedback = renderer.specialization_feedback();
     }
     /// Attach a completed capture with the same caller-supplied frame ID.
     /// Incomplete and truncated readings never become zero-length intervals.
@@ -154,7 +154,7 @@ impl Insights {
         let timeline:Vec<_>=self.timeline.iter().map(|(domain,name,start,end)|
             json!({"domain":domain,"name":name,"start_ns":start,"end_ns":end})).collect();
         let feedback:Vec<_>=self.feedback.iter().map(|v|json!({
-            "workload":format!("{:016x}",v.workload),"extent":v.size,"program":v.program,
+            "family":v.family,"workload":format!("{:016x}",v.workload),"extent":v.size,"program":v.program,
             "settled":v.settled,"restored":v.restored,"kernel_ns":v.kernel_ns,"frame_ns":v.frame_ns,
             "warming":v.warming,"deferred":v.deferred,
             "samples":v.accepted,"rejected":v.rejected,"switches":v.switches,"frame_vetoes":v.vetoes,"retests":v.retests
@@ -180,12 +180,13 @@ impl Insights {
             ));
         }
         if !self.feedback.is_empty() {
-            out.push_str("</table><h2>GPU specialization</h2><table><tr><th>Extent<th>Program<th>State<th>Kernel μs<th>Frame μs<th>Valid / invalid / deferred<th>Switches / vetoes / retests</tr>");
+            out.push_str("</table><h2>GPU specialization</h2><table><tr><th>Family<th>Extent<th>Program<th>State<th>Region μs<th>Frame μs<th>Valid / invalid / deferred<th>Switches / vetoes / retests</tr>");
             let us =
                 |t: Option<u64>| t.map_or("—".to_owned(), |v| format!("{:.2}", v as f64 / 1000.));
             for v in &self.feedback {
                 out.push_str(&format!(
-                    "<tr><td>{}×{}<td>{}<td>{}{}<td>{}<td>{}<td>{} / {} / {}<td>{} / {} / {}</tr>",
+                    "<tr><td>{}<td>{}×{}<td>{}<td>{}{}<td>{}<td>{}<td>{} / {} / {}<td>{} / {} / {}</tr>",
+                    escape(v.family),
                     v.size[0],
                     v.size[1],
                     escape(v.program),

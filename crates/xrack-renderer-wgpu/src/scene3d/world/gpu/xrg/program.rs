@@ -45,6 +45,7 @@ pub(in super::super) fn scratch(d: &Device, bounces: u32, seed: &Buffer) -> Resu
 }
 
 pub(super) struct Engine {
+    solids_class: usize,
     model: Model,
     decision: Decision,
     module: wgpu::ShaderModule,
@@ -110,6 +111,7 @@ impl Engine {
         .map(|(id, b)| (id, b.clone()))
         .collect();
         Ok(Self {
+            solids_class: 0,
             model: Model::new(policy, layout, budget),
             decision: Decision::default(),
             module,
@@ -123,6 +125,7 @@ impl Engine {
     }
 
     pub fn begin(&mut self, solids: usize, active: u8, full: u8, invalid: u8) {
+        self.solids_class = solids.next_power_of_two();
         self.dispatches = 0;
         self.decision = self.model.choose(solids, active, full, invalid);
         if active == 0 {
@@ -167,10 +170,10 @@ impl Engine {
         input: Option<usize>,
         output: Option<usize>,
         [x, y, z]: [u32; 3],
+        cached: bool,
     ) -> Result<()> {
         let first =
             input.is_none() && matches!(kind, Kernel::Step | Kernel::Finish | Kernel::Record);
-        let cached = self.decision.material && kind != Kernel::Replay;
         let (name, roles) = self
             .program
             .resolve(kind, first, cached)
@@ -208,6 +211,38 @@ impl Engine {
         slots: Option<&[usize]>,
     ) -> Result<()> {
         let bit = 1 << level;
+        let replay = self.decision.replay & bit != 0;
+        let record = self.decision.record & bit != 0;
+        // Changing how the same material is evaluated must not invalidate or
+        // re-enable temporal replay, allocate extra scratch or change bounces.
+        let trial = if self.decision.material
+            && !replay
+            && steps > 1
+            && self.model.policy != Policy::Generated
+        {
+            crate::specialization::Family::new(
+                "probe GI",
+                1,
+                ("stored material", true),
+                ("recompute", false),
+            )
+            .measure(
+                [grid[0], grid[1]],
+                (
+                    grid[2],
+                    level,
+                    steps,
+                    self.solids_class,
+                    record,
+                    self.model.layout.rgb_bytes,
+                    self.model.policy == Policy::Aligned,
+                ),
+                [1, 1, 0],
+            )
+        } else {
+            None
+        };
+        let cached = trial.as_ref().map_or(self.decision.material, |s| s.value);
         let mut pass = crate::viewport_gpu_timing::compute_pass(
             enc,
             &wgpu::ComputePassDescriptor {
@@ -215,26 +250,29 @@ impl Engine {
                 timestamp_writes: None,
             },
         );
-        if self.decision.replay & bit != 0 {
-            return self.dispatch(&mut pass, Kernel::Replay, None, None, grid);
+        if replay {
+            return self.dispatch(&mut pass, Kernel::Replay, None, None, grid, false);
         }
-        self.dispatch(&mut pass, Kernel::Seed, None, None, grid)?;
+        self.dispatch(&mut pass, Kernel::Seed, None, None, grid, cached)?;
         let outputs = slots.unwrap_or(self.model.layout.outputs);
         if outputs.len() + 1 != steps as usize {
             return Err("stale XRS layout".into());
         }
         let mut previous = None;
         for &dest in outputs {
-            self.dispatch(&mut pass, Kernel::Step, previous, Some(dest), grid)?;
+            self.dispatch(&mut pass, Kernel::Step, previous, Some(dest), grid, cached)?;
             previous = Some(dest);
         }
-        let record = self.decision.record & bit != 0;
         let kind = if record {
             Kernel::Record
         } else {
             Kernel::Finish
         };
-        self.dispatch(&mut pass, kind, previous, None, grid)?;
+        self.dispatch(&mut pass, kind, previous, None, grid, cached)?;
+        drop(pass);
+        if let Some(probe) = trial.and_then(|s| s.probe) {
+            probe.finish(enc);
+        }
         if record {
             self.model.recorded(bit);
         }

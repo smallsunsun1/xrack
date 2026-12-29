@@ -220,6 +220,14 @@ bool lowerWindow(ModuleOp root, bool unroll) {
   }
   pm.addPass(createCanonicalizerPass());
   pm.addPass(createCSEPass());
-  return succeeded(pm.run(root));
+  if (failed(pm.run(root)))
+    return false;
+  // Launch alternatives apply only to the guarded independent-pixel loop.
+  // The target checks the complete entry point, including its fallback.
+  if (unroll && predicate)
+    root->setAttr("xrs.candidate_groups",
+                  Builder(root.getContext()).getDenseI32ArrayAttr(
+                      {8, 8, 16, 4, 32, 4}));
+  return true;
 }
 } // namespace xrs

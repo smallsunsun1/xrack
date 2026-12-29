@@ -47,6 +47,7 @@ use naga::{BinaryOperator as Bin, Expression as E, MathFunction as Math, Scalar}
 type Inst = ffi::XrsInstruction;
 #[cfg(xrg_live)]
 pub(super) struct Code {
+    candidates: [[u32; 2]; 3],
     pub(super) ops: Vec<Inst>,
     group: [u32; 2],
     steps: Vec<ffi::XrsStep>,
@@ -104,7 +105,19 @@ pub(super) fn lower(
             };
             (raw, ops, steps)
         };
+        let mut candidates = [[0; 2]; 3];
+        if matches!(
+            pipeline,
+            ffi::XRS_TILE | ffi::XRS_UNROLL_WINDOW | ffi::XRS_WINDOW
+        ) {
+            let words = candidates.as_flattened_mut();
+            // SAFETY: the module is alive and the output capacity is in u32 words.
+            unsafe {
+                ffi::xrackXrgCandidateGroups(module.as_raw_mut(), words.as_mut_ptr(), words.len())
+            };
+        }
         Ok(Code {
+            candidates,
             ops,
             group: raw.group,
             steps,

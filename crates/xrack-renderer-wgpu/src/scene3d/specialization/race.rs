@@ -1,6 +1,7 @@
 //! A single incumbent competes with one equivalent program at a time.
 //! Policy inputs are GPU timestamps. Submission latency is not GPU time.
 const PAIRS: usize = 6;
+pub(super) const TIMED_PER_COMPARISON: u64 = (2 * PAIRS) as u64;
 const SAMPLES: usize = 2 + 2 * PAIRS;
 const PROBE_INTERVAL: u16 = 16;
 const HOLD: u16 = 240;
@@ -26,7 +27,7 @@ impl Sample {
         if (old.kernel * 65..=old.kernel * 135).contains(&(self.kernel * 100)) {
             return false;
         }
-        if old.frame == 0 {
+        if old.frame == 0 || old.shape == 0 {
             return true;
         }
         // A different GPU clock or competing work can stretch the entire
@@ -49,6 +50,8 @@ pub(super) enum Outcome {
     Backoff,
 }
 pub(super) struct Race {
+    pub measured: Option<[u64; 3]>,
+    medians: [u64; 3],
     eligible: u8,
     remaining: u8,
     challenger: usize,
@@ -68,6 +71,8 @@ pub(super) struct Race {
 impl Race {
     pub fn new(eligible: u8, seed: usize) -> Self {
         let mut race = Self {
+            measured: None,
+            medians: [0; 3],
             eligible,
             remaining: 0,
             challenger: seed,
@@ -99,6 +104,7 @@ impl Race {
         true
     }
     fn restart(&mut self) {
+        self.medians = [0; 3];
         self.remaining = self.eligible & !(1 << self.incumbent);
         self.stale = 0;
         self.failed = 0;
@@ -128,6 +134,14 @@ impl Race {
     }
     pub fn settled(&self) -> bool {
         self.remaining == 0
+    }
+    #[cfg(all(xrg_experiment, xrg_live))]
+    pub fn runner_up(&self) -> Option<usize> {
+        (0..3)
+            .filter(|&i| {
+                i != self.incumbent && self.eligible & (1 << i) != 0 && self.medians[i] > 0
+            })
+            .min_by_key(|&i| self.medians[i])
     }
     fn arm(&self) -> usize {
         if self.cursor < 2 {
@@ -223,6 +237,8 @@ impl Race {
             }
         };
         let [prior, other] = self.samples.map(median);
+        self.medians[self.incumbent] = prior.kernel;
+        self.medians[self.challenger] = other.kernel;
         let wins = self.samples[0]
             .iter()
             .zip(&self.samples[1])
@@ -263,6 +279,9 @@ impl Race {
         }
         self.baseline = Some(winner);
         self.remaining &= !(1 << self.challenger);
+        if self.remaining == 0 {
+            self.measured = Some(self.medians);
+        }
         self.advance();
         choice
     }

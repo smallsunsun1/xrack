@@ -333,6 +333,7 @@ pub fn tiles(
         (step.tag, step.args).hash(&mut hash);
     }
     Ok(Program {
+        candidates: code.candidates,
         fingerprint: hash.finish(),
         shader: m,
         group: code.group,

@@ -128,6 +128,7 @@ mod resource_statistics;
 pub(super) mod retained_view;
 mod screen_depth;
 mod screen_lighting;
+pub mod specialization;
 mod screen_sky;
 mod shadow;
 mod shadow_compact;

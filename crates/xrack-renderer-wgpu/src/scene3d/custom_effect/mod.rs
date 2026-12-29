@@ -25,7 +25,6 @@ use crate::render_feature::CompiledRun;
 #[cfg(all(xrg_experiment, xrg_live))]
 mod graph;
 mod inputs;
-mod race;
 mod tune;
 #[cfg(not(target_arch = "wasm32"))]
 mod warm;

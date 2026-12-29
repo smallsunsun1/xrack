@@ -20,6 +20,7 @@ pub enum WindowPass {
 }
 
 pub struct Window {
+    pub candidates: [[u32; 2]; 3],
     pub module: Module,
     pub before: String,
     pub after: String,
@@ -725,6 +726,7 @@ pub fn specialize_window(
     target.body = body;
     validate(&module)?;
     Ok(Window {
+        candidates: code.candidates,
         module,
         before: code.before,
         after: code.after,

@@ -179,6 +179,10 @@ struct Entry {
 }
 
 impl AmbientOcclusion {
+    #[cfg(all(test, not(target_family = "wasm")))]
+    pub(super) fn fixed_incremental(&mut self) {
+        self.comparison = None;
+    }
     pub fn discard_recorded_maps(&mut self) {
         self.entries.clear();
         if let Some(c) = self.comparison.as_mut() {
@@ -192,7 +196,8 @@ impl AmbientOcclusion {
 
     pub fn new(device: &wgpu::Device, _queue: &wgpu::Queue) -> Self {
         Self {
-            comparison: (std::env::var("XRACK_INCREMENTAL_AO").as_deref() == Ok("auto")
+            comparison: (std::env::var("XRACK_INCREMENTAL_AO")
+                .map_or_else(|_| crate::rdg::adaptive(), |v| v == "auto")
                 && device.features().contains(wgpu::Features::TIMESTAMP_QUERY))
             .then(|| {
                 Box::new(Comparison {
@@ -423,8 +428,20 @@ impl AmbientOcclusion {
                     } else {
                         0
                     };
-                    let (choice, timer, result) =
-                        c.schedule.choose(device, c.period, [delta_passes, 1]);
+                    let family = crate::specialization::Family::new(
+                        "ambient occlusion",
+                        1,
+                        ("incremental", 0),
+                        ("full", 1),
+                    );
+                    let (choice, timer, result) = c.schedule.managed(
+                        device,
+                        c.period,
+                        family,
+                        frame.size,
+                        key,
+                        [delta_passes, 1],
+                    );
                     if let Some(times) = result {
                         self.medians = times;
                         self.decisions += 1;

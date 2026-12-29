@@ -263,8 +263,32 @@ impl Windows {
         };
         let program = Self::program(&self.programs[slot], key.radius, self.pass, self.background)?;
         let variants = &self.slots[slot];
-        let decision = self.profile.as_mut().and_then(|p| p.choose(device, key));
-        let shape = decision.map_or(self.initial, |d| d.path);
+        let managed = self.profile.as_ref().and_then(|p| {
+            crate::specialization::Family::generated(
+                "AO workgroup",
+                1,
+                program.candidates,
+                p.initial,
+                |group| {
+                    let g = Group::ALL.into_iter().find(|g| g.shape() == group)?;
+                    let within = size
+                        .into_iter()
+                        .zip(group)
+                        .all(|(n, k)| n.div_ceil(k) <= p.max_dispatch);
+                    within.then_some((["8x8", "16x4", "32x4"][g.index()], g))
+                },
+            )?
+            .propose(size, (key.radius, program.steps, program.candidates), false)
+            .map(|p| p.participate(crate::specialization::joint::Stage::Soften))
+        });
+        let decision = if managed.is_none() && program.candidates[0] != [0, 0] {
+            self.profile.as_mut().and_then(|p| p.choose(device, key))
+        } else {
+            None
+        };
+        let shape = managed
+            .as_ref()
+            .map_or_else(|| decision.map_or(self.initial, |d| d.path), |d| d.value);
         let target = &variants[shape.index()];
         let pipeline = target.request(self.background, || {
             let device = device.clone();
@@ -287,12 +311,20 @@ impl Windows {
             if let Some(p) = &mut self.profile {
                 p.actual = Some(shape);
             }
-            let probe = decision.and_then(|d| self.profile.as_mut()?.probe(device, d));
+            let probe = if let Some(plan) = managed {
+                plan.arm(1)
+            } else {
+                decision.and_then(|d| self.profile.as_mut()?.probe(device, d))
+            };
             return Some((pipeline, probe));
         }
         // A cold candidate must not consume a sample or introduce a second
         // dispatch. Prefer a resident winner while the compiler catches up.
         let mut fallback = Group::Square;
+        if let Some(plan) = managed {
+            fallback = plan.incumbent;
+            plan.unavailable(matches!(target.get(), Some(None)));
+        }
         if let (Some(profile), Some(d)) = (&mut self.profile, decision) {
             fallback = profile.selector.winner(key).unwrap_or(Group::Square);
             if profile.meter.available() {

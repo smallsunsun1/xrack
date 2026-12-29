@@ -174,6 +174,7 @@ struct TileFilters : PassWrapper<TileFilters, OperationPass<ModuleOp>> {
         break;
       --last;
     }
+    SmallVector<int32_t, 6> groups;
     for (auto [x, y] : {std::pair{16, 12}, {16, 8}, {8, 8}, {8, 4}, {4, 4}}) {
       if (unsigned(x * y) > input.getLanes())
         continue;
@@ -193,6 +194,14 @@ struct TileFilters : PassWrapper<TileFilters, OperationPass<ModuleOp>> {
       }
       if (bytes > input.getBytes() || bytes > INT32_MAX)
         continue;
+      // Keep the exact halo/storage proof for every offered shape. Only the
+      // first plan is lowered here. Others re-enter this pass on demand.
+      groups.append({x, y});
+      if (groups.size() > 2) {
+        if (groups.size() == 6)
+          break;
+        continue;
+      }
       Builder builder(&getContext());
       root->setAttr("xrs.shared_stages", builder.getI32IntegerAttr(last));
       root->setAttr("xrs.taps", builder.getDenseI32ArrayAttr(taps));
@@ -200,9 +209,11 @@ struct TileFilters : PassWrapper<TileFilters, OperationPass<ModuleOp>> {
       root->setAttr("xrs.window", builder.getDenseI32ArrayAttr(windows));
       root->setAttr("xrs.padding", builder.getDenseI32ArrayAttr(pads));
       root->setAttr("xrs.shared_bytes", builder.getI32IntegerAttr(bytes));
-      return;
     }
-    signalPassFailure();
+    if (groups.empty())
+      return signalPassFailure();
+    root->setAttr("xrs.candidate_groups",
+                  Builder(&getContext()).getDenseI32ArrayAttr(groups));
   }
 };
 } // namespace

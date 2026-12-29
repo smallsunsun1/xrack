@@ -383,6 +383,14 @@ fn window_gpu_matches_dynamic_wgsl() -> Result<()> {
             WindowPass::Predicate,
         ] {
             let code = specialize_window(&m, "soften", r, pass, false)?;
+            if pass == WindowPass::Predicate {
+                assert_eq!(code.candidates, [[8, 8], [16, 4], [32, 4]]);
+                for group in code.candidates {
+                    code.workgroup_variant(group)?;
+                }
+            } else {
+                assert_eq!(code.candidates, [[0, 0]; 3]);
+            }
             #[cfg(xrs_wgsl)]
             if pass != WindowPass::Fixed {
                 let wgsl = naga_ir::write_wgsl(&code.module)?;

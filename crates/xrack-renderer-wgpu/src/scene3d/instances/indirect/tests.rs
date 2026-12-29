@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(all(xrg_experiment, xrg_live, not(target_family = "wasm")))]
+mod compiler;
 use crate::Renderer;
 use std::time::Instant;
 use xrack_layout::Interaction;
@@ -2328,5 +2330,336 @@ fn benchmark_adaptive_scene() -> Result<()> {
         println!("scene_parity,{width},{delta},{differing},{}", a.len());
         assert!(delta <= 1, "display channel delta {delta}");
     }
+    Ok(())
+}
+
+/// Exercise a public typed plugin and a native AO region in one real view.
+/// Transparent draws preserve the target but exercise real GPU work.
+#[cfg(not(target_family = "wasm"))]
+#[test]
+#[ignore = "requires a GPU with timestamp queries"]
+fn specialization_unifies_ao_and_plugin_without_inspector() -> Result<()> {
+    use crate::{
+        FeatureResources, RenderFeatureGraph, RenderFeaturePlugin, SceneExtensionRender,
+        register_render_plugin, specialization::Family,
+    };
+    use std::{cell::Cell, rc::Rc};
+    #[derive(Clone, Copy)]
+    enum Overlay {
+        Single,
+        Split,
+    }
+    struct Plugin(Rc<Cell<u8>>, std::cell::OnceCell<wgpu::RenderPipeline>);
+    impl RenderFeaturePlugin for Plugin {
+        fn declare(&self, g: &mut RenderFeatureGraph) -> std::result::Result<(), String> {
+            g.color("overlay", &[], false)
+        }
+        fn execute(
+            &self,
+            _: &str,
+            ctx: &mut SceneExtensionRender<'_>,
+            _: FeatureResources<'_>,
+        ) -> std::result::Result<(), String> {
+            let pipeline = self.1.get_or_init(|| transparent_overlay(ctx));
+            let path = Family::new(
+                "test overlay",
+                1,
+                ("single", Overlay::Single),
+                ("split", Overlay::Split),
+            )
+            .choose_frame(ctx.frame.size, ctx.color_format);
+            let count = match path {
+                Overlay::Single => 1,
+                Overlay::Split => 2,
+            };
+            self.0.set(self.0.get() | count);
+            for _ in 0..count {
+                let mut pass = ctx.begin_color_pass();
+                pass.set_pipeline(pipeline);
+                pass.draw(0..3, 0..1);
+            }
+            Family::new("test segment", 3, ("one", 1), ("two", 2)).record_region(
+                ctx.frame.size,
+                ctx.color_format,
+                |passes| {
+                    for _ in 0..passes {
+                        let mut pass = ctx.begin_color_pass();
+                        pass.set_pipeline(pipeline);
+                        pass.draw(0..3, 0..1);
+                    }
+                    Ok(())
+                },
+            )
+        }
+    }
+    let mut renderer = setup()?;
+    if !renderer
+        .device
+        .features()
+        .contains(wgpu::Features::TIMESTAMP_QUERY)
+        || !crate::rdg::adaptive()
+    {
+        return Ok(());
+    }
+    renderer.set_render_quality(crate::RenderQuality::Native);
+    let seen = Rc::new(Cell::new(0));
+    let _plugin = register_render_plugin("test/overlay", Plugin(seen.clone(), Default::default()))?;
+    let input = Interaction::default();
+    // AO runs at half resolution and requires at least 512² depth samples.
+    let (w, h) = (1280, 864);
+    let (mut root, models) = moving_ao_scene(w, h);
+    root.children[0].set_property(
+        "render-extensions",
+        Value::StringList(vec!["test/overlay".into()]),
+    );
+    let mut issued = 0;
+    for frame in 0..160 {
+        root.children[0].set_property("model", models[frame % 2].clone());
+        renderer.snapshot(&root, w, h, 1., &input)?;
+        let observations = renderer.specialization_feedback();
+        let total: u32 = observations.iter().map(|v| v.accepted).sum();
+        let started = renderer.specializations.started();
+        assert!(started <= 1, "two experiments in one frame");
+        issued += started;
+        assert!(total <= issued);
+        if observations.len() >= 3 && observations.iter().all(|v| v.settled) {
+            break;
+        }
+    }
+    let feedback = renderer.specialization_feedback();
+    println!("shared feedback {feedback:?}");
+    assert_eq!(seen.get(), 3);
+    assert!(feedback.iter().any(|v| v.family == "test segment"
+        && v.settled
+        && v.kernel_ns.is_some()
+        && v.frame_ns.is_some()));
+    assert!(feedback.iter().any(|v| v.family == "test overlay"
+        && v.settled
+        && v.frame_ns.is_some()
+        && v.kernel_ns.is_none()));
+    if std::env::var_os("XRACK_INCREMENTAL_AO").is_none() {
+        assert!(feedback.iter().any(|v| v.family == "ambient occlusion"
+            && v.settled
+            && v.kernel_ns.is_some()
+            && v.frame_ns.is_some()));
+    }
+    assert!(renderer.effect_feedback().is_empty());
+    let timeline = crate::GpuPassCapture::default();
+    timeline.sample(&mut renderer, 1, 1);
+    let (shot, mut report) = crate::rdg::capture(|| renderer.snapshot(&root, w, h, 1., &input));
+    let pixels = shot?.rgba;
+    renderer.device.poll(wgpu::PollType::wait_indefinitely())?;
+    renderer.poll_viewport_gpu_timing();
+    report.attach_gpu(&timeline, 1);
+    report.attach_feedback(&renderer);
+    assert!(report.html().contains("test overlay"));
+    let mut reference = setup()?;
+    reference.set_render_quality(crate::RenderQuality::Native);
+    root.children[0].set_property("render-extensions", Value::StringList(vec![]));
+    let original = reference.snapshot(&root, w, h, 1., &input)?.rgba;
+    assert!(original == pixels, "adaptive output changed");
+    if let Some(dir) = std::env::var_os("XRACK_SPECIALIZATION_REPORT") {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::write(dir.join("families.html"), report.html())?;
+        std::fs::write(
+            dir.join("families.json"),
+            serde_json::to_vec_pretty(&report.json())?,
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn transparent_overlay(ctx: &crate::SceneExtensionRender<'_>) -> wgpu::RenderPipeline {
+    // DX12 may discard empty passes entirely. A transparent fullscreen
+    // triangle exercises color blending while leaving every pixel intact.
+    let shader = ctx
+        .device
+        .create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("test transparent draw"),
+            source: wgpu::ShaderSource::Wgsl(
+                r#"
+            @vertex fn plane(@builtin(vertex_index) vertex:u32)->@builtin(position) vec4f{
+                let p=array<vec2f,3>(vec2f(-1.,-1.),vec2f(3.,-1.),vec2f(-1.,3.));
+                return vec4f(p[vertex],0.,1.);
+            }
+            @fragment fn clear()->@location(0) vec4f { return vec4f(0.); }
+        "#
+                .into(),
+            ),
+        });
+    ctx.device
+        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("test transparent draw"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("plane"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("clear"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: ctx.color_format,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: Default::default(),
+            depth_stencil: ctx.depth.filter(|d| d.sample_count == 1).map(|d| {
+                wgpu::DepthStencilState {
+                    format: d.format,
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    depth_write_enabled: Some(false),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }
+            }),
+            multisample: Default::default(),
+            multiview_mask: None,
+            cache: None,
+        })
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn moving_ao_scene(w: u32, h: u32) -> (Node, [Value; 2]) {
+    let mut root = scene(360, false);
+    root.children[0].set_properties([
+        ("width", Length(w as f64).into()),
+        ("height", Length(h as f64).into()),
+        ("ambient-occlusion", Value::Bool(true)),
+        ("ao-softness", Value::Float(0.)),
+        ("ray-tracing", Value::Bool(false)),
+        ("shadows", Value::Bool(false)),
+        ("cache-rendering", Value::Bool(false)),
+    ]);
+    let models = [false, true].map(|moved| {
+        scene(360, moved).children[0]
+            .properties
+            .get("model")
+            .unwrap()
+            .clone()
+    });
+    (root, models)
+}
+
+/// Compare the previous fixed incremental policy with the shared selector.
+/// Alternate order, keep both histories warm, and present identical inputs.
+#[cfg(not(target_family = "wasm"))]
+#[test]
+#[ignore = "paired AO benchmark requires a GPU, timestamp queries and default AO settings"]
+fn benchmark_common_ao() -> Result<()> {
+    let rotation = std::env::var("XRACK_EFFECT_ROUND")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or_default();
+    let gpu = pollster::block_on(crate::RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut engines = [
+        Renderer::with_device(gpu.clone())?,
+        Renderer::with_device(gpu)?,
+    ];
+    println!(
+        "device={} backend={:?}",
+        engines[0].adapter.get_info().name,
+        engines[0].device.adapter_info().backend
+    );
+    let (width, height) = (1920, 1080);
+    let (mut root, models) = moving_ao_scene(width, height);
+    let input = Interaction::default();
+    // Create both SceneGpu instances without enrolling either AO policy.
+    root.children[0].set_property("ambient-occlusion", Value::Bool(false));
+    for engine in &mut engines {
+        engine.set_render_quality(crate::RenderQuality::Native);
+        engine.snapshot(&root, width, height, 1., &input)?;
+    }
+    engines[0]
+        .scene3d
+        .scene
+        .as_mut()
+        .unwrap()
+        .occlusion
+        .fixed_incremental();
+    root.children[0].set_property("ambient-occlusion", Value::Bool(true));
+    let target = engines[0].device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("AO benchmark"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let captures = [
+        crate::GpuPassCapture::default(),
+        crate::GpuPassCapture::default(),
+    ];
+    for round in 0..128 {
+        root.children[0].set_property("model", models[1 - round % 2].clone());
+        let first = (round + rotation) % 2;
+        for i in [first, 1 - first] {
+            let renderer = &mut engines[i];
+            let id = round as u64 + 1;
+            captures[i].sample(renderer, id, 1);
+            let start = Instant::now();
+            let (_, image) = renderer.draw_offscreen(&root, &target, 1., &input)?;
+            let queued = Instant::now();
+            renderer.device.poll(wgpu::PollType::wait_indefinitely())?;
+            let completed = Instant::now();
+            renderer.poll_viewport_gpu_timing();
+            let rows = captures[i].intervals(id);
+            let span = |ao: bool| -> Result<u64> {
+                let active = rows.iter().filter(|(_, name, _, _)| {
+                    !ao || name.contains("AO ") || name.contains("screen-space ambient occlusion")
+                });
+                let begin = active
+                    .clone()
+                    .map(|r| r.2)
+                    .min()
+                    .ok_or("missing GPU interval")?;
+                Ok(active.map(|r| r.3).max().unwrap() - begin)
+            };
+            let local = span(true)?;
+            assert!(local > 0);
+            println!(
+                "family,{round},{i},{},{},{},{local}",
+                (queued - start).as_nanos(),
+                (completed - start).as_nanos(),
+                span(false)?
+            );
+            drop(image);
+        }
+    }
+    assert!(
+        !engines[0]
+            .specialization_feedback()
+            .iter()
+            .any(|v| v.family == "ambient occlusion")
+    );
+    let feedback = engines[1].specialization_feedback();
+    println!("AO feedback {feedback:?}");
+    assert!(
+        feedback
+            .iter()
+            .any(|v| v.family == "ambient occlusion" && v.settled)
+    );
+    root.children[0].set_property("model", models[1].clone());
+    let reference = engines[0].snapshot(&root, width, height, 1., &input)?.rgba;
+    assert!(
+        engines[1].snapshot(&root, width, height, 1., &input)?.rgba == reference,
+        "AO differs"
+    );
     Ok(())
 }

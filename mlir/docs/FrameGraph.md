@@ -80,9 +80,30 @@ The feature compiler specializes stages whose blend strength is known to be one.
 
 To compare a prior package with a newly built one, set `XRACK_RDG_BASE_PACKAGE` and `XRACK_RDG_BENCH_PACKAGE` to the two four-stage files when running `benchmark_adaptive_scene`. Both arms then use adaptive selection. Without the baseline package, the original static versus adaptive comparison is preserved.
 
+### Shared specialization
+
+Use [`specialization::Family<T>`](../../crates/xrack-renderer-wgpu/src/scene3d/specialization/mod.rs) inside a renderer viewport to select between two or three equivalent implementations. The first choice is the fallback. The caller owns eligibility, resource lifetimes and output equivalence. Never offer a choice that changes quality, exceeds the current budget or requires an unsupported pipeline.
+
+```rust
+use xrack_renderer_wgpu::specialization::Family;
+
+let blur = Family::new("app/blur", 1, ("direct", Blur::Direct), ("tiled", Blur::Tiled));
+blur.record_region(ctx.frame.size, (ctx.color_format, radius), |path| {
+    encode_blur(ctx, path)
+})?;
+```
+
+`record_region` calls the encoder once. Use one to sixteen contiguous XRack-tracked passes, including passes opened by `SceneExtensionRender::begin_color_pass`. The controller measures the region and the surrounding frame. It excludes the candidate's own labels from the layout check so different pass counts can compete. An error, empty region or truncated capture cannot train the selector. For a choice that spans several stages or uses raw wgpu commands, call `choose_frame(size, workload)` once, execute the returned choice, and expect only a frame median. Whole-frame training requires one viewport.
+
+Give each family a stable, unique name. Bump the revision when the programs change. Include relevant view, format and workload classes in the key. Exclude per-frame counters. The controller also keys on value type, resolution, candidate labels and measurement mode. Outside a supported renderer scope, both APIs use the default. Calls with the same key must represent the same work.
+
+The renderer keeps up to 64 active workload entries. Offline effects, eligible shadow receivers, incremental versus full AO, XRS probe material evaluation and plugin choices share one round-robin measurement per frame. Geometry thresholds participate with triangle calibration enabled. Combined versus split depth reduction requires `XRACK_HIZ_REDUCTION=auto`. Explicit AO overrides remain available through `XRACK_INCREMENTAL_AO`. Probe GI compares recomputation only when the existing plan allows material storage and a multi-step solve is required. Temporal replay and the number of bounces remain under the original plan.
+
+Read `renderer.specialization_feedback()` for all families or `renderer.effect_feedback()` for offline packages alone. `report.attach_feedback(&renderer)` adds family names, timing medians and decisions to the JSON and HTML reports. A whole-frame choice leaves `kernel_ns` empty. The ignored test `specialization_unifies_ao_and_plugin_without_inspector` exercises both plugin APIs alongside AO. `benchmark_common_ao` alternates fixed incremental and adaptive AO on the same device with identical motion.
+
 ### GPU feedback for offline packages
 
-Eligible [effect packages](ImageGraph.md) provide up to three implementations of the same range. The controller uses timestamps for the effect and the surrounding frame. It schedules at most one offline experiment per renderer per frame and yields when the live whole-frame controller has reserved that frame. The renderer alternates paired measurements after warming each program. It drops missing, truncated or mismatched pass layouts. A deferred build or a fallback draw cannot supply the challenger's measurement.
+Eligible [effect packages](ImageGraph.md) provide up to three implementations of the same range. The shared controller uses timestamps for the effect and the surrounding frame. [Live MLIR candidates and joint comparisons](AdaptiveRendering.md#shared-runtime-feedback) participate in the same rotation. The renderer alternates paired measurements after warming each program. It drops missing, truncated or mismatched pass layouts. A deferred build or a fallback draw cannot supply the challenger's measurement.
 
 A candidate needs at least five wins across six pairs and a median improvement of at least 5%. A kernel win is vetoed if at least four frames slow down and the median frame loss exceeds both 3% and 2 μs. A 5% frame improvement with five frame wins may break a tie when kernel time does not increase.
 

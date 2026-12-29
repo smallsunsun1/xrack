@@ -72,6 +72,8 @@ typedef struct XrsLowered {
 // The instruction buffer is borrowed until the next call on this thread.
 XrsResult xrackXrgLower(const void *module, XrsPipeline pipeline,
                         XrsLowered *out);
+// Read up to three (x,y) pairs after lowering, without changing XrsLowered.
+size_t xrackXrgCandidateGroups(const void *module, uint32_t *groups, size_t capacity);
 #ifdef __cplusplus
 }
 #endif

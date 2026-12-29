@@ -98,6 +98,11 @@ impl Signature {
 
 pub(crate) struct Controller {
     tune: bool,
+    shared: bool,
+    forward: bool,
+    namespace: u64,
+    size: [u32; 2],
+    validation: Option<(u64, crate::specialization::FrameCheck)>,
     timestamps: bool,
     measurement: Option<mpsc::Receiver<Option<u64>>>,
     trace: bool,
@@ -114,6 +119,10 @@ pub(crate) struct Controller {
     pub(crate) frames: u64,
 }
 impl Controller {
+    #[cfg(test)]
+    pub(super) fn independent(&mut self) {
+        self.shared = false;
+    }
     pub fn new(device: &wgpu::Device) -> Option<Box<Self>> {
         let variable = crate::optimization::setting("XRACK_XRG_VIEW");
         let tune = variable.as_deref() == Ok("tune");
@@ -125,51 +134,55 @@ impl Controller {
             return None;
         }
         let timestamps = device.features().contains(wgpu::Features::TIMESTAMP_QUERY);
-        let cache = if active {
-            std::env::var_os("XRACK_XRG_PROFILE_CACHE").and_then(|dir| {
-                Cache::open(
-                    dir.into(),
-                    device,
-                    "frame",
-                    true,
-                    (
-                        (
-                            "forward-ui-v9",
-                            (
-                                std::env::var("XRACK_LIGHT_FALLOFF").unwrap_or_default(),
-                                std::env::var("XRACK_LIGHT_TAIL").unwrap_or_default(),
-                                std::env::var("XRACK_LIGHT_PAIR").unwrap_or_default(),
-                                std::env::var("XRACK_VIEW_IMAGE").unwrap_or_default(),
-                                std::env::var("XRACK_UI_BIND_CACHE").unwrap_or_default(),
-                                std::env::var("XRACK_WINDOW_RESOLVE").unwrap_or_default(),
-                                std::env::var("XRACK_LAYER_SCHEDULE").unwrap_or_default(),
-                            ),
-                            std::env::var("XRACK_XRG_SUBMISSION").unwrap_or_default(),
-                            std::env::var("XRACK_LIGHT_GRID").unwrap_or_default(),
-                            std::env::var("XRACK_ATLAS_QUADS").unwrap_or_default(),
-                            include_str!("../frame/submission.rs"),
-                        ),
-                        timestamps,
-                        // Vertex addressing and occlusion are part of the measured work.
-                        (
-                            include_str!("render_world/triangles.wgsl"),
-                            include_str!("render_world/resident.wgsl"),
-                            include_str!("render_world/stream.wgsl"),
-                            include_str!("render_world/depth.wgsl"),
-                        ),
-                        std::env::var("XRACK_XRG_PROFILE_TAG").unwrap_or_default(),
-                        budget,
-                        include_str!("scene.wgsl"),
-                        include_str!("light_eval.wgsl"),
-                        super::xrg_view::profile(device),
-                    ),
-                )
-            })
+        let shared = active && timestamps && crate::rdg::adaptive();
+        let signature = (
+            (
+                "forward-ui-v9",
+                (
+                    std::env::var("XRACK_LIGHT_FALLOFF").unwrap_or_default(),
+                    std::env::var("XRACK_LIGHT_TAIL").unwrap_or_default(),
+                    std::env::var("XRACK_LIGHT_PAIR").unwrap_or_default(),
+                    std::env::var("XRACK_VIEW_IMAGE").unwrap_or_default(),
+                    std::env::var("XRACK_UI_BIND_CACHE").unwrap_or_default(),
+                    std::env::var("XRACK_WINDOW_RESOLVE").unwrap_or_default(),
+                    std::env::var("XRACK_LAYER_SCHEDULE").unwrap_or_default(),
+                ),
+                std::env::var("XRACK_XRG_SUBMISSION").unwrap_or_default(),
+                std::env::var("XRACK_LIGHT_GRID").unwrap_or_default(),
+                std::env::var("XRACK_ATLAS_QUADS").unwrap_or_default(),
+                include_str!("../frame/submission.rs"),
+            ),
+            timestamps,
+            // Vertex addressing and occlusion are part of the measured work.
+            (
+                include_str!("render_world/triangles.wgsl"),
+                include_str!("render_world/resident.wgsl"),
+                include_str!("render_world/stream.wgsl"),
+                include_str!("render_world/depth.wgsl"),
+            ),
+            std::env::var("XRACK_XRG_PROFILE_TAG").unwrap_or_default(),
+            budget,
+            include_str!("scene.wgsl"),
+            include_str!("light_eval.wgsl"),
+            super::xrg_view::profile(device),
+        );
+        let mut digest = DefaultHasher::new();
+        if shared {
+            signature.hash(&mut digest);
+        }
+        let cache = if active && !(shared && tune) {
+            std::env::var_os("XRACK_XRG_PROFILE_CACHE")
+                .and_then(|dir| Cache::open(dir.into(), device, "frame", true, signature))
         } else {
             None
         };
         Some(Box::new(Self {
             tune,
+            shared,
+            forward: false,
+            namespace: digest.finish(),
+            size: [0; 2],
+            validation: None,
             timestamps,
             measurement: None,
             budget,
@@ -225,6 +238,8 @@ impl Controller {
         self.frames = self.frames.wrapping_add(1);
         self.poll();
         self.current = None;
+        self.validation = None;
+        self.size = [target.width(), target.height()];
         self.measurement = None;
         self.choice = Strategy::Joint;
         self.shape = Signature::default();
@@ -241,6 +256,9 @@ impl Controller {
         let Some(key) = self.previous else {
             return;
         };
+        if self.shared && self.tune {
+            return;
+        }
         if let Some(cache) = &mut self.cache
             && self.selector.winner(key).is_none()
         {
@@ -267,10 +285,42 @@ impl Controller {
         }
     }
 
-    pub(crate) fn is_tuning(&self) -> bool {
-        self.tune
+    pub(crate) fn exclusive(&self) -> bool {
+        self.tune && !self.shared
     }
     pub(crate) fn begin_measurement(&mut self) -> Option<mpsc::SyncSender<Option<u64>>> {
+        if self.shared {
+            let previous = self.previous?;
+            let family = crate::specialization::Family::new(
+                "forward graph",
+                2,
+                ("joint", Strategy::Joint),
+                ("original", Strategy::Original),
+            )
+            .with_third(("receiver", Strategy::Receiver));
+            let key = (previous, self.namespace);
+            if !self.tune {
+                if let Some(hint) = family.cached(self.size, key) {
+                    self.choice = hint;
+                }
+                return None;
+            }
+            let proposal = if self.forward {
+                let p = family.propose(self.size, key, true)?;
+                self.choice = p.value;
+                (!p.stable()).then_some(p)
+            } else {
+                None
+            };
+            let (tx, check) = if let Some(p) = proposal {
+                p.graph()?
+            } else {
+                // Local choices can interact even without a receiver rewrite.
+                crate::specialization::joint::compare(self.size, (key, self.choice as u8))?
+            };
+            self.validation = Some((previous, check));
+            return Some(tx);
+        }
         if !self.timestamps || self.current.as_ref()?.1.ticket.is_none() {
             return None;
         }
@@ -307,6 +357,13 @@ impl Controller {
 
     pub fn end(&mut self, queue: &wgpu::Queue, submitted: bool) {
         self.previous = if submitted { self.shape.key() } else { None };
+        self.forward = self.previous.is_some();
+        if self.shared && self.tune && submitted && self.shape.views > 0 {
+            self.previous = Some(self.shape.digest.finish());
+        }
+        if let Some((expected, valid)) = self.validation.take() {
+            valid.set(self.previous == Some(expected));
+        }
         if self.trace {
             eprintln!(
                 "xrg-frame,{},{:?},{},{:?}",

@@ -17,7 +17,7 @@ const ORDERS: [[usize; 3]; ROUNDS] = [
     [1, 0, 2],
 ];
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Key {
     pub size: [u32; 2],
     pub scissor: [u32; 4],
@@ -202,6 +202,30 @@ impl Calibration {
         }
         key.moving = self.prior.is_none_or(|(_, p)| p != projection);
         self.last = Some((key, projection));
+        if key.large != 0 || key.medium != 0 {
+            // Compare only thresholds that partition this batch differently.
+            let hardware = ("hardware", u32::MAX);
+            let normal = ("large batches", NORMAL);
+            let dense = ("medium batches", DENSE);
+            let mut family = crate::specialization::Family::new(
+                "geometry",
+                1,
+                if key.large != 0 { normal } else { hardware },
+                if key.large != 0 { hardware } else { dense },
+            );
+            if key.large != 0 && key.medium != 0 {
+                family = family.with_third(dense);
+            }
+            if let Some(selected) = family.whole(key.size, key) {
+                if let Some([a, b, c]) = selected.medians {
+                    stats.triangle_profile_ns = if key.large != 0 { [b, a, c] } else { [a, 0, b] };
+                    stats.triangle_profile_decisions += 1;
+                    stats.triangle_profile_samples += selected.timed_samples();
+                }
+                stats.triangle_profile_min_blocks = selected.value;
+                return selected.value;
+            }
+        }
         let mut entry = self
             .trials
             .iter()
