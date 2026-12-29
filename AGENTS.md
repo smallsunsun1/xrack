@@ -2,6 +2,12 @@
 
 These conventions apply throughout the repository. Start with `git status --short` and preserve changes from other tasks.
 
+## Backward compatibility
+
+- XRack has no backward compatibility requirement. This applies across the entire repository, including public APIs, ABI, the `.xr` language, tools, protocols, project files and saved data. Make breaking changes directly when they improve the current design.
+- Unless the user explicitly requests compatibility for a specific task, do not add or retain deprecated aliases, legacy re-exports, compatibility wrappers, dual readers or writers, fallback paths or migrations solely to support older versions. Remove superseded paths in the area being changed.
+- Update affected in-repository callers, examples, tests, tooling and documentation together. Validate the current behavior and report unsupported inputs clearly.
+
 ## Workflow
 
 - Preset control styles and theme packs are out of scope. Do not propose, plan or implement them. Let applications own their visual design through custom control content, styling properties and accessible interaction states.
@@ -27,7 +33,7 @@ These conventions apply throughout the repository. Start with `git status --shor
 
 - Put behavior shared by native games, headless tests, Studio Play and exported players in `crates/xrack-game`. This includes gameplay components and their lifecycle, command validation and execution, fixed-step rules, physics and navigation, combat, animation and cinematic sampling, save migration and replay semantics. Register shared component types, dependencies, runtime state and observations once. A saved field name or a Studio consumer does not make a runtime rule editor-owned.
 - Keep document edits, undo, selection, inspector and panel state, asset import and cooking, script compilation and debugging, preview controls and device or file adapters in `crates/xrack-game-editor`. Resolve UI or device input to typed commands at this boundary. A host can decide when to step and how to display results. Game rules and the ordering of a committed step belong to the core.
-- Dependencies go from `xrack-game-editor` to `xrack-game`. Keep shared gameplay usable without the `studio` feature, compiler, interpreter, window or editor process. Pass explicit data or a narrow callback for host-specific operations. Keep Studio protocol bridges behind their existing feature gates. Preserve existing public paths with re-exports when moving shared types.
+- Dependencies go from `xrack-game-editor` to `xrack-game`. Keep shared gameplay usable without the `studio` feature, compiler, interpreter, window or editor process. Pass explicit data or a narrow callback for host-specific operations. Keep Studio protocol bridges behind their existing feature gates. When moving shared types, update consumers to import them from their new owner.
 - For a mixed change, put the rule and its headless regression in `xrack-game` first. Test the consuming adapter in `xrack-game-editor` or `examples/game-editor`. Verify the same scenario on Rust AOT and the interpreter when scripts or observable behavior are affected. Run `//examples/game-editor:watchtower_test` for changes to scene execution, saves, commands or replay.
 
 ## Code entry points
