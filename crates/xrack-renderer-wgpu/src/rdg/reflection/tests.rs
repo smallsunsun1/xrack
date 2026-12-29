@@ -1,6 +1,43 @@
 use super::*;
 
 #[test]
+fn rdg_reflected_ranges_keep_disjoint_writers_and_reject_overflow() -> Result<(), String> {
+    let module = ShaderInterface::wgsl(
+        r#"
+        @group(0) @binding(0) var<storage,read_write> dst:array<u32>;
+        @compute @workgroup_size(1) fn write_head(){dst[0]=1u;}
+        @compute @workgroup_size(1) fn write_tail(){dst[1]=2u;}
+    "#,
+    )?;
+    let mut graph = FrameGraph::default();
+    let dst = graph.resource("counts", Kind::Buffer { bytes: 8 }, false);
+    for (name, range) in [("write_head", 0..4), ("write_tail", 4..8)] {
+        graph.reflected_ranges(
+            name,
+            module.entry(name)?,
+            |_| Some((dst, range.clone())),
+            &[],
+            false,
+        )?;
+    }
+    graph.export(dst)?;
+    let plan = graph.compile(false)?;
+    assert_eq!(plan.passes.len(), 2);
+    assert_eq!(plan.passes[0].barriers[0].range, 0..4);
+    assert_eq!(plan.passes[1].barriers[0].range, 4..8);
+    assert!(plan.passes[1].dependencies.is_empty());
+    graph.reflected_ranges(
+        "too large",
+        module.entry("write_tail")?,
+        |_| Some((dst, 4..12)),
+        &[],
+        true,
+    )?;
+    assert!(graph.compile(false).is_err());
+    Ok(())
+}
+
+#[test]
 fn rdg_attachment_validation_and_adjacent_barriers() -> Result<(), String> {
     let mut g = FrameGraph::default();
     let img = g.resource(

@@ -198,6 +198,18 @@ fn compare_highlights(paired: bool) -> Result<()> {
 #[test]
 #[ignore = "requires live XRG view tuning and GPU timestamps"]
 fn tune_screen_with_highlights() -> Result<()> {
+    joint_scene(false)
+}
+
+#[cfg(all(xrg_experiment, xrg_live))]
+#[test]
+#[ignore = "requires live XRG view and workgroup tuning"]
+fn tune_screen_with_highlights_and_ao() -> Result<()> {
+    joint_scene(true)
+}
+
+#[cfg(all(xrg_experiment, xrg_live))]
+fn joint_scene(ao: bool) -> Result<()> {
     let gpu = pollster::block_on(crate::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
@@ -208,34 +220,70 @@ fn tune_screen_with_highlights() -> Result<()> {
     let (w, h) = (640, 360);
     let mut root = super::screen::reflective_scene(w, h)?;
     root.children[0].set_properties([
-        ("ambient-occlusion", Value::Bool(false)),
+        ("ambient-occlusion", Value::Bool(ao)),
+        ("ao-softness", Value::Float(10.)),
         ("ssgi-scale", Value::Float(0.5)),
-        ("ssgi-occlusion", Value::Float(0.5)),
+        ("ssgi-occlusion", Value::Float(if ao { 0. } else { 0.5 })),
         ("bloom", Value::Bool(true)),
         ("lens-flare", Value::Bool(true)),
         ("bloom-threshold", Value::Float(0.2)),
         ("lens-flare-threshold", Value::Float(0.48)),
         ("multisampling", Value::Bool(false)),
     ]);
-    let mut history = crate::rdg::FrameHistory::new(24);
+    let family = if ao {
+        "AO + screen lighting + Bloom"
+    } else {
+        "screen lighting + Bloom"
+    };
+    let mut history = crate::rdg::FrameHistory::new(120);
     let mut seen = std::collections::BTreeSet::new();
     let mut stable = false;
-    for i in 0..190 {
+    let mut trials = std::collections::BTreeSet::new();
+    for i in 0..300 {
         camera(&mut root, (i % 32) as f64 * 0.17 - 3., true);
         history.record(&mut renderer, |r| r.snapshot(&root, w, h, 1., &input))?;
         assert!(renderer.specializations.started() <= 1);
+        if let Some(selected) = renderer.specializations.joint_trial() {
+            trials.insert(selected);
+        }
         for f in renderer.specialization_feedback() {
             if f.settled && seen.insert(f.family) {
                 println!("frame={i} {f:?}");
             }
         }
-        if seen.contains("screen lighting + Bloom") {
+        if seen.contains(family) {
             stable = true;
             break;
         }
     }
     history.poll(&mut renderer);
     let data = history.json();
+    let mut variants = std::collections::BTreeSet::new();
+    for frame in data["frames"].as_array().unwrap() {
+        let mut lighting = None;
+        let mut shared = None;
+        for g in frame["graphs"].as_array().unwrap() {
+            let has = |name: &str| {
+                g["plan"]["tasks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|t| t["label"] == name)
+            };
+            if g["scope"] == "screen lighting" {
+                assert!(has("trace_shared") || has("trace") && has("trace_indirect"));
+                lighting = Some(has("trace_shared"));
+            }
+            if g["scope"] == "bloom and flare" {
+                shared = Some(has("Bloom + flare samples"));
+            }
+        }
+        variants.insert((
+            lighting.ok_or("missing trace")?,
+            shared.ok_or("missing extract")?,
+        ));
+    }
+    println!("recorded combinations {variants:?}");
     let graphs = data["frames"].as_array().unwrap().last().unwrap()["graphs"]
         .as_array()
         .unwrap();
@@ -247,13 +295,23 @@ fn tune_screen_with_highlights() -> Result<()> {
     assert!(p["allocated_bytes"].as_u64() < p["logical_bytes"].as_u64());
     if let Some(dir) = std::env::var_os("XRACK_FRAME_IR_REPORT") {
         let dir = std::path::PathBuf::from(dir);
-        std::fs::write(dir.join("frames.html"), history.html())?;
-        std::fs::write(dir.join("frames.json"), serde_json::to_vec_pretty(&data)?)?;
+        let file = if ao { "ao-frames" } else { "frames" };
+        std::fs::write(dir.join(format!("{file}.html")), history.html())?;
+        std::fs::write(
+            dir.join(format!("{file}.json")),
+            serde_json::to_vec_pretty(&data)?,
+        )?;
     }
     assert!(
-        stable && seen.contains("SSR + GI") && seen.contains("HDR sample sharing"),
+        stable
+            && seen.contains("SSR + GI")
+            && seen.contains("HDR sample sharing")
+            && (!ao || seen.contains("AO workgroup")),
         "{:?}",
         renderer.specialization_feedback()
     );
+    println!("measured joint trials {trials:?}");
+    assert_eq!(trials.len(), if ao { 8 } else { 4 });
+    assert_eq!(variants.len(), 4);
     Ok(())
 }

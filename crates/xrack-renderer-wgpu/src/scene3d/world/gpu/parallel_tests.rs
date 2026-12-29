@@ -43,11 +43,32 @@ fn data(d: &Device, values: impl IntoIterator<Item = u32>, usage: Use) -> Buffer
 
 #[test]
 fn ordered_visibility_matches_reference() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    check_visibility(false)
+}
+
+#[test]
+#[ignore = "requires encoder timestamp queries"]
+fn benchmark_visibility_passes() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    check_visibility(true)
+}
+
+fn check_visibility(profile: bool) -> std::result::Result<(), Box<dyn std::error::Error>> {
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    let (d, q) = pollster::block_on(adapter.request_device(&Default::default()))?;
-    eprintln!("Visibility validation on {:?}", adapter.get_info().name);
+    let (d, q) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: if profile {
+            wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+        } else {
+            wgpu::Features::empty()
+        },
+        ..Default::default()
+    }))?;
+    eprintln!(
+        "Visibility validation on {:?} {:?}",
+        adapter.get_info().name,
+        adapter.get_info().backend
+    );
     let n = 16403u32;
     let groups = 7u32;
     let mut values = [0; 128];
@@ -71,48 +92,47 @@ fn ordered_visibility_matches_reference() -> std::result::Result<(), Box<dyn std
         vec![0; n.div_ceil(32) as usize * 2 * groups as usize],
         Use::STORAGE,
     );
-    let bins = shader(
-        &d,
-        "bins",
-        &format!("const LANES=64u;\n{}", include_str!("../compact.wgsl")),
-    );
-    let run = |parallel: bool| {
+    let program = if profile {
+        visibility::Program::Rows256
+    } else {
+        visibility::Program::Rows64
+    };
+    let bins = shader(&d, "bins", program.source());
+    let run = |joined: Option<bool>| {
         let mut enc = d.create_command_encoder(&Default::default());
         let indices = data(
             &d,
             vec![0; ((n + 1) * groups) as usize],
-            Use::STORAGE | Use::COPY_SRC,
+            Use::STORAGE | Use::COPY_SRC | Use::COPY_DST,
         );
         let args = data(
             &d,
             vec![0; (4 + 12 * groups) as usize],
-            Use::STORAGE | Use::COPY_SRC,
+            Use::STORAGE | Use::COPY_SRC | Use::COPY_DST,
         );
         let mut dispatch = |name, bindings: &[(u32, &Buffer)], x| {
             Compute::new(&d, &bins, name, &[bindings]).dispatch(&mut enc, 0, [x, 1, 1])
         };
-        if parallel {
-            dispatch(
-                "mask_bins",
-                &[(0, &u), (1, &flags), (5, &masks)],
-                n.div_ceil(32),
-            );
-            dispatch(
-                "prefix_bins",
+        if let Some(joined) = joined {
+            let chain = visibility::Chain::build(
+                &d,
+                &bins,
+                program,
                 &[
                     (0, &u),
+                    (1, &flags),
                     (2, &ranges),
                     (3, &indices),
                     (4, &args),
                     (5, &masks),
                 ],
                 groups,
-            );
-            dispatch(
-                "scatter_bins",
-                &[(0, &u), (1, &flags), (3, &indices), (5, &masks)],
-                n.div_ceil(64),
-            );
+            )
+            .unwrap();
+            if profile && joined {
+                measure_visibility("rows", &d, &q, &chain, &args, n);
+            }
+            chain.encode(&mut enc, n, joined);
         } else {
             dispatch(
                 "compact",
@@ -128,18 +148,11 @@ fn ordered_visibility_matches_reference() -> std::result::Result<(), Box<dyn std
         }
         read_words(&d, &q, enc, &[&args, &indices])
     };
-    assert!(run(false) == run(true));
-    let src = shader(
-        &d,
-        "clusters",
-        concat!(
-            include_str!("../geometry.wgsl"),
-            "\n",
-            include_str!("../meshlet.wgsl"),
-            "\n",
-            include_str!("../../render_world/depth.wgsl")
-        ),
-    );
+    let reference = run(None);
+    assert!(reference == run(Some(false)));
+    assert!(reference == run(Some(true)));
+    let program = visibility::Program::Meshlets;
+    let src = shader(&d, "clusters", program.source());
     let clusters = data(
         &d,
         (0..n).flat_map(|i| {
@@ -152,17 +165,17 @@ fn ordered_visibility_matches_reference() -> std::result::Result<(), Box<dyn std
         }),
         Use::STORAGE,
     );
-    let pack = |parallel: bool| {
+    let pack = |joined: Option<bool>| {
         let mut enc = d.create_command_encoder(&Default::default());
         let indices = data(
             &d,
             vec![0; (n + groups) as usize],
-            Use::STORAGE | Use::COPY_SRC,
+            Use::STORAGE | Use::COPY_SRC | Use::COPY_DST,
         );
         let args = data(
             &d,
             vec![0; (12 + 4 * groups) as usize],
-            Use::STORAGE | Use::COPY_SRC,
+            Use::STORAGE | Use::COPY_SRC | Use::COPY_DST,
         );
         let mut dispatch = |name, bindings: &[(u32, &Buffer)], x| {
             Compute::new(&d, &src, name, &[bindings]).dispatch(&mut enc, 0, [x, 1, 1])
@@ -174,26 +187,117 @@ fn ordered_visibility_matches_reference() -> std::result::Result<(), Box<dyn std
             (9, &args),
             (10, &indices),
         ];
-        if parallel {
-            dispatch(
-                "mark_meshlets",
-                &[(0, &u), (8, &clusters), (9, &args), (15, &masks)],
-                n.div_ceil(32),
-            );
-            dispatch("prefix_meshlets", &[(0, &u), (9, &args), (15, &masks)], 1);
-            dispatch(
-                "scatter_meshlets",
-                &[(0, &u), (10, &indices), (15, &masks)],
-                n.div_ceil(64),
-            );
-            dispatch("publish_meshlets", &summary, 1);
+        if let Some(joined) = joined {
+            let mut bindings = summary.to_vec();
+            bindings.push((15, &masks));
+            let chain = visibility::Chain::build(&d, &src, program, &bindings, 1).unwrap();
+            if profile && joined {
+                measure_visibility("meshlets", &d, &q, &chain, &args, n);
+            }
+            chain.encode(&mut enc, n, joined);
         } else {
             dispatch("pack_meshlets", &summary, 1);
         }
         read_words(&d, &q, enc, &[&args, &indices])
     };
-    assert!(pack(false) == pack(true));
+    let reference = pack(None);
+    assert!(reference == pack(Some(false)));
+    assert!(reference == pack(Some(true)));
     Ok(())
+}
+
+fn measure_visibility(
+    label: &str,
+    d: &Device,
+    q: &Queue,
+    chain: &visibility::Chain,
+    args: &Buffer,
+    n: u32,
+) {
+    const ROUNDS: u32 = 96;
+    const BATCH: u32 = 16;
+    let queries = d.create_query_set(&wgpu::QuerySetDescriptor {
+        label: None,
+        ty: wgpu::QueryType::Timestamp,
+        count: 4 * ROUNDS,
+    });
+    let dst = d.create_buffer(&wgpu::BufferDescriptor {
+        label: None,
+        size: u64::from(4 * ROUNDS) * 8,
+        usage: Use::QUERY_RESOLVE | Use::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let mut enc = d.create_command_encoder(&Default::default());
+    let mut rows = Vec::new();
+    for round in 0..ROUNDS {
+        for joined in [round % 2 == 0, round % 2 != 0] {
+            enc.clear_buffer(args, 0, None);
+            let id = 2 * rows.len() as u32;
+            enc.write_timestamp(&queries, id);
+            let start = std::time::Instant::now();
+            for _ in 0..BATCH {
+                chain.encode(&mut enc, n, joined);
+            }
+            let cpu = start.elapsed().as_nanos() / u128::from(BATCH);
+            enc.write_timestamp(&queries, id + 1);
+            rows.push((round, joined, cpu));
+        }
+    }
+    enc.resolve_query_set(&queries, 0..4 * ROUNDS, &dst, 0);
+    // The following parity draw must start from the same counters as the reference.
+    enc.clear_buffer(args, 0, None);
+    let values = read_words(d, q, enc, &[&dst]);
+    for ((round, joined, cpu), times) in rows.into_iter().zip(values.chunks_exact(4)) {
+        let word = |i: usize| u64::from(times[i]) | (u64::from(times[i + 1]) << 32);
+        let ticks = word(2) - word(0);
+        assert!(ticks > 0);
+        let gpu = ticks as f64 * f64::from(q.get_timestamp_period()) / f64::from(BATCH);
+        println!("vis,{label},{round},{},{cpu},{gpu:.2}", u8::from(joined));
+    }
+    if crate::rdg::adaptive() {
+        check_visibility_selection(d, q, chain, args, n);
+    }
+}
+
+fn check_visibility_selection(
+    d: &Device,
+    q: &Queue,
+    chain: &visibility::Chain,
+    args: &Buffer,
+    n: u32,
+) {
+    use crate::frame::{
+        viewport_commands::ViewportCommands, viewport_gpu_timing::ViewportGpuTimer,
+    };
+    let service = crate::specialization::Service::default();
+    let mut timer = ViewportGpuTimer::default();
+    let commands = ViewportCommands::new(false);
+    for frame in 0..64 {
+        timer.start_frame(Some(frame));
+        let mut enc = d.create_command_encoder(&Default::default());
+        enc.clear_buffer(args, 0, None);
+        {
+            let _scope = service.enter(d, q, &mut timer, false);
+            let _view = timer.enter(d, &[0], None, &[], &commands);
+            chain.record(&mut enc, n);
+            assert!(service.started() <= 1);
+        }
+        enc.clear_buffer(args, 0, None);
+        let mut enc = Some(enc);
+        timer.finish(d, &mut enc);
+        q.submit([enc.unwrap().finish()]);
+        d.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let _ = timer.poll(d, q);
+        if let Some(choice) = service.feedback().into_iter().find(|f| f.settled) {
+            assert!(choice.kernel_ns.is_some() && choice.frame_ns.is_some());
+            println!("visibility choice at {frame} {choice:?}");
+            return;
+        }
+    }
+    panic!(
+        "visibility calibration did not finish: {:?}",
+        service.feedback()
+    );
 }
 
 #[test]

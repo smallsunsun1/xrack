@@ -152,11 +152,9 @@ impl Resources {
                 Compact => {
                     enc.clear_buffer(&self.indirect, 4, Some(8));
                     if count >= PARALLEL_ROWS
-                        && let Some([mask, prefix, scatter]) = &self.parallel_bins
+                        && let Some(chain) = &self.parallel_bins
                     {
-                        mask.dispatch(enc, 0, [count.div_ceil(32), 1, 1]);
-                        prefix.dispatch(enc, 0, [self.groups, 1, 1]);
-                        scatter.dispatch(enc, 0, [count.div_ceil(64), 1, 1]);
+                        chain.record(enc, count);
                     } else {
                         self.compact.dispatch(enc, 0, [self.groups, 1, 1]);
                     }

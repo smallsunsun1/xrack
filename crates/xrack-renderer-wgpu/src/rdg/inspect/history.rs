@@ -7,6 +7,8 @@ struct Frame {
     id: u64,
     report: Insights,
     coverage: PipelineCoverage,
+    #[cfg(all(xrg_experiment, xrg_live))]
+    joint_trial: Option<&'static str>,
 }
 pub struct FrameHistory {
     frames: VecDeque<Frame>,
@@ -48,6 +50,8 @@ impl FrameHistory {
             id,
             report,
             coverage,
+            #[cfg(all(xrg_experiment, xrg_live))]
+            joint_trial: r.specializations.joint_trial(),
         });
         out
     }
@@ -70,6 +74,10 @@ impl FrameHistory {
             let mut obj=f.report.json();
             let p=f.coverage;
             obj["id"]=json!(f.id);
+            #[cfg(all(xrg_experiment,xrg_live))]
+            if let Some(selected)=f.joint_trial {
+                obj["joint_trial"]=json!(selected);
+            }
             obj["screen_pso"]=json!({"draws":p.draws,"cached":p.cached,"requested":p.requested,"prewarmed":p.prewarmed,"cold":p.cold,"late":p.late});
             obj
         }).collect();
@@ -118,6 +126,7 @@ scrub.max=Math.max(0,frames.length-1);scrub.value=scrub.max;
 function show(){
  const f=frames[+scrub.value];if(!f){$("counter").textContent="暂无记录";return}
  $("counter").textContent="帧 "+f.id+" · "+(+scrub.value+1)+" / "+frames.length;
+ if(f.joint_trial)$("counter").textContent+=" · 联合实测 "+f.joint_trial;
  const p=f.screen_pso,filter=$("search").value.toLowerCase(),has=s=>s.toLowerCase().includes(filter);
  const pick=$("region"),prior=pick.value;pick.replaceChildren();el(pick,"option","全部区域").value="";
  f.graphs.forEach((g,i)=>el(pick,"option",g.scope+" #"+i).value=g.scope+" #"+i);

@@ -18,6 +18,7 @@ pub mod resolve;
 pub(crate) mod shadow;
 mod upload;
 mod view;
+mod visibility;
 #[cfg(xrg_experiment)]
 pub(super) mod xrg;
 use WorldPass::*;
@@ -69,12 +70,13 @@ pub(super) fn floats(out: &mut Vec<u8>, values: impl IntoIterator<Item = f32>) {
 pub(super) fn xyz(out: &mut Vec<u8>, [x, y, z]: Float3, w: f32) {
     floats(out, [x, y, z, w])
 }
+fn shader_source(body: &str) -> String {
+    format!("{}\n{}", include_str!("../shared.wgsl"), body)
+}
 fn shader(device: &Device, label: &str, body: &str) -> wgpu::ShaderModule {
     device.cached_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(label),
-        source: wgpu::ShaderSource::Wgsl(
-            format!("{}\n{}", include_str!("../shared.wgsl"), body).into(),
-        ),
+        source: wgpu::ShaderSource::Wgsl(shader_source(body).into()),
     })
 }
 #[cfg(not(target_arch = "wasm32"))]
@@ -274,7 +276,7 @@ pub(super) struct Resources {
     groups: u32,
     viewport: Option<[u32; 2]>,
     compact: Compute,
-    parallel_bins: Option<[Compute; 3]>,
+    parallel_bins: Option<visibility::Chain>,
     assemble: Option<Compute>,
     #[cfg(xrg_experiment)]
     xrg_kernels: xrg::Kernels,
@@ -565,16 +567,15 @@ impl Resources {
         );
         // Longer actor lists otherwise serialize hundreds of flag reads
         // per lane. Keep support for adapters with smaller compute limits.
-        let lanes = if limits.max_compute_invocations_per_workgroup >= 256
+        let rows = if limits.max_compute_invocations_per_workgroup >= 256
             && limits.max_compute_workgroup_size_x >= 256
             && limits.max_compute_workgroup_storage_size >= 1024
         {
-            256
+            visibility::Program::Rows256
         } else {
-            64
+            visibility::Program::Rows64
         };
-        let compact_source = format!("const LANES={lanes}u;\n{}", include_str!("../compact.wgsl"));
-        let bins = shader(d, "Stable draw bins", &compact_source);
+        let bins = shader(d, "Stable draw bins", rows.source());
         let scratch_bytes = catalog.visibility_scratch(b.capacity);
         let masks =
             (scratch_bytes > 0).then(|| alloc("World visibility scratch", scratch_bytes, storage));
@@ -582,33 +583,22 @@ impl Resources {
             .as_ref()
             .filter(|_| b.capacity >= PARALLEL_ROWS)
             .map(|masks| {
-                [
-                    Compute::new(
-                        d,
-                        &bins,
-                        "mask_bins",
-                        &[&[(0, &uniforms), (1, &flags), (5, masks)]],
-                    ),
-                    Compute::new(
-                        d,
-                        &bins,
-                        "prefix_bins",
-                        &[&[
-                            (0, &uniforms),
-                            (2, &ranges),
-                            (3, &visible),
-                            (4, &indirect),
-                            (5, masks),
-                        ]],
-                    ),
-                    Compute::new(
-                        d,
-                        &bins,
-                        "scatter_bins",
-                        &[&[(0, &uniforms), (1, &flags), (3, &visible), (5, masks)]],
-                    ),
-                ]
-            });
+                visibility::Chain::build(
+                    d,
+                    &bins,
+                    rows,
+                    &[
+                        (0, &uniforms),
+                        (1, &flags),
+                        (2, &ranges),
+                        (3, &visible),
+                        (4, &indirect),
+                        (5, masks),
+                    ],
+                    groups,
+                )
+            })
+            .transpose()?;
         let compact = Compute::new(
             d,
             &bins,

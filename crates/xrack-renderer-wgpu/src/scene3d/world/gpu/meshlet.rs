@@ -485,7 +485,7 @@ pub(super) struct Meshlets {
     selection: Vec<(u32, Buffer)>,
     grid: Buffer,
     pack: Compute,
-    parallel_pack: Option<[Compute; 4]>,
+    parallel_pack: Option<visibility::Chain>,
     inputs: Vec<(u32, Buffer)>,
     pyramid: Option<Pyramid>,
     view: Option<wgpu::TextureView>,
@@ -580,17 +580,8 @@ impl Meshlets {
             48 + bins * 16,
             Use::COPY_SRC | Use::COPY_DST | Use::INDIRECT,
         );
-        let src = shader(
-            device,
-            "Meshlet visibility",
-            concat!(
-                include_str!("../geometry.wgsl"),
-                "\n",
-                include_str!("../meshlet.wgsl"),
-                "\n",
-                include_str!("../../render_world/depth.wgsl")
-            ),
-        );
+        let program = visibility::Program::Meshlets;
+        let src = shader(device, "Meshlet visibility", program.source());
         let clustered =
             !occluders.is_empty() && catalog.stream.as_ref().is_some_and(|s| s.tree.is_some());
         let depth = [false, true].map(|reverse| {
@@ -684,34 +675,22 @@ impl Meshlets {
             .filter(|_| count >= u64::from(PARALLEL_CLUSTERS))
             .map(|masks| {
                 debug_assert!(masks.size() >= count.div_ceil(32) * 8);
-                let kernel = |name, bindings: &[(u32, &Buffer)]| {
-                    Compute::new(device, &src, name, &[bindings])
-                };
-                [
-                    kernel(
-                        "mark_meshlets",
-                        &[(0, i.uniforms), (8, &clusters), (9, &args), (15, masks)],
-                    ),
-                    kernel(
-                        "prefix_meshlets",
-                        &[(0, i.uniforms), (9, &args), (15, masks)],
-                    ),
-                    kernel(
-                        "scatter_meshlets",
-                        &[(0, i.uniforms), (10, &order), (15, masks)],
-                    ),
-                    kernel(
-                        "publish_meshlets",
-                        &[
-                            (0, i.uniforms),
-                            (6, i.ranges),
-                            (8, &clusters),
-                            (9, &args),
-                            (10, &order),
-                        ],
-                    ),
-                ]
-            });
+                visibility::Chain::build(
+                    device,
+                    &src,
+                    program,
+                    &[
+                        (0, i.uniforms),
+                        (6, i.ranges),
+                        (8, &clusters),
+                        (9, &args),
+                        (10, &order),
+                        (15, masks),
+                    ],
+                    1,
+                )
+            })
+            .transpose()?;
         let pack = Compute::new(
             device,
             &src,
@@ -895,12 +874,9 @@ impl Meshlets {
     pub(super) fn pack_selected(&self, enc: &mut wgpu::CommandEncoder, count: u32) {
         let n = count * self.stride;
         if n >= PARALLEL_CLUSTERS
-            && let Some([mark, prefix, scatter, publish]) = &self.parallel_pack
+            && let Some(chain) = &self.parallel_pack
         {
-            mark.dispatch(enc, 0, [n.div_ceil(32), 1, 1]);
-            prefix.dispatch(enc, 0, [1; 3]);
-            scatter.dispatch(enc, 0, [n.div_ceil(64), 1, 1]);
-            publish.dispatch(enc, 0, [1; 3]);
+            chain.record(enc, n);
         } else {
             self.pack.dispatch(enc, 0, [1; 3]);
         }

@@ -155,6 +155,26 @@ impl FrameGraph {
         colors: &[(Resource, bool)],
         keep: bool,
     ) -> Result<usize, String> {
+        self.reflected_ranges(
+            label,
+            entry,
+            |b| bind(b).map(|r| (r, 0..u64::MAX)),
+            colors,
+            keep,
+        )
+    }
+
+    /// Narrow a reflected binding to the bytes or subresources touched by
+    /// this entry. The shader still determines the access mode. The caller
+    /// must cover every address the entry can reach on the submitted grid.
+    pub fn reflected_ranges(
+        &mut self,
+        label: impl Into<String>,
+        entry: &ShaderEntry,
+        mut bind: impl FnMut(&ShaderBinding) -> Option<(Resource, Range<u64>)>,
+        colors: &[(Resource, bool)],
+        keep: bool,
+    ) -> Result<usize, String> {
         let pipe = match entry.stage {
             n::ShaderStage::Fragment => Pipe::Graphics,
             n::ShaderStage::Compute => Pipe::Compute,
@@ -168,7 +188,7 @@ impl FrameGraph {
             let Some(access) = b.access else {
                 continue;
             };
-            let id = bind(b)
+            let (id, range) = bind(b)
                 .ok_or_else(|| format!("missing binding {}:{} ({})", b.group, b.binding, b.name))?;
             let desc = self
                 .resources
@@ -198,7 +218,7 @@ impl FrameGraph {
             if !ok {
                 return Err(format!("incompatible shader resource {}", desc.name));
             }
-            uses.push(id.all(access));
+            uses.push(id.at(range, access));
         }
         for &(id, load) in colors {
             uses.push(id.all(if load {
