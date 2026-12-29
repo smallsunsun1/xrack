@@ -17,7 +17,9 @@ mod typography;
 pub use editor::{DocumentMark, SelectionAttribute};
 pub use inline::RichTextFormat;
 pub use model::{DocumentChange, DocumentModel, TextDocument};
-pub use paragraphs::{HeadingLevel, ParagraphFormat, ParagraphStyle, StyledParagraph};
+pub use paragraphs::{
+    HeadingLevel, ParagraphFormat, ParagraphSpace, ParagraphStyle, StyledParagraph,
+};
 pub use sections::DocumentSection;
 pub use typography::{FontFamilyName, InlineFontSize, TextBaseline};
 

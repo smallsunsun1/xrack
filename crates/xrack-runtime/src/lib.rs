@@ -234,8 +234,9 @@ pub use image_asset::{ImageAsset, ImageIdentity, ImagePixels, LoadedAnimation, L
 pub use input::document::{
     DocumentBlock, DocumentBlockId, DocumentBlockKind, DocumentChange, DocumentError, DocumentMark,
     DocumentModel, DocumentPosition, DocumentSection, DocumentSelection, FontFamilyName,
-    HeadingLevel, InlineFontSize, ListItem, ListKind, ListMarker, ParagraphFormat, ParagraphStyle,
-    RichDocument, RichTextFormat, SelectionAttribute, StyledParagraph, TextBaseline, TextDocument,
+    HeadingLevel, InlineFontSize, ListItem, ListKind, ListMarker, ParagraphFormat, ParagraphSpace,
+    ParagraphStyle, RichDocument, RichTextFormat, SelectionAttribute, StyledParagraph,
+    TextBaseline, TextDocument,
 };
 pub use input::gamepad::GamepadEvent;
 pub use input_mask::{InputMask, MaskDelete, MaskEdit};

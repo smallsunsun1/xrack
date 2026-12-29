@@ -471,6 +471,19 @@ fn formatted_scratchpad_is_a_host_free_two_way_editor_in_both_backends() {
         aot.click("undo");
         live.click("undo");
         assert_eq!(check(&aot, &live), title);
+        assert_eq!(source.paragraph_style_at(0).space_after.pixels(), 10.);
+        aot.click("paragraph-gap");
+        live.click("paragraph-gap");
+        let spaced = check(&aot, &live);
+        assert_ne!(spaced, title);
+        assert_eq!(spaced.text(), title.text());
+        assert_eq!(
+            spaced.paragraph_style_at(0).space_after,
+            spaced.paragraph_style_at(spaced.text().len()).space_after
+        );
+        aot.click("undo");
+        live.click("undo");
+        assert_eq!(check(&aot, &live), title);
         assert!(matches!(
             source.list_marker_at(source.text().len()),
             Some(xrack::ListMarker::Task(false))

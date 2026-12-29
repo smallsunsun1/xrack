@@ -242,6 +242,18 @@ pub(crate) const RICH_TEXT_EDITING: &[BuiltinSignature] = &[
         "Restore the control's horizontal alignment on the selected paragraphs."
     ),
     method!(
+        "set-paragraph-space-before",
+        ["space: length"],
+        None,
+        "Set 0px through 512px of space before each selected paragraph. Adjacent margins use the larger value."
+    ),
+    method!(
+        "set-paragraph-space-after",
+        ["space: length"],
+        None,
+        "Set 0px through 512px of space after each selected paragraph. Wrapped lines keep their natural height."
+    ),
+    method!(
         "set-bulleted-list",
         [],
         None,

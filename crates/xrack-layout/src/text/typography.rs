@@ -245,6 +245,58 @@ mod tests {
     }
 
     #[test]
+    fn paragraph_spacing_moves_both_surfaces_and_hit_tests_the_nearest_visible_line() {
+        let value=StyledText::from_html("<p style='margin-top:22px;margin-bottom:20px'>AA BB</p><p style='margin-top:10px;margin-bottom:30px'>C</p>").unwrap();
+        let mut node = Node::new("TextArea", None);
+        node.set_editable_styled_text(value.clone());
+        node.set_property("padding", xrack_runtime::Length(0.).into());
+        node.set_property("wrap", TextWrap::WordWrap.into());
+        let plan = Cells.measure_editor(
+            &node,
+            EditorMeasure {
+                value: value.text(),
+                styles: Some(&value),
+                bounds: Rect::new(0., 0., 22., 32.),
+                direction: None,
+                caret: None,
+                drag_scroll: None,
+                completion: None,
+            },
+        );
+        assert_eq!(plan.lines.len(), 3);
+        for (line, y) in [(0, 0.), (1, 14.), (2, 48.)] {
+            near(plan.line_top(line), y);
+            near(plan.line_height_at(line), 14.);
+        }
+        near(plan.content_height(), 62.);
+        near(plan.max_scroll.y, 30.);
+        assert_eq!(plan.line_at_y(37.), 1);
+        assert_eq!(plan.line_at_y(39.), 2);
+        let point = plan.caret_point(
+            value.text(),
+            TextPosition {
+                offset: 6,
+                trailing: false,
+            },
+            |_| 0.,
+        );
+        near(point.y, 48.);
+        let mut label = Node::new("StyledText", None);
+        label.set_property("text", value.clone().into());
+        label.set_property("wrap", TextWrap::WordWrap.into());
+        let whole = Cells
+            .layout_styled_text(&label, Size::new(22., 125.))
+            .unwrap();
+        near(whole.metrics.height, 62.);
+        near(whole.fragments.iter().last().unwrap().bounds.y, 48.);
+        let clipped = Cells
+            .layout_styled_text(&label, Size::new(22., 45.))
+            .unwrap();
+        assert_eq!(clipped.metrics.lines, 2);
+        assert!(clipped.metrics.truncated);
+    }
+
+    #[test]
     fn structured_lists_markers_have_no_caret_slots_and_repeat_only_on_hard_breaks() {
         use xrack_runtime::{Length, ListMarker};
         let value = StyledText::from_html_with_lists(

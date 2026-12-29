@@ -261,6 +261,24 @@ impl TextView {
             .alignment
             .unwrap_or_default()
     }
+    pub fn paragraph_space_before(&self) -> crate::Length {
+        crate::Length(
+            self.paragraph
+                .get(Default::default)
+                .space_before
+                .pixels()
+                .into(),
+        )
+    }
+    pub fn paragraph_space_after(&self) -> crate::Length {
+        crate::Length(
+            self.paragraph
+                .get(Default::default)
+                .space_after
+                .pixels()
+                .into(),
+        )
+    }
     pub fn heading_level(&self) -> i64 {
         self.paragraph
             .get(Default::default)

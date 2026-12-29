@@ -69,6 +69,10 @@ struct ParagraphEntry {
     heading: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     list: Option<ListEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    space_before: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    space_after: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -118,6 +122,11 @@ impl ParagraphEntry {
                     .ok_or_else(|| io::Error::other("Heading level must be 1 to 6"))
             })
             .transpose()?;
+        let space = |pixels: Option<f64>| {
+            xrack::ParagraphSpace::from_pixels(pixels.unwrap_or_default()).ok_or_else(|| {
+                io::Error::other("Paragraph spacing must be 0 to 512 logical pixels")
+            })
+        };
         Ok(xrack::StyledParagraph {
             start: self.start,
             end: self.end,
@@ -125,6 +134,8 @@ impl ParagraphEntry {
                 alignment,
                 heading,
                 list: self.list.map(ListEntry::decode),
+                space_before: space(self.space_before)?,
+                space_after: space(self.space_after)?,
             },
         })
     }
@@ -146,6 +157,10 @@ impl ParagraphEntry {
             alignment,
             heading: value.style.heading.map(|level| level.number()),
             list: value.style.list.map(ListEntry::encode),
+            space_before: (value.style.space_before.pixels() > 0.)
+                .then(|| value.style.space_before.pixels().into()),
+            space_after: (value.style.space_after.pixels() > 0.)
+                .then(|| value.style.space_after.pixels().into()),
         }
     }
 }
@@ -649,17 +664,20 @@ mod tests {
     fn paragraph_formats_round_trip_and_invalid_block_ranges_fail_before_loading() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("paragraph.xrdoc");
-        let source = StyledText::from_html(r#"<h2 align="right">北风</h2><p>South</p>"#).unwrap();
+        let source = StyledText::from_html(r#"<h2 align="right" style="margin-bottom:8.5px">北风</h2><p style="margin-top:4px">South</p>"#).unwrap();
         let doc = RichDocument::from_styled_text(source.clone()).unwrap();
         save(&path, &doc).unwrap();
         assert_eq!(read(&path).unwrap().styled_text().unwrap(), source);
         let file: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(file["paragraphs"][0]["heading"], 2);
+        assert_eq!(file["paragraphs"][0]["space_after"], 8.5);
         for (name, value) in [
             ("end", serde_json::json!(1)),
             ("alignment", serde_json::json!("up")),
             ("heading", serde_json::json!(7)),
+            ("space_before", serde_json::json!(-1)),
+            ("space_after", serde_json::json!(530)),
         ] {
             let mut invalid = file.clone();
             invalid["paragraphs"][0][name] = value;

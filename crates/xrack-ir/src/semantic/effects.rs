@@ -754,7 +754,9 @@ impl<'a> Scope<'a> {
             let types: &[Type] = match method {
                 "insert-formatted-text" => &[Type::StyledText],
                 "set-text-color" | "set-text-background" => &[Type::Color],
-                "set-font-size" => &[Type::Length],
+                "set-font-size" | "set-paragraph-space-before" | "set-paragraph-space-after" => {
+                    &[Type::Length]
+                }
                 "set-font-family" => &[Type::String],
                 "set-paragraph-alignment" => &[Type::TextHorizontalAlignment],
                 "set-heading-level" | "set-numbered-list" => &[Type::Int],

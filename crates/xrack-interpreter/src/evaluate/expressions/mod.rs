@@ -93,6 +93,12 @@ impl Instance {
                             Value::TextHorizontalAlignment(view.paragraph_alignment())
                         }
                         ("heading-level", []) => Value::Int(view.heading_level()),
+                        ("paragraph-space-before", []) => {
+                            Value::Length(view.paragraph_space_before())
+                        }
+                        ("paragraph-space-after", []) => {
+                            Value::Length(view.paragraph_space_after())
+                        }
                         ("list-depth", []) => Value::Int(view.list_depth()),
                         ("list-marker", []) => Value::String(view.list_marker()),
                         ("task-checked", []) => Value::Bool(view.task_checked()),

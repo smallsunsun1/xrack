@@ -609,8 +609,8 @@ struct ParagraphTag {
     list_depth: Option<u8>,
 }
 
-/// Keep only paragraph properties with a local representation. Numeric
-/// margins in a Qt clipboard are harmless hints, never executable CSS.
+/// Keep vertical margins in logical pixels and validate the other numeric
+/// hints in a Qt clipboard without evaluating CSS.
 fn paragraph_tag(tag: &StartTag<()>, inherited: crate::ParagraphStyle) -> Result<ParagraphTag> {
     let name = string(&tag.name)?;
     let mut result = ParagraphTag {
@@ -636,7 +636,26 @@ fn paragraph_tag(tag: &StartTag<()>, inherited: crate::ParagraphStyle) -> Result
         match key.trim().to_ascii_lowercase().as_str() {
             "text-align" => result.style.alignment = Some(parse_alignment(value)?),
             "white-space" if matches!(value, "pre" | "pre-wrap") => result.preserve = true,
-            "margin" if matches!(value, "0" | "0px") => result.compact = true,
+            "margin" if matches!(value, "0" | "0px") => {
+                result.compact = true;
+                result.style.space_before = Default::default();
+                result.style.space_after = Default::default();
+            }
+            "margin-top" | "margin-bottom" if paragraph_element(name) || name == "li" => {
+                let pixels = if value == "0" {
+                    0.
+                } else {
+                    absolute_pixels(value)?
+                };
+                let gap = crate::ParagraphSpace::from_pixels(pixels)
+                    .ok_or(Markup("paragraph spacing outside 0..512 logical pixels"))?;
+                if key.trim().eq_ignore_ascii_case("margin-top") {
+                    result.style.space_before = gap;
+                } else {
+                    result.style.space_after = gap;
+                }
+                result.compact = true;
+            }
             "-qt-list-indent" if matches!(name, "ol" | "ul") => {
                 let depth = value
                     .parse::<u8>()
@@ -711,7 +730,7 @@ fn first_clipboard_paragraph(prefix: &str) -> Result<crate::ParagraphStyle> {
     Ok(Default::default())
 }
 
-fn inline_font_size(value: &str) -> Result<crate::InlineFontSize> {
+fn absolute_pixels(value: &str) -> Result<f64> {
     let (number, scale) = if let Some(number) = value.strip_suffix("px") {
         (number, 1.0)
     } else if let Some(number) = value.strip_suffix("pt") {
@@ -719,13 +738,17 @@ fn inline_font_size(value: &str) -> Result<crate::InlineFontSize> {
         // of screen density and the host's accessibility scale.
         (number, 96.0 / 72.0)
     } else {
-        return Err(Markup("expected an absolute font size in px or pt"));
+        return Err(Markup("expected an absolute size in px or pt"));
     };
     let pixels = number
         .parse::<f64>()
-        .map_err(|_| Markup("invalid font size"))?
+        .map_err(|_| Markup("invalid absolute size"))?
         * scale;
-    crate::InlineFontSize::from_pixels(pixels)
+    Ok(pixels)
+}
+
+fn inline_font_size(value: &str) -> Result<crate::InlineFontSize> {
+    crate::InlineFontSize::from_pixels(absolute_pixels(value)?)
         .ok_or(Markup("font size outside 1..512 logical pixels"))
 }
 

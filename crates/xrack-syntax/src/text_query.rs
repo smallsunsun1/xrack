@@ -31,9 +31,13 @@ pub fn requirements(name: &str) -> Option<Requirements> {
         "position-at" | "position-to-rectangle" => POSITIONS,
         "hovered-link" => HOVER,
         "link-at" => LINKS,
-        "paragraph-alignment" | "heading-level" | "list-marker" | "list-depth" | "task-checked" => {
-            PARAGRAPH
-        }
+        "paragraph-alignment"
+        | "heading-level"
+        | "list-marker"
+        | "list-depth"
+        | "task-checked"
+        | "paragraph-space-before"
+        | "paragraph-space-after" => PARAGRAPH,
         "selection-bold"
         | "selection-italic"
         | "selection-underline"

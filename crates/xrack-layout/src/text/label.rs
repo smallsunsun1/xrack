@@ -1562,14 +1562,18 @@ impl LabelPlan {
         let mut actual_height = 0.0;
         if let Some(measure) = heights.measure {
             for (index, line) in raw.iter().take(limit).enumerate() {
-                let end = actual_height + measure(&line.range).max(line_height);
+                let start = actual_height
+                    + heights
+                        .document
+                        .map_or(0., |doc| doc.paragraph_gap_before(line.range.start));
+                let end = start + measure(&line.range).max(line_height);
                 if (elide && end > available.height.next_up())
-                    || (!elide && actual_height >= available.height)
+                    || (!elide && start >= available.height)
                 {
                     limit = index;
                     break;
                 }
-                tops.push(actual_height);
+                tops.push(start);
                 actual_height = end;
             }
         }

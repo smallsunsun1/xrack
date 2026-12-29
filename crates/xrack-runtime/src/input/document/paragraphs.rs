@@ -42,12 +42,41 @@ impl HeadingLevel {
     }
 }
 
+/// A nonnegative paragraph margin in logical pixels, stored in 1/64 px units.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ParagraphSpace(u16);
+
+impl ParagraphSpace {
+    pub fn from_pixels(pixels: f64) -> Option<Self> {
+        (0.0..=512.0)
+            .contains(&pixels)
+            .then(|| Self((pixels * 64.).round() as u16))
+    }
+    pub fn pixels(self) -> f32 {
+        f32::from(self.0) / 64.
+    }
+    #[doc(hidden)]
+    pub fn units(self) -> u16 {
+        self.0
+    }
+    #[doc(hidden)]
+    pub const fn from_units(units: u16) -> Self {
+        if units <= 512 * 64 {
+            Self(units)
+        } else {
+            Self(0)
+        }
+    }
+}
+
 /// None inherits the control's alignment or the ordinary body font.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ParagraphStyle {
     pub alignment: Option<TextHorizontalAlignment>,
     pub heading: Option<HeadingLevel>,
     pub list: Option<super::ListItem>,
+    pub space_before: ParagraphSpace,
+    pub space_after: ParagraphSpace,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +89,8 @@ pub struct StyledParagraph {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParagraphFormat {
     Alignment(Option<TextHorizontalAlignment>),
+    SpaceBefore(ParagraphSpace),
+    SpaceAfter(ParagraphSpace),
     Heading(Option<HeadingLevel>),
     List(Option<super::ListItem>),
     IndentList,
@@ -81,6 +112,8 @@ impl ParagraphStyle {
     pub fn changed(mut self, format: ParagraphFormat) -> Self {
         match format {
             ParagraphFormat::Alignment(value) => self.alignment = value,
+            ParagraphFormat::SpaceBefore(value) => self.space_before = value,
+            ParagraphFormat::SpaceAfter(value) => self.space_after = value,
             ParagraphFormat::Heading(value) => {
                 self.heading = value;
                 if value.is_some() {
@@ -146,6 +179,25 @@ pub(crate) fn paragraph_ranges(text: &str) -> impl Iterator<Item = Range<usize>>
 }
 
 impl StyledText {
+    /// Collapse adjacent margins once at a hard break. Outer margins and
+    /// soft wraps contribute no extra space to a control's text area.
+    pub fn paragraph_gap_before(&self, offset: usize) -> f32 {
+        let Some(prefix) = self.text().get(..offset) else {
+            return 0.;
+        };
+        let previous = if let Some(prefix) = prefix.strip_suffix("\r\n") {
+            prefix.len()
+        } else if let Some(prefix) = prefix.strip_suffix(['\r', '\n']) {
+            prefix.len()
+        } else {
+            return 0.;
+        };
+        self.paragraph_style_at(previous)
+            .space_after
+            .max(self.paragraph_style_at(offset).space_before)
+            .pixels()
+    }
+
     /// At a line terminator the caret still belongs to the preceding paragraph.
     pub fn paragraph_style_at(&self, offset: usize) -> ParagraphStyle {
         let items = self.paragraphs();

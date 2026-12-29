@@ -898,7 +898,8 @@ fn paragraph_formats_round_trip_headings_empty_lines_and_links_without_changing_
         ParagraphStyle {
             list: None,
             alignment: Some(Right),
-            heading: Some(HeadingLevel::H2)
+            heading: Some(HeadingLevel::H2),
+            ..Default::default()
         }
     );
     assert_eq!(value.paragraph_style_at(7), ParagraphStyle::default());
@@ -983,7 +984,8 @@ fn paragraph_splice_rules_agree_for_flat_and_block_documents() {
         ParagraphStyle {
             list: None,
             alignment: Some(Center),
-            heading: None
+            heading: None,
+            ..Default::default()
         }
     );
     assert_eq!(split.paragraph_style_at(7), second);
@@ -1010,6 +1012,7 @@ fn paragraph_validation_preserves_crlf_and_empty_paragraphs() {
         list: None,
         alignment: Some(crate::TextHorizontalAlignment::Right),
         heading: None,
+        ..Default::default()
     };
     let record = |start, end| StyledParagraph { start, end, style };
     for bad in [
@@ -1047,6 +1050,50 @@ fn paragraph_validation_preserves_crlf_and_empty_paragraphs() {
             .paragraph_style_at(0),
         style
     );
+}
+
+#[test]
+fn paragraph_spacing_imports_checked_margins_and_preserves_compact_blocks() {
+    for px in [-0.001, 513., f64::NAN, f64::INFINITY] {
+        assert!(ParagraphSpace::from_pixels(px).is_none());
+    }
+    let source = r#"<p style="margin-top:23px;margin-bottom:12pt">First</p><p style="margin-top:15px;margin-bottom:12.5px">More</p><p style="margin-top:0">End</p>"#;
+    let value = StyledText::from_html(source).unwrap();
+    assert_eq!(value.text(), "First\nMore\nEnd");
+    for (at, gap) in [(0, 0.), (3, 0.), (6, 16.), (11, 12.5), (99, 0.)] {
+        assert_eq!(value.paragraph_gap_before(at), gap);
+    }
+    assert_eq!(StyledText::from_html(&value.to_html()).unwrap(), value);
+    let fragment = "<p style='margin-bottom:12px;'><!--StartFragment-->First</p>\n<p style='margin-top:12px'>Second<!--EndFragment--></p>";
+    let pasted = StyledText::from_clipboard_html("First\r\nSecond", fragment).unwrap();
+    assert_eq!(pasted.paragraph_gap_before(6), 12.);
+    assert_eq!(pasted.to_html().matches("<p ").count(), 2);
+    assert_eq!(StyledText::from_html(&pasted.to_html()).unwrap(), pasted);
+    let mut doc = RichDocument::from_styled_text(value.clone()).unwrap();
+    doc.select_offsets(11, 0).unwrap();
+    let change = ParagraphFormat::SpaceBefore(ParagraphSpace::from_pixels(24.).unwrap());
+    doc.format_paragraphs(change).unwrap();
+    let flat = value.with_paragraph_format(0..11, change).unwrap();
+    assert_eq!(doc.styled_text().unwrap(), flat);
+    assert_eq!(flat.paragraph_gap_before(6), 24.);
+    assert_eq!(flat.paragraph_gap_before(11), 12.5);
+    assert!(doc.undo());
+    assert_eq!(doc.styled_text().unwrap(), value);
+    for bad in [
+        "auto",
+        "-1px",
+        "calc(2px)",
+        "513px",
+        "NaNpx",
+        "12%",
+        "infpt",
+    ] {
+        assert!(StyledText::from_html(&source.replace("23px", bad)).is_err());
+        assert!(
+            StyledText::from_clipboard_html("First\nSecond", &fragment.replace("12px", bad))
+                .is_none()
+        );
+    }
 }
 
 #[test]

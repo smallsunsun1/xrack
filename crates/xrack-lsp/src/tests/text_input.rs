@@ -823,6 +823,8 @@ fn formatted_commands_require_a_writable_styled_owner_and_typed_arguments() {
                 "toggle-superscript",
                 "toggle-subscript",
                 "set-heading-level",
+                "set-paragraph-space-before",
+                "set-paragraph-space-after",
                 "set-paragraph-alignment",
                 "reset-paragraph-alignment",
                 "set-bulleted-list",

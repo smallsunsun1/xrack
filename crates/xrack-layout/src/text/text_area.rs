@@ -504,6 +504,7 @@ impl TextAreaLayout {
                 .iter()
                 .map(|range| {
                     let metrics = InlineLineMetrics::for_range(document, range, base, &mut measure);
+                    y += document.paragraph_gap_before(range.start);
                     let line = LineBox { top: y, metrics };
                     y = line.bottom();
                     line
@@ -553,7 +554,14 @@ impl TextAreaLayout {
             .as_ref()
             .map_or_else(
                 || (y / self.line_height).floor() as usize,
-                |lines| lines.partition_point(|line| line.bottom() <= y),
+                |lines| {
+                    let i = lines.partition_point(|line| line.bottom() <= y);
+                    if i > 0 && i < lines.len() && y - lines[i - 1].bottom() < lines[i].top - y {
+                        i - 1
+                    } else {
+                        i
+                    }
+                },
             )
             .min(self.lines.len().saturating_sub(1))
     }

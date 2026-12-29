@@ -252,6 +252,8 @@ export component FormattedEditorDemo inherits Window {
     out property <CheckState> mirror-script <- mirror.selection-superscript;
     out property <TextHorizontalAlignment> alignment <- field.paragraph-alignment;
     out property <int> level <- field.heading-level;
+    out property <length> before-space <- field.paragraph-space-before;
+    out property <length> after-space <- field.paragraph-space-after;
     out property <int> mirror-level <- mirror.heading-level;
     out property <int> depth <- field.list-depth;
     out property <string> marker <- field.list-marker;
@@ -282,6 +284,8 @@ export component FormattedEditorDemo inherits Window {
     public function align-center() { field.set-paragraph-alignment(TextHorizontalAlignment.center); }
     public function inherit-alignment() { field.reset-paragraph-alignment(); }
     public function heading(n:int) { field.set-heading-level(n); }
+    public function space-before(size: length) { field.set-paragraph-space-before(size); }
+    public function space-after(size: length) { field.set-paragraph-space-after(size); }
     public function bullets() {field.set-bulleted-list();}
     public function numbers(start:int) {field.set-numbered-list(start);}
     public function make-tasks() {field.set-task-list();}

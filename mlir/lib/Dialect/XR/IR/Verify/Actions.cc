@@ -583,7 +583,8 @@ LogicalResult TextCommandOp::verify() {
   if (method == "set-paragraph-alignment" && args.size() == 1 &&
       isa<TextHorizontalAlignmentType>(args[0].getType()))
     return success();
-  if (method == "set-font-size" && args.size() == 1 &&
+  if ((method == "set-font-size" || method == "set-paragraph-space-before" ||
+       method == "set-paragraph-space-after") && args.size() == 1 &&
       isa<LengthType>(args[0].getType()))
     return success();
   if ((method == "append-text" || method == "set-font-family") &&

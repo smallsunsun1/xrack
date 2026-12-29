@@ -714,6 +714,14 @@ export component RichPad inherits Window {
                         caption <- @tr("pad-inherit-align"); available <- root.ready;
                         triggered => { body.focus(); body.reset-paragraph-alignment(); }
                     }
+                    paragraph-gap := Tool {
+                        caption <- @tr("pad-gap"); available <- root.ready;
+                        mark <- body.paragraph-space-after > 0px ? CheckState.checked : CheckState.unchecked;
+                        triggered => {
+                            body.focus();
+                            body.set-paragraph-space-after(body.paragraph-space-after > 0px ? 0px : 12px);
+                        }
+                    }
                     Rectangle { width: 10px; }
                     Label {
                         horizontal-stretch: 1; vertical-alignment: center;

@@ -257,6 +257,8 @@ fn text_view_properties_queries_and_events_agree_in_cli_mcp_and_resources() {
         "toggle-superscript()",
         "toggle-subscript()",
         "set-heading-level(level: int)",
+        "set-paragraph-space-before(space: length)",
+        "set-paragraph-space-after(space: length)",
         "set-paragraph-alignment(alignment: TextHorizontalAlignment)",
         "reset-paragraph-alignment()",
         "set-bulleted-list()",

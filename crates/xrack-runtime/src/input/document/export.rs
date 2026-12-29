@@ -71,6 +71,11 @@ impl StyledText {
                     });
                 }
                 out.push_str(" style=\"margin:0;white-space:pre-wrap");
+                for (side, space) in [("top", style.space_before), ("bottom", style.space_after)] {
+                    if space.pixels() > 0. {
+                        let _ = write!(out, ";margin-{side}:{}px", space.pixels());
+                    }
+                }
                 if let Some(alignment) = style.alignment {
                     use crate::TextHorizontalAlignment::*;
                     let name = match alignment {

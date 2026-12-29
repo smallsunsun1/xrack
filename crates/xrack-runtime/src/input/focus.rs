@@ -509,6 +509,8 @@ pub enum FocusCommandMethod {
     SetParagraphAlignment,
     ResetParagraphAlignment,
     SetHeadingLevel,
+    SetParagraphSpaceBefore,
+    SetParagraphSpaceAfter,
     SetBulletList,
     SetNumberedList,
     SetTaskList,
@@ -561,6 +563,8 @@ impl FocusCommandMethod {
             "set-paragraph-alignment" => Self::SetParagraphAlignment,
             "reset-paragraph-alignment" => Self::ResetParagraphAlignment,
             "set-heading-level" => Self::SetHeadingLevel,
+            "set-paragraph-space-before" => Self::SetParagraphSpaceBefore,
+            "set-paragraph-space-after" => Self::SetParagraphSpaceAfter,
             "set-bulleted-list" => Self::SetBulletList,
             "set-numbered-list" => Self::SetNumberedList,
             "set-task-list" => Self::SetTaskList,
@@ -626,6 +630,8 @@ impl FocusCommandMethod {
                 | Self::SetParagraphAlignment
                 | Self::ResetParagraphAlignment
                 | Self::SetHeadingLevel
+                | Self::SetParagraphSpaceBefore
+                | Self::SetParagraphSpaceAfter
                 | Self::SetBulletList
                 | Self::SetNumberedList
                 | Self::SetTaskList
@@ -703,6 +709,16 @@ impl FocusCommandMethod {
             }
             (Self::ResetParagraphAlignment, None) => {
                 RichTextFormat::Paragraph(crate::ParagraphFormat::Alignment(None))
+            }
+            (Self::SetParagraphSpaceBefore, Some(Value::Length(value))) => {
+                RichTextFormat::Paragraph(crate::ParagraphFormat::SpaceBefore(
+                    crate::ParagraphSpace::from_pixels(value.0)?,
+                ))
+            }
+            (Self::SetParagraphSpaceAfter, Some(Value::Length(value))) => {
+                RichTextFormat::Paragraph(crate::ParagraphFormat::SpaceAfter(
+                    crate::ParagraphSpace::from_pixels(value.0)?,
+                ))
             }
             (Self::SetHeadingLevel, Some(Value::Int(level))) => {
                 RichTextFormat::Paragraph(crate::ParagraphFormat::Heading(if level == 0 {

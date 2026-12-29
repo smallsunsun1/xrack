@@ -549,3 +549,58 @@ fn structured_lists_keep_checks_independent_and_reset_new_tasks_on_enter() {
     p.assert_property("completed", Demo::get_completed, true);
     p.assert_property("edits", Demo::get_edits, 2);
 }
+
+#[test]
+fn paragraph_margins_are_typed_and_move_the_second_caret_by_the_collapsed_gap() {
+    use xrack_runtime::Length;
+    let mut p = make();
+    let source = StyledText::from_plain_text("A\nB");
+    p.set("note", source.clone(), |ui| ui.set_note(source.clone()));
+    select(&mut p, 0, 0);
+    let start = p.aot.component().get_last_box();
+    let height = p.aot.component().get_measured_height();
+    let set_gap = |p: &mut Pair, before: bool, n: f64| {
+        let size = Length(n);
+        p.aot.update(|ui| {
+            if before {
+                ui.invoke_space_before(size)
+            } else {
+                ui.invoke_space_after(size)
+            }
+        });
+        p.interpreter.update(|ui| {
+            ui.invoke(
+                if before {
+                    "space-before"
+                } else {
+                    "space-after"
+                },
+                &[Value::Length(size)],
+            )
+            .unwrap();
+        });
+    };
+    set_gap(&mut p, false, 12.);
+    p.assert_property("after-space", Demo::get_after_space, Length(12.));
+    let gap = p.aot.component().get_last_box();
+    p.assert_property("last-box", Demo::get_last_box, gap);
+    assert!((gap.min().y.0 - start.min().y.0 - 12.).abs() < 0.01);
+    select(&mut p, 2, 2);
+    set_gap(&mut p, true, 8.);
+    p.assert_property("before-space", Demo::get_before_space, Length(8.));
+    p.assert_property("after-space", Demo::get_after_space, Length(0.));
+    p.assert_property("cursor-box", Demo::get_cursor_box, gap);
+    set_gap(&mut p, true, 23.);
+    let current = p.aot.component().get_measured_height();
+    p.assert_property("measured-height", Demo::get_measured_height, current);
+    assert!((current.0 - height.0 - 23.).abs() < 0.01);
+    for bad in [-12., 513.] {
+        set_gap(&mut p, true, bad);
+    }
+    p.assert_property("before-space", Demo::get_before_space, Length(23.));
+    for _ in 0..3 {
+        undo(&mut p);
+    }
+    assert_eq!(document(&p), source);
+    p.assert_property("last-box", Demo::get_last_box, start);
+}
