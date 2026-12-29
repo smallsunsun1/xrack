@@ -656,7 +656,9 @@ impl Import {
             let allowed = match key {
                 "lang" | "dir" | "title" | "id" | "class" => true,
                 "href" => name == "a",
-                "alt" | "src" | "width" | "height" => name == "img",
+                "width" => matches!(name, "img" | "td" | "th" | "table"),
+                "bgcolor" => matches!(name, "td" | "th" | "table"),
+                "alt" | "src" | "height" => name == "img",
                 "style" => {
                     name == "span"
                         || name == "pre"
@@ -666,14 +668,8 @@ impl Import {
                         || matches!(name, "li" | "ul" | "ol")
                 }
                 "align" => paragraph_element(name) || matches!(name, "td" | "th") || name == "li",
-                "border" | "cellpadding" | "cellspacing" if name == "table" => {
-                    attr(&tag, key.as_bytes())?
-                        .and_then(|s| s.parse::<u8>().ok())
-                        .is_some_and(|n| n <= 64)
-                }
-                "colspan" | "rowspan" if matches!(name, "td" | "th") => {
-                    attr(&tag, key.as_bytes())? == Some("1")
-                }
+                "border" | "cellpadding" | "cellspacing" => name == "table",
+                "colspan" | "rowspan" => matches!(name, "td" | "th"),
                 "start" => name == "ol",
                 "charset" => name == "meta",
                 _ => false,
@@ -697,7 +693,12 @@ impl Import {
             }
             "br" => {
                 self.pending_space = false;
-                self.text.append("\n", self.text.style.clone());
+                let separator = if self.text.in_cell() {
+                    "\u{2028}"
+                } else {
+                    "\n"
+                };
+                self.text.append(separator, self.text.style.clone());
                 return Ok(());
             }
             "img" => {
@@ -761,6 +762,7 @@ impl Import {
             "table" => {
                 let block = paragraph_tag(&tag, paragraph, &declarations, self.preview)?;
                 self.text.begin_table(Vec::new())?;
+                self.text.set_table_format(block.grid)?;
                 self.text.paragraph = block.style;
                 self.pending_space = false;
                 self.compact_block = false;
@@ -769,7 +771,18 @@ impl Import {
             "tr" => self.text.table_row(header)?,
             "th" | "td" => {
                 let block = paragraph_tag(&tag, paragraph, &declarations, self.preview)?;
-                self.text.table_cell(block.style, name == "th")?;
+                let span = |key: &[u8]| {
+                    attr(&tag, key)?
+                        .unwrap_or("1")
+                        .parse::<u16>()
+                        .map_err(|_| Markup("invalid table span"))
+                };
+                self.text.table_cell(
+                    block.style,
+                    name == "th",
+                    (span(b"rowspan")?, span(b"colspan")?),
+                    block.cell,
+                )?;
                 self.text.paragraph = block.style;
                 preserve_spaces |= block.preserve;
             }
@@ -895,7 +908,8 @@ fn table_element_allowed(parent: &str, name: &str, in_table: bool, in_cell: bool
         _ if in_table && !in_cell => false,
         _ if in_cell => matches!(
             name,
-            "p" | "b"
+            "p" | "br"
+                | "b"
                 | "strong"
                 | "i"
                 | "em"
@@ -959,6 +973,8 @@ struct ParagraphTag {
     compact: bool,
     preserve: bool,
     list_depth: Option<u8>,
+    grid: crate::TableFormat,
+    cell: crate::TableCellFormat,
 }
 
 /// Keep vertical margins in logical pixels and validate the other numeric
@@ -974,6 +990,31 @@ fn paragraph_tag(
         style: inherited,
         ..Default::default()
     };
+    let grid = name == "table";
+    let cell = matches!(name, "td" | "th");
+    if grid {
+        result.grid.padding = attr(tag, b"cellpadding")?
+            .map(css::table_distance)
+            .transpose()?;
+        result.grid.spacing = attr(tag, b"cellspacing")?
+            .map(css::table_distance)
+            .transpose()?
+            .unwrap_or_default();
+        result.grid.border = attr(tag, b"border")?.map(css::table_distance).transpose()?;
+        result.grid.width = attr(tag, b"width")?
+            .map(css::width)
+            .transpose()?
+            .unwrap_or_default();
+    }
+    if cell {
+        result.cell.width = attr(tag, b"width")?
+            .map(css::width)
+            .transpose()?
+            .unwrap_or_default();
+    }
+    if let Some(value) = attr(tag, b"bgcolor")? {
+        result.style.background = Some(css::color(value)?);
+    }
     if let Some(level) = name.strip_prefix('h').and_then(|v| v.parse().ok()) {
         result.style.heading = crate::HeadingLevel::new(level);
     }
@@ -1017,6 +1058,35 @@ fn paragraph_tag(
             "margin-right" => result.style.margin_right = css::margin(value)?,
             "text-indent" => result.style.first_line_indent = css::distance(value)?,
             "line-height" => result.style.line_height = css::line_height(value)?,
+            "width" if grid => result.grid.width = css::width(value)?,
+            "width" if cell => result.cell.width = css::width(value)?,
+            "padding" if grid => result.grid.padding = Some(css::margin(value)?),
+            "border-spacing" if grid => result.grid.spacing = css::margin(value)?,
+            "padding" if cell => result.cell.padding = Some(css::margins(value)?),
+            key @ ("padding-top" | "padding-right" | "padding-bottom" | "padding-left") if cell => {
+                let i = match key {
+                    "padding-top" => 0,
+                    "padding-right" => 1,
+                    "padding-bottom" => 2,
+                    _ => 3,
+                };
+                result.cell.padding.get_or_insert([Default::default(); 4])[i] = css::margin(value)?;
+            }
+            "border" if cell => css::border(
+                value,
+                &mut result.cell.border,
+                &mut result.cell.border_color,
+            )?,
+            "border" if grid => css::border(
+                value,
+                &mut result.grid.border,
+                &mut result.grid.border_color,
+            )?,
+            "border-color" if cell => result.cell.border_color = Some(css::color(value)?),
+            "border-color" if grid => result.grid.border_color = Some(css::color(value)?),
+            "border-width" if cell => result.cell.border = Some(css::margin(value)?),
+            "border-width" if grid => result.grid.border = Some(css::margin(value)?),
+            "border-style" if (grid || cell) && value == "solid" => {}
             "background-color" | "background" => result.style.background = Some(css::color(value)?),
             key if css::inline_property(key) => {}
             "-qt-list-indent" if matches!(name, "ol" | "ul") => {

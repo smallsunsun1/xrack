@@ -597,6 +597,29 @@ LogicalResult TextCommandOp::verify() {
   if ((method == "set-paragraph-background") &&
       args.size() == 1 && isa<ColorType>(args[0].getType()))
     return success();
+  if ((method == "merge-cell-right" ||
+       method == "merge-cell-down" ||
+       method == "split-cell" ||
+       method == "reset-table-width" ||
+       method == "reset-column-width" ||
+       method == "reset-cell-padding" ||
+       method == "reset-table-border-color") &&
+      args.empty())
+    return success();
+  if ((method == "set-table-width" ||
+       method == "set-column-width" ||
+       method == "set-cell-padding" ||
+       method == "set-cell-spacing" ||
+       method == "set-table-border-width") &&
+      args.size() == 1 && isa<LengthType>(args[0].getType()))
+    return success();
+  if ((method == "set-table-width-percent" ||
+       method == "set-column-width-percent") &&
+      args.size() == 1 && isa<FloatType>(args[0].getType()))
+    return success();
+  if ((method == "set-table-border-color") &&
+      args.size() == 1 && isa<ColorType>(args[0].getType()))
+    return success();
   if ((method == "set-heading-level" || method == "set-numbered-list") && args.size() == 1 &&
       isa<IntType>(args[0].getType()))
     return success();

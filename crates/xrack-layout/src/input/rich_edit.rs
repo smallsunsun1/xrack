@@ -108,7 +108,7 @@ pub(super) fn deliver_edit(
 impl Interaction {
     // Markers are outside the editable string. At their left edge,
     // Backspace reduces nesting before attempting to join paragraphs.
-    pub(super) fn rich_list_key(
+    pub(super) fn rich_block_key(
         &mut self,
         component: &mut impl Component,
         scene: &Node,
@@ -133,12 +133,24 @@ impl Interaction {
         }
         let at = editor.caret(doc.text());
         let style = doc.paragraph_style_at(at);
-        style.list?;
+        if style.list.is_none() && style.quote_depth == 0 {
+            return None;
+        }
         let start = at == 0 || doc.text()[..at].ends_with(['\r', '\n']);
         if !start {
             return None;
         }
         let change = match action {
+            EditAction::Backspace if style.list.is_none() => {
+                xrack_runtime::ParagraphFormat::QuoteDepth(style.quote_depth - 1)
+            }
+            EditAction::Insert(_)
+                if style.list.is_none()
+                    && (at == doc.text().len() || doc.text()[at..].starts_with(['\r', '\n'])) =>
+            {
+                xrack_runtime::ParagraphFormat::QuoteDepth(style.quote_depth - 1)
+            }
+            EditAction::Insert(_) if style.list.is_none() => return None,
             EditAction::Backspace => xrack_runtime::ParagraphFormat::OutdentList,
             EditAction::Insert(_)
                 if at == doc.text().len() || doc.text()[at..].starts_with(['\r', '\n']) =>
@@ -482,6 +494,55 @@ mod tests {
     fn replay(input: &mut Interaction, ui: &mut Note, redo: bool) {
         let scene = ui.render();
         assert!(input.replay_text_edit(ui, &scene, redo));
+    }
+
+    #[test]
+    fn rich_table_enter_inserts_a_line_in_the_cell_and_tab_skips_covered_slots() {
+        let mut note = Note(
+            StyledText::from_html(
+                "<table><tr><td colspan='2'>X</td></tr><tr><td>Y</td><td>Z</td></tr></table>",
+            )
+            .unwrap(),
+        );
+        let original = note.0.clone();
+        let (mut input, _) = focus(&note);
+        input.editor.as_mut().unwrap().place_caret(
+            note.0.text(),
+            TextPosition {
+                offset: 2,
+                trailing: false,
+            },
+            false,
+        );
+        type_word(&mut input, &mut note, "\n");
+        assert_eq!(note.0.text(), "\nX\u{2028}\nY\nZ\n");
+        assert_eq!(note.0.table_at(2).unwrap().len(), 3);
+        replay(&mut input, &mut note, false);
+        assert_eq!(note.0, original);
+        replay(&mut input, &mut note, true);
+        assert!(input.move_text_cell(&note.render(), false));
+        let range = input.editor.as_ref().unwrap().selection(note.0.text());
+        assert_eq!(&note.0.text()[range], "Y");
+    }
+
+    #[test]
+    fn paragraph_quote_backspace_decreases_one_level_then_becomes_editable_body() {
+        let mut note = Note(StyledText::from_markdown("> > Hello").unwrap());
+        let (mut input, _) = focus(&note);
+        for depth in [1, 0] {
+            let scene = note.render();
+            assert!(input.edit_text(
+                &mut note,
+                &scene,
+                EditAction::Backspace,
+                EditSource::Keyboard,
+                Instant::now()
+            ));
+            assert_eq!(note.0.paragraph_style_at(0).quote_depth, depth);
+            assert_eq!(note.0.text(), "Hello");
+        }
+        replay(&mut input, &mut note, false);
+        assert_eq!(note.0.paragraph_style_at(0).quote_depth, 1);
     }
 
     #[test]

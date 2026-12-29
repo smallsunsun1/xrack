@@ -214,10 +214,26 @@ impl Interaction {
         now: Instant,
     ) -> bool {
         if source == EditSource::Keyboard
-            && let Some(changed) = self.rich_list_key(component, scene, action, now)
+            && let Some(changed) = self.rich_block_key(component, scene, action, now)
         {
             return changed;
         }
+        // LF separates logical cells. Enter inside one anchor inserts a
+        // visual line separator and cannot invalidate the surrounding grid.
+        let action = if source == EditSource::Keyboard
+            && matches!(action, EditAction::Insert("\r" | "\n" | "\r\n"))
+            && let Some(target) = self.focused.as_ref()
+            && let Some(doc) = target.node_in(scene).and_then(Node::editable_styled_text)
+            && let Some(editor) = self.editor.as_ref()
+            && let selected = editor.selection(doc.text())
+            && doc
+                .table_cell_at(selected.start)
+                .is_some_and(|p| selected.end <= p.end)
+        {
+            EditAction::Insert("\u{2028}")
+        } else {
+            action
+        };
         self.apply_text_edit(scene, action, source, now, |target, text, document| {
             deliver_edit(component, scene, target, text, document)
         })

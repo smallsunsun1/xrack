@@ -516,6 +516,21 @@ pub enum FocusCommandMethod {
     SetHeadingLevel,
     SetParagraphSpaceBefore,
     SetParagraphSpaceAfter,
+    MergeCellRight,
+    MergeCellDown,
+    SplitCell,
+    SetTableWidth,
+    SetTableWidthPercent,
+    ResetTableWidth,
+    SetColumnWidth,
+    SetColumnWidthPercent,
+    ResetColumnWidth,
+    SetCellPadding,
+    ResetCellPadding,
+    SetCellSpacing,
+    SetTableBorderWidth,
+    SetTableBorderColor,
+    ResetTableBorderColor,
     SetParagraphMarginLeft,
     SetParagraphMarginRight,
     SetFirstLineIndent,
@@ -593,6 +608,21 @@ impl FocusCommandMethod {
             "set-heading-level" => Self::SetHeadingLevel,
             "set-paragraph-space-before" => Self::SetParagraphSpaceBefore,
             "set-paragraph-space-after" => Self::SetParagraphSpaceAfter,
+            "merge-cell-right" => Self::MergeCellRight,
+            "merge-cell-down" => Self::MergeCellDown,
+            "split-cell" => Self::SplitCell,
+            "set-table-width" => Self::SetTableWidth,
+            "set-table-width-percent" => Self::SetTableWidthPercent,
+            "reset-table-width" => Self::ResetTableWidth,
+            "set-column-width" => Self::SetColumnWidth,
+            "set-column-width-percent" => Self::SetColumnWidthPercent,
+            "reset-column-width" => Self::ResetColumnWidth,
+            "set-cell-padding" => Self::SetCellPadding,
+            "reset-cell-padding" => Self::ResetCellPadding,
+            "set-cell-spacing" => Self::SetCellSpacing,
+            "set-table-border-width" => Self::SetTableBorderWidth,
+            "set-table-border-color" => Self::SetTableBorderColor,
+            "reset-table-border-color" => Self::ResetTableBorderColor,
             "set-paragraph-margin-left" => Self::SetParagraphMarginLeft,
             "set-paragraph-margin-right" => Self::SetParagraphMarginRight,
             "set-first-line-indent" => Self::SetFirstLineIndent,
@@ -683,6 +713,21 @@ impl FocusCommandMethod {
                 | Self::SetHeadingLevel
                 | Self::SetParagraphSpaceBefore
                 | Self::SetParagraphSpaceAfter
+                | Self::MergeCellRight
+                | Self::MergeCellDown
+                | Self::SplitCell
+                | Self::SetTableWidth
+                | Self::SetTableWidthPercent
+                | Self::ResetTableWidth
+                | Self::SetColumnWidth
+                | Self::SetColumnWidthPercent
+                | Self::ResetColumnWidth
+                | Self::SetCellPadding
+                | Self::ResetCellPadding
+                | Self::SetCellSpacing
+                | Self::SetTableBorderWidth
+                | Self::SetTableBorderColor
+                | Self::ResetTableBorderColor
                 | Self::SetParagraphMarginLeft
                 | Self::SetParagraphMarginRight
                 | Self::SetFirstLineIndent
@@ -858,6 +903,73 @@ impl FocusCommandMethod {
             }
             (Self::InsertHorizontalRule, None) => {
                 return Some(RichTextCommand::Insert(crate::StyledText::horizontal_rule()));
+            }
+            (Self::MergeCellRight, None) => {
+                return Some(RichTextCommand::Table(crate::TableOperation::MergeRight));
+            }
+            (Self::MergeCellDown, None) => {
+                return Some(RichTextCommand::Table(crate::TableOperation::MergeDown));
+            }
+            (Self::SplitCell, None) => {
+                return Some(RichTextCommand::Table(crate::TableOperation::Split));
+            }
+            (Self::SetTableWidth, Some(Value::Length(v))) => {
+                return Some(RichTextCommand::Table(crate::TableOperation::Width(
+                    crate::TableWidth::pixels(v.0)?,
+                )));
+            }
+            (Self::SetTableWidthPercent, Some(Value::Float(v))) => {
+                return Some(RichTextCommand::Table(crate::TableOperation::Width(
+                    crate::TableWidth::percent(v)?,
+                )));
+            }
+            (Self::ResetTableWidth, None) => {
+                return Some(RichTextCommand::Table(crate::TableOperation::Width(
+                    crate::TableWidth::Auto,
+                )));
+            }
+            (Self::SetColumnWidth, Some(Value::Length(v))) => {
+                return Some(RichTextCommand::Table(crate::TableOperation::ColumnWidth(
+                    crate::TableWidth::pixels(v.0)?,
+                )));
+            }
+            (Self::SetColumnWidthPercent, Some(Value::Float(v))) => {
+                return Some(RichTextCommand::Table(crate::TableOperation::ColumnWidth(
+                    crate::TableWidth::percent(v)?,
+                )));
+            }
+            (Self::ResetColumnWidth, None) => {
+                return Some(RichTextCommand::Table(crate::TableOperation::ColumnWidth(
+                    crate::TableWidth::Auto,
+                )));
+            }
+            (Self::SetCellPadding, Some(Value::Length(v))) => {
+                return Some(RichTextCommand::Table(crate::TableOperation::Padding(
+                    Some(crate::ParagraphSpace::from_pixels(v.0)?),
+                )));
+            }
+            (Self::ResetCellPadding, None) => {
+                return Some(RichTextCommand::Table(crate::TableOperation::Padding(None)));
+            }
+            (Self::SetCellSpacing, Some(Value::Length(v))) => {
+                return Some(RichTextCommand::Table(crate::TableOperation::Spacing(
+                    crate::ParagraphSpace::from_pixels(v.0)?,
+                )));
+            }
+            (Self::SetTableBorderWidth, Some(Value::Length(v))) => {
+                return Some(RichTextCommand::Table(crate::TableOperation::Border(Some(
+                    crate::ParagraphSpace::from_pixels(v.0)?,
+                ))));
+            }
+            (Self::SetTableBorderColor, Some(Value::Color(v))) => {
+                return Some(RichTextCommand::Table(crate::TableOperation::BorderColor(
+                    Some(v),
+                )));
+            }
+            (Self::ResetTableBorderColor, None) => {
+                return Some(RichTextCommand::Table(crate::TableOperation::BorderColor(
+                    None,
+                )));
             }
             (Self::SetHeadingLevel, Some(Value::Int(level))) => {
                 RichTextFormat::Paragraph(crate::ParagraphFormat::Heading(if level == 0 {

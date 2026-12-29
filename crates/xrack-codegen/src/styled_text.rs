@@ -68,6 +68,50 @@ fn list_data(ListItem { depth, kind }: ListItem) -> TokenStream {
     quote!(::xrack_runtime::ListItem { kind: #kind, depth: #depth })
 }
 
+fn cell_data(cell: TableCell) -> TokenStream {
+    let TableCell {
+        row,
+        column,
+        rows,
+        columns,
+        header,
+        row_span,
+        column_span,
+        ordinal,
+        anchors,
+        table,
+        format,
+    } = cell;
+    let tint = |Color(v)| quote!(::xrack_runtime::Color(#v));
+    let space = |s: xrack_runtime::ParagraphSpace| {
+        let u = s.units();
+        quote!(::xrack_runtime::ParagraphSpace::from_units(#u))
+    };
+    let width = |w| match w {
+        xrack_runtime::TableWidth::Auto => quote!(::xrack_runtime::TableWidth::Auto),
+        xrack_runtime::TableWidth::Pixels(n) => quote!(::xrack_runtime::TableWidth::Pixels(#n)),
+        xrack_runtime::TableWidth::Percent(n) => quote!(::xrack_runtime::TableWidth::Percent(#n)),
+    };
+    let table_width = width(table.width);
+    let spacing = space(table.spacing);
+    let table_pad = optional(table.padding, space);
+    let table_line = optional(table.border, space);
+    let table_ink = optional(table.border_color, tint);
+    let cell_width = width(format.width);
+    let pad = optional(format.padding, |s| {
+        let edges = s.into_iter().map(space);
+        quote!([#(#edges),*])
+    });
+    let border = optional(format.border, space);
+    let ink = optional(format.border_color, tint);
+    quote! {::xrack_runtime::TableCell {
+        row:#row,column:#column,rows:#rows,columns:#columns,header:#header,
+        row_span:#row_span,column_span:#column_span,ordinal:#ordinal,anchors:#anchors,
+        table: ::xrack_runtime::TableFormat{width:#table_width,spacing:#spacing,padding:#table_pad,border:#table_line,border_color:#table_ink},
+        format: ::xrack_runtime::TableCellFormat{width:#cell_width,padding:#pad,border:#border,border_color:#ink},
+    }}
+}
+
 fn paragraph_data(p: &StyledParagraph) -> TokenStream {
     let StyledParagraph { start, end, style } = *p;
     let alignment = optional(style.alignment, |value| {
@@ -109,18 +153,7 @@ fn paragraph_data(p: &StyledParagraph) -> TokenStream {
     };
     let before = style.space_before.units();
     let after = style.space_after.units();
-    let cell = optional(style.cell, |cell| {
-        let TableCell {
-            row,
-            column,
-            rows,
-            columns,
-            header,
-        } = cell;
-        quote!(::xrack_runtime::TableCell {
-            row: #row, column: #column, rows: #rows, columns: #columns, header: #header
-        })
-    });
+    let cell = optional(style.cell, cell_data);
     quote! {
         ::xrack_runtime::StyledParagraph {
             start: #start, end: #end,

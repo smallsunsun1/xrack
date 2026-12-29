@@ -767,6 +767,13 @@ impl<'a> Scope<'a> {
                 "set-paragraph-line-height-factor" => &[Type::Float],
                 "set-quote-depth" => &[Type::Int],
                 "set-paragraph-background" => &[Type::Color],
+                "set-table-width"
+                | "set-column-width"
+                | "set-cell-padding"
+                | "set-cell-spacing"
+                | "set-table-border-width" => &[Type::Length],
+                "set-table-width-percent" | "set-column-width-percent" => &[Type::Float],
+                "set-table-border-color" => &[Type::Color],
                 "set-heading-level" | "set-numbered-list" => &[Type::Int],
                 "set-selection-offsets" | "edit-cell" | "remove-text" => &[Type::Int, Type::Int],
                 "replace-text" => &[Type::Int, Type::Int, Type::String],

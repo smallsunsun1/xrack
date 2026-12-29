@@ -150,7 +150,7 @@ pub enum StyledTextError {
     )]
     InvalidImageRange,
     #[error(
-        "a table requires complete rows, up to 64 columns and 4096 cells, each with one paragraph"
+        "a table requires a complete, non-overlapping grid with at most 64 columns and 4096 slots"
     )]
     InvalidTable,
     #[error("unsupported Markdown syntax: {0}")]
@@ -830,6 +830,17 @@ impl Markdown {
         self.paragraph_break = false;
         Ok(())
     }
+    pub(super) fn set_table_format(
+        &mut self,
+        format: crate::TableFormat,
+    ) -> Result<(), StyledTextError> {
+        self.table
+            .as_mut()
+            .ok_or(StyledTextError::InvalidTable)?
+            .format = format;
+        Ok(())
+    }
+
     pub(super) fn table_row(&mut self, header: bool) -> Result<(), StyledTextError> {
         self.table
             .as_mut()
@@ -846,11 +857,13 @@ impl Markdown {
         &mut self,
         style: crate::ParagraphStyle,
         header: bool,
+        span: (u16, u16),
+        format: crate::TableCellFormat,
     ) -> Result<(), StyledTextError> {
         self.table
             .as_mut()
             .ok_or(StyledTextError::InvalidTable)?
-            .begin_cell(&mut self.text, style, header)
+            .begin_cell(&mut self.text, style, header, span, format)
     }
     pub(super) fn cell_paragraph(
         &mut self,
@@ -859,7 +872,7 @@ impl Markdown {
         self.table
             .as_mut()
             .ok_or(StyledTextError::InvalidTable)?
-            .paragraph(style, self.text.len())
+            .paragraph(style, &mut self.text)
     }
     pub(super) fn end_cell(&mut self) -> Result<(), StyledTextError> {
         self.table
@@ -911,7 +924,9 @@ impl Markdown {
                     Tag::Table(alignments) => self.begin_table(alignments)?,
                     Tag::TableHead => self.table_row(true)?,
                     Tag::TableRow => self.table_row(false)?,
-                    Tag::TableCell => self.table_cell(Default::default(), false)?,
+                    Tag::TableCell => {
+                        self.table_cell(Default::default(), false, (1, 1), Default::default())?
+                    }
                     Tag::Strong => self.style.bold = true,
                     Tag::Heading { level, .. } => {
                         self.paragraph.heading = crate::HeadingLevel::new(level as i64)

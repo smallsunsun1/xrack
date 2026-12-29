@@ -8,6 +8,7 @@ pub(crate) mod password;
 pub(crate) mod presentation;
 pub(crate) mod styled_fragments;
 pub(crate) mod styled_text;
+pub(crate) mod table_columns;
 pub(crate) mod table_grid;
 pub(crate) mod text_area;
 pub(crate) mod typography;

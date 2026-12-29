@@ -1,8 +1,9 @@
-//! Structural edits are atomic. Recompose only the selected table and
-//! shift surviving annotations outside it by the exact UTF-8 delta.
+//! Structural edits operate on the rectangular coverage of each anchor.
+//! Only anchors own document text. Spans can grow across inserted tracks
+//! or shrink around deleted ones without copying or discarding their text.
 use super::{
     DocumentError, ParagraphBuilder, ParagraphStyle, StyledParagraph, StyledText, StyledTextError,
-    TableCell,
+    TableCell, TableWidth,
 };
 use std::ops::Range;
 
@@ -13,6 +14,15 @@ pub enum TableOperation {
     InsertColumn,
     RemoveColumn,
     ToggleHeader,
+    MergeRight,
+    MergeDown,
+    Split,
+    Width(TableWidth),
+    ColumnWidth(TableWidth),
+    Padding(Option<crate::ParagraphSpace>),
+    Spacing(crate::ParagraphSpace),
+    Border(Option<crate::ParagraphSpace>),
+    BorderColor(Option<crate::Color>),
     Remove,
 }
 
@@ -24,41 +34,225 @@ pub struct TableUpdate {
     pub selection: Range<usize>,
 }
 
-impl TableOperation {
-    fn dimensions(self, cell: TableCell) -> Result<(u16, u16), DocumentError> {
-        let (rows, columns) = (cell.rows, cell.columns);
-        let dims = match self {
-            Self::InsertRow => (rows + 1, columns),
-            Self::RemoveRow => (rows - 1, columns),
-            Self::InsertColumn => (rows, columns + 1),
-            Self::RemoveColumn => (rows, columns - 1),
-            Self::ToggleHeader => (rows, columns),
-            Self::Remove => (0, 0),
-        };
-        if dims.1 as usize > TableCell::MAX_COLUMNS
-            || dims.0 as usize * dims.1 as usize > TableCell::MAX_CELLS
-        {
-            return Err(StyledTextError::InvalidTable.into());
+struct Anchor {
+    meta: TableCell,
+    style: ParagraphStyle,
+    sources: Vec<Range<usize>>,
+}
+
+impl Anchor {
+    fn new(row: u16, column: u16, basis: TableCell, header: bool) -> Self {
+        let mut meta = TableCell::single(basis.rows, basis.columns, row, column);
+        meta.header = header;
+        meta.table = basis.table;
+        Self {
+            meta,
+            style: ParagraphStyle::default(),
+            sources: Vec::new(),
         }
-        Ok(dims)
     }
-    fn source_index(self, cell: TableCell, row: u16, column: u16) -> Option<usize> {
-        let locate = |r: u16, c: u16| r as usize * cell.columns as usize + c as usize;
-        Some(match self {
-            Self::InsertRow if row == cell.row + 1 => return None,
-            Self::InsertColumn if column == cell.column + 1 => return None,
-            Self::InsertRow if row > cell.row => locate(row - 1, column),
-            Self::InsertColumn if column > cell.column => locate(row, column - 1),
-            Self::RemoveRow if row >= cell.row => locate(row + 1, column),
-            Self::RemoveColumn if column >= cell.column => locate(row, column + 1),
-            _ => locate(row, column),
+    fn at(p: &StyledParagraph) -> Result<Self, DocumentError> {
+        let meta = p.style.cell.ok_or(StyledTextError::InvalidTable)?;
+        let mut sources = Vec::new();
+        if p.start < p.end {
+            sources.push(p.start..p.end);
+        }
+        Ok(Self {
+            meta,
+            style: p.style,
+            sources,
         })
     }
 }
 
+/// Return false only when the removed track contained the whole anchor.
+fn resize_track(start: &mut u16, span: &mut u16, at: u16, insert: bool) -> bool {
+    if insert {
+        if *start >= at {
+            *start += 1;
+        } else if *start + *span > at {
+            *span += 1;
+        }
+    } else if *start > at {
+        *start -= 1;
+    } else if *start + *span > at {
+        *span -= 1;
+    }
+    *span != 0
+}
+
+struct GridEdit {
+    cells: Vec<Anchor>,
+    rows: u16,
+    columns: u16,
+    target: (u16, u16),
+}
+impl GridEdit {
+    fn transform(
+        source: &[StyledParagraph],
+        cell: TableCell,
+        op: TableOperation,
+    ) -> Result<Self, DocumentError> {
+        use TableOperation::*;
+        let mut grid = Self {
+            cells: source.iter().map(Anchor::at).collect::<Result<_, _>>()?,
+            rows: cell.rows,
+            columns: cell.columns,
+            target: (cell.row, cell.column),
+        };
+        match op {
+            InsertRow | RemoveRow | InsertColumn | RemoveColumn => {
+                grid.resize(
+                    cell,
+                    matches!(op, InsertRow | RemoveRow),
+                    matches!(op, InsertRow | InsertColumn),
+                )?;
+            }
+            MergeRight | MergeDown => grid.merge(cell, op == MergeRight)?,
+            Split => {
+                if cell.column_span == 1 && cell.row_span == 1 {
+                    return Err(DocumentError::InvalidPosition);
+                }
+                grid.cells[cell.index()].meta.row_span = 1;
+                grid.cells[cell.index()].meta.column_span = 1;
+                for row in cell.row..cell.row + cell.row_span {
+                    for column in cell.column..cell.column + cell.column_span {
+                        if (row, column) != grid.target {
+                            let mut entry = Anchor::new(row, column, cell, cell.header);
+                            entry.style = grid.cells[cell.index()].style;
+                            entry.meta.format = cell.format;
+                            entry.meta.format.width = TableWidth::Auto;
+                            grid.cells.push(entry);
+                        }
+                    }
+                }
+            }
+            Remove => {
+                grid.cells.clear();
+                grid.rows = 0;
+                grid.columns = 0;
+            }
+            _ => return Err(DocumentError::InvalidPosition),
+        }
+        grid.cells.sort_by_key(|a| (a.meta.row, a.meta.column));
+        let count = grid.cells.len() as u16;
+        for (i, entry) in grid.cells.iter_mut().enumerate() {
+            let meta = &mut entry.meta;
+            meta.rows = grid.rows;
+            meta.columns = grid.columns;
+            meta.ordinal = i as u16;
+            meta.anchors = count;
+            entry.style.cell = Some(*meta);
+        }
+        Ok(grid)
+    }
+
+    fn resize(&mut self, cell: TableCell, rows: bool, insert: bool) -> Result<(), DocumentError> {
+        let index = if rows { cell.row } else { cell.column };
+        let span = if rows {
+            cell.row_span
+        } else {
+            cell.column_span
+        };
+        let at = if insert { index + span } else { index };
+        let dimension = if rows {
+            &mut self.rows
+        } else {
+            &mut self.columns
+        };
+        *dimension = if insert {
+            *dimension + 1
+        } else {
+            *dimension - 1
+        };
+        if self.columns as usize > TableCell::MAX_COLUMNS
+            || usize::from(self.rows) * usize::from(self.columns) > TableCell::MAX_CELLS
+        {
+            return Err(StyledTextError::InvalidTable.into());
+        }
+        self.target = if rows {
+            (at.min(self.rows.saturating_sub(1)), cell.column)
+        } else {
+            (cell.row, at.min(self.columns.saturating_sub(1)))
+        };
+        let tracks = usize::from(if rows { self.columns } else { self.rows });
+        let mut taken = vec![false; tracks];
+        let mut headers = vec![true; tracks];
+        self.cells.retain_mut(|a| {
+            let meta = &mut a.meta;
+            let (from, span, other, extent) = if rows {
+                (
+                    &mut meta.row,
+                    &mut meta.row_span,
+                    meta.column,
+                    meta.column_span,
+                )
+            } else {
+                (
+                    &mut meta.column,
+                    &mut meta.column_span,
+                    meta.row,
+                    meta.row_span,
+                )
+            };
+            if !resize_track(from, span, at, insert) {
+                return false;
+            }
+            if insert {
+                for i in usize::from(other)..usize::from(other + extent) {
+                    headers[i] &= meta.header;
+                    taken[i] |= *from <= at && at < *from + *span;
+                }
+            }
+            true
+        });
+        if insert {
+            for (i, covered) in taken.into_iter().enumerate() {
+                if !covered {
+                    let (row, column) = if rows { (at, i as u16) } else { (i as u16, at) };
+                    self.cells
+                        .push(Anchor::new(row, column, cell, !rows && headers[i]));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn merge(&mut self, cell: TableCell, right: bool) -> Result<(), DocumentError> {
+        let next = if right {
+            (cell.row, cell.column + cell.column_span)
+        } else {
+            (cell.row + cell.row_span, cell.column)
+        };
+        let index = self
+            .cells
+            .iter()
+            .position(|a| {
+                let n = a.meta;
+                (n.row, n.column) == next
+                    && if right {
+                        n.row_span == cell.row_span
+                    } else {
+                        n.column_span == cell.column_span
+                    }
+            })
+            .ok_or(DocumentError::InvalidPosition)?;
+        let neighbor = self.cells.remove(index);
+        let first = &mut self.cells[cell.index()];
+        if right {
+            first.meta.column_span += neighbor.meta.column_span;
+        } else {
+            first.meta.row_span += neighbor.meta.row_span;
+        }
+        first.sources.extend(neighbor.sources);
+        Ok(())
+    }
+}
+
 impl StyledText {
-    /// Insert below or to the right. Removing the last row or column removes
-    /// the grid. The returned selection is ready for immediate typing.
+    /// The caret always targets an anchor. Merging concatenates both runs
+    /// of content with an in-cell break. Splitting leaves that content in
+    /// the first cell. A single undo can recover the exact prior structure.
     pub fn edit_table(
         &self,
         offset: usize,
@@ -72,23 +266,42 @@ impl StyledText {
             .paragraph_style_at(offset)
             .cell
             .ok_or(DocumentError::InvalidPosition)?;
-        if operation == TableOperation::ToggleHeader {
-            // A header is paragraph metadata. Keep adjacent, separately
-            // authored links and the underlying text and image storage.
+        use TableOperation::*;
+        if !matches!(
+            operation,
+            InsertRow
+                | RemoveRow
+                | InsertColumn
+                | RemoveColumn
+                | Remove
+                | MergeRight
+                | MergeDown
+                | Split
+        ) {
             let mut paragraphs = self.paragraphs().to_vec();
             let current = paragraphs.partition_point(|p| p.end < offset);
-            let first = current - cell.column as usize;
+            let first = current - cell.index();
             let selection = paragraphs[current].start..paragraphs[current].end;
-            let row = &mut paragraphs[first..first + cell.columns as usize];
-            let header = !row
+            let all = &mut paragraphs[first..first + cells.len()];
+            let header = !all
                 .iter()
-                .all(|p| p.style.cell.is_some_and(|meta| meta.header));
-            for p in row {
-                p.style
-                    .cell
-                    .as_mut()
-                    .ok_or(StyledTextError::InvalidTable)?
-                    .header = header;
+                .filter_map(|p| p.style.cell)
+                .filter(|m| m.row == cell.row)
+                .all(|m| m.header);
+            for p in all {
+                let meta = p.style.cell.as_mut().ok_or(StyledTextError::InvalidTable)?;
+                match operation {
+                    ToggleHeader if meta.row == cell.row => meta.header = header,
+                    Width(v) => meta.table.width = v,
+                    ColumnWidth(v) if meta.column == cell.column && meta.column_span == 1 => {
+                        meta.format.width = v
+                    }
+                    Padding(v) => meta.table.padding = v,
+                    Spacing(v) => meta.table.spacing = v,
+                    Border(v) => meta.table.border = v,
+                    BorderColor(v) => meta.table.border_color = v,
+                    _ => {}
+                }
             }
             return Ok(TableUpdate {
                 document: self.with_paragraphs(paragraphs)?,
@@ -97,15 +310,11 @@ impl StyledText {
                 selection,
             });
         }
-        let (rows, columns) = operation.dimensions(cell)?;
+        let grid = GridEdit::transform(cells, cell, operation)?;
         let mut replaced = cells[0].start..cells[cells.len() - 1].end;
-        if rows == 0 || columns == 0 {
+        if grid.cells.is_empty() {
             self.expand_empty_table(&mut replaced);
         }
-        let target_row = (cell.row + u16::from(operation == TableOperation::InsertRow))
-            .min(rows.saturating_sub(1));
-        let target_column = (cell.column + u16::from(operation == TableOperation::InsertColumn))
-            .min(columns.saturating_sub(1));
         let mut builder = ParagraphBuilder::default();
         builder.append(self, 0..replaced.start);
         let mut selection = replaced.start..replaced.start;
@@ -115,42 +324,25 @@ impl StyledText {
             .take_while(|p| p.start < replaced.start)
             .copied()
             .collect::<Vec<_>>();
-        let row_header = |r: u16| {
-            let first = r as usize * cell.columns as usize;
-            cells[first..first + cell.columns as usize]
-                .iter()
-                .all(|p| p.style.cell.is_some_and(|meta| meta.header))
-        };
-        for row in 0..rows {
-            for column in 0..columns {
-                if row != 0 || column != 0 {
-                    builder.text.push('\n');
+        for entry in grid.cells {
+            if entry.meta.index() != 0 {
+                builder.text.push('\n');
+            }
+            let start = builder.text.len();
+            for (i, source) in entry.sources.into_iter().enumerate() {
+                if i != 0 {
+                    builder.text.push('\u{2028}');
                 }
-                let start = builder.text.len();
-                let source = operation
-                    .source_index(cell, row, column)
-                    .and_then(|i| cells.get(i));
-                let mut style = source.map_or_else(ParagraphStyle::default, |p| p.style);
-                if let Some(p) = source {
-                    builder.append(self, p.start..p.end);
-                }
-                let header = if operation == TableOperation::InsertColumn && source.is_none() {
-                    row_header(row)
-                } else {
-                    style.cell.is_some_and(|meta| meta.header)
-                };
-                style.cell = Some(TableCell {
-                    rows,
-                    columns,
-                    row,
-                    column,
-                    header,
-                });
-                let end = builder.text.len();
-                paragraphs.push(StyledParagraph { start, end, style });
-                if row == target_row && column == target_column {
-                    selection = start..end;
-                }
+                builder.append(self, source);
+            }
+            let end = builder.text.len();
+            paragraphs.push(StyledParagraph {
+                start,
+                end,
+                style: entry.style,
+            });
+            if entry.meta.covers(grid.target.0, grid.target.1) {
+                selection = start..end;
             }
         }
         let inserted = replaced.start..builder.text.len();

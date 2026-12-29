@@ -108,6 +108,17 @@ impl Instance {
                         ("quote-depth", []) => Value::Int(view.quote_depth()),
                         ("paragraph-background", []) => Value::Color(view.paragraph_background()),
                         ("horizontal-rule", []) => Value::Bool(view.horizontal_rule()),
+                        ("table-row-span", []) => Value::Int(view.table_row_span()),
+                        ("table-column-span", []) => Value::Int(view.table_column_span()),
+                        ("table-width-percent", []) => Value::Float(view.table_width_percent()),
+                        ("table-preferred-width", []) => {
+                            Value::Length(view.table_preferred_width())
+                        }
+                        ("table-column-width", []) => Value::Length(view.table_column_width()),
+                        ("table-column-width-percent", []) => {
+                            Value::Float(view.table_column_width_percent())
+                        }
+                        ("table-cell-spacing", []) => Value::Length(view.table_cell_spacing()),
                         ("heading-level", []) => Value::Int(view.heading_level()),
                         ("table-row", []) => Value::Int(view.table_row()),
                         ("table-column", []) => Value::Int(view.table_column()),

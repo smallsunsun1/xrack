@@ -243,3 +243,64 @@ impl StyleSheet {
         Ok(Cow::Owned(css))
     }
 }
+
+pub(super) fn width(value: &str) -> Result<crate::TableWidth> {
+    use crate::TableWidth;
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("auto") {
+        return Ok(TableWidth::Auto);
+    }
+    let width = if let Some(percent) = value.strip_suffix('%') {
+        let n = percent
+            .parse::<f64>()
+            .map_err(|_| Markup("invalid percentage width"))?;
+        if !(0.01..=100.).contains(&n) {
+            return Err(Markup("table width outside 0.01..100%"));
+        }
+        TableWidth::Percent((n * 100.).round() as u16)
+    } else {
+        let px = value
+            .parse::<f64>()
+            .ok()
+            .map_or_else(|| pixels(value), Ok)?;
+        if !(1.0..=16384.).contains(&px) {
+            return Err(Markup("table width outside 1..16384px"));
+        }
+        TableWidth::Pixels(px.round() as u16)
+    };
+    Ok(width)
+}
+
+pub(super) fn table_distance(value: &str) -> Result<ParagraphSpace> {
+    if let Ok(px) = value.parse::<f64>() {
+        ParagraphSpace::from_pixels(px).ok_or(Markup("invalid table dimension"))
+    } else {
+        margin(value)
+    }
+}
+
+pub(super) fn border(
+    value: &str,
+    thickness: &mut Option<ParagraphSpace>,
+    ink: &mut Option<Color>,
+) -> Result<()> {
+    let mut parts = value.split_ascii_whitespace();
+    let first = parts.next().ok_or(Markup("empty border"))?;
+    if first == "none" || first == "0" {
+        *thickness = Some(ParagraphSpace::default());
+    } else {
+        *thickness = Some(margin(first)?);
+        if let Some(style) = parts.next() {
+            if style != "solid" {
+                return Err(Markup("expected solid border"));
+            }
+            if let Some(tint) = parts.next() {
+                *ink = Some(color(tint)?);
+            }
+        }
+    }
+    if parts.next().is_some() {
+        return Err(Markup("invalid border"));
+    }
+    Ok(())
+}

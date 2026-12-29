@@ -119,3 +119,131 @@ fn rich_blocks_typing_replaces_empty_rule_and_undo_restores_it() {
     assert!(doc.undo());
     assert_eq!(doc.styled_text().unwrap(), before);
 }
+
+#[test]
+fn rich_table_span_import_and_portable_copy_use_only_editable_anchors() {
+    let src = r##"<table width="90%" border="2" cellpadding="8" cellspacing="3"><tr><th colspan="2">Top</th><th rowspan="2" bgcolor="#f9d552">Side</th></tr><tr><td width="50%" style="padding:2px 3px;border:1px solid red">A<br>B</td><td><p>二</p><p><a href="#done">Three</a></p></td></tr></table>"##;
+    let doc = StyledText::from_html(src).unwrap();
+    assert_eq!(doc.text(), "\nTop\nSide\nA\u{2028}B\n二\u{2029}Three\n");
+    let anchors = doc.table_at(1).unwrap();
+    assert_eq!(anchors.len(), 4);
+    let first = anchors[0].style.cell.unwrap();
+    assert_eq!(first.table.width, TableWidth::Percent(9000));
+    assert_eq!(first.table.border.unwrap().pixels(), 2.);
+    assert_eq!(first.table.padding.unwrap().pixels(), 8.);
+    assert_eq!(first.table.spacing.pixels(), 3.);
+    assert_eq!((first.column_span, first.rows, first.columns), (2, 2, 3));
+    let side = anchors[1].style;
+    assert_eq!(side.cell.unwrap().row_span, 2);
+    assert_eq!(side.background, Some(crate::Color(0xf9d552ff)));
+    assert_eq!(
+        anchors[2].style.cell.unwrap().format.padding.unwrap()[1].pixels(),
+        3.
+    );
+    assert_eq!(
+        doc.adjacent_cell(1, false),
+        Some(anchors[1].start..anchors[1].end)
+    );
+    let html = doc.to_html();
+    assert_eq!(StyledText::from_html(&html).unwrap(), doc, "{html}");
+    assert_eq!(
+        StyledText::from_clipboard_html(doc.text(), &html).unwrap(),
+        doc
+    );
+    assert_eq!(
+        RichDocument::from_styled_text(doc.clone())
+            .unwrap()
+            .styled_text()
+            .unwrap(),
+        doc
+    );
+    let merged = StyledText::from_html(
+        "<table><tr><td rowspan='2' colspan='2'>A</td></tr><tr></tr></table>",
+    )
+    .unwrap();
+    assert_eq!(merged.table_at(1).unwrap().len(), 1);
+    assert_eq!(StyledText::from_html(&merged.to_html()).unwrap(), merged);
+}
+
+#[test]
+fn rich_table_merge_split_resize_and_caret_preserve_both_sources() {
+    use TableOperation::*;
+    let orig=StyledText::from_html_with_inline_images(r##"<table><tr><td><i>A</i></td><td><a href="#map">北</a></td></tr><tr><td><img src="tile" alt="tile"></td><td>Z</td></tr></table>"##,
+        |_|Ok(crate::ImageAsset::Loaded(crate::LoadedImage::from_rgba8([1,1],vec![255;4]).unwrap()))).unwrap();
+    let merged = orig.edit_table(1, MergeRight).unwrap();
+    let doc = merged.document;
+    assert_eq!(&doc.text()[merged.selection], "A\u{2028}北");
+    assert!(doc.runs()[0].style.italic);
+    assert_eq!(doc.links()[0].href, "#map");
+    assert_eq!(doc.inline_images()[0].image, orig.inline_images()[0].image);
+    assert_eq!(doc.table_at(1).unwrap().len(), 3);
+    assert!(doc.edit_table(1, MergeDown).is_err());
+    let expanded = doc
+        .edit_table(doc.text().find('\u{fffc}').unwrap(), InsertColumn)
+        .unwrap();
+    assert_eq!(
+        expanded
+            .document
+            .paragraph_style_at(1)
+            .cell
+            .unwrap()
+            .column_span,
+        3
+    );
+    assert_eq!(
+        expanded
+            .document
+            .edit_table(expanded.selection.start, RemoveColumn)
+            .unwrap()
+            .document,
+        doc
+    );
+    let lower = doc
+        .edit_table(doc.text().find('\u{fffc}').unwrap(), MergeRight)
+        .unwrap()
+        .document;
+    let all = lower.edit_table(1, MergeDown).unwrap().document;
+    assert_eq!(all.table_at(1).unwrap().len(), 1);
+    let top = all.edit_table(1, RemoveRow).unwrap().document;
+    assert_eq!(top.table_at(1).unwrap()[0].style.cell.unwrap().row_span, 1);
+    let split = all.edit_table(1, Split).unwrap().document;
+    assert_eq!(split.table_at(1).unwrap().len(), 4);
+    assert!(
+        split
+            .text()
+            .contains("A\u{2028}北\u{2028}\u{fffc}\u{2028}Z")
+    );
+    assert_eq!(split.links().len(), 1);
+    assert_eq!(split.inline_images().len(), 1);
+}
+
+#[test]
+fn rich_table_rejects_overlap_holes_and_out_of_range_spans_before_resolving_assets() {
+    for source in [
+        "<table><tr><td rowspan='0'>A</td></tr></table>",
+        "<table><tr><td rowspan='2'>A</td></tr></table>",
+        "<table><tr><td>A</td><td rowspan='2'>B</td></tr><tr><td colspan='2'>C</td></tr></table>",
+        "<table><tr><td>A</td><td>B</td></tr><tr><td>C</td></tr></table>",
+        "<table><tr><td colspan='64' rowspan='65'>A</td></tr></table>",
+        "<table width='101%'><tr><td>x</td></tr></table>",
+        "<table><tr><td style='padding:NaNpx'>x</td></tr></table>",
+    ] {
+        let html = format!("<img src='first'>{source}");
+        assert!(
+            StyledText::from_html_with_inline_images(&html, |_| panic!("no asset lookup")).is_err(),
+            "{html}"
+        );
+    }
+    let ordinary = StyledText::table(1, 2).unwrap();
+    for (key, n) in [(0, 0), (1, 2), (2, u16::MAX), (3, 1)] {
+        let mut entries = ordinary.paragraphs().to_vec();
+        let cell = entries[0].style.cell.as_mut().unwrap();
+        match key {
+            0 => cell.column_span = n,
+            1 => cell.row_span = n,
+            2 => cell.column = n,
+            _ => cell.anchors = n,
+        }
+        assert!(ordinary.with_paragraphs(entries).is_err());
+    }
+}

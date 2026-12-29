@@ -299,6 +299,34 @@ export component FormattedEditorDemo inherits Window {
     out property <int> grid-rows <- field.table-rows;
     out property <int> grid-columns <- field.table-columns;
     out property <bool> grid-header <- field.table-header;
+    out property <int> span-rows <- field.table-row-span;
+    out property <int> span-columns <- field.table-column-span;
+    out property <float> grid-percent <- field.table-width-percent;
+    out property <length> grid-width <- field.table-preferred-width;
+    out property <length> track-width <- field.table-column-width;
+    out property <float> track-percent <- field.table-column-width-percent;
+    out property <length> grid-gap <- field.table-cell-spacing;
+    public function join-right() { field.merge-cell-right(); }
+    public function join-down() { field.merge-cell-down(); }
+    public function separate-cell() { field.split-cell(); }
+    public function grid-sizing() {
+        field.set-table-width(270px);
+        field.set-column-width(140px);
+        field.set-cell-padding(5px);
+        field.set-cell-spacing(2px);
+        field.set-table-border-width(2px);
+        field.set-table-border-color(#458871);
+    }
+    public function grid-fluid() {
+        field.set-table-width-percent(85.0);
+        field.set-column-width-percent(67.5);
+    }
+    public function grid-auto() {
+        field.reset-column-width();
+        field.reset-table-width();
+        field.reset-cell-padding();
+        field.reset-table-border-color();
+    }
     out property <int> grid-lines <- field.line-count;
     out property <styled-text> markdown-grid: @markdown("| Item | Count |\n|---|---:|\n| Water | 7 |");
     public function make-grid(r:int, c:int) { field.insert-formatted-text(Strings.table(r,c)); }

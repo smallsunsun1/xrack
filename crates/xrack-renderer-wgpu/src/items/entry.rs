@@ -1236,7 +1236,7 @@ impl TextSystem {
             area.x + caret.x - scroll.x,
             area.y + caret.y - scroll.y,
             1.0,
-            geometry.height_at_y(caret.y),
+            geometry.line_height_at(geometry.line_at_point(caret.x, caret.y)),
         ));
         (rect.width > 0.0 && rect.height > 0.0).then_some(rect)
     }
@@ -1287,7 +1287,7 @@ impl TextSystem {
                     scroll = geometry.keep_visible(scroll, caret);
                 }
                 let area = geometry.area;
-                let height = geometry.height_at_y(caret.y);
+                let height = geometry.line_height_at(geometry.line_at_point(caret.x, caret.y));
                 Rect::new(
                     area.x + (caret.x - scroll.x).clamp(0.0, area.width),
                     area.y + (caret.y - scroll.y).clamp(0.0, (area.height - height).max(0.0)),
@@ -1560,10 +1560,10 @@ pub(crate) fn draw_area(
                 color(foreground),
             );
         }
-        if let Some((mut bounds, header)) = layout.table_cell_rect(index) {
-            bounds.x += origin;
-            bounds.y += area.y - scroll.y;
-            crate::text::styled_text::draw_cell(canvas, bounds, header, color(foreground));
+        if let Some(mut frame) = layout.table_frame(index) {
+            frame.bounds.x += origin;
+            frame.bounds.y += area.y - scroll.y;
+            crate::text::styled_text::draw_cell(canvas, frame, color(foreground));
         }
         if let Some((marker, left)) = layout.list_marker(index) {
             let baseline = layout.line_baseline(index).unwrap_or(size);

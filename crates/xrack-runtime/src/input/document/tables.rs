@@ -1,51 +1,209 @@
-//! A table is a rectangular sequence of cell paragraphs in row-major order.
-//! Cell separators are ordinary line breaks. Geometry, header roles and
-//! navigation use these annotations and never consume extra caret offsets.
+//! A table holds a sequence of editable anchors in row-major order. Covered
+//! slots never introduce a dummy character, selection stop or extra tab stop.
+//! LF separates cells. U+2028 and U+2029 separate lines inside one cell.
 use super::{
     DocumentBlock, DocumentBlockKind, ParagraphStyle, StyledParagraph, StyledText, StyledTextError,
 };
+use crate::{Color, ParagraphSpace};
 use StyledTextError::InvalidTable;
 use std::ops::Range;
 
-/// Zero-based coordinates. Each cell owns one editable paragraph.
+/// A preferred width. Percent values are in hundredths of one percent.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TableWidth {
+    #[default]
+    Auto,
+    Pixels(u16),
+    Percent(u16),
+}
+
+impl TableWidth {
+    pub fn pixels(width: f64) -> Option<Self> {
+        (1.0..=16384.)
+            .contains(&width)
+            .then(|| Self::Pixels(width.round() as u16))
+    }
+    pub fn percent(width: f64) -> Option<Self> {
+        (0.01..=100.)
+            .contains(&width)
+            .then(|| Self::Percent((width * 100.).round() as u16))
+    }
+    pub fn percent_value(self) -> f64 {
+        match self {
+            Self::Percent(n) => f64::from(n) / 100.,
+            _ => 0.,
+        }
+    }
+    pub fn pixels_value(self) -> f64 {
+        match self {
+            Self::Pixels(n) => f64::from(n),
+            _ => 0.,
+        }
+    }
+    pub fn is_valid(self) -> bool {
+        matches!(
+            self,
+            Self::Auto | Self::Pixels(1..=16384) | Self::Percent(1..=10000)
+        )
+    }
+
+    pub fn preferred(self, available: f32) -> Option<f32> {
+        match self {
+            Self::Pixels(n) => Some(f32::from(n)),
+            Self::Percent(n) if available.is_finite() && available < f32::MAX => {
+                Some(available * (f32::from(n) / 10000.))
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Optional pixel padding and border override the normal font-relative
+/// padding and 1px border. Explicit zero disables the corresponding inset.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TableFormat {
+    pub width: TableWidth,
+    pub spacing: ParagraphSpace,
+    pub padding: Option<ParagraphSpace>,
+    pub border: Option<ParagraphSpace>,
+    pub border_color: Option<Color>,
+}
+
+/// Cell padding is in top, right, bottom, left order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TableCellFormat {
+    pub width: TableWidth,
+    pub padding: Option<[ParagraphSpace; 4]>,
+    pub border: Option<ParagraphSpace>,
+    pub border_color: Option<Color>,
+}
+
+/// Zero-based coordinates of the top-left slot, with the anchor ordinal
+/// kept separately to support constant-time lookup of the enclosing grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TableCell {
     pub rows: u16,
     pub columns: u16,
     pub row: u16,
     pub column: u16,
+    pub row_span: u16,
+    pub column_span: u16,
     pub header: bool,
+    pub ordinal: u16,
+    pub anchors: u16,
+    pub table: TableFormat,
+    pub format: TableCellFormat,
 }
 
 impl TableCell {
     pub const MAX_CELLS: usize = 4096;
     pub const MAX_COLUMNS: usize = 64;
 
+    pub fn single(rows: u16, columns: u16, row: u16, column: u16) -> Self {
+        Self {
+            rows,
+            columns,
+            row,
+            column,
+            header: false,
+            row_span: 1,
+            column_span: 1,
+            ordinal: row.saturating_mul(columns).saturating_add(column),
+            anchors: rows.saturating_mul(columns),
+            table: TableFormat::default(),
+            format: TableCellFormat::default(),
+        }
+    }
+
     pub fn index(self) -> usize {
-        self.row as usize * self.columns as usize + self.column as usize
+        usize::from(self.ordinal)
     }
     pub fn count(self) -> usize {
-        self.rows as usize * self.columns as usize
+        usize::from(self.anchors)
     }
+
     pub fn is_valid(self) -> bool {
-        self.row < self.rows
-            && self.column < self.columns
-            && self.columns as usize <= Self::MAX_COLUMNS
-            && self.count() <= Self::MAX_CELLS
+        let slots = usize::from(self.rows) * usize::from(self.columns);
+        self.columns as usize <= Self::MAX_COLUMNS
+            && slots <= Self::MAX_CELLS
+            && self.row_span > 0
+            && self.column_span > 0
+            && self
+                .row
+                .checked_add(self.row_span)
+                .is_some_and(|n| n <= self.rows)
+            && self
+                .column
+                .checked_add(self.column_span)
+                .is_some_and(|n| n <= self.columns)
+            && self.ordinal < self.anchors
+            && self.count() <= slots
+            && self.table.width.is_valid()
+            && self.format.width.is_valid()
+    }
+    pub fn covers(self, row: u16, column: u16) -> bool {
+        self.row <= row
+            && row - self.row < self.row_span
+            && self.column <= column
+            && column - self.column < self.column_span
     }
 }
 
-/// Stage cells until the final row fixes the rectangular dimensions.
-/// HTML and Markdown use the same limits and row/column validation.
+fn mask(columns: u16) -> u64 {
+    if columns == 64 {
+        u64::MAX
+    } else {
+        (1u64 << columns) - 1
+    }
+}
+
+/// One 64-bit occupancy mask per logical row. Validate rectangles before
+/// allocating or resolving images, even when every remaining slot is covered.
+#[derive(Default)]
+struct Coverage(Vec<u64>);
+impl Coverage {
+    fn used(&self, row: u16) -> u64 {
+        self.0.get(usize::from(row)).copied().unwrap_or(0)
+    }
+    fn claim(&mut self, cell: TableCell) -> Result<(), StyledTextError> {
+        let last = cell.row.checked_add(cell.row_span).ok_or(InvalidTable)?;
+        let end = cell
+            .column
+            .checked_add(cell.column_span)
+            .ok_or(InvalidTable)?;
+        if cell.row_span == 0
+            || cell.column_span == 0
+            || usize::from(end) > TableCell::MAX_COLUMNS
+            || usize::from(last) * usize::from(end) > TableCell::MAX_CELLS
+        {
+            return Err(InvalidTable);
+        }
+        let bits = mask(cell.column_span) << cell.column;
+        if self.0.len() < last as usize {
+            self.0.resize(last as usize, 0);
+        }
+        for row in &mut self.0[usize::from(cell.row)..usize::from(last)] {
+            if *row & bits != 0 {
+                return Err(InvalidTable);
+            }
+            *row |= bits;
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct TableBuilder {
     alignments: Vec<pulldown_cmark::Alignment>,
-    width: Option<usize>,
+    width: Option<u16>,
     cells: Vec<StyledParagraph>,
-    row_start: Option<usize>,
+    rows: u16,
+    in_row: bool,
     header: bool,
-    current: Option<(usize, ParagraphStyle, bool)>,
+    current: Option<(usize, ParagraphStyle, TableCell)>,
     paragraph_started: bool,
+    occupied: Coverage,
+    pub format: TableFormat,
 }
 
 impl TableBuilder {
@@ -54,7 +212,7 @@ impl TableBuilder {
             return Err(InvalidTable);
         }
         Ok(Self {
-            width: (!alignments.is_empty()).then_some(alignments.len()),
+            width: (!alignments.is_empty()).then_some(alignments.len() as u16),
             alignments,
             ..Default::default()
         })
@@ -63,10 +221,10 @@ impl TableBuilder {
         self.current.is_some()
     }
     pub fn begin_row(&mut self, header: bool) -> Result<(), StyledTextError> {
-        if self.row_start.is_some() {
+        if self.in_row || usize::from(self.rows) >= TableCell::MAX_CELLS {
             return Err(InvalidTable);
         }
-        self.row_start = Some(self.cells.len());
+        self.in_row = true;
         self.header = header;
         Ok(())
     }
@@ -75,17 +233,25 @@ impl TableBuilder {
         text: &mut String,
         mut style: ParagraphStyle,
         header: bool,
+        span: (u16, u16),
+        format: TableCellFormat,
     ) -> Result<(), StyledTextError> {
-        let column = self.cells.len() - self.row_start.ok_or(InvalidTable)?;
-        if self.in_cell()
-            || self.cells.len() >= TableCell::MAX_CELLS
-            || column >= TableCell::MAX_COLUMNS
-        {
+        if !self.in_row || self.in_cell() || self.cells.len() >= TableCell::MAX_CELLS {
+            return Err(InvalidTable);
+        }
+        let column = self.occupied.used(self.rows).trailing_ones() as u16;
+        let mut cell = TableCell::single(0, 0, self.rows, column);
+        cell.header = header || self.header;
+        (cell.row_span, cell.column_span) = span;
+        cell.format = format;
+        cell.table = self.format;
+        self.occupied.claim(cell)?;
+        if self.width.is_some_and(|w| column + cell.column_span > w) {
             return Err(InvalidTable);
         }
         use crate::TextHorizontalAlignment as H;
         use pulldown_cmark::Alignment as A;
-        if let Some(align) = self.alignments.get(column) {
+        if let Some(align) = self.alignments.get(column as usize) {
             style.alignment = match align {
                 A::Left => Some(H::Left),
                 A::Center => Some(H::Center),
@@ -94,35 +260,32 @@ impl TableBuilder {
             };
         }
         text.push('\n');
-        self.current = Some((text.len(), style, header || self.header));
+        self.current = Some((text.len(), style, cell));
         self.paragraph_started = false;
         Ok(())
     }
+
     pub fn paragraph(
         &mut self,
         style: ParagraphStyle,
-        position: usize,
+        text: &mut String,
     ) -> Result<(), StyledTextError> {
         let (start, current, _) = self.current.as_mut().ok_or(InvalidTable)?;
-        if self.paragraph_started || position != *start {
-            return Err(InvalidTable);
+        if self.paragraph_started || text.len() != *start {
+            text.push('\u{2029}');
+        } else {
+            *current = style;
         }
-        *current = style;
         self.paragraph_started = true;
         Ok(())
     }
+
     pub fn end_cell(&mut self, text: &str) -> Result<(), StyledTextError> {
-        let (start, mut style, header) = self.current.take().ok_or(InvalidTable)?;
+        let (start, mut style, cell) = self.current.take().ok_or(InvalidTable)?;
         if text[start..].contains(['\r', '\n']) || style.heading.is_some() || style.list.is_some() {
             return Err(InvalidTable);
         }
-        style.cell = Some(TableCell {
-            row: 0,
-            column: 0,
-            rows: 0,
-            columns: 0,
-            header,
-        });
+        style.cell = Some(cell);
         self.cells.push(StyledParagraph {
             start,
             end: text.len(),
@@ -130,25 +293,42 @@ impl TableBuilder {
         });
         Ok(())
     }
+
     pub fn end_row(&mut self) -> Result<(), StyledTextError> {
-        let length = self.cells.len() - self.row_start.take().ok_or(InvalidTable)?;
-        if length == 0 || self.in_cell() || *self.width.get_or_insert(length) != length {
+        let used = self.occupied.used(self.rows);
+        let width = *self.width.get_or_insert(used.trailing_ones() as u16);
+        if !self.in_row
+            || self.in_cell()
+            || width == 0
+            || used != mask(width)
+            || usize::from(width) * (usize::from(self.rows) + 1) > TableCell::MAX_CELLS
+        {
             return Err(InvalidTable);
         }
+        self.rows += 1;
+        self.in_row = false;
         Ok(())
     }
+
     pub fn finish(mut self) -> Result<Vec<StyledParagraph>, StyledTextError> {
-        let width = self.width.ok_or(InvalidTable)?;
-        if self.row_start.is_some() || self.in_cell() || self.cells.is_empty() {
+        let columns = self.width.ok_or(InvalidTable)?;
+        if self.in_row
+            || self.in_cell()
+            || self.cells.is_empty()
+            || self.occupied.0.len() != usize::from(self.rows)
+        {
             return Err(InvalidTable);
         }
-        let rows = self.cells.len() / width;
-        for (i, paragraph) in self.cells.iter_mut().enumerate() {
-            let cell = paragraph.style.cell.as_mut().ok_or(InvalidTable)?;
-            cell.row = (i / width) as u16;
-            cell.column = (i % width) as u16;
-            cell.rows = rows as u16;
-            cell.columns = width as u16;
+        let count = self.cells.len() as u16;
+        for (i, p) in self.cells.iter_mut().enumerate() {
+            let cell = p.style.cell.as_mut().ok_or(InvalidTable)?;
+            cell.rows = self.rows;
+            cell.columns = columns;
+            cell.anchors = count;
+            cell.ordinal = i as u16;
+            if !cell.is_valid() {
+                return Err(InvalidTable);
+            }
         }
         Ok(self.cells)
     }
@@ -156,24 +336,49 @@ impl TableBuilder {
 
 #[derive(Default)]
 struct Sequence {
-    pending: Option<(u16, u16, usize)>,
+    pending: Option<TableCell>,
+    covered: Coverage,
+    slots: usize,
 }
+
 impl Sequence {
     fn accept(&mut self, cell: Option<TableCell>) -> Result<(), StyledTextError> {
         let Some(cell) = cell else {
             return self.complete();
         };
-        let expected = self.pending.unwrap_or((cell.rows, cell.columns, 0));
-        if !cell.is_valid() || expected != (cell.rows, cell.columns, cell.index()) {
-            return Err(StyledTextError::InvalidTable);
+        if !cell.is_valid() {
+            return Err(InvalidTable);
         }
-        let next = cell.index() + 1;
-        self.pending = (next < cell.count()).then_some((cell.rows, cell.columns, next));
+        if let Some(prev) = self.pending {
+            if prev.rows != cell.rows
+                || prev.columns != cell.columns
+                || prev.anchors != cell.anchors
+                || prev.table != cell.table
+                || prev.ordinal + 1 != cell.ordinal
+                || (prev.row, prev.column) >= (cell.row, cell.column)
+            {
+                return Err(InvalidTable);
+            }
+        } else if cell.index() != 0 || (cell.row, cell.column) != (0, 0) {
+            return Err(InvalidTable);
+        }
+        self.covered.claim(cell)?;
+        self.slots += usize::from(cell.row_span) * usize::from(cell.column_span);
+        if cell.index() + 1 == cell.count() {
+            if self.slots != usize::from(cell.rows) * usize::from(cell.columns) {
+                return Err(InvalidTable);
+            }
+            self.pending = None;
+            self.slots = 0;
+            self.covered.0.clear();
+        } else {
+            self.pending = Some(cell);
+        }
         Ok(())
     }
     fn complete(&self) -> Result<(), StyledTextError> {
         if self.pending.is_some() {
-            Err(StyledTextError::InvalidTable)
+            Err(InvalidTable)
         } else {
             Ok(())
         }
@@ -213,13 +418,12 @@ impl StyledText {
     /// Construct an empty grid, with an editable insertion point on
     /// either side. No trailing placeholder glyphs are required.
     pub fn table(rows: i64, columns: i64) -> Result<Self, StyledTextError> {
-        let cell = TableCell {
-            rows: u16::try_from(rows).map_err(|_| StyledTextError::InvalidTable)?,
-            columns: u16::try_from(columns).map_err(|_| StyledTextError::InvalidTable)?,
-            row: 0,
-            column: 0,
-            header: false,
-        };
+        let cell = TableCell::single(
+            u16::try_from(rows).map_err(|_| StyledTextError::InvalidTable)?,
+            u16::try_from(columns).map_err(|_| StyledTextError::InvalidTable)?,
+            0,
+            0,
+        );
         if !cell.is_valid() {
             return Err(StyledTextError::InvalidTable);
         }
@@ -233,6 +437,7 @@ impl StyledText {
                         cell: Some(TableCell {
                             row,
                             column,
+                            ordinal: i as u16,
                             ..cell
                         }),
                         ..Default::default()

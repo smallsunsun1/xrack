@@ -1925,15 +1925,14 @@ impl StyledTextLayout {
             if !gaps.is_empty() {
                 split_adjusted_pieces(document, &mut pieces, start, &gaps);
                 let cell = grid.at(index);
-                let space =
-                    cell.map_or(available.width, |cell| cell.rect.width - cell.padding * 2.);
+                let space = cell.map_or(available.width, |cell| cell.inner_width());
                 let total = pieces.iter().map(&mut width).sum::<f32>()
                     + inset.total()
                     + lists.gutter(start);
                 extra = (space - total).max(0.) / gaps.len() as f32;
                 if extra > 0. {
                     expanded |= cell.is_none();
-                    origin = cell.map_or(0., |cell| cell.rect.x + cell.padding) + inset.left;
+                    origin = cell.map_or(0., |cell| cell.rect.x + cell.padding[3]) + inset.left;
                 }
             }
             let mut x = origin + lists.leading(start);

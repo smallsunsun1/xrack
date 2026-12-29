@@ -150,6 +150,113 @@ struct CellEntry {
     rows: u16,
     columns: u16,
     header: bool,
+    row_span: u16,
+    column_span: u16,
+    ordinal: u16,
+    anchors: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    width: Option<WidthEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    padding: Option<[f64; 4]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    border: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    border_color: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    table_width: Option<WidthEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    table_padding: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    table_spacing: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    table_border: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    table_border_color: Option<u32>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum WidthEntry {
+    Pixels(u16),
+    BasisPoints(u16),
+}
+impl WidthEntry {
+    fn decode(width: Option<Self>) -> xrack::TableWidth {
+        match width {
+            None => xrack::TableWidth::Auto,
+            Some(Self::Pixels(px)) => xrack::TableWidth::Pixels(px),
+            Some(Self::BasisPoints(n)) => xrack::TableWidth::Percent(n),
+        }
+    }
+    fn encode(width: xrack::TableWidth) -> Option<Self> {
+        match width {
+            xrack::TableWidth::Auto => None,
+            xrack::TableWidth::Pixels(px) => Some(Self::Pixels(px)),
+            xrack::TableWidth::Percent(n) => Some(Self::BasisPoints(n)),
+        }
+    }
+}
+impl CellEntry {
+    fn decode(self) -> io::Result<xrack::TableCell> {
+        let space = |v| {
+            xrack::ParagraphSpace::from_pixels(v)
+                .ok_or_else(|| io::Error::other("Invalid cell dimension"))
+        };
+        let meta = xrack::TableCell {
+            row: self.row,
+            column: self.column,
+            rows: self.rows,
+            columns: self.columns,
+            header: self.header,
+            row_span: self.row_span,
+            column_span: self.column_span,
+            ordinal: self.ordinal,
+            anchors: self.anchors,
+            table: xrack::TableFormat {
+                width: WidthEntry::decode(self.table_width),
+                spacing: space(self.table_spacing.unwrap_or_default())?,
+                padding: self.table_padding.map(space).transpose()?,
+                border: self.table_border.map(space).transpose()?,
+                border_color: self.table_border_color.map(xrack::Color),
+            },
+            format: xrack::TableCellFormat {
+                width: WidthEntry::decode(self.width),
+                padding: match self.padding {
+                    Some([t, r, b, l]) => Some([space(t)?, space(r)?, space(b)?, space(l)?]),
+                    None => None,
+                },
+                border: self.border.map(space).transpose()?,
+                border_color: self.border_color.map(xrack::Color),
+            },
+        };
+        if !meta.is_valid() {
+            return Err(io::Error::other("Invalid table cell"));
+        }
+        Ok(meta)
+    }
+    fn encode(c: xrack::TableCell) -> Self {
+        let space = |p: xrack::ParagraphSpace| f64::from(p.pixels());
+        Self {
+            row: c.row,
+            column: c.column,
+            rows: c.rows,
+            columns: c.columns,
+            header: c.header,
+            row_span: c.row_span,
+            column_span: c.column_span,
+            ordinal: c.ordinal,
+            anchors: c.anchors,
+            table_width: WidthEntry::encode(c.table.width),
+            table_spacing: (c.table.spacing.pixels() > 0.).then(|| space(c.table.spacing)),
+            table_padding: c.table.padding.map(space),
+            table_border: c.table.border.map(space),
+            table_border_color: c.table.border_color.map(|v| v.0),
+            width: WidthEntry::encode(c.format.width),
+            padding: c.format.padding.map(|s| s.map(space)),
+            border: c.format.border.map(space),
+            border_color: c.format.border_color.map(|v| v.0),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -215,13 +322,7 @@ impl ParagraphEntry {
             },
             heading,
             list: self.list.map(ListEntry::decode),
-            cell: self.cell.map(|c| xrack::TableCell {
-                row: c.row,
-                column: c.column,
-                rows: c.rows,
-                columns: c.columns,
-                header: c.header,
-            }),
+            cell: self.cell.map(CellEntry::decode).transpose()?,
             space_before: space(self.space_before)?,
             space_after: space(self.space_after)?,
             margin_left: space(self.margin_left)?,
@@ -268,13 +369,7 @@ impl ParagraphEntry {
             }),
             heading: value.heading.map(|level| level.number()),
             list: value.list.map(ListEntry::encode),
-            cell: value.cell.map(|c| CellEntry {
-                row: c.row,
-                column: c.column,
-                rows: c.rows,
-                columns: c.columns,
-                header: c.header,
-            }),
+            cell: value.cell.map(CellEntry::encode),
             margin_left: (value.margin_left.pixels() > 0.)
                 .then(|| value.margin_left.pixels().into()),
             margin_right: (value.margin_right.pixels() > 0.)
@@ -842,6 +937,35 @@ mod tests {
         assert_eq!(plain["version"], DOCUMENT_VERSION);
         assert!(plain["assets"].as_array().unwrap().is_empty());
         assert_eq!(plain["blocks"][0]["text"], "a");
+    }
+
+    #[test]
+    fn rich_table_spans_layout_and_quote_metadata_survive_portable_storage() {
+        let src = r##"<blockquote><p style="margin-left:18px;text-indent:-8px;line-height:150%;background:#ffff00" align="justify">North</p></blockquote><hr><table width="95%" border="2" cellspacing="3" cellpadding="5"><tr><th colspan="2">Title</th></tr><tr><td bgcolor="#113355" width="140">A<br>B</td><td style="padding:1px 4px;border:2px solid blue"><p>1</p><p>2</p></td></tr></table>"##;
+        let styled = StyledText::from_html(src).unwrap();
+        let doc = RichDocument::from_styled_text(styled.clone()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("merged.xrdoc");
+        save(&file, &doc).unwrap();
+        assert_eq!(read(&file).unwrap().styled_text().unwrap(), styled);
+        let data: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        for (name, value) in [
+            ("anchors", 2),
+            ("ordinal", 2),
+            ("column_span", 3),
+            ("row_span", 2),
+        ] {
+            let mut invalid = data.clone();
+            let first = invalid["blocks"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|b| b["style"]["cell"].is_object())
+                .unwrap();
+            first["style"]["cell"][name] = value.into();
+            assert!(decode_document(&invalid.to_string()).is_err(), "{name}");
+        }
     }
 
     #[test]

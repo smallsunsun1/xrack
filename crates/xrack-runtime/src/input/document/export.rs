@@ -41,6 +41,7 @@ impl StyledText {
             let mut out = String::new();
             let mut lists = HtmlLists::default();
             let mut after_table = false;
+            let mut current_row = 0;
             let mut quotes = 0;
             for line in super::paragraph_ranges(&self.text()[range.clone()]) {
                 let line = range.start + line.start..range.start + line.end;
@@ -79,11 +80,14 @@ impl StyledText {
                 let tag = if let Some(cell) = cell {
                     lists.close(&mut out, 0);
                     if cell.index() == 0 {
-                        out.push_str("<table border=\"1\" cellspacing=\"0\" cellpadding=\"4\" style=\"border-collapse:collapse\">");
-                    }
-                    if cell.column == 0 {
+                        write_table(&mut out, cell.table);
+                        current_row = 0;
                         out.push_str("<tr>");
                     }
+                    for _ in current_row..cell.row {
+                        out.push_str("</tr><tr>");
+                    }
+                    current_row = cell.row;
                     if cell.header { "th" } else { "td" }
                 } else if let Some(item) = style.list {
                     lists.item(&mut out, item, self.list_marker_at(line.start));
@@ -101,6 +105,14 @@ impl StyledText {
                     }
                 };
                 let _ = write!(out, "<{tag}");
+                if let Some(meta) = cell {
+                    if meta.column_span > 1 {
+                        let _ = write!(out, " colspan=\"{}\"", meta.column_span);
+                    }
+                    if meta.row_span > 1 {
+                        let _ = write!(out, " rowspan=\"{}\"", meta.row_span);
+                    }
+                }
                 if let Some(direction) = style.direction {
                     out.push_str(match direction {
                         crate::LayoutDirection::LeftToRight => " dir=\"ltr\"",
@@ -119,6 +131,21 @@ impl StyledText {
                     });
                 }
                 out.push_str(" style=\"margin:0;white-space:pre-wrap");
+                if let Some(meta) = cell {
+                    let f = meta.format;
+                    table_width(&mut out, f.width);
+                    border_style(&mut out, f.border, f.border_color);
+                    if let Some([t, r, b, l]) = f.padding {
+                        let _ = write!(
+                            out,
+                            ";padding:{}px {}px {}px {}px",
+                            t.pixels(),
+                            r.pixels(),
+                            b.pixels(),
+                            l.pixels()
+                        );
+                    }
+                }
                 for (side, space) in [
                     ("top", style.space_before),
                     ("bottom", style.space_after),
@@ -162,15 +189,26 @@ impl StyledText {
                     }
                 }
                 out.push_str("\">");
-                self.write_inline(line, &mut out);
+                if cell.is_some() && self.text()[line.clone()].contains('\u{2029}') {
+                    let mut start = line.start;
+                    for part in self.text()[line].split('\u{2029}') {
+                        out.push_str("<p>");
+                        self.write_inline(start..start + part.len(), &mut out);
+                        out.push_str("</p>");
+                        start += part.len() + '\u{2029}'.len_utf8();
+                    }
+                } else {
+                    self.write_inline(line, &mut out);
+                }
                 if style.list.is_none() {
                     let _ = write!(out, "</{tag}>");
                 }
                 if let Some(cell) = cell {
-                    if cell.column + 1 == cell.columns {
-                        out.push_str("</tr>");
-                    }
                     if cell.index() + 1 == cell.count() {
+                        out.push_str("</tr>");
+                        for _ in cell.row + 1..cell.rows {
+                            out.push_str("<tr></tr>");
+                        }
                         out.push_str("</table>");
                         after_table = true;
                     }
@@ -282,11 +320,51 @@ fn escape(out: &mut String, value: &str) {
                 chars.next_if_eq(&'\n');
                 out.push_str("<br>");
             }
-            '\n' => out.push_str("<br>"),
+            '\n' | '\u{2028}' => out.push_str("<br>"),
             '\0' => out.push('\u{fffd}'),
             _ => out.push(ch),
         }
     }
+}
+
+fn table_width(out: &mut String, width: crate::TableWidth) {
+    match width {
+        crate::TableWidth::Auto => {}
+        crate::TableWidth::Pixels(px) => {
+            let _ = write!(out, ";width:{px}px");
+        }
+        crate::TableWidth::Percent(v) => {
+            let _ = write!(out, ";width:{}%", f64::from(v) / 100.);
+        }
+    }
+}
+
+fn border_style(out: &mut String, width: Option<crate::ParagraphSpace>, ink: Option<crate::Color>) {
+    if let Some(width) = width {
+        let _ = write!(out, ";border-width:{}px;border-style:solid", width.pixels());
+    }
+    if let Some(ink) = ink {
+        out.push_str(";border-color:");
+        css_color(out, ink);
+    }
+}
+
+fn write_table(out: &mut String, table: crate::TableFormat) {
+    let mode = if table.spacing.pixels() > 0. {
+        "separate"
+    } else {
+        "collapse"
+    };
+    let _ = write!(out, "<table style=\"border-collapse:{mode}");
+    table_width(out, table.width);
+    border_style(out, table.border, table.border_color);
+    if table.spacing.pixels() > 0. {
+        let _ = write!(out, ";border-spacing:{}px", table.spacing.pixels());
+    }
+    if let Some(pad) = table.padding {
+        let _ = write!(out, ";padding:{}px", pad.pixels());
+    }
+    out.push_str("\">");
 }
 
 fn css_color(out: &mut String, color: crate::Color) {

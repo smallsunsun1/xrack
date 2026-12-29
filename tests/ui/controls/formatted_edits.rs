@@ -1021,3 +1021,48 @@ fn paragraph_import_commands_and_rule_preserve_selection_and_history_in_both_eng
     select(&mut p, 9, 9);
     p.assert_property("on-rule", Demo::get_on_rule, true);
 }
+
+#[test]
+fn rich_table_merge_split_resize_and_undo_have_identical_typed_results() {
+    use xrack_runtime::Length;
+    let mut p = make();
+    let original=StyledText::from_html(r##"<table><tr><td><a href="#a">Left</a></td><td>东</td></tr><tr><td>South</td><td>B</td></tr></table>"##).unwrap();
+    p.set("note", original.clone(), |ui| ui.set_note(original.clone()));
+    select(&mut p, 1, 1);
+    command(&mut p, "grid-sizing", |ui| ui.invoke_grid_sizing());
+    p.assert_property("grid-gap", Demo::get_grid_gap, Length(2.));
+    p.assert_property("grid-width", Demo::get_grid_width, Length(270.));
+    p.assert_property("track-width", Demo::get_track_width, Length(140.));
+    let meta = document(&p).paragraph_style_at(1).cell.unwrap();
+    assert_eq!(meta.table.border_color, Some(Color(0x458871ff)));
+    command(&mut p, "grid-fluid", |ui| ui.invoke_grid_fluid());
+    p.assert_property("grid-percent", Demo::get_grid_percent, 85.);
+    p.assert_property("track-percent", Demo::get_track_percent, 67.5);
+    command(&mut p, "grid-auto", |ui| ui.invoke_grid_auto());
+    p.assert_property("grid-percent", Demo::get_grid_percent, 0.);
+    let before = document(&p);
+    command(&mut p, "join-right", |ui| ui.invoke_join_right());
+    let merged = document(&p);
+    assert_eq!(merged.links(), original.links());
+    assert_eq!(&merged.text()[1..11], "Left\u{2028}东");
+    p.assert_property("span-columns", Demo::get_span_columns, 2);
+    p.assert_property("span-rows", Demo::get_span_rows, 1);
+    command(&mut p, "next-cell", |ui| ui.invoke_next_cell());
+    table_at(&p, 1, 0, 2, 2);
+    command(&mut p, "join-right", |ui| ui.invoke_join_right());
+    select(&mut p, 1, 1);
+    command(&mut p, "join-down", |ui| ui.invoke_join_down());
+    let one = document(&p);
+    p.assert_property("span-rows", Demo::get_span_rows, 2);
+    assert_eq!(one.table_at(1).unwrap().len(), 1);
+    command(&mut p, "separate-cell", |ui| ui.invoke_separate_cell());
+    p.assert_property("span-rows", Demo::get_span_rows, 1);
+    assert_eq!(document(&p).table_at(1).unwrap().len(), 4);
+    undo(&mut p);
+    assert_eq!(document(&p), one);
+    undo(&mut p);
+    undo(&mut p);
+    assert_eq!(document(&p), merged);
+    undo(&mut p);
+    assert_eq!(document(&p), before);
+}

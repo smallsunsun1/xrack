@@ -392,6 +392,13 @@ bool verification::supportsTextQuery(ItemKind kind, llvm::StringRef name) {
       name == "quote-depth" ||
       name == "paragraph-background" ||
       name == "horizontal-rule" ||
+      name == "table-row-span" ||
+      name == "table-column-span" ||
+      name == "table-width-percent" ||
+      name == "table-preferred-width" ||
+      name == "table-column-width" ||
+      name == "table-column-width-percent" ||
+      name == "table-cell-spacing" ||
       name == "paragraph-space-before" || name == "paragraph-space-after" ||
       name == "list-depth" || name == "list-marker" || name == "task-checked")
     return styled || kind == ItemKind::TextArea || kind == ItemKind::TextEdit;
@@ -424,6 +431,13 @@ LogicalResult TextQueryOp::verify() {
         ((name == "quote-depth") && isa<IntType>(type)) ||
         ((name == "paragraph-background") && isa<ColorType>(type)) ||
         ((name == "horizontal-rule") && isa<BoolType>(type)) ||
+        ((name == "table-row-span" ||
+          name == "table-column-span") && isa<IntType>(type)) ||
+        ((name == "table-width-percent" ||
+          name == "table-column-width-percent") && isa<FloatType>(type)) ||
+        ((name == "table-preferred-width" ||
+          name == "table-column-width" ||
+          name == "table-cell-spacing") && isa<LengthType>(type)) ||
         (name == "paragraph-alignment" && isa<TextHorizontalAlignmentType>(type)) ||
         (name == "paragraph-direction" && isa<LayoutDirectionType>(type)) ||
         ((name == "paragraph-space-before" || name == "paragraph-space-after") &&

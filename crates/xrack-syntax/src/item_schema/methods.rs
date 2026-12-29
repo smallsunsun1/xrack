@@ -326,6 +326,96 @@ pub(crate) const RICH_TEXT_EDITING: &[BuiltinSignature] = &[
         "Insert an editable thematic break and continue on a new line."
     ),
     method!(
+        "merge-cell-right",
+        [],
+        None,
+        "Join the active cell to its right neighbor with an equal row span. Keep both contents in reading order."
+    ),
+    method!(
+        "merge-cell-down",
+        [],
+        None,
+        "Join the active cell to its lower neighbor with an equal column span. Keep both contents in reading order."
+    ),
+    method!(
+        "split-cell",
+        [],
+        None,
+        "Restore individual cells, keeping the merged content in the upper left cell."
+    ),
+    method!(
+        "set-table-width",
+        ["width: length"],
+        None,
+        "Set the preferred table width in logical pixels."
+    ),
+    method!(
+        "set-table-width-percent",
+        ["width: float"],
+        None,
+        "Set the preferred width as a percentage of the text viewport, up to 100."
+    ),
+    method!(
+        "reset-table-width",
+        [],
+        None,
+        "Restore intrinsic table sizing."
+    ),
+    method!(
+        "set-column-width",
+        ["width: length"],
+        None,
+        "Set the preferred width of the active column, in logical pixels."
+    ),
+    method!(
+        "set-column-width-percent",
+        ["width: float"],
+        None,
+        "Set the preferred width of the active column as a percentage of the table."
+    ),
+    method!(
+        "reset-column-width",
+        [],
+        None,
+        "Restore intrinsic sizing on the active column."
+    ),
+    method!(
+        "set-cell-padding",
+        ["padding: length"],
+        None,
+        "Set default padding on all cells in this table. Local padding takes precedence."
+    ),
+    method!(
+        "reset-cell-padding",
+        [],
+        None,
+        "Use font-relative default cell padding."
+    ),
+    method!(
+        "set-cell-spacing",
+        ["spacing: length"],
+        None,
+        "Set the distance between adjacent cells in this table."
+    ),
+    method!(
+        "set-table-border-width",
+        ["width: length"],
+        None,
+        "Set the grid border thickness. Use zero for a borderless table."
+    ),
+    method!(
+        "set-table-border-color",
+        ["color: color"],
+        None,
+        "Set the border color of this table."
+    ),
+    method!(
+        "reset-table-border-color",
+        [],
+        None,
+        "Use the text control tint for table borders."
+    ),
+    method!(
         "insert-table-row",
         [],
         None,

@@ -42,6 +42,13 @@ pub fn requirements(name: &str) -> Option<Requirements> {
         | "quote-depth"
         | "paragraph-background"
         | "horizontal-rule" => PARAGRAPH,
+        "table-row-span"
+        | "table-column-span"
+        | "table-width-percent"
+        | "table-preferred-width"
+        | "table-column-width"
+        | "table-column-width-percent"
+        | "table-cell-spacing" => PARAGRAPH,
         "paragraph-direction" => PARAGRAPH | DIRECTION,
         "paragraph-alignment"
         | "table-row"

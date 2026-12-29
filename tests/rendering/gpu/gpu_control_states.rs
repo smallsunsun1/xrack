@@ -1634,3 +1634,64 @@ fn rich_table_link_bounds_follow_columns_rows_and_asset_baselines() {
         assert_same_pixels(&normal, &draw(&mut retained, &source).0);
     }
 }
+
+#[test]
+fn rich_table_wrapped_links_merged_background_and_quote_follow_live_layout() {
+    use xrack_runtime::{Length, Node, StyledText, TextWrap};
+    let (mut retained, mut fresh) = renderers();
+    let source=StyledText::from_html(r##"<blockquote><p style="text-indent:12px;line-height:150%;background-color:#9ff771">Along the river</p></blockquote><hr><table width="100%" border="2" cellpadding="5" cellspacing="2"><tr><td colspan="2" bgcolor="#ffd150"><a href="#top">Name</a></td></tr><tr><td width="45%"><a href="#far">one two three four five six seven eight nine ten</a></td><td><a href="#side">Side</a></td></tr></table>"##).unwrap();
+    for kind in ["StyledText", "TextArea", "TextEdit"] {
+        let mut root = Node::new("Window", None);
+        let mut field = Node::new(kind, Some("table"));
+        field.set_property("font-size", Length(16.).into());
+        field.set_property("padding", Length(0.).into());
+        field.set_property("height", Length(460.).into());
+        field.set_property("wrap", TextWrap::WordWrap.into());
+        if kind == "StyledText" {
+            field.set_property("text", source.clone().into());
+            field.set_property("selectable", true.into());
+        } else {
+            field.set_editable_styled_text(source.clone());
+        }
+        root.children.push(field);
+        let input = Interaction::default();
+        let mut render = |r: &mut Renderer, width: u32| {
+            root.children[0].set_property("width", Length(width as f64).into());
+            let layout = xrack_layout::layout(&root, Size::new(width as f32, 460.), &mut r.text);
+            let links = input
+                .visible_text_links(&root.children[0], &layout.children[0], &[0])
+                .collect::<Vec<_>>();
+            let top = links.iter().find(|(n, _)| *n == 0).unwrap().1;
+            let side = links.iter().find(|(n, _)| *n == 2).unwrap().1;
+            let mut bottom = 0.0f32;
+            for (_, part) in links.iter().filter(|(n, _)| *n == 1) {
+                assert!(
+                    part.y > top.y && part.x + part.width <= side.x + 1.,
+                    "{kind} {links:?}"
+                );
+                bottom = bottom.max(part.y + part.height);
+            }
+            assert!(bottom > side.y);
+            let shot = r.snapshot(&root, width, 460, 1., &input).unwrap();
+            for target in [[159u8, 247, 113], [255, 209, 80]] {
+                let hits = shot
+                    .rgba
+                    .chunks_exact(4)
+                    .filter(|p| {
+                        p.iter()
+                            .take(3)
+                            .zip(target)
+                            .all(|(b, c)| b.abs_diff(c) <= 3)
+                    })
+                    .count();
+                assert!(hits > 160, "{kind} {target:?} {hits}");
+            }
+            (shot, bottom)
+        };
+        let (wide, a) = render(&mut retained, 420);
+        let (narrow, b) = render(&mut retained, 208);
+        assert!(b > a, "{kind} wide={a}, narrow={b}");
+        assert_same_pixels(&narrow, &render(&mut fresh, 208).0);
+        assert_same_pixels(&wide, &render(&mut retained, 420).0);
+    }
+}

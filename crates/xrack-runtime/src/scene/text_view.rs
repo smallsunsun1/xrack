@@ -382,6 +382,34 @@ impl TextView {
         let p = self.paragraph.get(Default::default);
         p.rule
     }
+    pub fn table_row_span(&self) -> i64 {
+        let p = self.paragraph.get(Default::default);
+        p.cell.map_or(0, |c| i64::from(c.row_span))
+    }
+    pub fn table_column_span(&self) -> i64 {
+        let p = self.paragraph.get(Default::default);
+        p.cell.map_or(0, |c| i64::from(c.column_span))
+    }
+    pub fn table_width_percent(&self) -> f64 {
+        let p = self.paragraph.get(Default::default);
+        p.cell.map_or(0., |c| c.table.width.percent_value())
+    }
+    pub fn table_preferred_width(&self) -> crate::Length {
+        let p = self.paragraph.get(Default::default);
+        crate::Length(p.cell.map_or(0., |c| c.table.width.pixels_value()))
+    }
+    pub fn table_column_width(&self) -> crate::Length {
+        let p = self.paragraph.get(Default::default);
+        crate::Length(p.cell.map_or(0., |c| c.format.width.pixels_value()))
+    }
+    pub fn table_column_width_percent(&self) -> f64 {
+        let p = self.paragraph.get(Default::default);
+        p.cell.map_or(0., |c| c.format.width.percent_value())
+    }
+    pub fn table_cell_spacing(&self) -> crate::Length {
+        let p = self.paragraph.get(Default::default);
+        crate::Length(p.cell.map_or(0., |c| f64::from(c.table.spacing.pixels())))
+    }
     pub fn paragraph_space_after(&self) -> crate::Length {
         crate::Length(
             self.paragraph

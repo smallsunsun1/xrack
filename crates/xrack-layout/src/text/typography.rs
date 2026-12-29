@@ -441,6 +441,79 @@ mod tests {
     }
 
     #[test]
+    fn rich_table_wraps_preserve_spanned_hit_targets_and_per_line_placement() {
+        let html = r##"<table width="100%" border="2" cellpadding="4" cellspacing="3"><tr><td rowspan="2" bgcolor="red" width="40%">abc def ghi<br>last</td><td>upper</td></tr><tr><td>lower</td></tr><tr><td colspan="2">wide</td></tr></table>"##;
+        let (doc, editor, label) = formatted_plan(html, 90., TextWrap::WordWrap);
+        let frames = label.fragments.table_frames().collect::<Vec<_>>();
+        assert_eq!(frames.len(), 4);
+        let left = frames[0];
+        near(left.bounds.width, 36.);
+        near(frames[1].bounds.x, 39.);
+        near(frames[3].bounds.width, 90.);
+        near(
+            frames[1].bounds.y + frames[1].bounds.height + 3.,
+            frames[2].bounds.y,
+        );
+        near(
+            frames[2].bounds.y + frames[2].bounds.height,
+            left.bounds.y + left.bounds.height,
+        );
+        assert_eq!(left.background, Some(xrack_runtime::Color(0xff0000ff)));
+        near(left.border, 2.);
+        assert_eq!(editor.visual_row_count(), 5);
+        assert!(editor.lines.len() > 7);
+        assert_eq!(
+            editor
+                .lines
+                .iter()
+                .enumerate()
+                .filter_map(|(i, _)| editor.table_frame(i))
+                .collect::<Vec<_>>(),
+            frames
+        );
+        near(editor.content_height(), label.metrics.height);
+        for (i, range) in editor
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| !r.is_empty())
+        {
+            let pt = Point {
+                x: editor.line_offset(i) + 0.1,
+                y: editor.line_top(i) + 1.,
+            };
+            assert_eq!(editor.line_at_point(pt.x, pt.y), i, "{range:?}");
+            assert_eq!(
+                editor.hit(doc.text(), pt, Point::default(), |_| 0.).offset,
+                range.start
+            );
+            let y = editor.line_top(i);
+            let visible = editor
+                .clone()
+                .with_viewport(Rect::new(0., 0., 90., 8.))
+                .visible_lines(Point { x: 0., y });
+            assert!(visible.contains(&i));
+        }
+        let mut edit = TextEdit::default();
+        let upper = doc.text().find("upper").unwrap();
+        edit.place_caret(
+            doc.text(),
+            TextPosition {
+                offset: upper,
+                trailing: false,
+            },
+            false,
+        );
+        editor.move_caret(doc.text(), &mut edit, TextAreaMotion::Down, false, |_| 0.);
+        assert_eq!(edit.caret(doc.text()), doc.text().find("lower").unwrap());
+        editor.move_caret(doc.text(), &mut edit, TextAreaMotion::Up, false, |_| 0.);
+        assert_eq!(edit.caret(doc.text()), upper);
+        let (_, unwrapped, _) = formatted_plan(html, 90., TextWrap::NoWrap);
+        assert!(unwrapped.lines.len() < editor.lines.len());
+        assert!(unwrapped.max_scroll.x > 0.);
+    }
+
+    #[test]
     fn rich_table_layout_shares_grid_width_hit_regions_and_vertical_movement() {
         use xrack_runtime::Length;
         let doc=StyledText::from_html(r##"<table><tr><th>A</th><th>B</th></tr><tr><td>very long name</td><td><a href="#n"><span style="font-size:21px">8</span></a></td></tr></table>"##).unwrap();
@@ -522,8 +595,15 @@ mod tests {
         assert_eq!(whole.metrics.lines, plan.visual_row_count());
         near(whole.metrics.height, plan.content_height());
         let narrow = measure(55.);
-        assert!(narrow.max_scroll.x > 45.);
-        near(narrow.content_height(), plan.content_height());
+        assert!(narrow.max_scroll.x <= 1.);
+        assert!(narrow.content_height() > plan.content_height());
+        let last_cell = narrow
+            .lines
+            .iter()
+            .position(|r| r.start == plan.lines[4].start)
+            .unwrap();
+        assert!(last_cell > 4);
+        assert_eq!(narrow.visual_row_count(), plan.visual_row_count());
         let scroll = Point {
             x: narrow.max_scroll.x,
             y: 0.,
@@ -531,8 +611,8 @@ mod tests {
         let hit = narrow.hit(
             value,
             Point {
-                x: narrow.line_offset(4) - scroll.x + 1.,
-                y: narrow.line_top(4) + 3.,
+                x: narrow.line_offset(last_cell) - scroll.x + 1.,
+                y: narrow.line_top(last_cell) + 3.,
             },
             scroll,
             |_| 0.,

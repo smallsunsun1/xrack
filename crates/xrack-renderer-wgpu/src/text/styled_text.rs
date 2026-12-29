@@ -101,25 +101,34 @@ pub(crate) fn draw_band(
 /// theme tint on editable surfaces and labels, including dark themes.
 pub(crate) fn draw_cell(
     canvas: &mut Canvas<WGPURenderer>,
-    rect: xrack_layout::Rect,
-    header: bool,
+    frame: xrack_layout::TableCellFrame,
     mut tint: xrack_painter::Color,
 ) {
+    let rect = frame.bounds;
+    if frame.header || frame.background.is_some() {
+        let mut bg = tint;
+        bg.a *= 0.085;
+        let mut path = Path::new();
+        path.rect(rect.x, rect.y, rect.width, rect.height);
+        canvas.fill_path(
+            &path,
+            &Paint::color(frame.background.map(color).unwrap_or(bg)),
+        );
+    }
+    let stroke = frame.border.min(rect.width * 0.5).min(rect.height * 0.5);
+    if stroke <= 0. {
+        return;
+    }
     let mut path = Path::new();
     path.rect(
-        rect.x + 0.5,
-        rect.y + 0.5,
-        (rect.width - 1.).max(0.),
-        (rect.height - 1.).max(0.),
+        rect.x + stroke * 0.5,
+        rect.y + stroke * 0.5,
+        rect.width - stroke,
+        rect.height - stroke,
     );
-    if header {
-        let mut background = tint;
-        background.a *= 0.085;
-        canvas.fill_path(&path, &Paint::color(background));
-    }
     tint.a *= 0.24;
-    let mut paint = Paint::color(tint);
-    paint.set_line_width(1.);
+    let mut paint = Paint::color(frame.border_color.map(color).unwrap_or(tint));
+    paint.set_line_width(stroke);
     canvas.stroke_path(&path, &paint);
 }
 
@@ -1541,13 +1550,14 @@ pub(crate) fn draw(
             color(tint),
         );
     }
-    for (mut cell, header) in plan.fragments.table_cells() {
+    for mut frame in plan.fragments.table_frames() {
+        let cell = &mut frame.bounds;
         if prepared_clip.is_some_and(|(start, end)| cell.y + cell.height < start || cell.y > end) {
             continue;
         }
         cell.x += bounds.x;
         cell.y += bounds.y;
-        draw_cell(canvas, cell, header, color(tint));
+        draw_cell(canvas, frame, color(tint));
     }
     if highlighted {
         for (fragment, offset) in positioned() {

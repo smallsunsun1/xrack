@@ -1,30 +1,119 @@
-//! A shared grid for label and editor geometry. Cell paragraphs keep their
-//! logical order and byte offsets. All cells in a row share one baseline.
+//! Cells stay in document order for editing. A separate row index maps
+//! painted coordinates to anchors so wrapped lines and row spans do not
+//! require sorting or splitting the underlying string.
 use super::typography::LineBox;
 use crate::Rect;
 use std::{ops::Range, sync::Arc};
-use xrack_runtime::{StyledText, TableCell};
+use xrack_runtime::{Color, StyledParagraph, StyledText, TableCell, TextWrap};
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct TableGrid(Option<Arc<[Cell]>>);
+pub(super) struct TableGrid(Option<Arc<GridData>>);
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
+struct GridData {
+    cells: Vec<Cell>,
+    rows: Vec<Row>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Row {
+    top: f32,
+    bottom: f32,
+    lines: Range<usize>,
+    cells: Vec<usize>,
+    // A clipped label cannot expose half of a vertically merged region.
+    complete: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub(super) struct Cell {
-    line: usize,
+    bytes: Range<usize>,
+    pub lines: Range<usize>,
     pub meta: TableCell,
     pub rect: Rect,
-    pub padding: f32,
+    pub padding: [f32; 4],
     pub table_width: f32,
+    background: Option<Color>,
 }
 
 impl Cell {
-    pub fn row(self) -> Range<usize> {
-        let first = self.line - self.meta.column as usize;
-        first..first + self.meta.columns as usize
+    pub fn new(p: &StyledParagraph, meta: TableCell, padding: [f32; 4]) -> Self {
+        Self {
+            bytes: p.start..p.end,
+            lines: 0..0,
+            meta,
+            rect: Rect::default(),
+            padding,
+            table_width: 0.,
+            background: p.style.background,
+        }
+    }
+    pub fn inner_width(&self) -> f32 {
+        (self.rect.width - self.padding[1] - self.padding[3]).max(1.)
+    }
+    fn line_at_y(&self, boxes: &[LineBox], y: f32) -> usize {
+        let local = boxes[self.lines.clone()].partition_point(|b| b.bottom() <= y);
+        (self.lines.start + local).min(self.lines.end - 1)
+    }
+    pub fn frame(&self) -> TableCellFrame {
+        let meta = self.meta;
+        TableCellFrame {
+            bounds: self.rect,
+            header: meta.header,
+            background: self.background,
+            border: meta
+                .format
+                .border
+                .or(meta.table.border)
+                .map_or(1., |v| v.pixels()),
+            border_color: meta.format.border_color.or(meta.table.border_color),
+        }
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TableCellFrame {
+    pub bounds: Rect,
+    pub header: bool,
+    pub background: Option<Color>,
+    pub border: f32,
+    pub border_color: Option<Color>,
+}
+
 impl TableGrid {
+    pub fn measure(
+        document: &StyledText,
+        width: f32,
+        size: f32,
+        wrap: TextWrap,
+        advance: &impl Fn(Range<usize>) -> f32,
+    ) -> Self {
+        let mut grid = GridData::default();
+        for p in document.paragraphs() {
+            if p.style.cell.is_some_and(|c| c.index() == 0)
+                && let Some(table) = document.table_at(p.start)
+            {
+                super::table_columns::measure(
+                    document,
+                    table,
+                    width,
+                    size,
+                    wrap,
+                    advance,
+                    &mut grid.cells,
+                );
+            }
+        }
+        Self((!grid.cells.is_empty()).then(|| Arc::new(grid)))
+    }
+    pub fn inner_width(&self, offset: usize) -> Option<f32> {
+        let cells = &self.0.as_ref()?.cells;
+        cells
+            .get(cells.partition_point(|c| c.bytes.end < offset))
+            .filter(|c| c.bytes.start <= offset)
+            .map(Cell::inner_width)
+    }
+
     /// Use the same paragraph wrapping and row metrics as a text editor.
     /// Truncation and vertical alignment apply to complete rows, never
     /// to individual cells in the middle of a row.
@@ -39,9 +128,10 @@ impl TableGrid {
         use crate::{LabelPlan, PlannedLabelLine, Point, Size, TextAreaLayout};
         let style = super::label::LabelStyle::for_node(node, node.layout_direction());
         let widths = std::cell::RefCell::new(&mut advance);
-        let ranges = TextAreaLayout::wrap_document(document, available.width, style.wrap, |r| {
-            widths.borrow_mut()(r, false)
-        });
+        let (ranges, mut grid) =
+            TextAreaLayout::wrap_document(document, available.width, size, style.wrap, |r| {
+                widths.borrow_mut()(r, false)
+            });
         let spans = ranges
             .iter()
             .map(|r| advance(r.clone(), false))
@@ -59,20 +149,8 @@ impl TableGrid {
                 entry
             })
             .collect::<Vec<_>>();
-        let grid = Self::place(document, &ranges, &mut boxes, size, |i| spans[i]);
-        let mut count = 0;
-        let mut limit = 0;
-        while limit < ranges.len() && count < style.max_lines && available.width > 0. {
-            let line = boxes[limit];
-            if line.top >= available.height
-                || style.elide && line.bottom() > available.height.next_up()
-            {
-                break;
-            }
-            limit = grid.at(limit).map_or(limit + 1, |cell| cell.row().end);
-            count += 1;
-        }
-        let height = limit.checked_sub(1).map_or(0., |i| boxes[i].bottom());
+        grid.place(&ranges, &mut boxes);
+        let (count, limit, height) = grid.label_limit(&boxes, style, available);
         let free = if available.height.is_finite() {
             (available.height - height).max(0.)
         } else {
@@ -93,13 +171,9 @@ impl TableGrid {
                 let align = style.horizontal.at_paragraph(Some(document), range.start);
                 let cell = grid.at(i);
                 let inset = super::paragraph_layout::Insets::at(document, range.start).total();
-                let (x, space, extent) =
-                    cell.map_or((0., available.width, spans[i] + inset), |c| {
-                        (
-                            c.rect.x + c.padding,
-                            c.rect.width - 2. * c.padding,
-                            c.table_width,
-                        )
+                let (x, space, extent) = cell
+                    .map_or((0., available.width, spans[i] + inset), |c| {
+                        (c.rect.x + c.padding[3], c.inner_width(), c.table_width)
                     });
                 width = width.max(extent);
                 let offset = if space.is_finite() {
@@ -135,124 +209,260 @@ impl TableGrid {
         )
     }
 
-    /// Resolve natural column widths across the complete table. Wide cells
-    /// extend the horizontal scroll extent instead of obscuring a neighbor.
-    pub fn place(
-        document: &StyledText,
-        lines: &[Range<usize>],
-        boxes: &mut [LineBox],
-        size: f32,
-        width: impl Fn(usize) -> f32,
-    ) -> Self {
-        if !document.paragraphs().iter().any(|p| p.style.cell.is_some()) {
-            return Self::default();
+    pub fn place(&mut self, lines: &[Range<usize>], boxes: &mut [LineBox]) {
+        let Some(data) = self.0.as_mut().map(Arc::make_mut) else {
+            return;
+        };
+        let cells = &mut data.cells;
+        for cell in cells.iter_mut() {
+            let start = lines.partition_point(|r| r.start < cell.bytes.start);
+            let end = lines.partition_point(|r| r.start <= cell.bytes.end);
+            if start >= end || lines[start].start != cell.bytes.start {
+                *self = Self::default();
+                return;
+            }
+            cell.lines = start..end;
         }
-        let mut entries = Vec::new();
+        data.rows.clear();
         let mut i = 0;
+        let mut cursor = 0;
         let mut shift = 0.;
-        let pad = (size * 0.42).max(1.);
-        let vertical = (size * 0.23).max(1.);
-        while i < lines.len() {
-            let Some(first) = document
-                .paragraph_style_at(lines[i].start)
-                .cell
-                .filter(|cell| {
-                    cell.is_valid() && cell.index() == 0 && i + cell.count() <= lines.len()
-                })
-            else {
+        while i < boxes.len() {
+            if !cells.get(cursor).is_some_and(|c| c.lines.start == i) {
                 boxes[i].top += shift;
+                data.rows.push(Row {
+                    top: boxes[i].top,
+                    bottom: boxes[i].bottom(),
+                    lines: i..i + 1,
+                    cells: Vec::new(),
+                    complete: true,
+                });
                 i += 1;
                 continue;
-            };
-            let n = first.columns as usize;
-            let end = i + first.count();
-            let mut columns = vec![size * 2.5; n];
-            for index in i..end {
-                let x = &mut columns[(index - i) % n];
-                *x = x.max(width(index) + 2. * pad);
             }
-            let table_width = columns.iter().sum();
+            let first = cells[cursor].meta;
+            let limit = cursor + first.count();
+            let end = cells[limit - 1].lines.end;
             let old_end = boxes[end - 1].bottom();
-            let mut y = boxes[i].top + shift;
-            while i < end {
-                let mut metrics = boxes[i].metrics;
-                for line in &boxes[i + 1..i + n] {
-                    metrics.above = metrics.above.max(line.metrics.above);
-                    metrics.below = metrics.below.max(line.metrics.below);
-                }
-                metrics.above += vertical;
-                metrics.below += vertical;
-                let mut x = 0.;
-                for &span in &columns {
-                    boxes[i] = LineBox { top: y, metrics };
-                    if let Some(meta) = document.paragraph_style_at(lines[i].start).cell {
-                        entries.push(Cell {
-                            line: i,
-                            rect: Rect::new(x, y, span, metrics.height()),
-                            meta,
-                            padding: pad,
-                            table_width,
-                        });
-                    }
-                    i += 1;
-                    x += span;
-                }
-                y += metrics.height();
-            }
-            shift = y - old_end;
+            let top = boxes[i].top + shift;
+            let bottom = layout_table(
+                &mut cells[cursor..limit],
+                cursor,
+                top,
+                boxes,
+                &mut data.rows,
+            );
+            shift = bottom - old_end;
+            i = end;
+            cursor = limit;
         }
-        Self((!entries.is_empty()).then(|| entries.into()))
     }
 
     pub fn at(&self, line: usize) -> Option<&Cell> {
-        let entries = self.0.as_ref()?;
-        let i = entries.partition_point(|c| c.line < line);
-        entries.get(i).filter(|c| c.line == line)
+        let cells = &self.0.as_ref()?.cells;
+        cells
+            .get(cells.partition_point(|c| c.lines.end <= line))
+            .filter(|c| c.lines.start <= line)
     }
-    pub fn line_at_x(&self, line: usize, x: f32) -> usize {
-        let Some(cell) = self.at(line) else {
-            return line;
+
+    pub fn line_at(&self, x: f32, y: f32, boxes: &[LineBox]) -> Option<usize> {
+        let grid = self.0.as_ref()?;
+        let rows = &grid.rows;
+        let mut index = rows
+            .partition_point(|row| row.bottom <= y)
+            .min(rows.len().checked_sub(1)?);
+        if index > 0 && y - rows[index - 1].bottom < rows[index].top - y {
+            index -= 1;
+        }
+        let row = &rows[index];
+        let mut candidates = row.cells.iter().map(|i| &grid.cells[*i]);
+        let Some(mut cell) = candidates.next() else {
+            return Some(row.lines.start);
         };
-        let row = cell.row();
-        let last = row.end - 1;
-        row.into_iter()
-            .find(|&i| self.at(i).is_some_and(|c| x < c.rect.x + c.rect.width))
-            .unwrap_or(last)
+        for next in candidates {
+            let edge = (cell.rect.x + cell.rect.width + next.rect.x) * 0.5;
+            if x < edge {
+                break;
+            }
+            cell = next;
+        }
+        Some(cell.line_at_y(boxes, y))
     }
-    pub fn frames(&self) -> impl Iterator<Item = (Rect, bool)> + '_ {
+
+    pub fn visible(&self, top: f32, bottom: f32) -> Option<Range<usize>> {
+        let rows = &self.0.as_ref()?.rows;
+        let i = rows.partition_point(|row| row.bottom <= top);
+        let end = rows.partition_point(|row| row.top < bottom);
+        if i >= end {
+            return Some(0..0);
+        }
+        let mut range = rows[i].lines.clone();
+        for row in &rows[i + 1..end] {
+            range.start = range.start.min(row.lines.start);
+            range.end = range.end.max(row.lines.end);
+        }
+        Some(range)
+    }
+
+    pub fn bottom(&self) -> Option<f32> {
+        self.0.as_ref()?.rows.last().map(|r| r.bottom)
+    }
+
+    fn label_limit(
+        &self,
+        boxes: &[LineBox],
+        style: super::label::LabelStyle,
+        available: crate::Size,
+    ) -> (usize, usize, f32) {
+        let fits = |top: f32, bottom: f32| {
+            available.width > 0.
+                && top < available.height
+                && (!style.elide || bottom <= available.height.next_up())
+        };
+        let mut chosen = (0, 0, 0.);
+        if let Some(grid) = &self.0 {
+            for (i, row) in grid.rows.iter().take(style.max_lines).enumerate() {
+                if !fits(row.top, row.bottom) {
+                    break;
+                }
+                if row.complete {
+                    chosen = (i + 1, row.lines.end, row.bottom);
+                }
+            }
+        } else {
+            for (i, line) in boxes.iter().take(style.max_lines).enumerate() {
+                if !fits(line.top, line.bottom()) {
+                    break;
+                }
+                chosen = (i + 1, i + 1, line.bottom());
+            }
+        }
+        chosen
+    }
+
+    pub fn frames(&self) -> impl Iterator<Item = TableCellFrame> + '_ {
         self.0
-            .as_deref()
-            .unwrap_or_default()
             .iter()
-            .map(|c| (c.rect, c.meta.header))
+            .flat_map(|data| data.cells.iter().map(Cell::frame))
     }
     pub fn shifted(mut self, limit: usize, top: f32) -> Self {
-        if let Some(cells) = &self.0 {
-            let end = cells.partition_point(|c| c.line < limit);
-            if top != 0. || end != cells.len() {
-                let mut placed = cells[..end].to_vec();
-                for c in &mut placed {
-                    c.rect.y += top;
-                }
-                self.0 = Some(placed.into());
+        if let Some(data) = &mut self.0 {
+            let grid = Arc::make_mut(data);
+            grid.cells.retain(|cell| cell.lines.end <= limit);
+            for cell in &mut grid.cells {
+                cell.rect.y += top;
             }
+            // Only cell ink is consumed by labels after clipping.
+            grid.rows = Vec::new();
         }
         self
     }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_none()
     }
     pub fn allocated_bytes(&self) -> usize {
-        std::mem::size_of_val(self.0.as_deref().unwrap_or_default())
+        self.0.as_ref().map_or(0, |data| {
+            std::mem::size_of_val(&*data.cells)
+                + std::mem::size_of_val(&*data.rows)
+                + data
+                    .rows
+                    .iter()
+                    .map(|row| std::mem::size_of_val(&*row.cells))
+                    .sum::<usize>()
+        })
     }
     pub fn row_count(&self, lines: usize) -> usize {
-        lines
-            - self
-                .0
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .filter(|c| c.meta.column != 0)
-                .count()
+        self.0.as_ref().map_or(lines, |grid| grid.rows.len())
     }
+}
+
+/// First lines share a baseline across columns, including images and
+/// different font sizes. Satisfy the single-row heights before distributing
+/// any additional height required by cells spanning several rows.
+fn layout_table(
+    cells: &mut [Cell],
+    base: usize,
+    top: f32,
+    boxes: &mut [LineBox],
+    rows: &mut Vec<Row>,
+) -> f32 {
+    let first = cells[0].meta;
+    let n = usize::from(first.rows);
+    let spacing = first.table.spacing.pixels();
+    let mut baselines = vec![0f32; n];
+    let mut heights = vec![0f32; n];
+    let mut columns = vec![Vec::new(); n];
+    let mut complete = vec![true; n];
+    for (j, cell) in cells.iter().enumerate() {
+        let r = usize::from(cell.meta.row);
+        let end = r + usize::from(cell.meta.row_span);
+        for items in &mut columns[r..end] {
+            items.push(base + j);
+        }
+        complete[r..end - 1].fill(false);
+        baselines[r] = baselines[r].max(cell.padding[0] + boxes[cell.lines.start].metrics.above);
+    }
+    for merged in [false, true] {
+        for cell in cells.iter().filter(|c| (c.meta.row_span > 1) == merged) {
+            let r = usize::from(cell.meta.row);
+            let span = usize::from(cell.meta.row_span);
+            let lines = &boxes[cell.lines.clone()];
+            let content = baselines[r]
+                + lines[0].metrics.below
+                + lines[1..].iter().map(|l| l.metrics.height()).sum::<f32>()
+                + cell.padding[2];
+            let slice = &mut heights[r..r + span];
+            let left = content - slice.iter().sum::<f32>() - spacing * (span - 1) as f32;
+            if left > 0. {
+                for h in slice {
+                    *h += left / span as f32;
+                }
+            }
+        }
+    }
+    let mut y = top;
+    let mut starts = Vec::new();
+    for (r, mut items) in columns.into_iter().enumerate() {
+        starts.push(y);
+        items.sort_unstable_by_key(|i| cells[*i - base].meta.column);
+        let start = items
+            .iter()
+            .map(|i| cells[*i - base].lines.start)
+            .min()
+            .unwrap_or_default();
+        let end = items
+            .iter()
+            .map(|i| cells[*i - base].lines.end)
+            .max()
+            .unwrap_or_default();
+        let bottom = y + heights[r].max(1.);
+        rows.push(Row {
+            top: y,
+            bottom,
+            lines: start..end,
+            cells: items,
+            complete: complete[r],
+        });
+        y = bottom + spacing;
+    }
+    starts.push(y);
+    for cell in cells {
+        let r = usize::from(cell.meta.row);
+        cell.rect.y = starts[r];
+        cell.rect.height = starts[r + usize::from(cell.meta.row_span)] - spacing - starts[r];
+        let mut top = cell.rect.y;
+        for i in cell.lines.clone() {
+            let line = &mut boxes[i];
+            line.top = top;
+            if i == cell.lines.start {
+                line.metrics.above = baselines[r];
+            }
+            if i + 1 == cell.lines.end {
+                line.metrics.below += cell.padding[2];
+            }
+            top = line.bottom();
+        }
+    }
+    y - spacing
 }

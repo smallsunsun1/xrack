@@ -604,6 +604,9 @@ fn annotate_paragraph(run: &mut AccessibleNode, document: Option<&StyledText>, s
     let Some(style) = document.map(|doc| doc.paragraph_style_at(start)) else {
         return;
     };
+    if style.quote_depth > 0 {
+        run.set_level(style.quote_depth.into());
+    }
     if let Some(level) = style.heading {
         run.set_level(level.number().into());
     }
@@ -614,6 +617,8 @@ fn annotate_paragraph(run: &mut AccessibleNode, document: Option<&StyledText>, s
         run.set_column_index(cell.column.into());
         run.set_row_count(cell.rows.into());
         run.set_column_count(cell.columns.into());
+        run.set_row_span(cell.row_span.into());
+        run.set_column_span(cell.column_span.into());
     }
     if let Some(item) = style.list {
         use xrack_runtime::ListKind;
@@ -872,6 +877,29 @@ mod tests {
                 NodeId(id)
             },
         )
+    }
+
+    #[test]
+    fn rich_table_spans_preserve_accessible_offsets_for_mixed_text() {
+        let doc=StyledText::from_html("<table><tr><td colspan='2' rowspan='2'>甲<br>عربي</td><td>123</td></tr><tr><td>🙂</td></tr></table>").unwrap();
+        let mut field = Node::new("TextArea", Some("f"));
+        field.set_editable_styled_text(doc.clone());
+        let (_, runs) = runs_for(&field);
+        assert_eq!(
+            runs.iter()
+                .map(|(_, r)| r.value().unwrap_or(""))
+                .collect::<String>(),
+            doc.text()
+        );
+        for word in ["甲", "عربي"] {
+            let run = &runs
+                .iter()
+                .find(|(_, r)| r.value().unwrap_or("").contains(word))
+                .unwrap()
+                .1;
+            assert_eq!((run.column_index(), run.row_index()), (Some(0), Some(0)));
+            assert_eq!((run.column_span(), run.row_span()), (Some(2), Some(2)));
+        }
     }
 
     #[test]
