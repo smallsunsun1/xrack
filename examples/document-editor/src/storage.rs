@@ -1,5 +1,6 @@
 //! Version 1 stores a text-only document. Version 2 stores an ordered list
-//! of paragraphs and self-contained PNG images. All offsets are UTF-8 bytes.
+//! of paragraphs and self-contained PNG images. Version 3 adds a shared
+//! image table for inline pictures. All offsets are UTF-8 bytes.
 //! Decode and validate the complete replacement before touching a live editor.
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use image::{DynamicImage, ImageDecoder, ImageFormat as Codec, ImageReader};
@@ -38,6 +39,8 @@ struct TextFile {
 #[serde(deny_unknown_fields)]
 struct BlockFile {
     version: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    assets: Vec<String>,
     blocks: Vec<Block>,
 }
 
@@ -56,6 +59,70 @@ struct Formatted {
     links: Vec<(usize, usize, String)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     paragraphs: Vec<ParagraphEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    inline_images: Vec<InlineEntry>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InlineEntry {
+    start: usize,
+    asset: usize,
+    width: f64,
+    height: f64,
+    alt: String,
+}
+
+impl InlineEntry {
+    fn decode(self, images: &[xrack::Image]) -> io::Result<xrack::StyledImage> {
+        let image = images
+            .get(self.asset)
+            .ok_or_else(|| io::Error::other("Unknown inline image index"))?;
+        Ok(xrack::StyledImage {
+            start: self.start,
+            image: xrack::InlineImage::new(image.clone(), self.alt, self.width, self.height)
+                .map_err(io::Error::other)?,
+        })
+    }
+}
+
+#[derive(Default)]
+struct InlineAssets {
+    indices: std::collections::HashMap<(xrack::ImageIdentity, ImageFormat, [u32; 2], usize), usize>,
+    png: Vec<String>,
+    budget: ImageBudget,
+}
+
+impl InlineAssets {
+    fn record(&mut self, item: &xrack::StyledImage) -> io::Result<InlineEntry> {
+        let asset = ImageAsset::from(item.image.source().clone());
+        let pixels = asset
+            .pixels()
+            .ok_or_else(|| io::Error::other("Missing inline image pixels"))?;
+        let key = (
+            pixels.identity,
+            pixels.format,
+            pixels.size,
+            pixels.bytes.len(),
+        );
+        let index = match self.indices.entry(key) {
+            std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                self.budget.add(asset.size())?;
+                let index = self.png.len();
+                self.png.push(encode_png(&asset)?);
+                entry.insert(index);
+                index
+            }
+        };
+        Ok(InlineEntry {
+            start: item.start,
+            asset: index,
+            width: item.image.width().into(),
+            height: item.image.height().into(),
+            alt: item.image.alt().to_owned(),
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -186,7 +253,12 @@ struct Run {
 }
 
 impl Formatted {
-    fn decode(self) -> io::Result<StyledText> {
+    fn decode(self, assets: &[xrack::Image]) -> io::Result<StyledText> {
+        let images = self
+            .inline_images
+            .into_iter()
+            .map(|item| item.decode(assets))
+            .collect::<io::Result<Vec<_>>>()?;
         let runs = self
             .runs
             .into_iter()
@@ -242,11 +314,17 @@ impl Formatted {
             .collect::<io::Result<_>>()?;
         StyledText::from_parts(self.text, runs, links)
             .and_then(|value| value.with_paragraphs(paragraphs))
+            .and_then(|value| value.with_inline_images(images))
             .map_err(io::Error::other)
     }
-    fn encode(styled: &StyledText) -> Self {
-        Self {
+    fn encode(styled: &StyledText, assets: &mut InlineAssets) -> io::Result<Self> {
+        Ok(Self {
             text: styled.text().to_owned(),
+            inline_images: styled
+                .inline_images()
+                .iter()
+                .map(|item| assets.record(item))
+                .collect::<io::Result<_>>()?,
             paragraphs: styled
                 .paragraphs()
                 .iter()
@@ -283,7 +361,7 @@ impl Formatted {
                 .iter()
                 .map(|l| (l.start, l.end, l.href.to_string()))
                 .collect(),
-        }
+        })
     }
 }
 
@@ -354,12 +432,31 @@ impl ImageBudget {
 fn encode_png(asset: &ImageAsset) -> io::Result<String> {
     let image = asset
         .pixels()
-        .filter(|p| p.format == ImageFormat::Rgba8 && p.edges.is_none())
-        .ok_or_else(|| io::Error::other("Save requires static RGBA pictures"))?;
+        .filter(|p| p.edges.is_none())
+        .ok_or_else(|| io::Error::other("Save requires static pictures"))?;
+    let raster;
+    let bytes = match image.format {
+        ImageFormat::Rgba8 => image.bytes,
+        ImageFormat::Png | ImageFormat::Svg => {
+            raster = if image.format == ImageFormat::Png {
+                xrack::assets::decode_png(image.bytes)
+            } else {
+                xrack::assets::rasterize_svg(image.bytes, image.size)
+            }
+            .map_err(io::Error::other)?;
+            if raster.size != image.size {
+                return Err(io::Error::other("Mismatched image dimensions"));
+            }
+            &raster.rgba[..]
+        }
+    };
+    if u64::from(image.size[0]) * u64::from(image.size[1]) * 4 != bytes.len() as u64 {
+        return Err(io::Error::other("Mismatched RGBA dimensions"));
+    }
     let mut buffer = Cursor::new(Vec::new());
     image::write_buffer_with_format(
         &mut buffer,
-        image.bytes,
+        bytes,
         image.size[0],
         image.size[1],
         image::ExtendedColorType::Rgba8,
@@ -382,9 +479,25 @@ pub fn check_alt(alt: &str) -> io::Result<()> {
 /// narrower path policy and cannot ask the host to load arbitrary files.
 pub fn picture(path: &Path, current: &RichDocument) -> io::Result<ImageAsset> {
     let mut budget = ImageBudget::default();
+    let mut seen = std::collections::HashSet::new();
     for block in current.blocks() {
-        if let DocumentBlockKind::Image { source, .. } = &block.kind {
-            budget.add(source.size())?;
+        match &block.kind {
+            DocumentBlockKind::Image { source, .. } => budget.add(source.size())?,
+            DocumentBlockKind::Paragraph(text) => {
+                for item in text.inline_images() {
+                    let asset = ImageAsset::from(item.image.source().clone());
+                    if let Some(pixels) = asset.pixels()
+                        && seen.insert((
+                            pixels.identity,
+                            pixels.format,
+                            pixels.size,
+                            pixels.bytes.len(),
+                        ))
+                    {
+                        budget.add(pixels.size)?;
+                    }
+                }
+            }
         }
     }
     budget.decode(&bounded_file(path, PICTURE_BYTES)?, false)
@@ -427,15 +540,26 @@ fn decode_document(data: &str) -> io::Result<RichDocument> {
     match serde_json::from_str::<Header>(data)?.version {
         1 => {
             let file: TextFile = serde_json::from_str(data)?;
-            RichDocument::from_styled_text(file.content.decode()?).map_err(io::Error::other)
+            RichDocument::from_styled_text(file.content.decode(&[])?).map_err(io::Error::other)
         }
-        2 => {
+        2 | 3 => {
             let file: BlockFile = serde_json::from_str(data)?;
             let mut budget = ImageBudget::default();
+            if (file.version == 2 && !file.assets.is_empty()) || file.assets.len() > MAX_IMAGES {
+                return Err(io::Error::other("Invalid inline image table"));
+            }
+            let assets = file
+                .assets
+                .into_iter()
+                .map(|png| {
+                    let bytes = STANDARD.decode(png).map_err(io::Error::other)?;
+                    budget.decode(&bytes, true).map(xrack::Image::from)
+                })
+                .collect::<io::Result<Vec<_>>>()?;
             let mut blocks = Vec::with_capacity(file.blocks.len());
             for block in file.blocks {
                 blocks.push(match block {
-                    Block::Paragraph(text) => DocumentBlockKind::Paragraph(text.decode()?),
+                    Block::Paragraph(text) => DocumentBlockKind::Paragraph(text.decode(&assets)?),
                     Block::Image { alt, png } => {
                         check_alt(&alt)?;
                         let bytes = STANDARD.decode(png).map_err(io::Error::other)?;
@@ -451,6 +575,10 @@ fn decode_document(data: &str) -> io::Result<RichDocument> {
 }
 
 pub fn read(path: &Path) -> io::Result<RichDocument> {
+    read_with_options(path, false)
+}
+
+pub fn read_with_options(path: &Path, inline: bool) -> io::Result<RichDocument> {
     let ext = path
         .extension()
         .and_then(|s| s.to_str())
@@ -475,10 +603,28 @@ pub fn read(path: &Path) -> io::Result<RichDocument> {
         .ok_or_else(|| io::Error::other("Missing document folder"))?
         .to_owned();
     let mut budget = ImageBudget::default();
+    let mut images = std::collections::HashMap::new();
     let resolve = |name: &str| {
-        imported_picture(&directory, name, &mut budget).map_err(|e| format!("{name}: {e}"))
+        if let Some(asset) = images.get(name) {
+            return Ok(ImageAsset::clone(asset));
+        }
+        let asset =
+            imported_picture(&directory, name, &mut budget).map_err(|e| format!("{name}: {e}"))?;
+        if inline {
+            images.insert(name.to_owned(), asset.clone());
+        }
+        Ok(asset)
     };
-    let doc = if matches!(ext.as_str(), "md" | "markdown") {
+    let markdown = matches!(ext.as_str(), "md" | "markdown");
+    let doc = if inline {
+        let content = if markdown {
+            StyledText::from_markdown_with_inline_images(content, resolve)
+        } else {
+            StyledText::from_html_with_inline_images(content, resolve)
+        }
+        .map_err(io::Error::other)?;
+        RichDocument::from_styled_text(content)
+    } else if markdown {
         RichDocument::from_markdown_with_images(content, resolve)
     } else {
         RichDocument::from_html_with_images(content, resolve)
@@ -517,26 +663,28 @@ fn write_document(path: &Path, doc: &RichDocument, overwrite: bool) -> io::Resul
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+    let mut assets = InlineAssets::default();
     if doc
         .blocks()
         .iter()
-        .all(|b| matches!(b.kind, DocumentBlockKind::Paragraph(_)))
+        .all(|b| matches!(&b.kind, DocumentBlockKind::Paragraph(t) if t.inline_images().is_empty()))
     {
         let value = doc.styled_text().map_err(io::Error::other)?;
         let file = TextFile {
             version: 1,
-            content: Formatted::encode(&value),
+            content: Formatted::encode(&value, &mut assets)?,
         };
         serde_json::to_writer_pretty(temp.as_file_mut(), &file)?;
     } else {
-        let mut budget = ImageBudget::default();
         let mut blocks = Vec::with_capacity(doc.blocks().len());
         for block in doc.blocks() {
             blocks.push(match &block.kind {
-                DocumentBlockKind::Paragraph(text) => Block::Paragraph(Formatted::encode(text)),
+                DocumentBlockKind::Paragraph(text) => {
+                    Block::Paragraph(Formatted::encode(text, &mut assets)?)
+                }
                 DocumentBlockKind::Image { source, alt } => {
                     check_alt(alt)?;
-                    budget.add(source.size())?;
+                    assets.budget.add(source.size())?;
                     Block::Image {
                         alt: alt.clone(),
                         png: encode_png(source)?,
@@ -544,7 +692,15 @@ fn write_document(path: &Path, doc: &RichDocument, overwrite: bool) -> io::Resul
                 }
             });
         }
-        serde_json::to_writer(temp.as_file_mut(), &BlockFile { version: 2, blocks })?;
+        let version = if assets.png.is_empty() { 2 } else { 3 };
+        serde_json::to_writer(
+            temp.as_file_mut(),
+            &BlockFile {
+                version,
+                assets: assets.png,
+                blocks,
+            },
+        )?;
     }
     if temp.as_file().metadata()?.len() > DOCUMENT_BYTES as u64 {
         return Err(io::Error::other("Document exceeds 64 MiB after encoding"));
@@ -566,6 +722,55 @@ mod tests {
     fn sample_picture(path: &Path) {
         let image = image::RgbImage::from_raw(2, 1, vec![255, 0, 0, 0, 80, 255]).unwrap();
         image.save(path).unwrap();
+    }
+
+    #[test]
+    fn inline_image_document_deduplicates_assets_and_reopens_without_sources() {
+        let folder = tempfile::tempdir().unwrap();
+        let source = folder.path().join("field.html");
+        let original = folder.path().join("map.png");
+        sample_picture(&original);
+        fs::write(&source,r##"<ol start="3"><li>View <a href="#leaf"><img src="map.png" width="48" alt="Map"></a></li><li>Go <img src="map.png" width="24" alt="北"></li></ol>"##).unwrap();
+        let doc = read_with_options(&source, true).unwrap();
+        let text = doc.styled_text().unwrap();
+        assert_eq!(text.plain_text_with_alternatives(), "View Map\nGo 北");
+        assert_eq!(text.inline_images().len(), 2);
+        assert_eq!(text.inline_images()[0].image.height(), 24.);
+        let path = folder.path().join("copied.xrdoc");
+        save(&path, &doc).unwrap();
+        fs::remove_file(original).unwrap();
+        let serialized = fs::read_to_string(&path).unwrap();
+        assert!(!serialized.contains("map.png"));
+        let file: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(file["version"], 3);
+        assert_eq!(file["assets"].as_array().unwrap().len(), 1);
+        assert_eq!(file["blocks"][1]["inline_images"][0]["asset"], 0);
+        assert_eq!(read(&path).unwrap().styled_text().unwrap(), text);
+        for (key, value) in [
+            ("asset", serde_json::json!(99)),
+            ("start", serde_json::json!(0)),
+            ("width", serde_json::json!(0)),
+            ("height", serde_json::json!(4097)),
+            ("alt", serde_json::json!("bad\nalt")),
+            ("src", serde_json::json!("remote")),
+        ] {
+            let mut invalid = file.clone();
+            invalid["blocks"][0]["inline_images"][0][key] = value;
+            assert!(decode_document(&invalid.to_string()).is_err(), "{key}");
+        }
+        let mut invalid = file.clone();
+        invalid["version"] = 2.into();
+        assert!(decode_document(&invalid.to_string()).is_err());
+        let mut invalid = file.clone();
+        invalid["assets"][0] = "corrupt".into();
+        assert!(decode_document(&invalid.to_string()).is_err());
+        let mut invalid = file;
+        let first = invalid["blocks"][0]["inline_images"][0].clone();
+        invalid["blocks"][0]["inline_images"]
+            .as_array_mut()
+            .unwrap()
+            .push(first);
+        assert!(decode_document(&invalid.to_string()).is_err());
     }
 
     #[test]

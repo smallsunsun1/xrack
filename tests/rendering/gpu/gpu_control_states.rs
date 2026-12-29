@@ -1380,3 +1380,100 @@ fn structured_lists_marker_changes_repaint_a_gutter_outside_the_link_text() {
         assert_same_pixels(&before, &render(&mut retained, &source).0);
     }
 }
+
+#[test]
+fn inline_image_pixels_hit_targets_and_cache_replacement_agree_in_rtl_and_ltr() {
+    use xrack_runtime::{
+        Color, ImageAsset, InlineImage, Length, LoadedImage, Node, StyledImage, StyledText,
+    };
+    let (mut retained, mut reference) = renderers();
+    retained.set_retained_styled_text_enabled(true);
+    reference.set_retained_styled_text_enabled(false);
+    let asset = |rgba: [u8; 4]| {
+        ImageAsset::Loaded(LoadedImage::from_rgba8([2, 2], rgba.repeat(4)).unwrap())
+    };
+    for (prefix, suffix) in [("北👩‍💻", "East"), ("شرق", "غرب")] {
+        let source = format!(
+            r##"{prefix}<a href="#map"><img src="local" alt="Leaf" width="39" height="44"></a>{suffix}"##
+        );
+        let red =
+            StyledText::from_html_with_inline_images(&source, |_| Ok(asset([239, 28, 27, 255])))
+                .unwrap();
+        let green = red
+            .with_inline_images(vec![StyledImage {
+                start: prefix.len(),
+                image: InlineImage::new(asset([12, 201, 25, 255]).into(), "Map", 66., 28.).unwrap(),
+            }])
+            .unwrap();
+        assert!(std::ptr::eq(red.text(), green.text()) && std::ptr::eq(red.runs(), green.runs()));
+        for kind in ["StyledText", "TextArea", "TextEdit"] {
+            let mut root = Node::new("Window", None);
+            let mut node = Node::new(kind, Some("sample"));
+            for (key, px) in [
+                ("width", 380.),
+                ("height", 112.),
+                ("font-size", 19.),
+                ("padding", 6.),
+            ] {
+                node.set_property(key, Length(px).into());
+            }
+            node.set_property("background", Color(0xffffffff).into());
+            node.set_property("color", Color(0x303030ff).into());
+            if kind == "StyledText" {
+                node.set_property("selectable", true.into());
+            }
+            root.children.push(node);
+            let input = Interaction::default();
+            let mut render = |r: &mut Renderer, value: &StyledText, channel: usize| {
+                if kind == "StyledText" {
+                    root.children[0].set_property("text", value.clone().into());
+                } else {
+                    root.children[0].set_editable_styled_text(value.clone());
+                }
+                let plan = xrack_layout::layout(&root, Size::new(380., 112.), &mut r.text);
+                let link = input
+                    .visible_text_links(&root.children[0], &plan.children[0], &[0])
+                    .next()
+                    .unwrap()
+                    .1;
+                let image = r.snapshot(&root, 380, 112, 1., &input).unwrap();
+                let picture = &value.inline_images()[0].image;
+                assert!(
+                    (link.width - picture.width()).abs() < 0.8,
+                    "{kind} {prefix} {link:?}"
+                );
+                assert!(link.height >= picture.height(), "{kind} {prefix} {link:?}");
+                let colored: Vec<_> = image
+                    .rgba
+                    .chunks_exact(4)
+                    .enumerate()
+                    .filter(|(_, p)| {
+                        p[channel] > 163
+                            && p[(channel + 1) % 3] < 82
+                            && p[(channel + 2) % 3] < 82
+                            && p[3] > 180
+                    })
+                    .map(|(i, _)| ((i % 380) as f32, (i / 380) as f32))
+                    .collect();
+                let expected = picture.width() * picture.height();
+                assert!(
+                    (colored.len() as f32 - expected).abs() < 0.12 * expected,
+                    "{kind} {prefix}, {} colored pixels vs {expected}",
+                    colored.len()
+                );
+                assert!(
+                    colored.iter().all(|&(x, y)| x >= link.x - 1.5
+                        && x <= link.x + link.width + 1.5
+                        && y >= link.y - 1.5
+                        && y <= link.y + link.height + 1.5),
+                    "{kind} {prefix}, pixels outside {link:?}"
+                );
+                image
+            };
+            let original = render(&mut retained, &red, 0);
+            let replaced = render(&mut retained, &green, 1);
+            assert_same_pixels(&replaced, &render(&mut reference, &green, 1));
+            assert_same_pixels(&original, &render(&mut retained, &red, 0));
+        }
+    }
+}

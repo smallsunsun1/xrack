@@ -293,6 +293,69 @@ mod tests {
     }
 
     #[test]
+    fn inline_image_history_rebases_neighbors_and_copies_escaped_alternatives() {
+        use xrack_runtime::{Image, InlineImage, LoadedImage, TextCommand};
+        let picture = |alt: &str| {
+            let rgba = vec![125; 512 * 512 * 4];
+            let image = Image::Loaded(LoadedImage::from_rgba8([512, 512], rgba).unwrap());
+            StyledText::from_inline_image(InlineImage::new(image, alt, 26., 32.).unwrap())
+        };
+        let first = picture("A <tag>");
+        let second = picture("B");
+        let mut ui = Note(StyledText::from_plain_text("北"));
+        let (mut input, _) = focus(&ui);
+        let scene = ui.render();
+        assert!(input.insert_formatted_text(&mut ui, &scene, &first, Instant::now()));
+        let initial = ui.0.clone();
+        assert_eq!(initial.plain_text_with_alternatives(), "北A <tag>");
+        input.editor.as_mut().unwrap().set_selection(
+            initial.text(),
+            3,
+            TextPosition {
+                offset: 6,
+                trailing: false,
+            },
+        );
+        let mut scene = ui.render();
+        scene.set_property("copy-with-formatting", true.into());
+        let copied =
+            crate::TextEditContext::for_clipboard(&input, &scene, TextCommand::Copy).unwrap();
+        assert_eq!(copied.selection(), xrack_runtime::INLINE_OBJECT);
+        assert_eq!(copied.clipboard_text(), "A <tag>");
+        assert!(
+            copied
+                .selection_html(&scene)
+                .unwrap()
+                .contains("A &lt;tag&gt;")
+        );
+        assert!(input.insert_formatted_text(&mut ui, &scene, &second, Instant::now()));
+        let replaced = ui.0.clone();
+        assert_eq!(initial.text(), replaced.text());
+        assert_eq!(replaced.plain_text_with_alternatives(), "北B");
+        assert!(!copied.is_current(&input, &ui.render()));
+        replay(&mut input, &mut ui, false);
+        assert_eq!(ui.0, initial);
+        replay(&mut input, &mut ui, true);
+        assert_eq!(ui.0, replaced);
+        type_word(&mut input, &mut ui, "east");
+        assert_eq!(ui.0.plain_text_with_alternatives(), "北Beast");
+        replay(&mut input, &mut ui, false);
+        assert_eq!(ui.0, replaced);
+        let scene = ui.render();
+        assert!(input.edit_text(
+            &mut ui,
+            &scene,
+            EditAction::Backspace,
+            EditSource::Keyboard,
+            Instant::now()
+        ));
+        assert_eq!(ui.0.text(), "北");
+        assert!(ui.0.inline_images().is_empty());
+        replay(&mut input, &mut ui, false);
+        assert_eq!(ui.0, replaced);
+    }
+
+    #[test]
     fn structured_lists_empty_enter_backspace_and_task_edits_have_atomic_history() {
         use xrack_runtime::{ListMarker, ParagraphFormat};
         let source = StyledText::from_markdown_with_lists("- [x] done").unwrap();

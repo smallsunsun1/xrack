@@ -1,4 +1,4 @@
-use crate::{Color, StyledParagraph};
+use crate::{Color, StyledImage, StyledParagraph};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::{
     borrow::Cow,
@@ -81,6 +81,7 @@ struct OwnedText {
     runs: Arc<[StyledRun]>,
     links: Arc<[StyledLink]>,
     paragraphs: Arc<[StyledParagraph]>,
+    images: Arc<[StyledImage]>,
     prefix: Option<VerifiedPrefix>,
     highlighted: std::sync::OnceLock<bool>,
     typography: std::sync::OnceLock<bool>,
@@ -107,6 +108,14 @@ pub enum StyledTextError {
     InvalidLinkRange,
     #[error("paragraph ranges must be ordered, unique and cover complete paragraphs")]
     InvalidParagraphRange,
+    #[error(
+        "inline image requires a whole static asset, an inline description and dimensions between 1 and 4096 pixels"
+    )]
+    InvalidImage,
+    #[error(
+        "inline images must map to ordered, distinct object replacement characters at grapheme boundaries"
+    )]
+    InvalidImageRange,
     #[error("unsupported Markdown syntax: {0}")]
     Unsupported(&'static str),
 }
@@ -136,19 +145,21 @@ impl StyledText {
     }
 
     fn from_owned(text: Arc<str>, runs: Arc<[StyledRun]>, links: Arc<[StyledLink]>) -> Self {
-        Self::from_owned_document(text, runs, links, Arc::default())
+        Self::from_owned_document(text, runs, links, Arc::default(), Arc::default())
     }
     fn from_owned_document(
         text: Arc<str>,
         runs: Arc<[StyledRun]>,
         links: Arc<[StyledLink]>,
         paragraphs: Arc<[StyledParagraph]>,
+        images: Arc<[StyledImage]>,
     ) -> Self {
         Self(Storage::Owned(Arc::new(OwnedText {
             text,
             runs,
             links,
             paragraphs,
+            images,
             prefix: None,
             highlighted: Default::default(),
             typography: Default::default(),
@@ -174,6 +185,7 @@ impl StyledText {
             runs.into(),
             links,
             self.shared_paragraphs(),
+            self.shared_images(),
         ))
     }
 
@@ -215,7 +227,7 @@ impl StyledText {
 
     #[doc(hidden)]
     pub fn has_typography(&self) -> bool {
-        if !self.paragraphs().is_empty() {
+        if !self.paragraphs().is_empty() || !self.inline_images().is_empty() {
             return true;
         }
         let check = || self.runs().iter().any(|run| run.style.has_typography());
@@ -259,6 +271,54 @@ impl StyledText {
         }
     }
 
+    pub fn inline_images(&self) -> &[StyledImage] {
+        match &self.0 {
+            Storage::Compiled(..) => &[],
+            Storage::Owned(doc) => &doc.images,
+        }
+    }
+
+    fn shared_images(&self) -> Arc<[StyledImage]> {
+        match &self.0 {
+            Storage::Compiled(..) => Arc::default(),
+            Storage::Owned(doc) => doc.images.clone(),
+        }
+    }
+
+    /// Attach or replace images without changing editor offsets or styling.
+    pub fn with_inline_images(&self, images: Vec<StyledImage>) -> Result<Self, StyledTextError> {
+        if images == self.inline_images() {
+            return Ok(self.clone());
+        }
+        if !images
+            .iter()
+            .all(|item| self.text().get(item.start..item.end()) == Some(crate::INLINE_OBJECT))
+            || !valid_ranges(
+                self.text(),
+                images.iter().map(|item| (item.start, item.end())),
+            )
+        {
+            return Err(StyledTextError::InvalidImageRange);
+        }
+        let (text, runs, links) = self.shared_parts();
+        Ok(Self::from_owned_document(
+            text,
+            runs,
+            links,
+            self.shared_paragraphs(),
+            images.into(),
+        ))
+    }
+
+    fn shared_parts(&self) -> (Arc<str>, Arc<[StyledRun]>, Arc<[StyledLink]>) {
+        match &self.0 {
+            Storage::Compiled(text, runs, links, ..) => {
+                (Arc::from(*text), Arc::from(*runs), Arc::from(*links))
+            }
+            Storage::Owned(doc) => (doc.text.clone(), doc.runs.clone(), doc.links.clone()),
+        }
+    }
+
     fn shared_paragraphs(&self) -> Arc<[StyledParagraph]> {
         match &self.0 {
             Storage::Compiled(_, _, _, paragraphs) => Arc::from(*paragraphs),
@@ -287,21 +347,17 @@ impl StyledText {
             }
         }
         paragraphs.retain(|p| p.style != crate::ParagraphStyle::default());
-        let (text, runs, links) = match &self.0 {
-            Storage::Compiled(text, runs, links, ..) => {
-                (Arc::from(*text), Arc::from(*runs), Arc::from(*links))
-            }
-            Storage::Owned(doc) => (doc.text.clone(), doc.runs.clone(), doc.links.clone()),
-        };
+        let (text, runs, links) = self.shared_parts();
         Ok(Self::from_owned_document(
             text,
             runs,
             links,
             paragraphs.into(),
+            self.shared_images(),
         ))
     }
 
-    /// Split a UTF-8 range at each change of style or link, including plain
+    /// Split a UTF-8 range at each change of style, image or link, including plain
     /// gaps. Offsets refer to the whole string, even for a single visual line.
     /// An invalid range yields no spans.
     pub fn spans(
@@ -314,6 +370,8 @@ impl StyledText {
         let links = self.links();
         let mut r = runs.partition_point(|run| run.end <= at);
         let mut l = links.partition_point(|link| link.end <= at);
+        let images = self.images_in(range);
+        let mut i = 0;
         std::iter::from_fn(move || {
             if at >= end {
                 return None;
@@ -321,6 +379,13 @@ impl StyledText {
             let mut to = end;
             let mut style = TextStyle::default();
             let mut target = None;
+            if let Some(image) = images.get(i) {
+                to = to.min(if image.start == at {
+                    image.end()
+                } else {
+                    image.start
+                });
+            }
             if let Some(run) = runs.get(r) {
                 if run.start > at {
                     to = to.min(run.start);
@@ -342,6 +407,9 @@ impl StyledText {
             }
             if links.get(l).is_some_and(|link| link.end == to) {
                 l += 1;
+            }
+            if images.get(i).is_some_and(|image| image.end() == to) {
+                i += 1;
             }
             let range = at..to;
             at = to;
@@ -427,6 +495,7 @@ impl StyledText {
             runs,
             links: links.into(),
             paragraphs: self.shared_paragraphs(),
+            images: self.shared_images(),
             prefix,
             highlighted: Default::default(),
             typography: Default::default(),
@@ -595,6 +664,7 @@ impl PartialEq for StyledText {
             && std::ptr::eq(self.runs(), other.runs())
             && std::ptr::eq(self.links(), other.links())
             && std::ptr::eq(self.paragraphs(), other.paragraphs())
+            && std::ptr::eq(self.inline_images(), other.inline_images())
         {
             return true;
         }
@@ -602,12 +672,13 @@ impl PartialEq for StyledText {
             && self.runs() == other.runs()
             && self.links() == other.links()
             && self.paragraphs() == other.paragraphs()
+            && self.inline_images() == other.inline_images()
     }
 }
 
 impl Eq for StyledText {}
 
-fn valid_ranges(text: &str, ranges: impl Iterator<Item = (usize, usize)>) -> bool {
+pub(super) fn valid_ranges(text: &str, ranges: impl Iterator<Item = (usize, usize)>) -> bool {
     let mut boundaries = text
         .grapheme_indices(true)
         .map(|(index, _)| index)
@@ -779,6 +850,11 @@ impl Markdown {
 
     pub(super) fn is_empty(&self) -> bool {
         self.text.is_empty() && self.paragraphs.is_empty()
+    }
+
+    pub(super) fn append_object(&mut self) -> usize {
+        self.append(crate::INLINE_OBJECT, self.style.clone());
+        self.text.len() - crate::INLINE_OBJECT.len()
     }
 
     fn begin_item(&mut self, style: TextStyle) -> Result<(), StyledTextError> {
@@ -977,6 +1053,7 @@ impl Markdown {
             runs: runs.into(),
             links: links.into(),
             paragraphs: self.paragraphs.into(),
+            images: Arc::default(),
             prefix,
             highlighted: Default::default(),
             typography: Default::default(),

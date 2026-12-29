@@ -4,6 +4,8 @@ use unicode_segmentation::UnicodeSegmentation;
 
 mod editor;
 mod export;
+mod images;
+pub use images::{INLINE_OBJECT, InlineImage, StyledImage};
 mod inline;
 mod lists;
 pub(super) use lists::list_numbers;
@@ -473,7 +475,9 @@ impl StyledText {
         }
         let mut part = ParagraphBuilder::default();
         part.append(self, range.clone());
-        let clipped = Self::from_parts(part.text, part.runs, part.links).unwrap_or_default();
+        let clipped = Self::from_parts(part.text, part.runs, part.links)
+            .and_then(|doc| doc.with_inline_images(part.images))
+            .unwrap_or_default();
         self.slice_paragraphs(range, clipped)
     }
 
@@ -526,6 +530,7 @@ impl StyledText {
 #[derive(Default)]
 struct ParagraphBuilder {
     text: String,
+    images: Vec<StyledImage>,
     runs: Vec<StyledRun>,
     links: Vec<StyledLink>,
     paragraph: Option<ParagraphStyle>,
@@ -538,6 +543,15 @@ impl ParagraphBuilder {
             self.paragraph = Some(source.paragraph_style_at(range.start));
         }
         self.text.push_str(&source.text()[range.clone()]);
+        self.images.extend(
+            source
+                .images_in(range.clone())
+                .iter()
+                .map(|entry| StyledImage {
+                    start: base + (entry.start - range.start),
+                    image: entry.image.clone(),
+                }),
+        );
         let map_range = |start: usize, end: usize| {
             let start = start.max(range.start);
             let end = end.min(range.end);
@@ -650,7 +664,7 @@ impl ParagraphBuilder {
                 }
             }
         }
-        Ok(StyledText::from_parts(self.text, runs, links)?)
+        Ok(StyledText::from_parts(self.text, runs, links)?.with_inline_images(self.images)?)
     }
 }
 

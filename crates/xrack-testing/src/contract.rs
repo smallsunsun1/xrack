@@ -121,11 +121,11 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
         };
         match command {
             TextCommand::Copy => {
-                *clipboard = context.selection().to_owned();
+                *clipboard = context.clipboard_text();
                 true
             }
             TextCommand::Cut if self.edit_focused(EditAction::Delete) => {
-                *clipboard = context.selection().to_owned();
+                *clipboard = context.clipboard_text();
                 true
             }
             TextCommand::Paste if !clipboard.is_empty() => self.edit_focused_from(

@@ -162,12 +162,23 @@ impl<'a> Generator<'a> {
 
         let text = |index| self.text_fragment(self.operand(op, index)?, context);
         let kind = StringFunction::parse(value).ok_or("unknown string function")?;
-        let a = if matches!(kind, StringFunction::PlainText | StringFunction::ToHtml) {
+        let a = if matches!(
+            kind,
+            StringFunction::PlainText
+                | StringFunction::ToHtml
+                | StringFunction::InlineImage
+                | StringFunction::TextWithAlternatives
+        ) {
             arg(0)?
         } else {
             text(0)?
         };
         Ok(match kind {
+            StringFunction::InlineImage => {
+                let (description, width, height) = (text(1)?, arg(2)?, arg(3)?);
+                quote!(::xrack_runtime::StyledText::image_or_alt(#a,(#description).as_ref(),#width,#height))
+            }
+            StringFunction::TextWithAlternatives => quote!((#a).plain_text_with_alternatives()),
             StringFunction::FromMarkdown => {
                 quote!(::xrack_runtime::StyledText::markdown_or_plain((#a).as_ref()))
             }

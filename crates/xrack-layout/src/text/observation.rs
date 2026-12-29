@@ -73,7 +73,12 @@ impl EditorMeasure<'_> {
                         lists.gutter(range.start)
                             + styles
                                 .spans(range)
-                                .map(|(part, s, _)| measure(&self.value[part], &s))
+                                .map(|(part, s, _)| {
+                                    styles.inline_image_at(part.start).map_or_else(
+                                        || measure(&self.value[part], &s),
+                                        |image| image.width(),
+                                    )
+                                })
                                 .sum::<f32>()
                     },
                     |range| {
@@ -81,9 +86,17 @@ impl EditorMeasure<'_> {
                         VisualTextLine::new(
                             &self.value[range.clone()],
                             styles.spans(range).flat_map(|(part, s, _)| {
-                                self.value[part.clone()]
-                                    .grapheme_indices(true)
-                                    .map(move |(i, g)| (part.start - start + i, measure(g, &s)))
+                                self.value[part.clone()].grapheme_indices(true).map(
+                                    move |(i, g)| {
+                                        (
+                                            part.start - start + i,
+                                            styles.inline_image_at(part.start + i).map_or_else(
+                                                || measure(g, &s),
+                                                |image| image.width(),
+                                            ),
+                                        )
+                                    },
+                                )
                             }),
                         )
                     },

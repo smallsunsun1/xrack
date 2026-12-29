@@ -596,6 +596,11 @@ fn annotated_span<'a>(
 
 fn annotate_paragraph(run: &mut AccessibleNode, document: Option<&StyledText>, start: usize) {
     use xrack_runtime::TextHorizontalAlignment;
+    if let Some(image) = document.and_then(|doc| doc.inline_image_at(start))
+        && !image.alt().is_empty()
+    {
+        run.set_description(image.alt());
+    }
     let Some(style) = document.map(|doc| doc.paragraph_style_at(start)) else {
         return;
     };
@@ -858,6 +863,35 @@ mod tests {
                 NodeId(id)
             },
         )
+    }
+
+    #[test]
+    fn inline_image_alt_description_has_one_grapheme_and_preceding_rtl_runs_keep_offsets() {
+        let rich = StyledText::from_html_with_inline_images(
+            "شرق<img src='p' alt='Map' width='32' height='24'>北",
+            |_| {
+                Ok(xrack_runtime::ImageAsset::Loaded(
+                    xrack_runtime::LoadedImage::from_rgba8([1, 1], vec![255; 4]).unwrap(),
+                ))
+            },
+        )
+        .unwrap();
+        let mut area = Node::new("TextArea", Some("document"));
+        area.set_property("text", rich.text().to_owned().into());
+        area.set_property("styled-content", rich.clone().into());
+        let (_, runs) = runs_for(&area);
+        let visible = runs
+            .iter()
+            .map(|(_, n)| n.value().unwrap())
+            .collect::<String>();
+        assert_eq!(visible, rich.text());
+        let image = &runs
+            .iter()
+            .find(|(_, n)| n.value() == Some(xrack_runtime::INLINE_OBJECT))
+            .unwrap()
+            .1;
+        assert_eq!(image.description(), Some("Map"));
+        assert_eq!(image.character_lengths(), &[3]);
     }
 
     #[test]

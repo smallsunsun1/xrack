@@ -95,13 +95,22 @@ void GeometryFunctionOp::getEffects(
 
 LogicalResult StringFunctionOp::verify() {
   auto operation = getValue();
+  if (operation == "inline-image") {
+    auto *ctx = getContext();
+    llvm::SmallVector<Type, 4> expected{ImageType::get(ctx), StringType::get(ctx),
+                                        LengthType::get(ctx), LengthType::get(ctx)};
+    if (!isa<StyledTextType>(getResult().getType()) ||
+        !llvm::equal(getInputs().getTypes(), expected))
+      return emitOpError("inline-image expects an image, description, width and height");
+    return success();
+  }
   unsigned arity = llvm::StringSwitch<unsigned>(operation)
                        .Case("replace-all", 3)
                        .Cases({"contains", "starts-with", "ends-with", "to-int", "to-float"}, 2)
                        .Cases({"trim", "is-empty", "character-count", "lowercase",
                                "uppercase", "is-int", "is-float", "from-html",
                                "from-markdown", "from-html-with-lists",
-                               "from-markdown-with-lists", "plain-text", "to-html"}, 1)
+                               "from-markdown-with-lists", "plain-text", "text-with-alternatives", "to-html"}, 1)
                        .Default(0);
   if (!arity || getInputs().size() != arity)
     return emitOpError("unknown string function or wrong argument count");
@@ -109,7 +118,7 @@ LogicalResult StringFunctionOp::verify() {
   auto string = StringType::get(context);
   Type result = llvm::StringSwitch<Type>(operation)
                     .Cases({"trim", "replace-all", "lowercase", "uppercase",
-                            "plain-text", "to-html"}, string)
+                            "plain-text", "text-with-alternatives", "to-html"}, string)
                     .Cases({"from-html", "from-markdown", "from-html-with-lists",
                             "from-markdown-with-lists"}, StyledTextType::get(context))
                     .Cases({"character-count", "to-int"}, IntType::get(context))
@@ -119,7 +128,8 @@ LogicalResult StringFunctionOp::verify() {
     return emitOpError("invalid string function result type");
   for (auto [index, input] : llvm::enumerate(getInputs())) {
     bool fallback = index == 1 && (operation == "to-int" || operation == "to-float");
-    Type operand = operation == "plain-text" || operation == "to-html"
+    Type operand = operation == "plain-text" || operation == "text-with-alternatives" ||
+                           operation == "to-html"
                        ? Type(StyledTextType::get(context))
                        : Type(string);
     if (input.getType() != (fallback ? result : operand))

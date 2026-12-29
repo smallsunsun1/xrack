@@ -40,6 +40,7 @@ export component Editor inherits Window {
     callback load-file(string);
     callback save-file-to(string);
     callback insert-picture(string,int,int);
+    callback insert-inline-picture(string,int,int);
     callback edit-section(int);
     callback remove-picture(int);
     callback describe-picture(int,string);
@@ -51,6 +52,15 @@ export component Editor inherits Window {
     private property <int> picture-caret: 0;
     private property <int> picture-revision: 0;
     private property <string> picture-source: "";
+    private property <bool> picture-inline: false;
+    private function ask-picture(inline:bool) {
+        root.picture-inline = inline;
+        root.picture-revision = root.document-revision;
+        root.picture-source = root.draft;
+        root.picture-anchor = root.anchor;
+        root.picture-caret = root.caret;
+        picture-picker.open();
+    }
     private property <int> description-row: -1;
     private property <int> description-revision: 0;
     private property <string> picture-description: "";
@@ -85,11 +95,15 @@ export component Editor inherits Window {
     }
     picture-picker := FileDialog {
         mode: open-file;
-        title <- @tr("insert-image");
+        title <- root.picture-inline ? @tr("insert-inline-image") : @tr("insert-image");
         name-filters <- ["Images (*.png *.jpg *.jpeg)"];
         accepted(paths) => {
             if root.picture-revision == root.document-revision && root.picture-source == root.draft {
-                root.insert-picture(self.selected-file,root.picture-anchor,root.picture-caret);
+                if root.picture-inline {
+                    root.insert-inline-picture(self.selected-file,root.picture-anchor,root.picture-caret);
+                } else {
+                    root.insert-picture(self.selected-file,root.picture-anchor,root.picture-caret);
+                }
             }
             root.picture-source = "";
         }
@@ -206,13 +220,7 @@ export component Editor inherits Window {
             open-file-tool := Tool { caption <- @tr("open"); available <- !root.pending; triggered => { root.ask-open(); } }
             insert-image-tool := Tool {
                 caption <- @tr("insert-image"); available <- !root.pending && !body.input-method-composing;
-                triggered => {
-                    root.picture-revision = root.document-revision;
-                    root.picture-source = root.draft;
-                    root.picture-anchor = root.anchor;
-                    root.picture-caret = root.caret;
-                    picture-picker.open();
-                }
+                triggered => { root.ask-picture(false); }
             }
             save-file-tool := Button {
                 text <- @tr("save-as"); width: 104px; height: 34px; padding: 6px;
@@ -244,6 +252,11 @@ export component Editor inherits Window {
             reset-ink := Tool { caption <- @tr("reset"); available <- root.can-format; triggered => { root.run-command(EditCommand::ResetInk); } }
             clear := Tool { caption <- @tr("clear"); triggered => { root.run-command(EditCommand::Clear); } }
             Rectangle { horizontal-stretch: 1; }
+            insert-inline-tool := Tool {
+                caption <- @tr("insert-inline-image");
+                available <- !root.pending && !body.input-method-composing;
+                triggered => { root.ask-picture(true); }
+            }
         }
         HorizontalLayout {
             vertical-stretch: 1;
@@ -555,6 +568,17 @@ export component RichPad inherits Window {
             select := Tool { caption <- @tr("demo-select"); triggered => { body.focus(); body.select-all(); } }
             copy := Tool { caption <- @tr("pad-copy"); available <- body.can-copy; triggered => { body.focus(); body.copy(); } }
             paste := Tool { caption <- @tr("pad-paste"); available <- root.ready; triggered => { body.focus(); body.paste(); } }
+            sunrise := Button {
+                accessible-name <- @tr("pad-add-picture");
+                icon: @image-url("assets/sunrise.svg");
+                width: 46px; height: 38px; padding: 4px;
+                border-radius: 8px; background: #fcebc9;
+                focus-on-click: false; enabled <- root.ready;
+                clicked => {
+                    body.focus();
+                    body.insert-formatted-text(Strings.inline-image(@image-url("assets/sunrise.svg"), @tr("pad-picture"), 40px, 30px));
+                }
+            }
             excerpt := Button {
                 text <- @tr("pad-insert"); focus-on-click: false; padding: 6px; width: 142px;
                 height: 38px; background: #145c49; color: #ffffff; border-radius: 8px;

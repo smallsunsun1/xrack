@@ -4806,7 +4806,7 @@ impl PreviewScene {
         let Some(context) = TextEditContext::for_clipboard(&self.input, scene, command) else {
             return false;
         };
-        let text = (command != TextCommand::Paste).then(|| context.selection().to_owned());
+        let text = (command != TextCommand::Paste).then(|| context.clipboard_text());
         let html = text.as_ref().and_then(|_| context.selection_html(scene));
         let edit = (command != TextCommand::Copy).then_some(ClipboardEdit::Text {
             context,

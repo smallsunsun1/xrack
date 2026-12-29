@@ -13,6 +13,7 @@ pub fn editor_styles<'a>(node: &'a Node, text: &str) -> Option<&'a StyledText> {
         && (!style.runs().is_empty()
             || !style.links().is_empty()
             || !style.paragraphs().is_empty()
+            || !style.inline_images().is_empty()
             || node.editable_styled_text().is_some()))
     .then_some(style)
 }

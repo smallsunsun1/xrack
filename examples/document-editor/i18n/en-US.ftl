@@ -1,4 +1,5 @@
 insert-image = Insert image…
+insert-inline-image = Inline image…
 image-description = Image description
 alt-help = Describe the image for people who cannot see it.
 apply = Apply
@@ -98,6 +99,8 @@ pad-title = Rich notes
 pad-insert = Insert excerpt
 pad-copy = Copy
 pad-paste = Paste
+pad-add-picture = Insert a sunrise illustration
+pad-picture = Sunrise on the canal
 pad-paragraph = Paragraph
 pad-heading-one = Heading 1
 pad-heading-two = Heading 2

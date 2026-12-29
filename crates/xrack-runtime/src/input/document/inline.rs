@@ -78,13 +78,18 @@ impl StyledText {
             link.end = normalized(link.end);
         }
         let mut paragraphs = self.paragraphs().to_vec();
+        let mut images = self.inline_images().to_vec();
+        for image in &mut images {
+            image.start = normalized(image.start);
+        }
         for p in &mut paragraphs {
             p.start = normalized(p.start);
             p.end = normalized(p.end);
         }
         Ok(
             Self::from_parts(super::normalize_lines(self.text()), runs, links)?
-                .with_paragraphs(paragraphs)?,
+                .with_paragraphs(paragraphs)?
+                .with_inline_images(images)?,
         )
     }
 

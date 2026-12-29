@@ -7,12 +7,13 @@ _UI_SOURCES = [
 ]
 
 _TRANSLATIONS = ["i18n/catalog.toml", "i18n/en-US.ftl", "i18n/zh-CN.ftl"]
+_ASSETS = _TRANSLATIONS + ["assets/sunrise.svg"]
 
 xr_ui_library(
     name = "document_editor_ui",
     src = "editor.xr",
     sources = _UI_SOURCES,
-    assets = _TRANSLATIONS,
+    assets = _ASSETS,
 )
 
 rust_library(
@@ -55,8 +56,8 @@ rust_test(
     crate_root = "src/main.rs",
     edition = "2024",
     rustc_flags = ["--cfg=xrack_bazel"],
-    compile_data = ["editor.xr"] + _UI_SOURCES + _TRANSLATIONS,
-    data = _UI_SOURCES + _TRANSLATIONS,
+    compile_data = ["editor.xr"] + _UI_SOURCES + _ASSETS,
+    data = _UI_SOURCES + _ASSETS,
     deps = _APP_DEPS + [
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",

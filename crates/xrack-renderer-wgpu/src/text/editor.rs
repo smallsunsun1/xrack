@@ -1,7 +1,7 @@
 //! Inline styling for multiline editors. Layout, painting, hit testing and
 //! selection must agree on the same shaped glyph advances.
 use super::{
-    Baseline, Canvas, Color, ErrorKind, Paint, Point, Rect, TextStyle, TextSystem, VisualTextLine,
+    Baseline, Canvas, Color, Paint, Point, Rect, TextStyle, TextSystem, VisualTextLine,
     WGPURenderer, fill_with_selection,
 };
 use std::ops::Range;
@@ -37,6 +37,9 @@ impl StyledEditor<'_> {
     pub(super) fn advance(&self, line: Range<usize>) -> f32 {
         self.segments(line)
             .map(|(range, style, _)| {
+                if let Some(image) = self.styles.inline_image_at(range.start) {
+                    return image.width();
+                }
                 self.system.advance_painted(
                     &self.styles.text()[range],
                     &self.paint(style, Color::white()),
@@ -53,6 +56,13 @@ impl StyledEditor<'_> {
         let mut fragments = self.fragments(&line, &order);
         fragments.sort_by(|a, b| a.x.total_cmp(&b.x));
         for fragment in fragments {
+            if let Some(image) = self
+                .styles
+                .inline_image_at(line.start + fragment.range.start)
+            {
+                glyphs.push((fragment.range.start, image.width()));
+                continue;
+            }
             let part = &text[fragment.range.clone()];
             let paint = self.paint(fragment.style, Color::white());
             let metrics = self
@@ -102,12 +112,29 @@ impl StyledEditor<'_> {
     pub(crate) fn draw(
         &self,
         canvas: &mut Canvas<WGPURenderer>,
+        painter: &mut super::inline_images::InlinePainter<'_>,
         line: &Range<usize>,
         fragments: &[Fragment],
         ink: LineInk<'_>,
-    ) -> Result<(), ErrorKind> {
+    ) -> Result<(), String> {
         let text = &self.styles.text()[line.clone()];
         for part in fragments {
+            if let Some(image) = self.styles.inline_image_at(line.start + part.range.start) {
+                let selected = ink
+                    .selected
+                    .iter()
+                    .any(|span| span.start < part.x + part.width && span.end > part.x);
+                painter.draw_image(
+                    canvas,
+                    image,
+                    Point {
+                        x: ink.origin.x + part.x,
+                        y: ink.origin.y + ink.baseline.unwrap_or(image.height()),
+                    },
+                    selected.then_some(ink.selection_fill),
+                )?;
+                continue;
+            }
             let tint = part
                 .style
                 .color
@@ -141,7 +168,8 @@ impl StyledEditor<'_> {
                         paint,
                     )
                 },
-            )?;
+            )
+            .map_err(|error| error.to_string())?;
         }
         Ok(())
     }
@@ -164,6 +192,7 @@ impl Fragment {
     }
 }
 pub(crate) struct LineInk<'a> {
+    pub selection_fill: Color,
     pub clip: Rect,
     pub origin: Point,
     pub baseline: Option<f32>,

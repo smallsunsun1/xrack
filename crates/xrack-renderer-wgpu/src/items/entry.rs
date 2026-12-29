@@ -1495,13 +1495,14 @@ fn fill_rect(canvas: &mut Canvas<WGPURenderer>, rect: Rect, tint: Color) {
 
 pub(crate) fn draw_area(
     canvas: &mut Canvas<WGPURenderer>,
-    text_system: &TextSystem,
+    mut painter: crate::text::inline_images::InlinePainter<'_>,
     theme: Palette,
     node: &Node,
     bounds: Rect,
     text: EntryText<'_>,
     enabled: bool,
 ) -> Result<(), String> {
+    let text_system = painter.text;
     let display = display_text(node, text.value, text.editor, text.active);
     let layout = display.area_layout(text_system, node, bounds, text.direction);
     let area = layout.area;
@@ -1593,9 +1594,11 @@ pub(crate) fn draw_area(
             styled
                 .draw(
                     canvas,
+                    &mut painter,
                     line,
                     &fragments,
                     crate::text::editor::LineInk {
+                        selection_fill: highlight,
                         clip: area,
                         origin: Point { x, y },
                         baseline: layout.line_baseline(index),

@@ -327,15 +327,29 @@ pub(crate) fn document_bytes(document: &StyledText) -> usize {
         )
         .saturating_add(std::mem::size_of_val(document.links()))
         .saturating_add(std::mem::size_of_val(document.paragraphs()))
+        .saturating_add(
+            document
+                .paragraphs()
+                .len()
+                .saturating_mul(std::mem::size_of::<u32>()),
+        )
+        .saturating_add(std::mem::size_of_val(document.inline_images()))
+        .saturating_add(document.inline_images().iter().fold(0usize, |n, item| {
+            n.saturating_add(item.image.retained_bytes())
+        }))
         .saturating_add(document.links().iter().map(|link| link.href.len()).sum())
 }
 
-pub(crate) type DocumentIdentity = [(usize, usize); 4];
+pub(crate) type DocumentIdentity = [(usize, usize); 5];
 pub(crate) fn document_identity(document: &StyledText) -> DocumentIdentity {
     [
         (document.text().as_ptr() as usize, document.text().len()),
         (document.runs().as_ptr() as usize, document.runs().len()),
         (document.links().as_ptr() as usize, document.links().len()),
+        (
+            document.inline_images().as_ptr() as usize,
+            document.inline_images().len(),
+        ),
         (
             document.paragraphs().as_ptr() as usize,
             document.paragraphs().len(),
@@ -346,7 +360,11 @@ pub(crate) fn document_identity(document: &StyledText) -> DocumentIdentity {
 /// Complete paragraphs whose bytes, inline styles and link destinations still
 /// match after parsing a later document revision.
 pub(crate) fn unchanged_paragraph_prefix(previous: &StyledText, next: &StyledText) -> usize {
-    if !previous.paragraphs().is_empty() || !next.paragraphs().is_empty() {
+    if !previous.paragraphs().is_empty()
+        || !next.paragraphs().is_empty()
+        || !previous.inline_images().is_empty()
+        || !next.inline_images().is_empty()
+    {
         return 0;
     }
     let (verified_bytes, verified_runs, verified_links) =
@@ -1356,13 +1374,14 @@ fn warm_native_masks<'a>(
 
 pub(crate) fn draw(
     canvas: &mut Canvas<WGPURenderer>,
-    system: &TextSystem,
+    mut painter: super::inline_images::InlinePainter<'_>,
     node: &Node,
     layout: &LayoutNode,
     frame: PaintFrame<'_>,
     focused: Option<usize>,
     selection: Range<usize>,
 ) -> Result<(), String> {
+    let system = painter.text;
     let Some(document) = node.styled_text("text") else {
         return Ok(());
     };
@@ -1491,6 +1510,20 @@ pub(crate) fn draw(
             canvas.fill_path(&path, &highlight);
         }
         let link = fragment.link().is_some();
+        if let (Some(range), _) = fragment.source_span()
+            && let Some(image) = document.inline_image_at(range.start)
+        {
+            painter.draw_image(
+                canvas,
+                image,
+                Point {
+                    x,
+                    y: y + fragment.line_baseline().unwrap_or(baseline),
+                },
+                (!spans.is_empty()).then(|| color(theme.text_selection(node))),
+            )?;
+            continue;
+        }
         let mut style = fragment.style();
         let tint = if !layout.enabled {
             theme.disabled_text

@@ -674,6 +674,14 @@ fn text_view_live_markup_has_typed_signatures_and_diagnostics() {
     for (member, signature) in [
         ("to-html", "Strings.to-html(value: styled-text) -> string"),
         (
+            "inline-image",
+            "Strings.inline-image(source: image, description: string, width: length, height: length) -> styled-text",
+        ),
+        (
+            "text-with-alternatives",
+            "Strings.text-with-alternatives(value: styled-text) -> string",
+        ),
+        (
             "from-html-with-lists",
             "Strings.from-html-with-lists(text: string) -> styled-text",
         ),
@@ -716,6 +724,14 @@ fn text_view_live_markup_has_typed_signatures_and_diagnostics() {
     assert!(report.is_empty(), "{report:?}");
     for bad in [
         source.replace("from-html(root.input)", "from-html(true)"),
+        source.replace(
+            "from-html(root.input)",
+            "inline-image(root.input, root.input, 12px, 9px)",
+        ),
+        source.replace(
+            "plain-text(root.rich)",
+            "text-with-alternatives(root.input)",
+        ),
         source.replace("plain-text(root.rich)", "plain-text(root.input)"),
         source.replace("get-formatted-text", "get-text"),
     ] {

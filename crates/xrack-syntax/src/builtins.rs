@@ -2791,6 +2791,7 @@ operations!(StringFunction {
     Split => "split", Join => "join",
     FromMarkdown => "from-markdown", FromHtml => "from-html", PlainText => "plain-text",
     FromMarkdownWithLists => "from-markdown-with-lists", FromHtmlWithLists=>"from-html-with-lists",
+    InlineImage => "inline-image", TextWithAlternatives => "text-with-alternatives",
     ToHtml => "to-html",
     IsInt => "is-int", IsFloat => "is-float", ToInt => "to-int", ToFloat => "to-float",
 });
@@ -2806,6 +2807,7 @@ impl StringFunction {
             Self::FromMarkdown
             | Self::FromHtml
             | Self::FromMarkdownWithLists
+            | Self::InlineImage
             | Self::FromHtmlWithLists => Type::StyledText,
             Self::Trim
             | Self::ReplaceAll
@@ -2813,6 +2815,7 @@ impl StringFunction {
             | Self::Uppercase
             | Self::Join
             | Self::PlainText
+            | Self::TextWithAlternatives
             | Self::ToHtml => Type::String,
             Self::Split => Type::StringList,
             Self::CharacterCount | Self::ToInt => Type::Int,
@@ -8529,6 +8532,26 @@ const STANDARD_FUNCTIONS: &[Function] = &[
         ],
         "string",
         "Concatenates the fields with the separator between them. Bindings update when the fields change.",
+    ),
+    string(
+        StringFunction::InlineImage,
+        &[
+            Parameter::with_type("source: image", &Type::Image),
+            Parameter::with_type("description: string", &Type::String),
+            Parameter::with_type("width: length", &Type::Length),
+            Parameter::with_type("height: length", &Type::Length),
+        ],
+        "styled-text",
+        "Creates one inline image from an application asset. Invalid dimensions or unavailable images use the description as text.",
+    ),
+    string(
+        StringFunction::TextWithAlternatives,
+        &[Parameter::with_type(
+            "value: styled-text",
+            &Type::StyledText,
+        )],
+        "string",
+        "Replaces each inline image with its description for export. Editor offsets still refer to the original string.",
     ),
     string(
         StringFunction::FromMarkdownWithLists,

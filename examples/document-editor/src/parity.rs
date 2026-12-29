@@ -405,6 +405,24 @@ fn formatted_scratchpad_is_a_host_free_two_way_editor_in_both_backends() {
             note
         };
         let source = check(&aot, &live);
+        aot.click("sunrise");
+        live.click("sunrise");
+        let with_image = check(&aot, &live);
+        assert_eq!(with_image.inline_images().len(), 1);
+        let illustration = &with_image.inline_images()[0].image;
+        assert_eq!(
+            illustration.alt(),
+            if locale == "en-US" {
+                "Sunrise on the canal"
+            } else {
+                "运河日出"
+            }
+        );
+        assert_eq!((illustration.width(), illustration.height()), (40., 30.));
+        assert_eq!(illustration.source().size(), [96, 72]);
+        aot.click("undo");
+        live.click("undo");
+        assert_eq!(check(&aot, &live), source);
         assert_eq!(source.links().len(), 1);
         assert_eq!(source.runs()[0].style.font_size.unwrap().pixels(), 26.);
         assert!(

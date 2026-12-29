@@ -215,7 +215,11 @@ impl Renderer {
                 });
                 styled_text::draw(
                     &mut self.canvas,
-                    &self.text,
+                    crate::text::inline_images::InlinePainter {
+                        text: &self.text,
+                        images: &mut self.images,
+                        scale,
+                    },
                     node,
                     layout,
                     frame,

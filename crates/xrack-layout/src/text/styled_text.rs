@@ -1430,6 +1430,21 @@ impl StyledTextLayout {
             if fragment.range.is_empty() {
                 continue;
             }
+            if let Some(image) = document.inline_image_at(fragment.range.start) {
+                // Keep the same bidi prefix as an adjacent text fragment, but
+                // use the object's width instead of the font's U+FFFC glyph.
+                let prefix = if fragment.rtl_mark() {
+                    '\u{200f}'.len_utf8()
+                } else {
+                    0
+                };
+                let line = VisualTextLine::new(&fragment.text(document), [(prefix, image.width())]);
+                let size = line.allocated_bytes();
+                bytes += size;
+                allocated(start + index, size);
+                fragment.visual = Some(Arc::new(line));
+                continue;
+            }
             let cached = spans.as_ref().and_then(|spans| spans.get(fragment));
             let line = cached.unwrap_or_else(|| {
                 let style_key = (fragment.text(document), fragment.style());
@@ -1744,6 +1759,11 @@ impl StyledTextLayout {
             advance(text, TextStyle::default())
         });
         let mut width = |piece: &Piece| {
+            if !piece.range.is_empty()
+                && let Some(image) = document.inline_image_at(piece.range.start)
+            {
+                return image.width();
+            }
             advance(
                 &piece_text(document, &piece.range, piece.rtl_mark),
                 piece.style.clone(),
@@ -2466,6 +2486,8 @@ fn visit_style_spans(
     let links = document.links();
     let mut style_index = styles.partition_point(|run| run.end <= start);
     let mut link_index = links.partition_point(|link| link.end <= start);
+    let images = document.images_in(range.clone());
+    let mut image_index = 0;
     while start < range.end {
         let style_run = styles.get(style_index);
         let link_run = links.get(link_index);
@@ -2479,8 +2501,14 @@ fn visit_style_spans(
             Some(link) => (None, link.start),
             None => (None, range.end),
         };
-        let end = range.end.min(style_end).min(link_end);
+        let image = images.get(image_index);
+        let stop = image.map_or(
+            range.end,
+            |i| if start == i.start { i.end() } else { i.start },
+        );
+        let end = range.end.min(style_end).min(link_end).min(stop);
         visit(start..end, style, link);
+        image_index += usize::from(image.is_some_and(|i| i.end() == end));
         style_index += usize::from(style_run.is_some_and(|run| run.end == end));
         link_index += usize::from(link_run.is_some_and(|link| link.end == end));
         start = end;

@@ -5,6 +5,7 @@ pub(crate) mod cell_glyphs;
 pub(crate) mod color_glyphs;
 pub(crate) mod editor;
 pub(crate) mod glyph_masks;
+pub(crate) mod inline_images;
 #[cfg(target_os = "ios")]
 pub(crate) mod ios_font;
 pub(crate) mod label_glyphs;

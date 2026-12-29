@@ -1294,3 +1294,151 @@ fn structured_lists_import_validates_container_depth_and_external_attributes() {
         .is_none()
     );
 }
+
+#[test]
+fn inline_image_import_waits_for_validation_and_keeps_links_code_and_lists() {
+    let markup = r##"<ol start="3"><li>走 <a href="#bridge"><b><img src="bridge" alt="Bridge &amp; river" width="18px"></b></a> 北</li><li><img src="sun" alt="日" height="27" width="28">东</li></ol>"##;
+    let mut calls = Vec::new();
+    let doc = StyledText::from_html_with_inline_images(markup, |name| {
+        calls.push(name.to_owned());
+        Ok(pixel())
+    })
+    .unwrap();
+    assert_eq!(calls, ["bridge", "sun"]);
+    assert_eq!(doc.text(), "走 \u{fffc} 北\n\u{fffc}东");
+    assert_eq!(doc.inline_images().len(), 2);
+    let first = doc.inline_image_at(4).unwrap();
+    assert_eq!(
+        (first.width(), first.height(), first.alt()),
+        (18., 18., "Bridge & river")
+    );
+    assert_eq!(doc.inline_images()[1].image.height(), 27.);
+    assert_eq!(doc.inline_images()[1].image.width(), 28.);
+    assert_eq!(doc.list_marker_at(0), Some(ListMarker::Numbered(3)));
+    assert_eq!(
+        doc.list_marker_at(doc.text().len()),
+        Some(ListMarker::Numbered(4))
+    );
+    assert_eq!((doc.links()[0].start, doc.links()[0].end), (4, 7));
+    assert!(doc.runs()[0].style.bold);
+    assert_eq!(
+        doc.plain_text_with_alternatives(),
+        "走 Bridge & river 北\n日东"
+    );
+    let external = doc.to_html();
+    assert!(!external.contains("<img"));
+    assert!(!external.contains(INLINE_OBJECT));
+    assert!(external.contains("Bridge &amp; river"));
+    let reread =
+        StyledText::from_clipboard_html(&doc.plain_text_with_alternatives(), &external).unwrap();
+    assert_eq!(reread.text(), doc.plain_text_with_alternatives());
+    assert_eq!(reread.links()[0].href, "#bridge");
+    let md = StyledText::from_markdown_with_inline_images(
+        "- [x] **one** [![leaf](map)](#ref) `two`",
+        |key| {
+            assert_eq!(key, "map");
+            Ok(pixel())
+        },
+    )
+    .unwrap();
+    assert_eq!(md.text(), "one \u{fffc} two");
+    assert_eq!(md.list_marker_at(0), Some(ListMarker::Task(true)));
+    assert_eq!(md.links()[0].end, 7);
+    assert_eq!(md.plain_text_with_alternatives(), "one leaf two");
+    assert!(md.runs().last().unwrap().style.monospace);
+    for bad in [
+        "<script>x</script>",
+        "<b>",
+        "<img src='x' width='50%'>",
+        "<img src='x' height='0'>",
+        "<img src='x' width='NaN'>",
+        "<img src='x' onerror=run>",
+        "<img src='x' alt='&#10;'>",
+        "<img src='x'>\u{301}",
+    ] {
+        let mut resolved = 0;
+        let source = format!("<img src='ok'> {bad}");
+        assert!(
+            StyledText::from_html_with_inline_images(&source, |_| {
+                resolved += 1;
+                Ok(pixel())
+            })
+            .is_err(),
+            "{bad}"
+        );
+        assert_eq!(resolved, 0, "{bad}");
+    }
+    assert!(StyledText::from_html(markup).is_err());
+    assert!(StyledText::from_clipboard_html(doc.text(), markup).is_none());
+}
+
+#[test]
+fn inline_image_offsets_clip_splice_preedit_and_replay_are_grapheme_safe() {
+    let image = InlineImage::new(pixel().into(), "Map <&>", 24.5, 31.25).unwrap();
+    let fragment = StyledText::from_inline_image(image.clone());
+    let start = "A👩‍💻".len();
+    let original = StyledText::from_plain_text("A👩‍💻\r\nشرق");
+    let value = original.with_fragment(start..start, &fragment).unwrap();
+    assert_eq!(value.inline_image_at(start), Some(&image));
+    assert_eq!(value.clipped(start..start + 3), fragment);
+    assert_eq!(
+        value.with_typed_text(start..start + 3, "", None).unwrap(),
+        original
+    );
+    let next = value.with_preedit(0..1, "中").unwrap();
+    assert_eq!(next.inline_image_at(start + 2), Some(&image));
+    assert!(
+        value
+            .with_preedit(start..start + 3, "考")
+            .unwrap()
+            .inline_images()
+            .is_empty()
+    );
+    let styled = value
+        .with_format(
+            0..value.text().len(),
+            RichTextFormat::Toggle(DocumentMark::Bold),
+        )
+        .unwrap();
+    assert!(std::ptr::eq(value.inline_images(), styled.inline_images()));
+    assert_eq!(
+        styled
+            .with_format(0..styled.text().len(), RichTextFormat::Clear)
+            .unwrap(),
+        value
+    );
+    let twice = value
+        .with_fragment(value.text().len()..value.text().len(), &fragment)
+        .unwrap();
+    let normalized = twice.normalized_lines().unwrap();
+    assert_eq!(normalized.inline_images()[1].end(), normalized.text().len());
+    let mut doc = RichDocument::from_styled_text(twice).unwrap();
+    assert_eq!(doc.styled_text().unwrap(), normalized);
+    doc.select_offsets(start + 3, start).unwrap();
+    doc.replace_selection("中").unwrap();
+    assert_eq!(doc.styled_text().unwrap().inline_images().len(), 1);
+    assert!(doc.undo());
+    assert_eq!(doc.styled_text().unwrap(), normalized);
+    assert!(doc.redo());
+    assert_eq!(doc.styled_text().unwrap().inline_images().len(), 1);
+    let record = |start| StyledImage {
+        start,
+        image: image.clone(),
+    };
+    for invalid in [
+        vec![record(0)],
+        vec![record(start + 1)],
+        vec![record(start), record(start)],
+        vec![record(usize::MAX)],
+    ] {
+        assert_eq!(
+            value.with_inline_images(invalid).unwrap_err(),
+            StyledTextError::InvalidImageRange
+        );
+    }
+    assert!(InlineImage::new(crate::Image::Empty, "empty", 12., 12.).is_err());
+    assert!(InlineImage::new(pixel().into(), "x\nx", 12., 12.).is_err());
+    for n in [-1., 0., 4097., f64::INFINITY, f64::NAN] {
+        assert!(InlineImage::new(pixel().into(), "bad", 12., n).is_err());
+    }
+}

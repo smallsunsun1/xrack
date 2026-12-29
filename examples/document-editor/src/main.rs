@@ -299,7 +299,7 @@ fn connect_files(ui: &mut Editor, session: Rc<RefCell<EditorState>>) {
 fn connect_images(ui: &mut Editor, session: Rc<RefCell<EditorState>>) {
     let current = session.clone();
     let weak = ui.as_weak();
-    ui.on_insert_picture(move |path, anchor, caret| {
+    let insert = move |path: String, anchor: i64, caret: i64, inline: bool| {
         let Some(mut ui) = weak.upgrade() else {
             return;
         };
@@ -313,14 +313,31 @@ fn connect_images(ui: &mut Editor, session: Rc<RefCell<EditorState>>) {
                 .unwrap_or_default();
             storage::check_alt(alt)?;
             state.select(anchor, caret)?;
-            state.doc.insert_image_at_selection(picture, alt)?;
+            if inline {
+                let [w, h] = picture.size().map(f64::from);
+                let factor = (96. / w).min(64. / h).min(1.);
+                let image = xrack::InlineImage::new(
+                    picture.into(),
+                    alt,
+                    (w * factor).max(1.),
+                    (h * factor).max(1.),
+                )?;
+                state
+                    .doc
+                    .replace_selection_with_styled_text(&StyledText::from_inline_image(image))?;
+            } else {
+                state.doc.insert_image_at_selection(picture, alt)?;
+            }
             state.publish(&mut ui, SelectionUpdate::ReplaceDocument, "inserted")?;
             Ok(())
         })();
         if let Err(error) = result {
             ui.set_status(error.to_string());
         }
-    });
+    };
+    let block = insert.clone();
+    ui.on_insert_picture(move |path, anchor, caret| block(path, anchor, caret, false));
+    ui.on_insert_inline_picture(move |path, anchor, caret| insert(path, anchor, caret, true));
     let current = session.clone();
     let weak = ui.as_weak();
     ui.on_edit_section(move |row| {
@@ -387,6 +404,9 @@ struct Options {
     /// Edit a formatted note directly in XR, without opening or saving a file.
     #[arg(long,conflicts_with_all=["text_demo","input","export_xrdoc"])]
     rich_demo: bool,
+    /// Import Markdown and HTML images in the text flow, preserving editable lists.
+    #[arg(long,requires="input",conflicts_with_all=["text_demo","rich_demo"])]
+    inline_images: bool,
     /// Render the initial view to a PNG and exit.
     #[arg(long, value_name = "PNG")]
     snapshot: Option<std::path::PathBuf>,
@@ -415,7 +435,7 @@ fn main() -> Result<(), String> {
         return display(RichPad::new(), &args, [1920, 1448]);
     }
     let document = if let Some(path) = &args.input {
-        storage::read(path).map_err(|e| e.to_string())?
+        storage::read_with_options(path, args.inline_images).map_err(|e| e.to_string())?
     } else {
         let initial = StyledText::from_markdown(SAMPLE).map_err(|e| e.to_string())?;
         RichDocument::from_styled_text(initial).map_err(|e| e.to_string())?
@@ -467,6 +487,39 @@ mod tests {
             path.insert(0, index);
             Some(path)
         })
+    }
+
+    #[test]
+    fn inline_image_picker_replaces_a_selection_in_flow_and_undo_restores_it() {
+        let _registration = word_meter::register().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("map.png");
+        image::RgbImage::from_pixel(320, 160, image::Rgb([16, 120, 225]))
+            .save(&path)
+            .unwrap();
+        let save = folder.path().join("copy.xrdoc");
+        let mut app = editor(RichDocument::from_text("left old right")).unwrap();
+        app.invoke_insert_inline_picture(path.to_string_lossy().into_owned(), 8, 5);
+        assert_eq!(
+            app.get_draft(),
+            "left \u{fffc} right",
+            "{}",
+            app.get_status()
+        );
+        let rich = app.get_formatted();
+        assert!(app.get_modified());
+        assert_eq!(rich.plain_text_with_alternatives(), "left map right");
+        let image = rich.inline_image_at(5).unwrap();
+        assert_eq!((image.width(), image.height()), (96., 48.));
+        assert_eq!(app.get_sections().len(), 0);
+        let mut ui = UiDriver::headless(app, Size::new(1040., 820.));
+        ui.click("undo");
+        assert_eq!(ui.component().get_draft(), "left old right");
+        assert!(!ui.component().get_modified());
+        ui.click("redo");
+        assert_eq!(ui.component().get_formatted(), rich);
+        ui.update(|app| app.invoke_save_file_to(save.to_string_lossy().into_owned()));
+        assert_eq!(storage::read(&save).unwrap().styled_text().unwrap(), rich);
     }
 
     #[test]

@@ -605,3 +605,70 @@ fn paragraph_margins_are_typed_and_move_the_second_caret_by_the_collapsed_gap() 
     assert_eq!(document(&p), source);
     p.assert_property("last-box", Demo::get_last_box, start);
 }
+
+#[test]
+fn inline_image_binding_command_selection_and_replacement_match_both_backends() {
+    use xrack_runtime::{Image, Length, LoadedImage};
+    let mut p = make();
+    let make_asset =
+        |red| Image::Loaded(LoadedImage::from_rgba8([1, 1], vec![red, 63, 100, 255]).unwrap());
+    let first = make_asset(255);
+    let second = make_asset(38);
+    p.assert_property("icon", Demo::get_icon, StyledText::from_plain_text("Leaf"));
+    p.set("picture", Value::Image(first.clone()), |ui| {
+        ui.set_picture(first.clone())
+    });
+    let icon = p.aot.component().get_icon();
+    p.assert_property("icon", Demo::get_icon, icon.clone());
+    assert_eq!(icon.inline_image_at(0).unwrap().source(), &first);
+    let source = StyledText::from_plain_text("北X南");
+    p.set("note", source.clone(), |ui| ui.set_note(source.clone()));
+    select(&mut p, 4, 3);
+    let before = p.aot.component().get_measured_height();
+    let left = p.aot.component().get_cursor_box().min().x.0;
+    command(&mut p, "add-icon", |ui| ui.invoke_add_icon());
+    let inserted = document(&p);
+    assert_eq!(inserted.text(), "北\u{fffc}南");
+    assert_eq!(inserted.inline_images()[0].start, 3);
+    p.assert_property(
+        "accessible-copy",
+        Demo::get_accessible_copy,
+        "北Leaf南".into(),
+    );
+    p.assert_property("caret", Demo::get_caret, 6);
+    let after = p.aot.component().get_measured_height();
+    p.assert_property("measured-height", Demo::get_measured_height, after);
+    assert!(after.0 > before.0 + 24.);
+    assert!((p.aot.component().get_cursor_box().min().x.0 - left - 42.).abs() < 0.1);
+    select(&mut p, 3, 6);
+    p.assert_property("slice", Demo::get_slice, icon.clone());
+    p.assert_property(
+        "selected",
+        Demo::get_selected,
+        xrack_runtime::INLINE_OBJECT.into(),
+    );
+    p.set("picture", Value::Image(second.clone()), |ui| {
+        ui.set_picture(second.clone())
+    });
+    p.set("image-width", Length(26.), |ui| {
+        ui.set_image_width(Length(26.))
+    });
+    assert_eq!(document(&p), inserted);
+    command(&mut p, "add-icon", |ui| ui.invoke_add_icon());
+    let replaced = document(&p);
+    assert_eq!(replaced.text(), inserted.text());
+    assert_eq!(replaced.inline_image_at(3).unwrap().source(), &second);
+    assert_eq!(replaced.inline_image_at(3).unwrap().width(), 26.);
+    undo(&mut p);
+    assert_eq!(document(&p), inserted);
+    undo(&mut p);
+    assert_eq!(document(&p), source);
+    p.assert_property("selected", Demo::get_selected, "X".into());
+    redo(&mut p);
+    redo(&mut p);
+    assert_eq!(document(&p), replaced);
+    p.set("image-width", Length(0.), |ui| {
+        ui.set_image_width(Length(0.))
+    });
+    p.assert_property("icon", Demo::get_icon, StyledText::from_plain_text("Leaf"));
+}

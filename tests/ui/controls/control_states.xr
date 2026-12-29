@@ -258,6 +258,11 @@ export component FormattedEditorDemo inherits Window {
     out property <int> depth <- field.list-depth;
     out property <string> marker <- field.list-marker;
     out property <bool> completed <- field.task-checked;
+    in property <image> picture;
+    in property <length> image-width: 42px;
+    out property <styled-text> icon <- Strings.inline-image(root.picture, "Leaf", root.image-width, 56px);
+    out property <string> accessible-copy <- Strings.text-with-alternatives(root.note);
+    public function add-icon() { field.insert-formatted-text(root.icon); }
     out property <styled-text> ordered <- Strings.from-html-with-lists("<ol start='4'><li>Red</li><li>Blue</li></ol>");
     out property <styled-text> tasks <- Strings.from-markdown-with-lists("- [ ] todo\n- [x] done");
     out property <styled-text> chapter: @markdown("# First\n\n### Third");

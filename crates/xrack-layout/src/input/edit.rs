@@ -664,6 +664,7 @@ fn overwrite_end(text: &str, caret: usize, inserted: &str) -> usize {
 pub struct TextEditContext {
     target: Target,
     text: String,
+    image_source: Option<xrack_runtime::StyledText>,
     document: Option<xrack_runtime::StyledText>,
     typing_style: Option<xrack_runtime::TextStyle>,
     selection: Range<usize>,
@@ -698,9 +699,20 @@ impl TextEditContext {
             return None;
         }
         let (target, text, selection, caret) = current(input, scene)?;
+        let node = scene.at_path(&target.path)?;
+        let image_source = if node.kind == xrack_runtime::ItemKind::StyledText {
+            node.styled_text("text")
+        } else {
+            crate::editor_styles(node, &text)
+        }
+        .filter(|v| {
+            !v.inline_images().is_empty() && v.text() == text.as_ref() && !node.is_password()
+        })
+        .cloned();
         Some(Self {
             target: target.clone(),
             text: text.into_owned(),
+            image_source,
             document: scene.at_path(&target.path)?.editable_styled_text().cloned(),
             typing_style: editor.typing_style.clone(),
             selection,
@@ -714,6 +726,15 @@ impl TextEditContext {
 
     pub fn selection(&self) -> &str {
         &self.text[self.selection.clone()]
+    }
+
+    /// Plain clipboard flavor. The original selection remains unchanged
+    /// for asynchronous cut validation, replacement and IME offsets.
+    pub fn clipboard_text(&self) -> String {
+        self.image_source
+            .as_ref()
+            .and_then(|doc| doc.text_with_alternatives(self.selection.clone()))
+            .map_or_else(|| self.selection().to_owned(), |v| v.into_owned())
     }
 
     /// Check the original request and the current policy before consuming

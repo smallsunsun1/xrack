@@ -130,7 +130,9 @@ impl RichDocument {
                 });
             }
         }
-        Ok(StyledText::from_parts(out.text, out.runs, out.links)?.with_paragraphs(paragraphs)?)
+        Ok(StyledText::from_parts(out.text, out.runs, out.links)?
+            .with_paragraphs(paragraphs)?
+            .with_inline_images(out.images)?)
     }
 
     /// Convert an LF-normalized editor byte offset to a grapheme-safe position.

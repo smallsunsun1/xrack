@@ -344,7 +344,7 @@ impl FileDropDelegate {
         };
         let point = view_point(&view, unsafe { session.locationInView(&view) });
         let Some(selection) =
-            self.with_text_source(point, |source| source.context.selection().to_owned())
+            self.with_text_source(point, |source| source.context.clipboard_text())
         else {
             return NSArray::new();
         };

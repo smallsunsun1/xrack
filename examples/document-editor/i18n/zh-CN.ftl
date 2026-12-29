@@ -1,5 +1,6 @@
 show-characters = 显示字符数
 insert-image = 插入图片…
+insert-inline-image = 行内图片…
 image-description = 图片替代文本
 alt-help = 请说明图片传达的信息，方便使用屏幕阅读器的人理解。
 apply = 应用
@@ -104,6 +105,8 @@ pad-right = 右对齐
 pad-inherit-align = 默认对齐
 pad-gap = 段后间距
 pad-list-tools = 列表
+pad-add-picture = 插入日出插图
+pad-picture = 运河日出
 pad-paragraph-tools = 段落
 pad-bullets = 项目符号
 pad-numbers = 编号

@@ -125,7 +125,10 @@ impl StyledText {
                     anchor = true;
                 }
             }
-            write_span(out, &self.text()[part], style);
+            let text = self
+                .inline_image_at(part.start)
+                .map_or(&self.text()[part], |image| image.alt());
+            write_span(out, text, style);
         }
         if anchor {
             out.push_str("</a>");

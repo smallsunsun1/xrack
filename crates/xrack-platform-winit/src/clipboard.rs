@@ -342,7 +342,7 @@ pub(super) fn edit_request(
         }
         Operation::Read
     } else {
-        let plain = context.selection().to_owned();
+        let plain = context.clipboard_text();
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         if let Some(html) = context.selection_html(scene) {
             return Some((Operation::WriteHtml { plain, html }, context));

@@ -164,6 +164,25 @@ pub(super) fn string_function(
 ) -> Result<Value> {
     use xrack_syntax::builtins::StringFunction::*;
     match (kind, inputs) {
+        (
+            InlineImage,
+            [
+                source,
+                Value::String(alt),
+                Value::Length(width),
+                Value::Length(height),
+            ],
+        ) => {
+            let source = source
+                .host_image()
+                .ok_or_else(|| evaluation("expected an inline image source"))?;
+            Ok(Value::StyledText(xrack_runtime::StyledText::image_or_alt(
+                source, alt, *width, *height,
+            )))
+        }
+        (TextWithAlternatives, [Value::StyledText(value)]) => {
+            Ok(Value::String(value.plain_text_with_alternatives()))
+        }
         (FromMarkdown, [Value::String(text)]) => Ok(Value::StyledText(
             xrack_runtime::StyledText::markdown_or_plain(text),
         )),

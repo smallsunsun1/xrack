@@ -10,6 +10,9 @@ use xrack_runtime::{Node, RowKey, StyledLink, StyledRun, StyledText};
 const EDITORS: usize = 16;
 const EDIT_GROUPS: usize = 128;
 const EDIT_BYTES: usize = 1024 * 1024;
+// A single decoded photo can exceed the text budget. Keep a separate
+// ceiling for changed images, without penalizing nearby typing.
+const IMAGE_EDIT_BYTES: usize = 16 * 1024 * 1024;
 const GROUP_INTERVAL: Duration = Duration::from_millis(750);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -160,6 +163,8 @@ struct AnnotationChange {
     runs: RangeChange<StyledRun>,
     links: RangeChange<StyledLink>,
     paragraphs: RangeChange<xrack_runtime::StyledParagraph>,
+    images: RangeChange<xrack_runtime::StyledImage>,
+    image_bytes: usize,
     bytes: usize,
 }
 
@@ -176,7 +181,11 @@ impl AnnotationChange {
         let paragraphs = RangeChange::between(before.paragraphs(), after.paragraphs(), |a, b| {
             aligned(a.start, b.start) && aligned(a.end, b.end) && a.style == b.style
         });
+        let images = RangeChange::between(before.inline_images(), after.inline_images(), |a, b| {
+            aligned(a.start, b.start) && a.image == b.image
+        });
         let bytes = runs.bytes()
+            + images.bytes()
             + paragraphs.bytes()
             + runs
                 .before
@@ -192,10 +201,19 @@ impl AnnotationChange {
                 .chain(links.after.iter())
                 .map(|link| link.href.len())
                 .sum::<usize>();
+        let image_bytes = images
+            .before
+            .iter()
+            .chain(images.after.iter())
+            .fold(0usize, |n, item| {
+                n.saturating_add(item.image.retained_bytes())
+            });
         Self {
             runs,
             links,
             paragraphs,
+            images,
+            image_bytes,
             bytes,
         }
     }
@@ -216,9 +234,15 @@ impl AnnotationChange {
         let paragraphs = self.paragraphs.replay(value.paragraphs(), redo, |p| {
             shift(&mut p.start, &mut p.end)
         })?;
+        let images = self.images.replay(value.inline_images(), redo, |item| {
+            item.start = item.start.checked_add_signed(delta)?;
+            Some(())
+        })?;
         StyledText::from_parts(text, runs, links)
             .ok()?
             .with_paragraphs(paragraphs)
+            .ok()?
+            .with_inline_images(images)
             .ok()
     }
 }
@@ -368,10 +392,17 @@ impl TextHistory {
         }
         self.redo.clear();
         let mut bytes: usize = self.undo.iter().map(Record::bytes).sum();
-        while (self.undo.len() > EDIT_GROUPS || bytes > EDIT_BYTES)
+        let media = |entry: &Record| entry.annotations.as_ref().map_or(0, |a| a.image_bytes);
+        let mut images = self
+            .undo
+            .iter()
+            .map(media)
+            .fold(0usize, usize::saturating_add);
+        while (self.undo.len() > EDIT_GROUPS || bytes > EDIT_BYTES || images > IMAGE_EDIT_BYTES)
             && let Some(oldest) = self.undo.pop_front()
         {
             bytes -= oldest.bytes();
+            images = images.saturating_sub(media(&oldest));
         }
     }
 

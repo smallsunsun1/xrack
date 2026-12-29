@@ -18,15 +18,26 @@ impl RichDocument {
         source: &str,
         resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
     ) -> Result<Self> {
-        Self::parse_markdown(source, resolve, false)
+        Import::parse_markdown(source, false, false)?.finish(resolve)
     }
-
-    fn parse_markdown(
+    /// Import an HTML document or fragment using the same block model and
+    /// resource policy as Markdown. Unsupported markup fails explicitly.
+    pub fn from_html_with_images(
         source: &str,
         resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
-        structured_lists: bool,
     ) -> Result<Self> {
         let mut importer = Import::default();
+        importer.html(source)?;
+        importer.finish(resolve)
+    }
+}
+
+impl Import {
+    fn parse_markdown(source: &str, structured_lists: bool, inline: bool) -> Result<Self> {
+        let mut importer = Import {
+            inline,
+            ..Default::default()
+        };
         importer.text.structured_lists = structured_lists;
         let mut options = Options::ENABLE_STRIKETHROUGH;
         options.set(Options::ENABLE_TASKLISTS, structured_lists);
@@ -47,7 +58,7 @@ impl RichDocument {
                             _ => return Err(Markup("unsupported image description")),
                         }
                     }
-                    importer.image(dest_url.into_string(), alt)?;
+                    importer.image(dest_url.into_string(), alt, [None, None])?;
                 }
                 Event::Start(Tag::HtmlBlock) => {
                     // One raw tag can span several lines and parser events.
@@ -81,26 +92,38 @@ impl RichDocument {
                 }
             }
         }
-        importer.finish(resolve)
-    }
-
-    /// Import an HTML document or fragment using the same block model and
-    /// resource policy as Markdown. Unsupported markup fails explicitly.
-    pub fn from_html_with_images(
-        source: &str,
-        resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
-    ) -> Result<Self> {
-        let mut importer = Import::default();
-        importer.html(source)?;
-        importer.finish(resolve)
+        Ok(importer)
     }
 }
 
 impl StyledText {
+    /// Resolve inline images only after the complete HTML input has passed
+    /// validation. The host applies its own resource policy in the resolver.
+    pub fn from_html_with_inline_images(
+        source: &str,
+        resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
+    ) -> Result<Self> {
+        let mut importer = Import {
+            inline: true,
+            ..Default::default()
+        };
+        importer.text.structured_lists = true;
+        importer.html(source)?;
+        importer.finish_inline(resolve)
+    }
+    /// Markdown with editable lists and application-resolved, in-flow images.
+    pub fn from_markdown_with_inline_images(
+        source: &str,
+        resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
+    ) -> Result<Self> {
+        Import::parse_markdown(source, true, true)?.finish_inline(resolve)
+    }
     /// Preserve list membership and task state. Markers are layout data
     /// and take up no editable bytes.
     pub fn from_markdown_with_lists(source: &str) -> Result<Self> {
-        RichDocument::parse_markdown(source, reject_image, true)?.styled_text()
+        Import::parse_markdown(source, true, false)?
+            .finish(reject_image)?
+            .styled_text()
     }
 
     pub fn from_html_with_lists(source: &str) -> Result<Self> {
@@ -214,10 +237,47 @@ fn reject_image(_: &str) -> std::result::Result<ImageAsset, String> {
 #[derive(Default)]
 struct Import {
     text: Markdown,
+    inline: bool,
+    inline_images: Vec<PendingImage>,
     blocks: Vec<Pending>,
     tags: Vec<Frame>,
     pending_space: bool,
     compact_block: bool,
+}
+
+struct PendingImage {
+    at: usize,
+    source: String,
+    alt: String,
+    size: [Option<f64>; 2],
+}
+
+fn image_dimension(input: &str) -> Result<f64> {
+    let input = input.trim();
+    let value = input
+        .strip_suffix("px")
+        .unwrap_or(input)
+        .parse::<f64>()
+        .ok()
+        .filter(|v| (1.0..=4096.0).contains(v))
+        .ok_or(Markup("unsupported inline image dimension"))?;
+    Ok(value)
+}
+
+impl PendingImage {
+    fn resolved(self, asset: ImageAsset) -> Result<crate::StyledImage> {
+        let [w, h] = asset.size().map(f64::from);
+        let (width, height) = match self.size {
+            [Some(x), Some(y)] => (x, y),
+            [Some(x), None] => (x, x * h / w),
+            [None, Some(y)] => (y * w / h, y),
+            [None, None] => (w, h),
+        };
+        Ok(crate::StyledImage {
+            start: self.at,
+            image: crate::InlineImage::new(asset.into(), self.alt, width, height)?,
+        })
+    }
 }
 
 struct Frame {
@@ -292,16 +352,54 @@ impl Import {
         self.pending_space = false;
     }
 
-    fn image(&mut self, source: String, alt: String) -> Result<()> {
-        if self.text.active_link.is_some() {
-            return Err(Markup("linked images are not supported"));
-        }
+    fn image(&mut self, source: String, alt: String, size: [Option<f64>; 2]) -> Result<()> {
         if source.trim().is_empty() || source.contains(char::is_control) {
             return Err(Markup("invalid image source"));
+        }
+        if self.inline {
+            if !crate::InlineImage::valid_alt(&alt) {
+                return Err(Markup("invalid inline image description"));
+            }
+            self.space();
+            let at = self.text.append_object();
+            self.inline_images.push(PendingImage {
+                at,
+                source,
+                alt,
+                size,
+            });
+            return Ok(());
+        }
+        if self.text.active_link.is_some() {
+            return Err(Markup("linked images are not supported"));
         }
         self.flush();
         self.blocks.push(Pending::Image { source, alt });
         Ok(())
+    }
+
+    fn finish_inline(
+        mut self,
+        mut resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
+    ) -> Result<StyledText> {
+        if !self.tags.is_empty() || !self.text.stack.is_empty() || self.text.active_link.is_some() {
+            return Err(Markup("unclosed element"));
+        }
+        let text = self.text.take_text().unwrap_or_default();
+        if !super::super::styled_text::valid_ranges(
+            text.text(),
+            self.inline_images
+                .iter()
+                .map(|item| (item.at, item.at + crate::INLINE_OBJECT.len())),
+        ) {
+            return Err(Markup("invalid inline image boundary"));
+        }
+        let mut images = Vec::with_capacity(self.inline_images.len());
+        for item in self.inline_images {
+            let asset = resolve(&item.source).map_err(DocumentError::Image)?;
+            images.push(item.resolved(asset)?);
+        }
+        Ok(text.with_inline_images(images)?)
     }
 
     fn finish(
@@ -450,11 +548,20 @@ impl Import {
                 return Ok(());
             }
             "img" => {
+                let dimensions = if self.inline {
+                    [
+                        attr(&tag, b"width")?.map(image_dimension).transpose()?,
+                        attr(&tag, b"height")?.map(image_dimension).transpose()?,
+                    ]
+                } else {
+                    [None, None]
+                };
                 return self.image(
                     attr(&tag, b"src")?
                         .ok_or(Markup("missing image source"))?
                         .to_owned(),
                     attr(&tag, b"alt")?.unwrap_or("").to_owned(),
+                    dimensions,
                 );
             }
             _ => {}

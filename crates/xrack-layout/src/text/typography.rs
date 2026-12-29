@@ -59,6 +59,9 @@ impl InlineLineMetrics {
         measure: &mut impl FnMut(&TextStyle) -> Self,
     ) -> Self {
         let mut line = base;
+        for item in document.images_in(range.clone()) {
+            line.above = line.above.max(item.image.height());
+        }
         let runs = document.runs();
         let first = runs.partition_point(|run| run.end <= range.start);
         for run in runs[first..].iter().take_while(|run| run.start < range.end) {
@@ -242,6 +245,77 @@ mod tests {
                 near(rtl.line_offset(index), right);
             }
         }
+    }
+
+    #[test]
+    fn inline_image_width_height_caret_and_bidi_share_one_geometry() {
+        let value = StyledText::from_html_with_inline_images(
+            "AB<img src='p' width='31' height='42' alt='Leaf'>D",
+            |_| {
+                Ok(xrack_runtime::ImageAsset::Loaded(
+                    xrack_runtime::LoadedImage::from_rgba8([1, 1], vec![255; 4]).unwrap(),
+                ))
+            },
+        )
+        .unwrap();
+        let mut node = Node::new("TextArea", None);
+        node.set_editable_styled_text(value.clone());
+        node.set_property("padding", xrack_runtime::Length(0.).into());
+        node.set_property("wrap", TextWrap::WordWrap.into());
+        let measure = |width: f32| {
+            Cells.measure_editor(
+                &node,
+                EditorMeasure {
+                    value: value.text(),
+                    styles: Some(&value),
+                    bounds: Rect::new(0., 0., width, 200.),
+                    direction: None,
+                    caret: None,
+                    drag_scroll: None,
+                    completion: None,
+                },
+            )
+        };
+        let plan = measure(200.);
+        near(plan.line_baseline(0).unwrap(), 42.);
+        near(plan.content_height(), 48.);
+        near(plan.visual_line(0).unwrap().width(), 46.);
+        let edges = |at| {
+            plan.caret_point(
+                value.text(),
+                TextPosition {
+                    offset: at,
+                    trailing: false,
+                },
+                |_| 0.,
+            )
+            .x
+        };
+        near(edges(5) - edges(2), 31.);
+        for (x, at) in [(14., 2), (39., 5)] {
+            assert_eq!(
+                plan.hit(value.text(), Point { x, y: 3. }, Point::default(), |_| 0.)
+                    .offset,
+                at
+            );
+        }
+        let narrow = measure(35.);
+        assert!(narrow.lines.len() > 1);
+        assert!(narrow.lines.iter().any(|r| r.start <= 2 && 5 <= r.end));
+        let mut label = Node::new("StyledText", None);
+        label.set_property("text", value.clone().into());
+        let whole = Cells
+            .layout_styled_text(&label, Size::new(200., 125.))
+            .unwrap();
+        near(whole.metrics.width, 46.);
+        near(whole.metrics.height, 48.);
+        let object = whole
+            .fragments
+            .iter()
+            .find(|f| f.source_span().0 == Some(2..5))
+            .unwrap();
+        near(object.bounds.width, 31.);
+        near(object.bounds.x, 10.);
     }
 
     #[test]

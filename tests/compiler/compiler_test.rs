@@ -13498,6 +13498,42 @@ fn text_view_accessible_label_requires_a_stable_text_target() {
 }
 
 #[test]
+fn inline_image_values_require_typed_assets_and_dimensions_in_source_and_mlir() {
+    let source = r#"export component FieldNote inherits Window {
+        in property <image> asset;
+        out property <styled-text> icon <- Strings.inline-image(root.asset,"map",24px,16px);
+        out property <string> description <- Strings.text-with-alternatives(root.icon);
+        StyledText { text <- root.icon; }
+    }"#;
+    compile(source, "map.xr").unwrap();
+    let raw = lower(source, "map.xr");
+    for (from, to) in [
+        (r#"value = "inline-image""#, r#"value = "from-html""#),
+        (
+            r#"value = "text-with-alternatives""#,
+            r#"value = "inline-image""#,
+        ),
+        (r#"value = "text-with-alternatives""#, r#"value = "trim""#),
+    ] {
+        let bad = raw.replacen(from, to, 1);
+        assert_ne!(bad, raw);
+        assert!(mlir::process(&bad).is_err(), "{from} -> {to}");
+    }
+    for bad in [
+        source.replace("root.asset,", r#""map.png","#),
+        source.replace("24px,16px", "24,16px"),
+        source.replace("24px,16px", "24px"),
+        source.replace("24px,16px", "24px,34px,12px"),
+        source.replace(
+            "text-with-alternatives(root.icon)",
+            "text-with-alternatives(root.asset)",
+        ),
+    ] {
+        assert!(compile(&bad, "invalid-map.xr").is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn structured_lists_commands_parsers_and_observations_are_typed_in_source_and_mlir() {
     let source = r#"export component Outline inherits Window {
         in-out property <styled-text> content: @markdown("body");

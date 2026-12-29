@@ -84,7 +84,11 @@ impl Renderer {
         let drawn = if matches!(mode, Editor::Area) {
             entry::draw_area(
                 &mut self.canvas,
-                &self.text,
+                crate::text::inline_images::InlinePainter {
+                    text: &self.text,
+                    images: &mut self.images,
+                    scale: frame.scale,
+                },
                 theme,
                 node,
                 area,
