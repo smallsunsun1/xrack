@@ -38,6 +38,9 @@ impl<'a> MemberContext<'a, '_> {
         if let Some(item) = builtins::ItemKind::from_name(kind) {
             use crate::builtin_schema::{ChoiceModel, ItemContext};
             let context = ItemContext {
+                writable_styled_content: matches!(kind, "TextArea" | "TextEdit")
+                    && named_binding(members, "styled-content")
+                        .is_some_and(|binding| binding.two_way),
                 model: if combo.is_some() {
                     ChoiceModel::Records
                 } else {
@@ -48,6 +51,21 @@ impl<'a> MemberContext<'a, '_> {
                 ..ItemContext::default()
             };
             if !context.permits_binding(item, &b.name) {
+                if b.name == "paste-with-formatting" {
+                    return fail(
+                        b.span,
+                        "paste-with-formatting requires a two-way styled-content binding",
+                    );
+                }
+                if context.writable_styled_content {
+                    return fail(
+                        b.span,
+                        format!(
+                            "a two-way styled-content binding owns the text and cannot be combined with `{}`",
+                            b.name
+                        ),
+                    );
+                }
                 if item == builtins::ItemKind::ActionGroup {
                     return fail(
                         b.span,

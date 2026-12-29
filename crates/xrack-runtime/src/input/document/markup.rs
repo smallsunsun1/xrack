@@ -104,6 +104,63 @@ impl StyledText {
     pub fn from_html(source: &str) -> Result<Self> {
         RichDocument::from_html_with_images(source, reject_image)?.styled_text()
     }
+
+    /// Import only annotations from a matching plain/HTML clipboard pair.
+    /// An unsupported fragment, image or non-portable link falls back to
+    /// the host's plain text. No resource is resolved by this path.
+    pub fn from_clipboard_html(plain: &str, html: &str) -> Option<Self> {
+        const LIMIT: usize = 1024 * 1024;
+        if plain.is_empty() || plain.len() > LIMIT || html.len() > LIMIT {
+            return None;
+        }
+        let plain = plain.replace("\r\n", "\n").replace('\r', "\n");
+        if plain.chars().any(|ch| ch.is_control() && ch != '\n') {
+            return None;
+        }
+        let html = match html.split_once("<!--StartFragment-->") {
+            Some((_, body)) => body.split_once("<!--EndFragment-->")?.0,
+            None if html.contains("<!--EndFragment-->") => return None,
+            None => html,
+        };
+        // Keep spaces inside their original links and marks when the
+        // clipboard places white-space rules outside the fragment.
+        let value = Import::fragment(html, HtmlMode::VerbatimClipboard)?;
+        let value = if value.text() == plain {
+            value
+        } else {
+            Import::fragment(html, HtmlMode::Clipboard)?
+        };
+        (value.text() == plain
+            && value
+                .links()
+                .iter()
+                .all(|link| super::export::portable_href(&link.href)))
+        .then_some(value)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HtmlMode {
+    Document,
+    Clipboard,
+    VerbatimClipboard,
+}
+
+impl Import {
+    fn fragment(html: &str, mode: HtmlMode) -> Option<StyledText> {
+        let mut importer = Self::default();
+        importer.tokens(html, mode).ok()?;
+        // A clipboard is a flat fragment. Avoid splitting a long link into
+        // a separate copy of its destination for every line of text.
+        if !importer.blocks.is_empty()
+            || !importer.tags.is_empty()
+            || !importer.text.stack.is_empty()
+            || importer.text.active_link.is_some()
+        {
+            return None;
+        }
+        importer.text.take_text()
+    }
 }
 
 fn reject_image(_: &str) -> std::result::Result<ImageAsset, String> {
@@ -226,11 +283,36 @@ impl Import {
     }
 
     fn html(&mut self, markup: &str) -> Result<()> {
+        self.tokens(markup, HtmlMode::Document)
+    }
+
+    fn tokens(&mut self, markup: &str, mode: HtmlMode) -> Result<()> {
+        let mut paragraph_gap = false;
         for token in Tokenizer::new(markup) {
             match token.map_err(|_| Markup("HTML tokenizer failed"))? {
+                // Qt's selection starts inside a paragraph and can end
+                // inside another. Accept only a matched separator pair.
+                Token::String(value)
+                    if paragraph_gap && string(&value.value)?.trim().is_empty() => {}
+                Token::StartTag(tag) if paragraph_gap && clipboard_paragraph(&tag)? => {
+                    self.text.append("\n", TextStyle::default());
+                    paragraph_gap = false;
+                }
+                _ if paragraph_gap => return Err(Markup("invalid paragraph boundary")),
+                Token::EndTag(tag)
+                    if mode != HtmlMode::Document && self.tags.is_empty() && tag.name == b"p" =>
+                {
+                    self.pending_space = false;
+                    paragraph_gap = true;
+                }
+                Token::StartTag(tag) if mode != HtmlMode::Document && tag.name == b"img" => {
+                    return Err(Markup("image in clipboard fragment"));
+                }
                 Token::StartTag(tag) => self.open(tag)?,
                 Token::EndTag(tag) => self.close(string(&tag.name)?)?,
-                Token::String(value) => self.characters(string(&value.value)?),
+                Token::String(value) => {
+                    self.characters(string(&value.value)?, mode == HtmlMode::VerbatimClipboard)
+                }
                 Token::Comment(_) => {}
                 Token::Doctype(d)
                     if d.name == b"html"
@@ -238,6 +320,9 @@ impl Import {
                         && d.system_identifier.is_none() => {}
                 _ => return Err(Markup("invalid HTML or unsupported declaration")),
             }
+        }
+        if paragraph_gap {
+            return Err(Markup("incomplete paragraph boundary"));
         }
         Ok(())
     }
@@ -248,7 +333,7 @@ impl Import {
         }
     }
 
-    fn characters(&mut self, value: &str) {
+    fn characters(&mut self, value: &str, verbatim: bool) {
         if self
             .tags
             .iter()
@@ -256,7 +341,7 @@ impl Import {
         {
             return;
         }
-        if self.tags.last().is_some_and(|f| f.preserve_spaces) {
+        if verbatim || self.tags.last().is_some_and(|f| f.preserve_spaces) {
             self.text.append(value, self.text.style);
             return;
         }
@@ -398,6 +483,41 @@ impl Import {
     }
 }
 
+// Clipboard paragraph margins are discarded. Only numeric layout values
+// are accepted. Embedded stylesheets, URLs and event attributes stay out.
+fn clipboard_paragraph(tag: &StartTag<()>) -> Result<bool> {
+    if tag.name != b"p"
+        || tag.self_closing
+        || tag.attributes.keys().any(|key| key.as_ref() != b"style")
+    {
+        return Ok(false);
+    }
+    let style = attr(tag, b"style")?.unwrap_or_default();
+    Ok(style
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .all(|declaration| {
+            let Some((key, value)) = declaration.split_once(':') else {
+                return false;
+            };
+            let value = value.trim();
+            matches!(
+                key.trim(),
+                "margin-top"
+                    | "margin-bottom"
+                    | "margin-left"
+                    | "margin-right"
+                    | "text-indent"
+                    | "-qt-block-indent"
+            ) && value
+                .strip_suffix("px")
+                .unwrap_or(value)
+                .parse::<f32>()
+                .is_ok_and(f32::is_finite)
+        }))
+}
+
 // This allowlist maps author formatting to TextStyle. It never evaluates CSS.
 fn inline_style(style: &mut TextStyle, input: &str, preserve_spaces: &mut bool) -> Result<()> {
     for declaration in input.split(';').map(str::trim).filter(|s| !s.is_empty()) {
@@ -407,17 +527,24 @@ fn inline_style(style: &mut TextStyle, input: &str, preserve_spaces: &mut bool) 
         let name = name.trim().to_ascii_lowercase();
         let value = value.trim().to_ascii_lowercase();
         match (name.as_str(), value.as_str()) {
-            ("color", hex) => {
+            ("color" | "background-color", hex) => {
                 let hex = hex
                     .strip_prefix('#')
                     .filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
                     .ok_or(Markup("expected a six-digit RGB color"))?;
                 let rgb = u32::from_str_radix(hex, 16).map_err(|_| Markup("invalid color"))?;
-                style.color = Some(crate::Color((rgb << 8) | 255));
+                let color = Some(crate::Color((rgb << 8) | 255));
+                if name == "color" {
+                    style.color = color;
+                } else {
+                    style.background = color;
+                }
             }
             ("font-weight", "bold" | "700") => style.bold = true,
             ("font-style", "italic") => style.italic = true,
-            ("font-family", "monospace") => style.monospace = true,
+            ("font-family", "monospace" | "'monospace'" | "\"monospace\"") => {
+                style.monospace = true
+            }
             ("white-space", "pre-wrap" | "pre") => *preserve_spaces = true,
             ("text-decoration", v) if !v.is_empty() => {
                 for flag in v.split_ascii_whitespace() {

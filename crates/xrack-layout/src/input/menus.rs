@@ -520,7 +520,9 @@ impl Interaction {
         let (undo, redo) = self
             .editor_history(scene, target, node)
             .filter(|_| writable)
-            .map_or((false, false), |history| history.availability(value));
+            .map_or((false, false), |history| {
+                history.availability(value, node.editable_styled_text())
+            });
         TextCommandAvailability {
             undo,
             redo,

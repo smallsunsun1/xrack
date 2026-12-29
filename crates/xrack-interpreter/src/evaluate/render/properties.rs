@@ -27,7 +27,14 @@ impl Instance {
                 continue;
             }
             if let Some(value) = self.control_value(element, name)? {
-                node.set_property(name, scene_value(value));
+                if name == "styled-content" {
+                    let Value::StyledText(value) = value else {
+                        return Err(evaluation("expected styled editor value"));
+                    };
+                    node.set_editable_styled_text(value);
+                } else {
+                    node.set_property(name, scene_value(value));
+                }
             }
         }
         if matches!(element.visual, Visual::Builtin(ItemKind::StandardButton)) {

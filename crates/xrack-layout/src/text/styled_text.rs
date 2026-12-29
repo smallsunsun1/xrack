@@ -659,6 +659,7 @@ struct RetainedFragment {
     range: Range<u32>,
     link: u32,
     color: Color,
+    background: Color,
     flags: u8,
     width: f32,
 }
@@ -670,6 +671,7 @@ impl RetainedFragment {
                 ..u32::try_from(fragment.range.end).ok()?,
             link: u32::try_from(fragment.link.map_or(0, NonZeroUsize::get)).ok()?,
             color: fragment.color,
+            background: fragment.background,
             flags: fragment.flags,
             width: fragment.bounds.width,
         })
@@ -680,6 +682,7 @@ impl RetainedFragment {
             range: self.range.start as usize..self.range.end as usize,
             link: NonZeroUsize::new(self.link as usize),
             color: self.color,
+            background: self.background,
             flags: self.flags,
             bounds: Rect::new(x, y, self.width, height),
             visual: None,
@@ -939,6 +942,7 @@ pub struct StyledFragment {
     // Store the link index plus one, so None takes no additional space.
     link: Option<NonZeroUsize>,
     color: Color,
+    background: Color,
     flags: u8,
     pub bounds: Rect,
     visual: Option<Arc<VisualTextLine>>,
@@ -1015,6 +1019,7 @@ impl StyledFragment {
     const UNDERLINE: u8 = 1 << 4;
     const COLOR: u8 = 1 << 5;
     const RTL_MARK: u8 = 1 << 6;
+    const BACKGROUND: u8 = 1 << 7;
 
     pub(crate) fn eq_placed(&self, y: f32, other: &Self, other_y: f32) -> bool {
         let mut bounds = self.bounds;
@@ -1025,6 +1030,7 @@ impl StyledFragment {
             && self.range == other.range
             && self.link == other.link
             && self.color == other.color
+            && self.background == other.background
             && self.flags == other.flags
             && (self
                 .visual
@@ -1051,12 +1057,14 @@ impl StyledFragment {
             range,
             link: link.and_then(|index| NonZeroUsize::new(index + 1)),
             color: style.color.unwrap_or_default(),
+            background: style.background.unwrap_or_default(),
             flags: (u8::from(style.bold) * Self::BOLD)
                 | (u8::from(style.italic) * Self::ITALIC)
                 | (u8::from(style.monospace) * Self::MONOSPACE)
                 | (u8::from(style.strikethrough) * Self::STRIKETHROUGH)
                 | (u8::from(style.underline) * Self::UNDERLINE)
                 | (u8::from(style.color.is_some()) * Self::COLOR)
+                | (u8::from(style.background.is_some()) * Self::BACKGROUND)
                 | (u8::from(rtl_mark) * Self::RTL_MARK),
             bounds,
             visual: None,
@@ -1126,6 +1134,7 @@ impl StyledFragment {
             strikethrough: self.flags & Self::STRIKETHROUGH != 0,
             underline: self.flags & Self::UNDERLINE != 0,
             color: (self.flags & Self::COLOR != 0).then_some(self.color),
+            background: (self.flags & Self::BACKGROUND != 0).then_some(self.background),
         }
     }
 
@@ -3229,7 +3238,7 @@ mod tests {
 
     #[test]
     fn fragment_metadata_preserves_every_style_flag_and_first_link() {
-        for flags in 0..64 {
+        for flags in 0..128 {
             let style = TextStyle {
                 bold: flags & 1 != 0,
                 italic: flags & 2 != 0,
@@ -3237,6 +3246,7 @@ mod tests {
                 strikethrough: flags & 8 != 0,
                 underline: flags & 16 != 0,
                 color: (flags & 32 != 0).then_some(Color(0)),
+                background: (flags & 64 != 0).then_some(Color(0x5cb3caff)),
             };
             for rtl in [false, true] {
                 let fragment = StyledFragment::from_piece(

@@ -1,4 +1,6 @@
+use super::rich_edit::{EditRequest, deliver_edit};
 use super::*;
+use xrack_runtime::StyledText;
 
 impl Interaction {
     pub fn sync_editor(&mut self, scene: &Node) {
@@ -66,8 +68,10 @@ impl Interaction {
             if (is_text_input(node.kind) || combo_editable(node))
                 && let Some(target) = &self.focused
                 && let Some(history) = self.history.get_mut(&EditorKey::new(scene, target))
+                && history.observe_content(text_input_value(node), node.editable_styled_text())
+                && let Some(editor) = &mut self.editor
             {
-                history.observe(text_input_value(node));
+                editor.typing_style = None;
             }
         } else {
             self.persistent_editor = None;
@@ -205,8 +209,8 @@ impl Interaction {
         source: EditSource,
         now: Instant,
     ) -> bool {
-        self.apply_text_edit(scene, action, source, now, |target, text| {
-            component.edit_at(scene, &target.path, text)
+        self.apply_text_edit(scene, action, source, now, |target, text, document| {
+            deliver_edit(component, scene, target, text, document)
         })
     }
 
@@ -230,10 +234,12 @@ impl Interaction {
         self.apply_text_edit_at(
             scene,
             target,
-            EditAction::ReplaceAll(value),
-            EditSource::Atomic,
-            Instant::now(),
-            |target, text| component.edit_at(scene, &target.path, text),
+            EditRequest::plain(
+                EditAction::ReplaceAll(value),
+                EditSource::Atomic,
+                Instant::now(),
+            ),
+            |target, text, document| deliver_edit(component, scene, target, text, document),
         )
     }
 
@@ -243,12 +249,17 @@ impl Interaction {
         action: EditAction<'_>,
         source: EditSource,
         now: Instant,
-        commit: impl FnOnce(&Target, String) -> bool,
+        commit: impl FnOnce(&Target, String, Option<&StyledText>) -> bool,
     ) -> bool {
         let Some(target) = self.focused.clone() else {
             return false;
         };
-        self.apply_text_edit_at(scene, &target, action, source, now, commit)
+        self.apply_text_edit_at(
+            scene,
+            &target,
+            EditRequest::plain(action, source, now),
+            commit,
+        )
     }
 
     #[doc(hidden)]
@@ -279,10 +290,8 @@ impl Interaction {
         let changed = self.apply_text_edit_at(
             scene,
             &target,
-            action,
-            EditSource::Atomic,
-            now,
-            |target, text| component.edit_at(scene, &target.path, text),
+            EditRequest::plain(action, EditSource::Atomic, now),
+            |target, text, document| deliver_edit(component, scene, target, text, document),
         );
         if changed && !focused {
             handle.discard_editor_changes();
@@ -290,17 +299,18 @@ impl Interaction {
         changed.then_some(target)
     }
 
-    fn apply_text_edit_at(
+    pub(super) fn apply_text_edit_at(
         &mut self,
         scene: &Node,
         target: &Target,
-        action: EditAction<'_>,
-        source: EditSource,
-        now: Instant,
-        commit: impl FnOnce(&Target, String) -> bool,
+        request: EditRequest<'_>,
+        commit: impl FnOnce(&Target, String, Option<&StyledText>) -> bool,
     ) -> bool {
+        let (action, source, now) = (request.action, request.source, request.now);
         let Some(node) = scene.interactive_at_path(&target.path).filter(|node| {
-            self.is_text_editor(node, target) && scene.row_key_at(&target.path) == target.row_key
+            self.is_text_editor(node, target)
+                && scene.row_key_at(&target.path) == target.row_key
+                && target.document_revision == node.text_document_revision()
         }) else {
             return false;
         };
@@ -380,7 +390,18 @@ impl Interaction {
             );
             edit = edit.replace_text(text, formatted.text);
         }
-        if edit.text == text {
+        let document = node.editable_styled_text();
+        let updated = match document {
+            Some(value) => match request.updated_document(value, &edit, editor) {
+                Some(value) => Some(value),
+                None => {
+                    *editor = previous;
+                    return false;
+                }
+            },
+            None => None,
+        };
+        if edit.text == text && document == updated.as_ref() {
             if explicit {
                 *editor = previous;
             } else if active {
@@ -389,7 +410,8 @@ impl Interaction {
             return false;
         }
         if draft.is_none()
-            && (!node.allows_text_edit(&edit.text) || !commit(target, edit.text.clone()))
+            && (!node.allows_text_edit(&edit.text)
+                || !commit(target, edit.text.clone(), updated.as_ref()))
         {
             *editor = previous;
             if !explicit {
@@ -431,8 +453,8 @@ impl Interaction {
             draft.history.push(next, record, group, now);
         } else {
             let history = self.history.entry(EditorKey::new(scene, target));
-            history.observe(text);
-            history.push(next, record, group, now);
+            history.observe_content(text, document);
+            history.push_content(next, record, group, now, updated.as_ref());
         }
         true
     }
@@ -459,7 +481,7 @@ impl Interaction {
             EditAction::ReplaceAll(""),
             EditSource::Atomic,
             now,
-            |target, _| component.control_at(scene, &target.path, ControlAction::ClearSearch),
+            |target, _, _| component.control_at(scene, &target.path, ControlAction::ClearSearch),
         )
     }
 
@@ -492,7 +514,7 @@ impl Interaction {
                 EditAction::ReplaceAll(value),
                 EditSource::Atomic,
                 now,
-                |target, _| component.control_at(scene, &target.path, action),
+                |target, _, _| component.control_at(scene, &target.path, action),
             )
         };
         self.dismiss_choice();
@@ -556,11 +578,16 @@ impl Interaction {
         let Some(history) = self.history.get_mut(&EditorKey::new(scene, target)) else {
             return false;
         };
-        history.observe(text);
+        let document = node.editable_styled_text();
+        history.observe_content(text, document);
         let Some((next, selection)) = history.replay(redo) else {
             return false;
         };
-        if !node.allows_text_edit(&next) || !component.edit_at(scene, &target.path, next.clone()) {
+        let restored = history.replay_document(&next, redo);
+        if !node.allows_text_edit(&next)
+            || document.is_some() != restored.is_some()
+            || !deliver_edit(component, scene, target, next.clone(), restored.as_ref())
+        {
             return false;
         }
         self.editor
@@ -573,7 +600,7 @@ impl Interaction {
             self.search_query = (!next.is_empty()).then(|| next.clone());
             Self::clear_choice(&mut self.choice);
         }
-        history.commit_replay(next, redo);
+        history.commit_replay_content(next, redo, restored);
         self.painted_combo_completion = None;
         self.dismissed_combo_draft = None;
         true

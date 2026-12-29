@@ -134,12 +134,16 @@ impl<'a> Generator<'a> {
         } else {
             TokenStream::new()
         };
-        let text = self.row_binding_or(
-            element,
-            if editor { "styled-content" } else { "text" },
-            quote!(::xrack_runtime::StyledText::default()),
-            &projection,
-        )?;
+        let text = if control_link(element, "styled-content").is_some() {
+            self.control_value(element, "styled-content", Type::StyledText)?
+        } else {
+            self.row_binding_or(
+                element,
+                if editor { "styled-content" } else { "text" },
+                quote!(::xrack_runtime::StyledText::default()),
+                &projection,
+            )?
+        };
         let href = if context.repeat_parameters {
             quote!(|| __xr_href.to_owned())
         } else {

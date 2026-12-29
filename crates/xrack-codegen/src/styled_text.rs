@@ -13,13 +13,15 @@ pub(crate) fn declaration(name: &Ident, text: &StyledText, shared: &TokenStream)
         let monospace = style.monospace;
         let strikethrough = style.strikethrough;
         let underline = style.underline;
-        let color = match style.color {
+        let tint = |value: Option<xrack_runtime::Color>| match value {
             Some(color) => {
                 let rgba = color.0;
                 quote!(::core::option::Option::Some(::xrack_runtime::Color(#rgba)))
             }
             None => quote!(::core::option::Option::None),
         };
+        let color = tint(style.color);
+        let background = tint(style.background);
         quote! {
             ::xrack_runtime::StyledRun {
                 start: #start,
@@ -31,6 +33,7 @@ pub(crate) fn declaration(name: &Ident, text: &StyledText, shared: &TokenStream)
                     strikethrough: #strikethrough,
                     underline: #underline,
                     color: #color,
+                    background: #background,
                 },
             }
         }

@@ -1,0 +1,351 @@
+//! Apply formatting, typing and clipboard fragments to the same editor history.
+use super::*;
+use crate::edit::AppliedEdit;
+use xrack_runtime::{RichTextCommand, RichTextFormat, RoutedEvent, StyledText};
+
+pub(super) struct EditRequest<'a> {
+    pub action: EditAction<'a>,
+    pub source: EditSource,
+    pub now: Instant,
+    fragment: Option<&'a StyledText>,
+}
+
+impl<'a> EditRequest<'a> {
+    pub fn plain(action: EditAction<'a>, source: EditSource, now: Instant) -> Self {
+        Self {
+            action,
+            source,
+            now,
+            fragment: None,
+        }
+    }
+
+    pub fn updated_document(
+        &self,
+        document: &StyledText,
+        edit: &AppliedEdit,
+        editor: &mut TextEdit,
+    ) -> Option<StyledText> {
+        let range = edit.start..edit.start + edit.removed.len();
+        let updated = if let Some(fragment) = self.fragment {
+            editor.typing_style = None;
+            // Never use style offsets from a string altered by filtering.
+            if fragment.text() != edit.inserted {
+                return None;
+            }
+            document.with_fragment(range, fragment)
+        } else if self.source == EditSource::Paste {
+            document.with_plain_paste(range, &edit.inserted, editor.typing_style)
+        } else {
+            if !matches!(self.action, EditAction::Insert(_)) {
+                editor.typing_style = None;
+            }
+            document.with_typed_text(range, &edit.inserted, editor.typing_style)
+        }
+        .ok()?;
+        (updated.text() == edit.text).then_some(updated)
+    }
+}
+
+pub(super) fn deliver_edit(
+    component: &mut impl Component,
+    scene: &Node,
+    target: &Target,
+    text: String,
+    document: Option<&StyledText>,
+) -> bool {
+    if let Some(document) = document {
+        RoutedEvent::EditStyled(document).deliver_input(component, scene, &target.path)
+    } else {
+        component.edit_at(scene, &target.path, text)
+    }
+}
+
+impl Interaction {
+    pub(crate) fn apply_rich_text_command(
+        &mut self,
+        component: &mut impl Component,
+        scene: &Node,
+        layout: &LayoutNode,
+        focus: &xrack_runtime::FocusTarget,
+        command: RichTextCommand,
+        now: Instant,
+    ) -> bool {
+        let Some(handle) = focus.resolve() else {
+            return false;
+        };
+        let modal = self.active_dialog(layout).unwrap_or_default();
+        let Some(target) = crate::focus_scope::handle_target(scene, layout, modal, &handle, true)
+        else {
+            return false;
+        };
+        if self.focused.as_ref() != Some(&target)
+            || self.editor.as_ref().is_some_and(TextEdit::is_composing)
+        {
+            return false;
+        }
+        self.sync_editor(scene);
+        match command {
+            RichTextCommand::Insert(fragment) => {
+                self.insert_formatted_text(component, scene, &fragment, now)
+            }
+            RichTextCommand::Format(format) => {
+                self.format_selection(component, scene, &target, format, now)
+            }
+        }
+    }
+
+    /// Replace the focused selection as a single atomic edit. Callers receiving
+    /// asynchronous clipboard data must first revalidate their TextEditContext.
+    #[doc(hidden)]
+    pub fn insert_formatted_text(
+        &mut self,
+        component: &mut impl Component,
+        scene: &Node,
+        fragment: &StyledText,
+        now: Instant,
+    ) -> bool {
+        let Some(target) = self.focused.clone() else {
+            return false;
+        };
+        if self.editor.as_ref().is_none_or(TextEdit::is_composing)
+            || target
+                .node_in(scene)
+                .and_then(Node::editable_styled_text)
+                .is_none()
+        {
+            return false;
+        }
+        let Ok(fragment) = fragment.normalized_lines() else {
+            return false;
+        };
+        let request = EditRequest {
+            action: EditAction::Insert(fragment.text()),
+            source: EditSource::Atomic,
+            now,
+            fragment: Some(&fragment),
+        };
+        self.apply_text_edit_at(scene, &target, request, |target, text, document| {
+            deliver_edit(component, scene, target, text, document)
+        })
+    }
+
+    fn format_selection(
+        &mut self,
+        component: &mut impl Component,
+        scene: &Node,
+        target: &Target,
+        format: RichTextFormat,
+        now: Instant,
+    ) -> bool {
+        let Some(node) = target.node_in(scene).filter(|node| {
+            !node.text_read_only() && node.text_document_revision() == target.document_revision
+        }) else {
+            return false;
+        };
+        let Some(document) = node.editable_styled_text() else {
+            return false;
+        };
+        let Some(editor) = self.editor.as_mut() else {
+            return false;
+        };
+        let text = document.text();
+        let selection = editor.selection(text);
+        let history = self.history.entry(EditorKey::new(scene, target));
+        history.observe_content(text, Some(document));
+        if selection.is_empty() {
+            let Ok(inherited) = document.typing_style_at(selection.start) else {
+                return false;
+            };
+            let current = editor.typing_style.unwrap_or(inherited);
+            let updated = format.change_typing_style(current);
+            if updated == current {
+                return false;
+            }
+            editor.typing_style = (updated != inherited).then_some(updated);
+            history.break_group();
+            return true;
+        }
+        let Ok(updated) = document.with_format(selection, format) else {
+            return false;
+        };
+        if updated == *document
+            || !RoutedEvent::EditStyled(&updated).deliver_input(component, scene, &target.path)
+        {
+            return false;
+        }
+        let state = editor.selection_state(text);
+        let (next, record) = Record::new(
+            AppliedEdit {
+                text: text.into(),
+                start: 0,
+                removed: String::new(),
+                inserted: String::new(),
+            },
+            state,
+            state,
+        );
+        history.push_content(next, record, Group::Atomic, now, Some(&updated));
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use xrack_runtime::{DocumentMark, InputRoute, StyledRun, TextStyle};
+    struct Note(StyledText);
+    impl Component for Note {
+        fn render(&self) -> Node {
+            let mut node = Node::new("TextArea", None);
+            node.set_editable_styled_text(self.0.clone());
+            node
+        }
+        fn dispatch(&mut self, _: &str, _: &str) -> bool {
+            false
+        }
+        fn route_input(&mut self, scene: &Node, _: &[usize], input: InputRoute<'_>) -> bool {
+            let Some(value) = input.event().styled_update(scene, &self.0, 0) else {
+                return false;
+            };
+            self.0 = value;
+            true
+        }
+    }
+    fn focus(note: &Note) -> (Interaction, Target) {
+        let scene = note.render();
+        let target = Target::from_node(vec![], &scene, true, None);
+        let mut input = Interaction::default();
+        input.focused = Some(target.clone());
+        input.sync_editor(&scene);
+        (input, target)
+    }
+    fn type_word(input: &mut Interaction, ui: &mut Note, value: &str) {
+        let now = Instant::now();
+        for letter in value.chars() {
+            let scene = ui.render();
+            input.sync_editor(&scene);
+            assert!(input.edit_text(
+                ui,
+                &scene,
+                EditAction::Insert(&letter.to_string()),
+                EditSource::Keyboard,
+                now
+            ));
+        }
+    }
+    fn replay(input: &mut Interaction, ui: &mut Note, redo: bool) {
+        let scene = ui.render();
+        assert!(input.replay_text_edit(ui, &scene, redo));
+    }
+
+    #[test]
+    fn formatted_small_edits_to_many_ranges_keep_undo_within_the_history_limit() {
+        let count = 24576;
+        let runs = (0..count)
+            .map(|start| StyledRun {
+                start,
+                end: start + 1,
+                style: TextStyle {
+                    bold: start % 2 == 0,
+                    italic: start % 2 != 0,
+                    ..Default::default()
+                },
+            })
+            .collect();
+        let initial = StyledText::from_runs("X".repeat(count), runs).unwrap();
+        let mut ui = Note(initial.clone());
+        let (mut input, _) = focus(&ui);
+        input.editor.as_mut().unwrap().place_caret(
+            ui.0.text(),
+            TextPosition {
+                offset: 2,
+                trailing: false,
+            },
+            false,
+        );
+        type_word(&mut input, &mut ui, "ABC");
+        let after = ui.0.clone();
+        assert_eq!(after.runs().len(), count);
+        replay(&mut input, &mut ui, false);
+        assert_eq!(ui.0, initial);
+        replay(&mut input, &mut ui, true);
+        assert_eq!(ui.0, after);
+    }
+
+    #[test]
+    fn formatted_pending_marks_apply_to_preedit_grouped_typing_and_history() {
+        let initial = StyledText::from_plain_text("");
+        let mut ui = Note(initial.clone());
+        let (mut input, target) = focus(&ui);
+        let scene = ui.render();
+        assert!(input.format_selection(
+            &mut ui,
+            &scene,
+            &target,
+            RichTextFormat::Toggle(DocumentMark::Bold),
+            Instant::now()
+        ));
+        let edit = input.editor.as_mut().unwrap();
+        edit.set_preedit("拼音".to_owned(), Some((3, 3)));
+        let projected = crate::display_text(&scene, "", Some(edit), true);
+        assert_eq!(projected.value(), "拼音");
+        assert!(projected.styles.as_ref().unwrap().runs()[0].style.bold);
+        assert_eq!(ui.0, initial);
+        edit.set_preedit(String::new(), None);
+        type_word(&mut input, &mut ui, "北e\u{301}");
+        assert_eq!(ui.0.runs()[0].end, ui.0.text().len());
+        replay(&mut input, &mut ui, false);
+        assert_eq!(ui.0, initial);
+        assert!(input.editor.as_ref().unwrap().typing_style.unwrap().bold);
+        replay(&mut input, &mut ui, true);
+        assert!(ui.0.runs()[0].style.bold);
+    }
+
+    #[test]
+    fn formatted_undo_rebases_links_after_insert_delete_overwrite_and_combining_marks() {
+        let source =
+            StyledText::from_html(r##"<a href="#a">a</a> <b>B</b> <a href="#c">C</a>"##).unwrap();
+        let mut ui = Note(source.clone());
+        let (mut input, _) = focus(&ui);
+        input.editor.as_mut().unwrap().place_caret(
+            ui.0.text(),
+            TextPosition {
+                offset: 1,
+                trailing: true,
+            },
+            false,
+        );
+        type_word(&mut input, &mut ui, "\u{301}江");
+        let typed = ui.0.clone();
+        assert_eq!(typed.links()[0].end, "a\u{301}".len());
+        assert_eq!(typed.links()[1].start, typed.text().len() - 1);
+        let mut scene = ui.render();
+        scene.set_property("overwrite-mode", true.into());
+        assert!(input.edit_text(
+            &mut ui,
+            &scene,
+            EditAction::Insert("新"),
+            EditSource::Keyboard,
+            Instant::now()
+        ));
+        let overwritten = ui.0.clone();
+        let scene = ui.render();
+        assert!(input.edit_text(
+            &mut ui,
+            &scene,
+            EditAction::Backspace,
+            EditSource::Keyboard,
+            Instant::now()
+        ));
+        let deleted = ui.0.clone();
+        for expected in [&overwritten, &typed, &source] {
+            replay(&mut input, &mut ui, false);
+            assert_eq!(&ui.0, expected);
+        }
+        for expected in [&typed, &overwritten, &deleted] {
+            replay(&mut input, &mut ui, true);
+            assert_eq!(&ui.0, expected);
+        }
+    }
+}

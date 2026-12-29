@@ -71,7 +71,7 @@ impl StyledEditor<'_> {
     }
 
     /// One logical run may occupy disjoint visual intervals in a bidi line.
-    fn fragments(&self, line: &Range<usize>, visual: &VisualTextLine) -> Vec<Fragment> {
+    pub(crate) fn fragments(&self, line: &Range<usize>, visual: &VisualTextLine) -> Vec<Fragment> {
         let cells = visual.graphemes();
         let mut result = Vec::new();
         for (range, style, link) in self.segments(line.clone()) {
@@ -90,6 +90,7 @@ impl StyledEditor<'_> {
                 result.push(Fragment {
                     range: cells[first].bytes.start..last.bytes.end,
                     x: cells[first].leading.min(last.trailing),
+                    width: (cells[first].leading - last.trailing).abs(),
                     style,
                     link,
                 });
@@ -102,11 +103,11 @@ impl StyledEditor<'_> {
         &self,
         canvas: &mut Canvas<WGPURenderer>,
         line: &Range<usize>,
-        visual: &VisualTextLine,
+        fragments: &[Fragment],
         ink: LineInk<'_>,
     ) -> Result<(), ErrorKind> {
         let text = &self.styles.text()[line.clone()];
-        for part in self.fragments(line, visual) {
+        for part in fragments {
             let tint = part
                 .style
                 .color
@@ -140,11 +141,21 @@ impl StyledEditor<'_> {
     }
 }
 
-struct Fragment {
+pub(crate) struct Fragment {
     range: Range<usize>,
     x: f32,
+    width: f32,
     style: TextStyle,
     link: bool,
+}
+
+impl Fragment {
+    pub(crate) fn highlight(&self, x: f32, y: f32, height: f32) -> Option<(Rect, Color)> {
+        Some((
+            Rect::new(x + self.x, y, self.width, height),
+            crate::color(self.style.background?),
+        ))
+    }
 }
 pub(crate) struct LineInk<'a> {
     pub clip: Rect,

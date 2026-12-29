@@ -128,9 +128,10 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
                 *clipboard = context.selection().to_owned();
                 true
             }
-            TextCommand::Paste if !clipboard.is_empty() => {
-                self.edit_focused(EditAction::Insert(clipboard))
-            }
+            TextCommand::Paste if !clipboard.is_empty() => self.edit_focused_from(
+                EditAction::Insert(clipboard),
+                xrack_layout::EditSource::Paste,
+            ),
             _ => false,
         }
     }

@@ -8,6 +8,7 @@ use xrack_runtime::{
 #[derive(Clone, Debug, Default)]
 pub struct TextEdit {
     caret: usize,
+    pub(crate) typing_style: Option<xrack_runtime::TextStyle>,
     anchor: usize,
     trailing: bool,
     preferred_x: Option<f32>,
@@ -199,6 +200,7 @@ impl AppliedEdit {
 pub(crate) struct SelectionState {
     caret: TextPosition,
     anchor: usize,
+    typing_style: Option<xrack_runtime::TextStyle>,
 }
 
 impl SelectionState {
@@ -253,6 +255,7 @@ impl TextEdit {
     }
 
     pub fn place_caret(&mut self, text: &str, position: TextPosition, selecting: bool) {
+        self.typing_style = None;
         self.set_preedit(String::new(), None);
         self.selection_drag = None;
         self.caret = boundary(text, position.offset);
@@ -382,11 +385,13 @@ impl TextEdit {
         SelectionState {
             caret: self.position(text),
             anchor: self.anchor(text),
+            typing_style: self.typing_style,
         }
     }
 
     pub(crate) fn restore_selection(&mut self, text: &str, state: SelectionState) {
         self.set_selection(text, state.anchor, state.caret);
+        self.typing_style = state.typing_style;
     }
 
     pub fn set_preedit(&mut self, value: String, cursor: Option<(usize, usize)>) {
@@ -519,6 +524,7 @@ impl TextEdit {
                 .map_or(text.len(), |word| boundary_after(text, word.end))
         };
         let mut move_caret = |next: usize, selecting: bool| {
+            self.typing_style = None;
             self.caret = next;
             if !selecting {
                 self.anchor = next;
@@ -560,6 +566,7 @@ impl TextEdit {
                 return None;
             }
             EditAction::SelectAll => {
+                self.typing_style = None;
                 self.anchor = 0;
                 self.caret = text.len();
                 return None;
@@ -657,9 +664,12 @@ fn overwrite_end(text: &str, caret: usize, inserted: &str) -> usize {
 pub struct TextEditContext {
     target: Target,
     text: String,
+    document: Option<xrack_runtime::StyledText>,
+    typing_style: Option<xrack_runtime::TextStyle>,
     selection: Range<usize>,
     caret: TextPosition,
     password: bool,
+    formatted_paste: bool,
 }
 
 impl TextEditContext {
@@ -691,14 +701,33 @@ impl TextEditContext {
         Some(Self {
             target: target.clone(),
             text: text.into_owned(),
+            document: scene.at_path(&target.path)?.editable_styled_text().cloned(),
+            typing_style: editor.typing_style,
             selection,
             caret,
             password: scene.at_path(&target.path)?.is_password(),
+            formatted_paste: scene
+                .at_path(&target.path)?
+                .boolean("paste-with-formatting", false),
         })
     }
 
     pub fn selection(&self) -> &str {
         &self.text[self.selection.clone()]
+    }
+
+    /// Check the original request and the current policy before consuming
+    /// any optional clipboard representation.
+    pub fn wants_formatted_paste(&self, scene: &Node) -> bool {
+        self.formatted_paste
+            && self.document.is_some()
+            && !self.password
+            && self.target.node_in(scene).is_some_and(|node| {
+                !node.text_read_only()
+                    && node.boolean("paste-with-formatting", false)
+                    && node.text_document_revision() == self.target.document_revision
+                    && node.editable_styled_text() == self.document.as_ref()
+            })
     }
 
     /// Optional HTML for an outgoing clipboard operation. Keep plain text
@@ -710,6 +739,7 @@ impl TextEditContext {
         let node = self.target.node_in(scene)?;
         if node.is_password()
             || !node.boolean("copy-with-formatting", false)
+            || node.editable_styled_text() != self.document.as_ref()
             || self.target.document_revision != node.text_document_revision()
             || xrack_runtime::text_input_value(node) != self.text
         {
@@ -736,9 +766,11 @@ impl TextEditContext {
     fn matches(&self, input: &Interaction, scene: &Node) -> bool {
         current(input, scene).is_some_and(|(target, text, selection, caret)| {
             self.target == *target
-                && scene
-                    .at_path(&target.path)
-                    .is_some_and(|node| node.is_password() == self.password)
+                && scene.at_path(&target.path).is_some_and(|node| {
+                    node.is_password() == self.password
+                        && node.editable_styled_text() == self.document.as_ref()
+                })
+                && self.typing_style == input.editor.as_ref().and_then(|edit| edit.typing_style)
                 && self.text == text
                 && self.selection == selection
                 && self.caret == caret

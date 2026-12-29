@@ -328,10 +328,11 @@ pub(crate) fn publish(
         } else {
             crate::editor_styles(node, text_input_value(node))
         };
+        let editor = input.displayed_editor(node, path);
         let selection = doc
-            .zip(input.displayed_editor(node, path))
+            .zip(editor)
             .map(|(doc, edit)| (doc, edit.selection(doc.text())));
-        view.publish_formatting(selection);
+        view.publish_formatting_with_typing(selection, editor.and_then(|edit| edit.typing_style));
     }
     if view.observes(text_query::LINKS) {
         let document = node.link_document();

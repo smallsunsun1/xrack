@@ -10,7 +10,9 @@ pub fn editor_styles<'a>(node: &'a Node, text: &str) -> Option<&'a StyledText> {
     let style = node.styled_text("styled-content")?;
     (!node.is_password()
         && style.text() == text
-        && (!style.runs().is_empty() || !style.links().is_empty()))
+        && (!style.runs().is_empty()
+            || !style.links().is_empty()
+            || node.editable_styled_text().is_some()))
     .then_some(style)
 }
 
@@ -52,7 +54,11 @@ pub fn display_text<'a>(
             caret = Some(edit.position(value));
         } else {
             styles = styles
-                .and_then(|style| style.with_preedit(selection.clone(), &edit.preedit).ok())
+                .and_then(|style| {
+                    style
+                        .with_typed_text(selection.clone(), &edit.preedit, edit.typing_style)
+                        .ok()
+                })
                 .map(Cow::Owned);
             if styles.is_none() {
                 content

@@ -1532,6 +1532,18 @@ pub(crate) fn draw_area(
             span.start.saturating_sub(line.start)..span.end.saturating_sub(line.start)
         };
         let selected = visual.selection_spans(local(&display.selection));
+        let fragments = styled
+            .as_ref()
+            .map(|text| text.fragments(line, visual))
+            .unwrap_or_default();
+        if enabled {
+            for (rect, tint) in fragments
+                .iter()
+                .filter_map(|part| part.highlight(x, y, height))
+            {
+                fill_rect(canvas, rect, tint);
+            }
+        }
         if !display.selection.is_empty() {
             for span in &selected {
                 fill_rect(
@@ -1561,7 +1573,7 @@ pub(crate) fn draw_area(
                 .draw(
                     canvas,
                     line,
-                    visual,
+                    &fragments,
                     crate::text::editor::LineInk {
                         clip: area,
                         origin: Point { x, y },

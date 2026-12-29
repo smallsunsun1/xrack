@@ -138,6 +138,75 @@ pub(crate) const TEXT_EDITING: &[BuiltinSignature] = &[
     ),
 ];
 
+pub(crate) const RICH_TEXT_EDITING: &[BuiltinSignature] = &[
+    method!(
+        "toggle-bold",
+        [],
+        None,
+        "Toggle bold on the selection or for future input. Requires a two-way styled-content binding."
+    ),
+    method!(
+        "toggle-italic",
+        [],
+        None,
+        "Toggle italic on the selection or for future input. Requires a two-way styled-content binding."
+    ),
+    method!(
+        "toggle-underline",
+        [],
+        None,
+        "Toggle underline on the selection or for future input. Requires a two-way styled-content binding."
+    ),
+    method!(
+        "toggle-strikethrough",
+        [],
+        None,
+        "Toggle strikethrough on the selection or for future input. Requires a two-way styled-content binding."
+    ),
+    method!(
+        "toggle-monospace",
+        [],
+        None,
+        "Toggle monospace on the selection or for future input. Requires a two-way styled-content binding."
+    ),
+    method!(
+        "set-text-color",
+        ["color: color"],
+        None,
+        "Set the selection or typing foreground. Requires a two-way styled-content binding."
+    ),
+    method!(
+        "reset-text-color",
+        [],
+        None,
+        "Restore the inherited foreground without changing other marks. Requires two-way styled-content."
+    ),
+    method!(
+        "set-text-background",
+        ["color: color"],
+        None,
+        "Highlight the selection or future input. Requires a two-way styled-content binding."
+    ),
+    method!(
+        "reset-text-background",
+        [],
+        None,
+        "Remove inline highlighting without changing the foreground, marks or links. Requires two-way styled-content."
+    ),
+    method!(
+        "clear-formatting",
+        [],
+        None,
+        "Clear explicit inline marks, foreground and highlight while preserving links. Requires two-way styled-content."
+    ),
+    method!(
+        "insert-formatted-text",
+        ["fragment: styled-text"],
+        None,
+        "Replace the selection or insert at the caret in one undoable edit. Requires two-way styled-content."
+    ),
+];
+
 pub(crate) const CLOCK: &[BuiltinSignature] = &[
     method!("start", [], None, "Starts the clock if it is stopped."),
     method!("stop", [], None, "Stops the clock."),
@@ -559,6 +628,7 @@ impl Capability {
             Self::Clickable => CLICKABLE,
             Self::ComboPopup => COMBO_POPUP,
             Self::TextEditing => TEXT_EDITING,
+            Self::RichTextEditing => RICH_TEXT_EDITING,
             Self::SelectableText => &TEXT_EDITING[..5],
             Self::Clock => CLOCK,
             Self::Window => WINDOW,

@@ -165,11 +165,29 @@ impl TextView {
     }
 
     pub fn publish_formatting(&self, selection: Option<(&StyledText, std::ops::Range<usize>)>) {
-        self.marks.set_if_changed(
-            selection.map_or_else(SelectionMarks::default, |(doc, range)| {
+        self.publish_formatting_with_typing(selection, None);
+    }
+
+    pub fn publish_formatting_with_typing(
+        &self,
+        selection: Option<(&StyledText, std::ops::Range<usize>)>,
+        typing: Option<crate::TextStyle>,
+    ) {
+        self.marks.set_if_changed(selection.map_or_else(
+            SelectionMarks::default,
+            |(doc, range)| {
+                if let Some(style) = typing.filter(|_| range.is_empty()) {
+                    return SelectionMarks {
+                        bold: style.bold.into(),
+                        italic: style.italic.into(),
+                        underline: style.underline.into(),
+                        monospace: style.monospace.into(),
+                        strikethrough: style.strikethrough.into(),
+                    };
+                }
                 SelectionMarks::read(doc, range)
-            }),
-        );
+            },
+        ));
     }
 
     pub fn clear(&self) {

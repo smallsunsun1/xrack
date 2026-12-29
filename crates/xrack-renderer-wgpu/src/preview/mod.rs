@@ -1493,7 +1493,7 @@ impl PreviewScene {
             }
             return;
         }
-        self.edit_from(EditAction::Insert(text), EditSource::Atomic);
+        self.edit_from(EditAction::Insert(text), EditSource::Paste);
     }
 
     pub fn replay_edit(&mut self, redo: bool) {
@@ -4841,7 +4841,38 @@ impl PreviewScene {
         self.clipboard_request.take()
     }
 
+    /// Whether a pending paste can also receive HTML from the host.
+    pub fn wants_formatted_paste(&self, id: u64) -> bool {
+        let Some((
+            pending,
+            ClipboardEdit::Text {
+                context,
+                cut: false,
+            },
+        )) = &self.clipboard_edit
+        else {
+            return false;
+        };
+        *pending == id
+            && self.frame.as_ref().is_some_and(|frame| {
+                context.is_current(&self.input, frame.scene())
+                    && context.wants_formatted_paste(frame.scene())
+            })
+    }
+
     pub fn finish_clipboard(&mut self, id: u64, success: bool, text: &str) -> bool {
+        self.finish_clipboard_with_html(id, success, text, None)
+    }
+
+    /// Finish the same request once, using plain text whenever the optional
+    /// HTML is not supported or differs from the clipboard's plain text.
+    pub fn finish_clipboard_with_html(
+        &mut self,
+        id: u64,
+        success: bool,
+        text: &str,
+        html: Option<&str>,
+    ) -> bool {
         let Some((_, edit)) = self.clipboard_edit.take_if(|(pending, _)| *pending == id) else {
             return false;
         };
@@ -4855,6 +4886,21 @@ impl PreviewScene {
         };
         match edit {
             ClipboardEdit::Text { context, cut } if context.is_current(&self.input, scene) => {
+                if !cut
+                    && context.wants_formatted_paste(scene)
+                    && let Some(fragment) = html
+                        .and_then(|html| xrack_runtime::StyledText::from_clipboard_html(text, html))
+                {
+                    let _scroll = self.scroll.enter();
+                    let _focus = self.focus.enter();
+                    self.reveal_editor_caret = true;
+                    return self.input.insert_formatted_text(
+                        &mut self.component,
+                        scene,
+                        &fragment,
+                        Instant::now(),
+                    );
+                }
                 let action = if cut {
                     EditAction::Delete
                 } else if !text.is_empty() {
@@ -4862,7 +4908,14 @@ impl PreviewScene {
                 } else {
                     return false;
                 };
-                self.edit_from(action, EditSource::Atomic);
+                self.edit_from(
+                    action,
+                    if cut {
+                        EditSource::Atomic
+                    } else {
+                        EditSource::Paste
+                    },
+                );
                 true
             }
             ClipboardEdit::Table { destination, apply }

@@ -115,6 +115,7 @@ impl<'a> Generator<'a> {
                                 RoutedEvent::Dispatch(name) => self.__dispatch_delegate_event(scene, path, event, input)
                                     .unwrap_or_else(|| self.__dispatch_path(path, name, input)),
                                 RoutedEvent::Edit(text) => scene.at_path(path).is_some_and(|node| self.__edit_path(path, node, (*text).into(), input)),
+                                RoutedEvent::EditStyled(value) => scene.at_path(path).is_some_and(|node| self.__edit_path(path,node,value.text().into(),input)),
                                 #table_actions
                                 RoutedEvent::Control(action) => self.__dispatch_delegate_event(scene, path, event, input)
                                     .unwrap_or_else(|| scene.at_path(path).is_some_and(|node| self.__control_path(path, node, *action, input))),

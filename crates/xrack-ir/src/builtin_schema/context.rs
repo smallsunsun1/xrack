@@ -20,6 +20,7 @@ pub struct ItemContext {
     pub non_exclusive: bool,
     pub repeated: bool,
     pub effects_allowed: bool,
+    pub writable_styled_content: bool,
 }
 
 impl ItemContext {
@@ -45,6 +46,10 @@ impl ItemContext {
     }
     pub fn permits_binding(self, kind: ItemKind, name: &str) -> bool {
         match (kind, name) {
+            (ItemKind::TextArea | ItemKind::TextEdit, "paste-with-formatting") => {
+                self.writable_styled_content
+            }
+            (ItemKind::TextArea | ItemKind::TextEdit, "text") => !self.writable_styled_content,
             (ItemKind::ButtonGroup, "current-index" | "current-value")
             | (ItemKind::ActionGroup, "current-value") => !self.non_exclusive,
             (_, "current-value") => !self.wheel_without_records(kind),
@@ -62,6 +67,14 @@ impl ItemContext {
         }
     }
     pub fn permits_receiver(self, kind: ItemKind, method: &str) -> bool {
+        if kind.declaration().has(Capability::RichTextEditing)
+            && Capability::RichTextEditing
+                .methods()
+                .iter()
+                .any(|m| m.name == method)
+        {
+            return self.writable_styled_content && !self.repeated;
+        }
         if kind == ItemKind::ButtonGroup && method == "set-check-state" {
             return self.non_exclusive;
         }

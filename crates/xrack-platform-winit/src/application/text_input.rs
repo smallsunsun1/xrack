@@ -454,6 +454,15 @@ impl<C: Component> Application<C> {
     }
 
     pub(crate) fn edit_text_from(&mut self, action: EditAction<'_>, source: EditSource) {
+        self.edit_with_fragment(action, source, None);
+    }
+
+    pub(super) fn edit_with_fragment(
+        &mut self,
+        action: EditAction<'_>,
+        source: EditSource,
+        fragment: Option<&xrack_runtime::StyledText>,
+    ) {
         self.pending_clipboard = None;
         let Some(target) = self.input.focused.clone() else {
             return;
@@ -481,13 +490,23 @@ impl<C: Component> Application<C> {
             && source == EditSource::Ime
             && is_multiline_text_input(node.kind)
             && matches!(action, EditAction::ReplaceAll(_)));
-        if self.input.edit_text(
-            &mut self.component,
-            self.frame.scene(),
-            action,
-            source,
-            Instant::now(),
-        ) {
+        let changed = if let Some(fragment) = fragment {
+            self.input.insert_formatted_text(
+                &mut self.component,
+                self.frame.scene(),
+                fragment,
+                Instant::now(),
+            )
+        } else {
+            self.input.edit_text(
+                &mut self.component,
+                self.frame.scene(),
+                action,
+                source,
+                Instant::now(),
+            )
+        };
+        if changed {
             self.refresh_after_update_with_caret(true, follow_caret);
             if let Some(inspector) = self.component.window_inspector(&self.base_scene)
                 && self.input.focused.as_ref() == Some(&target)

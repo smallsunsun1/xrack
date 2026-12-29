@@ -143,10 +143,24 @@ impl<C: Component> Application<C> {
                     self.refresh_scene();
                 }
             }
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            (ClipboardContext::Paste(context), ClipboardValue::Formatted(fragment))
+                if context.is_current(&self.input, self.frame.scene()) =>
+            {
+                if context.wants_formatted_paste(self.frame.scene()) {
+                    self.edit_with_fragment(
+                        EditAction::Insert(fragment.text()),
+                        EditSource::Atomic,
+                        Some(&fragment),
+                    );
+                } else {
+                    self.edit_text_from(EditAction::Insert(fragment.text()), EditSource::Paste);
+                }
+            }
             (ClipboardContext::Paste(context), ClipboardValue::Text(text))
                 if !text.is_empty() && context.is_current(&self.input, self.frame.scene()) =>
             {
-                self.edit_text_from(EditAction::Insert(&text), EditSource::Atomic);
+                self.edit_text_from(EditAction::Insert(&text), EditSource::Paste);
             }
             (ClipboardContext::Cut(context), ClipboardValue::Written)
                 if context.is_current(&self.input, self.frame.scene()) =>

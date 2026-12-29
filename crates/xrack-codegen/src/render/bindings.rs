@@ -209,6 +209,10 @@ impl<'a> Generator<'a> {
                 continue;
             }
             let value = self.control_value_in(element, property, ty, scope)?;
+            if property == "styled-content" {
+                out.extend(quote!(#name.set_editable_styled_text(#value);));
+                continue;
+            }
             out.extend(quote! {
                 #name.set_property(#property, ::xrack_runtime::Value::from(#value));
             });

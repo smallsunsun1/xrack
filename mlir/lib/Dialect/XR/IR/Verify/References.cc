@@ -137,10 +137,20 @@ static bool validNumericControlValue(ItemKind kind, llvm::StringRef name,
          (name == "lower-value" || name == "upper-value");
 }
 
+static bool hasWritableStyledContent(ElementOp element) {
+  return element &&
+         llvm::any_of(element.getBody().front().getOps<ControlLinkOp>(),
+                      [](ControlLinkOp link) {
+                        return link.getName() == "styled-content";
+                      });
+}
+
 static bool validControlAlias(ElementOp element, llvm::StringRef name, Type type) {
   if (!element || !staticPropertyOwner(element))
     return false;
   auto kind = element.getItemKind();
+  if (name == "text" && hasWritableStyledContent(element))
+    return false;
   if (name == "text" && isa<StringType>(type))
     return llvm::is_contained(
         std::initializer_list<ItemKind>{ItemKind::TextInput, ItemKind::LineEdit,
@@ -1426,7 +1436,17 @@ LogicalResult verification::verifyReferences(ComponentOp component,
       auto target = elementOwner(command.getOwner());
       auto method = command.getMethod();
       bool tableEdit = method == "edit-cell" || method == "cancel-edit";
-      if (tableEdit) {
+      bool richEdit = llvm::StringSwitch<bool>(method)
+          .Cases({"toggle-bold", "toggle-italic", "toggle-underline",
+                  "toggle-strikethrough", "toggle-monospace", "set-text-color",
+                  "reset-text-color", "set-text-background",
+                  "reset-text-background", "clear-formatting",
+                  "insert-formatted-text"}, true)
+          .Default(false);
+      if (richEdit && !hasWritableStyledContent(target)) {
+        result = op->emitOpError(
+            "formatting requires a two-way styled-content binding");
+      } else if (tableEdit) {
         if (!target || !isTableView(target.getItemKind()) ||
             !isStaticViewport(target))
           result = op->emitOpError("requires a statically addressed table view");

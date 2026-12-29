@@ -418,6 +418,16 @@ fn alias_initializer(p: &ast::Property, scope: &Scope<'_>, owner: &str) -> Resul
     let value = if let Some(ty) =
         control_alias_type(&element.kind, name).filter(|_| !element.instance && !tristate)
     {
+        if name == "text"
+            && named_binding(element.members, "styled-content").is_some_and(|b| b.two_way)
+        {
+            return fail(
+                *span,
+                format!(
+                    "a two-way styled-content binding owns the text and cannot be combined with alias `{reference}`"
+                ),
+            );
+        }
         if named_binding(element.members, name).is_some_and(|b| !b.two_way && !b.initial) {
             return fail(*span, format!("property `{reference}` is read-only"));
         }

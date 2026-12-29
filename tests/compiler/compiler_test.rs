@@ -11534,6 +11534,28 @@ fn callback_aliases_and_instance_handlers_share_a_verified_signature() {
 
 #[test]
 fn property_aliases_verify_controls_types_and_cycles() {
+    let styled = r#"export component Editor inherits Window {
+        in-out property <styled-text> note;
+        in-out property <string> document <-> entry.text;
+        entry := TextArea {}
+        body := TextEdit { styled-content <-> root.note; }
+    }"#;
+    assert!(
+        analyze(&styled.replace("entry.text", "body.text"))
+            .unwrap_err()
+            .contains("styled-content")
+    );
+    let ir = lower(styled, "styled-alias.xr");
+    let invalid = ir.replace(
+        "owner = \"entry\", value = \"text\"",
+        "owner = \"body\", value = \"text\"",
+    );
+    assert_ne!(ir, invalid);
+    assert!(
+        mlir::process(&invalid)
+            .unwrap_err()
+            .contains("supported writable control")
+    );
     let source = r#"export component Editor inherits Rectangle {
         in-out property <string> document <-> entry.text;
         entry := LineEdit {}
@@ -13472,6 +13494,67 @@ fn text_view_accessible_label_requires_a_stable_text_target() {
     ] {
         let invalid = source.replacen(from, to, 1);
         assert!(compile(&invalid, "invalid-labels.xr").is_err(), "{invalid}");
+    }
+}
+
+#[test]
+fn formatted_editing_requires_one_typed_writable_document_in_source_and_mlir() {
+    let source = r##"export component Editor inherits Window {
+        in-out property <styled-text> note: @markdown("**text**");
+        body := TextEdit {
+            styled-content <-> root.note;
+            paste-with-formatting: true;
+        }
+        plain := TextArea {}
+        public function apply() {
+            body.toggle-bold(); body.toggle-italic(); body.toggle-strikethrough();
+            body.toggle-underline(); body.toggle-monospace(); body.clear-formatting();
+            body.set-text-color(#ffaa33); body.reset-text-color();
+            body.set-text-background(#abc123); body.reset-text-background();
+            body.insert-formatted-text(@markdown("**B**"));
+        }
+    }"##;
+    for kind in ["TextArea", "TextEdit"] {
+        let code = source.replace("TextEdit", kind);
+        if let Err(error) = compile(&code, "formatted.xr") {
+            panic!("{error}")
+        }
+        let raw = lower(&code, "formatted.xr");
+        for (from, to) in [
+            (r#"method = "toggle-bold""#, r#"method = "set-text-color""#),
+            (
+                r#"method = "set-text-color""#,
+                r#"method = "insert-formatted-text""#,
+            ),
+            (
+                r#"method = "insert-formatted-text""#,
+                r#"method = "insert-text""#,
+            ),
+            (r#"name = "styled-content""#, r#"name = "text""#),
+            (r#"owner = "body""#, r#"owner = "plain""#),
+        ] {
+            let bad = raw.replacen(from, to, 1);
+            assert_ne!(bad, raw, "{from} in {raw}");
+            assert!(mlir::process(&bad).is_err(), "{from} -> {to}");
+        }
+    }
+    for (from, to) in [
+        ("styled-content <->", "styled-content <-"),
+        ("in-out property", "in property"),
+        ("body.toggle-bold()", "plain.toggle-bold()"),
+        ("body.toggle-bold()", "body.toggle-bold(true)"),
+        ("body.set-text-color(#ffaa33)", "body.set-text-color(42)"),
+        ("paste-with-formatting: true;", r#"text: "different";"#),
+        ("paste-with-formatting: true;", r#"input-mask: "999";"#),
+        ("TextArea {}", "TextArea { paste-with-formatting: true; }"),
+        (r#"@markdown("**B**")"#, r#""plain""#),
+        ("public function apply()", "public pure function apply()"),
+        ("TextEdit", "LineEdit"),
+    ] {
+        assert!(
+            compile(&source.replace(from, to), "bad-formatted.xr").is_err(),
+            "{to}"
+        );
     }
 }
 

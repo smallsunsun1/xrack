@@ -413,10 +413,18 @@ impl CanvasSession {
         } else {
             transfer.get_data("text/plain")
         };
-        self.view.finish_clipboard(
+        let paste_html = if result.as_ref().is_ok_and(|plain| !plain.is_empty())
+            && self.view.wants_formatted_paste(request.id)
+        {
+            transfer.get_data("text/html").ok()
+        } else {
+            None
+        };
+        self.view.finish_clipboard_with_html(
             request.id,
             result.is_ok(),
             result.as_deref().unwrap_or_default(),
+            paste_html.as_deref(),
         );
         result.map(|_| true)
     }

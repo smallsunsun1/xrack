@@ -579,8 +579,19 @@ LogicalResult TextCommandOp::verify() {
     return success();
   if (method == "append-text" && args.size() == 1 && isa<StringType>(args[0].getType()))
     return success();
+  if (method == "insert-formatted-text" && args.size() == 1 &&
+      isa<StyledTextType>(args[0].getType()))
+    return success();
+  if ((method == "set-text-color" || method == "set-text-background") &&
+      args.size() == 1 &&
+      isa<ColorType>(args[0].getType()))
+    return success();
   if (args.empty() &&
       llvm::StringSwitch<bool>(method)
+          .Cases({"toggle-bold", "toggle-italic", "toggle-underline",
+                  "toggle-strikethrough", "toggle-monospace",
+                  "reset-text-color", "reset-text-background",
+                  "clear-formatting"}, true)
           .Cases({"select-all", "select-word", "clear-selection", "undo", "redo", "cut", "copy", "paste",
                   "cancel-edit", "clear-text"}, true)
           .Default(false))

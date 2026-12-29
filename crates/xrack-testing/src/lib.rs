@@ -68,6 +68,7 @@ pub struct UiDriver<C, T = FixedText> {
     rows: RowLayoutCache,
     scroll_requests: ScrollRequests,
     focus_requests: xrack_runtime::FocusRequests,
+    scene_touches: xrack_layout::SceneTouches,
     focus_observers: FocusObservers,
     hover_observers: xrack_layout::HoverObservers,
     hover_point: Option<Point>,
@@ -131,6 +132,7 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
             rows,
             scroll_requests: ScrollRequests::default(),
             focus_requests: xrack_runtime::FocusRequests::default(),
+            scene_touches: Default::default(),
             focus_observers: FocusObservers::default(),
             hover_observers: Default::default(),
             hover_point: None,
@@ -158,17 +160,53 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
             let delivered = self
                 .session
                 .dispatch_component_events(&mut self.component, self.frame.scene());
-            self.input.apply_focus_requests(
-                self.frame.scene(),
-                self.frame.layout(),
-                self.focus_requests.drain(),
-            );
-            delivered && !self.component.scene_dirty()
+            self.apply_input_requests();
+            delivered && !self.component.scene_dirty() && self.focus_requests.is_empty()
         });
         if !settled && self.component.scene_dirty() {
             // Publish the latest values even if a feedback loop used up the
             // budget. Leave notification delivery pending for the next tick.
             self.prepare();
+        }
+    }
+
+    /// Match the desktop and embedded command order. In particular the next
+    /// command in a toolbar callback must see the preceding edit's new value.
+    fn apply_input_requests(&mut self) {
+        use xrack_layout::FrameRequestOutcome;
+        for request in self.focus_requests.drain_commands() {
+            let changed = match self.frame.apply_input_request(
+                &mut self.component,
+                &mut self.input,
+                &mut self.scene_touches,
+                request,
+            ) {
+                FrameRequestOutcome::Skipped => continue,
+                FrameRequestOutcome::TextEdited { focused } => {
+                    self.reveal_editor |= focused;
+                    true
+                }
+                FrameRequestOutcome::SceneTouch => true,
+                FrameRequestOutcome::Focus { command, scrolled } => {
+                    if let Some(command) = command {
+                        let scene = self.frame.scene();
+                        match command {
+                            TextCommand::Undo | TextCommand::Redo => {
+                                self.input.replay_text_edit(
+                                    &mut self.component,
+                                    scene,
+                                    command == TextCommand::Redo,
+                                );
+                            }
+                            _ => self.input.apply_text_selection(scene, command),
+                        }
+                    }
+                    scrolled || command.is_some()
+                }
+            };
+            if changed && self.component.scene_dirty() {
+                self.prepare();
+            }
         }
     }
 
@@ -336,11 +374,7 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
         if self.component.scene_dirty() {
             self.prepare_and_settle();
         }
-        self.input.apply_focus_requests(
-            self.frame.scene(),
-            self.frame.layout(),
-            self.focus_requests.drain(),
-        );
+        self.apply_input_requests();
         if self.sync_direct_pointers() {
             self.prepare_and_settle();
         }
@@ -1493,13 +1527,17 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
 
     /// Send an edit to the focused control or active table cell editor.
     pub fn edit_focused(&mut self, action: EditAction<'_>) -> bool {
+        self.edit_focused_from(action, EditSource::Atomic)
+    }
+
+    fn edit_focused_from(&mut self, action: EditAction<'_>, source: EditSource) -> bool {
         let _focus = self.focus_requests.enter();
         let _scroll = self.scroll_requests.enter();
         let changed = self.input.edit_text(
             &mut self.component,
             self.frame.scene(),
             action,
-            EditSource::Atomic,
+            source,
             self.now,
         );
         self.refresh();

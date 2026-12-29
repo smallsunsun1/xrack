@@ -29,6 +29,7 @@ mod pointer_queries;
 mod press_state;
 mod range_drag;
 mod reconcile;
+mod rich_edit;
 mod router;
 pub use router::NavigationAction;
 pub(crate) mod scale_rotate;

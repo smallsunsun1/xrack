@@ -1238,7 +1238,12 @@ impl Component for Instance {
             RoutedEvent::Dispatch(_) => {
                 self.handle_result(self.dispatch_routed(scene, path, input))
             }
-            RoutedEvent::Edit(text) => {
+            event @ (RoutedEvent::Edit(_) | RoutedEvent::EditStyled(_)) => {
+                let text = match event {
+                    RoutedEvent::Edit(text) => *text,
+                    RoutedEvent::EditStyled(value) => value.text(),
+                    _ => return false,
+                };
                 let Some(node) = scene.at_path(path) else {
                     return false;
                 };
@@ -1263,7 +1268,7 @@ impl Component for Instance {
                     }
                     target
                         .owner
-                        .edit_control(target.element, node, (*text).into())
+                        .edit_control(target.element, node, text.into(), input)
                 })())
             }
             RoutedEvent::Control(action) => self.route_control(scene, path, *action, input),

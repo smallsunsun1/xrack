@@ -47,6 +47,11 @@ impl<'a> Generator<'a> {
         if let Some(link) = control_link(element, name) {
             return expr(self.operand(link, 0)?);
         }
+        if name == "text" && control_link(element, "styled-content").is_some() {
+            let document =
+                self.control_value_in(element, "styled-content", Type::StyledText, scope)?;
+            return Ok(quote!((#document).text().to_owned()));
+        }
         let binding = |property| {
             element
                 .children_of(OperationKind::Bind)

@@ -565,6 +565,7 @@ fn every_language_item_declares_a_consistent_behavior() {
                 behavior.is_text_input() || behavior == B::ComboBox,
             ),
             (Cap::WheelChoice, behavior == B::WheelSelection),
+            (Cap::RichTextEditing, behavior == B::MultilineEntry),
             (Cap::Table, behavior == B::TableSelection),
             (
                 Cap::RowSelection,

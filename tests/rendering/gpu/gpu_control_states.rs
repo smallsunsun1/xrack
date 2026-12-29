@@ -934,3 +934,140 @@ fn pinned_band_is_pixel_stable_at_fractional_scroll_and_matches_both_backends() 
         assert_same_pixels(left, &right);
     }
 }
+
+#[test]
+fn formatted_clipboard_roundtrip_and_undo_in_both_engines() {
+    use xrack_layout::{EditAction, Point};
+    use xrack_renderer_wgpu::preview::PreviewScene;
+    use xrack_runtime::{KeyModifiers, StyledText, Value};
+    fn key(view: &mut PreviewScene, renderer: &mut Renderer, k: &str) {
+        let event = KeyEvent {
+            key: k.into(),
+            modifiers: KeyModifiers {
+                control: true,
+                primary: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert!(view.keyboard(renderer, &event, true), "{k}");
+        view.keyboard(renderer, &event, false);
+    }
+    fn note(view: &PreviewScene) -> StyledText {
+        view.inspect_frame().unwrap().0.children[0]
+            .editable_styled_text()
+            .unwrap()
+            .clone()
+    }
+    let (a, b) = renderers();
+    let ui = control_states_ui::FormattedEditorDemo::new();
+    let live = interpret_example("tests/ui/controls/control_states.xr")
+        .create("FormattedEditorDemo")
+        .unwrap();
+    let mut snapshots = Vec::new();
+    for (mut renderer, mut view) in [
+        (
+            a,
+            PreviewScene::new(Box::new(ui.as_weak().upgrade().unwrap())),
+        ),
+        (b, PreviewScene::new(Box::new(live.clone()))),
+    ] {
+        view.render_animated(&mut renderer).unwrap();
+        let original = note(&view);
+        view.click(Point { x: 200., y: 27. });
+        key(&mut view, &mut renderer, "a");
+        key(&mut view, &mut renderer, "v");
+        let read = view.take_clipboard_request().unwrap();
+        assert!(read.text.is_none() && view.wants_formatted_paste(read.id));
+        assert!(!view.wants_formatted_paste(read.id + 1));
+        let html = r##"<span style="color:#b53326;background-color:#ffeb9d"><b>North</b></span><br><a href="#east"><i>东</i></a>"##;
+        let fragment = StyledText::from_html(html).unwrap();
+        assert!(!view.finish_clipboard_with_html(read.id + 1, true, "North\r\n东", Some(html)));
+        assert!(view.finish_clipboard_with_html(read.id, true, "North\r\n东", Some(html)));
+        assert!(!view.finish_clipboard_with_html(read.id, true, "North\r\n东", Some(html)));
+        view.render_animated(&mut renderer).unwrap();
+        assert_eq!(note(&view), fragment);
+        let (root, _, _) = view.inspect_frame().unwrap();
+        let image = renderer
+            .snapshot(root, 420, 248, 1., &Interaction::default())
+            .unwrap();
+        let red = image
+            .rgba
+            .chunks_exact(4)
+            .take(420 * 60)
+            .filter(|p| p[0] > 140 && p[1] < 100 && p[2] < 90)
+            .count();
+        assert!(
+            red > 10,
+            "styled foreground missing, found {red} red pixels"
+        );
+        let yellow = |snapshot: &Snapshot, start: usize, end: usize| {
+            snapshot
+                .rgba
+                .chunks_exact(4)
+                .skip(420 * start)
+                .take(420 * (end - start))
+                .filter(|p| p[0] > 245 && p[1] > 225 && p[1] < 245 && p[2] > 145 && p[2] < 170)
+                .count()
+        };
+        let active = yellow(&image, 12, 120);
+        assert!(active > 60, "missing editor highlight: {active}");
+        assert!(
+            yellow(&image, 190, 240) > 60,
+            "missing styled label highlight"
+        );
+        snapshots.push(image);
+        key(&mut view, &mut renderer, "a");
+        let selected = view.snapshot_at_scale(&mut renderer, 1).unwrap();
+        assert!(
+            yellow(&selected, 12, 120) < active / 2,
+            "the selection must cover the inline background"
+        );
+        assert!(
+            yellow(&selected, 190, 240) > 60,
+            "the unselected label must keep its highlight"
+        );
+        key(&mut view, &mut renderer, "c");
+        let (copy, exported) = view.take_clipboard_request_with_html().unwrap();
+        assert_eq!(copy.text.as_deref(), Some("North\n东"));
+        assert_eq!(
+            StyledText::from_clipboard_html(copy.text.as_deref().unwrap(), &exported.unwrap()),
+            Some(fragment.clone())
+        );
+        key(&mut view, &mut renderer, "z");
+        view.render_animated(&mut renderer).unwrap();
+        assert_eq!(note(&view), original);
+        view.replay_edit(true);
+        view.render_animated(&mut renderer).unwrap();
+        assert_eq!(note(&view), fragment);
+        // An asynchronous paste belongs to the original selection.
+        let restored = view.snapshot_at_scale(&mut renderer, 1).unwrap();
+        assert!(yellow(&restored, 12, 120) > 60);
+        key(&mut view, &mut renderer, "v");
+        let pending = view.take_clipboard_request().unwrap();
+        view.edit(EditAction::Left(false));
+        assert!(!view.finish_clipboard_with_html(pending.id, true, "late", Some("<b>late</b>")));
+        view.render_animated(&mut renderer).unwrap();
+        assert_eq!(note(&view), fragment);
+        key(&mut view, &mut renderer, "a");
+        key(&mut view, &mut renderer, "v");
+        let read = view.take_clipboard_request().unwrap();
+        assert!(view.finish_clipboard_with_html(read.id, true, "plain", Some("<b>unrelated</b>")));
+        view.render_animated(&mut renderer).unwrap();
+        assert_eq!(note(&view), StyledText::from_plain_text("plain"));
+        view.click(Point { x: 128., y: 152. });
+        key(&mut view, &mut renderer, "a");
+        key(&mut view, &mut renderer, "v");
+        let read = view.take_clipboard_request().unwrap();
+        assert!(!view.wants_formatted_paste(read.id));
+        assert!(view.finish_clipboard_with_html(read.id, true, "raw", Some("<b>raw</b>")));
+        view.render_animated(&mut renderer).unwrap();
+        assert_eq!(
+            view.inspect_frame().unwrap().0.children[1].editable_styled_text(),
+            Some(&StyledText::from_plain_text("raw"))
+        );
+    }
+    assert_same_pixels(&snapshots[0], &snapshots[1]);
+    assert_eq!(ui.get_note(), StyledText::from_plain_text("plain"));
+    assert_eq!(live.get("note").unwrap(), Value::StyledText(ui.get_note()));
+}

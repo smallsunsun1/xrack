@@ -225,6 +225,9 @@ fn primary_property(element: OperationRef<'_>, state: ControlState) -> Option<Fi
         {
             None
         }
+        ControlState::Fixed("text", _) if control_link(element, "styled-content").is_some() => {
+            Some(("styled-content", Type::StyledText))
+        }
         ControlState::Fixed(name, ty) => Some((name, ty)),
         ControlState::CheckBox if check_state_control(element) => check_state_binding(element)
             .is_none()
@@ -312,7 +315,7 @@ pub fn control_default(
 
     Some(match ty {
         Type::Date if property == "display-month" => Control("date"),
-        Type::Date | Type::Time | Type::Font => Value(TypeDefault),
+        Type::Date | Type::Time | Type::Font | Type::StyledText => Value(TypeDefault),
         Type::Color => Value(Literal("#ffffffff")),
         Type::CheckState => Value(Literal("unchecked")),
         Type::SwipeSide => Value(Literal("closed")),

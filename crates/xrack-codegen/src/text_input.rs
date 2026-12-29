@@ -195,6 +195,22 @@ impl<'a> Generator<'a> {
             out.extend(
                 quote!([#(#path),*] => { #guard self.#edit(::xrack_runtime::SearchInput::Edit(text)) },),
             );
+        } else if control_link(element, "styled-content").is_some() {
+            let guard = self.live_editor_guard(element)?;
+            let current = self.control_value(element, "styled-content", Type::StyledText)?;
+            let revision = self.binding_value_or(element, "document-revision", quote!(0_i64))?;
+            let set = self.set_control_property(element, "styled-content", &quote!(__xr_value))?;
+            let edited = self.typed_event(element, "edited", &quote!(text))?;
+            out.extend(quote!([#(#path),*] => {
+                #guard
+                let Some(__xr_value)=input.event().styled_update(node,&(#current),#revision) else {return false;};
+                if !input.is_current() {return false;}
+                #set
+                if ::xrack_runtime::text_input_value(node) != text {
+                    #track #edited
+                }
+                true
+            },));
         } else if element.item_kind().is_some_and(is_multiline_text_input) || text_item(element) {
             let guard = self.live_editor_guard(element)?;
             let multiline = element.item_kind().is_some_and(is_multiline_text_input);

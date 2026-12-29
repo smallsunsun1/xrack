@@ -432,9 +432,10 @@ builtin_item!(
 builtin_item!(
     TEXT_AREA => MultilineEntry,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, FONT, EDGE_PADDING, SELECTION, TEXT_METRICS, TEXT_EDITOR, TEXT_INPUT, WRAP, RICH_TEXT],
-    [Focusable, TextEditing],
+    [Focusable, TextEditing, RichTextEditing],
     properties {
-        "styled-content": StyledText => Binding,
+        "styled-content": StyledText => TwoWay,
+        "paste-with-formatting": Bool => Binding,
     }
     events {
         "link-activated"(String),
@@ -447,9 +448,10 @@ builtin_item!(
 builtin_item!(
     TEXT_EDIT => MultilineEntry,
     [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, FONT, EDGE_PADDING, SELECTION, TEXT_METRICS, TEXT_EDITOR, TEXT_INPUT, WRAP, RICH_TEXT],
-    [Focusable, TextEditing],
+    [Focusable, TextEditing, RichTextEditing],
     properties {
-        "styled-content": StyledText => Binding,
+        "styled-content": StyledText => TwoWay,
+        "paste-with-formatting": Bool => Binding,
     }
     events {
         "link-activated"(String),

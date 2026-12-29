@@ -730,6 +730,9 @@ impl<'a> Scope<'a> {
             )
             .iter()
             .any(|editor_method| editor_method.name == method)
+                || methods_for(&target.kind, &[Capability::RichTextEditing])
+                    .iter()
+                    .any(|m| m.name == method)
                 || table_view(&target.kind) && matches!(method, "edit-cell" | "cancel-edit"))
         {
             if !self.effects_allowed {
@@ -738,7 +741,19 @@ impl<'a> Scope<'a> {
                     "text commands are not allowed in a pure callback",
                 );
             }
+            if methods_for(&target.kind, &[Capability::RichTextEditing])
+                .iter()
+                .any(|m| m.name == method)
+                && !named_binding(target.members, "styled-content").is_some_and(|b| b.two_way)
+            {
+                return fail(
+                    call.span,
+                    format!("{method}() requires a two-way styled-content binding"),
+                );
+            }
             let types: &[Type] = match method {
+                "insert-formatted-text" => &[Type::StyledText],
+                "set-text-color" | "set-text-background" => &[Type::Color],
                 "set-selection-offsets" | "edit-cell" | "remove-text" => &[Type::Int, Type::Int],
                 "replace-text" => &[Type::Int, Type::Int, Type::String],
                 "insert-text" => &[Type::Int, Type::String],

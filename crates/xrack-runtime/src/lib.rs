@@ -2,7 +2,7 @@
 
 /// Compatibility level expected by the Rust code emitted by xrackc.
 #[doc(hidden)]
-pub const CODEGEN_ABI_VERSION: u32 = 127;
+pub const CODEGEN_ABI_VERSION: u32 = 128;
 
 #[doc(hidden)]
 pub use xrack_syntax::builtins::{
@@ -210,7 +210,7 @@ pub use focus::{ButtonAnimationDelivery, ButtonAnimations};
 #[doc(hidden)]
 pub use focus::{
     ButtonPressHandle, FocusCommandMethod, FocusHandler, FocusTarget, FocusTargetId,
-    PendingFocusRequest, QueuedFocusRequest, TextReplacement, is_focus_handler,
+    PendingFocusRequest, QueuedFocusRequest, RichTextCommand, TextReplacement, is_focus_handler,
 };
 pub use focus::{
     FocusAction, FocusContext, FocusEvent, FocusHandle, FocusReason, FocusRequest, FocusRequests,
@@ -234,7 +234,7 @@ pub use image_asset::{ImageAsset, ImageIdentity, ImagePixels, LoadedAnimation, L
 pub use input::document::{
     DocumentBlock, DocumentBlockId, DocumentBlockKind, DocumentChange, DocumentError, DocumentMark,
     DocumentModel, DocumentPosition, DocumentSection, DocumentSelection, RichDocument,
-    SelectionAttribute, TextDocument,
+    RichTextFormat, SelectionAttribute, TextDocument,
 };
 pub use input::gamepad::GamepadEvent;
 pub use input_mask::{InputMask, MaskDelete, MaskEdit};
@@ -980,6 +980,7 @@ impl TableQueryResult {
 pub enum RoutedEvent<'a> {
     Dispatch(&'a str),
     Edit(&'a str),
+    EditStyled(&'a StyledText),
     CommitCell { original: &'a str, text: &'a str },
     PasteTable(TablePasteInput<'a>),
     ReplayTable { redo: bool },
@@ -1102,6 +1103,28 @@ impl<'a> InputRoute<'a> {
 }
 
 impl RoutedEvent<'_> {
+    /// Recheck the complete owner value at delivery. Replacing a document
+    /// can change its marks without changing any of its visible characters.
+    pub fn styled_update(
+        &self,
+        node: &Node,
+        current: &StyledText,
+        revision: i64,
+    ) -> Option<StyledText> {
+        if node.editable_styled_text() != Some(current) || node.text_document_revision() != revision
+        {
+            return None;
+        }
+        match self {
+            Self::EditStyled(value) => Some((*value).clone()),
+            Self::Edit(text) => current
+                .with_plain_update(text)
+                .ok()
+                .filter(|value| value.text() == *text),
+            _ => None,
+        }
+    }
+
     #[doc(hidden)]
     pub fn activates_item_delegate(&self, has_action: bool) -> bool {
         matches!(
@@ -1175,6 +1198,13 @@ impl RoutedEvent<'_> {
             Self::Edit(text) => scene
                 .interactive_at_path(path)
                 .filter(|node| node.accepts_editor_update(text)),
+            Self::EditStyled(value) => scene.interactive_at_path(path).filter(|node| {
+                !node.text_read_only()
+                    && node.editable_styled_text().is_some_and(|old| {
+                        old != *value
+                            && (old.text() == value.text() || node.allows_text_edit(value.text()))
+                    })
+            }),
             Self::Focus(event) => scene.focus_event_target(path, *event),
             Self::Key(phase, _) => scene.key_event_target(path, *phase),
             Self::Wheel(_) => scene
@@ -1278,6 +1308,7 @@ impl RoutedEvent<'_> {
         match self {
             Self::Dispatch(event) => ui.dispatch_at(scene, path, event),
             Self::Edit(text) => ui.edit_at(scene, path, (*text).into()),
+            Self::EditStyled(_) => false,
             Self::CommitCell { original, text } => {
                 ui.commit_table_cell(scene, path, original, (*text).into())
             }
@@ -2364,6 +2395,7 @@ pub struct NodeMetadata {
     focus_target: Option<FocusTarget>,
     initial_focus_target: Option<FocusTarget>,
     accessible_label: Option<GeometryTarget>,
+    editable_styled_text: bool,
     geometry_target: Option<GeometryTarget>,
     instance_geometry_target: Option<GeometryTarget>,
     button_press_handle: Option<ItemBinding<ButtonPressHandle>>,
@@ -3820,10 +3852,31 @@ impl Node {
         }
     }
 
+    /// Only generated or interpreted two-way styled bindings own the text.
+    /// A highlight overlay must never turn an ordinary editor into a rich one.
+    #[doc(hidden)]
+    pub fn set_editable_styled_text(&mut self, value: StyledText) {
+        self.data_mut().editable_styled_text = true;
+        self.set_property("text", Value::String(value.text().into()));
+        self.set_property("styled-content", Value::StyledText(value));
+    }
+
+    #[doc(hidden)]
+    pub fn editable_styled_text(&self) -> Option<&StyledText> {
+        self.editable_styled_text
+            .then(|| self.matching_styled_text())
+            .flatten()
+    }
+
     /// A syntax highlighter can lag behind an edit. Its old offsets cannot
     /// name links in the current document, even if an offset is still valid.
     #[doc(hidden)]
     pub fn link_document(&self) -> Option<&StyledText> {
+        self.matching_styled_text()
+            .filter(|document| !document.links().is_empty())
+    }
+
+    fn matching_styled_text(&self) -> Option<&StyledText> {
         let document = match self.kind {
             ItemKind::StyledText => self.styled_text(PropertyId::TEXT)?,
             ItemKind::TextArea | ItemKind::TextEdit => {
@@ -3835,7 +3888,7 @@ impl Node {
             }
             _ => return None,
         };
-        (!document.links().is_empty()).then_some(document)
+        Some(document)
     }
 
     #[doc(hidden)]

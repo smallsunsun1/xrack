@@ -468,19 +468,7 @@ impl Instance {
             let Some(Value::String(value)) = self.control_value(element, "text")? else {
                 return Ok(false);
             };
-            let key = "document-revision";
-            let revision = match element.state_bindings.get(key) {
-                Some(states) => self.input_state_value(states)?,
-                None => None,
-            };
-            let revision = match revision {
-                Some(v) => Some(v),
-                None => self.binding_value(element, key)?,
-            };
-            let revision = match revision {
-                Some(Value::Int(i)) => i,
-                _ => 0,
-            };
+            let revision = self.editor_revision(element)?;
             if !node.matches_editor_link_source(&value, revision) {
                 return Ok(false);
             }
@@ -494,7 +482,7 @@ impl Instance {
             {
                 return Ok(text);
             }
-            Ok(match self.binding_value(element, property)? {
+            Ok(match self.control_value(element, property)? {
                 Some(Value::StyledText(text)) => text,
                 _ => xrack_runtime::StyledText::default(),
             })

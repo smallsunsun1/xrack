@@ -466,7 +466,14 @@ impl<'a> Generator<'a> {
                     let mut operands = (0..statement.operand_count())
                         .map(|index| expression(self.operand(statement, index)?))
                         .collect::<Result<Vec<_>, _>>()?;
-                    let (action, request) = if command.edits_text() {
+                    let (action, request) = if command.edits_styled_text() {
+                        let operand = operands.pop().map_or_else(||quote!(::core::option::Option::None),
+                            |value|quote!(::core::option::Option::Some(::xrack_runtime::Value::from(#value))));
+                        (
+                            quote!(::xrack_runtime::FocusCommandMethod::#variant.rich_command(#operand)),
+                            quote!(request_rich_text),
+                        )
+                    } else if command.edits_text() {
                         let text = if command.uses_text_operand() {
                             operands.pop().ok_or("missing text operand")?
                         } else {

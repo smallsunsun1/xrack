@@ -1274,6 +1274,7 @@ pub(crate) fn draw(
     } else {
         None
     };
+    let highlighted = layout.enabled && document.has_highlights();
     let visible = if !prepared && scale.is_finite() && scale > 0.0 {
         system.styled_ink.borrow_mut().visible_fragments(
             canvas,
@@ -1281,7 +1282,7 @@ pub(crate) fn draw(
             node,
             layout,
             baseline,
-            !selection.is_empty(),
+            !selection.is_empty() || highlighted,
         )
     } else {
         None
@@ -1310,17 +1311,38 @@ pub(crate) fn draw(
             plan.fragments.iter_range(range.clone()),
         );
     }
-    let flat = visible.map(|range| plan.fragments.iter_range(range));
-    let placed = flat
-        .is_none()
-        .then(|| plan.fragments.placed_in_y_range(prepared_clip));
-    let fragments = flat
-        .into_iter()
-        .flatten()
-        .map(|fragment| (fragment, 0.0))
-        .chain(placed.into_iter().flatten());
+    let positioned = || {
+        let flat = visible
+            .clone()
+            .map(|range| plan.fragments.iter_range(range));
+        let placed = flat
+            .is_none()
+            .then(|| plan.fragments.placed_in_y_range(prepared_clip));
+        flat.into_iter()
+            .flatten()
+            .map(|fragment| (fragment, 0.0))
+            .chain(placed.into_iter().flatten())
+    };
+    // Backgrounds precede all glyphs so the next run's rectangle cannot
+    // obscure an italic overhang. Selection remains on top of the highlight.
+    if highlighted {
+        for (fragment, offset) in positioned() {
+            let Some(background) = fragment.style().background else {
+                continue;
+            };
+            let rect = fragment.bounds;
+            let mut path = Path::new();
+            path.rect(
+                bounds.x + rect.x,
+                bounds.y + rect.y + offset,
+                rect.width,
+                rect.height,
+            );
+            canvas.fill_path(&path, &Paint::color(color(background)));
+        }
+    }
     let mut paints = HashMap::new();
-    for (fragment, offset) in fragments {
+    for (fragment, offset) in positioned() {
         let local_y = fragment.bounds.y + offset;
         if let Some((top, bottom)) = prepared_clip
             && let Some([ink_top, ink_bottom]) = fragment.shaped_run().and_then(|run| run.ink)

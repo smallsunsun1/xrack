@@ -32,7 +32,7 @@ impl<T: Copy + PartialEq> SelectionAttribute<T> {
 }
 
 impl DocumentMark {
-    fn flag(self, style: &mut TextStyle) -> &mut bool {
+    pub(super) fn flag(self, style: &mut TextStyle) -> &mut bool {
         match self {
             Self::Bold => &mut style.bold,
             Self::Italic => &mut style.italic,
@@ -400,6 +400,25 @@ impl RichDocument {
         self.format_selection(|style| TextStyle { color, ..style })
     }
 
+    /// The explicit highlight on the selected text, independent of the
+    /// selection brush and the background of the control.
+    pub fn selection_background(
+        &self,
+    ) -> Result<SelectionAttribute<Option<crate::Color>>, DocumentError> {
+        self.selected_attribute(|style| style.background)
+    }
+
+    /// Set or remove inline highlighting without changing marks or links.
+    pub fn set_text_background(
+        &mut self,
+        background: Option<crate::Color>,
+    ) -> Result<(), DocumentError> {
+        self.format_selection(|style| TextStyle {
+            background,
+            ..style
+        })
+    }
+
     /// Enable a mark over a mixed selection, or remove it if every character
     /// already carries it. A single undo restores the entire operation.
     pub fn toggle_mark(&mut self, mark: DocumentMark) -> Result<(), DocumentError> {
@@ -463,20 +482,7 @@ impl RichDocument {
         let mut blocks = self.blocks().to_vec();
         for (index, replacements) in edits {
             let text = paragraph(&blocks[index])?;
-            let mut out = ParagraphBuilder::default();
-            let mut at = 0;
-            for run in replacements {
-                out.append(text, at..run.start);
-                out.insert(
-                    &text.text()[run.start..run.end],
-                    (run.style != TextStyle::default()).then_some(run.style),
-                    None,
-                );
-                at = run.end;
-            }
-            out.append(text, at..text.text().len());
-            out.links = text.links().to_vec();
-            blocks[index] = out.build_block(blocks[index].id)?;
+            blocks[index].kind = DocumentBlockKind::Paragraph(text.with_style_edits(replacements)?);
         }
         self.commit(blocks, self.selection());
         Ok(())

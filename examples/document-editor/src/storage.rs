@@ -66,6 +66,8 @@ struct Run {
     strikethrough: bool,
     monospace: bool,
     color: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    background: Option<u32>,
 }
 
 impl Formatted {
@@ -83,6 +85,7 @@ impl Formatted {
                     strikethrough: r.strikethrough,
                     monospace: r.monospace,
                     color: r.color.map(Color),
+                    background: r.background.map(Color),
                 },
             })
             .collect();
@@ -112,6 +115,7 @@ impl Formatted {
                     strikethrough: r.style.strikethrough,
                     monospace: r.style.monospace,
                     color: r.style.color.map(|c| c.0),
+                    background: r.style.background.map(|c| c.0),
                 })
                 .collect(),
             links: styled
@@ -513,6 +517,24 @@ mod tests {
         let readback = read(&path).unwrap();
         assert_eq!(readback.styled_text().unwrap(), text);
         assert!(!readback.can_undo());
+        assert!(
+            !fs::read_to_string(&path)
+                .unwrap()
+                .contains("\"background\"")
+        );
+        let mut marked = readback;
+        marked.select_offsets(0, 5).unwrap();
+        marked.set_text_background(Some(Color(0xffeb9dff))).unwrap();
+        save(&path, &marked).unwrap();
+        let readback = read(&path).unwrap();
+        assert_eq!(
+            readback.styled_text().unwrap(),
+            marked.styled_text().unwrap()
+        );
+        assert_eq!(
+            readback.styled_text().unwrap().runs()[0].style.background,
+            Some(Color(0xffeb9dff))
+        );
         fs::write(
             &path,
             r#"{"version":1,"text":"北","runs":[],"links":[[0,1,"a"]]}"#,

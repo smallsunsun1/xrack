@@ -531,12 +531,16 @@ fn control_bodies_complete_every_writable_builtin_property_in_context() {
             .filter(|item| item["kind"] == 10)
             .filter_map(|item| item["label"].as_str())
             .collect();
-        let record_items = if kind
+        let contextual_items = if kind
             .declaration()
             .has(xrack_syntax::item_schema::Capability::WheelChoice)
         {
             complete_at(&format!(
                 r#"struct Entry {{ text:string }} component App inherits Window {{ item := {kind} {{ model: [Entry {{ text: "a" }}]; | }} }}"#
+            ))
+        } else if matches!(kind, ItemKind::TextArea | ItemKind::TextEdit) {
+            complete_at(&format!(
+                "component App inherits Window {{ property <styled-text> note; item := {kind} {{ styled-content <-> root.note; | }} }}"
             ))
         } else {
             Vec::new()
@@ -549,7 +553,7 @@ fn control_bodies_complete_every_writable_builtin_property_in_context() {
                         || anchor_placement_allowed("Window", kind.name()))
                     && !(*name == "parent-node" && kind.is_spatial_visual())
                     && !offered.contains(name)
-                    && !record_items
+                    && !contextual_items
                         .iter()
                         .any(|i| i["kind"] == 10 && i["label"] == *name)
             })
@@ -1286,6 +1290,8 @@ fn every_builtin_event_and_method_reaches_the_editor() {
             | xrack_syntax::builtins::ItemKind::Tumbler
             | xrack_syntax::builtins::ItemKind::PathView => r#"model: [Entry { text: "a" }];"#,
             xrack_syntax::builtins::ItemKind::ButtonGroup => "exclusive: false;",
+            xrack_syntax::builtins::ItemKind::TextArea
+            | xrack_syntax::builtins::ItemKind::TextEdit => "styled-content <-> root.note;",
             _ => "",
         };
         let body = complete_at(&format!(
@@ -1300,7 +1306,7 @@ fn every_builtin_event_and_method_reaches_the_editor() {
             );
         }
         let receiver = complete_at(&format!(
-            "struct Entry {{ text:string }} component App inherits Window {{ item := {kind} {{ {setup} }} Button {{ clicked => {{ item.| }} }} }}"
+            "struct Entry {{ text:string }} component App inherits Window {{ property <styled-text> note; item := {kind} {{ {setup} }} Button {{ clicked => {{ item.| }} }} }}"
         ));
         for method in &spec.methods {
             let name = method.signature.name;

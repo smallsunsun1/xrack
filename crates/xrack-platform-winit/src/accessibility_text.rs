@@ -593,6 +593,9 @@ fn annotate_run(run: &mut AccessibleNode, node: &Node, style: TextStyle, link: O
     if let Some(tint) = style.color {
         run.set_foreground_color(color(tint));
     }
+    if let Some(tint) = style.background {
+        run.set_background_color(color(tint));
+    }
     if let Some(href) = link {
         run.set_url(href);
     }
@@ -785,6 +788,7 @@ mod tests {
             monospace: true,
             strikethrough: true,
             color: Some(xrack_runtime::Color(0x2468acff)),
+            background: Some(xrack_runtime::Color(0xffd690ff)),
             ..Default::default()
         };
         let rich = StyledText::from_parts(
@@ -815,6 +819,8 @@ mod tests {
         assert!(runs[2].1.strikethrough().is_some());
         assert_eq!(runs[2].1.underline().unwrap().color.red, 0x24);
         assert_eq!(runs[2].1.foreground_color().unwrap().blue, 0xac);
+        assert_eq!(runs[2].1.background_color().unwrap().green, 0xd6);
+        assert!(runs[3].1.background_color().is_none());
         assert_eq!(runs[2].1.url(), Some("https://example.com/field"));
         assert_eq!(runs[2].1.character_lengths(), &["👩‍💻".len() as u8]);
         assert!(runs[3].1.underline().is_some());

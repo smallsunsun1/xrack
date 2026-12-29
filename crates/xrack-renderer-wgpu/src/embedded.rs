@@ -1067,9 +1067,24 @@ impl EmbeddedView {
     }
 
     pub fn finish_clipboard(&mut self, id: u64, success: bool, text: &str) -> bool {
+        self.finish_clipboard_with_html(id, success, text, None)
+    }
+
+    pub fn wants_formatted_paste(&self, id: u64) -> bool {
+        self.scene.wants_formatted_paste(id)
+    }
+
+    pub fn finish_clipboard_with_html(
+        &mut self,
+        id: u64,
+        success: bool,
+        text: &str,
+        html: Option<&str>,
+    ) -> bool {
         let _canvas = self.scene.canvas_callback_scope(&mut self.renderer);
         self.scene.refresh_native_editor(&mut self.renderer);
-        self.scene.finish_clipboard(id, success, text)
+        self.scene
+            .finish_clipboard_with_html(id, success, text, html)
     }
 
     pub fn begin_text_menu(&mut self, point: Point) -> Option<EmbeddedTextMenu> {

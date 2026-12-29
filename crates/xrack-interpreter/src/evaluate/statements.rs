@@ -272,6 +272,16 @@ impl Instance {
                     handle.request_scene_hit_touch(hit, id, pressed)
                 })?;
             }
+            Statement::Focus(target, command, operands) if command.edits_styled_text() => {
+                let operand = operands
+                    .first()
+                    .map(|arg| self.evaluate(arg, args))
+                    .transpose()?;
+                let request = command
+                    .rich_command(operand)
+                    .ok_or_else(|| evaluation("invalid rich text command arguments"))?;
+                self.focus_handle(target)?.request_rich_text(request);
+            }
             Statement::Focus(target, command, operands) => {
                 let (text, offsets) = if command.uses_text_operand() {
                     let (text, offsets) = operands

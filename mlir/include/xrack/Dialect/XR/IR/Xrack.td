@@ -291,7 +291,7 @@ def XR_RepeatOp : XR_Op<"repeat", [ParentOneOf<["ElementOp", "InstanceOp"]>]> {
                        StrAttr:$item, StrAttr:$index);
 }
 def XR_ControlLinkOp : XR_Op<"control_link", [HasParent<"ElementOp">]> {
-  let arguments = (ins AnyTypeOf<[XR_String, XR_Bool, XR_Float, XR_Int, XR_Date, XR_Time,
+  let arguments = (ins AnyTypeOf<[XR_String, XR_StyledText, XR_Bool, XR_Float, XR_Int, XR_Date, XR_Time,
                                  XR_CheckState, XR_SwipeSide, XR_Color, XR_Length, XR_Font]>:$input, StrAttr:$name);
   let hasVerifier = 1;
 }
@@ -387,7 +387,7 @@ def XR_SwipeCancelOp : XR_Op<"swipe_cancel", [ParentOneOf<["CallbackOp", "Handle
   let hasVerifier = 1;
 }
 def XR_TextCommandOp : XR_Op<"text_command", [ParentOneOf<["CallbackOp", "HandlerOp", "IfOp", "ForOp"]>]> {
-  let arguments = (ins Variadic<AnyTypeOf<[XR_Int, XR_String]>>:$args, StrAttr:$owner, StrAttr:$method);
+  let arguments = (ins Variadic<AnyTypeOf<[XR_Int, XR_String, XR_Color, XR_StyledText]>>:$args, StrAttr:$owner, StrAttr:$method);
   let hasVerifier = 1;
 }
 def XR_ScrollCommandOp : XR_Op<"scroll_command", [ParentOneOf<["CallbackOp", "HandlerOp", "IfOp", "ForOp"]>]> {

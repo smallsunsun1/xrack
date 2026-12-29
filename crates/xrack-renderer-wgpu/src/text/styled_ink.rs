@@ -383,8 +383,12 @@ impl InkCache {
         self.entries.push_back(entry);
         let ink = ink?;
 
-        let top = ink.top - fringe;
-        // Selection backgrounds can extend below the glyph ink.
+        let top = if has_selection {
+            ink.top.min(0.0)
+        } else {
+            ink.top
+        } - fringe;
+        // Selections and inline backgrounds extend to both line edges.
         let bottom = if has_selection {
             ink.bottom.max(max_fragment_height)
         } else {
@@ -405,6 +409,7 @@ impl InkCache {
 fn ink_style(fragment: &StyledFragment) -> TextStyle {
     let mut style = fragment.style();
     style.color = None;
+    style.background = None;
     style.underline |= fragment.link().is_some();
     style
 }
@@ -417,6 +422,7 @@ fn paint_slot(style: TextStyle) -> usize {
         underline,
         strikethrough,
         color: _,
+        background: _,
     } = style;
     usize::from(bold)
         | (usize::from(italic) << 1)

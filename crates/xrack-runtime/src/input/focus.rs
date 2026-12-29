@@ -459,6 +459,14 @@ pub enum TextCommand {
     Paste,
 }
 
+/// Mutations that require a writable styled document on the target editor.
+#[doc(hidden)]
+#[derive(Clone, Debug)]
+pub enum RichTextCommand {
+    Format(crate::RichTextFormat),
+    Insert(crate::StyledText),
+}
+
 /// Commands lowered from XR focus and editor methods.
 #[doc(hidden)]
 #[derive(Clone, Copy, Debug)]
@@ -483,6 +491,17 @@ pub enum FocusCommandMethod {
     RemoveText,
     AppendText,
     ClearText,
+    ToggleBold,
+    ToggleItalic,
+    ToggleUnderline,
+    ToggleStrikethrough,
+    ToggleMonospace,
+    SetTextColor,
+    ResetTextColor,
+    SetTextBackground,
+    ResetTextBackground,
+    ClearFormatting,
+    InsertFormattedText,
 }
 
 impl FocusCommandMethod {
@@ -508,6 +527,17 @@ impl FocusCommandMethod {
             "remove-text" => Self::RemoveText,
             "append-text" => Self::AppendText,
             "clear-text" => Self::ClearText,
+            "toggle-bold" => Self::ToggleBold,
+            "toggle-italic" => Self::ToggleItalic,
+            "toggle-underline" => Self::ToggleUnderline,
+            "toggle-strikethrough" => Self::ToggleStrikethrough,
+            "toggle-monospace" => Self::ToggleMonospace,
+            "set-text-color" => Self::SetTextColor,
+            "reset-text-color" => Self::ResetTextColor,
+            "set-text-background" => Self::SetTextBackground,
+            "reset-text-background" => Self::ResetTextBackground,
+            "clear-formatting" => Self::ClearFormatting,
+            "insert-formatted-text" => Self::InsertFormattedText,
             _ => return None,
         })
     }
@@ -541,6 +571,49 @@ impl FocusCommandMethod {
             self,
             Self::InsertText | Self::ReplaceText | Self::AppendText
         )
+    }
+
+    pub fn edits_styled_text(self) -> bool {
+        matches!(
+            self,
+            Self::ToggleBold
+                | Self::ToggleItalic
+                | Self::ToggleUnderline
+                | Self::ToggleStrikethrough
+                | Self::ToggleMonospace
+                | Self::SetTextColor
+                | Self::ResetTextColor
+                | Self::SetTextBackground
+                | Self::ResetTextBackground
+                | Self::ClearFormatting
+                | Self::InsertFormattedText
+        )
+    }
+
+    pub fn rich_command(self, operand: Option<crate::Value>) -> Option<RichTextCommand> {
+        use crate::{DocumentMark, RichTextFormat, Value};
+        Some(RichTextCommand::Format(match (self, operand) {
+            (Self::ToggleBold, None) => RichTextFormat::Toggle(DocumentMark::Bold),
+            (Self::ToggleItalic, None) => RichTextFormat::Toggle(DocumentMark::Italic),
+            (Self::ToggleUnderline, None) => RichTextFormat::Toggle(DocumentMark::Underline),
+            (Self::ToggleStrikethrough, None) => {
+                RichTextFormat::Toggle(DocumentMark::Strikethrough)
+            }
+            (Self::ToggleMonospace, None) => RichTextFormat::Toggle(DocumentMark::Monospace),
+            (Self::SetTextColor, Some(Value::Color(color))) => {
+                RichTextFormat::Foreground(Some(color))
+            }
+            (Self::ResetTextColor, None) => RichTextFormat::Foreground(None),
+            (Self::SetTextBackground, Some(Value::Color(color))) => {
+                RichTextFormat::Background(Some(color))
+            }
+            (Self::ResetTextBackground, None) => RichTextFormat::Background(None),
+            (Self::ClearFormatting, None) => RichTextFormat::Clear,
+            (Self::InsertFormattedText, Some(Value::StyledText(fragment))) => {
+                return Some(RichTextCommand::Insert(fragment));
+            }
+            _ => return None,
+        }))
     }
 
     pub fn edits_text(self) -> bool {
@@ -663,6 +736,10 @@ impl PendingFocusRequest {
 pub enum QueuedFocusRequest {
     Focus(PendingFocusRequest),
     SceneTouch(crate::SceneTouchRequest),
+    RichText {
+        target: FocusTarget,
+        command: RichTextCommand,
+    },
     ReplaceText {
         target: FocusTarget,
         replacement: TextReplacement,
@@ -689,7 +766,9 @@ impl FocusRequests {
             .into_iter()
             .filter_map(|command| match command {
                 QueuedFocusRequest::Focus(request) => request.resolve(),
-                QueuedFocusRequest::ReplaceText { .. } | QueuedFocusRequest::SceneTouch(_) => None,
+                QueuedFocusRequest::ReplaceText { .. }
+                | QueuedFocusRequest::RichText { .. }
+                | QueuedFocusRequest::SceneTouch(_) => None,
             })
             .collect()
     }
@@ -982,6 +1061,14 @@ impl FocusHandle {
         Self::enqueue(QueuedFocusRequest::ReplaceText {
             target: self.target(),
             replacement,
+        });
+    }
+
+    #[doc(hidden)]
+    pub fn request_rich_text(&self, command: RichTextCommand) {
+        Self::enqueue(QueuedFocusRequest::RichText {
+            target: self.target(),
+            command,
         });
     }
 

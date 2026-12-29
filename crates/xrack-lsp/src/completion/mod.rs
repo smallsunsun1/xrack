@@ -138,6 +138,7 @@ struct Index<'a> {
     non_exclusive: BTreeSet<usize>,
     handler_names: BTreeMap<usize, &'a str>,
     action_links: BTreeSet<usize>,
+    writable_styled_content: BTreeSet<usize>,
     bound: BTreeMap<usize, BTreeMap<&'a str, usize>>,
     handled: BTreeMap<usize, BTreeMap<&'a str, usize>>,
     choice_roles: BTreeMap<(usize, &'a str), String>,
@@ -177,6 +178,7 @@ impl<'a> Index<'a> {
         let mut non_exclusive = BTreeSet::new();
         let mut handler_names = BTreeMap::new();
         let mut action_links = BTreeSet::new();
+        let mut writable_styled_content = BTreeSet::new();
         let mut bound = BTreeMap::<usize, BTreeMap<&str, usize>>::new();
         let mut handled = BTreeMap::<usize, BTreeMap<&str, usize>>::new();
         let mut current = 0;
@@ -202,6 +204,9 @@ impl<'a> Index<'a> {
                         .is_none_or(|t| matches!(t.text, ";" | "}"))
                 {
                     non_exclusive.insert(current);
+                }
+                if token.text == "styled-content" && tokens[i + 1].text == "<->" {
+                    writable_styled_content.insert(current);
                 }
                 bound
                     .entry(current)
@@ -503,6 +508,7 @@ impl<'a> Index<'a> {
             handler_names,
             non_exclusive,
             action_links,
+            writable_styled_content,
             bound,
             handled,
             choice_roles: BTreeMap::new(),
@@ -3775,6 +3781,9 @@ fn qualified<'a>(
             .flat_map(|spec| &spec.properties)
         {
             let property = property.name();
+            if property == "text" && index.writable_styled_content.contains(&owner) {
+                continue;
+            }
             if let Some(ty) = control_alias_type(kind, property) {
                 items.add(property, PROPERTY, &ty.name());
             }

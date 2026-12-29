@@ -671,6 +671,44 @@ fn rich_text_clipboard_requests_include_a_plain_alternative_only_when_allowed() 
 }
 
 #[test]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn formatted_paste_only_requests_html_for_the_original_writable_document() {
+    use xrack_runtime::StyledText;
+    let mut field = Node::new("TextArea", None);
+    let value = StyledText::from_html("<b>North</b>").unwrap();
+    field.set_property("text", value.text().to_owned().into());
+    field.set_property("styled-content", value.clone().into());
+    field.set_property("paste-with-formatting", true.into());
+    let mut input = Interaction::default();
+    input.focused = Some(Target::from_node(vec![], &field, true, None));
+    input.sync_editor(&field);
+    let request = |input: &Interaction, field: &Node| {
+        clipboard::edit_request(input, field, &ClipboardShortcut::Paste)
+    };
+    assert!(matches!(
+        request(&input, &field),
+        Some((clipboard::Operation::Read, _))
+    ));
+    field.set_editable_styled_text(value);
+    let (clipboard::Operation::ReadFormatted, context) = request(&input, &field).unwrap() else {
+        panic!("expected a rich request")
+    };
+    assert!(context.is_current(&input, &field) && context.wants_formatted_paste(&field));
+    field.set_property("paste-with-formatting", false.into());
+    assert!(!context.wants_formatted_paste(&field));
+    let (clipboard::Operation::Read, plain) = request(&input, &field).unwrap() else {
+        panic!("expected a plain request")
+    };
+    field.set_property("paste-with-formatting", true.into());
+    assert!(!plain.wants_formatted_paste(&field));
+    field.set_editable_styled_text(StyledText::from_html("<i>North</i>").unwrap());
+    assert!(!context.is_current(&input, &field));
+    assert!(!context.wants_formatted_paste(&field));
+    field.set_property("read-only", true.into());
+    assert!(request(&input, &field).is_none());
+}
+
+#[test]
 fn password_clipboard_allows_paste_and_rejects_copy_and_cut_even_when_revealed() {
     use xrack_runtime::InputType;
 

@@ -399,6 +399,7 @@ pub enum Capability {
     Clickable,
     ComboPopup,
     TextEditing,
+    RichTextEditing,
     SelectableText,
     Clock,
     Window,

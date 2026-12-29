@@ -4,10 +4,12 @@ use unicode_segmentation::UnicodeSegmentation;
 
 mod editor;
 mod export;
+mod inline;
 mod markup;
 mod model;
 mod sections;
 pub use editor::{DocumentMark, SelectionAttribute};
+pub use inline::RichTextFormat;
 pub use model::{DocumentChange, DocumentModel, TextDocument};
 pub use sections::DocumentSection;
 
@@ -164,6 +166,25 @@ impl RichDocument {
         selection: DocumentSelection,
         text: &str,
     ) -> Result<(), DocumentError> {
+        self.replace_content(selection, &normalize_lines(text), None)
+    }
+
+    /// Replace a selection, preserving the supplied marks and links. A
+    /// single undo restores the previous blocks and directed selection.
+    pub fn replace_selection_with_styled_text(
+        &mut self,
+        fragment: &StyledText,
+    ) -> Result<(), DocumentError> {
+        let fragment = fragment.normalized_lines()?;
+        self.replace_content(self.selection(), fragment.text(), Some(&fragment))
+    }
+
+    fn replace_content(
+        &mut self,
+        selection: DocumentSelection,
+        text: &str,
+        fragment: Option<&StyledText>,
+    ) -> Result<(), DocumentError> {
         let ((first, start), (last, end)) = self.ordered(selection)?;
         if first == last && start == end && text.is_empty() {
             return self.select(selection);
@@ -176,7 +197,6 @@ impl RichDocument {
         builder.append(first_text, 0..start);
         let mut replacement = Vec::new();
         let mut next_id = self.next_id;
-        let text = normalize_lines(text);
         let line_count = text.split('\n').count();
         // Inserting complete paragraphs before an untouched block must not
         // transfer its identity (or its cached geometry) to the new first line.
@@ -188,6 +208,7 @@ impl RichDocument {
         } else {
             first_block.id
         };
+        let mut offset = 0;
         for (index, line) in text.split('\n').enumerate() {
             if index != 0 {
                 replacement.push(builder.build_block(id)?);
@@ -198,7 +219,12 @@ impl RichDocument {
                     take_id(&mut next_id)?
                 };
             }
-            builder.insert(line, style, link);
+            if let Some(fragment) = fragment {
+                builder.append(fragment, offset..offset + line.len());
+                offset += line.len() + 1;
+            } else {
+                builder.insert(line, style, link);
+            }
         }
         let inserted_end = builder.text.len();
         builder.append(last_text, end..last_text.text().len());
@@ -421,6 +447,16 @@ impl StyledText {
         replaced: Range<usize>,
         marked: &str,
     ) -> Result<Self, DocumentError> {
+        self.with_typed_text(replaced, marked, None)
+    }
+
+    #[doc(hidden)]
+    pub fn with_typed_text(
+        &self,
+        replaced: Range<usize>,
+        marked: &str,
+        typing_style: Option<TextStyle>,
+    ) -> Result<Self, DocumentError> {
         let text = self.text();
         if replaced.start > replaced.end
             || replaced.end > text.len()
@@ -429,7 +465,7 @@ impl StyledText {
         {
             return Err(DocumentError::InvalidPosition);
         }
-        if text[replaced.clone()] == *marked {
+        if typing_style.is_none() && text[replaced.clone()] == *marked {
             return Ok(self.clone());
         }
         let mut builder = ParagraphBuilder::default();
@@ -437,7 +473,13 @@ impl StyledText {
         let (style, link) =
             typing_attributes(self, replaced.start, same_paragraph.then_some(replaced.end));
         builder.append(self, 0..replaced.start);
-        builder.insert(marked, style, link);
+        builder.insert(
+            marked,
+            typing_style
+                .or(style)
+                .filter(|s| *s != TextStyle::default()),
+            link,
+        );
         builder.append(self, replaced.end..text.len());
         builder.finish()
     }

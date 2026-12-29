@@ -32,6 +32,8 @@ pub struct TextStyle {
     pub strikethrough: bool,
     pub underline: bool,
     pub color: Option<Color>,
+    /// Inline highlight drawn behind the text, below an active selection.
+    pub background: Option<Color>,
 }
 
 /// A half-open UTF-8 byte range. Gaps use the element's base style.
@@ -62,6 +64,7 @@ struct OwnedText {
     runs: Arc<[StyledRun]>,
     links: Arc<[StyledLink]>,
     prefix: Option<VerifiedPrefix>,
+    highlighted: std::sync::OnceLock<bool>,
 }
 
 #[derive(Debug)]
@@ -107,11 +110,24 @@ impl StyledText {
             runs,
             links,
             prefix: None,
+            highlighted: Default::default(),
         })))
     }
 
     pub fn from_plain_text(text: impl Into<String>) -> Self {
         Self::from_owned(text.into().into(), Arc::default(), Arc::default())
+    }
+
+    /// Restyling leaves all characters and link identities in place.
+    pub(super) fn with_edited_runs(&self, runs: Vec<StyledRun>) -> Result<Self, StyledTextError> {
+        if !valid_ranges(self.text(), runs.iter().map(|run| (run.start, run.end))) {
+            return Err(StyledTextError::InvalidRange);
+        }
+        let (text, links) = match &self.0 {
+            Storage::Compiled(text, _, links) => (Arc::from(*text), Arc::from(*links)),
+            Storage::Owned(value) => (value.text.clone(), value.links.clone()),
+        };
+        Ok(Self::from_owned(text, runs.into(), links))
     }
 
     pub fn from_runs(
@@ -147,6 +163,16 @@ impl StyledText {
         match &self.0 {
             Storage::Compiled(_, runs, _) => runs,
             Storage::Owned(document) => &document.runs,
+        }
+    }
+
+    /// Keep the common unhighlighted paint path to a single traversal.
+    #[doc(hidden)]
+    pub fn has_highlights(&self) -> bool {
+        let check = || self.runs().iter().any(|run| run.style.background.is_some());
+        match &self.0 {
+            Storage::Owned(value) => *value.highlighted.get_or_init(check),
+            Storage::Compiled(..) => check(),
         }
     }
 
@@ -283,6 +309,7 @@ impl StyledText {
             runs,
             links: links.into(),
             prefix,
+            highlighted: Default::default(),
         })))
     }
 
@@ -699,6 +726,7 @@ impl Markdown {
             runs: runs.into(),
             links: links.into(),
             prefix,
+            highlighted: Default::default(),
         })))
     }
 

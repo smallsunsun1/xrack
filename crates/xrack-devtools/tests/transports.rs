@@ -241,6 +241,31 @@ fn text_view_properties_queries_and_events_agree_in_cli_mcp_and_resources() {
         );
     }
     let props = &expected[0]["properties"];
+    assert_eq!(props["styled-content"]["twoWay"], true);
+    assert_eq!(props["paste-with-formatting"]["type"], "bool");
+    for signature in [
+        "toggle-bold()",
+        "set-text-color(color: color)",
+        "set-text-background(color: color)",
+        "reset-text-background()",
+        "insert-formatted-text(fragment: styled-text)",
+    ] {
+        assert!(
+            expected[0]["methods"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|method| method["signature"] == signature && method["handlerOnly"] == true),
+            "{signature}"
+        );
+        assert!(
+            !expected[1]["methods"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|method| method["signature"] == signature)
+        );
+    }
     assert_eq!(props["preedit-text"]["type"], "string");
     assert_eq!(props["cursor-color"]["type"], "color");
     assert_eq!(props["cursor-visible"]["type"], "bool");

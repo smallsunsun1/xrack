@@ -224,6 +224,69 @@ export component RichLinkDemo inherits Window {
     if root.cover: Button { x: 24px; y: 14px; width: 112px; height: 36px; text: "Cover"; }
 }
 
+// The writable styled value owns both the committed string and its annotations.
+export component FormattedEditorDemo inherits Window {
+    width: 420px; height: 248px;
+    in-out property <styled-text> note: @markdown("**[North](#n)** and South");
+    in-out property <styled-text> second: @markdown("Other");
+    in property <int> revision: 1;
+    in property <bool> locked: false;
+    in property <bool> blocked: false;
+    in property <bool> rich-paste: true;
+    in property <int> limit: 2048;
+    out property <int> edits: 0;
+    out property <string> last: "";
+    out property <string> opened: "";
+    out property <string> selected <- field.selected-text;
+    out property <string> displayed <- field.display-text;
+    out property <int> caret <- field.cursor-offset;
+    out property <bool> back <- field.can-undo;
+    out property <bool> forward <- field.can-redo;
+    out property <CheckState> weight <- field.selection-bold;
+    out property <CheckState> slant <- field.selection-italic;
+    out property <styled-text> slice <- field.get-formatted-text(field.selection-start-offset,field.selection-end-offset);
+    public function select-range(a:int,b:int) { field.focus(); field.set-selection-offsets(a,b); }
+    public function bold() { field.toggle-bold(); }
+    public function italic() { field.toggle-italic(); }
+    public function decorate() {
+        field.toggle-underline(); field.toggle-strikethrough();
+        field.toggle-monospace(); field.set-text-color(#b53326);
+    }
+    public function reset-color() { field.reset-text-color(); }
+    public function highlight() { field.set-text-background(#ffeb9d); }
+    public function reset-highlight() { field.reset-text-background(); }
+    public function plain() { field.clear-formatting(); }
+    public function insert-fragment(value:styled-text) { field.insert-formatted-text(value); }
+    public function append-word() { field.append-text("!"); }
+    public function undo-edit() { field.undo(); }
+    public function redo-edit() { field.redo(); }
+    public function other-edit() { other.focus(); other.select-all(); other.toggle-italic(); }
+    field := TextArea {
+        x: 16px; y: 12px; width: 360px; height: 108px;
+        padding: 6px; font-size: 16px;
+        styled-content <-> root.note;
+        copy-with-formatting: true; paste-with-formatting <- root.rich-paste;
+        read-only <- root.locked; enabled <- !root.blocked;
+        document-revision <- root.revision;
+        maximum-length <- root.limit;
+        link-activated(href) => { root.opened = href; }
+        edited(value) => { root.edits += 1; root.last = value; }
+    }
+    other := TextEdit {
+        x: 16px; y: 135px; width: 360px; height: 44px;
+        styled-content <-> root.second;
+    }
+    strong := Button {
+        x: 16px; y: 190px; width: 88px; height: 40px;
+        text: "Bold"; focus-on-click: false;
+        clicked => { field.toggle-bold(); }
+    }
+    mirror := StyledText {
+        x: 122px; y: 190px; width: 260px; height: 48px;
+        font-size: 16px; text <- root.note;
+    }
+}
+
 // One owner for the same text queries in generated components and imported MLIR.
 export component TextSurfaceDemo inherits Window {
     width: 460px; height: 320px;

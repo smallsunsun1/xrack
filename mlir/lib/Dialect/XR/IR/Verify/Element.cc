@@ -1394,6 +1394,25 @@ LogicalResult ElementVerifier::verifyMemberRules(Operation &child) {
 }
 
 LogicalResult ElementVerifier::verifyMembers() {
+  if (kind == ItemKind::TextArea || kind == ItemKind::TextEdit) {
+    bool managed = llvm::any_of(body.getOps<ControlLinkOp>(),
+                                [](ControlLinkOp link) {
+                                  return link.getName() == "styled-content";
+                                });
+    for (Operation &child : body) {
+      if (!isa<BindOp, ControlLinkOp, RowLinkOp>(child))
+        continue;
+      auto name = child.getAttrOfType<StringAttr>("name");
+      if (!name)
+        continue;
+      if (managed && name.getValue() == "text")
+        return child.emitOpError(
+            "a two-way styled-content binding owns the editor text");
+      if (!managed && name.getValue() == "paste-with-formatting")
+        return child.emitOpError(
+            "paste-with-formatting requires a two-way styled-content binding");
+    }
+  }
   for (Operation &child : body) {
     if (kind == ItemKind::SystemTrayIcon) {
       if (isa<ElementOp, InstanceOp>(child)) {

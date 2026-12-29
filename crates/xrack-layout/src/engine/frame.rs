@@ -338,6 +338,20 @@ impl PreparedFrame {
                     FrameRequestOutcome::Skipped
                 }
             }
+            QueuedFocusRequest::RichText { target, command } => {
+                if input.apply_rich_text_command(
+                    component,
+                    &self.scene,
+                    &self.layout,
+                    &target,
+                    command,
+                    Instant::now(),
+                ) {
+                    FrameRequestOutcome::TextEdited { focused: true }
+                } else {
+                    FrameRequestOutcome::Skipped
+                }
+            }
             QueuedFocusRequest::ReplaceText {
                 target,
                 replacement,

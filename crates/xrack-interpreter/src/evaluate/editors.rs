@@ -250,20 +250,62 @@ impl Instance {
         )
     }
 
+    pub(super) fn editor_revision(&self, element: &Element) -> Result<i64> {
+        let key = "document-revision";
+        if let Some(states) = element.state_bindings.get(key)
+            && let Some(Value::Int(value)) = self.input_state_value(states)?
+        {
+            return Ok(value);
+        }
+        Ok(match self.binding_value(element, key)? {
+            Some(Value::Int(value)) => value,
+            _ => 0,
+        })
+    }
+
     pub(super) fn edit_control(
         &self,
         element: &Element,
         node: &Node,
         text: String,
+        input: InputRoute<'_>,
     ) -> Result<bool> {
         if node.kind == ItemKind::SearchField {
             return self.apply_search_input(element, node, xrack_runtime::SearchInput::Edit(text));
         }
-        let value = Value::String(text);
         let combo = node.kind == ItemKind::ComboBox;
-        let name = if combo { "edit-text" } else { "text" };
-        if !self.update_control(element, node, name, value.clone())? {
-            return Ok(false);
+        let value = Value::String(text);
+        if element.links.contains_key("styled-content") {
+            let Some(Value::StyledText(current)) = self.control_value(element, "styled-content")?
+            else {
+                return Ok(false);
+            };
+            let Some(updated) =
+                input
+                    .event()
+                    .styled_update(node, &current, self.editor_revision(element)?)
+            else {
+                return Ok(false);
+            };
+            let text_changed = current.text() != updated.text();
+            if !input.is_current()
+                || !self.update_control(
+                    element,
+                    node,
+                    "styled-content",
+                    Value::StyledText(updated),
+                )?
+            {
+                return Ok(false);
+            }
+            if !text_changed {
+                return Ok(true);
+            }
+        } else {
+            let name = if combo { "edit-text" } else { "text" };
+            if !self.update_control(element, node, name, value.clone())? {
+                return Ok(false);
+            }
         }
         if element.handlers.contains_key("editing-finished")
             && let Value::String(text) = &value

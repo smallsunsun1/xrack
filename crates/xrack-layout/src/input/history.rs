@@ -5,7 +5,7 @@ use crate::{
 use std::{collections::VecDeque, time::Duration};
 use web_time::Instant;
 use xrack_runtime::ItemKind;
-use xrack_runtime::{Node, RowKey};
+use xrack_runtime::{Node, RowKey, StyledLink, StyledRun, StyledText};
 
 const EDITORS: usize = 16;
 const EDIT_GROUPS: usize = 128;
@@ -61,6 +61,8 @@ impl EditorKey {
 pub enum EditSource {
     Keyboard,
     Ime,
+    /// A plain paste is an atomic edit with insertion-point affinity.
+    Paste,
     Atomic,
 }
 
@@ -98,6 +100,106 @@ impl Group {
     }
 }
 
+/// Store only the changed annotations. A small insertion at the top of a
+/// large document just shifts the surviving suffix by a fixed byte count.
+#[derive(Clone, Debug)]
+struct RangeChange<T> {
+    first: usize,
+    before: Box<[T]>,
+    after: Box<[T]>,
+}
+
+impl<T: Clone + Eq> RangeChange<T> {
+    fn between(before: &[T], after: &[T], aligned: impl Fn(&T, &T) -> bool) -> Self {
+        let first = before.iter().zip(after).take_while(|(a, b)| a == b).count();
+        let suffix = before[first..]
+            .iter()
+            .rev()
+            .zip(after[first..].iter().rev())
+            .take_while(|(a, b)| aligned(a, b))
+            .count();
+        Self {
+            first,
+            before: before[first..before.len() - suffix].into(),
+            after: after[first..after.len() - suffix].into(),
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        (self.before.len() + self.after.len()) * std::mem::size_of::<T>()
+    }
+
+    fn replay(
+        &self,
+        source: &[T],
+        redo: bool,
+        shift: impl Fn(&mut T) -> Option<()>,
+    ) -> Option<Vec<T>> {
+        let (remove, insert) = if redo {
+            (&self.before, &self.after)
+        } else {
+            (&self.after, &self.before)
+        };
+        let end = self.first + remove.len();
+        if source.get(self.first..end)? != remove.as_ref() {
+            return None;
+        }
+        let mut result = Vec::with_capacity(source.len() - remove.len() + insert.len());
+        result.extend_from_slice(&source[..self.first]);
+        result.extend_from_slice(insert);
+        for mut entry in source[end..].iter().cloned() {
+            shift(&mut entry)?;
+            result.push(entry);
+        }
+        Some(result)
+    }
+}
+
+#[derive(Clone, Debug)]
+struct AnnotationChange {
+    runs: RangeChange<StyledRun>,
+    links: RangeChange<StyledLink>,
+    bytes: usize,
+}
+
+impl AnnotationChange {
+    fn between(before: &StyledText, after: &StyledText) -> Self {
+        let delta = after.text().len() as isize - before.text().len() as isize;
+        let aligned = |a: usize, b: usize| a.checked_add_signed(delta) == Some(b);
+        let runs = RangeChange::between(before.runs(), after.runs(), |a, b| {
+            aligned(a.start, b.start) && aligned(a.end, b.end) && a.style == b.style
+        });
+        let links = RangeChange::between(before.links(), after.links(), |a, b| {
+            aligned(a.start, b.start) && aligned(a.end, b.end) && a.href == b.href
+        });
+        let bytes = runs.bytes()
+            + links.bytes()
+            + links
+                .before
+                .iter()
+                .chain(links.after.iter())
+                .map(|link| link.href.len())
+                .sum::<usize>();
+        Self { runs, links, bytes }
+    }
+
+    fn replay(&self, value: &StyledText, text: &str, redo: bool) -> Option<StyledText> {
+        let delta = text.len() as isize - value.text().len() as isize;
+        let shift = |start: &mut usize, end: &mut usize| {
+            *start = start.checked_add_signed(delta)?;
+            *end = end.checked_add_signed(delta)?;
+            Some(())
+        };
+        let runs = self.runs.replay(value.runs(), redo, |run| {
+            shift(&mut run.start, &mut run.end)
+        })?;
+        let links = self.links.replay(value.links(), redo, |link| {
+            shift(&mut link.start, &mut link.end)
+        })?;
+        StyledText::from_parts(text, runs, links).ok()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Record {
     start: usize,
@@ -105,6 +207,7 @@ pub(crate) struct Record {
     inserted: String,
     before: SelectionState,
     after: SelectionState,
+    annotations: Option<Box<AnnotationChange>>,
 }
 
 impl Record {
@@ -121,12 +224,15 @@ impl Record {
                 inserted: edit.inserted,
                 before,
                 after,
+                annotations: None,
             },
         )
     }
 
     fn bytes(&self) -> usize {
-        self.removed.len() + self.inserted.len()
+        self.removed.len()
+            + self.inserted.len()
+            + self.annotations.as_ref().map_or(0, |marks| marks.bytes)
     }
 
     fn merge(&mut self, next: &Self, group: Group) -> bool {
@@ -169,6 +275,10 @@ impl Record {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct TextHistory {
     expected: String,
+    document: Option<StyledText>,
+    // Retain the immutable starting value only while coalescing adjacent
+    // keystrokes, so a growing group can replace its patch in place.
+    group_start: Option<StyledText>,
     undo: VecDeque<Record>,
     redo: Vec<Record>,
     group: Option<(Group, Instant)>,
@@ -177,18 +287,38 @@ pub(crate) struct TextHistory {
 impl TextHistory {
     pub(crate) fn break_group(&mut self) {
         self.group = None;
+        self.group_start = None;
     }
     pub(crate) fn observe(&mut self, current: &str) {
-        if self.expected != current {
+        self.observe_content(current, None);
+    }
+
+    pub(crate) fn observe_content(&mut self, current: &str, document: Option<&StyledText>) -> bool {
+        let changed = self.expected != current || self.document.as_ref() != document;
+        if changed {
             self.undo.clear();
             self.redo.clear();
             self.group = None;
+            self.group_start = None;
             self.expected.clear();
             self.expected.push_str(current);
+            self.document = document.cloned();
         }
+        changed
     }
 
     pub(crate) fn push(&mut self, next: String, record: Record, group: Group, now: Instant) {
+        self.push_content(next, record, group, now, None);
+    }
+
+    pub(crate) fn push_content(
+        &mut self,
+        next: String,
+        record: Record,
+        group: Group,
+        now: Instant,
+        document: Option<&StyledText>,
+    ) {
         let merged = group != Group::Atomic
             && self.group.is_some_and(|(previous, when)| {
                 previous == group && now.saturating_duration_since(when) <= GROUP_INTERVAL
@@ -198,10 +328,21 @@ impl TextHistory {
                 .back_mut()
                 .is_some_and(|last| last.merge(&record, group));
         if !merged {
+            self.group_start = self.document.take();
             self.undo.push_back(record);
         }
+        if let Some((before, after)) = self.group_start.as_ref().zip(document)
+            && let Some(last) = self.undo.back_mut()
+        {
+            last.annotations = Some(Box::new(AnnotationChange::between(before, after)));
+        }
+        self.document = document.cloned();
         self.expected = next;
-        self.group = Some((group, now));
+        if group == Group::Atomic {
+            self.break_group();
+        } else {
+            self.group = Some((group, now));
+        }
         self.redo.clear();
         let mut bytes: usize = self.undo.iter().map(Record::bytes).sum();
         while (self.undo.len() > EDIT_GROUPS || bytes > EDIT_BYTES)
@@ -220,9 +361,25 @@ impl TextHistory {
         Some(record.apply(&self.expected, redo))
     }
 
-    pub(crate) fn availability(&self, current: &str) -> (bool, bool) {
+    pub(crate) fn replay_document(&self, text: &str, redo: bool) -> Option<StyledText> {
+        let record = if redo {
+            self.redo.last()
+        } else {
+            self.undo.back()
+        }?;
+        record
+            .annotations
+            .as_ref()?
+            .replay(self.document.as_ref()?, text, redo)
+    }
+
+    pub(crate) fn availability(
+        &self,
+        current: &str,
+        document: Option<&StyledText>,
+    ) -> (bool, bool) {
         let (undo, redo) = (!self.undo.is_empty(), !self.redo.is_empty());
-        if (undo || redo) && self.expected == current {
+        if (undo || redo) && self.expected == current && self.document.as_ref() == document {
             (undo, redo)
         } else {
             (false, false)
@@ -230,6 +387,15 @@ impl TextHistory {
     }
 
     pub(crate) fn commit_replay(&mut self, text: String, redo: bool) {
+        self.commit_replay_content(text, redo, None);
+    }
+
+    pub(crate) fn commit_replay_content(
+        &mut self,
+        text: String,
+        redo: bool,
+        document: Option<StyledText>,
+    ) {
         if redo {
             let Some(record) = self.redo.pop() else {
                 return;
@@ -242,7 +408,9 @@ impl TextHistory {
             self.redo.push(record);
         }
         self.expected = text;
+        self.document = document;
         self.group = None;
+        self.group_start = None;
     }
 }
 

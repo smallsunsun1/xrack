@@ -31,6 +31,7 @@ impl<'a> Index<'a> {
     pub(super) fn item_context(&self, owner: usize) -> schema::ItemContext {
         schema::ItemContext {
             model: self.choice_context(owner),
+            writable_styled_content: self.writable_styled_content.contains(&owner),
             non_exclusive: self.non_exclusive.contains(&owner),
             repeated: self
                 .ancestors(owner)

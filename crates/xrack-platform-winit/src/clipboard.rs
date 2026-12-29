@@ -16,6 +16,8 @@ use xrack_runtime::{Node, TextCommand};
 
 pub(crate) enum Operation {
     Read,
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    ReadFormatted,
     Write(String),
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     WriteHtml {
@@ -26,6 +28,8 @@ pub(crate) enum Operation {
 
 pub(crate) enum ClipboardValue {
     Text(String),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    Formatted(xrack_runtime::StyledText),
     Written,
 }
 
@@ -96,7 +100,14 @@ fn perform(
         None => clipboard.insert(arboard::Clipboard::new()?),
     };
     match operation {
-        Operation::Read => match clipboard.get_text() {
+        Operation::Read | Operation::ReadFormatted => match clipboard.get_text() {
+            Ok(text) if matches!(operation, Operation::ReadFormatted) && !text.is_empty() => {
+                let rich =
+                    clipboard.get().html().ok().and_then(|html| {
+                        xrack_runtime::StyledText::from_clipboard_html(&text, &html)
+                    });
+                Ok(rich.map_or_else(|| ClipboardValue::Text(text), ClipboardValue::Formatted))
+            }
             Ok(text) => Ok(ClipboardValue::Text(text)),
             Err(arboard::Error::ContentNotAvailable) => Ok(ClipboardValue::Text(String::new())),
             Err(error) => Err(error),
@@ -325,6 +336,10 @@ pub(super) fn edit_request(
     };
     let context = TextEditContext::for_clipboard(input, scene, command)?;
     let operation = if command == TextCommand::Paste {
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        if context.wants_formatted_paste(scene) {
+            return Some((Operation::ReadFormatted, context));
+        }
         Operation::Read
     } else {
         let plain = context.selection().to_owned();

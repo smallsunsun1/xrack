@@ -55,7 +55,7 @@ impl StyledText {
     }
 }
 
-fn portable_href(value: &str) -> bool {
+pub(super) fn portable_href(value: &str) -> bool {
     if value.trim() != value || value.contains(char::is_control) || value.contains('\\') {
         return false;
     }
@@ -102,11 +102,22 @@ fn write_span(out: &mut String, value: &str, style: TextStyle) {
             out.push_str(start);
         }
     }
-    if let Some(color) = style.color {
-        let _ = write!(out, "<span style=\"color:#{:06x}\">", color.0 >> 8);
+    let colored = style.color.is_some() || style.background.is_some();
+    if colored {
+        out.push_str("<span style=\"");
+        if let Some(color) = style.color {
+            let _ = write!(out, "color:#{:06x}", color.0 >> 8);
+        }
+        if let Some(background) = style.background {
+            if style.color.is_some() {
+                out.push(';');
+            }
+            let _ = write!(out, "background-color:#{:06x}", background.0 >> 8);
+        }
+        out.push_str("\">");
     }
     escape(out, value);
-    if style.color.is_some() {
+    if colored {
         out.push_str("</span>");
     }
     for (on, _, end) in marks.into_iter().rev() {
@@ -135,6 +146,7 @@ mod tests {
             monospace: true,
             strikethrough: true,
             color: Some(Color(0x2317aaff)),
+            background: Some(Color(0xfce6c3ff)),
         };
         let source = StyledText::from_parts(
             value,

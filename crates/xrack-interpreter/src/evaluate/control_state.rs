@@ -342,6 +342,14 @@ impl Instance {
         if let Some(target) = element.links.get(name) {
             return self.read(target).map(Some);
         }
+        if name == "text"
+            && let Some(target) = element.links.get("styled-content")
+        {
+            let Value::StyledText(value) = self.read(target)? else {
+                return Err(evaluation("expected styled editor value"));
+            };
+            return Ok(Some(Value::String(value.text().into())));
+        }
         if let Some(field) = element.row_links.get(name) {
             return self.read_row_field(field);
         }

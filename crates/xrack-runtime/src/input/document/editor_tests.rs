@@ -433,3 +433,320 @@ fn color_formatting_round_trips_mixed_marks_links_and_reverse_unicode_selections
     doc.set_text_color(Some(ink)).unwrap();
     assert!(doc.can_redo());
 }
+
+#[test]
+fn formatted_fragment_crosses_paragraphs_and_restores_backward_selection() {
+    let source =
+        StyledText::from_html(r##"<b>North</b> <a href="#old">old</a><br>tail <i>南</i>"##)
+            .unwrap();
+    let mut doc = RichDocument::from_styled_text(source.clone()).unwrap();
+    let a = source.text().find(" 南").unwrap();
+    let b = source.text().find("old").unwrap();
+    doc.select_offsets(a, b).unwrap();
+    let ids: Vec<_> = doc.blocks().iter().map(|block| block.id).collect();
+    let fragment = StyledText::from_html(r##"<a href="#new"><u>新</u></a><br><s>👩‍💻</s>"##).unwrap();
+    doc.replace_selection_with_styled_text(&fragment).unwrap();
+    let updated = doc.styled_text().unwrap();
+    assert_eq!(updated.text(), "North 新\n👩‍💻 南");
+    assert_eq!(updated.links().len(), 1);
+    assert_eq!(updated.links()[0].href, "#new");
+    assert_eq!(updated.runs().len(), 4);
+    assert_eq!(doc.blocks().iter().map(|x| x.id).collect::<Vec<_>>(), ids);
+    let end = b + fragment.text().len();
+    assert_eq!(doc.selection_offsets().unwrap(), (end, end));
+    assert!(doc.undo());
+    assert_eq!(doc.styled_text().unwrap(), source);
+    assert_eq!(doc.selection_offsets().unwrap(), (a, b));
+    assert!(!doc.can_undo());
+    assert!(doc.redo());
+    assert_eq!(doc.styled_text().unwrap(), updated);
+}
+
+#[test]
+fn formatted_splices_preserve_exact_ranges_for_repeated_text_and_graphemes() {
+    let source = StyledText::from_html(r##"<b>a</b><a href="#old">a</a>a"##).unwrap();
+    let italic = StyledText::from_html("<i>a</i>").unwrap();
+    let new = source.with_fragment(1..2, &italic).unwrap();
+    assert_eq!(new.text(), "aaa");
+    assert!(new.links().is_empty());
+    assert_eq!(new.runs()[1].start, 1);
+    assert!(new.runs()[1].style.italic);
+    let mut doc = RichDocument::from_styled_text(source.clone()).unwrap();
+    doc.select_offsets(2, 1).unwrap();
+    doc.replace_selection_with_styled_text(&italic).unwrap();
+    assert_eq!(doc.styled_text().unwrap(), new);
+    assert!(doc.undo());
+    assert_eq!(doc.styled_text().unwrap(), source);
+    assert_eq!(doc.selection_offsets().unwrap(), (2, 1));
+    let joined = source
+        .with_fragment(1..1, &StyledText::from_plain_text("\u{301}"))
+        .unwrap();
+    assert_eq!(joined.runs()[0].end, 3);
+    assert_eq!(joined.links()[0].start, 3);
+    assert!(joined.with_fragment(1..3, &italic).is_err());
+    let crlf = StyledText::from_runs(
+        "x\r\ny\rz",
+        vec![StyledRun {
+            start: 3,
+            end: 6,
+            style: TextStyle {
+                italic: true,
+                ..Default::default()
+            },
+        }],
+    )
+    .unwrap();
+    let normalized = crlf.normalized_lines().unwrap();
+    assert_eq!(normalized.text(), "x\ny\nz");
+    assert_eq!(normalized.runs()[0].start, 2);
+}
+
+#[test]
+fn formatted_mixed_range_toggles_skip_line_breaks_and_keep_link_targets() {
+    use RichTextFormat::*;
+    let source =
+        StyledText::from_html(r##"<a href="#stay"><b>北</b><i>风</i></a><br>南"##).unwrap();
+    let all = 0..source.text().len();
+    let bold = source
+        .with_format(all.clone(), Toggle(DocumentMark::Bold))
+        .unwrap();
+    assert_eq!(bold.links(), source.links());
+    assert!(
+        bold.runs()
+            .iter()
+            .all(|run| run.style.bold && !bold.text()[run.start..run.end].contains('\n'))
+    );
+    let off = bold
+        .with_format(all.clone(), Toggle(DocumentMark::Bold))
+        .unwrap();
+    assert_eq!(off.runs().len(), 1);
+    assert!(off.runs()[0].style.italic);
+    let cleared = off.with_format(all, Clear).unwrap();
+    assert!(cleared.runs().is_empty());
+    assert_eq!(cleared.links(), source.links());
+    assert!(source.with_format(1..3, Clear).is_err());
+}
+
+#[test]
+fn formatted_clipboard_pairs_are_bounded_and_never_replace_plain_text_with_unrelated_html() {
+    let source = StyledText::from_html(
+        r##"<a href="#safe"><strong>北</strong><em>风</em></a><br><u>👩‍💻</u>"##,
+    )
+    .unwrap();
+    let html = format!(
+        "Version:1.0\r\n<html><!--StartFragment-->{}<!--EndFragment--></html>",
+        source.to_html()
+    );
+    assert_eq!(
+        StyledText::from_clipboard_html("北风\r\n👩‍💻", &html),
+        Some(source)
+    );
+    let qt = "<span style=\"font-weight:700; color:#123456;\">Test</span>";
+    let formatted = StyledText::from_clipboard_html("Test", qt).unwrap();
+    assert_eq!(
+        formatted.runs()[0].style.color,
+        Some(crate::Color(0x123456ff))
+    );
+    assert!(formatted.runs()[0].style.bold);
+    for bad in [
+        "<b>other</b>",
+        "<b>Test",
+        "<script>Test</script>",
+        "Test<img src='https://example.org/p.png'>",
+        "<a href='javascript:alert(1)'>Test</a>",
+        "<a href='private/local'>Test</a>",
+        "<a href='https://user@example.org/'>Test</a>",
+        "<span style='display:none'>Test</span>",
+        "<i onclick='alert(1)'>Test</i>",
+        "<!--StartFragment-->Test",
+    ] {
+        assert!(
+            StyledText::from_clipboard_html("Test", bad).is_none(),
+            "{bad}"
+        );
+    }
+    assert!(
+        StyledText::from_clipboard_html("Test", &format!("Test<!--{}-->", "a".repeat(1024 * 1024)))
+            .is_none()
+    );
+    assert!(
+        StyledText::from_clipboard_html(
+            "Test",
+            &format!("{}Test{}", "<b>".repeat(150), "</b>".repeat(150))
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn formatted_clipboard_recognizes_inline_spans_across_fragment_boundaries() {
+    let split = r##"<a href="#url"><b>North</b></a><a href="#url"> and </a><a href="#url"><i>South</i></a>"##;
+    let fragment = StyledText::from_clipboard_html("North and South", split).unwrap();
+    let inserted = StyledText::default()
+        .with_fragment(0..0, &fragment)
+        .unwrap();
+    assert_eq!(inserted.links().len(), 1);
+    assert_eq!(inserted.links()[0].end, inserted.text().len());
+    let body = concat!(
+        "<html><body><p><!--StartFragment-->",
+        "<span style=\"font-family:'monospace';\">  code  </span></p>\n",
+        "<p style=\"margin-top:12px; -qt-block-indent:0; text-indent:0px;\">",
+        "<span style=\"font-weight:700;\">中文</span><!--EndFragment--></p></body></html>"
+    );
+    let plain = "  code  \r\n中文";
+    let value = StyledText::from_clipboard_html(plain, body).unwrap();
+    assert_eq!(value.text(), "  code  \n中文");
+    assert_eq!(value.runs().len(), 2);
+    assert!(value.runs()[0].style.monospace && value.runs()[1].style.bold);
+    for invalid in [
+        body.replace("margin-top:12px", "background:url(https://example.test/p)"),
+        body.replace("margin-top:12px", "margin-top:bad"),
+        body.replace("<p style", "<p onclick='bad' style"),
+        body.replace("</p>\n", "</p>hidden"),
+        body.replace("</p>\n", "</p></p>"),
+    ] {
+        assert!(StyledText::from_clipboard_html(plain, &invalid).is_none());
+    }
+    assert!(StyledText::from_html("A</p><p>B").is_err());
+    assert!(StyledText::from_clipboard_html("trailing", "trailing</p>").is_none());
+}
+
+#[test]
+fn formatted_style_changes_share_storage_and_keep_adjacent_link_identities() {
+    let source = StyledText::from_parts(
+        "abcdef",
+        vec![StyledRun {
+            start: 1,
+            end: 5,
+            style: TextStyle {
+                bold: true,
+                ..Default::default()
+            },
+        }],
+        vec![
+            StyledLink {
+                start: 0,
+                end: 3,
+                href: "#url".into(),
+            },
+            StyledLink {
+                start: 3,
+                end: 6,
+                href: "#url".into(),
+            },
+        ],
+    )
+    .unwrap();
+    for start in 0..=6 {
+        for end in start..=6 {
+            let marked = source
+                .with_format(start..end, RichTextFormat::Toggle(DocumentMark::Italic))
+                .unwrap();
+            assert_eq!(marked.links().len(), 2);
+            assert!(
+                std::ptr::eq(marked.text(), source.text())
+                    && std::ptr::eq(marked.links(), source.links())
+            );
+            for (range, style, _) in marked.spans(0..6) {
+                for i in range {
+                    assert_eq!(style.bold, (1..5).contains(&i));
+                    assert_eq!(style.italic, (start..end).contains(&i));
+                }
+            }
+            let cleared = marked
+                .with_format(start..end, RichTextFormat::Toggle(DocumentMark::Italic))
+                .unwrap();
+            assert_eq!(cleared, source);
+        }
+    }
+    let mut document = RichDocument::from_styled_text(source).unwrap();
+    let before = document.styled_text().unwrap();
+    document.select_offsets(1, 5).unwrap();
+    document.toggle_mark(DocumentMark::Italic).unwrap();
+    assert_eq!(document.styled_text().unwrap().links(), before.links());
+}
+
+#[test]
+fn formatted_crlf_rebases_one_link_over_multiple_lines_without_splitting_it() {
+    let input = "朝\r\n昼\r夜";
+    let value = StyledText::from_parts(
+        input,
+        vec![],
+        vec![StyledLink {
+            start: 0,
+            end: input.len(),
+            href: "#day".into(),
+        }],
+    )
+    .unwrap();
+    let normalized = value.normalized_lines().unwrap();
+    assert_eq!(normalized.text(), "朝\n昼\n夜");
+    assert_eq!(normalized.links().len(), 1);
+    assert_eq!(normalized.links()[0].end, normalized.text().len());
+}
+
+#[test]
+fn formatted_plain_paste_uses_left_affinity_and_protects_link_endpoints() {
+    let document =
+        StyledText::from_html(r##"<a href="#north"><b>North</b></a><br><i>South</i>"##).unwrap();
+    for range in [0..0, 0..5, 0..11, 6..6, 6..11] {
+        let index = range.start;
+        let result = document.with_plain_paste(range, "X", None).unwrap();
+        let (_, style, link) = result.spans(index..index + 1).next().unwrap();
+        assert_eq!(style, TextStyle::default());
+        assert!(link.is_none());
+    }
+    let inner = document.with_plain_paste(1..4, "X", None).unwrap();
+    assert_eq!(inner.text(), "NXh\nSouth");
+    assert_eq!(inner.links()[0].end, 3);
+    assert!(inner.runs()[0].style.bold);
+    let edge = document.with_plain_paste(5..5, "X", None).unwrap();
+    assert_eq!(edge.links()[0].end, 5);
+    assert_eq!(edge.runs()[0].end, 6);
+    let typing = TextStyle {
+        underline: true,
+        ..Default::default()
+    };
+    let pending = document.with_plain_paste(0..0, "X", Some(typing)).unwrap();
+    assert_eq!(pending.runs()[0].style, typing);
+}
+
+#[test]
+fn formatted_background_is_independent_from_foreground_and_undo() {
+    let source=StyledText::from_html(r##"<span style="color:#012345;background-color:#fff09a"><b>北</b>风</span><br><a href="#n">南</a>"##).unwrap();
+    let highlight = crate::Color(0xfff09aff);
+    assert!(source.has_highlights());
+    assert_eq!(source.runs()[0].style.background, Some(highlight));
+    let html = source.to_html();
+    assert_eq!(
+        StyledText::from_clipboard_html(source.text(), &html),
+        Some(source.clone())
+    );
+    let mut doc = RichDocument::from_styled_text(source.clone()).unwrap();
+    doc.select_offsets(source.text().len(), 0).unwrap();
+    assert_eq!(
+        doc.selection_background().unwrap(),
+        SelectionAttribute::Mixed
+    );
+    doc.set_text_background(Some(highlight)).unwrap();
+    assert_eq!(
+        doc.selection_background().unwrap(),
+        SelectionAttribute::Uniform(Some(highlight))
+    );
+    assert_eq!(doc.styled_text().unwrap().links(), source.links());
+    doc.set_text_background(None).unwrap();
+    let cleared = doc.styled_text().unwrap();
+    assert!(!cleared.has_highlights());
+    assert_eq!(
+        cleared.runs()[0].style.color,
+        Some(crate::Color(0x012345ff))
+    );
+    assert!(cleared.runs()[0].style.bold);
+    assert!(doc.undo() && doc.undo());
+    assert_eq!(doc.styled_text().unwrap(), source);
+    assert_eq!(doc.selection_offsets().unwrap(), (source.text().len(), 0));
+    assert!(
+        StyledText::from_html("<span style='background-color:url(http://example.org)'>x</span>")
+            .is_err()
+    );
+}

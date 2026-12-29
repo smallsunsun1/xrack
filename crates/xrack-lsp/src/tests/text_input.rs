@@ -762,3 +762,85 @@ fn editor_command_availability_completes_as_read_only() {
     let items = complete_at("component App inherits Window { TextEdit { | } }");
     assert!(!items.iter().any(|item| item["label"] == "can-undo"));
 }
+
+#[test]
+fn formatted_commands_require_a_writable_styled_owner_and_typed_arguments() {
+    for kind in ["TextEdit", "TextArea"] {
+        for (setup, enabled) in [
+            ("styled-content <-> root.note;", true),
+            ("styled-content <- root.note;", false),
+            ("", false),
+        ] {
+            let prefix = format!(
+                "component Doc inherits Window {{ property <styled-text> note; body := {kind} {{ {setup}"
+            );
+            let bindings = complete_at(&format!("{prefix} | }} }}"));
+            let aliases = complete_at(&format!(
+                "{prefix} }} in-out property <string> alias <-> body.|; }}"
+            ));
+            assert_eq!(
+                aliases.iter().any(|item| item["label"] == "text"),
+                !enabled,
+                "{setup}"
+            );
+            for (name, available) in [
+                ("text", !enabled),
+                ("input-mask", false),
+                ("paste-with-formatting", enabled),
+            ] {
+                assert_eq!(
+                    bindings.iter().any(|i| i["label"] == name),
+                    available,
+                    "{kind}.{name} {setup}"
+                );
+            }
+            let prefix = format!("{prefix} }} Button {{ clicked => {{ body.");
+            let methods = complete_at(&format!("{prefix}| }} }} }}"));
+            for name in [
+                "toggle-bold",
+                "toggle-italic",
+                "toggle-underline",
+                "toggle-strikethrough",
+                "toggle-monospace",
+                "set-text-color",
+                "reset-text-color",
+                "set-text-background",
+                "reset-text-background",
+                "insert-formatted-text",
+                "clear-formatting",
+            ] {
+                assert_eq!(
+                    methods.iter().any(|i| i["label"] == name),
+                    enabled,
+                    "{kind}.{name} {setup}"
+                );
+            }
+            let call = format!("{prefix}insert-formatted-text(");
+            let info = completion::signature_help(&call, (0, call.len()), None);
+            assert_eq!(
+                info["signatures"][0]["label"] == "insert-formatted-text(fragment: styled-text)",
+                enabled,
+                "{info}"
+            );
+        }
+    }
+    let valid = r#"export component Doc inherits Window {
+        in-out property <styled-text> note: @markdown("**North**");
+        field := TextEdit {styled-content <-> root.note; paste-with-formatting:true;}
+        public function toggle() {field.toggle-bold();field.set-text-color(#123456);field.insert-formatted-text(root.note);}
+    }"#;
+    let diagnostics = analysis::analyze(URI, valid, None).diagnostics;
+    assert!(diagnostics.is_empty(), "{diagnostics:?}");
+    for bad in [
+        valid.replace(" <-> ", " <- "),
+        valid.replace("paste-with-formatting:true;", r#"text:"conflict";"#),
+        valid.replace("root.note);", "true);"),
+        valid.replace("#123456", "false"),
+        valid.replace("toggle-bold()", "toggle-bold(1)"),
+    ] {
+        assert!(
+            !analysis::analyze(URI, &bad, None).diagnostics.is_empty(),
+            "{bad}"
+        );
+    }
+}
