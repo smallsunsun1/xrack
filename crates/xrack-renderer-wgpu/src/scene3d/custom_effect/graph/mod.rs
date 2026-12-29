@@ -263,6 +263,7 @@ struct Entry {
 
 pub(super) struct Planner {
     backend: Option<Backend>,
+    automatic_features: bool,
     fuse: bool,
     policy: Policy,
     budget: u64,
@@ -274,16 +275,19 @@ pub(super) struct Planner {
 
 impl Default for Planner {
     fn default() -> Self {
-        let mode = std::env::var("XRACK_XRG_EFFECTS");
+        let mode = crate::optimization::setting("XRACK_XRG_EFFECTS");
+        let automatic_features = matches!(mode, Err(std::env::VarError::NotPresent));
         let policy = match mode.as_deref() {
             Ok("raster") => Policy::Raster,
             Ok("tile") => Policy::Tile,
             Ok("auto") => Policy::Auto,
             Ok("tune") => Policy::Tune,
+            _ if automatic_features => Policy::Auto,
             _ => Policy::Point,
         };
         Self {
             policy,
+            automatic_features,
             feedback: Feedback::new(),
             budget: std::env::var("XRACK_XRG_EFFECT_BUDGET")
                 .ok()
@@ -303,6 +307,22 @@ impl Default for Planner {
 }
 
 impl Planner {
+    pub(super) fn fallback(&self, feature: bool) -> &'static str {
+        if self.backend.is_none() && !(feature && self.automatic_features) {
+            "sequential policy"
+        } else if self.background {
+            "background plan unavailable"
+        } else {
+            "incompatible image graph"
+        }
+    }
+    pub(super) fn route(&self) -> &'static str {
+        if self.backend == Some(Backend::Rust) {
+            "xrg-rust"
+        } else {
+            "xrg-mlir"
+        }
+    }
     pub(super) fn calibration_slots(&self) -> usize {
         self.feedback.calibration_slots
     }
@@ -311,11 +331,11 @@ impl Planner {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
+        backend: Backend,
         key: Vec<PassKey>,
         textures: &[TextureClass],
         stats: &mut EffectStats,
     ) -> Option<(Compiled, Option<Probe>)> {
-        let backend = self.backend?;
         let trace = self.trace;
         let policy = self.policy;
         let entry = self
@@ -373,7 +393,9 @@ impl Frame {
 
 impl Effects {
     pub(super) fn trim_graph_pool(&mut self) {
-        if self.graph.backend.is_none() || self.graph.budget == u64::MAX {
+        if (self.graph.backend.is_none() && self.graph.entries.is_empty())
+            || self.graph.budget == u64::MAX
+        {
             return;
         }
         let mut room = self.graph.budget;
@@ -396,7 +418,12 @@ impl Effects {
         capacity: usize,
         stats: &mut EffectStats,
     ) -> Option<Frame> {
-        self.graph.backend?;
+        // Opt in only registered, validated image graphs. Existing authored
+        // effects keep their default path and explicit overrides still win.
+        let backend = self
+            .graph
+            .backend
+            .or_else(|| (list.feature && self.graph.automatic_features).then_some(Backend::Mlir))?;
         let mut region = Region::describe(list, ctx.size, self.formats)?;
         if let Some(target) = final_target {
             if target.view.texture() == original.texture()
@@ -446,9 +473,14 @@ impl Effects {
                 }
             }
         }
-        let (Compiled { schedule, programs }, probe) =
-            self.graph
-                .schedule(ctx.device, queue, region.passes, &region.textures, stats)?;
+        let (Compiled { schedule, programs }, probe) = self.graph.schedule(
+            ctx.device,
+            queue,
+            backend,
+            region.passes,
+            &region.textures,
+            stats,
+        )?;
         // Validate live programs before recording anything. A rejected shader
         // may change which draw is "previous" in the sequential renderer.
         let mut targets = Vec::with_capacity(schedule.slots);

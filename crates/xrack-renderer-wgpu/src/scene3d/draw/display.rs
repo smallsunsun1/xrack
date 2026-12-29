@@ -181,7 +181,8 @@ impl Display<'_> {
                     .with_section_caps(camera, source.source_filter)
             });
         let objects = ray_lod.as_ref().map_or(source.objects, |g| g.objects());
-        let (hits, reset) = renderer.ray.get_or_insert_with(Default::default).record(
+        let ray_marker = crate::feature_profile::begin("ray-tracing");
+        let result = renderer.ray.get_or_insert_with(Default::default).record(
             ctx.device,
             ctx.encoder,
             ray::Inputs {
@@ -204,7 +205,19 @@ impl Display<'_> {
                 motion: self.motion.map(|m| &m.vectors),
             },
             &mut renderer.stats,
-        )?;
+        );
+        if let Some(m) = ray_marker {
+            m.finish(
+                if result.is_some() {
+                    "ray guides"
+                } else {
+                    "no ray guides"
+                },
+                None,
+                0,
+            );
+        }
+        let (hits, reset) = result?;
         let surface = self.surface?;
         let [view, projection, _] = matrices?;
         Some(upscaler::RayGuides {
@@ -236,6 +249,7 @@ impl Display<'_> {
                     .target(ctx.device, ctx.size, true, false)
             });
             let jitter = plan.offset;
+            let reconstruction_marker = crate::feature_profile::begin("temporal-reconstruction");
             let used = renderer.reconstruction.resolve(
                 &mut GpuPaintContext {
                     target: linear.as_ref().unwrap_or(ctx.target),
@@ -254,6 +268,17 @@ impl Display<'_> {
                 self.depth,
                 guides.as_ref(),
             );
+            if let Some(m) = reconstruction_marker {
+                m.finish(
+                    if renderer.reconstruction.used_dlss() {
+                        "vendor"
+                    } else {
+                        "temporal"
+                    },
+                    None,
+                    0,
+                );
+            }
             renderer.stats.dlss_rr_frames += u64::from(renderer.reconstruction.used_rr());
             renderer.stats.dlss_frames += u64::from(renderer.reconstruction.used_dlss());
             renderer.stats.reconstructed_frames += 1;

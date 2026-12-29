@@ -71,7 +71,7 @@ XRACK_XRG=live-mlir XRACK_XRG_DUMP=1 XRACK_XRG_TRACE=1 \
 python3 benchmarks/mlir/render_graph.py --live --bin-dir "$bin" /tmp/xrg-live
 ```
 
-`--define=xrg_live=true` only controls whether the experimental library is linked to a native compiler. If it is not enabled, requesting `live-mlir` will result in an error, and the old pre-generated tables will not be used. By default, `mlir/xrg` is not included in the renderer's dependency list. The compiler executes synchronously when the cache is not hit. The first-frame overhead, compilation time for different graphic styles, and memory usage need to be evaluated separately.
+Applications can use [`--config=render-mlir` or `--config=render-aot`](ImageGraph.md#application-builds). The separate benchmark target uses `--define=xrg_live=true` to link the compiler. An explicit `live-mlir` experiment requires that compiler. The default renderer has no XRG dependency. Measure first-use compilation, warm cache hits and memory usage separately.
 
 `--live` compares with `live-rust`, `live-mlir`, and `mlir-auto` (old AOT). When the timestamp is disabled, the official renderer is also included. `graphs.csv` consists of separate Rust composition, Operation construction, verification, optimization, export, and decoding. `shader-start.csv` records the first shader generation time. `target_lowering_ns` includes structured command export, host function parsing, and Naga module construction and verification, excluding wgpu driver compilation. `lookup-live.csv` records cache hits and misses for each device. `scaling.csv` compares with the branch graph of 32–10,000 nodes. It only covers dispatch and clipping, without actual rendering. `XRACK_XRG_DUMP` is suitable for checking IR. The official timing will remove it.
 

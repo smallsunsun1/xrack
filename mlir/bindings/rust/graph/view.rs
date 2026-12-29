@@ -1,6 +1,7 @@
 //! Dependencies for the forward view. A clean cached image is an import,
 //! never a new write. The executor accepts only contiguous AO subgraphs.
 use super::{Backend, Op, RenderGraph, Timing, cost::Device};
+use xrack_core::forward_view::{Pass, View as ForwardView};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
 pub struct View {
@@ -127,141 +128,89 @@ impl View {
         choice: ForwardChoice,
         geometry: bool,
     ) -> Result<(Plan, Timing, bool), String> {
-        if self.depth && !self.evaluate {
-            return Err("a new AO depth must be evaluated".into());
-        }
-        let mut g = RenderGraph::default();
-        let shadow = self
-            .shadow
-            .then(|| g.weighted("shadow.atlas", &[], 4))
-            .transpose()?;
-        let depth = self
-            .depth
-            .then(|| g.weighted("ao.depth", &[], 1))
-            .transpose()?;
-        let mut ao = depth;
-        if self.evaluate {
-            // An early dispatch can overlap the independent shadow raster.
-            // Without known overlap keep the original branch order.
-            let cost = if device.supports_overlap() && choice == ForwardChoice::Joint {
-                self.samples.clamp(2, 32)
-            } else {
-                1
-            };
-            ao = Some(g.weighted("ao.evaluate", ao.as_slice(), cost)?);
-        }
-        if self.soften {
-            ao = Some(g.weighted("ao.soften", ao.as_slice(), 1)?);
-        }
-        let cluster = (self.lights > 16)
-            .then(|| g.weighted("lighting.clusters", &[], 0))
-            .transpose()?;
-        // The external resource token represents the completed resident
-        // batch subgraph. Its internal passes have their own cache.
-        let world = self
-            .world
-            .then(|| g.weighted("world.pre_color", &[], 0))
-            .transpose()?;
-        let geometry_chain = if geometry {
-            // 1,024 blocks (32,768 triangles) is the large-mesh threshold.
-            // Only the joint variant may move independent selection ahead
-            // of the entire AO region (maximum branch cost 34).
-            let weight = if device.supports_overlap()
-                && choice == ForwardChoice::Joint
-                && !self.world
-                && (self.shadow || self.evaluate || self.soften)
-            {
-                35
-            } else {
-                0
-            };
-            let classify = g.weighted("geometry.classify", world.as_slice(), weight)?;
-            let prefix = g.weighted("geometry.prefix", &[classify], 0)?;
-            let emit = g.weighted("geometry.emit", &[prefix], 0)?;
-            Some((classify, prefix, emit))
-        } else {
-            None
+        let view = ForwardView {
+            geometry,
+            world: self.world,
+            shadow: self.shadow,
+            depth: self.depth,
+            evaluate: self.evaluate,
+            soften: self.soften,
+            indirect: Default::default(),
+            resolve: self.resolve,
+            samples: self.samples,
+            lights: self.lights,
+            pcf: self.pcf,
+            single_shadow: self.single_shadow,
         };
-        let inputs = [shadow, ao, cluster, world, geometry_chain.map(|v| v.2)]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>();
-        let opaque = g.add("view.forward", Op::Raster, &inputs)?;
-        if let Some(id) = shadow {
-            g.nodes[id.index()].role = Role::Atlas(
-                if choice == ForwardChoice::Original {
-                    0
-                } else {
-                    self.pcf
-                },
-                self.single_shadow,
-            );
-        }
-        if let Some(id) = cluster {
-            g.nodes[id.index()].role = Role::Clusters(self.lights);
-        }
-        g.nodes[opaque.index()].role = Role::Forward;
-        let output = if self.resolve {
-            g.add("display.resolve", Op::Raster, &[opaque])?
-        } else {
-            opaque
-        };
-        g.output(output)?;
-        let (schedule, t) = g.compile(backend, dump)?;
-        let rank = |id| {
-            schedule
-                .order
-                .iter()
-                .position(|&v| v == id)
-                .ok_or("missing scheduled producer")
-        };
-        if schedule.order.last() != Some(&output) || schedule.order.len() != g.count() {
-            return Err("invalid frame plan".into());
-        }
-        let geometry_first = if let Some((a, b, c)) = geometry_chain {
-            let begin = rank(a)?;
-            if rank(b)? != begin + 1
-                || rank(c)? != begin + 2
-                || rank(c)? >= rank(opaque)?
-                || world.is_some_and(|w| rank(w).is_ok_and(|v| v >= begin))
-            {
-                return Err("invalid native index schedule".into());
-            }
-            let first = begin == 0 && !self.world && (self.shadow || self.evaluate || self.soften);
-            if !first && rank(c)? + 1 != rank(opaque)? {
-                return Err("split auxiliary region".into());
-            }
-            first
-        } else {
-            false
-        };
-        let ao_first = if let (Some(a), Some(s)) = (ao, shadow) {
-            let before = rank(a)? < rank(s)?;
-            if let Some(d) = depth
-                && (rank(d)? < rank(s)?) != before
-            {
-                return Err("split depth region".into());
-            }
-            before
-        } else {
-            false
-        };
-        let receiver_taps = if device.supports_overlap() {
-            schedule.receiver_taps
-        } else {
-            0
-        };
-        Ok((
-            Plan {
-                ao_first,
-                receiver_taps,
-                single_shadow: receiver_taps != 0 && schedule.single_shadow,
-                tasks: g.count(),
-            },
-            t,
-            geometry_first,
-        ))
+        compile_forward(view, device, backend, dump, choice)
     }
+}
+
+/// Lower the same producer declarations used by the native renderer. Compiler
+/// roles carry the extra facts needed by shadow receiver specialization.
+pub fn compile_forward(
+    view: ForwardView,
+    device: Device,
+    backend: Backend,
+    dump: bool,
+    choice: ForwardChoice,
+) -> Result<(Plan, Timing, bool), String> {
+    let mut graph = RenderGraph::default();
+    let overlap = device.supports_overlap() && choice == ForwardChoice::Joint;
+    let stages = view.describe(overlap, |pass, inputs, weight| {
+        let label = match pass {
+            Pass::Shadow => "shadow.atlas",
+            Pass::Depth => "ao.depth",
+            Pass::Evaluate => "ao.evaluate",
+            Pass::Soften => "ao.soften",
+            Pass::Clusters => "lighting.clusters",
+            Pass::World => "world.pre_color",
+            Pass::Classify => "geometry.classify",
+            Pass::Prefix => "geometry.prefix",
+            Pass::Emit => "geometry.emit",
+            Pass::Forward => "view.forward",
+            Pass::TraceIndirect => "ssgi.trace",
+            Pass::DenoiseIndirect => "ssgi.denoise",
+            Pass::BounceIndirect => "ssgi.bounce",
+            Pass::CompositeIndirect => "ssgi.composite",
+            Pass::Resolve => "display.resolve",
+        };
+        if pass.raster() {
+            graph.add(label, Op::Raster, inputs)
+        } else {
+            graph.weighted(label, inputs, weight)
+        }
+    })?;
+    if let Some(id) = stages.shadow {
+        let taps = if choice == ForwardChoice::Original {
+            0
+        } else {
+            view.pcf
+        };
+        graph.nodes[id.index()].role = Role::Atlas(taps, view.single_shadow);
+    }
+    if let Some(id) = stages.clusters {
+        graph.nodes[id.index()].role = Role::Clusters(view.lights);
+    }
+    graph.nodes[stages.forward.index()].role = Role::Forward;
+    graph.output(stages.output)?;
+    let (schedule, timing) = graph.compile(backend, dump)?;
+    let (ao_first, geometry_first) = stages.execution_order(&schedule.order)?;
+    let receiver_taps = if device.supports_overlap() {
+        schedule.receiver_taps
+    } else {
+        0
+    };
+    Ok((
+        Plan {
+            ao_first,
+            receiver_taps,
+            single_shadow: receiver_taps != 0 && schedule.single_shadow,
+            tasks: graph.count(),
+        },
+        timing,
+        geometry_first,
+    ))
 }
 /// Independent workgroups produce disjoint indirect argument and vertex
 /// slices. Color submission consumes both in original scene order.
@@ -307,6 +256,48 @@ pub fn visibility_order(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn render_feature_indirect_stays_between_forward_and_display() -> Result<(), String> {
+        use xrack_core::forward_view::Indirect;
+        let device = Device {
+            memory: Memory::Tile,
+            shared: 16384,
+            lanes: 256,
+            wave: 0,
+        };
+        for (indirect, extra) in [
+            (Indirect::Off, 0),
+            (Indirect::Filtered, 3),
+            (Indirect::Bounce, 4),
+        ] {
+            for resolve in [false, true] {
+                let view = ForwardView {
+                    indirect,
+                    resolve,
+                    shadow: true,
+                    depth: true,
+                    evaluate: true,
+                    samples: 8,
+                    lights: 20,
+                    pcf: 8,
+                    single_shadow: true,
+                    ..Default::default()
+                };
+                for backend in [Backend::Rust, Backend::Mlir]
+                    .into_iter()
+                    .filter(|b| b.available())
+                {
+                    let (plan, _, early) =
+                        compile_forward(view, device, backend, false, ForwardChoice::Joint)?;
+                    assert_eq!(plan.tasks, 5 + extra + usize::from(resolve));
+                    assert!(plan.ao_first && plan.single_shadow && !early);
+                    assert_eq!(plan.receiver_taps, 8);
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn shared_shadow_images_cannot_be_assumed_private() -> Result<(), String> {
         for (shared, exported) in [(true, false), (false, true), (false, false)] {

@@ -5190,8 +5190,10 @@ normal frame cadence. Values above 1,000 are capped at 1,000. Explicit
 Use this for a secondary, non-interactive view. Simulation, layout, picking
 and the HUD continue to see current state while the image may lag. A resize,
 new texture inputs or an effect change can redraw earlier. Exports, captures,
-temporal and progressive sampling, feedback and explicit render extensions
-bypass throttling. If a texture cannot be retained, the view draws normally.
+temporal and progressive sampling, feedback and opaque native callbacks
+bypass throttling. Cache-safe [registered features](../mlir/docs/ImageGraph.md)
+keep motion throttling. Changes to registration revisions invalidate the view
+immediately. If a texture cannot be retained, the view draws normally.
 See `examples/puzzle3d/viewport_cache.xr` for the reference view binding.
 
 Native hosts can use `Renderer::set_frame_cache_budget(Some(bytes))` to

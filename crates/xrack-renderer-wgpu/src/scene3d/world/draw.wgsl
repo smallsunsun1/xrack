@@ -197,7 +197,11 @@ fn light_visibility(p:vec3f,ray:vec3f,owner:u32,cached:bool,cell:u32,i:u32)->f32
 }
 fn shade(input:Pixel,base:vec3f,n:vec3f,mr:vec2f,ao:f32,reflection:vec3f,coat:vec2f)->vec4f{
     let x=input.world+n*0.001;
-    var illumination=(frame.sky.rgb+indirect(x+n*frame.volume.w*0.35)*frame.params.w)*ao;
+    var indirect_light=vec3f(0.);
+    if frame.params.w!=0. {
+        indirect_light=indirect(x+n*frame.volume.w*0.35)*frame.params.w;
+    }
+    var illumination=(frame.sky.rgb+indirect_light)*ao;
     let v=view_vector(input.world);
     var coat_light=vec3f(0.);
     var color=vec3f(0.);

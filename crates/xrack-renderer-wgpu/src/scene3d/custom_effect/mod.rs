@@ -82,17 +82,28 @@ impl<'a> EffectSettings<'a> {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 pub(super) struct EffectList<'a> {
     single: Option<EffectSettings<'a>>,
     chain: Option<&'a Chain>,
+    #[cfg(all(xrg_experiment, xrg_live))]
+    feature: bool,
 }
 
 impl<'a> EffectList<'a> {
     pub(super) fn from_chain(chain: &'a Chain) -> Self {
         Self {
-            single: None,
             chain: Some(chain),
+            ..Default::default()
+        }
+    }
+
+    pub(super) fn from_feature(feature: &'a crate::RenderFeature) -> Self {
+        Self {
+            #[cfg(all(xrg_experiment, xrg_live))]
+            feature: true,
+            chain: feature.image_chain().map(|chain| chain.as_ref()),
+            single: None,
         }
     }
 
@@ -102,7 +113,7 @@ impl<'a> EffectList<'a> {
         }
         Self {
             single: EffectSettings::from_node(node),
-            chain: None,
+            ..Default::default()
         }
     }
 
@@ -239,6 +250,7 @@ pub(crate) fn uses_clock(node: &Node) -> bool {
 
 #[derive(Default)]
 pub(super) struct EffectStats {
+    pub route: &'static str,
     pub passes: u64,
     pub pipelines: u64,
     pub pixels: u64,
@@ -321,6 +333,32 @@ struct BufferTexture<'a> {
 }
 
 impl Effects {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn scratch_bytes(&self, leases: &DisplayLeases) -> u64 {
+        self.outputs
+            .iter()
+            .filter(|a| !leases.contains(&a.view))
+            .map(|a| texture_bytes(a.size, a.view.texture().format()))
+            .sum()
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn trim_scratch(&mut self, leases: &DisplayLeases, limit: u64) -> u64 {
+        let mut used = 0u64;
+        self.outputs.retain(|a| {
+            if leases.contains(&a.view) {
+                return true;
+            }
+            let bytes = texture_bytes(a.size, a.view.texture().format());
+            if bytes > limit.saturating_sub(used) {
+                return false;
+            }
+            used += bytes;
+            true
+        });
+        used
+    }
+
     pub fn cached_pipelines(&self) -> usize {
         self.pipelines
             .iter()
@@ -386,6 +424,7 @@ impl Effects {
     ) -> (Option<Attachment>, EffectStats) {
         let mut last = None::<Attachment>;
         let mut stats = EffectStats::default();
+        stats.route = "sequential";
         if chain.is_empty() {
             return (last, stats);
         }
@@ -415,6 +454,16 @@ impl Effects {
             pipeline_capacity,
             &mut stats,
         );
+        #[cfg(all(xrg_experiment, xrg_live))]
+        {
+            stats.route = match planned.as_ref() {
+                Some(p) if !p.programs.is_empty() => "xrs-fused",
+                Some(_) => self.graph.route(),
+                None if chain.needs_depth() || chain.needs_surface() => "depth or surface boundary",
+                None if chain.chain.is_some_and(|c| c.passes().len() < 2) => "single pass",
+                None => self.graph.fallback(chain.feature),
+            };
+        }
         let declared = chain.passes().enumerate();
         #[cfg(all(xrg_experiment, xrg_live))]
         let declared = planned

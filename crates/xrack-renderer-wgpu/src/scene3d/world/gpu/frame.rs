@@ -294,11 +294,12 @@ impl Resources {
         // light is outside the probe volume (e.g. crossing 8 -> 9 lights).
         let refresh_cache = catalog.shadow_acceleration()
             && (first || changes.light_bounds || changes.disk_radius || shifted != 0);
-        let mut dirty_levels = if first || changes.integrate || refresh_cache {
-            all
-        } else {
-            shifted | voxel_levels
-        };
+        let mut dirty_levels =
+            if first || self.probes_suspended || changes.integrate || refresh_cache {
+                all
+            } else {
+                shifted | voxel_levels
+            };
         let mut regions = [scene::ProbeRegion {
             low: [0; 3],
             high: b.volume.size,
@@ -312,6 +313,11 @@ impl Resources {
                     }
                 }
             }
+        }
+        // A shared volume can still illuminate other participants. Only an
+        // independent batch may suspend propagation and discard history.
+        if !ctx.voxel_gi && self.linked.is_none() {
+            dirty_levels = 0;
         }
         let light = dirty_levels != 0;
         if self.linked.is_some() {

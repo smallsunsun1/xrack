@@ -287,6 +287,7 @@ pub(super) struct Resources {
     draw_module: wgpu::ShaderModule,
     draw: Option<Draw>,
     initialized: bool,
+    probes_suspended: bool,
     time: Option<f32>,
     camera: Option<[[f32; 4]; 4]>,
 }
@@ -1154,6 +1155,7 @@ impl Resources {
             },
             draw: None,
             initialized: false,
+            probes_suspended: false,
             time: None,
             camera: None,
         })
@@ -1425,6 +1427,7 @@ impl Resources {
                 frame.refresh_cache,
             );
         }
+        self.probes_suspended = !ctx.voxel_gi && self.linked.is_none();
         self.initialized = true;
         self.viewport = Some(ctx.frame.size);
         self.camera = Some(frame.camera);

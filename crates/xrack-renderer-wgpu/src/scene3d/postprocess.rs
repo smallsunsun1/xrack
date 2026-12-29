@@ -16,7 +16,7 @@ use super::{
     bloom::{Bloom, BloomSettings},
     buffer,
     color_capture::CaptureViews,
-    custom_effect::{EffectList, EffectSurface, Effects},
+    custom_effect::{EffectList, EffectStats, EffectSurface, Effects},
     depth_of_field::{DepthOfField, FocusDepth, FocusSettings},
     effect_history::Owner,
     fxaa::{Fxaa, FxaaSettings},
@@ -46,6 +46,7 @@ pub(super) struct PostSettings<'a> {
     finish: DisplayFinish,
     fxaa: Option<FxaaSettings>,
     effects: EffectList<'a>,
+    features: &'a [crate::render_feature::ImageBatch],
 }
 
 #[derive(Default)]
@@ -142,6 +143,7 @@ impl<'a> PostSettings<'a> {
             finish: DisplayFinish::from_node(node),
             fxaa: FxaaSettings::from_node(node),
             effects,
+            features: &[],
         }
     }
 
@@ -162,6 +164,7 @@ impl<'a> PostSettings<'a> {
             finish: DisplayFinish::default(),
             fxaa: None,
             effects: EffectList::default(),
+            features: &[],
         }
     }
 
@@ -173,8 +176,13 @@ impl<'a> PostSettings<'a> {
         }
     }
 
+    pub(super) fn select_features(&mut self, features: &'a [crate::render_feature::ImageBatch]) {
+        self.features = features;
+        self.composite_alpha |= !features.is_empty();
+    }
+
     pub fn has_effects(&self) -> bool {
-        !self.effects.is_empty()
+        !self.features.is_empty() || !self.effects.is_empty()
     }
 
     pub fn require_linear_intermediate(&mut self) {
@@ -182,11 +190,15 @@ impl<'a> PostSettings<'a> {
     }
 
     pub fn uses_linear_intermediate(&self) -> bool {
-        self.hdr || self.linear_intermediate || !self.effects.is_empty()
+        self.hdr || self.linear_intermediate || self.has_effects()
     }
 
     pub fn needs_effect_depth(&self) -> bool {
         self.effects.needs_depth()
+            || self
+                .features
+                .iter()
+                .any(|f| EffectList::from_feature(&f.feature).needs_depth())
     }
 
     pub fn needs_effect_surface(&self) -> bool {
@@ -222,7 +234,7 @@ impl<'a> PostSettings<'a> {
             && self.fxaa.is_none()
             && self.lut.is_none()
             && !self.finish.active()
-            && self.effects.is_empty()
+            && !self.has_effects()
     }
 
     pub fn needs_target(&self) -> bool {
@@ -333,6 +345,21 @@ pub(super) struct PostProcess {
     luts: Option<LutCache>,
     leases: DisplayLeases,
     pub(super) effects: Effects,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl super::SceneRenderer {
+    pub(crate) fn feature_scratch_bytes(&self) -> u64 {
+        self.postprocess
+            .effects
+            .scratch_bytes(&self.postprocess.leases)
+    }
+
+    pub(crate) fn trim_feature_scratch(&mut self, limit: u64) -> u64 {
+        self.postprocess
+            .effects
+            .trim_scratch(&self.postprocess.leases, limit)
+    }
 }
 
 impl PostProcess {
@@ -557,18 +584,50 @@ impl PostProcess {
         } else {
             temporal.as_ref().unwrap_or(source)
         };
-        let (effect_output, effect_stats) = self.effects.render(
-            ctx,
-            source,
-            (depth, surface, camera),
-            &settings.effects,
-            owner,
-            (queue, items, captures),
-            (&self.leases, None),
-        );
+        // Each feature has private names and sees the preceding color as its
+        // original input. Only the authored chain owns viewport history.
+        let mut effect_output: Option<Attachment> = None;
+        let mut effect_stats = EffectStats::default();
+        let features = settings
+            .features
+            .iter()
+            .map(|f| (EffectList::from_feature(&f.feature), None, f.names.as_ref()));
+        for (effects, owner, name) in
+            features.chain(std::iter::once((settings.effects, owner, "scene-effects")))
+        {
+            if effects.is_empty() {
+                continue;
+            }
+            let marker = crate::feature_profile::begin(name);
+            let input = effect_output.as_ref().map_or(source, |a| &a.view);
+            let (output, stats) = self.effects.render(
+                ctx,
+                input,
+                (depth, surface, camera),
+                &effects,
+                owner,
+                (queue, items, captures),
+                (&self.leases, None),
+            );
+            if let Some(marker) = marker {
+                marker.finish(stats.route, stats.passes, stats.allocated_bytes);
+            }
+            if output.is_some() {
+                effect_output = output;
+            }
+            effect_stats.passes += stats.passes;
+            effect_stats.pipelines += stats.pipelines;
+            effect_stats.pixels += stats.pixels;
+            effect_stats.allocations += stats.allocations;
+            effect_stats.history_allocations += stats.history_allocations;
+            effect_stats.allocated_bytes += stats.allocated_bytes;
+        }
         let (source, source_size) = effect_output
             .as_ref()
             .map_or((source, ctx.size), |output| (&output.view, output.size));
+        let bloom_marker = settings
+            .bloom
+            .and_then(|_| crate::feature_profile::begin("bloom"));
         let glow = settings.bloom.and_then(|bloom| {
             self.bloom
                 .get_or_insert_with(|| Bloom::new(ctx.device, queue))
@@ -581,6 +640,9 @@ impl PostProcess {
                     (&self.leases, None),
                 )
         });
+        if let Some(m) = bloom_marker {
+            m.finish("pyramid", glow.as_ref().map_or(0, |g| g.passes), 0);
+        }
         let flare = settings.flare.as_ref().and_then(|flare| {
             self.build_flare(
                 ctx,

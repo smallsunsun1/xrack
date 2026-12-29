@@ -407,7 +407,8 @@ impl ViewportGpuTimer {
         path: &[usize],
         id: Option<&str>,
     ) -> Option<ViewportScope> {
-        if self.trace.is_none()
+        if !crate::feature_profile::active()
+            && self.trace.is_none()
             && !self.include_ui()
             && (self.lod.since.is_none() || self.frame.is_none())
         {
@@ -442,9 +443,13 @@ impl ViewportGpuTimer {
     }
 
     fn allocate(&mut self, device: &wgpu::Device) -> Option<Rc<RefCell<Passes>>> {
-        let frame = self
-            .frame
-            .or_else(|| (self.feedback.is_some() || self.include_ui()).then_some(0))?;
+        let frame = self.frame.or_else(|| {
+            (self.feedback.is_some()
+                || self.include_ui()
+                || crate::feature_profile::active()
+                    && device.features().contains(wgpu::Features::TIMESTAMP_QUERY))
+            .then_some(0)
+        })?;
         if self.recording.is_none() {
             let index = self
                 .slots

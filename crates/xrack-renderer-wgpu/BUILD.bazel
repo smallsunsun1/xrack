@@ -147,34 +147,78 @@ _RENDERER_DEPS = [
     "//conditions:default": [],
 })
 
+config_setting(
+    name = "application_mlir",
+    define_values = {"xrack_render": "mlir", "xrg_live": "true"},
+)
+
+config_setting(
+    name = "application_aot",
+    define_values = {"xrack_render": "aot", "xrg_live": "false"},
+)
+
+_APPLICATION_FLAGS = select({
+    ":application_mlir": ["--cfg=xrg_experiment", "--cfg=xrg_live"],
+    ":application_aot": ["--cfg=xrg_experiment"],
+    "//conditions:default": [],
+})
+
+_XRG_DATA = [
+    "src/scene3d/world/gpu/xrg.wgsl",
+    "//mlir:examples/effects/curve.wgsl",
+    "//mlir:examples/effects/gain.wgsl",
+    "//mlir:examples/effects/tint.wgsl",
+]
+
+_COMPILER_SRCS = [
+    "src/scene3d/bloom/tiles/**",
+    "src/scene3d/xrs_compile.rs",
+    "src/scene3d/xrs_profile.rs",
+    "src/scene3d/xrg_view.rs",
+    "src/scene3d/xrg_frame.rs",
+    "src/scene3d/occlusion/windows/**",
+    "src/scene3d/custom_effect/graph/**",
+    "src/scene3d/world/graph/live.rs",
+    "src/scene3d/world/gpu/xrg/**",
+]
+
 rust_library(
     name = "xrack_renderer_wgpu",
-    srcs = glob(["src/**/*.rs"], exclude = [
-        "src/bin/**",
-        "src/scene3d/bloom/tiles/**",
-        "src/scene3d/xrs_compile.rs",
-        "src/scene3d/xrs_profile.rs",
-        "src/scene3d/xrg_view.rs",
-        "src/scene3d/xrg_frame.rs",
-        "src/scene3d/occlusion/windows/**",
-        "src/scene3d/custom_effect/graph/**",
-        "src/scene3d/world/graph/live.rs",
-        "src/scene3d/world/gpu/xrg/**",
-    ]),
+    srcs = glob(["src/**/*.rs"], exclude = ["src/bin/**"] + _COMPILER_SRCS) + select({
+        ":application_mlir": glob(_COMPILER_SRCS),
+        ":application_aot": glob(_COMPILER_SRCS),
+        "//conditions:default": [],
+    }),
     aliases = aliases(),
-    compile_data = [":renderer_data"],
+    compile_data = [":renderer_data"] + select({
+        ":application_mlir": _XRG_DATA,
+        ":application_aot": _XRG_DATA,
+        "//conditions:default": [],
+    }),
     crate_name = "xrack_renderer_wgpu",
     crate_root = "src/lib.rs",
     edition = "2024",
+    rustc_flags = _APPLICATION_FLAGS,
+    rustc_env = select({
+        ":application_mlir": {"XRACK_RENDER_APPLICATION": "mlir"},
+        ":application_aot": {"XRACK_RENDER_APPLICATION": "aot"},
+        "//conditions:default": {},
+    }),
     version = "0.16.0",
     visibility = ["//visibility:public"],
-    deps = _RENDERER_DEPS,
+    deps = _RENDERER_DEPS + select({
+        ":application_mlir": ["//mlir/xrg:xrg_plans"],
+        ":application_aot": ["//mlir/xrg:xrg_plans"],
+        "//conditions:default": [],
+    }),
 )
 
 
 rust_test(
     name = "texture_budget_test",
     crate = ":xrack_renderer_wgpu",
+    rustc_flags = _APPLICATION_FLAGS,
+    compile_data = ["//examples/puzzle3d:blur_shader_for_xrs_test"],
     tags = ["manual"],
 )
 
@@ -198,13 +242,7 @@ rust_library(
     name = "xrg_renderer",
     srcs = glob(["src/**/*.rs"], exclude = ["src/bin/**"]),
     aliases = aliases(),
-    compile_data = [
-        ":renderer_data",
-        "src/scene3d/world/gpu/xrg.wgsl",
-        "//mlir:examples/effects/curve.wgsl",
-        "//mlir:examples/effects/gain.wgsl",
-        "//mlir:examples/effects/tint.wgsl",
-    ],
+    compile_data = [":renderer_data"] + _XRG_DATA,
     crate_name = "xrack_renderer_wgpu",
     crate_root = "src/lib.rs",
     edition = "2024",
@@ -256,6 +294,25 @@ rust_test(
 
 rust_test(
     name = "xrg_renderer_test",
+    compile_data = ["//examples/puzzle3d:blur_shader_for_xrs_test"],
+    crate = ":xrg_renderer",
+    rustc_flags = _XRG_FLAGS,
+    tags = ["manual"],
+)
+
+# Keep device readbacks out of the default CPU suite while running the
+# ignored feature fixtures on the GPU compiler job. Never select benchmarks.
+rust_test(
+    name = "render_feature_test",
+    args = [
+        "--include-ignored",
+        "--test-threads=1",
+        "render_feature",
+        "feature_graph",
+        "feature_plan",
+        "independently_due_views",
+        "frame_budget_never",
+    ],
     compile_data = ["//examples/puzzle3d:blur_shader_for_xrs_test"],
     crate = ":xrg_renderer",
     rustc_flags = _XRG_FLAGS,

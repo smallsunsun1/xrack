@@ -11,7 +11,7 @@ pub(crate) struct Planner {
 }
 impl Planner {
     pub fn configured() -> Self {
-        let backend = std::env::var("XRACK_XRG_SUBMISSION")
+        let backend = crate::optimization::setting("XRACK_XRG_SUBMISSION")
             .ok()
             .and_then(|v| Backend::parse(&v))
             .filter(|b| b.available());

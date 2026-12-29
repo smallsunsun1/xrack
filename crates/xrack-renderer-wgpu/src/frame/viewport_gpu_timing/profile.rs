@@ -11,6 +11,38 @@ pub(super) struct Span {
     reply: Reply,
 }
 
+// Recording reserves timestamp pairs in Labels. Passes::entries is populated
+// only when the readback is polled, after the probe has already finished.
+fn recorded_count(passes: &Passes) -> Option<usize> {
+    let labels = passes.labels.lock().unwrap_or_else(|p| p.into_inner());
+    (!labels.truncated).then_some(labels.entries.len())
+}
+
+pub(crate) struct FeatureSpan(Rc<RefCell<Passes>>, usize);
+impl FeatureSpan {
+    pub fn start() -> Option<Self> {
+        ACTIVE.with_borrow(|active| {
+            let timing = active.as_ref()?.timing.as_ref()?;
+            let start = recorded_count(&timing.passes.borrow())?;
+            Some(Self(timing.passes.clone(), start))
+        })
+    }
+    pub fn finish(self) -> Option<(u64, mpsc::Receiver<Option<u64>>)> {
+        let mut passes = self.0.borrow_mut();
+        let count = recorded_count(&passes)?.checked_sub(self.1)?;
+        if count == 0 {
+            return None;
+        }
+        let (reply, rx) = mpsc::sync_channel(1);
+        passes.spans.push(Span {
+            start: self.1,
+            count,
+            reply,
+        });
+        Some((count as u64, rx))
+    }
+}
+
 /// Use the same query pairs for pass sums and an independent start-to-end
 /// measurement. Only the test rig records one effect graph per viewport.
 #[cfg(all(test, xrg_live, not(target_arch = "wasm32")))]
@@ -18,8 +50,8 @@ pub(crate) fn recording_interval() -> Option<mpsc::Receiver<Option<u64>>> {
     ACTIVE.with(|active| {
         let active = active.borrow();
         let mut passes = active.as_ref()?.timing.as_ref()?.passes.borrow_mut();
-        let count = passes.entries.len();
-        if count == 0 || passes.truncated || passes.viewports.len() != 1 {
+        let count = recorded_count(&passes)?;
+        if count == 0 || passes.viewports.len() != 1 {
             return None;
         }
         let (reply, rx) = mpsc::sync_channel(1);
@@ -186,7 +218,7 @@ impl Meter {
         let active = ACTIVE.with(|active| {
             let active = active.borrow();
             let timing = active.as_ref()?.timing.as_ref()?;
-            let start = timing.passes.borrow().entries.len();
+            let start = recorded_count(&timing.passes.borrow())?;
             Some(Source::Viewport(timing.passes.clone(), start))
         });
         let source = if let Some(view) = active {
@@ -228,7 +260,7 @@ impl Probe {
         match &self.source {
             Source::Viewport(passes, start) => {
                 let mut passes = passes.borrow_mut();
-                if passes.entries.len() >= start + self.count {
+                if recorded_count(&passes).is_some_and(|end| end >= start + self.count) {
                     passes.spans.push(Span {
                         start: *start,
                         count: self.count,

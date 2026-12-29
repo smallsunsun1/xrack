@@ -16,10 +16,10 @@ fn buffer(d: &Device, name: &str, bytes: u64) -> Buffer {
 pub(super) fn policy() -> Option<Policy> {
     static POLICY: OnceLock<Option<Policy>> = OnceLock::new();
     *POLICY.get_or_init(|| {
-        if xrg_plans::graph::Backend::selected().is_some() {
+        if crate::optimization::world_backend().is_some() {
             return Some(Policy::Temporal);
         }
-        std::env::var("XRACK_XRG")
+        crate::optimization::setting("XRACK_XRG")
             .ok()
             .and_then(|s| Policy::parse(&s))
     })
@@ -78,11 +78,19 @@ impl Engine {
         use xrg_plans::graph::{Backend, shader as probes};
         static MODULES: [OnceLock<std::result::Result<probes::Program, String>>; 4] =
             [const { OnceLock::new() }; 4];
-        let live = Backend::selected() == Some(Backend::Mlir);
+        let live = crate::optimization::world_backend() == Some(Backend::Mlir);
         let aligned = policy == Policy::Aligned;
         let slot = usize::from(aligned) + 2 * usize::from(live);
         let program = MODULES[slot]
-            .get_or_init(|| probes::compile(LIBRARY, aligned, live))
+            .get_or_init(|| {
+                probes::compile(LIBRARY, aligned, live).or_else(|error| {
+                    if !live || std::env::var_os("XRACK_XRG").is_some() {
+                        return Err(error);
+                    }
+                    tracing::warn!(%error, "using offline probe kernels");
+                    probes::compile(LIBRARY, aligned, false)
+                })
+            })
             .as_ref()
             .map_err(Clone::clone)?;
         let module = d.cached_shader_module(wgpu::ShaderModuleDescriptor {

@@ -5854,7 +5854,7 @@ pub(super) fn prepare_inline_geometry(
 pub(super) fn is_opaque_viewport(node: &Node) -> bool {
     background(node).0 as u8 == 255
         && composite_input::viewport_sources(node).next().is_none()
-        && node.strings("render-extensions").is_empty()
+        && extensions::preserves_background(node.strings("render-extensions"))
         && custom_effect::EffectList::from_node(node).is_empty()
 }
 

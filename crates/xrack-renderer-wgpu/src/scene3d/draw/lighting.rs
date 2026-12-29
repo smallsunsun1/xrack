@@ -180,8 +180,54 @@ impl<'a> Passes<'_, 'a> {
 
         let draws = rows.draws(frame, geometry, ctx.size);
         let mut triangles = self.triangle_pass(&mut scene.triangles, calibration);
+        if crate::feature_profile::active() {
+            use crate::feature_profile::decision;
+            if !known_inputs || capturing {
+                decision(
+                    "forward",
+                    if capturing {
+                        "capture boundary"
+                    } else {
+                        "opaque extension"
+                    },
+                );
+            }
+            if source.node.boolean("ambient-occlusion", false) && ao_frame.is_none() {
+                decision(
+                    "ambient-occlusion",
+                    if self
+                        .surface
+                        .effects
+                        .indirect
+                        .is_some_and(|v| v.occlusion > 0.)
+                    {
+                        "occlusion supplied by GI"
+                    } else {
+                        "no eligible receiver"
+                    },
+                );
+            }
+            if source
+                .node
+                .boolean("screen-space-global-illumination", false)
+                && self.surface.effects.indirect.is_none()
+            {
+                decision("screen-gi", "no eligible surface or depth");
+            }
+            if source.groups().geometry_path().is_some() && !triangles.eligible {
+                decision(
+                    "geometry",
+                    if self.surface.effects.active() && self.output.samples() > 1 {
+                        "multisample screen attachments"
+                    } else {
+                        "incompatible geometry path"
+                    },
+                );
+            }
+        }
         // Only the planner can move geometry or occlusion ahead of shadows.
         let joint = triangles.schedule(
+            ctx.device,
             scene
                 .planner
                 .as_mut()
@@ -190,6 +236,8 @@ impl<'a> Passes<'_, 'a> {
             triangles::Schedule {
                 lights,
                 extensions: extensions.is_some(),
+                groups: source.groups(),
+                indirect: self.surface.effects.indirect_group(),
                 shadows: has_shadows,
                 occlusion: ao_frame.as_ref(),
                 samples: ao.map_or(0, |a| a.samples),
@@ -239,13 +287,18 @@ impl<'a> Passes<'_, 'a> {
         };
 
         if joint.ao_first {
-            occlusion.record(ctx, &mut gpu, &mut scene.occlusion);
+            crate::feature_profile::record("ambient-occlusion", "early", || {
+                occlusion.record(ctx, &mut gpu, &mut scene.occlusion)
+            });
         }
         let sampler = scene.shadows.sampler.clone();
         let reuse = scene.planner.as_ref().is_some_and(|p| p.reuse);
         let late = frame
             .table_draw
             .map_or(&[][..], |draw| draw.after_shadows.as_slice());
+        let shadow_marker = has_shadows
+            .then(|| crate::feature_profile::begin("shadows"))
+            .flatten();
         let shadow = scene.shadows.prepare(
             ctx,
             queue,
@@ -264,6 +317,9 @@ impl<'a> Passes<'_, 'a> {
             },
             extensions.as_ref(),
         );
+        if let Some(m) = shadow_marker {
+            m.finish("shadow atlas", None, 0);
+        }
         for job in late {
             job.encode(ctx.encoder);
         }
@@ -341,7 +397,13 @@ impl<'a> Passes<'_, 'a> {
             storage,
         );
         if !joint.ao_first {
-            occlusion.record(ctx, &mut gpu, &mut scene.occlusion);
+            if ao.is_some() {
+                crate::feature_profile::record("ambient-occlusion", "late", || {
+                    occlusion.record(ctx, &mut gpu, &mut scene.occlusion)
+                });
+            } else {
+                occlusion.record(ctx, &mut gpu, &mut scene.occlusion);
+            }
         }
 
         #[cfg(all(xrg_experiment, xrg_live))]

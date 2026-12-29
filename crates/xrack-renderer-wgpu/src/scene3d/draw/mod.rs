@@ -180,10 +180,12 @@ impl Passes<'_, '_> {
                 && self.storage_geometry
                 && self.known_inputs
                 && self.surface.transmission.is_none()
-                && !self.surface.effects.active(),
+                // Single-sample screen lighting consumes the same opaque
+                // indices. Keep the multisample snapshot path independent.
+                && (!self.surface.effects.active() || self.output.samples() == 1),
             scene_depth: self.surface.depth.hiz && self.surface.depth.scene,
             path: self.triangle_path,
-            calibration,
+            calibration: calibration.filter(|_| self.triangle_path == world::TrianglePath::Auto),
             light_class: self.light_class,
             samples: self.output.samples(),
             native,
@@ -280,9 +282,17 @@ impl SceneRenderer {
         target: DrawTarget<'_>,
     ) -> Option<Rc<DisplayFrame>> {
         let all_models = CaptureModels::default();
+        let viewport_extensions = if target.viewport().is_some_and(|v| v.inline.is_none()) {
+            extensions::ViewExtensions::for_names(node.strings("render-extensions"))
+        } else {
+            Default::default()
+        };
+        let projected = viewport_extensions.groups.project(node);
+        let node = projected.as_ref().unwrap_or(node);
         let source = setup::Source::new(
             &target,
             node,
+            viewport_extensions,
             camera,
             &mut ctx,
             &mut self.capture_color_reload,
@@ -497,6 +507,12 @@ impl SceneRenderer {
         } else {
             None
         };
+        // Use one geometry policy for Hi-Z eligibility and the later index producer.
+        let triangle_path = frame
+            .source
+            .groups()
+            .geometry_path()
+            .unwrap_or(self.triangle_path);
         // Resolve extensions before selecting the native stream and its render targets.
         let ready = frame.prepare(
             &mut ctx,
@@ -514,7 +530,7 @@ impl SceneRenderer {
                     linked: self.linked_transparency_supported,
                     per_sample: self.per_sample_shading,
                     storage: self.storage_geometry,
-                    triangle_path: self.triangle_path,
+                    triangle_path,
                 },
 
                 opaque: &mut self.opaque_depth,
@@ -638,7 +654,7 @@ impl SceneRenderer {
             lod_fade: frame.geometry.is_some_and(|g| g.lod_fade),
             keep_casters,
             storage_geometry: self.storage_geometry,
-            triangle_path: self.triangle_path,
+            triangle_path,
             light_class: illumination.lights.lights().len().next_power_of_two() as u32,
             frame: &mut frame,
         };
@@ -660,6 +676,9 @@ impl SceneRenderer {
                 trace: &mut trace_stages,
             },
         );
+        let fog_marker = (!passes.frame.surroundings.fog_volumes.is_empty())
+            .then(|| crate::feature_profile::begin("volumetric-fog"))
+            .flatten();
         let completed = passes.forward(
             &mut ctx,
             scene,
@@ -690,6 +709,9 @@ impl SceneRenderer {
                 trace: &mut trace_stages,
             },
         )?;
+        if let Some(marker) = fog_marker {
+            marker.finish("shared forward pass", None, 0);
+        }
         completed.present(
             self,
             &mut ctx,

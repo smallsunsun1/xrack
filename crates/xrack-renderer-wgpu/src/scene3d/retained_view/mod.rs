@@ -983,7 +983,7 @@ impl ViewportTextures {
             (inputs.fps > 0).then(|| *self.frame_time.get_or_insert_with(web_time::Instant::now));
         if let Some(now) = now
             && !extension_redraw
-            && inputs.extensions.is_empty()
+            && inputs.extensions.permits_motion_cache()
             && let Some(entry) = self.entries.iter_mut().find(|e| {
                 same_owner(e)
                     && e.viewport_id.as_deref() == node.element_id()

@@ -6,6 +6,7 @@ pub(in crate::scene3d) mod triangles;
 use super::shadow::ShadowAtlas;
 use crate::render_graph::PassGraph;
 use std::collections::VecDeque;
+use xrack_runtime::scene3d::forward_view::{Pass, View};
 use xrack_runtime::scene3d::{SceneLight, ShadowRadius, ShadowSamplePattern};
 pub(super) mod draws;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown", not(feature = "web-3d"))))]
@@ -19,105 +20,53 @@ pub(super) struct Plan {
     pub single_shadow: bool,
     pub tasks: usize,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct View {
-    geometry: bool,
-    world: bool,
-    shadow: bool,
-    depth: bool,
-    evaluate: bool,
-    soften: bool,
-    resolve: bool,
-    samples: u32,
-    lights: u8,
-    pcf: u8,
-    single_shadow: bool,
+
+// Stages::execution_order has already checked the complete dependency order,
+// including the contiguous geometry, AO and indirect lighting regions.
+#[cfg(any(test, all(xrg_experiment, xrg_live)))]
+fn compatible(view: View, reference: Plan, proposed: Plan, reorder: bool) -> bool {
+    proposed.tasks == reference.tasks
+        && (!proposed.geometry_first || (reorder && view.geometry && !view.world))
+        && (!proposed.ao_first || (reorder && view.shadow && (view.evaluate || view.soften)))
+        && (proposed.receiver_taps == 0 && !proposed.single_shadow
+            || proposed.receiver_taps == reference.receiver_taps
+                && proposed.single_shadow == reference.single_shadow)
 }
-#[derive(Clone, Copy, Debug, Ord, PartialOrd, Eq, PartialEq)]
-enum Pass {
-    World,
-    Shadow,
-    Depth,
-    Evaluate,
-    Soften,
-    Clusters,
-    Forward,
-    Resolve,
-}
-impl View {
-    fn schedule(self, overlap: bool) -> Result<Plan, String> {
-        use Pass::*;
-        if self.depth && !self.evaluate {
-            return Err("unconsumed depth".into());
-        }
-        let mut g = PassGraph::default();
-        let mut incoming = Vec::new();
-        let mut previous = None;
-        for (stage, active) in [
-            (Depth, self.depth),
-            (Evaluate, self.evaluate),
-            (Soften, self.soften),
-        ] {
-            if active {
-                g.add(stage, previous.as_slice());
-                previous = Some(stage);
-            }
-        }
-        if self.shadow {
-            g.add(Shadow, &[]);
-            incoming.push(Shadow);
-        }
-        if let Some(tail) = previous {
-            let cost = u32::from(self.depth)
-                + u32::from(self.soften)
-                + if self.evaluate && overlap {
-                    self.samples.clamp(2, 32)
-                } else {
-                    u32::from(self.evaluate)
-                };
-            if cost > 4 {
-                incoming.insert(0, tail);
-            } else {
-                incoming.push(tail);
-            }
-        }
-        if self.lights > 16 {
-            g.add(Clusters, &[]);
-            incoming.push(Clusters);
-        }
-        if self.world {
-            g.add(World, &[]);
-            incoming.push(World);
-        }
-        g.add(Forward, &incoming);
-        let output = if self.resolve {
-            g.add(Resolve, &[Forward]);
-            Resolve
+fn schedule(view: View, overlap: bool) -> Result<Plan, String> {
+    // Keep the reference planner independent of XRG. Propagate the longest
+    // producer cost and use declaration order for equal-weight branches.
+    let mut graph = PassGraph::default();
+    let stages = view.describe(overlap, |pass, deps: &[(Pass, u32)], weight| {
+        let cost = weight + deps.iter().map(|d| d.1).max().unwrap_or_default();
+        let node = (pass, cost);
+        if deps.len() > 1 {
+            let mut sorted = deps.to_vec();
+            sorted.sort_by_key(|d| std::cmp::Reverse(d.1));
+            graph.add(node, &sorted);
         } else {
-            Forward
-        };
-        let order = g.order(&[output], |s| u8::from(matches!(s, Forward | Resolve)))?;
-        let receiver_taps = if self.shadow
-            && overlap
-            && (17..=128).contains(&self.lights)
-            && (self.single_shadow || self.lights <= 32)
-            && matches!(self.pcf, 4 | 8 | 16)
-        {
-            self.pcf
-        } else {
-            0
-        };
-        Ok(Plan {
-            ao_first: self.shadow && previous.is_some() && order.first() != Some(&Shadow),
-            receiver_taps,
-            single_shadow: receiver_taps != 0 && self.single_shadow,
-            geometry_first: self.geometry
-                && overlap
-                && !self.world
-                && (self.shadow || self.evaluate || self.soften),
-            tasks: order.len() + 3 * usize::from(self.geometry),
-        })
-    }
+            graph.add(node, deps);
+        }
+        Ok(node)
+    })?;
+    let order = graph.order(&[stages.output], |(pass, _)| u8::from(pass.raster()))?;
+    let (ao_first, geometry_first) = stages.execution_order(&order)?;
+    let receiver_taps = if view.shadow
+        && overlap
+        && (17..=128).contains(&view.lights)
+        && (view.single_shadow || view.lights <= 32)
+        && matches!(view.pcf, 4 | 8 | 16)
+    {
+        view.pcf
+    } else {
+        0
+    };
+    Ok(Plan {
+        ao_first,
+        receiver_taps,
+        single_shadow: receiver_taps != 0 && view.single_shadow,
+        geometry_first,
+        tasks: order.len(),
+    })
 }
 pub(super) struct Planner {
     reorder: bool,
@@ -129,14 +78,18 @@ pub(super) struct Planner {
     #[cfg(all(xrg_experiment, xrg_live))]
     mlir: Option<xrg_plans::graph::cost::Device>,
     #[cfg(all(xrg_experiment, xrg_live))]
+    features_only: bool,
+    #[cfg(all(xrg_experiment, xrg_live))]
     measured: VecDeque<(View, xrg_plans::graph::view::ForwardChoice, Plan)>,
     #[cfg(all(xrg_experiment, xrg_live))]
     previous: Option<View>,
-    entries: VecDeque<(View, Plan)>,
+    // A plain view and an opt-in feature can have identical resolved facts.
+    // Keep a previous Rust hit from bypassing the compiler for the latter.
+    entries: VecDeque<(View, bool, Plan)>,
 }
 impl Planner {
     pub fn new(device: &wgpu::Device) -> Option<Self> {
-        let mode = std::env::var("XRACK_XRG_VIEW").unwrap_or_default();
+        let mode = crate::optimization::setting("XRACK_XRG_VIEW").unwrap_or_default();
         if mode == "off" {
             return None;
         }
@@ -147,6 +100,8 @@ impl Planner {
         ) || (info.device_type != wgpu::DeviceType::Cpu
             && info.transient_saves_memory == Some(true));
         let reuse = !matches!(mode.as_str(), "order" | "receiver" | "joint" | "rust");
+        #[cfg(all(xrg_experiment, xrg_live))]
+        let features_only = mode.is_empty() && std::env::var_os("XRACK_XRG").is_none();
         Some(Self {
             reorder: mode != "receiver",
             specialize: mode != "order",
@@ -154,7 +109,9 @@ impl Planner {
             reuse,
             overlap,
             #[cfg(all(xrg_experiment, xrg_live))]
-            mlir: use_mlir().then(|| super::xrg_view::profile(device)),
+            mlir: (features_only || use_mlir()).then(|| super::xrg_view::profile(device)),
+            #[cfg(all(xrg_experiment, xrg_live))]
+            features_only,
             #[cfg(all(xrg_experiment, xrg_live))]
             measured: VecDeque::new(),
             #[cfg(all(xrg_experiment, xrg_live))]
@@ -163,10 +120,18 @@ impl Planner {
             entries: VecDeque::new(),
         })
     }
-    fn compile(&self, view: View) -> Result<Plan, String> {
+    fn compile(&self, view: View, compiler: bool) -> Result<Plan, String> {
+        let reference = schedule(view, self.overlap)?;
+        if !compiler {
+            crate::feature_profile::decision("forward", "native schedule");
+            if self.trace {
+                eprintln!("xrg-view Rust {view:?} {reference:?}");
+            }
+            return Ok(reference);
+        }
         self.lower(
             view,
-            view.schedule(self.overlap)?,
+            reference,
             #[cfg(all(xrg_experiment, xrg_live))]
             xrg_plans::graph::view::ForwardChoice::Joint,
         )
@@ -206,33 +171,8 @@ impl Planner {
     ) -> Result<Plan, String> {
         #[cfg(all(xrg_experiment, xrg_live))]
         if let Some(device) = self.mlir {
-            use xrg_plans::graph::{Backend, view::View as MlirView};
-            let View {
-                geometry,
-                world,
-                shadow,
-                depth,
-                evaluate,
-                soften,
-                resolve,
-                samples,
-                lights,
-                pcf,
-                single_shadow,
-            } = view;
-            let input = MlirView {
-                world,
-                shadow,
-                depth,
-                evaluate,
-                soften,
-                resolve,
-                samples,
-                lights,
-                pcf,
-                single_shadow,
-            };
-            match input.compile_geometry(device, Backend::Mlir, self.trace, choice, geometry) {
+            use xrg_plans::graph::{Backend, view::compile_forward};
+            match compile_forward(view, device, Backend::Mlir, self.trace, choice) {
                 Ok((opt, t, geometry_first)) => {
                     let plan = Plan {
                         geometry_first,
@@ -241,7 +181,9 @@ impl Planner {
                         single_shadow: opt.single_shadow,
                         tasks: opt.tasks,
                     };
-                    if plan == reference {
+                    let reorder = choice == xrg_plans::graph::view::ForwardChoice::Joint;
+                    if compatible(view, reference, plan, reorder) {
+                        crate::feature_profile::decision("forward", "MLIR schedule");
                         if self.trace {
                             eprintln!(
                                 "xrg-view MLIR {view:?} {plan:?} choice={choice:?} compile_ns={}\n{}",
@@ -250,63 +192,60 @@ impl Planner {
                         }
                         return Ok(plan);
                     }
-                    tracing::warn!("XRG forward plan disagreed with native schedule");
+                    tracing::warn!(
+                        ?plan,
+                        ?reference,
+                        "XRG forward plan violates the execution contract"
+                    );
                 }
                 Err(error) => tracing::warn!(%error,"XRG forward fallback"),
             }
         }
+        crate::feature_profile::decision("forward", "compiler fallback");
         if self.trace {
             eprintln!("xrg-view Rust {view:?} {reference:?}");
         }
         Ok(reference)
     }
 
-    pub fn schedules_geometry(&self) -> bool {
+    fn uses_compiler(&self, registered: bool) -> bool {
         #[cfg(all(xrg_experiment, xrg_live))]
         {
-            self.mlir.is_some() && self.reorder
+            self.mlir.is_some() && (!self.features_only || registered)
         }
         #[cfg(not(all(xrg_experiment, xrg_live)))]
         {
+            let _ = registered;
             false
         }
     }
-    pub fn plan(
-        &mut self,
-        lights: &[SceneLight],
-        (world, geometry): (bool, bool),
-        shadow: bool,
-        frame: Option<&super::occlusion::OcclusionFrame>,
-        samples: u32,
-        resolve: bool,
-    ) -> Plan {
-        let view = View {
-            geometry,
-            world,
-            shadow,
-            depth: frame.is_some_and(|f| f.depth_dirty),
-            evaluate: frame.is_some_and(|f| f.occlusion_dirty),
-            soften: frame.is_some_and(|f| f.softening_dirty),
-            samples,
-            resolve,
-            lights: lights.len().min(128) as u8,
-            single_shadow: one_sun(lights, |i| lights[i].casts_shadow),
-            pcf: taps(lights, |i| lights[i].casts_shadow),
-        };
+    pub fn schedules_geometry(&self, groups: crate::render_feature::NativeGroups) -> bool {
+        self.reorder && (groups.geometry_path().is_some() || self.uses_compiler(groups.selected()))
+    }
+    pub fn plan(&mut self, lights: &[SceneLight], mut view: View, registered: bool) -> Plan {
+        view.lights = lights.len().min(128) as u8;
+        view.single_shadow = one_sun(lights, |i| lights[i].casts_shadow);
+        view.pcf = taps(lights, |i| lights[i].casts_shadow);
+        let compiler = self.uses_compiler(registered);
         #[cfg(all(xrg_experiment, xrg_live))]
         {
-            self.previous = Some(view);
+            self.previous = compiler.then_some(view);
         }
-        if let Some((_, plan)) = self.entries.iter().find(|(k, _)| k == &view) {
+        if let Some((_, _, plan)) = self
+            .entries
+            .iter()
+            .find(|(k, c, _)| k == &view && *c == compiler)
+        {
+            crate::feature_profile::decision("forward", "cached schedule");
             return *plan;
         }
-        let mut plan = self.compile(view).unwrap_or_default();
+        let mut plan = self.compile(view, compiler).unwrap_or_default();
         plan.ao_first &= self.reorder;
         if !self.specialize {
             plan.receiver_taps = 0;
             plan.single_shadow = false;
         }
-        self.entries.push_front((view, plan));
+        self.entries.push_front((view, compiler, plan));
         self.entries.truncate(32);
         plan
     }
@@ -484,10 +423,10 @@ fn taps(lights: &[SceneLight], active: impl Fn(usize) -> bool) -> u8 {
 
 #[cfg(all(xrg_experiment, xrg_live))]
 pub(super) fn use_mlir() -> bool {
-    match std::env::var("XRACK_XRG_VIEW").as_deref() {
+    match crate::optimization::setting("XRACK_XRG_VIEW").as_deref() {
         Ok("off" | "rust") => false,
         Ok("order" | "receiver" | "joint" | "prepared" | "auto" | "tune" | "mlir") => true,
-        _ => std::env::var("XRACK_XRG").as_deref() == Ok("live-mlir"),
+        _ => crate::optimization::setting("XRACK_XRG").as_deref() == Ok("live-mlir"),
     }
 }
 
@@ -514,7 +453,7 @@ pub(super) fn visibility_order(
             long_first,
             xrg_plans::graph::Backend::Mlir,
             dump,
-        ) && order == native
+        ) && (order == native || (small && large && order == [native[1], native[0]]))
         {
             if dump {
                 eprintln!("xrg-visibility {order:?}\n{}", t.dump);
@@ -530,6 +469,108 @@ mod tests {
     use super::*;
 
     #[test]
+    fn feature_plan_accepts_legal_reordering_and_rejects_wrong_resources() {
+        let mut view = View {
+            shadow: true,
+            geometry: true,
+            evaluate: true,
+            ..Default::default()
+        };
+        let reference = schedule(view, false).unwrap();
+        let alternative = Plan {
+            ao_first: true,
+            geometry_first: true,
+            ..reference
+        };
+        assert!(compatible(view, reference, alternative, true));
+        assert!(!compatible(view, reference, alternative, false));
+        assert!(!compatible(
+            view,
+            reference,
+            Plan {
+                receiver_taps: 16,
+                ..alternative
+            },
+            true
+        ));
+        assert!(!compatible(
+            view,
+            reference,
+            Plan {
+                tasks: 0,
+                ..alternative
+            },
+            true
+        ));
+        view.world = true;
+        assert!(!compatible(view, reference, alternative, true));
+    }
+
+    #[test]
+    fn forward_view_preserves_ties_and_world_dependencies() -> Result<(), String> {
+        // Depth and softening each add one unit. A tie with the atlas keeps
+        // shadow first, even if geometry runs ahead of both branches.
+        for world in [false, true] {
+            for overlap in [false, true] {
+                for samples in [2, 3, 32] {
+                    let view = View {
+                        geometry: true,
+                        world,
+                        shadow: true,
+                        depth: true,
+                        evaluate: true,
+                        soften: true,
+                        samples,
+                        lights: 17,
+                        pcf: 8,
+                        ..View::default()
+                    };
+                    let native = schedule(view, overlap)?;
+                    assert_eq!(native.geometry_first, overlap && !world);
+                    assert_eq!(native.ao_first, overlap && samples > 2);
+                    assert_eq!(native.tasks, 9 + usize::from(world));
+                    #[cfg(xrg_experiment)]
+                    {
+                        use xrg_plans::graph::{
+                            Backend,
+                            cost::{Device, Memory},
+                            view::{ForwardChoice, compile_forward},
+                        };
+                        let device = Device {
+                            memory: if overlap {
+                                Memory::Discrete
+                            } else {
+                                Memory::Software
+                            },
+                            shared: 16384,
+                            lanes: 256,
+                            wave: 0,
+                        };
+                        for backend in [Backend::Rust, Backend::Mlir]
+                            .into_iter()
+                            .filter(|b| b.available())
+                        {
+                            let (plan, _, geometry_first) = compile_forward(
+                                view,
+                                device,
+                                backend,
+                                false,
+                                ForwardChoice::Joint,
+                            )?;
+                            assert_eq!(geometry_first, native.geometry_first);
+                            assert_eq!(plan.ao_first, native.ao_first);
+                            assert_eq!(plan.tasks, native.tasks);
+                            assert_eq!(plan.receiver_taps, native.receiver_taps);
+                            assert_eq!(plan.single_shadow, native.single_shadow);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn cached_imports_and_world_preserve_the_forward_boundary() -> Result<(), String> {
         let mut view = View {
             geometry: false,
@@ -537,6 +578,7 @@ mod tests {
             depth: true,
             evaluate: true,
             soften: false,
+            indirect: Default::default(),
             shadow: true,
             resolve: true,
             samples: 16,
@@ -557,7 +599,7 @@ mod tests {
                     view.depth = depth;
                     view.evaluate = evaluate;
                     view.soften = soften;
-                    let plan = view.schedule(overlap)?;
+                    let plan = schedule(view, overlap)?;
                     assert_eq!(
                         plan.tasks,
                         4 + [world, depth, evaluate, soften]
@@ -572,7 +614,7 @@ mod tests {
                         use xrg_plans::graph::{
                             Backend,
                             cost::{Device, Memory},
-                            view::View as MlirView,
+                            view::{ForwardChoice, compile_forward},
                         };
                         let device = Device {
                             memory: if overlap {
@@ -584,23 +626,13 @@ mod tests {
                             lanes: 256,
                             wave: 0,
                         };
-                        let input = MlirView {
-                            world,
-                            depth,
-                            evaluate,
-                            soften,
-                            shadow: view.shadow,
-                            resolve: view.resolve,
-                            samples: view.samples,
-                            lights: view.lights,
-                            pcf: view.pcf,
-                            single_shadow: view.single_shadow,
-                        };
-                        let (other, _) = input.compile(device, Backend::Mlir, false)?;
-                        use xrg_plans::graph::view::ForwardChoice;
+                        let compile =
+                            |choice| compile_forward(view, device, Backend::Mlir, false, choice);
+                        let (other, _, early) = compile(ForwardChoice::Joint)?;
+                        assert_eq!(early, plan.geometry_first);
                         for variant in [ForwardChoice::Original, ForwardChoice::Receiver] {
-                            let (specialized, _) =
-                                input.compile_choice(device, Backend::Mlir, false, variant)?;
+                            let (specialized, _, early) = compile(variant)?;
+                            assert!(!early);
                             assert!(!specialized.ao_first);
                             assert_eq!(specialized.tasks, plan.tasks);
                             let allow = variant == ForwardChoice::Receiver;
@@ -620,15 +652,15 @@ mod tests {
             }
         }
         view.depth = true;
-        assert!(view.schedule(true).is_err());
+        assert!(schedule(view, true).is_err());
         view.depth = false;
         view.lights = 128;
-        assert!(view.schedule(true)?.single_shadow);
+        assert!(schedule(view, true)?.single_shadow);
         view.single_shadow = false;
         for (lights, pcf) in [(16, 16), (33, 16), (18, 32), (17, 0)] {
             view.lights = lights;
             view.pcf = pcf;
-            assert_eq!(view.schedule(true)?.receiver_taps, 0);
+            assert_eq!(schedule(view, true)?.receiver_taps, 0);
         }
         Ok(())
     }

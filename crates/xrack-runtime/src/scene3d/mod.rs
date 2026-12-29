@@ -19,6 +19,8 @@ pub(crate) mod cast;
 mod decal;
 #[doc(hidden)]
 pub mod effect;
+#[doc(hidden)]
+pub use xrack_core::forward_view;
 pub(crate) mod environment;
 pub(crate) mod fog;
 mod game;

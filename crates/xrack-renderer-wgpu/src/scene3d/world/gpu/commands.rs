@@ -58,7 +58,11 @@ impl Resources {
         let encode_start = {
             let start = std::time::Instant::now();
             // Multi-level shadows may depend on occupancy from another layer.
-            let invalid = if !self.initialized || inputs.changes.lights || repair.layers != 0 {
+            let invalid = if !self.initialized
+                || self.probes_suspended
+                || inputs.changes.lights
+                || repair.layers != 0
+            {
                 (1u8 << levels) - 1
             } else {
                 frame.shifted
@@ -67,7 +71,16 @@ impl Resources {
                 .begin(f.solids.len(), work.levels, invalid, regions, v);
             start
         };
+        let mut probe_marker = None;
         for &command in &plan.commands {
+            if matches!(command, ProbeGrid(_)) && probe_marker.is_none() {
+                probe_marker = crate::feature_profile::begin("voxel-gi");
+            }
+            if !matches!(command, ProbeGrid(_) | Inject | Bounce(_) | Accumulate)
+                && let Some(marker) = probe_marker.take()
+            {
+                marker.finish("radiance", None, 0);
+            }
             #[cfg(xrg_experiment)]
             if let Some(schedule) = &plan.xrg
                 && matches!(command, ProbeGrid(_) | Inject | Bounce(_) | Accumulate)
@@ -335,6 +348,9 @@ impl Resources {
                     return Err("unexpected raster pass in compute graph".into());
                 }
             }
+        }
+        if let Some(marker) = probe_marker {
+            marker.finish("radiance", None, 0);
         }
         #[cfg(xrg_experiment)]
         xrg::report(encode_start, &self.xrg_kernels, plan_ns, missed);

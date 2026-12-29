@@ -1,10 +1,142 @@
 # Planning multi-pass images with XRG
 
-The experimental renderer can pass a chain of Scene3D color effects to XRG for joint planning of dependencies, redundant work, draw order and temporary textures. Graph planning alone still issues a separate draw for each retained node. Enable [Cross-Shader Fusion](EffectFusion.md) to eliminate eligible intermediate textures.
+XRG plans Scene3D image dependencies, redundant work, draw order and temporary textures. [Cross-shader fusion](EffectFusion.md) can eliminate intermediate textures, including those between separately registered features.
+
+## Application builds
+
+Select a configuration on the application target. The application, XRack and the window host use the same renderer crate and registration table.
+
+| Bazel build | Runtime |
+|---|---|
+| Default | Native Rust scheduling and ordinary WGSL. Cargo retains this path. |
+| `--config=render-aot` | Build-time MLIR generation of resident-world GI schedules and XRS probe kernels. The application uses the packed tables without linking a live MLIR compiler. Runtime-authored WGSL still uses the ordinary renderer. |
+| `--config=render-mlir` | Live XRG and XRS, including registered image graphs, native plugin scheduling and the forward view planner. |
+
+For example, build the public crate with `bazel build --config=render-mlir //crates/xrack:xrack`. Use the same flag with your application's `bazel run` command. The separate `xrg_renderer` target remains available to compiler tests. Its `--define=xrg_live=true` switch alone does not select the application renderer.
+
+Set `XRACK_RENDER_OPTIMIZER` before creating a renderer or registering plugins. `native` selects the reference schedule, `auto` is the default, `mlir` requests compilation for supported workloads, and `profile` enables the existing adaptive selectors for forward views, effects, bloom and AO. The latter two require a live build for runtime compilation. Per-stage switches take precedence except in native mode. Missing GPU timings leave the static choice in place. Check `RenderOptimizer::configured()`, `live_available()` and `offline_plans_available()` separately.
+
+## Register a RenderFeature from Rust
+
+A [RenderFeature](../../crates/xrack-renderer-wgpu/src/render_feature.rs) selects a native rendering group or describes a primary viewport's frame-local image passes. Register once on the UI thread and keep the returned handle alive. Rust AOT and interpreted views use the same registry.
+
+### Native rendering groups
+
+```rust
+use xrack::renderer::{
+    RenderFeature, SceneExtensionRegistration, gpu_world::TrianglePath, register_render_feature,
+};
+
+fn install_lighting() -> Result<Vec<SceneExtensionRegistration>, String> {
+    [
+        ("app/shadows", RenderFeature::shadows(true)),
+        ("app/ao", RenderFeature::ambient_occlusion(true)),
+        ("app/gi", RenderFeature::global_illumination(true)),
+        ("app/geometry", RenderFeature::geometry_group(TrianglePath::Auto, true)),
+    ]
+    .into_iter()
+    .map(|(name, feature)| register_render_feature(name, feature))
+    .collect()
+}
+```
+
+```xr
+SceneView3D {
+    render-extensions <- ["app/geometry", "app/shadows", "app/ao", "app/gi"];
+    ssgi-occlusion <- 0.0;
+    ssgi-simulated-bounce-enabled <- true;
+}
+```
+
+The renderer resolves native groups once before visibility and attachment selection. Each distinct name is used once. The last distinct name for a group overrides its viewport switch. Removing the registration restores the authored setting on the next draw. Per-light controls, material eligibility and quality parameters still apply. Named captures retain their own settings.
+
+| Constructor | Scope |
+|---|---|
+| `shadows(bool)` | Native shadow maps, including eligible world casters. |
+| `ambient_occlusion(bool)` | Depth, ambient occlusion and optional softening. Clean cached results are imported. |
+| `global_illumination(bool)` | Screen-space indirect trace, denoise, optional simulated bounce and composite. Positive SSGI occlusion replaces the separate AO pass. Use zero as above to keep standalone AO. World light volumes and ray tracing keep their own controls. |
+| `geometry_group(path, depth_prepass)` | Per-view triangle selection and scene depth prepass. `Auto` uses mesh thresholds, `Hybrid` requests GPU classification, prefix scan and index emission on eligible imported meshes, and `Hardware` leaves selection to rasterization. Explicit material prepasses remain in effect. |
+| `voxel_gi(bool)` | Switch indirect lighting for registered GPU worlds. An independent world skips propagation while disabled and refreshes all levels on resume. Linked participants continue contributing to shared volumes. Occupancy and direct lighting remain active. |
+| `ray_tracing(bool)` | Override the view's ray request. Device capabilities, the configured backend and the global off switch still apply. |
+| `volumetric_fog(bool)` | Include or exclude authored volumes and scattering during forward shading. |
+| `bloom(bool)` | Override bloom using the view's existing threshold, quality and level settings. |
+| `temporal_reconstruction(RenderQuality)` | Set the reconstruction preset for this view. Native disables it and Auto follows the existing controller. The renderer still has a single temporal reconstruction slot and requires an eligible view of at least 1280 × 720. |
+
+The [forward graph](../../crates/xrack-core/src/forward_view.rs) uses the effective passes after eligibility and cache checks. In an XRG live build, eligible registered groups automatically request MLIR scheduling when `XRACK_XRG_VIEW` and `XRACK_XRG` are unset. Set `XRACK_XRG_VIEW=rust` to compare with the native scheduler. A rejected plan falls back to Rust. Native groups have no fixed image pass count.
+
+### Image graphs
+
+```rust
+use xrack::renderer::{
+    RenderFeature, RenderFeaturePass, SceneExtensionRegistration, register_render_feature,
+};
+
+fn install_grade() -> Result<SceneExtensionRegistration, String> {
+    let tint = r#"
+        fn scene_effect(uv: vec2f) -> vec4f {
+            let color = scene_color(uv);
+            return vec4f(color.rgb * scene_effect_parameters(), color.a);
+        }
+    "#;
+    let graph = RenderFeature::new("graded", [
+        RenderFeaturePass::new("warm", tint).parameters([1.1, 1.0, 0.9]),
+        RenderFeaturePass::new("graded", tint).input("warm").parameters([0.9, 0.9, 0.9]),
+    ])?;
+    register_render_feature("app/grade", graph)
+}
+```
+
+```xr
+SceneView3D {
+    render-extensions <- ["app/grade"];
+}
+```
+
+The first argument to `RenderFeature::new` selects the output. Passes may be declared in any order. Omit `input` to sample the incoming color or name another pass to sample its output. Each `buffer(name)` adds an input for `scene_buffer_color(slot, uv)`, in slot order. `scale` sets the pass resolution relative to the viewport. Use `with_depth()` for `scene_depth(uv)`. The builder validates WGSL and rejects duplicate outputs, cycles and missing dependencies, then prunes unreachable passes.
+
+Native callbacks keep their original stages. Registered graphs run once per name in list order after temporal resolve and before authored `scene-effects` and bloom. Each graph receives the previous graph's color with its own local names. The renderer rebases local producers and buffer slots for adjacent compatible full-resolution graphs. Depth, camera, custom vertices, a change of grid and explicit original-image reads preserve separate graphs. The compiler verifies each potential fusion. Named captures and views with internal passes disabled skip these graphs. Use authored effects for history, clocks, custom uniforms or material surface data.
+
+The regular renderer runs the pruned graph directly. In an XRG renderer built with `--define=xrg_live=true`, leaving `XRACK_XRG_EFFECTS` unset automatically selects MLIR planning and device-aware XRS fusion for eligible registered graphs. The optimizer can reuse intermediate storage, fold equivalent passes and fuse compatible shaders. A depth read, an unavailable compiler plan or an unsupported graph retains sequential execution. The optimization does not reorder arbitrary native callbacks. Set `XRACK_XRG_EFFECTS=off` for a sequential comparison or `XRACK_XRG_DUMP=1` to inspect compilation. Subtract successive `scene_draw_stats().custom_effect_passes` values to measure executed passes on a redrawn view.
+
+## Native plugins and private storage
+
+Implement [RenderFeaturePlugin](../../crates/xrack-renderer-wgpu/src/feature_graph.rs) and keep the handle from `register_render_plugin(name, plugin)`. Select the name with the same `render-extensions` list. The declaration can use this pattern.
+
+```rust
+fn declare(&self, graph: &mut RenderFeatureGraph) -> Result<(), String> {
+    graph.scratch_limit(8192);
+    graph.storage("visible", 4096)?;
+    graph.storage("sorted", 4096)?;
+    graph.storage("indices", 4096)?;
+    graph.prepare("classify", &[], &["visible"], 4)?;
+    graph.prepare("sort", &["visible"], &["sorted"], 2)?;
+    graph.prepare("emit", &["sorted"], &["indices"], 1)?;
+    graph.color("overlay", &["indices"], true)
+}
+```
+
+Implement `prepare` to record the named producers with the provided encoder. Implement `execute` to record each color consumer after built-in transparency. The last argument to `color` requests sampled depth. Use `require` to declare device features and `captures` for external read-only attachments. Device incompatibility or a preparation error skips the plugin's color calls for that draw. Avoid irreversible side effects in preparation because unused producers are pruned. Color tasks always retain declaration order.
+
+Access only the buffers declared for the current task through `FeatureResources::buffer`. Each logical output has a single writer. Use encoder copies or compute passes for writes. Do not hold buffer handles across tasks or call queue writes on scratch. The example uses two physical buffers. The final producer can reuse the first buffer after its last read. Storage is zeroed before the producer, scoped to the registration and allocated again on a device change. The scratch limit applies independently of the renderer's frame cache. Unleased image scratch participates in the renderer's frame budget.
+
+## Measure and test
+
+```rust
+let (result, mut report) = xrack::renderer::measure_render_features(|| {
+    renderer.snapshot(&root, 640, 360, 1.0, &Default::default())
+});
+let image = result?;
+renderer.poll_viewport_gpu_timing();
+let pending = report.poll();
+```
+
+Each sample records a name, route, CPU recording nanoseconds, optional GPU interval, pass count when available and tracked allocation bytes. CPU time excludes queue completion. GPU measurements reuse timestamp pairs and can arrive later. Poll again after device progress if `pending` is positive. A missing GPU interval remains absent. Fused image groups and volumetric fog sharing forward work cannot be attributed to independent draws. Do not sum overlapping intervals.
+
+Run `bazel test --define=xrg_live=true //crates/xrack-renderer-wgpu:render_feature_test` on a supported GPU. The dedicated regression runs the feature readbacks normally marked ignored, including multi-registration fusion, private scratch reuse, native group overrides, feedback boundaries and cache invalidation.
 
 ## Configuration
 
-Use targets that depend on `//crates/xrack-renderer-wgpu:xrg_renderer`, along with `--define=xrg_live=true` for compilation. The following switches are independent of each other and are disabled by default.
+Use targets that depend on `//crates/xrack-renderer-wgpu:xrg_renderer`, along with `--define=xrg_live=true` for compilation. Authored effect chains keep sequential execution by default. Explicit effect modes apply to both authored chains and registered features.
 
 | Settings | Behavior |
 |---|---|

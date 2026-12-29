@@ -107,8 +107,10 @@ impl ReductionPlan {
 fn depth_steps(count: usize) -> Result<Vec<usize>> {
     #[cfg(xrg_experiment)]
     {
-        use xrg_plans::graph::{Backend, RenderGraph};
-        let backend = Backend::selected();
+        #[cfg(xrg_live)]
+        use xrg_plans::graph::Backend;
+        use xrg_plans::graph::RenderGraph;
+        let backend = crate::optimization::world_backend();
         #[cfg(xrg_live)]
         let backend =
             backend.or_else(|| crate::scene3d::render_world::use_mlir().then_some(Backend::Mlir));

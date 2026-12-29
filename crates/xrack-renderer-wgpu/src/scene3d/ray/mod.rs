@@ -416,7 +416,7 @@ impl Programs {
         };
         #[cfg(all(xrg_experiment, xrg_live))]
         let module =
-            if xrg_plans::graph::Backend::selected() == Some(xrg_plans::graph::Backend::Mlir) {
+            if crate::optimization::world_backend() == Some(xrg_plans::graph::Backend::Mlir) {
                 match optimize_response(&main) {
                     Ok(module) => d.cached_shader_module(w::ShaderModuleDescriptor {
                         label: Some("XRack XRS ray response"),

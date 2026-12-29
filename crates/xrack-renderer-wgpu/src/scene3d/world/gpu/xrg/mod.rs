@@ -8,7 +8,7 @@ use xrg_plans::{Command, Pipeline, Shape};
 // The benchmark chooses one pipeline per process. Never inspect the environment
 // or decode the AOT table on a cache hit.
 pub(in super::super) fn compile(work: Work, chain: &[WorldPass]) -> Result<Option<Vec<Command>>> {
-    let variant = std::env::var("XRACK_XRG").unwrap_or_else(|_| "baseline".into());
+    let variant = crate::optimization::setting("XRACK_XRG").unwrap_or_else(|_| "baseline".into());
     if variant == "baseline" {
         return Ok(None);
     }
@@ -92,7 +92,8 @@ impl Kernels {
         }
         // Each level uses identical kernels. Inspect one live level to avoid
         // allocating material scratch or compiling unused shader variants.
-        let variant = std::env::var("XRACK_XRG").unwrap_or_else(|_| "baseline".into());
+        let variant =
+            crate::optimization::setting("XRACK_XRG").unwrap_or_else(|_| "baseline".into());
         let Some(plan) = schedule(&variant, Shape::new(1, bounces)?)? else {
             return Ok(Self::default());
         };

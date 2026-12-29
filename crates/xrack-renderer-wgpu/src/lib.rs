@@ -54,15 +54,25 @@ pub use embedded::{
     EmbeddedTextCommand, EmbeddedTextEdit, EmbeddedTextMenu, EmbeddedTouchPhase, EmbeddedView,
     measure_embedded_component,
 };
+mod feature_graph;
+mod feature_profile;
+mod render_feature;
+pub use feature_graph::{
+    FeatureResources, RenderFeatureGraph, RenderFeaturePlugin, register_render_plugin,
+};
+pub use feature_profile::{FeatureReport, FeatureSample, measure_render_features};
+mod optimization;
+pub use optimization::RenderOptimizer;
 mod scene3d;
 #[cfg(not(target_family = "wasm"))]
 pub use frame::offscreen::{OffscreenPacer, OffscreenQueue, SnapshotQueue};
 pub use frame::transient_textures::TransientUsage;
+pub use render_feature::{RenderFeature, RenderFeaturePass};
 pub use scene3d::extensions::{
     SceneExtensionAttachment, SceneExtensionCapture, SceneExtensionCaptureInput,
     SceneExtensionDepth, SceneExtensionFrame, SceneExtensionMaterial, SceneExtensionPreColor,
     SceneExtensionPrepare, SceneExtensionRegistration, SceneExtensionRender, SceneExtensionStage,
-    SceneRenderExtension, register_scene_extension,
+    SceneRenderExtension, register_render_feature, register_scene_extension,
 };
 pub use scene3d::item_textures::{
     SceneTextureContext, SceneTextureDescriptor, SceneTextureFormat, SceneTextureProvider,
@@ -1254,8 +1264,15 @@ impl Renderer {
     #[cfg(not(target_family = "wasm"))]
     #[doc(hidden)]
     pub fn supports_window_handoff(&self) -> bool {
-        !cfg!(xrg_experiment)
-            && self.canvas.renderer().has_render_thread()
+        #[cfg(xrg_experiment)]
+        if self.submission_planner.active() {
+            return false;
+        }
+        #[cfg(all(xrg_experiment, xrg_live))]
+        if self.scene3d.frame_controller.is_some() {
+            return false;
+        }
+        self.canvas.renderer().has_render_thread()
             && self.canvas.renderer().submission_slicing().is_none()
     }
 

@@ -144,6 +144,11 @@ impl ColorPasses<'_> {
                 hdr: self.output.hdr,
             }
         };
+        let marker = crate::feature_profile::begin(if effects.indirect.is_some() {
+            "screen-gi"
+        } else {
+            "screen-reflections"
+        });
         let [reflected, indirect, bounce] = lighting.resolve(
             (gpu.device, encoder),
             surfaces,
@@ -151,6 +156,17 @@ impl ColorPasses<'_> {
             self.view.raster_size,
             (*self.view.raster_camera, effects),
         );
+        if let Some(m) = marker {
+            m.finish(
+                if bounce > 0 {
+                    "bounce"
+                } else {
+                    "screen resolve"
+                },
+                None,
+                0,
+            );
+        }
         gpu.stats.screen_reflection_resolves += u64::from(reflected > 0);
         gpu.stats.screen_reflection_pixels += reflected;
         gpu.stats.screen_indirect_resolves += u64::from(indirect > 0);

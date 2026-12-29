@@ -1,5 +1,7 @@
 //! Shared value types and shader interfaces. No component state, rendering or physics.
 #[doc(hidden)]
+pub mod forward_view;
+#[doc(hidden)]
 pub mod sampling;
 pub mod scene_effect;
 pub mod shader_uniforms;

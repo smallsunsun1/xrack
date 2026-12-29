@@ -96,7 +96,7 @@ pub(super) struct Bindings {
 
 impl Tiles {
     pub fn selected(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Self> {
-        let mode = match std::env::var("XRACK_XRG_BLOOM").as_deref() {
+        let mode = match crate::optimization::setting("XRACK_XRG_BLOOM").as_deref() {
             Ok("auto") => Mode::Auto,
             Ok("profile") => Mode::Profile,
             Ok("tune") => Mode::Tune,

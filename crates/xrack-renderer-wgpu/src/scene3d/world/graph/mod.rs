@@ -174,8 +174,14 @@ impl Work {
 
     pub fn compile(self) -> Result<Plan, String> {
         #[cfg(xrg_experiment)]
-        if let Some(backend) = xrg_plans::graph::Backend::selected() {
-            return live::compile(self, backend);
+        if let Some(backend) = crate::optimization::world_backend() {
+            return live::compile(self, backend).or_else(|error| {
+                if std::env::var_os("XRACK_XRG").is_some() {
+                    return Err(error);
+                }
+                tracing::warn!(%error, "using Rust world schedule");
+                live::compile(self, xrg_plans::graph::Backend::Rust)
+            });
         }
         #[cfg(all(xrg_experiment, xrg_live))]
         if super::super::render_world::use_mlir() {

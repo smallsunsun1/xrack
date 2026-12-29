@@ -198,7 +198,8 @@ impl Renderer {
                 .saturating_add(self.scene_item_textures.published_2d_bytes()),
             transient_bytes: transient
                 .cached_bytes
-                .saturating_add(transient.uncached_bytes),
+                .saturating_add(transient.uncached_bytes)
+                .saturating_add(self.scene3d.feature_scratch_bytes()),
             limit: self.frame_cache_budget,
         }
     }
@@ -211,10 +212,21 @@ impl Renderer {
         if usage.over_budget() == 0 {
             return usage;
         }
+        let scratch = self.scene3d.feature_scratch_bytes();
+        let retained = self
+            .scene3d
+            .trim_feature_scratch(scratch.saturating_sub(usage.over_budget()));
+        usage.transient_bytes -= scratch - retained;
         usage.transient_bytes = self
             .scene3d
             .transient_textures
-            .trim_idle(usage.transient_bytes.saturating_sub(usage.over_budget()));
+            .trim_idle(
+                usage
+                    .transient_bytes
+                    .saturating_sub(retained)
+                    .saturating_sub(usage.over_budget()),
+            )
+            .saturating_add(retained);
         if usage.over_budget() > 0 {
             usage.viewport_bytes = self
                 .viewport_textures

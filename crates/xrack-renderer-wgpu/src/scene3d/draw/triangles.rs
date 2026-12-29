@@ -29,20 +29,37 @@ impl TrianglePass<'_> {
         let batch = draws?;
         let size = self.view.raster_size;
         let area = self.view.region.pixels(size)?;
-        Some(self.native.prepare(
+        let marker = crate::feature_profile::begin("geometry");
+        let result = self.native.prepare(
             (ctx.device, ctx.encoder, queue, meshes),
             batch,
             (*self.view.raster_camera, size, area, self.samples),
             (self.path, self.calibration.as_deref_mut(), self.light_class),
             depth,
             stats,
-        ))
+        );
+        if let Some(m) = marker {
+            m.finish(
+                if result.is_empty() {
+                    "hardware"
+                } else if depth.is_some() {
+                    "hybrid with depth"
+                } else {
+                    "hybrid"
+                },
+                None,
+                0,
+            );
+        }
+        Some(result)
     }
 }
 
 pub(super) struct Schedule<'a> {
     pub lights: &'a LightSet,
     pub extensions: bool,
+    pub groups: crate::render_feature::NativeGroups,
+    pub indirect: xrack_runtime::scene3d::forward_view::Indirect,
     pub shadows: bool,
     pub occlusion: Option<&'a occlusion::OcclusionFrame>,
     pub samples: u32,
@@ -60,6 +77,7 @@ pub(super) struct DepthInputs<'a> {
 impl TrianglePass<'_> {
     pub(super) fn schedule(
         &self,
+        device: &wgpu::Device,
         planner: Option<&mut render_world::Planner>,
         draws: Option<&MeshColorDraws<'_>>,
         schedule: Schedule<'_>,
@@ -67,25 +85,33 @@ impl TrianglePass<'_> {
         let Some(planner) = planner else {
             return render_world::Plan::default();
         };
-        let geometry = planner.schedules_geometry()
+        let geometry = planner.schedules_geometry(schedule.groups)
             && self.eligible
+            && !self.scene_depth
             && self.path != world::TrianglePath::Hardware
             && draws.is_some_and(|batch| {
                 batch.set.lightmap_parameters.is_none()
-                    && batch.objects.iter().any(|o| {
-                        matches!(&o.mesh, Mesh3D::Imported(_))
-                            && o.mesh.vertices().len().div_ceil(96) >= 1024
-                    })
+                    && render_world::triangles::has_candidates(
+                        device,
+                        batch,
+                        self.path,
+                        self.calibration.is_some(),
+                    )
             });
 
-        planner.plan(
-            schedule.lights.lights(),
-            (schedule.extensions, geometry),
-            schedule.shadows,
-            schedule.occlusion,
-            schedule.samples,
-            schedule.hdr,
-        )
+        let view = xrack_runtime::scene3d::forward_view::View {
+            geometry,
+            world: schedule.extensions,
+            shadow: schedule.shadows,
+            depth: schedule.occlusion.is_some_and(|f| f.depth_dirty),
+            evaluate: schedule.occlusion.is_some_and(|f| f.occlusion_dirty),
+            soften: schedule.occlusion.is_some_and(|f| f.softening_dirty),
+            indirect: schedule.indirect,
+            samples: schedule.samples,
+            resolve: schedule.hdr,
+            ..Default::default()
+        };
+        planner.plan(schedule.lights.lights(), view, schedule.groups.selected())
     }
 
     /// Early packets must not depend on the current scene's depth or extensions.

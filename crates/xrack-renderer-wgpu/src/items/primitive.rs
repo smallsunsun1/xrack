@@ -790,7 +790,7 @@ impl Renderer {
         #[cfg(not(target_arch = "wasm32"))]
         {
             use crate::compilation::{GameProgram as P, Priority};
-            if node.boolean("ambient-occlusion", false) {
+            if self.scene_extensions.ambient_occlusion(node) {
                 self.compilation
                     .prime(&self.device, P::AmbientOcclusion, Priority::Soon);
             }
@@ -1105,6 +1105,7 @@ impl Renderer {
         }
         use crate::scene3d::retained_view::{Sampling, ViewInputs, ViewOutput, ViewTexture};
         let _scene = crate::encoding::span(crate::encoding::Phase::Scene);
+        let _feature_view = crate::feature_profile::viewport(node.element_id());
 
         let [width, height] = size.pixels;
         crate::validate_extent(
@@ -1239,7 +1240,9 @@ impl Renderer {
             && !capture_feedback
             && prepared_sky.is_none()
             && !self.using_capture_canvas()
-            && node.strings("render-extensions").is_empty();
+            && self
+                .scene_extensions
+                .cacheable(node.strings("render-extensions"));
         let fps = if regular_window && node.boolean("cache-rendering", true) {
             node.int("render-fps").unwrap_or(0).clamp(0, 1000) as u32
         } else {
@@ -1309,6 +1312,11 @@ impl Renderer {
         };
         let (output, sample) = match cached {
             Some(ViewTexture::Ready(output)) => {
+                if let Some(m) =
+                    crate::feature_profile::begin(node.element_id().unwrap_or("viewport"))
+                {
+                    m.finish("retained", 0, 0);
+                }
                 if capture_feedback {
                     self.scene3d.keep_view_capture_history(effect_owner, node);
                 }
@@ -1391,7 +1399,9 @@ impl Renderer {
             && output.revision == 0
             && size.scissor.is_none()
             && panels.is_empty()
-            && node.strings("render-extensions").is_empty()
+            && self
+                .scene_extensions
+                .cacheable(node.strings("render-extensions"))
             && !node.boolean("collision-debug", false)
             && !node.properties.contains_key("__xr-physics-debug-lines");
         if defer {

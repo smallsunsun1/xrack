@@ -115,7 +115,7 @@ pub(crate) struct Controller {
 }
 impl Controller {
     pub fn new(device: &wgpu::Device) -> Option<Box<Self>> {
-        let variable = std::env::var("XRACK_XRG_VIEW");
+        let variable = crate::optimization::setting("XRACK_XRG_VIEW");
         let tune = variable.as_deref() == Ok("tune");
         let active = tune || variable.as_deref() == Ok("auto");
         let budget = std::env::var("XRACK_XRG_FRAME_BUDGET")

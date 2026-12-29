@@ -182,7 +182,7 @@ mod lower {
         let actual = compile().unwrap().kernels;
         assert_eq!(actual.len(), 15);
         for (ops, &(name, expected)) in actual.iter().zip(KERNELS) {
-            let words = |op: &ffi::XrsInstruction| [op.op, op.a, op.b, op.c];
+            let words = |op: &ffi::XrsInstruction| [op.op as u32, op.a, op.b, op.c];
             assert!(
                 ops.iter().map(words).eq(expected.iter().map(words)),
                 "{name}"

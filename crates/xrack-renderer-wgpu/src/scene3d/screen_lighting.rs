@@ -126,6 +126,16 @@ pub(super) struct ScreenSettings {
 }
 
 impl ScreenSettings {
+    /// Describe the final eligible route after sample and depth checks.
+    pub(super) fn indirect_group(self) -> xrack_runtime::scene3d::forward_view::Indirect {
+        use xrack_runtime::scene3d::forward_view::Indirect;
+        match self.indirect {
+            None => Indirect::Off,
+            Some(settings) if settings.bounce > 0. => Indirect::Bounce,
+            Some(_) => Indirect::Filtered,
+        }
+    }
+
     pub fn active(self) -> bool {
         self.reflection.is_some() || self.indirect.is_some()
     }

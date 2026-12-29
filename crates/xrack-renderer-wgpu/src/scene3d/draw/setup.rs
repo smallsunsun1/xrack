@@ -28,6 +28,7 @@ impl<'a> Source<'a> {
     pub(super) fn new(
         target: &'a DrawTarget<'a>,
         node: &'a Node,
+        viewport_extensions: extensions::ViewExtensions,
         camera: Option<SceneCamera>,
         ctx: &mut GpuPaintContext<'_>,
         reload: &mut multisampling::ColorReload,
@@ -55,11 +56,6 @@ impl<'a> Source<'a> {
             pipeline_state.depth_compare = Some(CaptureDepthCompare::Always);
             pipeline_state.depth_write = Some(false);
         }
-        let viewport_extensions = if viewport.is_some_and(|v| v.inline.is_none()) {
-            extensions::ViewExtensions::for_names(node.strings("render-extensions"))
-        } else {
-            Default::default()
-        };
         let area = target.raster_area(node, camera, ctx);
         let attachment_blends = color_pass.and_then(|c| c.attachment_blends);
         if !offscreen {
@@ -186,6 +182,10 @@ impl<'a> Source<'a> {
         } else {
             self.color_pass.and_then(|c| c.composite)
         }
+    }
+
+    pub(super) fn groups(&self) -> crate::render_feature::NativeGroups {
+        self.viewport_extensions.groups
     }
 
     pub(super) fn extensions(&self) -> &extensions::ViewExtensions {

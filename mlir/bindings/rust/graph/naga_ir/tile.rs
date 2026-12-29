@@ -326,7 +326,8 @@ pub fn tiles(
     let mut hash = DefaultHasher::new();
     code.group.hash(&mut hash);
     for op in &code.ops {
-        [op.op, op.a, op.b, op.c].hash(&mut hash);
+        // Bindgen uses a signed C enum on Windows. Hash the same four words everywhere.
+        [op.op as u32, op.a, op.b, op.c].hash(&mut hash);
     }
     for step in &code.steps {
         (step.tag, step.args).hash(&mut hash);

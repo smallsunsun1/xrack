@@ -85,7 +85,7 @@ impl<'a> Surroundings<'a> {
             })
             .flatten();
 
-        let fog_volumes = if debug_material || reflection {
+        let fog_volumes = if debug_material || reflection || source.groups().fog == Some(false) {
             Vec::new()
         } else {
             volumetric_fog::prepare(node, camera.as_ref(), model.map(Arc::as_ref), selection)
@@ -126,7 +126,7 @@ impl<'a> Surroundings<'a> {
 
     pub(super) fn plan(
         &self,
-        source: &Source<'a>,
+        source: &'a Source<'a>,
         ctx: &GpuPaintContext<'_>,
         reconstruction: &mut reconstruct::Reconstruction,
         contents: Contents,
@@ -155,6 +155,9 @@ impl<'a> Surroundings<'a> {
                 composite_alpha,
             )
         };
+        if !offscreen && !source.diagnostic.active() {
+            post.select_features(&source.extensions().features);
+        }
         if !offscreen && matches!(ctx.format, HDR_FORMAT | wgpu::TextureFormat::Rgba32Float) {
             post.require_linear_intermediate();
         }
@@ -191,7 +194,7 @@ impl<'a> Surroundings<'a> {
             && post.hdr
             && !post.needs_effect_depth()
             && !post.needs_effect_surface();
-        let reconstruction = if reconstruction.enabled()
+        let reconstruction = if reconstruction.enabled_for(source.groups().reconstruction)
             && (direct_display || linear_output)
             && !retain_display
             && size == ctx.size
@@ -201,7 +204,14 @@ impl<'a> Surroundings<'a> {
                 || (contents.display_sprites && trace_rays && linear_output))
         {
             source.owner().zip(camera).and_then(|(owner, camera)| {
-                reconstruction.plan(owner, camera, ctx.size, source.area.display, linear_output)
+                reconstruction.plan(
+                    owner,
+                    camera,
+                    ctx.size,
+                    source.area.display,
+                    linear_output,
+                    source.groups(),
+                )
             })
         } else {
             None

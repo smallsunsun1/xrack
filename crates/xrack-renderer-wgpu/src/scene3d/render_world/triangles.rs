@@ -182,62 +182,25 @@ pub(in crate::scene3d) struct Native {
     entries: HashMap<(usize, u32), Resident>,
 }
 pub(in crate::scene3d) type Draws = HashMap<u32, Arc<Packet>>;
-impl Native {
-    pub(in crate::scene3d) fn prepare(
-        &mut self,
-        (d, enc, queue, meshes): (
-            &Device,
-            &mut wgpu::CommandEncoder,
-            &wgpu::Queue,
-            &mut MeshCache,
-        ),
-        draws: &MeshColorDraws<'_>,
-        view: (SceneCamera, [u32; 2], [u32; 4], u32),
-        (policy, tuner, lights): (
-            TrianglePath,
-            Option<&mut super::calibration::Calibration>,
-            u32,
-        ),
-        depth: Option<&world::ViewDepth>,
-        stats: &mut SceneDrawStats,
-    ) -> Draws {
-        use xrack_runtime::scene3d::MeshTopology;
-        let (camera, size, [x, y, w, h], samples) = view;
-        let depth = depth.filter(|p| {
-            p.view.texture().sample_count() == samples
-                && p.size == size
-                && p.reverse == (camera.depth_clear() != 1.)
-        });
-        let mode = if let Some(p) = depth {
-            2 + u32::from(p.reverse) + 16 * u32::from(samples > 1)
-        } else {
-            u32::from(samples == 1)
-        };
-        let mut ready = HashMap::new();
-        if policy == TrianglePath::Hardware
-            || !draws.set.buffer_offsets().is_empty()
-            || draws.plan.is_some_and(|p| p.indirect.is_some())
-        {
-            return ready;
-        }
-        self.entries.retain(|_, r| r.mesh.strong_count() != 0);
-        let mut allocated = self.entries.values().map(|r| r.size).sum::<u64>();
-        let mut candidates = Vec::new();
-        for draw in draws.set.color_draws(draws.plan, draws.visibility) {
-            if draw.compacted || draw.instances.len() != 1 || draw.source != draw.instances.start {
-                continue;
-            }
-            let object = &draws.objects[draw.source as usize];
-            let kind = &object.mesh;
-            let Mesh3D::Imported(asset) = kind else {
-                continue;
-            };
-            let vertices = kind.vertices();
-            let Ok(count) = u32::try_from(vertices.len()) else {
-                continue;
-            };
-            let blocks = count.div_ceil(96);
-            if !(policy.wants(blocks) || tuner.is_some() && blocks >= 128)
+// Cost planning and recording must inspect the same visible, eligible draws.
+fn candidate(
+    d: &Device,
+    draws: &MeshColorDraws<'_>,
+    draw: &instances::ColorDraw,
+    policy: TrianglePath,
+    tuning: bool,
+) -> Option<(u32, u32)> {
+    use xrack_runtime::scene3d::MeshTopology;
+    if draw.compacted || draw.instances.len() != 1 || draw.source != draw.instances.start {
+        return None;
+    }
+    let kind = &draws.objects[draw.source as usize].mesh;
+    let Mesh3D::Imported(asset) = kind else {
+        return None;
+    };
+    let count = u32::try_from(kind.vertices().len()).ok()?;
+    let blocks = count.div_ceil(96);
+    if !(policy.wants(blocks) || tuning && blocks >= 128)
                 || !supported(d, blocks)
                 || !count.is_multiple_of(3)
                 || kind.influences().is_some()
@@ -260,9 +223,74 @@ impl Native {
                 || kind.materials().iter().any(|mat| mat.shader.as_ref().is_some_and(|shader|
                    shader.vertex_program().is_some() || !shader.textures.is_empty()
                 ))
-            {
+    {
+        return None;
+    }
+    Some((blocks, count))
+}
+
+pub(in crate::scene3d) fn has_candidates(
+    d: &Device,
+    draws: &MeshColorDraws<'_>,
+    policy: TrianglePath,
+    tuning: bool,
+) -> bool {
+    policy != TrianglePath::Hardware
+        && draws.set.buffer_offsets().is_empty()
+        && !draws.plan.is_some_and(|p| p.indirect.is_some())
+        && draws
+            .set
+            .color_draws(draws.plan, draws.visibility)
+            .any(|draw| candidate(d, draws, &draw, policy, tuning).is_some())
+}
+impl Native {
+    pub(in crate::scene3d) fn prepare(
+        &mut self,
+        (d, enc, queue, meshes): (
+            &Device,
+            &mut wgpu::CommandEncoder,
+            &wgpu::Queue,
+            &mut MeshCache,
+        ),
+        draws: &MeshColorDraws<'_>,
+        view: (SceneCamera, [u32; 2], [u32; 4], u32),
+        (policy, tuner, lights): (
+            TrianglePath,
+            Option<&mut super::calibration::Calibration>,
+            u32,
+        ),
+        depth: Option<&world::ViewDepth>,
+        stats: &mut SceneDrawStats,
+    ) -> Draws {
+        let (camera, size, [x, y, w, h], samples) = view;
+        let depth = depth.filter(|p| {
+            p.view.texture().sample_count() == samples
+                && p.size == size
+                && p.reverse == (camera.depth_clear() != 1.)
+        });
+        let mode = if let Some(p) = depth {
+            2 + u32::from(p.reverse) + 16 * u32::from(samples > 1)
+        } else {
+            u32::from(samples == 1)
+        };
+        let mut ready = HashMap::new();
+        if policy == TrianglePath::Hardware
+            || !draws.set.buffer_offsets().is_empty()
+            || draws.plan.is_some_and(|p| p.indirect.is_some())
+        {
+            return ready;
+        }
+        self.entries.retain(|_, r| r.mesh.strong_count() != 0);
+        let mut allocated = self.entries.values().map(|r| r.size).sum::<u64>();
+        let mut candidates = Vec::new();
+        for draw in draws.set.color_draws(draws.plan, draws.visibility) {
+            let Some((blocks, count)) = candidate(d, draws, &draw, policy, tuner.is_some()) else {
                 continue;
-            }
+            };
+            let object = &draws.objects[draw.source as usize];
+            let Mesh3D::Imported(asset) = &object.mesh else {
+                continue;
+            };
             candidates.push((draw, object, asset, blocks, count));
         }
         let threshold = if let Some(tuner) = tuner.filter(|_| !candidates.is_empty()) {

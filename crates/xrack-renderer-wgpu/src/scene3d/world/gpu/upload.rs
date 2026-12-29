@@ -87,9 +87,13 @@ impl Resources {
             data,
             [
                 f.seconds,
-                if shifted & 1 != 0 { 0. } else { f.history },
+                if shifted & 1 != 0 || self.probes_suspended {
+                    0.
+                } else {
+                    f.history
+                },
                 v.reflectance,
-                f.indirect_gain,
+                if ctx.voxel_gi { f.indirect_gain } else { 0. },
             ],
         );
         xyz(data, f.ambient, catalog.opacity);
@@ -214,7 +218,7 @@ impl Resources {
             for (i, n) in origin.iter().enumerate() {
                 data[base + 96 + i * 4..base + 100 + i * 4].copy_from_slice(&n.to_le_bytes());
             }
-            let mix = if shifted & (1 << level) != 0 {
+            let mix = if self.probes_suspended || shifted & (1 << level) != 0 {
                 0.
             } else {
                 f.history

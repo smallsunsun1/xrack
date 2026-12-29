@@ -1295,10 +1295,8 @@ fn separated_rigid_actors_batch_in_orthographic_color_only() -> Result<()> {
     Ok(())
 }
 
-fn skinned_triangle() -> Result<Mesh3D> {
-    use xrack_runtime::scene3d::{
-        MeshAlphaMode, MeshInfluence, MeshMaterial, MeshPart, MeshVertex,
-    };
+fn triangle_mesh(lit: bool) -> Result<Mesh3D> {
+    use xrack_runtime::scene3d::{MeshAlphaMode, MeshMaterial, MeshPart, MeshVertex};
     let vertices =
         [[-0.32, -0.32, 0.], [0.32, -0.32, 0.], [0., 0.32, 0.]].map(|position| MeshVertex {
             position,
@@ -1334,9 +1332,37 @@ fn skinned_triangle() -> Result<Mesh3D> {
             base_color: [1.; 4],
             base_texture: None,
             alpha_mode: MeshAlphaMode::Opaque,
-            pbr: None,
+            pbr: lit.then(|| xrack_runtime::scene3d::MeshPbr {
+                workflow: Default::default(),
+                anisotropy: None,
+                fresnel: Default::default(),
+                metallic: 0.,
+                roughness: 0.5,
+                emissive: [0.; 3],
+                occlusion_strength: 1.,
+                surface_texture: None,
+                height_map: None,
+                iridescence: None,
+                sheen: None,
+                diffuse_transmission: None,
+                specular_reflection: None,
+                light_probe: None,
+                separate_surface_maps: None,
+                emissive_texture: None,
+                occlusion_texture: None,
+                normal_map: None,
+                clearcoat: None,
+                dielectric: None,
+                transmission: None,
+            }),
         }],
     )?;
+    Ok(mesh)
+}
+
+fn skinned_triangle() -> Result<Mesh3D> {
+    use xrack_runtime::scene3d::MeshInfluence;
+    let mesh = triangle_mesh(false)?;
     let mut influence = MeshInfluence {
         joints: Default::default(),
         weights: Default::default(),
@@ -1345,6 +1371,428 @@ fn skinned_triangle() -> Result<Mesh3D> {
     Ok(mesh
         .with_skin_weights(vec![influence; 3])
         .ok_or("missing weights")?)
+}
+
+#[test]
+#[ignore = "requires a graphics adapter for native feature comparisons"]
+fn render_feature_native_groups_match_authored_views() -> Result<()> {
+    use crate::{RenderFeature, gpu_world::TrianglePath, register_render_feature};
+    let mut renderer = setup()?;
+    renderer.set_render_quality(crate::RenderQuality::Native);
+    let input = Interaction::default();
+    let mut base = scene(360, false);
+    camera(&mut base, 3., true);
+    base.children[0].set_properties([
+        ("shadow-map-size", Value::Int(128)),
+        ("ambient-intensity", Value::Float(0.6)),
+        ("ao-softness", Value::Float(12.)),
+        ("ssgi-simulated-bounce-enabled", Value::Bool(true)),
+        ("ray-tracing", Value::Bool(false)),
+    ]);
+    let _shadow = register_render_feature("test/shadow", RenderFeature::shadows(true))?;
+    let _ao = register_render_feature("test/ao", RenderFeature::ambient_occlusion(true))?;
+    let _gi = register_render_feature("test/gi", RenderFeature::global_illumination(true))?;
+    let _geometry = register_render_feature(
+        "test/geometry",
+        RenderFeature::geometry_group(TrianglePath::Auto, true),
+    )?;
+    let _no_gi = register_render_feature("test/no-gi", RenderFeature::global_illumination(false))?;
+    let draw =
+        |r: &mut Renderer, window: &Node| r.snapshot(window, 640, 360, 1., &input).map(|p| p.rgba);
+    let mut registered = base.clone();
+    registered.children[0].set_property("cache-rendering", Value::Bool(true));
+    for (i, (gi, occlusion)) in [(false, 0.5), (true, 0.5), (true, 0.), (false, 0.)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut names = vec!["test/shadow", "test/ao", "test/geometry"];
+        if gi || i == 3 {
+            names.push("test/gi");
+        }
+        if i == 3 {
+            names.push("test/no-gi");
+        }
+        registered.children[0].set_properties([
+            ("ssgi-occlusion", Value::Float(occlusion)),
+            (
+                "render-extensions",
+                Value::StringList(names.into_iter().map(str::to_owned).collect()),
+            ),
+        ]);
+        let before = renderer.scene_draw_stats();
+        let pixels = draw(&mut renderer, &registered)?;
+        let after = renderer.scene_draw_stats();
+        assert!(pixels.chunks_exact(4).any(|p| p != &pixels[..4]));
+        if i == 0 {
+            assert!(renderer.scene_shadow_passes() > 0);
+            assert!(after.occlusion_evaluations > before.occlusion_evaluations);
+            assert!(after.occlusion_softening_passes > before.occlusion_softening_passes);
+            assert!(
+                after.shared_depth_draws > before.shared_depth_draws
+                    || after.material_depth_prepass_draws > before.material_depth_prepass_draws
+            );
+        }
+        assert_eq!(
+            after.screen_indirect_resolves - before.screen_indirect_resolves,
+            u64::from(gi)
+        );
+        assert_eq!(
+            after.screen_indirect_bounce_passes - before.screen_indirect_bounce_passes,
+            u64::from(gi)
+        );
+        if gi && occlusion > 0. {
+            assert_eq!(after.occlusion_evaluations, before.occlusion_evaluations);
+        }
+        assert_eq!(draw(&mut renderer, &registered)?, pixels);
+        assert_eq!(
+            renderer.scene_draw_stats().screen_indirect_resolves,
+            after.screen_indirect_resolves
+        );
+        assert!(!registered.children[0].boolean("shadows", false));
+        let mut authored = base.clone();
+        authored.children[0].set_properties([
+            ("shadows", Value::Bool(true)),
+            ("ambient-occlusion", Value::Bool(true)),
+            ("depth-prepass", Value::Bool(true)),
+            ("screen-space-global-illumination", Value::Bool(gi)),
+            ("ssgi-occlusion", Value::Float(occlusion)),
+        ]);
+        let expected = draw(&mut renderer, &authored)?;
+        assert!(pixels == expected, "native feature mismatch in case {i}");
+    }
+    drop(_gi);
+    registered.children[0].set_property(
+        "render-extensions",
+        Value::StringList(vec!["test/gi".into()]),
+    );
+    let baseline = draw(&mut renderer, &registered)?;
+    let live = register_render_feature("test/gi", RenderFeature::global_illumination(true))?;
+    let before = renderer.scene_draw_stats().screen_indirect_resolves;
+    draw(&mut renderer, &registered)?;
+    assert_eq!(
+        renderer.scene_draw_stats().screen_indirect_resolves,
+        before + 1
+    );
+    drop(live);
+    assert_eq!(draw(&mut renderer, &registered)?, baseline);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a storage-capable graphics adapter"]
+fn render_feature_geometry_path_is_view_local() -> Result<()> {
+    use crate::{RenderFeature, gpu_world::TrianglePath, register_render_feature};
+    use xrack_runtime::{
+        VecModel,
+        scene3d::{SceneGeometryInput, SceneNodeDefinition, model_nodes},
+    };
+    let mut renderer = setup()?;
+    renderer.set_triangle_path(TrianglePath::Hardware);
+    let _hybrid = register_render_feature(
+        "test/hybrid",
+        RenderFeature::geometry_group(TrianglePath::Hybrid, false),
+    )?;
+    let mesh = triangle_mesh(true)?;
+    let model = model_nodes(&VecModel::from(vec![0usize]), |_| {
+        SceneNodeDefinition {
+            id: "triangle".into(),
+            visible: true,
+            opacity: 1.,
+            layers: u64::MAX,
+            scale: [4.; 3],
+            color: Color(0xf08020ff),
+            instance_count_override: -1,
+            lod_bias: 1.,
+            camera_lod_bias: 1.,
+            instancing_lod_range: [0., -1.],
+            instancing_lod_factor: -1.,
+            geometry: Some(SceneGeometryInput::Authored(Some(mesh.clone()))),
+            ..Default::default()
+        }
+        .prepare(|_| None, true)
+    });
+    let mut window = scene(1, false);
+    camera(&mut window, 0., false);
+    window.children[0].set_property("model", Value::SceneObjects(model));
+    let draw = |r: &mut Renderer, scene: &Node| {
+        r.snapshot(scene, 640, 360, 1., &Interaction::default())
+            .map(|p| p.rgba)
+    };
+    let expected = draw(&mut renderer, &window)?;
+    assert!(expected.chunks_exact(4).any(|p| p != &expected[..4]));
+    let mut hybrid = window.clone();
+    hybrid.children[0].set_property(
+        "render-extensions",
+        Value::StringList(vec!["test/hybrid".into()]),
+    );
+    let before = renderer.scene_draw_stats().gpu_triangle_batches;
+    assert!(draw(&mut renderer, &hybrid)? == expected);
+    let after = renderer.scene_draw_stats().gpu_triangle_batches;
+    assert!(after > before);
+    assert!(draw(&mut renderer, &window)? == expected);
+    assert_eq!(renderer.scene_draw_stats().gpu_triangle_batches, after);
+    // The screen-lighting MRTs consume the same single-sample color indices.
+    for scene in [&mut window, &mut hybrid] {
+        scene.children[0].set_properties([
+            ("screen-space-global-illumination", Value::Bool(true)),
+            ("multisampling", Value::Bool(false)),
+            ("ray-tracing", Value::Bool(false)),
+        ]);
+    }
+    let baseline = draw(&mut renderer, &window)?;
+    let before = renderer.scene_draw_stats();
+    assert!(draw(&mut renderer, &hybrid)? == baseline);
+    let stats = renderer.scene_draw_stats();
+    assert!(stats.gpu_triangle_batches > before.gpu_triangle_batches);
+    assert!(stats.screen_indirect_resolves > before.screen_indirect_resolves);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU for native and plugin output comparisons"]
+fn render_feature_native_plugin_and_view_quality() -> Result<()> {
+    use crate::{
+        FeatureResources, RenderFeature, RenderFeatureGraph, RenderFeaturePlugin, RenderQuality,
+        SceneExtensionPrepare, SceneExtensionRender, register_render_feature,
+        register_render_plugin,
+    };
+    use std::{cell::Cell, rc::Rc};
+    struct Plugin(Rc<Cell<u8>>);
+    impl RenderFeaturePlugin for Plugin {
+        fn declare(&self, g: &mut RenderFeatureGraph) -> std::result::Result<(), String> {
+            g.storage("seed", 16)?;
+            g.storage("result", 16)?;
+            g.prepare("seed", &[], &["seed"], 1)?;
+            g.prepare("copy", &["seed"], &["result"], 2)?;
+            g.color("overlay", &["result"], true)
+        }
+        fn prepare(
+            &self,
+            pass: &str,
+            ctx: &mut SceneExtensionPrepare<'_>,
+            r: FeatureResources<'_>,
+        ) -> std::result::Result<(), String> {
+            if pass == "seed" {
+                assert!(r.buffer("result").is_err());
+                self.0.set(1);
+            } else {
+                assert_eq!(self.0.get(), 1);
+                ctx.encoder
+                    .copy_buffer_to_buffer(r.buffer("seed")?, 0, r.buffer("result")?, 0, 16);
+                self.0.set(2);
+            }
+            Ok(())
+        }
+        fn execute(
+            &self,
+            _: &str,
+            ctx: &mut SceneExtensionRender<'_>,
+            r: FeatureResources<'_>,
+        ) -> std::result::Result<(), String> {
+            assert_eq!(self.0.get(), 2);
+            assert!(ctx.depth.is_some() && r.buffer("seed").is_err());
+            assert_eq!(r.buffer("result")?.size(), 16);
+            self.0.set(3);
+            Ok(())
+        }
+    }
+    let calls = Rc::new(Cell::new(0));
+    let _plugin = register_render_plugin("test/plugin", Plugin(calls.clone()))?;
+    let _bloom = register_render_feature("test/bloom", RenderFeature::bloom(true))?;
+    let _ray = register_render_feature("test/ray-off", RenderFeature::ray_tracing(false))?;
+    let _temporal = register_render_feature(
+        "test/quality",
+        RenderFeature::temporal_reconstruction(RenderQuality::Balanced),
+    )?;
+    let mut renderer = setup()?;
+    renderer.set_render_quality(RenderQuality::Native);
+    let mut root = scene(256, false);
+    let view = &mut root.children[0];
+    view.set_property("width", Length(1280.).into());
+    view.set_property("height", Length(720.).into());
+    view.set_property(
+        "scene-tone-map",
+        Value::SceneToneMap(xrack_runtime::SceneToneMap::None),
+    );
+    view.set_property("ray-tracing", Value::Bool(true));
+    view.set_property(
+        "render-extensions",
+        Value::StringList(vec![
+            "test/plugin".into(),
+            "test/bloom".into(),
+            "test/ray-off".into(),
+        ]),
+    );
+    let input = Interaction::default();
+    let (shot, report) =
+        crate::measure_render_features(|| renderer.snapshot(&root, 1280, 720, 1., &input));
+    let actual = shot?.rgba;
+    assert_eq!(calls.get(), 3);
+    assert!(report.samples.iter().any(|s| s.name == "copy"));
+    assert!(report.samples.iter().any(|s| s.name == "bloom"));
+    assert_eq!(renderer.scene_draw_stats().ray_frames, 0);
+    assert!(renderer.scene_draw_stats().bloom_passes > 0);
+    let mut plain = root.clone();
+    plain.children[0].remove_property("render-extensions");
+    plain.children[0].set_properties([
+        ("ray-tracing", Value::Bool(false)),
+        ("bloom", Value::Bool(true)),
+    ]);
+    assert!(renderer.snapshot(&plain, 1280, 720, 1., &input)?.rgba == actual);
+    root.children[0].set_property(
+        "render-extensions",
+        Value::StringList(vec!["test/quality".into(), "test/ray-off".into()]),
+    );
+    let (shot, report) =
+        crate::measure_render_features(|| renderer.snapshot(&root, 1280, 720, 1., &input));
+    shot?;
+    assert!(
+        report
+            .samples
+            .iter()
+            .any(|s| s.name == "temporal-reconstruction")
+    );
+    assert_eq!(renderer.scene_draw_stats().last_raster_size, [960, 540]);
+    assert_eq!(renderer.render_quality(), RenderQuality::Native);
+    renderer.snapshot(&plain, 1280, 720, 1., &input)?;
+    assert_eq!(renderer.scene_draw_stats().last_raster_size, [1280, 720]);
+    if !matches!(
+        std::env::var("XRACK_RAY_TRACING").as_deref(),
+        Ok("off" | "0")
+    ) {
+        let _ray = register_render_feature("test/ray-on", RenderFeature::ray_tracing(true))?;
+        plain.children[0].set_property(
+            "render-extensions",
+            Value::StringList(vec!["test/ray-on".into()]),
+        );
+        let (shot, report) =
+            crate::measure_render_features(|| renderer.snapshot(&plain, 1280, 720, 1., &input));
+        shot?;
+        assert!(report.samples.iter().any(|s| s.name == "ray-tracing"));
+        assert!(renderer.scene_draw_stats().ray_frames > 0);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU for fog and resident GI"]
+fn render_feature_fog_and_voxel_resume() -> Result<()> {
+    use crate::{
+        RenderFeature,
+        gpu_world::{
+            Actor, Batch, Frame, GpuScene, GpuWorld, Joint, Skin, Vertex, VirtualTexture, Volume,
+        },
+        register_render_feature,
+    };
+    use xrack_runtime::{
+        Vector3D,
+        scene3d::{Point3D, record_fog_volumes},
+    };
+    let _fog = register_render_feature("test/fog", RenderFeature::volumetric_fog(false))?;
+    let _off = register_render_feature("test/off", RenderFeature::voxel_gi(false))?;
+    let _on = register_render_feature("test/on", RenderFeature::voxel_gi(true))?;
+    let mut renderer = setup()?;
+    let mut root = scene(32, false);
+    // Ray sampling changes between frames even with accumulation disabled.
+    // Compare the two raster fog paths with the same deterministic lighting.
+    root.children[0].set_property("ray-tracing", Value::Bool(false));
+    let input = Interaction::default();
+    let clean = renderer.snapshot(&root, 640, 360, 1., &input)?.rgba;
+    let fog = RecordValue::new(
+        "Fog",
+        [
+            ("position", Value::Point3D(Point3D::new(0., 0., 0.))),
+            ("size", Value::Vector3D(Vector3D::new(20., 20., 20.))),
+            ("density", Value::Float(0.4)),
+            ("color", Value::Color(Color(0xff2211ff))),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v))
+        .collect(),
+    );
+    root.children[0].set_property(
+        "fog-volumes",
+        Value::SceneFogVolumes(record_fog_volumes(&RecordList::new("Fog", vec![fog]))),
+    );
+    assert!(renderer.snapshot(&root, 640, 360, 1., &input)?.rgba != clean);
+    root.children[0].set_property(
+        "render-extensions",
+        Value::StringList(vec!["test/fog".into()]),
+    );
+    let (off, report) =
+        crate::measure_render_features(|| renderer.snapshot(&root, 640, 360, 1., &input));
+    let off = off?.rgba;
+    assert!(!report.samples.iter().any(|s| s.name == "volumetric-fog"));
+    assert!(
+        off == clean,
+        "fog disabled: {} differing channels, first pixels {:?} and {:?}",
+        off.iter().zip(&clean).filter(|(a, b)| a != b).count(),
+        &off[..4],
+        &clean[..4]
+    );
+    let batch = Batch {
+        capacity: 1,
+        vertices: [[-1., -1., 0.], [1., -1., 0.], [0., 1., 0.]]
+            .into_iter()
+            .map(|position| Vertex {
+                position,
+                normal: [0., 0., 1.],
+                uv: [0.5; 2],
+                bones: [0; 8],
+                weights: [1., 0., 0., 0., 0., 0., 0., 0.],
+            })
+            .collect(),
+        skin: Skin::Baked {
+            joints: 1,
+            palette: vec![Joint::default()],
+        },
+        texture: VirtualTexture {
+            edge: 8,
+            side: 2,
+            slots: 2,
+            uploads_per_frame: 1,
+            root: vec![255; 256],
+        },
+        volume: Volume {
+            origin: [-4.; 3],
+            spacing: 1.,
+            size: [9; 3],
+            bounces: 2,
+            reflectance: 0.5,
+        },
+    };
+    let world = GpuWorld::register_scene(
+        "test/probes",
+        batch,
+        GpuScene {
+            voxelize: true,
+            ..Default::default()
+        },
+        |_| Ok(None),
+    )?;
+    world.submit(Frame {
+        actors: vec![Actor::default()],
+        indirect_gain: 1.,
+        history: 0.7,
+        ..Default::default()
+    })?;
+    root.children[0].remove_property("fog-volumes");
+    for (i, name) in ["test/off", "test/on", "test/off", "test/on"]
+        .into_iter()
+        .enumerate()
+    {
+        root.children[0].set_property(
+            "render-extensions",
+            Value::StringList(vec![world.name().into(), name.into()]),
+        );
+        let before = world.statistics().probe_updates;
+        renderer.snapshot(&root, 640, 360, 1., &input)?;
+        let stats = world.statistics();
+        assert!(stats.last_error.is_none(), "{:?}", stats.last_error);
+        assert!(stats.voxel_updates > 0);
+        assert_eq!(stats.probe_updates > before, i % 2 != 0);
+    }
+    Ok(())
 }
 
 #[test]

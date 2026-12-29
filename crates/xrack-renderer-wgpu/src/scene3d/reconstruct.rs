@@ -107,6 +107,7 @@ impl Feedback {
 }
 struct History {
     key: ViewKey,
+    groups: crate::render_feature::NativeGroups,
     revision: i64,
     camera: SceneCamera,
     size: [u32; 2],
@@ -278,8 +279,15 @@ impl Reconstruction {
             self.index ^= 1;
         }
     }
-    pub(super) fn enabled(&self) -> bool {
-        self.scale != 0 && !self.requested
+    fn view_scale(&self, quality: Option<RenderQuality>) -> u32 {
+        match quality {
+            Some(RenderQuality::Native) => 0,
+            Some(RenderQuality::Auto) | None => self.scale,
+            Some(q) => q.initial_percent(),
+        }
+    }
+    pub(super) fn enabled_for(&self, quality: Option<RenderQuality>) -> bool {
+        self.view_scale(quality) != 0 && !self.requested
     }
     pub(super) fn allows_postprocessing(&self) -> bool {
         self.upscaler.allow_postprocessing
@@ -291,20 +299,26 @@ impl Reconstruction {
         size: [u32; 2],
         region: CaptureRegion,
         linear_output: bool,
+        groups: crate::render_feature::NativeGroups,
     ) -> Option<Plan> {
-        if !self.enabled() || size[0] < 1280 || size[1] < 720 {
+        if !self.enabled_for(groups.reconstruction) || size[0] < 1280 || size[1] < 720 {
             return None;
         }
         self.requested = true;
-        if self.scale == 100 {
+        let scale = self.view_scale(groups.reconstruction);
+        if scale == 100 {
             return None;
         }
-        let vendor = self.upscaler.available() && region == CaptureRegion::Full;
+        let vendor = self.upscaler.available()
+            && region == CaptureRegion::Full
+            && groups
+                .reconstruction
+                .is_none_or(|q| q == RenderQuality::Auto || q == self.quality());
         let raster = size.map(|n| {
             if vendor {
                 self.upscaler.vendor_raster(n)
             } else {
-                (n * self.scale / 100).max(1)
+                (n * scale / 100).max(1)
             }
         });
         let offset = if self.index == 0 {
@@ -317,6 +331,7 @@ impl Reconstruction {
             .as_ref()
             .filter(|h| {
                 h.key.matches(owner)
+                    && h.groups == groups
                     && h.revision == owner.revision
                     && h.size == size
                     && h.region == region
@@ -338,7 +353,11 @@ impl Reconstruction {
         if previous.is_none() {
             self.motion = None;
         }
-        let motion = (vendor || self.quality().motion()).then(|| {
+        let quality = groups
+            .reconstruction
+            .filter(|q| *q != RenderQuality::Auto)
+            .unwrap_or_else(|| self.quality());
+        let motion = (vendor || quality.motion()).then(|| {
             self.motion
                 .get_or_insert_with(|| Rc::new(RefCell::new(MotionHistory::tracking_depth())))
                 .clone()
@@ -352,6 +371,7 @@ impl Reconstruction {
             previous,
             history: History {
                 key: ViewKey::new(owner),
+                groups,
                 revision: owner.revision,
                 camera,
                 size,

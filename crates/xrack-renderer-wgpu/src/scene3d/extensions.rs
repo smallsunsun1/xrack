@@ -23,7 +23,7 @@ use super::{
     effect_history::Owner,
     item_textures::is_published_attachment,
 };
-use crate::GpuPaintContext;
+use crate::{GpuPaintContext, RenderFeature};
 
 /// One read-only attachment required by a native extension.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -169,6 +169,7 @@ pub struct SceneExtensionPrepare<'a> {
     pub encoder: &'a mut wgpu::CommandEncoder,
     pub(crate) single_sample: bool,
     pub(crate) native_shadows: bool,
+    pub(crate) voxel_gi: bool,
     pub(crate) world_alpha: &'a mut bool,
     pub(crate) allow_world_alpha: bool,
     pub(crate) world_lighting: &'a mut Vec<super::world::Participant>,
@@ -482,6 +483,11 @@ pub trait SceneRenderExtension: 'static {
     }
 }
 
+enum Implementation {
+    Native(Box<dyn SceneRenderExtension>),
+    Feature(RenderFeature),
+}
+
 struct Entry {
     world: bool,
     name: String,
@@ -491,7 +497,7 @@ struct Entry {
     capture_mrt: bool,
     capture_inputs: Box<[RegisteredCaptureInput]>,
     revision: Cell<u64>,
-    extension: Box<dyn SceneRenderExtension>,
+    implementation: Implementation,
 }
 
 type RegisteredCaptureInput = (SceneExtensionCaptureInput, CaptureRead);
@@ -556,7 +562,9 @@ pub(super) fn capture_extensions(names: &[String]) -> Option<CaptureExtensions> 
         let mut geometry = Vec::new();
         let mut model_mrt = true;
         for name in names {
-            if let Some(entry) = extensions.get(name).and_then(Weak::upgrade) {
+            if let Some(entry) = extensions.get(name).and_then(Weak::upgrade)
+                && matches!(entry.implementation, Implementation::Native(_))
+            {
                 color.push(name.clone());
                 if entry.capture_models {
                     geometry.push(name.clone());
@@ -604,12 +612,19 @@ fn wake_host() {
 pub struct SceneExtensionRegistration(Rc<Entry>);
 
 impl SceneExtensionRegistration {
+    fn retire_plans(&self) {
+        if matches!(&self.0.implementation, Implementation::Feature(f) if f.image_chain().is_some())
+        {
+            crate::render_feature::retire_image_plans(self.0.revision.get());
+        }
+    }
     pub fn name(&self) -> &str {
         &self.0.name
     }
     /// Mark the extension's GPU output dirty and wake the running UI host.
     /// A manually driven renderer sees the new revision on its next draw.
     pub fn invalidate(&self) {
+        self.retire_plans();
         self.0.revision.set(next_revision());
         wake_host();
     }
@@ -633,6 +648,7 @@ impl Drop for SceneExtensionRegistration {
             }
         });
         if matches!(removed, Ok(true)) {
+            self.retire_plans();
             if self.0.capture_models || !self.0.capture_inputs.is_empty() {
                 change_capture_inputs(false);
             }
@@ -646,7 +662,22 @@ pub fn register_scene_extension(
     name: impl Into<String>,
     extension: impl SceneRenderExtension,
 ) -> Result<SceneExtensionRegistration, String> {
-    register(name.into(), extension, false)
+    register(
+        name.into(),
+        Implementation::Native(Box::new(extension)),
+        false,
+    )
+}
+
+/// Register a primary-view feature on the UI thread. Select it by name in
+/// `SceneView3D.render-extensions`. Native groups configure the view before
+/// planning. Image graphs run after native callbacks and before authored
+/// scene effects. Keep the handle alive while the feature is selected.
+pub fn register_render_feature(
+    name: impl Into<String>,
+    feature: RenderFeature,
+) -> Result<SceneExtensionRegistration, String> {
+    register(name.into(), Implementation::Feature(feature), false)
 }
 
 /// Only our built-in batch producer has known pre-color dependencies.
@@ -655,23 +686,34 @@ pub(super) fn register_world(
     name: &str,
     extension: impl SceneRenderExtension,
 ) -> Result<SceneExtensionRegistration, String> {
-    register(name.to_owned(), extension, true)
+    register(
+        name.to_owned(),
+        Implementation::Native(Box::new(extension)),
+        true,
+    )
 }
 
 fn register(
     name: String,
-    extension: impl SceneRenderExtension,
+    implementation: Implementation,
     world: bool,
 ) -> Result<SceneExtensionRegistration, String> {
     if name.trim().is_empty() {
         return Err("a scene render extension needs a name".into());
     }
-    let stage = extension.stage();
-    let needs_depth = stage == SceneExtensionStage::PostColor && extension.needs_depth();
-    let capture_models = extension.draws_capture_models();
-    let capture_mrt = capture_models && extension.supports_capture_mrt();
-    let capture_inputs = extension
-        .capture_inputs()
+    let native = match &implementation {
+        Implementation::Native(extension) => Some(extension.as_ref()),
+        Implementation::Feature(_) => None,
+    };
+    let stage = native
+        .map(|extension| extension.stage())
+        .unwrap_or_default();
+    let needs_depth =
+        stage == SceneExtensionStage::PostColor && native.is_some_and(|e| e.needs_depth());
+    let capture_models = native.is_some_and(|e| e.draws_capture_models());
+    let capture_mrt = capture_models && native.is_some_and(|e| e.supports_capture_mrt());
+    let capture_inputs = native
+        .map_or(&[][..], |e| e.capture_inputs())
         .iter()
         .map(|&input| {
             if input.name.trim().is_empty()
@@ -709,7 +751,7 @@ fn register(
             capture_mrt,
             capture_inputs,
             revision: Cell::new(next_revision()),
-            extension: Box::new(extension),
+            implementation,
         });
         entries.insert(name, Rc::downgrade(&entry));
         Ok(SceneExtensionRegistration(entry))
@@ -726,6 +768,7 @@ fn register(
 pub(crate) struct ExtensionVersions {
     inline: [u64; 4],
     rest: Box<[u64]>,
+    opaque: bool,
 }
 
 impl ExtensionVersions {
@@ -733,17 +776,35 @@ impl ExtensionVersions {
         Self {
             inline: std::array::from_fn(|_| versions.next().unwrap_or(0)),
             rest: versions.collect(),
+            opaque: false,
         }
     }
 
     pub fn is_empty(&self) -> bool {
         self.inline[0] == 0
     }
+
+    pub fn permits_motion_cache(&self) -> bool {
+        !self.opaque
+    }
 }
 
 pub(crate) struct RegistrySnapshot {
     revision: u64,
-    versions: BTreeMap<String, u64>,
+    versions: BTreeMap<String, (u64, Option<RenderFeature>)>,
+}
+
+/// Only built-in groups preserve the renderer's opaque-background contract.
+/// Arbitrary callbacks, missing registrations and WGSL can replace alpha.
+pub(super) fn preserves_background(names: &[String]) -> bool {
+    names.is_empty()
+        || EXTENSIONS.with_borrow(|registry| {
+            names.iter().all(|name| {
+                registry.get(name).and_then(Weak::upgrade).is_some_and(|entry| {
+            matches!(&entry.implementation, Implementation::Feature(f) if f.image_chain().is_none())
+        })
+            })
+        })
 }
 
 impl RegistrySnapshot {
@@ -755,7 +816,12 @@ impl RegistrySnapshot {
                     .borrow()
                     .iter()
                     .filter_map(|(name, entry)| {
-                        Some((name.clone(), entry.upgrade()?.revision.get()))
+                        let entry = entry.upgrade()?;
+                        let feature = match &entry.implementation {
+                            Implementation::Feature(f) => Some(f.clone()),
+                            Implementation::Native(_) => None,
+                        };
+                        Some((name.clone(), (entry.revision.get(), feature)))
                     })
                     .collect()
             }),
@@ -770,13 +836,52 @@ impl RegistrySnapshot {
         self.versions
             .keys()
             .chain(current.versions.keys())
-            .filter(|&name| self.versions.get(name) != current.versions.get(name))
+            .filter(|&name| {
+                self.versions.get(name).map(|v| v.0) != current.versions.get(name).map(|v| v.0)
+            })
             .map(String::as_str)
             .collect()
     }
 
+    pub(crate) fn cacheable(&self, names: &[String]) -> bool {
+        names.iter().all(|name| {
+            self.versions
+                .get(name)
+                .and_then(|v| v.1.as_ref())
+                .is_some_and(RenderFeature::cacheable)
+        })
+    }
+
+    pub(crate) fn ambient_occlusion(&self, node: &Node) -> bool {
+        let names = node.strings("render-extensions");
+        let mut enabled = node.boolean("ambient-occlusion", false);
+        if !node.scene_internal_passes_disabled() {
+            for (i, name) in names.iter().enumerate() {
+                if !names[..i].contains(name)
+                    && let Some(v) = self
+                        .versions
+                        .get(name)
+                        .and_then(|v| v.1.as_ref())
+                        .and_then(RenderFeature::ao_request)
+                {
+                    enabled = v;
+                }
+            }
+        }
+        enabled
+    }
+
     pub fn selected<'a>(&self, names: impl Iterator<Item = &'a str>) -> ExtensionVersions {
-        ExtensionVersions::new(names.filter_map(|name| self.versions.get(name).copied()))
+        let mut opaque = false;
+        let mut versions = ExtensionVersions::new(names.filter_map(|name| {
+            let entry = self.versions.get(name);
+            opaque |= !entry
+                .and_then(|v| v.1.as_ref())
+                .is_some_and(RenderFeature::cacheable);
+            entry.map(|v| v.0)
+        }));
+        versions.opaque = opaque;
+        versions
     }
 }
 
@@ -794,7 +899,11 @@ pub(crate) fn uses_changed_extension(node: &Node, changes: &BTreeSet<&str>) -> b
 }
 
 #[derive(Default)]
-pub(super) struct ViewExtensions(Vec<Rc<Entry>>);
+pub(super) struct ViewExtensions {
+    native: Vec<Rc<Entry>>,
+    pub features: Vec<crate::render_feature::ImageBatch>,
+    pub groups: crate::render_feature::NativeGroups,
+}
 
 impl ViewExtensions {
     pub(super) fn for_names(names: &[String]) -> Self {
@@ -811,26 +920,45 @@ impl ViewExtensions {
                     entries.push(entry);
                 }
             }
-            Self(entries)
+            // Only opaque callbacks can take over models. Native groups and
+            // image graphs retain the ordinary visibility and cache checks.
+            let mut images = Vec::new();
+            let mut groups = crate::render_feature::NativeGroups::default();
+            for entry in &entries {
+                if let Implementation::Feature(feature) = &entry.implementation {
+                    if feature.image_chain().is_some() {
+                        images.push((entry.name.as_str(), entry.revision.get(), feature));
+                    } else {
+                        groups.select(feature);
+                    }
+                }
+            }
+            let features = crate::render_feature::image_batches(&images);
+            entries.retain(|entry| matches!(entry.implementation, Implementation::Native(_)));
+            Self {
+                native: entries,
+                features,
+                groups,
+            }
         })
     }
 
     pub(super) fn is_empty(&self) -> bool {
-        self.0.is_empty()
+        self.native.is_empty()
     }
 
     pub(super) fn versions(&self) -> ExtensionVersions {
-        ExtensionVersions::new(self.0.iter().map(|entry| entry.revision.get()))
+        ExtensionVersions::new(self.native.iter().map(|entry| entry.revision.get()))
     }
 
     pub(super) fn needs_depth(&self, named: bool) -> bool {
-        self.0
+        self.native
             .iter()
             .any(|entry| entry.needs_depth && (!named || !entry.capture_mrt))
     }
 
     pub(super) fn capture_reads(&self) -> impl Iterator<Item = &CaptureRead> {
-        self.0
+        self.native
             .iter()
             .flat_map(|entry| entry.capture_inputs.iter().map(|(_, read)| read))
     }
@@ -883,8 +1011,11 @@ impl ViewExtensions {
         let mut world_depth = Vec::new();
         let mut world_lighting = Vec::new();
         let mut alpha = Vec::new();
-        let mut ready = Vec::with_capacity(self.0.len());
-        for entry in &self.0 {
+        let mut ready = Vec::with_capacity(self.native.len());
+        for entry in &self.native {
+            let Implementation::Native(extension) = &entry.implementation else {
+                continue;
+            };
             let already_requested = redraw.get();
             let pending = world_lighting.len();
             let depth_start = world_depth.len();
@@ -892,7 +1023,7 @@ impl ViewExtensions {
             let mut world_alpha = false;
             let mut requests = Vec::new();
             let mut draws = Vec::new();
-            let result = entry.extension.prepare(SceneExtensionPrepare {
+            let result = extension.prepare(SceneExtensionPrepare {
                 frame: SceneExtensionFrame {
                     inputs: &entry.capture_inputs,
                     ..frame
@@ -906,6 +1037,7 @@ impl ViewExtensions {
                 world_textures,
                 single_sample,
                 native_shadows,
+                voxel_gi: self.groups.voxel_gi.unwrap_or(true),
                 stable_camera,
                 capture_models: entry.capture_models,
                 capture_mrt: entry.capture_mrt,
@@ -1056,7 +1188,10 @@ impl PreparedExtensions<'_> {
         output: super::pipeline::ColorOutput<'_>,
     ) {
         for entry in &self.alpha {
-            let result = entry.extension.render_pre_color(SceneExtensionPreColor {
+            let Implementation::Native(extension) = &entry.implementation else {
+                continue;
+            };
+            let result = extension.render_pre_color(SceneExtensionPreColor {
                 frame: self.frame,
                 device,
                 queue,
@@ -1094,7 +1229,10 @@ impl PreparedExtensions<'_> {
         {
             reset_raster(pass);
             let already_requested = self.frame.redraw.get();
-            let result = entry.extension.render_pre_color(SceneExtensionPreColor {
+            let Implementation::Native(extension) = &entry.implementation else {
+                continue;
+            };
+            let result = extension.render_pre_color(SceneExtensionPreColor {
                 frame: SceneExtensionFrame {
                     inputs: &entry.capture_inputs,
                     ..self.frame
@@ -1126,7 +1264,10 @@ impl PreparedExtensions<'_> {
             entry.stage == SceneExtensionStage::PostColor && (!named || !entry.capture_mrt)
         }) {
             let already_requested = self.frame.redraw.get();
-            let result = entry.extension.render(SceneExtensionRender {
+            let Implementation::Native(extension) = &entry.implementation else {
+                continue;
+            };
+            let result = extension.render(SceneExtensionRender {
                 frame: SceneExtensionFrame {
                     inputs: &entry.capture_inputs,
                     ..self.frame

@@ -37,6 +37,17 @@ fn independently_due_views_publish_the_last_change_and_do_not_hold_resizes()
     let mut pool = ViewportTextures::default();
     let start = web_time::Instant::now();
     let mut camera = Node::new("SceneView3D", Some("map"));
+    let _feature = crate::register_render_feature(
+        "test/cached-ao",
+        crate::RenderFeature::ambient_occlusion(true),
+    )?;
+    let registry = crate::scene3d::extensions::RegistrySnapshot::current();
+    assert!(registry.cacheable(&["test/cached-ao".into()]));
+    assert!(!registry.cacheable(&["test/unknown".into()]));
+    camera.set_property(
+        "render-extensions",
+        Value::StringList(vec!["test/cached-ao".into()]),
+    );
     let get = |pool: &mut ViewportTextures, node: &Node, i: usize, width: u32, hz: u32| {
         let size = ViewSize {
             pixels: [width, 96],
@@ -49,7 +60,7 @@ fn independently_due_views_publish_the_last_change_and_do_not_hold_resizes()
             fps: hz,
             reflections: vec![],
             items: Default::default(),
-            extensions: Default::default(),
+            extensions: registry.selected(["test/cached-ao"].into_iter()),
             automatic_camera: None,
         };
         pool.get(

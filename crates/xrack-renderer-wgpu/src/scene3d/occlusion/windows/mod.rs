@@ -204,7 +204,7 @@ impl Windows {
     }
 
     pub(super) fn selected(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<Self> {
-        let mode = std::env::var("XRACK_XRG_AO").ok()?;
+        let mode = crate::optimization::setting("XRACK_XRG_AO").ok()?;
         let pass = match mode.as_str() {
             "fixed" => WindowPass::Fixed,
             "unroll" => WindowPass::Unroll,
