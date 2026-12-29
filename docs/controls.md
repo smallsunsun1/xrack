@@ -199,7 +199,7 @@ Run `bazel run //examples/slots:slots` to try content slots, buttons with counts
 
 ## Text and input
 
-`StyledText` accepts a `styled-text` value. The compiler turns ``@markdown("**Bold**, *italic* and `xrackc`")`` into text and style ranges. This literal form supports paragraphs, headings, bold, italic, strikethrough, code and links. It diagnoses images and HTML at compile time. For changing strings, use `Strings.from-markdown(source)` or `Strings.from-html(source)`. Both return the entire input as plain text when the markup is unsupported or incomplete. Neither loads external content. Rust hosts can supply custom ranges with `StyledText::from_parts`.
+`StyledText` accepts a `styled-text` value. The compiler turns ``@markdown("**Bold**, *italic* and `xrackc`")`` into text and style ranges. This literal form supports paragraphs, headings, bold, italic, strikethrough, code, links and rectangular pipe tables. It diagnoses images and HTML at compile time. For changing strings, use `Strings.from-markdown(source)` or `Strings.from-html(source)`. Both return the entire input as plain text when the markup is unsupported or incomplete. Both converters run without fetching external content. Both preserve list membership and task checks as paragraph data. Rust hosts can supply custom ranges with `StyledText::from_parts`.
 
 The following preview renders provisional IME text without changing the document during composition. To wait for commits, bind the preview to `root.source` instead.
 
@@ -241,7 +241,12 @@ Read these values from a named item after its host has prepared a frame. They up
 | Editors and `StyledText` | `get-text(start, end)`, `get-formatted-text(start, end)` | Committed substring as `string` or `styled-text`. Style runs and link ranges are rebased to zero. |
 | Editors and `StyledText` | `is-right-to-left(start, end)` | Whether the first strong character in the range has right-to-left direction |
 | `StyledText`, `TextArea`, `TextEdit` | `link-at(x, y)`, `hovered-link` | Link target at a local point or under the pointer. Both use an empty string outside a link. |
-| Same three controls | `selection-bold`, `selection-italic`, `selection-underline`, `selection-strikethrough`, `selection-monospace` | Read-only `CheckState` for each explicit mark on the committed selection or at the insertion caret |
+| Same three controls | `selection-bold`, `selection-italic`, `selection-underline`, `selection-strikethrough`, `selection-monospace`, `selection-superscript`, `selection-subscript` | Read-only `CheckState` for each explicit mark on the committed selection or at the insertion caret |
+| Same three controls | `selection-font-family`, `selection-font-size`, `selection-text-color`, `selection-text-background` | Uniform authored values. Append `-state` to distinguish inherited, uniform and mixed settings. |
+| Same three controls | `selection-link` | Shared destination of the selection, or the link at the caret. Empty for unlinked or mixed text. |
+| Same three controls | `paragraph-alignment`, `paragraph-direction`, `heading-level`, `paragraph-space-before`, `paragraph-space-after` | Paragraph at the active end. A zero heading level denotes body text. |
+| Same three controls | `list-depth`, `list-marker`, `task-checked` | Current nesting depth, displayed marker and task state. Outside a list these return zero, empty and false. |
+| Same three controls | `table-row`, `table-column`, `table-rows`, `table-columns`, `table-header` | Zero-based cell indices, grid dimensions and header status. Outside a table the indices are −1 and dimensions are zero. |
 
 Editors here are `TextArea`, `TextEdit`, `TextInput`, `LineEdit`, `SearchField` and an editable `ComboBox`. Before a frame is available, hidden controls and inactive combo editors return empty text, zero metrics and invalid bounds. Convert window points to control coordinates first. A scrolled position can be outside the viewport. An input method can place its caret inside the marked text even though no committed offset exists there.
 
@@ -299,7 +304,7 @@ During desktop IME composition, the editor draws the marked selection separately
 
 ### Editing a styled value
 
-Use a two-way `styled-content` binding on `TextArea` or `TextEdit` for formatted notes, chat drafts and editable help text. The single `styled-text` property contains the committed UTF-8 text, runs and links. The compiler rejects a separate `text` binding on this editor.
+Use a two-way `styled-content` binding on `TextArea` or `TextEdit` for formatted notes, chat drafts and editable help text. The single `styled-text` property contains the committed UTF-8 text, runs, links, paragraph formats, table cells and inline pictures. The compiler rejects a separate `text` binding on this editor.
 
 ```xr
 export component Note inherits Window {
@@ -319,21 +324,89 @@ export component Note inherits Window {
 }
 ```
 
-Formatting commands act on the focused, enabled, writable editor. They leave the document alone during composition. The selection keeps its original direction. Each command on a non-empty selection is one undoable edit.
+Formatting commands act on the focused, enabled, writable editor and pause during IME composition. A change to a selection keeps its direction and occupies one undo step. Duplication selects the new copy, and structural table edits select the resulting cell.
 
 | Command | Effect |
 | --- | --- |
 | `toggle-bold()`, `toggle-italic()`, `toggle-underline()`, `toggle-strikethrough()`, `toggle-monospace()` | Apply the mark to a mixed or unmarked selection. Remove it from a uniformly marked selection. |
 | `set-text-color(color)`, `reset-text-color()` | Set the foreground or restore the inherited color. |
 | `set-text-background(color)`, `reset-text-background()` | Add or remove a highlight. A selection is drawn over the highlight. |
-| `clear-formatting()` | Clear the five marks, foreground and highlight. Keep link destinations. |
+| `set-font-family(name)`, `reset-font-family()` | Set or reset one local family. A name can contain Unicode letters and digits, spaces, periods, hyphens and underscores, up to 256 UTF-8 bytes. |
+| `set-font-size(size)`, `reset-font-size()` | Apply 1–512 logical pixels before system font scaling. Sizes use 1/64 px increments. |
+| `toggle-superscript()`, `toggle-subscript()` | Raise or lower the baseline and scale the text. Turning on one cancels the other. |
+| `set-link(destination)`, `remove-link()` | Change only the selected portion of each link. At a caret these affect a Unicode word. A new link accepts an HTTP, HTTPS, mailto or fragment destination. |
+| `duplicate-selection()` | Copy the selected text and its formatting immediately after the selection. Select the new copy. An empty selection has no effect. |
+| `clear-formatting()` | Clear inline marks, explicit font, script position and colors. Keep destinations, pictures and paragraph structure. |
 | `insert-formatted-text(fragment)` | Insert a `styled-text` value at the caret or replace the selection with its own marks and links. |
 
-At a caret, mark, foreground and highlight commands set the style for subsequent input, including IME preedit. Moving the caret or explicitly selecting text clears that override. Undo and redo restore the text, styles, links and selection together. Replacing the bound value externally invalidates incompatible history even if the text is identical. Use the bound property for style changes. The `edited(value)` event reports changes to the committed string only.
+At a caret, inline font, mark and color commands set the style for subsequent input, including IME preedit. Moving the caret or explicitly selecting text clears that override. Undo and redo restore the text, styles, links, inline objects, paragraph metadata and selection together. Replacing the bound value externally invalidates incompatible history even if the text is identical. Use the bound property for style changes. The `edited(value)` event reports changes to the committed string only.
 
 For a toolbar that can take keyboard or accessibility focus, set `persistent-selection: true` on the writable styled editor and call `body.focus()` before the action. The editor retains the selected range or insertion caret, and `can-undo`, `can-redo` and clipboard availability remain tied to that same document. Replacing it, changing its revision or removing the editor invalidates the retained state.
 
 The [rich notes example](../examples/document-editor/README.md#rich-notes) includes toolbar commands, shortcuts and formatted paste. The HTML subset accepts `color` and `background-color` on `span` with six-digit RGB values. Rust callers can apply `RichTextFormat::Background` to a `StyledText` range or call `RichDocument::set_text_background` on an existing document selection.
+
+A toolbar can use `selection-font-size-state`, `selection-font-family-state`, `selection-text-color-state` and `selection-text-background-state`. Each returns `CheckState.checked` for a uniform explicit value, `CheckState.unchecked` for inherited or absent formatting and `CheckState.partially-checked` for a mixture. Only the checked state carries a uniform value. The other states yield an empty family, 0px or transparent color. These reads describe the author's settings. The layout engine still resolves fallback fonts, headings and the system font scale.
+
+### Paragraphs, lists and inline content
+
+Select any part of a paragraph to format it. A selection ending exactly at the start of the following paragraph leaves that paragraph alone. An empty selection affects the paragraph at the caret.
+
+| Commands | Effect |
+| --- | --- |
+| `set-heading-level(n)` | Levels 1–6 supply bold heading metrics. Level 0 restores the underlying run styles. |
+| `set-paragraph-alignment(value)`, `reset-paragraph-alignment()` | Set `TextHorizontalAlignment` or inherit the control's alignment. |
+| `set-paragraph-direction(value)`, `reset-paragraph-direction()` | Force a `LayoutDirection` or restore Unicode base direction detection. Start and end alignment and marker placement follow the direction. |
+| `set-paragraph-space-before(space)`, `set-paragraph-space-after(space)` | Set 0–512px. Between adjacent paragraphs the larger margin wins. Outer edges and soft wraps add no gap. |
+| `set-bulleted-list()`, `set-numbered-list(start)`, `set-task-list()` | Start a list or convert the selected paragraphs. The first number is an unsigned 32-bit integer. |
+| `indent-list()`, `outdent-list()`, `clear-list()`, `toggle-task()` | Use levels 1–8, remove list formatting or invert the state of selected tasks. |
+
+List markers live outside the string. Press Enter to continue a list with fresh numbering or an unchecked task. Enter on an empty item leaves the list. Backspace at the start reduces nesting and eventually removes the marker. A heading and a list marker are mutually exclusive.
+
+```xr
+export component FieldLog inherits Window {
+    in property <image> photo;
+    in-out property <styled-text> note;
+    mounted => {
+        root.note = Strings.from-markdown("3. Check the route\n4. Pack water");
+        body.focus();
+    }
+    body := TextArea {
+        width: 100%; height: 100%; wrap: word-wrap;
+        styled-content <-> root.note;
+        persistent-selection: true;
+        copy-with-formatting: true;
+        paste-with-formatting: true;
+    }
+    public function attach(description: string) {
+        body.focus();
+        body.insert-formatted-text(Strings.inline-image(root.photo, description, 48px, 36px));
+    }
+    public function insert-grid() {
+        body.focus();
+        body.insert-formatted-text(Strings.table(2, 3));
+    }
+    public function format-title() {
+        body.focus();
+        body.set-heading-level(2);
+        body.set-paragraph-space-after(12px);
+    }
+}
+```
+
+Pass a loaded or embedded `image` to `Strings.inline-image(source, description, width, height)`. It reserves one U+FFFC grapheme, three UTF-8 bytes, at the text baseline. Use logical dimensions from 1px to 4096px. An animation contributes its first frame. The description replaces a missing picture or invalid size. `Strings.plain-text` preserves editing offsets and `Strings.text-with-alternatives` substitutes descriptions. Internal `get-formatted-text` and duplication keep the pictures. External clipboard output uses descriptions and omits asset locations.
+
+### Editing tables in rich text
+
+`Strings.table(rows, columns)` creates an empty grid with at most 64 columns and 4096 cells. Invalid dimensions yield an empty value. A newly inserted blank grid places the caret in its first cell. Pipe tables and HTML tables use the same row-major representation, with one LF between cells and insertion points around the grid. A cell holds one single-line paragraph. Wide contents increase the horizontal scroll extent of the editor. Nested tables, merged cells and hard breaks in a cell are unsupported.
+
+| Commands | Effect |
+| --- | --- |
+| `select-next-cell()`, `select-previous-cell()` | Select the next or previous cell in row order. Tab and Shift+Tab also visit cells and leave the editor at the ends. |
+| `insert-table-row()`, `insert-table-column()` | Add a row below or a column to the right. Select the new cell. |
+| `remove-table-row()`, `remove-table-column()` | Delete the current row or column. Deleting the last one removes the table. |
+| `toggle-table-header()`, `remove-table()` | Toggle the header role of the current row, or delete its table. |
+
+Typing replaces the contents of a cell. Edits that would split a cell or leave an incomplete grid are rejected. Full-table HTML exports preserve the structure. A partial selection copies its text and inline formatting without manufacturing missing cells. See the [Draft example](../examples/document-editor/README.md#rich-notes) and [desktop import and persistence](desktop.md#edit-rich-documents).
 
 ### Editing text with a separate model
 

@@ -34,6 +34,8 @@ bazel test --config=fast-ui //tests:gpu_test \
 
 See [rich text compatibility and interoperability](rich-text.md) for the sample matrix, clipboard scope and follow-up criteria.
 
+The [rich notes scratchpad](../../examples/document-editor/README.md#rich-notes) also exercises two-way editing. Try a reverse selection across an image and a link, change its font size and script, duplicate it and undo twice. Repeat across a list and in a table cell. An explicit RTL paragraph containing mixed Arabic, Latin text and digits should keep the caret, native input anchor and link bounds on the same visible glyphs. In a task list, changing the check should leave the text and link bounds stationary.
+
 Use the same font, logical size, padding, wrap mode and text on both sides. Compare the text at each caret stop and the visual line containing it. Font fallback, shaping and line heights can vary between renderers. The [XRack text controls](../controls.md#text-measurements-and-queries) use the following conventions.
 
 | Qt Quick reference | XRack equivalent | What to check |
@@ -84,7 +86,7 @@ With `-TextDemo`, the probe reads the accessible name of the source editor and t
 
 With `-RichEditor`, the probe creates a temporary linked paragraph, invokes its exposed link, selects a mixed-format range and verifies both Bold and Undo through the native text pattern.
 
-With `-RichDemo`, the probe selects part of the title using UI Automation. It toggles bold, inserts a styled excerpt, then undoes and redoes both operations. The checks cover the remaining text, font weight and selection in the same editor. The probe leaves the system clipboard unchanged.
+With `-RichDemo` the probe selects part of the title through UI Automation, toggles bold, inserts an excerpt and exercises undo and redo. It compares the text range geometry after a size change, inline picture insertion, list indentation and return to ordinary text. It leaves the system clipboard unchanged. This verifies the Windows provider. Use a screen reader separately to check actual speech and navigation, especially for picture descriptions, task state, table coordinates and mixed-direction lines.
 
 The [probe](../../examples/document-editor/check-windows.ps1) uses a temporary document and restricts window discovery to the process it starts. It checks editable and read-only text patterns, bold and italic ranges, format-unit navigation, mixed scripts, a named image and a working counter toggle. It does not send global keystrokes or change system accessibility settings.
 

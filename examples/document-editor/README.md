@@ -1,6 +1,6 @@
 # Draft
 
-Draft is a desktop editor with a single undo history for text, formatting and pictures. A plain document uses the full editor. Opening or inserting a picture adds a scrollable preview in reading order. Choose **Edit** next to a section to work on its paragraphs in the left editor.
+Draft is a desktop editor with a single undo history for text, formatting and pictures. Ordinary paragraphs, inline pictures and table cells share a text surface. Inserting a standalone picture adds a scrollable preview in reading order. Choose **Edit** next to a section to work on it in the left editor.
 
 Run from an XRack checkout.
 
@@ -17,6 +17,8 @@ bazel run --config=fast-ui //examples/document-editor:document-editor -- \
 ```
 
 Pass `--locale en-US` or `--locale zh-CN` for a specific interface language. Add `--snapshot /absolute/path/draft.png` before the optional input path to render the initial view and exit.
+
+Pass `--inline-images` with a Markdown or HTML path to keep pictures in the text flow and preserve editable lists. The default file importer places pictures in standalone blocks. Both paths accept rectangular tables.
 
 Use `--export-xrdoc` to import a file without opening a window. This command requires a new destination and refuses to overwrite an existing file.
 
@@ -44,7 +46,15 @@ bazel run --config=fast-ui //examples/document-editor:document-editor -- --rich-
 
 Select several words and toggle Bold, Italic or Underline. Use Ctrl+B, Ctrl+I or Ctrl+U on Windows and Linux, or Command+B, Command+I or Command+U on macOS. Try the same actions with only a caret, then type. Select a link and change its color or clear its marks. Its destination stays attached. Highlight the selection and use **No highlight** to remove only the background.
 
+- Pick a local font and a size. Select a digit in a formula and try **Superscript** and **Subscript**. Try **Heading 1**, **Heading 2**, alignment and **Space after** across several paragraphs.
+- Choose **Lists** to number or indent the selection, make a task list or toggle a task. Enter continues a list and Enter on an empty item ends it. **Paragraphs** brings back the paragraph toolbar.
+- Choose **Links** or press Ctrl+K (Command+K on macOS). Enter a fragment such as `#bridge`, an HTTP or HTTPS destination, or a mailto URL and choose **Apply**. **Remove link** preserves the words. Try Ctrl+D or Command+D to duplicate a formatted selection.
+- Click the sunrise illustration to insert it at the caret. A picture is one selectable object. Duplicating the selection retains its asset, while external copy uses its description.
+- Choose **Table** and **Insert 2 × 2**. Type in the first cell and use Tab or Shift+Tab to move between cells. Add a row or column, toggle header styling, then undo the changes. Wide single-line cells can scroll horizontally. Choose **Done** to return to paragraph tools.
+
 Use **Insert excerpt** to replace the selection with a styled quotation. Undo once to recover the selection, original text, formatting and links. Copy and paste between two windows to try the [formatted clipboard](../../docs/desktop.md#formatted-paste). This in-memory scratchpad never opens or saves a file.
+
+The main Draft window has separate **Insert image…** and **Inline image…** file actions. Both use the selection captured before the file dialog opened. For an inline picture, Draft preserves its proportions inside a 96 × 64 logical pixel box and takes the initial description from the filename.
 
 `RichPad` in [editor.xr](editor.xr) uses a single `styled-content <-> root.note` binding. Its toolbar and shortcuts call the editor directly. The main Draft window uses a separate `RichDocument` model to manage image blocks and files.
 
@@ -78,19 +88,29 @@ Use Command on macOS or Control elsewhere with B, I, U, F, Z, Shift+Z, O or S.
 
 ## Import and storage
 
-Draft imports UTF-8 text, Markdown (`.md`, `.markdown`) and a subset of HTML (`.html`, `.htm`). Both markup paths support picture blocks. For example, place a PNG next to a document and write `![A blue ridge and a lake](landscape.png)` or `<img src="landscape.png" alt="A blue ridge and a lake">`. An inline picture starts a new block. Use one picture per paragraph when authoring a source file.
+Draft imports UTF-8 text, Markdown (`.md`, `.markdown`) and a subset of HTML (`.html`, `.htm`). Put a PNG next to a document and write `![A blue ridge and a lake](landscape.png)` or `<img src="landscape.png" alt="A blue ridge and a lake" width="72">`. Use a separate paragraph for each block picture, or import with `--inline-images` for pictures surrounded by text.
 
-- Headings become bold. The importer supports paragraphs, breaks, lists, code, emphasis, underline, strikethrough, links and common structural tags. A `span` can set six-digit RGB values for `color` and `background-color`, bold, italic, monospace and text decorations. HTML fragments can also appear in Markdown.
+```sh
+bazel run --config=fast-ui //examples/document-editor:document-editor -- \
+  --inline-images --export-xrdoc "$PWD/illustrated.xrdoc" "$PWD/notes.md"
+```
+
+- Headings retain levels 1–6. Paragraphs support horizontal alignment, explicit left-to-right or right-to-left direction, and top and bottom spacing. HTML supports `sub`, `sup`, emphasis, decorations, code and links. A `span` can specify six-digit RGB foreground and background colors, a local font family and an absolute size in px or pt. The HTML and Markdown importers share the same rectangular table model.
+- Each table cell contains one paragraph. The current subset accepts at most 64 columns and 4096 cells. Nested tables and merged cells are unsupported.
 - The host loads PNG or JPEG files under the source directory. Use relative paths with forward slashes. Absolute paths, parent traversal, symbolic links, network addresses and data URLs are rejected. The file picker can explicitly select an image from elsewhere.
-- Scripts, event handlers, external stylesheets, linked images, unknown HTML elements and unsupported style declarations fail the import. Links in the preview show their destination without launching it. An invalid document leaves the current draft intact.
+- Scripts, event handlers, external stylesheets, unknown HTML elements and unsupported style declarations fail the import. A linked image requires the inline importer. The preview displays link destinations without launching them. Failed imports leave the active document intact.
 - Imported text is limited to 8 MiB and each imported picture to 16 MiB. A document supports 128 images, at most 4096 pixels per edge and 16,777,216 pixels in total. A description can use up to 4096 UTF-8 bytes. An encoded document can use up to 64 MiB.
 
-[Storage](src/storage.rs) validates the complete document before replacing the editor and saves through a temporary file in the destination directory. The `background` field is optional on each run. A missing value means no highlight. The example JSON format uses UTF-8 byte offsets. Text-only documents read and write version 1. Version 2 stores an ordered `blocks` array of paragraphs and pictures with embedded base64 PNG data and alt text. Original image filenames, source markup, undo history and caret state are not required to reopen the file. The format does not provide page layout, floating objects, inline image wrapping or arbitrary HTML/CSS round trips.
+[Storage](src/storage.rs) validates the complete document and saves through a temporary file in the destination directory. The example JSON format uses UTF-8 byte offsets. Missing optional style fields inherit their defaults.
+
+Draft reads and writes one document format, version 3. Every document has an ordered `blocks` array. A paragraph holds text, run and link ranges, optional paragraph properties and inline image records. Table coordinates live on the cell paragraphs. Both standalone and inline images reference a shared array of base64-encoded PNG assets. The loader rejects other versions.
+
+The document can be reopened without the original assets. Saving omits the undo stack, caret and source markup. Page layout, floating objects, arbitrary HTML/CSS and exact source round trips are outside this format.
 
 ## How it works
 
 - [editor.xr](editor.xr) binds a single `TextArea` to the active text section. [main.rs](src/main.rs) translates offsets to `RichDocument` positions, updates the preview and compares content with the last saved snapshot. The editor changes `document-revision` on replacement to discard pending input even if both strings are identical.
-- [The document model](../../crates/xrack-runtime/src/input/document/sections.rs) groups adjacent paragraphs. Images retain their own identity and never enter the editor string. The [markup importer](../../crates/xrack-runtime/src/input/document/markup.rs) delegates image resolution to the application.
+- [The document model](../../crates/xrack-runtime/src/input/document/sections.rs) groups adjacent paragraphs. Standalone image blocks retain their own identity. Each inline picture occupies one U+FFFC object in the editing string. The [markup importer](../../crates/xrack-runtime/src/input/document/markup.rs) delegates image resolution to the application.
 - [WordMeter](word-meter/src/lib.rs) exports a typed Rust control with switch semantics. Its [build script](word-meter/build.rs) generates the interface. The [import map](xrack-imports.json) lets the language server and Bazel use a checked copy before Cargo runs. The private `MeterStyle` stays in Rust.
 - [CodeEditor](src/derive_example.rs) tests the derive syntax. The [parity tests](src/parity.rs) exercise the same UI through MLIR and Rust AOT, including section controls, composition invalidation and picker state.
 
