@@ -271,6 +271,14 @@ pub(crate) fn document_bytes(document: &StyledText) -> usize {
         .text()
         .len()
         .saturating_add(std::mem::size_of_val(document.runs()))
+        .saturating_add(
+            document
+                .runs()
+                .iter()
+                .filter_map(|run| run.style.font_family.as_ref())
+                .map(|name| name.as_str().len())
+                .sum(),
+        )
         .saturating_add(std::mem::size_of_val(document.links()))
         .saturating_add(document.links().iter().map(|link| link.href.len()).sum())
 }

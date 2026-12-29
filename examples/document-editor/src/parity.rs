@@ -406,6 +406,19 @@ fn formatted_scratchpad_is_a_host_free_two_way_editor_in_both_backends() {
         };
         let source = check(&aot, &live);
         assert_eq!(source.links().len(), 1);
+        assert_eq!(source.runs()[0].style.font_size.unwrap().pixels(), 26.);
+        assert!(
+            source
+                .runs()
+                .iter()
+                .any(|r| r.style.baseline == xrack::TextBaseline::Superscript)
+        );
+        assert!(
+            source
+                .runs()
+                .iter()
+                .any(|r| r.style.baseline == xrack::TextBaseline::Subscript)
+        );
         assert!(
             source
                 .text()
@@ -437,5 +450,26 @@ fn formatted_scratchpad_is_a_host_free_two_way_editor_in_both_backends() {
         aot.click("redo");
         live.click("redo");
         assert_eq!(check(&aot, &live), strong);
+        aot.click("title-text");
+        live.click("title-text");
+        let title = check(&aot, &live);
+        assert!(
+            title
+                .runs()
+                .iter()
+                .all(|r| r.style.font_size.unwrap().pixels() == 32.)
+        );
+        aot.click("lowered");
+        live.click("lowered");
+        let lowered = check(&aot, &live);
+        assert!(
+            lowered
+                .runs()
+                .iter()
+                .all(|r| r.style.baseline == xrack::TextBaseline::Subscript)
+        );
+        aot.click("undo");
+        live.click("undo");
+        assert_eq!(check(&aot, &live), title);
     }
 }

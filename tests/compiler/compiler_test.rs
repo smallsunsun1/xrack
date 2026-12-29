@@ -13498,6 +13498,65 @@ fn text_view_accessible_label_requires_a_stable_text_target() {
 }
 
 #[test]
+fn typography_commands_and_selection_properties_remain_typed_in_raw_mlir() {
+    let source = r#"export component Typeset inherits Window {
+        in-out property <styled-text> content: @markdown("Hello");
+        body := TextArea { styled-content <-> root.content; }
+        out property <CheckState> hi <- body.selection-superscript;
+        out property <CheckState> lo <- body.selection-subscript;
+        public function choose(name:string, size:length) {
+            body.set-font-family(name); body.set-font-size(size);
+            body.toggle-superscript(); body.toggle-subscript();
+            body.reset-font-size(); body.reset-font-family();
+        }
+    }"#;
+    for kind in ["TextArea", "TextEdit"] {
+        let valid = source.replace("TextArea", kind);
+        compile(&valid, "typography.xr").unwrap();
+        let raw = lower(&valid, "typography.xr");
+        for (from, to) in [
+            (
+                r#"method = "set-font-family""#,
+                r#"method = "set-font-size""#,
+            ),
+            (
+                r#"method = "set-font-size""#,
+                r#"method = "set-font-family""#,
+            ),
+            (
+                r#"method = "set-font-size""#,
+                r#"method = "toggle-subscript""#,
+            ),
+            (
+                r#"method = "toggle-superscript""#,
+                r#"method = "set-font-size""#,
+            ),
+            (
+                r#"value = "selection-subscript""#,
+                r#"value = "text-length""#,
+            ),
+        ] {
+            let bad = raw.replacen(from, to, 1);
+            assert_ne!(raw, bad, "{from}");
+            assert!(mlir::process(&bad).is_err(), "{from} -> {to}");
+        }
+        for (from, to) in [
+            ("set-font-family(name)", "set-font-family(size)"),
+            ("set-font-size(size)", "set-font-size(18)"),
+            ("toggle-subscript()", "toggle-subscript(false)"),
+            ("reset-font-family()", "reset-font-family(name)"),
+            ("<CheckState> hi", "<bool> hi"),
+            ("styled-content <->", "styled-content <-"),
+        ] {
+            assert!(
+                compile(&valid.replace(from, to), "invalid-typography.xr").is_err(),
+                "{to}"
+            );
+        }
+    }
+}
+
+#[test]
 fn formatted_editing_requires_one_typed_writable_document_in_source_and_mlir() {
     let source = r##"export component Editor inherits Window {
         in-out property <styled-text> note: @markdown("**text**");

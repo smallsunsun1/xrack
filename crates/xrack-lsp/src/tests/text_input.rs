@@ -830,6 +830,18 @@ fn formatted_commands_require_a_writable_styled_owner_and_typed_arguments() {
                 enabled,
                 "{info}"
             );
+            for (method, signature) in [
+                ("set-font-family", "set-font-family(family: string)"),
+                ("set-font-size", "set-font-size(size: length)"),
+            ] {
+                let call = format!("{prefix}{method}(");
+                let info = completion::signature_help(&call, (0, call.len()), None);
+                assert_eq!(
+                    info["signatures"][0]["label"] == signature,
+                    enabled,
+                    "{kind} {info}"
+                );
+            }
         }
     }
     let valid = r#"export component Doc inherits Window {

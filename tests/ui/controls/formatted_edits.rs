@@ -233,3 +233,130 @@ fn formatted_persistent_history_survives_keyboard_toolbar_focus_but_not_a_new_ow
     redo(&mut p);
     p.assert_property("note", Demo::get_note, plain);
 }
+
+fn set_size(p: &mut Pair, pixels: f64) {
+    let size = xrack_runtime::Length(pixels);
+    p.aot.update(|ui| ui.invoke_set_size(size));
+    p.interpreter.update(|ui| {
+        ui.invoke("set-size", &[Value::Length(size)]).unwrap();
+    });
+}
+
+fn set_family(p: &mut Pair, name: &str) {
+    p.aot.update(|ui| ui.invoke_set_family(name.into()));
+    p.interpreter.update(|ui| {
+        ui.invoke("set-family", &[Value::String(name.into())])
+            .unwrap();
+    });
+}
+
+#[test]
+fn typography_commands_update_layout_restore_links_and_ignore_invalid_sizes() {
+    use xrack_runtime::TextBaseline;
+    let mut p = make();
+    let source = document(&p);
+    let height = p.aot.component().get_measured_height();
+    let width = p.aot.component().get_measured_width();
+    select(&mut p, 5, 0);
+    for invalid in [0., -12., 513.] {
+        set_size(&mut p, invalid);
+    }
+    for invalid in ["", "url(font.otf)", "../remote", "a;b"] {
+        set_family(&mut p, invalid);
+    }
+    p.assert_property("note", Demo::get_note, source.clone());
+    p.assert_property("back", Demo::get_back, false);
+    set_size(&mut p, 32.);
+    let new_height = p.aot.component().get_measured_height();
+    let new_width = p.aot.component().get_measured_width();
+    p.assert_property("measured-height", Demo::get_measured_height, new_height);
+    p.assert_property("measured-width", Demo::get_measured_width, new_width);
+    assert!(new_height.0 > height.0 && new_width.0 > width.0);
+    let cursor = p.aot.component().get_cursor_box();
+    p.assert_property("cursor-box", Demo::get_cursor_box, cursor);
+    p.assert_property(
+        "last-box",
+        Demo::get_last_box,
+        p.aot.component().get_last_box(),
+    );
+    assert_eq!(
+        (cursor.max().y.0 - cursor.min().y.0).round(),
+        new_height.0.round()
+    );
+    set_family(&mut p, "Georgia");
+    let formatted = document(&p);
+    let style = &formatted.runs()[0].style;
+    assert!(style.bold);
+    assert_eq!(style.font_size.unwrap().pixels(), 32.);
+    assert_eq!(style.font_family.as_ref().unwrap().as_str(), "Georgia");
+    assert_eq!(formatted.links(), source.links());
+    command(&mut p, "raise-text", |ui| ui.invoke_raise_text());
+    p.assert_property("superscript", Demo::get_superscript, CheckState::Checked);
+    p.assert_property("subscript", Demo::get_subscript, CheckState::Unchecked);
+    select(&mut p, 9, 0);
+    p.assert_property(
+        "superscript",
+        Demo::get_superscript,
+        CheckState::PartiallyChecked,
+    );
+    command(&mut p, "lower-text", |ui| ui.invoke_lower_text());
+    p.assert_property("superscript", Demo::get_superscript, CheckState::Unchecked);
+    p.assert_property("subscript", Demo::get_subscript, CheckState::Checked);
+    assert_eq!(
+        document(&p).runs()[0].style.baseline,
+        TextBaseline::Subscript
+    );
+    p.assert_property("selected", Demo::get_selected, "North and".into());
+    p.assert_property("caret", Demo::get_caret, 0);
+    p.assert_property("edits", Demo::get_edits, 0);
+    undo(&mut p);
+    p.assert_property(
+        "superscript",
+        Demo::get_superscript,
+        CheckState::PartiallyChecked,
+    );
+    undo(&mut p);
+    p.assert_property("note", Demo::get_note, formatted);
+    command(&mut p, "reset-family", |ui| ui.invoke_reset_family());
+    command(&mut p, "reset-size", |ui| ui.invoke_reset_size());
+    p.assert_property("note", Demo::get_note, source);
+    p.assert_property("measured-height", Demo::get_measured_height, height);
+    p.assert_property("measured-width", Demo::get_measured_width, width);
+}
+
+#[test]
+fn typography_preedit_inherits_caret_font_and_cancels_if_the_document_changes() {
+    use xrack_runtime::TextBaseline;
+    let mut p = make();
+    select(&mut p, 15, 15);
+    let original = document(&p);
+    let base = p.aot.component().get_measured_height();
+    set_size(&mut p, 36.);
+    set_family(&mut p, "serif");
+    command(&mut p, "lower-text", |ui| ui.invoke_lower_text());
+    p.assert_property("subscript", Demo::get_subscript, CheckState::Checked);
+    p.assert_property("back", Demo::get_back, false);
+    assert!(p.aot.begin_composition(92) && p.interpreter.begin_composition(92));
+    assert!(p.aot.update_composition(92, "拼音") && p.interpreter.update_composition(92, "拼音"));
+    let marked = p.aot.component().get_measured_height();
+    p.assert_property("measured-height", Demo::get_measured_height, marked);
+    assert!(marked.0 > base.0);
+    p.assert_property("note", Demo::get_note, original.clone());
+    set_size(&mut p, 12.);
+    assert!(p.aot.finish_composition(92, "北") && p.interpreter.finish_composition(92, "北"));
+    let typed = document(&p);
+    let style = &typed.runs().last().unwrap().style;
+    assert_eq!(style.font_size.unwrap().pixels(), 36.);
+    assert_eq!(style.baseline, TextBaseline::Subscript);
+    assert_eq!(style.font_family.as_ref().unwrap().as_str(), "serif");
+    p.assert_property("measured-height", Demo::get_measured_height, marked);
+    undo(&mut p);
+    p.assert_property("note", Demo::get_note, original.clone());
+    assert!(p.aot.begin_composition(93) && p.interpreter.begin_composition(93));
+    let host = StyledText::from_plain_text(original.text());
+    p.set("note", host.clone(), |ui| ui.set_note(host.clone()));
+    assert!(
+        !p.aot.finish_composition(93, "stale") && !p.interpreter.finish_composition(93, "stale")
+    );
+    p.assert_property("note", Demo::get_note, host);
+}

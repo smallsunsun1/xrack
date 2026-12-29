@@ -173,6 +173,13 @@ impl AnnotationChange {
             aligned(a.start, b.start) && aligned(a.end, b.end) && a.href == b.href
         });
         let bytes = runs.bytes()
+            + runs
+                .before
+                .iter()
+                .chain(runs.after.iter())
+                .filter_map(|run| run.style.font_family.as_ref())
+                .map(|family| family.as_str().len())
+                .sum::<usize>()
             + links.bytes()
             + links
                 .before

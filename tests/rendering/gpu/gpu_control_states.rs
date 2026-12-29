@@ -1071,3 +1071,154 @@ fn formatted_clipboard_roundtrip_and_undo_in_both_engines() {
     assert_eq!(ui.get_note(), StyledText::from_plain_text("plain"));
     assert_eq!(live.get("note").unwrap(), Value::StyledText(ui.get_note()));
 }
+
+#[test]
+fn typography_script_pixels_and_font_sizes_agree_in_editors_and_styled_labels() {
+    use xrack_runtime::{Color, Length, Node, StyledText, TextWrap};
+    fn extent(image: &Snapshot, channel: usize) -> (usize, usize, usize) {
+        let mut first = usize::MAX;
+        let mut last = 0;
+        let mut pixels = 0;
+        for (i, p) in image.rgba.chunks_exact(4).enumerate() {
+            if p[channel] > 145
+                && p[(channel + 1) % 3] < 106
+                && p[(channel + 2) % 3] < 106
+                && p[3] > 160
+            {
+                first = first.min(i / 440);
+                last = last.max(i / 440);
+                pixels += 1;
+            }
+        }
+        assert!(pixels > 10, "channel {channel} missing from the output");
+        (first, last, pixels)
+    }
+    let (mut renderer, mut reference) = renderers();
+    renderer.set_retained_styled_text_enabled(true);
+    reference.set_retained_styled_text_enabled(false);
+    let html = r#"<span style="font-family:'Arial';font-size:36px"><span style="color:#e31919">H</span><sup><span style="color:#18c619">H</span></sup><sub><span style="color:#1918da">H</span></sub></span>"#;
+    for kind in ["StyledText", "TextArea", "TextEdit"] {
+        let make = |source: &str| {
+            let mut root = Node::new("Window", None);
+            let mut field = Node::new(kind, Some("sample"));
+            let document = StyledText::from_html(source).unwrap();
+            if kind == "StyledText" {
+                field.set_property("text", document.into());
+            } else {
+                field.set_editable_styled_text(document);
+            }
+            for (key, px) in [
+                ("width", 440.),
+                ("height", 128.),
+                ("font-size", 16.),
+                ("padding", 0.),
+            ] {
+                field.set_property(key, Length(px).into());
+            }
+            field.set_property("wrap", TextWrap::NoWrap.into());
+            field.set_property("background", Color(0xffffffff).into());
+            root.children.push(field);
+            root
+        };
+        let render = |r: &mut Renderer, src: &str| {
+            r.snapshot(&make(src), 440, 128, 1., &Interaction::default())
+                .unwrap()
+        };
+        let big = render(&mut renderer, html);
+        let red = extent(&big, 0);
+        let up = extent(&big, 1);
+        let down = extent(&big, 2);
+        assert!(
+            up.0 + 3 < down.0 && up.1 + 3 < down.1,
+            "{kind} normal={red:?} raised={up:?} lowered={down:?}"
+        );
+        assert!(
+            red.1 - red.0 > up.1 - up.0 && red.1 - red.0 > down.1 - down.0,
+            "{kind} script size {red:?} {up:?} {down:?}"
+        );
+        let small = render(&mut renderer, &html.replace("36px", "20px"));
+        assert!(
+            extent(&small, 0).2 < red.2,
+            "{kind} reused stale font-size geometry"
+        );
+        assert_same_pixels(&big, &render(&mut renderer, html));
+        assert_same_pixels(&big, &render(&mut reference, html));
+    }
+}
+
+#[test]
+fn typography_large_run_drives_link_bounds_selection_and_native_ime_anchor() {
+    use xrack_layout::{TextPosition, layout};
+    use xrack_runtime::{Length, Node, StyledText};
+    let (mut renderer, _) = renderers();
+    let html = r##"First<br><a href="#middle"><span style="font-size:34px;font-family:serif">North</span></a><br>Last"##;
+    let styled = StyledText::from_html(html).unwrap();
+    let text = styled.text();
+    let mut scene = Node::new("Window", None);
+    let mut field = Node::new("TextArea", Some("edit"));
+    field.set_editable_styled_text(styled.clone());
+    for (key, px) in [
+        ("width", 380.),
+        ("height", 158.),
+        ("font-size", 15.),
+        ("padding", 5.),
+    ] {
+        field.set_property(key, Length(px).into());
+    }
+    scene.children.push(field);
+    let frame = layout(&scene, Size::new(400., 164.), &mut renderer.text);
+    let mut input = Interaction::default();
+    let target = input.accessibility_target(&scene, &frame, &[0]).unwrap();
+    input.focus_target(&scene, &frame, target.clone());
+    input.sync_editor(&scene);
+    let start = text.find("North").unwrap();
+    let end = start + 5;
+    let plan = renderer
+        .text
+        .text_area_layout(&scene.children[0], frame.children[0].bounds, text);
+    assert!(plan.line_height_at(1) > plan.line_height_at(0) * 1.9);
+    assert!((plan.line_top(2) - plan.line_height_at(0) - plan.line_height_at(1)).abs() < 0.05);
+    let at = |offset| TextPosition {
+        offset,
+        trailing: false,
+    };
+    input
+        .editor
+        .as_mut()
+        .unwrap()
+        .set_selection(text, end, at(start));
+    let bounds = renderer.text.editor_selection_rects(
+        &scene.children[0],
+        &frame.children[0],
+        &input,
+        &target,
+    );
+    let first = bounds.first().expect("visible selection");
+    assert!((first.height - plan.line_height_at(1)).abs() < 0.1);
+    let link = input
+        .visible_text_links(&scene.children[0], &frame.children[0], &[0])
+        .next()
+        .unwrap()
+        .1;
+    assert!((link.height - plan.line_height_at(1)).abs() < 0.1);
+    for mark in ["拼音", "مرحبا", "👩‍💻"] {
+        input
+            .editor
+            .as_mut()
+            .unwrap()
+            .set_preedit(mark.to_string(), Some((mark.len(), mark.len())));
+        let ime = renderer
+            .text
+            .editor_ime_area(&mut input, &scene, &frame, true)
+            .unwrap();
+        assert!(
+            (ime.height - plan.line_height_at(1)).abs() < 0.1,
+            "{mark}: {ime:?}"
+        );
+        assert!(
+            (ime.y - plan.area.y - plan.line_top(1)).abs() < 0.1,
+            "{mark}: {ime:?}"
+        );
+        assert_eq!(scene.children[0].editable_styled_text(), Some(&styled));
+    }
+}

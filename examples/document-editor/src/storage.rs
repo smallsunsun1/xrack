@@ -540,6 +540,26 @@ mod tests {
     }
 
     #[test]
+    fn typography_storage_keeps_local_font_names_sizes_and_scripts_across_versions() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("type.xrdoc");
+        let source=StyledText::from_html(r#"<span style="font-family:'Song Ti';font-size:16.5px">H<sub>2</sub>O · m<sup>2</sup></span>"#).unwrap();
+        let doc = RichDocument::from_styled_text(source.clone()).unwrap();
+        save(&path, &doc).unwrap();
+        assert_eq!(read(&path).unwrap().styled_text().unwrap(), source);
+        let encoded = fs::read_to_string(&path).unwrap();
+        for (from, to) in [
+            ("Song Ti", "../fonts/external.otf"),
+            ("16.5", "0.0"),
+            ("superscript", "bogus"),
+        ] {
+            assert!(encoded.contains(from));
+            fs::write(&path, encoded.replace(from, to)).unwrap();
+            assert!(read(&path).is_err(), "{to}");
+        }
+    }
+
+    #[test]
     fn formatted_text_round_trips_and_invalid_offsets_are_rejected() {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("sample.xrdoc");
