@@ -11783,7 +11783,7 @@ fn markdown_literals_are_typed_in_mlir_and_compiled_to_static_style_ranges() {
     assert!(compiled.mlir.contains("\"xr.markdown\""));
     assert!(compiled.mlir.contains("!xr.styledtext"));
     let tokens = compiled.rust.to_string();
-    assert!(tokens.contains("StyledText :: from_compiled (\"bold code\""));
+    assert!(tokens.contains("CompiledStyledText :: new (\"bold code\""));
     assert!(tokens.contains("bold : true"));
     assert!(tokens.contains("monospace : true"));
     let invalid = source.replace("StyledText {", "Label {");

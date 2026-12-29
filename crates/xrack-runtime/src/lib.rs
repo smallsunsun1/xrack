@@ -394,7 +394,7 @@ pub use stack::{StackChange, StackEvent, StackNavigationArgument, StackNavigatio
 pub use stack::{StackNavigation, StackSnapshot, StackState};
 use std::{cell::OnceCell, collections::BTreeMap, rc::Rc, sync::Arc};
 #[doc(hidden)]
-pub use styled_text::floor_grapheme_boundary;
+pub use styled_text::{CompiledStyledText, floor_grapheme_boundary};
 pub use styled_text::{
     MarkdownStream, StyledLink, StyledLinkRewriter, StyledRun, StyledText, StyledTextError,
     TextStyle,

@@ -329,6 +329,10 @@ impl Interaction {
         let Ok(update) = doc.edit_table(editor.caret(doc.text()), operation) else {
             return false;
         };
+        // A header change has no text delta, even in a one-cell empty grid.
+        if update.document.text() == doc.text() {
+            return self.commit_annotations(component, scene, target, doc, update.document, now);
+        }
         let request = EditRequest {
             action: EditAction::ReplaceRange {
                 start: update.replaced.start as i64,
@@ -365,8 +369,6 @@ impl Interaction {
         };
         let text = document.text();
         let selection = editor.selection(text);
-        let history = self.history.entry(EditorKey::new(scene, target));
-        history.observe_content(text, Some(document));
         if selection.is_empty()
             && !matches!(
                 format,
@@ -382,18 +384,39 @@ impl Interaction {
                 return false;
             }
             editor.typing_style = (updated != inherited).then_some(updated);
+            let history = self.history.entry(EditorKey::new(scene, target));
+            history.observe_content(text, Some(document));
             history.break_group();
             return true;
         }
         let Ok(updated) = document.with_format(selection, format) else {
             return false;
         };
+        self.commit_annotations(component, scene, target, document, updated, now)
+    }
+
+    fn commit_annotations(
+        &mut self,
+        component: &mut impl Component,
+        scene: &Node,
+        target: &Target,
+        document: &StyledText,
+        updated: StyledText,
+        now: Instant,
+    ) -> bool {
+        let Some(editor) = &self.editor else {
+            return false;
+        };
+        let text = document.text();
+        debug_assert_eq!(updated.text(), text);
         if updated == *document
             || !RoutedEvent::EditStyled(&updated).deliver_input(component, scene, &target.path)
         {
             return false;
         }
         let state = editor.selection_state(text);
+        let history = self.history.entry(EditorKey::new(scene, target));
+        history.observe_content(text, Some(document));
         let (next, record) = Record::new(
             AppliedEdit {
                 text: text.into(),
@@ -459,6 +482,35 @@ mod tests {
     fn replay(input: &mut Interaction, ui: &mut Note, redo: bool) {
         let scene = ui.render();
         assert!(input.replay_text_edit(ui, &scene, redo));
+    }
+
+    #[test]
+    fn rich_table_an_empty_cell_can_become_a_header_without_a_text_replacement() {
+        let mut ui = Note(StyledText::table(1, 1).unwrap());
+        let (mut input, target) = focus(&ui);
+        input.editor.as_mut().unwrap().place_caret(
+            ui.0.text(),
+            TextPosition {
+                offset: 1,
+                trailing: false,
+            },
+            false,
+        );
+        let original = ui.0.clone();
+        let scene = ui.render();
+        assert!(input.apply_table_change(
+            &mut ui,
+            &scene,
+            &target,
+            xrack_runtime::TableOperation::ToggleHeader,
+            Instant::now()
+        ));
+        assert!(ui.0.paragraph_style_at(1).cell.unwrap().header);
+        assert_eq!(ui.0.text(), original.text());
+        replay(&mut input, &mut ui, false);
+        assert_eq!(ui.0, original);
+        replay(&mut input, &mut ui, true);
+        assert!(ui.0.paragraph_style_at(1).cell.unwrap().header);
     }
 
     #[test]

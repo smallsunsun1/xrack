@@ -1831,7 +1831,14 @@ fn rich_table_actions_move_preserved_annotations_and_keep_other_paragraphs_exact
         source
     );
     let toggle = source.edit_table(start, ToggleHeader).unwrap();
-    assert_eq!(toggle.document.text(), source.text());
+    assert!(std::ptr::eq(toggle.document.text(), source.text()));
+    assert!(std::ptr::eq(toggle.document.runs(), source.runs()));
+    assert!(std::ptr::eq(toggle.document.links(), source.links()));
+    assert!(std::ptr::eq(
+        toggle.document.inline_images(),
+        source.inline_images()
+    ));
+    assert!(toggle.inserted.is_empty() && toggle.replaced.is_empty());
     assert!(
         !toggle
             .document

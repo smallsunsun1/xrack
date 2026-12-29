@@ -66,13 +66,48 @@ pub struct StyledLink {
 
 #[derive(Clone, Debug)]
 enum Storage {
-    Compiled(
-        &'static str,
-        &'static [StyledRun],
-        &'static [StyledLink],
-        &'static [StyledParagraph],
-    ),
+    Compiled(&'static CompiledStyledText),
     Owned(Arc<OwnedText>),
+}
+
+#[derive(Debug, Default)]
+struct TextCache {
+    highlighted: std::sync::OnceLock<bool>,
+    typography: std::sync::OnceLock<bool>,
+    numbers: std::sync::OnceLock<Box<[u32]>>,
+}
+
+/// Static document data shared by generated components. Cloning the value
+/// copies a single reference, including access to its lazy list counter.
+#[derive(Debug)]
+#[doc(hidden)]
+pub struct CompiledStyledText {
+    text: &'static str,
+    runs: &'static [StyledRun],
+    links: &'static [StyledLink],
+    paragraphs: &'static [StyledParagraph],
+    cache: TextCache,
+}
+
+impl CompiledStyledText {
+    pub const fn new(
+        text: &'static str,
+        runs: &'static [StyledRun],
+        links: &'static [StyledLink],
+        paragraphs: &'static [StyledParagraph],
+    ) -> Self {
+        Self {
+            text,
+            runs,
+            links,
+            paragraphs,
+            cache: TextCache {
+                highlighted: std::sync::OnceLock::new(),
+                typography: std::sync::OnceLock::new(),
+                numbers: std::sync::OnceLock::new(),
+            },
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -83,9 +118,7 @@ struct OwnedText {
     paragraphs: Arc<[StyledParagraph]>,
     images: Arc<[StyledImage]>,
     prefix: Option<VerifiedPrefix>,
-    highlighted: std::sync::OnceLock<bool>,
-    typography: std::sync::OnceLock<bool>,
-    numbers: std::sync::OnceLock<Box<[u32]>>,
+    cache: TextCache,
 }
 
 #[derive(Debug)]
@@ -126,13 +159,14 @@ pub enum StyledTextError {
 
 impl StyledText {
     #[doc(hidden)]
-    pub const fn from_compiled(
-        text: &'static str,
-        runs: &'static [StyledRun],
-        links: &'static [StyledLink],
-        paragraphs: &'static [StyledParagraph],
-    ) -> Self {
-        Self(Storage::Compiled(text, runs, links, paragraphs))
+    pub const fn from_compiled(value: &'static CompiledStyledText) -> Self {
+        Self(Storage::Compiled(value))
+    }
+    fn cache(&self) -> &TextCache {
+        match &self.0 {
+            Storage::Compiled(doc) => &doc.cache,
+            Storage::Owned(doc) => &doc.cache,
+        }
     }
 
     fn from_owned(text: Arc<str>, runs: Arc<[StyledRun]>, links: Arc<[StyledLink]>) -> Self {
@@ -152,9 +186,7 @@ impl StyledText {
             paragraphs,
             images,
             prefix: None,
-            highlighted: Default::default(),
-            typography: Default::default(),
-            numbers: Default::default(),
+            cache: TextCache::default(),
         })))
     }
 
@@ -168,7 +200,7 @@ impl StyledText {
             return Err(StyledTextError::InvalidRange);
         }
         let (text, links) = match &self.0 {
-            Storage::Compiled(text, _, links, _) => (Arc::from(*text), Arc::from(*links)),
+            Storage::Compiled(doc) => (Arc::from(doc.text), Arc::from(doc.links)),
             Storage::Owned(value) => (value.text.clone(), value.links.clone()),
         };
         Ok(Self::from_owned_document(
@@ -204,14 +236,14 @@ impl StyledText {
 
     pub fn text(&self) -> &str {
         match &self.0 {
-            Storage::Compiled(text, ..) => text,
+            Storage::Compiled(doc) => doc.text,
             Storage::Owned(document) => &document.text,
         }
     }
 
     pub fn runs(&self) -> &[StyledRun] {
         match &self.0 {
-            Storage::Compiled(_, runs, ..) => runs,
+            Storage::Compiled(doc) => doc.runs,
             Storage::Owned(document) => &document.runs,
         }
     }
@@ -222,25 +254,19 @@ impl StyledText {
             return true;
         }
         let check = || self.runs().iter().any(|run| run.style.has_typography());
-        match &self.0 {
-            Storage::Owned(value) => *value.typography.get_or_init(check),
-            Storage::Compiled(..) => check(),
-        }
+        *self.cache().typography.get_or_init(check)
     }
 
     /// Keep the common unhighlighted paint path to a single traversal.
     #[doc(hidden)]
     pub fn has_highlights(&self) -> bool {
         let check = || self.runs().iter().any(|run| run.style.background.is_some());
-        match &self.0 {
-            Storage::Owned(value) => *value.highlighted.get_or_init(check),
-            Storage::Compiled(..) => check(),
-        }
+        *self.cache().highlighted.get_or_init(check)
     }
 
     pub fn links(&self) -> &[StyledLink] {
         match &self.0 {
-            Storage::Compiled(_, _, links, _) => links,
+            Storage::Compiled(doc) => doc.links,
             Storage::Owned(document) => &document.links,
         }
     }
@@ -249,17 +275,14 @@ impl StyledText {
     /// range represents an empty paragraph, including the final one.
     pub fn paragraphs(&self) -> &[StyledParagraph] {
         match &self.0 {
-            Storage::Compiled(_, _, _, paragraphs) => paragraphs,
+            Storage::Compiled(doc) => doc.paragraphs,
             Storage::Owned(doc) => &doc.paragraphs,
         }
     }
 
     pub(super) fn list_number(&self, index: usize) -> u32 {
         let compute = || super::document::list_numbers(self.text(), self.paragraphs());
-        match &self.0 {
-            Storage::Owned(value) => value.numbers.get_or_init(compute)[index],
-            Storage::Compiled(..) => compute()[index],
-        }
+        self.cache().numbers.get_or_init(compute)[index]
     }
 
     pub fn inline_images(&self) -> &[StyledImage] {
@@ -303,16 +326,18 @@ impl StyledText {
 
     fn shared_parts(&self) -> (Arc<str>, Arc<[StyledRun]>, Arc<[StyledLink]>) {
         match &self.0 {
-            Storage::Compiled(text, runs, links, ..) => {
-                (Arc::from(*text), Arc::from(*runs), Arc::from(*links))
-            }
+            Storage::Compiled(doc) => (
+                Arc::from(doc.text),
+                Arc::from(doc.runs),
+                Arc::from(doc.links),
+            ),
             Storage::Owned(doc) => (doc.text.clone(), doc.runs.clone(), doc.links.clone()),
         }
     }
 
     fn shared_paragraphs(&self) -> Arc<[StyledParagraph]> {
         match &self.0 {
-            Storage::Compiled(_, _, _, paragraphs) => Arc::from(*paragraphs),
+            Storage::Compiled(doc) => Arc::from(doc.paragraphs),
             Storage::Owned(doc) => doc.paragraphs.clone(),
         }
     }
@@ -531,7 +556,7 @@ impl StyledText {
             return self.clone();
         }
         let (text, runs) = match &self.0 {
-            Storage::Compiled(text, runs, ..) => (Arc::from(*text), Arc::from(*runs)),
+            Storage::Compiled(doc) => (Arc::from(doc.text), Arc::from(doc.runs)),
             Storage::Owned(document) => (document.text.clone(), document.runs.clone()),
         };
         Self(Storage::Owned(Arc::new(OwnedText {
@@ -541,9 +566,7 @@ impl StyledText {
             paragraphs: self.shared_paragraphs(),
             images: self.shared_images(),
             prefix,
-            highlighted: Default::default(),
-            typography: Default::default(),
-            numbers: Default::default(),
+            cache: TextCache::default(),
         })))
     }
 
@@ -697,7 +720,8 @@ fn sealed_paragraph_end(source: &str, paragraph_end: usize) -> Option<usize> {
 
 impl Default for StyledText {
     fn default() -> Self {
-        Self::from_compiled("", &[], &[], &[])
+        static EMPTY: CompiledStyledText = CompiledStyledText::new("", &[], &[], &[]);
+        Self::from_compiled(&EMPTY)
     }
 }
 
@@ -1171,9 +1195,7 @@ impl Markdown {
             paragraphs: self.paragraphs.into(),
             images: Arc::default(),
             prefix,
-            highlighted: Default::default(),
-            typography: Default::default(),
-            numbers: Default::default(),
+            cache: TextCache::default(),
         })))
     }
 
@@ -1301,6 +1323,46 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn structured_lists_compiled_values_share_the_index_until_an_edit() {
+        const fn item(start: usize, end: usize, number: Option<u32>) -> StyledParagraph {
+            StyledParagraph {
+                start,
+                end,
+                style: crate::ParagraphStyle {
+                    alignment: None,
+                    direction: None,
+                    heading: None,
+                    cell: None,
+                    list: Some(crate::ListItem::new(crate::ListKind::Numbered {
+                        start: number,
+                    })),
+                    space_before: crate::ParagraphSpace::from_units(0),
+                    space_after: crate::ParagraphSpace::from_units(0),
+                },
+            }
+        }
+        static DATA: CompiledStyledText = CompiledStyledText::new(
+            "North\nEast\nSouth",
+            &[],
+            &[],
+            &[item(0, 5, Some(8)), item(6, 10, None), item(11, 16, None)],
+        );
+        let a = StyledText::from_compiled(&DATA);
+        let b = a.clone();
+        assert_eq!(a.list_marker_at(11), Some(crate::ListMarker::Numbered(10)));
+        let index = a.cache().numbers.get().unwrap();
+        assert!(std::ptr::eq(index, b.cache().numbers.get().unwrap()));
+        let edited = b.with_typed_text(5..5, "\nNew", None).unwrap();
+        assert_eq!(
+            edited.list_marker_at(15),
+            Some(crate::ListMarker::Numbered(11))
+        );
+        assert_eq!(a.list_marker_at(11), Some(crate::ListMarker::Numbered(10)));
+        assert_ne!(edited, b);
+        assert_eq!(a, b);
     }
 
     #[test]

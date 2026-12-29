@@ -72,6 +72,31 @@ impl StyledText {
             .paragraph_style_at(offset)
             .cell
             .ok_or(DocumentError::InvalidPosition)?;
+        if operation == TableOperation::ToggleHeader {
+            // A header is paragraph metadata. Keep adjacent, separately
+            // authored links and the underlying text and image storage.
+            let mut paragraphs = self.paragraphs().to_vec();
+            let current = paragraphs.partition_point(|p| p.end < offset);
+            let first = current - cell.column as usize;
+            let selection = paragraphs[current].start..paragraphs[current].end;
+            let row = &mut paragraphs[first..first + cell.columns as usize];
+            let header = !row
+                .iter()
+                .all(|p| p.style.cell.is_some_and(|meta| meta.header));
+            for p in row {
+                p.style
+                    .cell
+                    .as_mut()
+                    .ok_or(StyledTextError::InvalidTable)?
+                    .header = header;
+            }
+            return Ok(TableUpdate {
+                document: self.with_paragraphs(paragraphs)?,
+                replaced: offset..offset,
+                inserted: offset..offset,
+                selection,
+            });
+        }
         let (rows, columns) = operation.dimensions(cell)?;
         let mut replaced = cells[0].start..cells[cells.len() - 1].end;
         if rows == 0 || columns == 0 {
@@ -96,7 +121,6 @@ impl StyledText {
                 .iter()
                 .all(|p| p.style.cell.is_some_and(|meta| meta.header))
         };
-        let set_header = operation == TableOperation::ToggleHeader && !row_header(cell.row);
         for row in 0..rows {
             for column in 0..columns {
                 if row != 0 || column != 0 {
@@ -110,9 +134,7 @@ impl StyledText {
                 if let Some(p) = source {
                     builder.append(self, p.start..p.end);
                 }
-                let header = if operation == TableOperation::ToggleHeader && row == cell.row {
-                    set_header
-                } else if operation == TableOperation::InsertColumn && source.is_none() {
+                let header = if operation == TableOperation::InsertColumn && source.is_none() {
                     row_header(row)
                 } else {
                     style.cell.is_some_and(|meta| meta.header)
