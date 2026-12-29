@@ -38,18 +38,25 @@ impl FrameGraph {
         let mut maximum = std::collections::HashMap::<Kind, u64>::new();
         let mut simultaneous = std::collections::HashMap::<Kind, u64>::new();
         let mut seen = vec![false; self.resources.len()];
+        let mut binding_floor = 0u64;
         for p in &plan.passes {
             simultaneous.clear();
+            let mut bound = 0u64;
             for u in &self.tasks[p.index].uses {
                 let id = u.resource.0;
                 let r = &self.resources[id];
                 if !r.imported && r.kind != Kind::Token && !std::mem::replace(&mut seen[id], true) {
+                    if r.sized_binding {
+                        bound = bound.saturating_add(r.kind.bytes());
+                        continue;
+                    }
                     let n = simultaneous.entry(r.kind).or_default();
                     *n += 1;
                     let m = maximum.entry(r.kind).or_default();
                     *m = (*m).max(*n);
                 }
             }
+            binding_floor = binding_floor.max(bound);
             for u in &self.tasks[p.index].uses {
                 seen[u.resource.0] = false;
             }
@@ -63,7 +70,7 @@ impl FrameGraph {
         maximum
             .into_iter()
             .map(|(kind, m)| kind.bytes() * m.max(simultaneous.get(&kind).copied().unwrap_or(0)))
-            .sum()
+            .fold(binding_floor, u64::saturating_add)
     }
 
     /// One vector component per actual queue. A wait imports everything the

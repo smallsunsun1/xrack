@@ -72,7 +72,7 @@ fn compile(backend: Backend, mask: u16) -> Result<SubmissionOrder, String> {
         .iter()
         .map(|id| stages.get(id.index()).copied().ok_or("unknown stage"))
         .collect::<Result<Vec<_>, _>>()?;
-    SubmissionOrder::checked(order)
+    crate::rdg::checked_submission(&order, mask)
 }
 #[cfg(test)]
 mod tests {

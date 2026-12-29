@@ -7,6 +7,8 @@ use xrg_plans::graph::{Backend, Id, Op, RenderGraph};
 #[derive(Default)]
 struct Builder {
     graph: RenderGraph,
+    region: crate::rdg::Region<Id>,
+    output: Option<Id>,
     keys: Vec<WorldPass>,
     current: BTreeMap<WorldPass, Id>,
 }
@@ -21,6 +23,7 @@ impl Builder {
             _ => Op::Task,
         };
         let id = self.graph.add(format!("{pass:?}"), op, inputs)?;
+        self.region.add(id, inputs);
         self.keys.push(pass);
         self.current.insert(pass, id);
         Ok(id)
@@ -71,7 +74,9 @@ impl Builder {
                 }
             }
         }
-        g.graph.output(g.producers(&[output])?[0])?;
+        let root = g.producers(&[output])?[0];
+        g.graph.output(root)?;
+        g.output = Some(root);
         Ok(g)
     }
 }
@@ -82,8 +87,13 @@ pub(super) fn compile(work: Work, backend: Backend) -> Result<Plan, String> {
     let build_ns = start.elapsed().as_nanos();
     let dump = std::env::var_os("XRACK_XRG_DUMP").is_some();
     let (mut compiled, stats) = builder.graph.compile(backend, dump)?;
-    let mut commands = compiled
-        .order
+    let (schedule, region) = builder.region.lower(
+        &compiled.order,
+        builder.output.ok_or("missing world root")?,
+        |id| format!("{:?}", builder.keys[id.index()]),
+        |id| builder.keys[id.index()].raster(),
+    )?;
+    let mut commands = schedule
         .iter()
         .map(|id| builder.keys[id.index()])
         .collect::<Vec<_>>();
@@ -110,6 +120,7 @@ pub(super) fn compile(work: Work, backend: Backend) -> Result<Plan, String> {
         eprintln!("{}// Result {:?} {:?}", stats.dump, commands, raster);
     }
     Ok(Plan {
+        region,
         commands,
         raster,
         xrg,

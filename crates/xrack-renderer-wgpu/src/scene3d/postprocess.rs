@@ -717,7 +717,7 @@ impl PostProcess {
         let mut work = FlareStats::default();
         let highlights = if let Some(output) = shared {
             work.highlight_passes = output.passes;
-            work.shared_highlights = 1;
+            work.shared_highlights = u64::from(output.shared);
             work.allocations = output.allocations;
             output.view
         } else if let Some(previous) = previous.filter(|old| old.settings.source == settings.source)

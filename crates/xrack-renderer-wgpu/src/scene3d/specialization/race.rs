@@ -266,12 +266,17 @@ impl Race {
             .zip(&self.samples[1])
             .filter(|(a, b)| b.frame < a.frame)
             .count();
-        // Some programs change GPU overlap. Permit a strong frame win with
-        // a neutral local duration, but never promote a local regression.
+        // Accept a modest local cost only with unanimous frame wins, a
+        // material absolute improvement and a wide margin over that cost.
+        let trade = frame_wins == PAIRS
+            && other.kernel * 100 <= prior.kernel * 110
+            && other.frame * 100 <= prior.frame * 92
+            && prior.frame.saturating_sub(other.frame)
+                >= 2000.max(2 * other.kernel.saturating_sub(prior.kernel));
         let frame_better = prior.frame != 0
             && frame_wins >= 5
             && other.frame * 100 <= prior.frame * 95
-            && other.kernel <= prior.kernel;
+            && (other.kernel <= prior.kernel || trade);
         if (wins >= 5 && other.kernel * 100 <= prior.kernel * 95) || frame_better {
             // A local win cannot justify a repeatable whole-frame loss.
             let slower = self.samples[0]
@@ -388,6 +393,25 @@ mod tests {
         round(&mut r, costs);
         assert_eq!(r.incumbent, 0);
         assert_eq!(r.baseline, Some(costs[0]));
+    }
+    #[test]
+    fn specialization_frame_gain_can_pay_for_a_bounded_local_cost() {
+        for (kernel, frame, expected) in [
+            (21_000, 89_000, 1),
+            (25_000, 89_000, 0),
+            (21_000, 96_000, 0),
+        ] {
+            let mut r = Race::new(3, 0);
+            round(
+                &mut r,
+                [
+                    sample(20_000, 100_000),
+                    sample(kernel, frame),
+                    Sample::default(),
+                ],
+            );
+            assert_eq!(r.incumbent, expected);
+        }
     }
     #[test]
     fn render_feature_feedback_frame_improvement_can_break_a_kernel_tie() {

@@ -435,52 +435,75 @@ impl Slot {
         Ok(())
     }
     pub(super) fn submit(
-        &mut self,
+        slots: &mut [Self],
         queue: &wgpu::Queue,
         first: wgpu::CommandBuffer,
         last: impl IntoIterator<Item = wgpu::CommandBuffer>,
         stamp: Option<std::sync::mpsc::SyncSender<Option<[u64; 3]>>>,
     ) -> Result<wgpu::SubmissionIndex, String> {
-        let mut job = self
-            .idle
-            .lock()
-            .map_err(|_| "compute slot poisoned")?
-            .take()
-            .ok_or("compute slot busy")?;
-        job.start()?;
+        if slots.is_empty() {
+            return Err("empty native batch".into());
+        }
+        let mut jobs = Vec::with_capacity(slots.len());
+        for slot in slots {
+            let job = slot
+                .idle
+                .lock()
+                .map_err(|_| "compute slot poisoned")?
+                .take()
+                .ok_or("compute slot busy")?;
+            jobs.push((slot.idle.clone(), job));
+        }
+        for (_, job) in &mut jobs {
+            job.start()?;
+        }
         queue.submit([first]);
-        // SAFETY: same device, same queue family. The producer semaphore
-        // covers the complete native dispatch. A racing primary submit can
-        // only move this wait earlier, never beyond the consumer.
-        unsafe { queue.as_hal::<Vulkan>() }
-            .ok_or("expected Vulkan queue")?
-            .add_wait_semaphore(job.ready, None, vk::PipelineStageFlags::ALL_COMMANDS);
+        // SAFETY: each private dispatch signals one distinct semaphore on
+        // this device. Gate the first consumer submission on all producers.
+        // A racing primary submit can only move a wait earlier.
+        {
+            let hal = unsafe { queue.as_hal::<Vulkan>() }.ok_or("expected Vulkan queue")?;
+            for (_, job) in &jobs {
+                hal.add_wait_semaphore(job.ready, None, vk::PipelineStageFlags::ALL_COMMANDS);
+            }
+        }
         let index = queue.submit(last);
-        let idle = self.idle.clone();
         queue.on_submitted_work_done(move || {
             if let Some(tx) = stamp {
-                let mut ticks = [0u64; 3];
-                // SAFETY: query writes precede the signal and the consumer
-                // submission has completed. Never wait on an unavailable result.
-                let times = if job.times != vk::QueryPool::null()
-                    && unsafe {
-                        job.lane.raw.get_query_pool_results(
-                            job.times,
-                            0,
-                            &mut ticks,
-                            vk::QueryResultFlags::TYPE_64,
-                        )
-                    }
-                    .is_ok()
-                {
-                    Some(ticks)
-                } else {
-                    None
-                };
+                // The native interval is the envelope of the batch. A single
+                // missing timestamp invalidates the entire observation.
+                let times = jobs.iter().try_fold(
+                    [u64::MAX, u64::MAX, 0],
+                    |[first, start, end], (_, job)| {
+                        if job.times == vk::QueryPool::null() {
+                            return None;
+                        }
+                        let mut ticks = [0u64; 3];
+                        // SAFETY: all writes precede the semaphore waits and the
+                        // consuming submission has retired. Never wait for results.
+                        unsafe {
+                            job.lane.raw.get_query_pool_results(
+                                job.times,
+                                0,
+                                &mut ticks,
+                                vk::QueryResultFlags::TYPE_64,
+                            )
+                        }
+                        .ok()?;
+                        let [a, b, c] = ticks;
+                        (a != 0 && a <= b && b < c).then_some([
+                            first.min(a),
+                            start.min(b),
+                            end.max(c),
+                        ])
+                    },
+                );
                 let _ = tx.try_send(times);
             }
-            if let Ok(mut s) = idle.lock() {
-                *s = Some(job);
+            for (idle, job) in jobs {
+                if let Ok(mut s) = idle.lock() {
+                    *s = Some(job);
+                }
             }
         });
         Ok(index)

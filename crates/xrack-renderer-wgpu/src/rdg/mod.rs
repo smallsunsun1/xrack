@@ -13,22 +13,39 @@ pub(crate) fn adaptive() -> bool {
     })
 }
 mod common;
+mod fusion;
+pub use fusion::{FragmentGraph, FusedFragment};
+mod reflection;
+mod region;
+pub use reflection::{BindingKind, ShaderBinding, ShaderEntry, ShaderInterface};
+pub(crate) use region::Region;
 mod inspect;
 pub use common::{CommonGraph, CommonPlan, ValueId};
 pub(crate) use inspect::active as capturing;
 pub(crate) use inspect::observe;
 pub(crate) use inspect::record_images;
-pub use inspect::{Insights, capture};
+pub use inspect::{FrameHistory, Insights, capture};
+#[derive(Default, Debug, Clone, Copy)]
+pub struct PipelineCoverage {
+    pub draws: u64,
+    pub cached: u64,
+    pub requested: u64,
+    pub prewarmed: u64,
+    pub cold: u64,
+    pub late: u64,
+}
 mod execute;
 mod feedback;
 pub use feedback::TimedArena;
 mod overlap;
-pub use overlap::{OverlapArena, QueuePolicy, QueueSample};
+pub use overlap::{OverlapArena, ProducerSpec, QueuePolicy, QueueSample};
 mod packing;
 #[cfg(test)]
 mod tests;
 pub use execute::{Arena, Bindings};
 mod submit;
+#[cfg(xrg_experiment)]
+pub(crate) use submit::checked as checked_submission;
 pub(crate) use submit::order as submission_order_for;
 pub(crate) use submit::submit;
 #[cfg(not(target_family = "wasm"))]
@@ -49,6 +66,12 @@ pub use crate::specialization::Feedback as EffectFeedback;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
+    /// External single-view texture, including MSAA and depth targets.
+    Attachment {
+        size: [u32; 2],
+        format: wgpu::TextureFormat,
+        samples: u32,
+    },
     Buffer {
         bytes: u64,
     },
@@ -63,6 +86,7 @@ pub enum Kind {
 impl Kind {
     fn units(self) -> u64 {
         match self {
+            Self::Attachment { .. } => 1,
             Self::Buffer { bytes } => bytes,
             Self::Image { mips, layers, .. } => u64::from(mips) * u64::from(layers),
             Self::Token => 1,
@@ -70,6 +94,18 @@ impl Kind {
     }
     fn bytes(self) -> u64 {
         match self {
+            Self::Attachment {
+                size,
+                format,
+                samples,
+            } => Self::Image {
+                size,
+                format,
+                mips: 1,
+                layers: 1,
+            }
+            .bytes()
+            .saturating_mul(u64::from(samples)),
             Self::Buffer { bytes } => bytes,
             Self::Token => 0,
             Self::Image {
@@ -96,6 +132,9 @@ impl Kind {
 pub struct Resource(usize, usize);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {
+    Uniform,
+    StorageReadWrite,
+    ColorLoad,
     Read,
     Sample,
     StorageRead,
@@ -109,7 +148,12 @@ impl Access {
     fn writes(self) -> bool {
         matches!(
             self,
-            Self::StorageWrite | Self::Color | Self::CopyDst | Self::Write
+            Self::StorageWrite
+                | Self::StorageReadWrite
+                | Self::ColorLoad
+                | Self::Color
+                | Self::CopyDst
+                | Self::Write
         )
     }
 }
@@ -139,6 +183,7 @@ pub enum Pipe {
 }
 #[derive(Debug, Clone)]
 struct Declaration {
+    sized_binding: bool,
     id: Resource,
     name: String,
     kind: Kind,
@@ -232,14 +277,29 @@ impl FrameGraph {
             kind,
             imported,
             exported: false,
+            sized_binding: false,
         });
         id
+    }
+    /// Private storage accessed only by a sized binding. Allows a larger
+    /// physical buffer to be reused without exposing its unused tail.
+    pub fn storage_slice(
+        &mut self,
+        name: impl Into<String>,
+        bytes: u64,
+    ) -> Result<Resource, String> {
+        if bytes == 0 || !bytes.is_multiple_of(4) {
+            return Err("invalid storage binding length".into());
+        }
+        let id = self.resource(name, Kind::Buffer { bytes }, false);
+        self.resources[id.0].sized_binding = true;
+        Ok(id)
     }
     pub fn export(&mut self, id: Resource) -> Result<(), String> {
         self.resources
             .get_mut(id.0)
-            .filter(|r| r.id == id)
-            .ok_or("unknown export")?
+            .filter(|r| r.id == id && !r.sized_binding)
+            .ok_or("unknown export or private storage slice")?
             .exported = true;
         Ok(())
     }
@@ -268,6 +328,48 @@ impl FrameGraph {
         Ok(())
     }
 
+    /// Resolve writes occur inside the render pass and need no extra task.
+    pub fn resolve_color(
+        &mut self,
+        pass: usize,
+        source: Resource,
+        dest: Resource,
+    ) -> Result<(), String> {
+        let desc = |id: Resource| {
+            self.resources
+                .get(id.0)
+                .filter(|d| d.id == id)
+                .map(|d| d.kind)
+        };
+        let (
+            Some(Kind::Attachment {
+                size,
+                format,
+                samples,
+            }),
+            Some(Kind::Attachment {
+                size: other,
+                format: dst,
+                samples: 1,
+            }),
+        ) = (desc(source), desc(dest))
+        else {
+            return Err("expected imported MSAA and resolve attachments".into());
+        };
+        let task = self.tasks.get_mut(pass).ok_or("unknown resolve pass")?;
+        if samples <= 1
+            || size != other
+            || format != dst
+            || task.pipe != Pipe::Graphics
+            || !task.uses.iter().any(|u| {
+                u.resource == source && matches!(u.access, Access::Color | Access::ColorLoad)
+            })
+        {
+            return Err("invalid color resolve pair".into());
+        }
+        task.uses.push(dest.all(Access::Color));
+        Ok(())
+    }
     // Coordinate compression preserves independent mips and byte ranges
     // without allocating a state entry per byte or per texel.
     fn boundaries(&self) -> Result<Vec<Vec<u64>>, String> {
@@ -275,6 +377,7 @@ impl FrameGraph {
         for r in &self.resources {
             if r.name.trim().is_empty()
                 || r.kind.units() == 0
+                || matches!(r.kind,Kind::Attachment{size,samples,..} if !r.imported || size.contains(&0)||!matches!(samples,1|2|4|8|16))
                 || matches!(r.kind,Kind::Image{size,mips,..}
                 if size.contains(&0) || mips > 32-size[0].max(size[1]).leading_zeros())
             {
@@ -297,11 +400,21 @@ impl FrameGraph {
                 } else {
                     u.range.end
                 };
-                if u.range.start >= end
+                if (r.sized_binding
+                    && !matches!(
+                        u.access,
+                        Access::StorageRead | Access::StorageWrite | Access::StorageReadWrite
+                    ))
+                    || u.range.start >= end
                     || end > r.kind.units()
-                    || matches!(u.access, Access::Color | Access::Sample)
-                        && !matches!(r.kind, Kind::Image { .. })
-                    || matches!(u.access, Access::Color) && pass.pipe != Pipe::Graphics
+                    || matches!(u.access, Access::Color | Access::ColorLoad | Access::Sample)
+                        && !matches!(r.kind, Kind::Image { .. } | Kind::Attachment { .. })
+                    || matches!(u.access, Access::Uniform) && !matches!(r.kind, Kind::Buffer { .. })
+                    || matches!(r.kind, Kind::Attachment { .. })
+                        && !matches!(u.access, Access::Sample | Access::Color | Access::ColorLoad)
+                    || matches!(u.access, Access::Color | Access::ColorLoad)
+                        && (pass.pipe != Pipe::Graphics
+                            || matches!(r.kind,Kind::Attachment{format,..}|Kind::Image{format,..} if format.is_depth_stencil_format()))
                     || pass.pipe == Pipe::Copy
                         && !matches!(
                             u.access,
@@ -382,6 +495,13 @@ impl FrameGraph {
                             return Err(format!("{}: overlapping uses of {}", p.name, r.name));
                         }
                         continue;
+                    }
+                    if matches!(u.access, Access::StorageReadWrite | Access::ColorLoad) {
+                        if let Some(prior) = writes[ri][j] {
+                            deps.insert(prior);
+                        } else if !r.imported {
+                            return Err(format!("{}: load of uninitialized {}", p.name, r.name));
+                        }
                     }
                     if u.access.writes() {
                         writes[ri][j] = Some(i);
@@ -549,6 +669,20 @@ impl FrameGraph {
             }
             let wave = deps.iter().map(|&j| waves[j]).max().unwrap_or(0);
             waves[i] = wave + 1;
+            // Adjacent subresources with the same state change need a single
+            // transition. Never merge across resources or access classes.
+            barriers.dedup_by(|next, prior| {
+                if prior.resource == next.resource
+                    && prior.from == next.from
+                    && prior.to == next.to
+                    && prior.range.end == next.range.start
+                {
+                    prior.range.end = next.range.end;
+                    true
+                } else {
+                    false
+                }
+            });
             passes.push(Scheduled {
                 index: i,
                 name: p.name.clone(),
@@ -591,15 +725,26 @@ impl FrameGraph {
             let slot = owners
                 .iter()
                 .enumerate()
-                .find(|(j, (last, old))| {
+                .filter(|(j, (last, old))| {
                     *last < first
-                        && slots[*j] == desc.kind
+                        && self.resources[*old].sized_binding == desc.sized_binding
+                        && (desc.sized_binding || slots[*j] == desc.kind)
                         && clocks
                             .as_ref()
                             .is_none_or(|clock| clock[*old].precedes(&clock[i]))
                 })
+                .min_by_key(|(j, _)| {
+                    let bytes = slots[*j].bytes();
+                    (life.bytes.saturating_sub(bytes), bytes)
+                })
                 .map(|(j, _)| j);
             let index = if let Some(index) = slot {
+                if life.bytes > slots[index].bytes() {
+                    allocated_bytes = allocated_bytes
+                        .checked_add(life.bytes - slots[index].bytes())
+                        .ok_or("slot growth overflow")?;
+                    slots[index] = desc.kind;
+                }
                 let (last, old) = owners[index];
                 let after = passes[last].index;
                 let first_pass = &mut passes[first];
