@@ -85,6 +85,14 @@ impl WindowJob {
         submit: impl FnOnce(Submission) -> T,
     ) -> T {
         let _scope = self.timing.enter();
+        let coverage = self.coverage.map(|p| {
+            crate::rdg::start_coverage(
+                p,
+                device,
+                queue,
+                self.scene.is_some() || self.canvas.is_some(),
+            )
+        });
         let rounded = self.rounded.and_then(|p| backend.encode(p));
         let source = self.source.map(|p| p.encode(device, queue));
         let opacity = self.opacity.and_then(|p| backend.encode(p));
@@ -99,8 +107,8 @@ impl WindowJob {
             );
         }
         let scene = scene.map(wgpu::CommandEncoder::finish);
-        let coverage = self.coverage.map(|p| p.encode(device, queue));
         let canvas = self.canvas.and_then(|p| backend.encode(p));
+        let coverage = coverage.map(|p| p.finish(device, queue));
         let transfer = transfer.map(|t| t.encode(device, queue)).or(self.transfer);
         let mut resolve = None;
         if let Some(queries) = self.resolve {

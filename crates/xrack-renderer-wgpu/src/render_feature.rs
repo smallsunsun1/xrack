@@ -179,6 +179,7 @@ pub(crate) struct CompiledRun {
     pub alternate: Option<Box<CompiledRun>>,
     pub shared: u32,
     pub replay: usize,
+    unit_strength: bool,
     guards: Vec<Option<[f32; 2]>>,
 }
 
@@ -187,7 +188,10 @@ impl CompiledRun {
         self.guards
             .iter()
             .zip(&chain.passes()[self.first..self.first + self.count])
-            .all(|(xy, p)| xy.is_none_or(|guard| guard == [p.parameters[0], p.parameters[1]]))
+            .all(|(xy, p)| {
+                (!self.unit_strength || p.strength == 1.)
+                    && xy.is_none_or(|guard| guard == [p.parameters[0], p.parameters[1]])
+            })
     }
 }
 
@@ -454,6 +458,7 @@ impl RenderFeature {
             shared: 0,
             replay: 0,
             guards: Vec::new(),
+            unit_strength: false,
             first,
             count,
             wgsl: source.into(),
@@ -500,6 +505,11 @@ impl RenderFeature {
                     };
                     let source = run["wgsl"].as_str().ok_or("missing compiled shader")?;
                     let mut compiled = Self::compiled_run(source, first, count, compute)?;
+                    compiled.unit_strength = run
+                        .get("unit_strength")
+                        .map(|v| v.as_bool().ok_or("invalid strength guard"))
+                        .transpose()?
+                        .unwrap_or(false);
                     if let Some(alt) = run.get("alternate") {
                         if compute || alt["engine"] != "compute" {
                             return Err("invalid alternate engine".into());
@@ -1101,6 +1111,17 @@ mod tests {
             let mut raw: serde_json::Value = serde_json::from_str(package)?;
             if name == "dual" {
                 assert_eq!(raw["runs"][0]["alternate"]["engine"], "compute");
+                assert_eq!(raw["runs"][0]["unit_strength"], true);
+                let run = &candidate.compiled().unwrap().runs[0];
+                let mut altered = candidate.image_chain().unwrap().passes().to_vec();
+                altered[1].strength = 0.5;
+                assert!(!run.matches(&model_passes(VecModel::from(altered), Some)));
+                let mut invalid = raw.clone();
+                invalid["runs"][0]["unit_strength"] = 1.into();
+                assert!(
+                    RenderFeature::from_compiled_effects(&invalid.to_string(), &parameters)
+                        .is_err()
+                );
             }
             if name == "split" {
                 let mut invalid = raw.clone();

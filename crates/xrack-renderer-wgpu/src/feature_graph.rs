@@ -227,35 +227,69 @@ impl RenderFeatureGraph {
     }
 
     fn allocate(&self, order: Vec<usize>) -> Result<Layout, String> {
-        let mut last = BTreeMap::new();
-        for (i, &index) in order.iter().enumerate() {
-            for &name in &self.tasks[index].reads {
-                last.insert(name, i);
+        use crate::rdg::{Access, FrameGraph, Kind, Pipe};
+        let mut graph = FrameGraph::default();
+        let mut handles = BTreeMap::new();
+        let mut previous = None;
+        for &i in &order {
+            let task = &self.tasks[i];
+            let mut uses = Vec::new();
+            for &name in &task.reads {
+                let id: crate::rdg::Resource =
+                    *handles.get(name).ok_or("feature read before write")?;
+                uses.push(id.all(Access::StorageRead));
+            }
+            for &name in &task.writes {
+                let id = graph.resource(
+                    name,
+                    Kind::Buffer {
+                        bytes: self.storage[name],
+                    },
+                    false,
+                );
+                handles.insert(name, id);
+                uses.push(id.all(Access::StorageWrite));
+            }
+            let color = task.writes.is_empty();
+            let index = graph.pass(
+                task.name,
+                if color { Pipe::Graphics } else { Pipe::Compute },
+                uses,
+                color,
+            );
+            if color && let Some(before) = previous.replace(index) {
+                graph.depends_on(index, before)?;
             }
         }
-        let mut slots = Vec::<(u64, usize)>::new();
+        // Preserve the compiler's order unless a verified alternative actually
+        // removes a physical allocation. All color callbacks are fixed fences.
+        let plan = if crate::RenderOptimizer::configured() == crate::RenderOptimizer::Native {
+            graph.compile(false)?
+        } else {
+            graph.compile_packed(false, self.limit)?
+        };
+        if plan.passes.len() != order.len() {
+            return Err("inconsistent feature liveness".into());
+        }
+        let order: Vec<_> = plan.passes.iter().map(|p| order[p.index]).collect();
+        let bytes = plan.allocated_bytes;
         let mut bindings = BTreeMap::new();
-        let mut bytes = 0u64;
-        for (i, &index) in order.iter().enumerate() {
-            for &name in &self.tasks[index].writes {
-                let size = self.storage[name];
-                let end = last.get(name).copied().unwrap_or(i);
-                let slot = match slots.iter().position(|&(n, until)| n == size && until < i) {
-                    Some(slot) => {
-                        slots[slot].1 = end;
-                        slot
-                    }
-                    None => {
-                        bytes = bytes
-                            .checked_add(size)
-                            .ok_or("feature scratch size overflow")?;
-                        slots.push((size, end));
-                        slots.len() - 1
-                    }
-                };
-                bindings.insert(name, slot);
-            }
+        for (name, id) in handles {
+            bindings.insert(
+                name,
+                plan.lifetime(id)
+                    .and_then(|v| v.slot)
+                    .ok_or("missing feature allocation")?,
+            );
         }
+        let slots = plan
+            .slots
+            .iter()
+            .map(|k| match k {
+                Kind::Buffer { bytes } => Ok(*bytes),
+                _ => Err("non-buffer feature slot"),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         if self.limit.is_some_and(|limit| bytes > limit) {
             return Err(format!("feature requires {bytes} bytes of live storage"));
         }
@@ -270,16 +304,18 @@ impl RenderFeatureGraph {
             }
         }
         Ok(Layout {
+            plan,
             shareable,
             order,
             bindings,
-            sizes: slots.into_iter().map(|s| s.0).collect(),
+            sizes: slots,
             bytes,
         })
     }
 }
 
 struct Layout {
+    plan: crate::rdg::Plan,
     shareable: Vec<bool>,
     order: Vec<usize>,
     bindings: BTreeMap<&'static str, usize>,
@@ -381,6 +417,7 @@ impl<P: RenderFeaturePlugin> SceneRenderExtension for Plugin<P> {
         self.plugin.captures()
     }
     fn prepare(&self, mut ctx: SceneExtensionPrepare<'_>) -> Result<(), String> {
+        crate::rdg::observe("plugin", &self.layout.plan);
         let mut cache = self
             .resident
             .try_borrow_mut()
@@ -512,6 +549,37 @@ mod tests {
         assert_eq!(pool.bytes(), 0);
         Ok(())
     }
+    #[test]
+    fn feature_graph_packing_preserves_color_callbacks_and_fits_budget() -> Result<(), String> {
+        if crate::RenderOptimizer::configured() == crate::RenderOptimizer::Native {
+            return Ok(());
+        }
+        let mut g = RenderFeatureGraph::default();
+        for name in ["a", "b"] {
+            g.storage(name, 4096)?;
+        }
+        for name in ["x", "y"] {
+            g.storage(name, 16)?;
+        }
+        g.prepare("a-in", &[], &["a"], 1)?;
+        g.prepare("b-in", &[], &["b"], 1)?;
+        g.prepare("a-reduce", &["a"], &["x"], 1)?;
+        g.prepare("b-reduce", &["b"], &["y"], 1)?;
+        g.color("draw x", &["x"], false)?;
+        g.color("draw y", &["y"], false)?;
+        g.scratch_limit(4096 + 32);
+        let layout = g.allocate((0..6).collect())?;
+        assert_eq!(&layout.order[4..], &[4, 5]);
+        assert_eq!(layout.bytes, 4096 + 32);
+        assert_eq!(layout.plan.baseline_bytes, 8192 + 32);
+        assert_eq!(layout.bindings["a"], layout.bindings["b"]);
+        assert_ne!(layout.bindings["x"], layout.bindings["y"]);
+        assert_eq!(g.compile()?.bytes, layout.bytes);
+        g.scratch_limit(4096 + 28);
+        assert!(g.compile().is_err());
+        Ok(())
+    }
+
     #[test]
     fn feature_graph_lifetimes_hazards_and_pruning() -> Result<(), String> {
         let mut g = RenderFeatureGraph::default();

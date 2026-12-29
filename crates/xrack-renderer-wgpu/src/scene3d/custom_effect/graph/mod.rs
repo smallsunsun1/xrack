@@ -231,10 +231,18 @@ fn prepare(
         return plain();
     }
     let mut unique = HashMap::new();
-    for source in passes.iter().filter_map(|p| p.effect.as_deref()) {
-        unique.entry(source).or_insert_with(|| {
+    // The same WGSL can appear twice with different blend strengths. Only
+    // specialize when the plan key already contains the unit-strength proof.
+    let identity = |p: &PassKey| p.grid.is_some_and(|(_, full)| full);
+    for pass in passes {
+        let Some(source) = pass.effect.as_deref() else {
+            continue;
+        };
+        let full = identity(pass);
+        unique.entry((source, full)).or_insert_with(|| {
             let input = shader(source, DepthInput::None, 0, 0, ShaderTextureKinds::PLANAR);
             PointEffect::parse(&input)
+                .map(|effect| if full { effect.full_strength() } else { effect })
                 .inspect_err(|error| {
                     if trace {
                         eprintln!("xrs-materialize {error}");
@@ -245,7 +253,11 @@ fn prepare(
     }
     let parts: Vec<_> = passes
         .iter()
-        .map(|p| p.effect.as_deref().and_then(|s| unique.get(s)?.as_ref()))
+        .map(|p| {
+            p.effect
+                .as_deref()
+                .and_then(|s| unique.get(&(s, identity(p)))?.as_ref())
+        })
         .collect();
     let eligible: Vec<_> = parts.iter().map(Option::is_some).collect();
     let schedule = budgeted_plan(device, passes, backend, trace, &eligible, &parts, true)?;
@@ -333,6 +345,7 @@ impl Default for Planner {
             Ok("tile") => Policy::Tile,
             Ok("auto") => Policy::Auto,
             Ok("tune") => Policy::Tune,
+            _ if automatic_features && crate::rdg::adaptive() => Policy::Tune,
             _ if automatic_features => Policy::Auto,
             _ => Policy::Point,
         };

@@ -102,7 +102,7 @@ thread_local! {
 }
 impl Stage {
     /// Logical dependencies, including stages that can be empty on this frame.
-    pub fn inputs(self) -> &'static [Self] {
+    pub const fn inputs(self) -> &'static [Self] {
         use Stage::*;
         match self {
             Upload => &[],
@@ -213,7 +213,16 @@ impl Submission {
     /// drawable, including optional transfer and profiling buffers.
     #[doc(hidden)]
     pub fn submit_with_tail(self, queue: &Queue, tail: [Option<CommandBuffer>; 2]) {
-        queue.submit(self.ordered(None).chain(tail.into_iter().flatten()));
+        self.submit_planned_with_tail(queue, None, tail);
+    }
+    #[doc(hidden)]
+    pub fn submit_planned_with_tail(
+        self,
+        queue: &Queue,
+        plan: Option<&SubmissionOrder>,
+        tail: [Option<CommandBuffer>; 2],
+    ) {
+        queue.submit(self.ordered(plan).chain(tail.into_iter().flatten()));
     }
 
     fn ordered(mut self, plan: Option<&SubmissionOrder>) -> impl Iterator<Item = CommandBuffer> {

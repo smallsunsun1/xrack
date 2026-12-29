@@ -25,6 +25,7 @@ use crate::render_feature::CompiledRun;
 #[cfg(all(xrg_experiment, xrg_live))]
 mod graph;
 mod inputs;
+mod tune;
 #[cfg(not(target_arch = "wasm32"))]
 mod warm;
 
@@ -278,6 +279,7 @@ pub(super) struct EffectStats {
 
 #[derive(Default)]
 pub(super) struct Effects {
+    trials: tune::Trials,
     #[cfg(not(target_arch = "wasm32"))]
     warming: Vec<warm::Job>,
     inputs: inputs::Inputs,
@@ -356,6 +358,10 @@ struct BufferTexture<'a> {
 }
 
 impl Effects {
+    #[cfg(all(test, not(target_family = "wasm")))]
+    pub(in crate::scene3d) fn benchmark_adaptation(&mut self, enabled: bool) {
+        self.trials.enabled = enabled;
+    }
     // A postprocess source and a scratch image can have consecutive lives.
     // Transfer ownership rather than putting a view on two free lists.
     pub(super) fn take_hdr(
@@ -559,10 +565,15 @@ impl Effects {
             {
                 let previous = last.as_ref().map_or(original, |pass| &pass.view);
                 let mut variants = [Some(run), run.alternate.as_deref()];
-                if variants[1].is_some_and(|tile| prefer_compute(ctx.device, ctx.size, tile)) {
+                let (compute, mut measurement) =
+                    self.trials.select(ctx.device, queue, ctx.size, run);
+                if compute {
                     variants.swap(0, 1);
                 }
-                for run in variants.into_iter().flatten() {
+                for (choice, run) in variants.into_iter().flatten().enumerate() {
+                    if choice > 0 {
+                        drop(measurement.take());
+                    }
                     #[cfg(not(target_arch = "wasm32"))]
                     if self.warming.iter().any(|task| task.contains(&run.wgsl)) {
                         continue;
@@ -590,6 +601,9 @@ impl Effects {
                         leases,
                         queue,
                     ) {
+                        if let Some(probe) = measurement.take() {
+                            probe.finish(ctx.encoder);
+                        }
                         stats.route = if run.count != stages.passes().len() {
                             "aot-segmented"
                         } else if run.group.is_some() {
@@ -954,7 +968,18 @@ impl Effects {
         let history = inputs.destination.is_some();
         let mut usage =
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-        if kernel.is_some() {
+        // Calibration may switch kernels each frame. A single compatible
+        // render/storage attachment avoids keeping two full-resolution pairs.
+        if kernel.is_some()
+            || (self.trials.enabled
+                && inputs
+                    .compiled
+                    .is_some_and(|(run, _)| run.alternate.is_some())
+                && format
+                    .guaranteed_format_features(ctx.device.features())
+                    .allowed_usages
+                    .contains(wgpu::TextureUsages::STORAGE_BINDING))
+        {
             usage |= wgpu::TextureUsages::STORAGE_BINDING;
         }
         let output = inputs.destination.unwrap_or_else(|| {
@@ -1171,6 +1196,22 @@ impl Effects {
         } else {
             create()
         };
+        if crate::rdg::capturing() {
+            let reads = entries.iter().filter_map(|entry| match &entry.resource {
+                wgpu::BindingResource::TextureView(view) => Some(*view),
+                _ => None,
+            });
+            crate::rdg::record_images(
+                if inputs.compiled.is_some() {
+                    "offline fragment"
+                } else {
+                    "scene effect"
+                },
+                crate::rdg::Pipe::Graphics,
+                reads,
+                &output.view,
+            );
+        }
         let mut pass = crate::viewport_gpu_timing::render_pass(
             ctx.encoder,
             &wgpu::RenderPassDescriptor {
@@ -1239,6 +1280,14 @@ fn dispatch_neighborhood(
             })
         },
     );
+    if crate::rdg::capturing() {
+        crate::rdg::record_images(
+            "XRS neighborhood",
+            crate::rdg::Pipe::Compute,
+            std::iter::once(source),
+            &dest.view,
+        );
+    }
     let mut pass = crate::viewport_gpu_timing::compute_pass(
         ctx.encoder,
         &wgpu::ComputePassDescriptor {

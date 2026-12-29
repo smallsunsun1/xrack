@@ -227,6 +227,33 @@ impl Planner {
         view.single_shadow = one_sun(lights, |i| lights[i].casts_shadow);
         view.pcf = taps(lights, |i| lights[i].casts_shadow);
         let compiler = self.uses_compiler(registered);
+        if crate::rdg::capturing() {
+            use crate::rdg::{Access, FrameGraph, Kind, Pipe, Resource};
+            let mut frame = FrameGraph::default();
+            if let Ok(stages) = view.describe(self.overlap, |p, inputs: &[Resource], _| {
+                let name = format!("{p:?}");
+                let out = frame.resource(&name, Kind::Token, false);
+                let deps = inputs
+                    .iter()
+                    .map(|id| id.all(Access::Read))
+                    .chain([out.all(Access::Write)]);
+                let pipe = if matches!(
+                    p,
+                    Pass::Clusters | Pass::Classify | Pass::Prefix | Pass::Emit
+                ) {
+                    Pipe::Compute
+                } else {
+                    Pipe::Graphics
+                };
+                frame.pass(name, pipe, deps, false);
+                Ok(out)
+            }) && let Ok(plan) = frame
+                .export(stages.output)
+                .and_then(|()| frame.compile(false))
+            {
+                crate::rdg::observe("forward dependencies", &plan);
+            }
+        }
         #[cfg(all(xrg_experiment, xrg_live))]
         {
             self.previous = compiler.then_some(view);

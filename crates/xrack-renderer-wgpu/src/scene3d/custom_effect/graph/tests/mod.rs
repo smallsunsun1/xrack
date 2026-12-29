@@ -4,7 +4,6 @@ use crate::{
     frame::{viewport_commands::ViewportCommands, viewport_gpu_timing::ViewportGpuTimer},
 };
 use std::time::{Duration, Instant};
-use xrack_painter::renderer::programs::DevicePrograms as _;
 use xrack_runtime::{
     VecModel, Vector3D,
     scene_effect::{BufferInputDefinition, Pass, model_passes},
@@ -220,6 +219,16 @@ impl Rig {
         timed: bool,
         target: Option<&Attachment>,
     ) -> TestResult<(Attachment, EffectStats, u128, u64)> {
+        self.draw_list(fx, EffectList::from_chain(steps), src, timed, target)
+    }
+    fn draw_list(
+        &mut self,
+        fx: &mut Effects,
+        steps: EffectList<'_>,
+        src: &wgpu::TextureView,
+        timed: bool,
+        target: Option<&Attachment>,
+    ) -> TestResult<(Attachment, EffectStats, u128, u64)> {
         let mut encoder = self.device.create_command_encoder(&Default::default());
         let size = [src.texture().width(), src.texture().height()];
         self.serial += 1;
@@ -248,7 +257,7 @@ impl Rig {
             &mut ctx,
             src,
             (None, None, None),
-            &EffectList::from_chain(steps),
+            &steps,
             None,
             (&self.queue, &items, None),
             (&leases, target),
@@ -600,3 +609,56 @@ fn graph_wraps_external_capture_and_protects_prior_input() -> TestResult {
 }
 
 mod fusion;
+
+#[test]
+#[ignore = "paired RDG kernel selection timings, requires XRACK_RDG_BENCH_PACKAGE"]
+fn benchmark_rdg_kernels() -> TestResult {
+    let package = std::fs::read_to_string(std::env::var("XRACK_RDG_BENCH_PACKAGE")?)?;
+    let feature = crate::RenderFeature::from_compiled_effects(
+        &package,
+        &[[1.13, 0., 0.], [1., 0., 0.], [0., 1., 0.], [0.9, 1.1, 0.7]],
+    )?;
+    let mut rig = Rig::new(true)?;
+    let rotation = std::env::var("XRACK_EFFECT_ROUND")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or_default();
+    for size in [[1920, 1080], [3840, 2160]] {
+        let src = rig.source(size);
+        let mut paths = [Effects::default(), Effects::default()];
+        paths[0].trials.enabled = false;
+        paths[1].trials.enabled = true;
+        let mut expected: Option<Vec<u8>> = None;
+        for round in 0..64 {
+            let order = if (round + rotation) % 2 == 0 {
+                [0, 1]
+            } else {
+                [1, 0]
+            };
+            for i in order {
+                let (out, stats, cpu, gpu) = rig.draw_list(
+                    &mut paths[i],
+                    EffectList::from_feature(&feature),
+                    &src,
+                    true,
+                    None,
+                )?;
+                let span = rig.span_ns.ok_or("missing GPU interval")?;
+                assert_eq!(stats.passes, 1);
+                if round == 0 || round == 63 {
+                    let rgba = rig.pixels(&out)?;
+                    if let Some(reference) = &expected {
+                        fusion::compare("rdg comparison", reference, &rgba);
+                    } else {
+                        expected = Some(rgba);
+                    }
+                }
+                println!(
+                    "rdg,{},{round},{i},{},{cpu},{gpu},{span},{},{}",
+                    size[0], stats.route, stats.pipelines, stats.allocated_bytes
+                );
+            }
+        }
+    }
+    Ok(())
+}

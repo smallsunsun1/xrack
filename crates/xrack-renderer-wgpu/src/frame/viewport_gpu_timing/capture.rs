@@ -130,6 +130,32 @@ pub struct GpuPassCapture {
     history: Rc<History>,
 }
 impl GpuPassCapture {
+    pub(crate) fn intervals(&self, id: u64) -> Vec<(String, String, u64, u64)> {
+        let history = self.history.borrow();
+        let Some(sample) = history.iter().rev().find(|s| s.id == id) else {
+            return Vec::new();
+        };
+        if sample.gpu.truncated || sample.timeline.iter().any(|r| r.end < r.start) {
+            return Vec::new();
+        }
+        sample
+            .timeline
+            .iter()
+            .map(|r| {
+                (
+                    if r.view == super::UI {
+                        "UI".to_owned()
+                    } else {
+                        format!("View {}", r.view)
+                    },
+                    r.name.clone(),
+                    r.start,
+                    r.end,
+                )
+            })
+            .collect()
+    }
+
     /// Call before drawing each frame, including frames between samples. A zero
     /// interval, missing device feature or frame zero disables the request.
     pub fn sample(&self, renderer: &mut crate::Renderer, frame: u64, every: u64) {

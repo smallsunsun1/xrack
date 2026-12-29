@@ -1,5 +1,7 @@
 # XRG render graph compiler experiments
 
+See [XRack render dependency graphs](FrameGraph.md) for the runtime graph, physical resource slots, submission schedules, parallel recording, Vulkan compute producers and frame captures.
+
 [Multi-pass image planning](ImageGraph.md) builds an XRG graph from the current effect chain, drops unused results, merges equivalent draws and reuses compatible attachments after their last read.
 
 

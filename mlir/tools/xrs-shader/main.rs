@@ -134,11 +134,9 @@ fn main() -> Result<(), String> {
                     PointEffect::parse_neighborhood(&module, xy)
                 });
             let effect = match effect {
-                Ok(p) => Some(if args.full_strength {
-                    p.full_strength()
-                } else {
-                    p
-                }),
+                // RenderFeaturePass::prepare fixes strength at one. Preserve
+                // the assumption in each range for loaders that allow blending.
+                Ok(p) => Some(p.full_strength()),
                 Err(reason) => {
                     // Unsupported sampling stays in the package, invalid WGSL
                     // must fail the build even when no fusion was possible.
@@ -216,6 +214,7 @@ fn main() -> Result<(), String> {
                 match compile(&parts) {
                     Ok(mut run) => {
                         run["first"] = first.into();
+                        run["unit_strength"] = true.into();
                         run["count"] = len.into();
                         run["xy"] = serde_json::json!(&guards[first..first + len]);
                         runs.push(run);

@@ -1,0 +1,100 @@
+# XRack render dependency graphs
+
+Use `xrack::renderer::rdg` for resource declarations, execution, and frame inspection. The [submission planner](../../crates/xrack-renderer-wgpu/src/rdg/submit.rs) and [native plugin layout](../../crates/xrack-renderer-wgpu/src/feature_graph.rs) use the same [graph](../../crates/xrack-renderer-wgpu/src/rdg/mod.rs). Forward, world and postprocessing keep specialized lowering. The capture can include these scopes without changing how they render.
+
+## Resource versions
+
+```rust
+use xrack::renderer::rdg::{Access, FrameGraph, Kind, Pipe};
+
+let mut g = FrameGraph::default();
+let input = g.resource("imported", Kind::Buffer { bytes: 4096 }, true);
+let output = g.resource("filtered", Kind::Buffer { bytes: 4096 }, false);
+g.pass("copy", Pipe::Copy, [
+    input.all(Access::CopySrc),
+    output.all(Access::CopyDst),
+], false);
+g.export(output)?;
+let plan = g.compile(false)?;
+```
+
+A pass declares resources before recording. An entry with `keep = true`, an imported write or an exported version keeps its producers alive. Use `depends_on` for extra ordering edges. Each write replaces the version of its range. The compiler removes unused versions first, then orders live reads and writes and assigns reusable slots in execution order. Two live ranges that overlap in the same pass cannot alias.
+
+Buffer ranges are in bytes. Single-sample color images use half-open ranges of `layer * mips + mip`. Use a separate declaration for each disjoint range or an entire resource with `all`. A read of an uninitialized region, a conflicting use in one pass, a foreign handle or a missing export fails compilation. Byte counts estimate payload size before driver alignment. They exclude imported objects and driver allocations.
+
+## Scheduling to a memory budget
+
+Use `g.compile_packed(false, Some(bytes))` to inspect a single-queue schedule or `rdg::Arena::packed(device, &g, Some(bytes))` to allocate it. A limit of `None` still enables scheduling. The ordinary `compile` and `Arena::new` methods retain declaration order. Native plugin registration uses packing after the Rust or live MLIR planner has supplied a legal starting order, unless `XRACK_RENDER_OPTIMIZER=native` is selected.
+
+Packing searches up to 64 live passes and 256 declared resources. The beam retains up to 12 promising partial schedules and checks every final candidate against the original hazard edges. It may move independent producers to shorten resource lifetimes. Color callbacks, explicit side effects and writes to imports remain at their original boundaries. Larger graphs retain the starting order. The original order wins allocation ties. A budget rejection happens before creating GPU resources.
+
+Each descriptor class needs at least as many slots as the largest set used in one pass or the set exported together. The sum gives `lower_bound_bytes`. When `minimum_storage_proven()` returns true, the assignment meets that lower bound for whole-resource reuse with these fixed pass declarations and exact descriptor compatibility. Changing formats, tiling, suballocation or rewriting the shaders can change the bound. A gap means that optimality is unknown. Insights also shows `baseline_bytes` and `schedules_tested`.
+
+The four-branch copy regression moves each extraction next to its producer. Four 1 MiB scratch buffers and four 4-byte outputs originally needed 4,194,320 bytes. The packed order needs 1,048,592 bytes and reproduces every output word. These figures count buffer payload only.
+
+## Recording and barriers
+
+`rdg::Arena::new(device, &g)` compiles a single-queue plan, combines usage flags per physical slot and allocates transient resources. Bind external handles from the same device with `import_buffer` or `import_texture`. Access only declared resources and ranges in recording callbacks. Finish every declared write, including pixels outside a scissor if another pass will read them. Avoid retaining a transient handle or modifying its contents with out-of-band queue writes.
+
+```rust
+let mut arena = xrack::renderer::rdg::Arena::new(device, &g)?;
+arena.import_buffer(input, source)?;
+arena.encode(encoder, |_, bindings, cmd| {
+    cmd.copy_buffer_to_buffer(bindings.buffer(input)?, 0, bindings.buffer(output)?, 0, 4096);
+    Ok(())
+})?;
+```
+
+The executor batches transitions for each pass and uses mip and layer selectors on textures. The wgpu tracker owns the final backend barriers. For mixed buffer ranges it also resolves the whole-buffer state. A graph may call `record_parallel(workers, callback)` on a native host to obtain command buffers in submission order. Callbacks operate on private encoders and must be safe to invoke concurrently. The maximum is eight workers. Small passes may cost more to distribute than to record serially.
+
+The ordinary frame uses a compile-time critical-path schedule for every occupancy mask across nine submission stages. The checked live XRG schedule can override it. Set `XRACK_RENDER_OPTIMIZER=native` to select the original stage order. With `XRACK_RDG_PARALLEL=1`, the window worker can hand off independent image coverage recording while it records scene and canvas packets. Final submission still follows resource order. Existing UI trees and native callbacks are opaque at this boundary.
+
+## Independent compute producers
+
+`RenderDevice::request_with_compute(instance, surface)` explicitly requests a compute lane. It returns a normal render device and a `ComputeLane`. This separate device path targets standard graphics and compute features. Use the normal device request for native ray-query and vendor upscaler negotiation. Check `lane.independent()` before expecting two queues.
+
+On Windows or Linux x86-64 Vulkan, the device requests a second queue in the same family when supported. Other adapters take the serial path. Build a plan with `g.compile(lane.independent())`. A compute root must have no incoming dependencies and exactly one full `StorageWrite` buffer, and have a downstream consumer on a different lane for asynchronous submission. The WGSL entry is `main` with one writable `array<u32>` at group 0 binding 0. Call `lane.launch(&plan, producer_index, wgsl, groups)`, submit independent graphics work and call `job.join()` before consuming the returned wgpu buffer. The Vulkan path performs an initialization submission and host wait at launch. It then uses a binary semaphore and a copy to join the result. Dropping an unjoined job waits for its fence. Use this path for substantial independent producers. Two visible queues do not guarantee concurrent hardware execution.
+
+Multi-queue planning uses a two-component clock. Queue order advances one component. Dependencies import prior completions from the other queue. A physical slot can be reused only when all accesses to the old owner precede every access to the new owner, including disjoint ranges. The planner never adds a queue wait just to save storage. This applies to plans compiled with the compute lane enabled. The current Vulkan producer still uses a private buffer and a copy at the join. The arena executes on a single queue. Scene passes borrowing frame textures and cross-family transfers remain on their existing paths.
+
+## Inspect a frame
+
+```rust
+use xrack::renderer::{GpuPassCapture, rdg};
+
+let samples = GpuPassCapture::default();
+samples.sample(&mut renderer, 1, 1);
+let (image, mut report) = rdg::capture(|| renderer.snapshot(&root, 640, 360, 1., &input));
+// After the submission has retired, poll on the renderer thread.
+renderer.poll_viewport_gpu_timing();
+report.attach_gpu(&samples, 1);
+let html = report.html();
+let json = report.json();
+```
+
+Capture runs on the calling thread. The HTML and JSON reports show dependency edges, passes, resource lifetimes, slot assignments, queue waits and transitions. Timings use GPU timestamps when available. A missing or truncated timeline stays empty. Each scope has its own slot namespace. A scene command buffer remains a single submission node. A background worker outside the capture scope does not contribute a second submission trace.
+
+## Offline and live optimization
+
+The feature compiler specializes stages whose blend strength is known to be one. It removes redundant mixing and allows the shared-memory filter to reuse straight color conversions. The offline range declares `unit_strength`, checked together with its sampling offsets before execution. Old packages without this field remain valid. Live compilation also uses the strength bit in the verified grid key, so different strengths of the same source have distinct specializations.
+
+To compare a prior package with a newly built one, set `XRACK_RDG_BASE_PACKAGE` and `XRACK_RDG_BENCH_PACKAGE` to the two four-stage files when running `benchmark_adaptive_scene`. Both arms then use adaptive selection. Without the baseline package, the original static versus adaptive comparison is preserved.
+
+[Effect packages](ImageGraph.md) carry precompiled WGSL, sampling guards, original sources and eligible alternative kernels. The renderer can compare both kernels using GPU timestamps keyed by shader pair and size. It alternates measurements after warmup, requires five wins in six pairs and at least 5% improvement, then holds the winner for 240 draws. Deep chains already assigned to compute skip expensive replay exploration in automatic mode. Explicit profile mode can explore both. Live feature graphs can reuse the existing MLIR and XRS selector for split, fragment and compute alternatives. Set `XRACK_RDG_ADAPTIVE=0` before renderer initialization to compare the previous static choice. Explicit live tuning overrides remain available.
+
+The [GPU regression suite](../../crates/xrack-renderer-wgpu/src/rdg/tests.rs) covers slot reuse, per-mip transitions, parallel recording and Vulkan queue synchronization. The paired benchmark `benchmark_rdg_kernels` in the [effect tests](../../crates/xrack-renderer-wgpu/src/scene3d/custom_effect/graph/tests/mod.rs) reads `XRACK_RDG_BENCH_PACKAGE` pointing at the four-stage gain, X blur, Y blur, tint package built without an explicit engine. It alternates fixed and adaptive execution on the same device and reads the first and final output back for comparison. Run it in a live-MLIR build with `--ignored --nocapture --test-threads=1`. The measured endpoint is the effect GPU interval, excluding presentation and host-side shader compilation.
+
+## Scene regression and timing
+
+The ignored `benchmark_adaptive_scene` test uses the same package as the kernel benchmark. It creates two renderers on one device, toggles only the offline selector, draws 2,048 instances and a HUD, repeats a 64-step camera path and compares the final RGBA images. Set `XRACK_RDG_SCENE_FRAMES=192` and rotate `XRACK_EFFECT_ROUND` across processes. Run with one test thread. The output fields after `scene` are width, zero-based frame, adaptive flag, actual path, CPU submission nanoseconds, host time to GPU completion in nanoseconds, GPU interval in nanoseconds, interval count and effect GPU nanoseconds. GPU spans may include gaps. Each frame waits for GPU completion, so these results cannot establish presented FPS.
+
+In the December 29, 2026 Windows AOT run on an RTX 4080, each configuration had five paired repetitions. For the 192-pair run, pooling the final 128 frames per repetition gave the following medians. The separate short run pooled the final 40 frames of 64.
+
+| Backend | Size | Static completion, ms | Adaptive completion, ms | Long-run change | Short-run change |
+|---|---|---:|---:|---:|---:|
+| Vulkan | 3840 × 2160 | 1.2905 | 0.8245 | −36.1% | −39.8% |
+| DX12 | 3840 × 2160 | 1.3104 | 1.1987 | −8.5% | +4.8% |
+| Vulkan | 1920 × 1080 | 0.4464 | 0.4513 | +1.1% | −0.4% |
+| DX12 | 1920 × 1080 | 1.1172 | 1.1071 | −0.9% | −1.7% |
+
+At 4K the adaptive path chose compute in five of five long Vulkan runs and four of five long DX12 runs. At 1080p both arms used compute. The DX12 short runs varied considerably. First-use pipeline creation can also dominate CPU time. Report startup, steady state and scene results separately. This comparison measures kernel selection. It does not isolate the cost of frame scheduling, parallel recording or a second queue.

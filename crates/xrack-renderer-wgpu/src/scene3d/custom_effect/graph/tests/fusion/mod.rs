@@ -74,7 +74,7 @@ fn effects_require_same_pixel_and_preserve_half_conversions() -> TestResult {
     Ok(())
 }
 
-fn compare(case: &str, reference: &[u8], actual: &[u8]) {
+pub(super) fn compare(case: &str, reference: &[u8], actual: &[u8]) {
     assert_eq!(reference.len(), actual.len());
     let mut changed = 0;
     let mut max = 0f32;
@@ -116,6 +116,33 @@ fn render_feature_live_long_point_chains() -> TestResult {
             "long-point-sequence",
             &rig.pixels(&reference)?,
             &rig.pixels(&output)?,
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn render_feature_mixed_strength_cache_preserves_alpha() -> TestResult {
+    let mut rig = Rig::new(false)?;
+    let src = rig.source([71, 39]);
+    let mut direct = effects(None);
+    let mut optimized = fused();
+    optimized.graph.policy = super::super::spatial::Policy::Auto;
+    for strengths in [[1., 1., 1.], [1., 0.3, 1.], [0.2, 1., 0.6], [1., 1., 1.]] {
+        let mut stages = Vec::new();
+        for (i, w) in strengths.into_iter().enumerate() {
+            let mut stage = pass(&i.to_string(), ALPHA, "", "", 1., [0.85, 0., 0.]);
+            stage.strength = w;
+            stages.push(stage);
+        }
+        let steps = chain(stages);
+        let (original, _, ..) = rig.draw(&mut direct, &steps, &src, false)?;
+        let (actual, stats, ..) = rig.draw(&mut optimized, &steps, &src, false)?;
+        assert_eq!(stats.passes, 1);
+        compare(
+            "mixed-strength",
+            &rig.pixels(&original)?,
+            &rig.pixels(&actual)?,
         );
     }
     Ok(())

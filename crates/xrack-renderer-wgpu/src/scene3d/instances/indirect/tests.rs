@@ -2124,3 +2124,170 @@ fn standalone_sprites_keep_the_resident_table_and_match_cold_draws() -> Result<(
     assert!(stats.resident_table_views > 0);
     Ok(())
 }
+
+/// A paired scene and HUD workload. Keep both renderers on one device and
+/// alternate order. Polling is outside the CPU submission interval.
+#[test]
+#[cfg(not(target_family = "wasm"))]
+#[ignore = "requires timestamp queries and XRACK_RDG_BENCH_PACKAGE"]
+fn benchmark_adaptive_scene() -> Result<()> {
+    let package = std::fs::read_to_string(std::env::var("XRACK_RDG_BENCH_PACKAGE")?)?;
+    let feature = crate::RenderFeature::from_compiled_effects(
+        &package,
+        &[[1.13, 0., 0.], [1., 0., 0.], [0., 1., 0.], [0.9, 1.1, 0.7]],
+    )?;
+    let _handle = crate::register_render_feature("bench/blur", feature)?;
+    let baseline = std::env::var_os("XRACK_RDG_BASE_PACKAGE")
+        .map(|path| -> Result<_> {
+            let source = std::fs::read_to_string(path)?;
+            let old = crate::RenderFeature::from_compiled_effects(
+                &source,
+                &[[1.13, 0., 0.], [1., 0., 0.], [0., 1., 0.], [0.9, 1.1, 0.7]],
+            )?;
+            Ok(crate::register_render_feature("bench/base", old)?)
+        })
+        .transpose()?;
+    let names = [
+        if baseline.is_some() {
+            "bench/base"
+        } else {
+            "bench/blur"
+        },
+        "bench/blur",
+    ];
+    let rotation = std::env::var("XRACK_EFFECT_ROUND")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or_default();
+    let gpu = pollster::block_on(crate::RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut engines = [
+        Renderer::with_device(gpu.clone())?,
+        Renderer::with_device(gpu)?,
+    ];
+    println!(
+        "device={} backend={:?}",
+        engines[0].adapter.get_info().name,
+        engines[0].device.adapter_info().backend
+    );
+    for (i, engine) in engines.iter_mut().enumerate() {
+        engine.set_render_quality(crate::RenderQuality::Native);
+        engine
+            .scene3d
+            .postprocess
+            .effects
+            .benchmark_adaptation(i == 1 || baseline.is_some());
+    }
+    let mut window = scene(2048, false);
+    let mut hud = Node::new("Rectangle", None);
+    hud.properties.insert("width", Length(128.).into());
+    hud.properties.insert("height", Length(32.).into());
+    hud.properties
+        .insert("color", Value::Color(Color(0xe82d50ff)));
+    window.children.push(hud);
+    let input = Interaction::default();
+    for (width, height) in [(1920u32, 1080u32), (3840, 2160)] {
+        let view = &mut window.children[0];
+        view.set_property("width", Length(width as f64).into());
+        view.set_property("height", Length(height as f64).into());
+        view.set_property("cache-rendering", Value::Bool(false));
+        view.set_property("ray-tracing", Value::Bool(false));
+        view.set_property(
+            "render-extensions",
+            Value::StringList(vec!["bench/blur".into()]),
+        );
+        let target = engines[0].device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("RDG offscreen scene"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let captures = [
+            crate::GpuPassCapture::default(),
+            crate::GpuPassCapture::default(),
+        ];
+        let mut windows = [window.clone(), window.clone()];
+        for (w, name) in windows.iter_mut().zip(names) {
+            w.children[0].set_property("render-extensions", Value::StringList(vec![name.into()]));
+        }
+        let frames = std::env::var("XRACK_RDG_SCENE_FRAMES")
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok())
+            .unwrap_or(64)
+            .clamp(64, 512);
+        for round in 0..frames {
+            for w in &mut windows {
+                camera(w, (round % 64) as f64 * 0.16 - 6., true);
+            }
+            let order = if (round + rotation) % 2 == 0 {
+                [0, 1]
+            } else {
+                [1, 0]
+            };
+            for i in order {
+                let renderer = &mut engines[i];
+                let id = round as u64 + 1;
+                captures[i].sample(renderer, id, 1);
+                let start = Instant::now();
+                let (result, mut report) = crate::measure_render_features(|| {
+                    renderer.draw_offscreen(&windows[i], &target, 1., &input)
+                });
+                let (_, image) = result?;
+                let queued = Instant::now();
+                renderer.device.poll(wgpu::PollType::wait_indefinitely())?;
+                let completed = Instant::now();
+                renderer.poll_viewport_gpu_timing();
+                let rows = captures[i].intervals(id);
+                let begin = rows.iter().map(|r| r.2).min().ok_or("no GPU sample")?;
+                let end = rows.iter().map(|r| r.3).max().ok_or("no GPU sample")?;
+                report.poll();
+                let sample = report
+                    .samples
+                    .iter()
+                    .find(|s| s.name == names[i])
+                    .ok_or("missing scene effect")?;
+                let route = sample.route;
+                let stats = renderer.scene_draw_stats();
+                assert!(stats.color_draws > 0);
+                println!(
+                    "scene,{width},{round},{i},{route},{},{},{},{},{}",
+                    (queued - start).as_nanos(),
+                    (completed - start).as_nanos(),
+                    end - begin,
+                    rows.len(),
+                    sample.gpu_nanos.map(|n| n.to_string()).unwrap_or_default()
+                );
+                drop(image);
+            }
+        }
+        let a = engines[0]
+            .snapshot(&windows[0], width, height, 1., &input)?
+            .rgba;
+        let b = engines[1]
+            .snapshot(&windows[1], width, height, 1., &input)?
+            .rgba;
+        assert_eq!(a.len(), b.len());
+        let delta = a
+            .iter()
+            .zip(&b)
+            .map(|(a, b)| a.abs_diff(*b))
+            .max()
+            .unwrap_or_default();
+        let differing = a.iter().zip(&b).filter(|(a, b)| a != b).count();
+        println!("scene_parity,{width},{delta},{differing},{}", a.len());
+        assert!(delta <= 1, "display channel delta {delta}");
+    }
+    Ok(())
+}

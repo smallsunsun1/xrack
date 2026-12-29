@@ -173,6 +173,35 @@ impl Work {
     }
 
     pub fn compile(self) -> Result<Plan, String> {
+        if crate::rdg::capturing() {
+            use crate::rdg::{Access, FrameGraph, Kind, Pipe, Resource};
+            let mut frame = FrameGraph::default();
+            let mut ids = std::collections::BTreeMap::<WorldPass, Resource>::new();
+            let root = self.describe(|key, inputs| {
+                let name = format!("{key:?}");
+                let out = frame.resource(&name, Kind::Token, false);
+                let reads = inputs
+                    .iter()
+                    .filter_map(|i| ids.get(i))
+                    .map(|r| r.all(Access::Read));
+                frame.pass(
+                    name,
+                    if key.raster() {
+                        Pipe::Graphics
+                    } else {
+                        Pipe::Compute
+                    },
+                    reads.chain([out.all(Access::Write)]),
+                    false,
+                );
+                ids.insert(key, out);
+            });
+            if let Some(&output) = ids.get(&root)
+                && let Ok(plan) = frame.export(output).and_then(|()| frame.compile(false))
+            {
+                crate::rdg::observe("world dependencies", &plan);
+            }
+        }
         #[cfg(xrg_experiment)]
         if let Some(backend) = crate::optimization::world_backend() {
             return live::compile(self, backend).or_else(|error| {

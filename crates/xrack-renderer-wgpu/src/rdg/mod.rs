@@ -1,0 +1,597 @@
+//! Typed dependencies for frame submission, feature scratch and image graphs.
+//! All ranges are half open. Buffer coordinates are bytes, image coordinates
+//! are layer * mip_count + mip. One write creates one immutable version.
+use crate::render_graph::{Stage, SubmissionOrder, submission_order};
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+
+pub(crate) fn adaptive() -> bool {
+    static ENABLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLE.get_or_init(|| {
+        crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native
+            && std::env::var("XRACK_RDG_ADAPTIVE").as_deref() != Ok("0")
+    })
+}
+mod inspect;
+pub(crate) use inspect::active as capturing;
+pub(crate) use inspect::observe;
+pub(crate) use inspect::record_images;
+pub use inspect::{Insights, capture};
+mod execute;
+mod packing;
+#[cfg(test)]
+mod tests;
+pub use execute::{Arena, Bindings};
+mod submit;
+pub(crate) use submit::order as submission_order_for;
+pub(crate) use submit::submit;
+#[cfg(not(target_family = "wasm"))]
+mod parallel;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use parallel::start_coverage;
+mod compute;
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "windows", target_os = "linux")
+))]
+mod vulkan;
+pub(crate) use compute::request;
+pub use compute::{ComputeLane, Producer};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Buffer {
+        bytes: u64,
+    },
+    Image {
+        size: [u32; 2],
+        mips: u32,
+        layers: u32,
+        format: wgpu::TextureFormat,
+    },
+    Token,
+}
+impl Kind {
+    fn units(self) -> u64 {
+        match self {
+            Self::Buffer { bytes } => bytes,
+            Self::Image { mips, layers, .. } => u64::from(mips) * u64::from(layers),
+            Self::Token => 1,
+        }
+    }
+    fn bytes(self) -> u64 {
+        match self {
+            Self::Buffer { bytes } => bytes,
+            Self::Token => 0,
+            Self::Image {
+                size: [w, h],
+                mips,
+                layers,
+                format,
+            } => {
+                let (x, y) = format.block_dimensions();
+                let b = u64::from(format.block_copy_size(None).unwrap_or(4));
+                (0..mips).fold(0u64, |n, i| {
+                    n.saturating_add(
+                        u64::from((w >> i).max(1).div_ceil(x))
+                            .saturating_mul(u64::from((h >> i).max(1).div_ceil(y)))
+                            .saturating_mul(b)
+                            .saturating_mul(u64::from(layers)),
+                    )
+                })
+            }
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Resource(usize, usize);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    Read,
+    Sample,
+    StorageRead,
+    StorageWrite,
+    Color,
+    CopySrc,
+    CopyDst,
+    Write,
+}
+impl Access {
+    fn writes(self) -> bool {
+        matches!(
+            self,
+            Self::StorageWrite | Self::Color | Self::CopyDst | Self::Write
+        )
+    }
+}
+#[derive(Clone, Debug)]
+pub struct Use {
+    resource: Resource,
+    range: Range<u64>,
+    access: Access,
+}
+impl Resource {
+    pub fn at(self, range: Range<u64>, access: Access) -> Use {
+        Use {
+            resource: self,
+            range,
+            access,
+        }
+    }
+    pub fn all(self, access: Access) -> Use {
+        self.at(0..u64::MAX, access)
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pipe {
+    Graphics,
+    Compute,
+    Copy,
+}
+#[derive(Debug, Clone)]
+struct Declaration {
+    id: Resource,
+    name: String,
+    kind: Kind,
+    imported: bool,
+    exported: bool,
+}
+#[derive(Debug, Clone)]
+struct Task {
+    name: String,
+    pipe: Pipe,
+    uses: Vec<Use>,
+    keep: bool,
+    dependencies: Vec<usize>,
+}
+#[derive(Clone, Default)]
+pub struct FrameGraph {
+    resources: Vec<Declaration>,
+    tasks: Vec<Task>,
+}
+#[derive(Default, Clone)]
+struct Cell {
+    writer: Option<usize>,
+    readers: BTreeSet<usize>,
+    prior_layout: BTreeSet<usize>,
+    state: Option<Access>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Transition {
+    pub resource: Resource,
+    pub range: Range<u64>,
+    pub from: Option<Access>,
+    pub to: Access,
+    pub alias: Option<Resource>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Scheduled {
+    pub index: usize,
+    pub name: String,
+    pub pipe: Pipe,
+    pub dependencies: Vec<usize>,
+    pub waits: Vec<usize>,
+    pub barriers: Vec<Transition>,
+    pub wave: usize,
+}
+#[derive(Debug, Clone)]
+pub struct Lifetime {
+    id: Resource,
+    pub name: String,
+    pub first: usize,
+    pub last: usize,
+    pub slot: Option<usize>,
+    pub bytes: u64,
+}
+#[derive(Debug, Clone)]
+pub struct Plan {
+    /// A necessary minimum under the current descriptor and access contract.
+    /// None when no packing search was requested.
+    pub lower_bound_bytes: Option<u64>,
+    /// Allocation of the original legal schedule, before searching alternatives.
+    pub baseline_bytes: u64,
+    /// Number of legal schedules evaluated including the declaration order.
+    pub schedules_tested: usize,
+    pub passes: Vec<Scheduled>,
+    pub resources: Vec<Option<Lifetime>>,
+    pub slots: Vec<Kind>,
+    pub logical_bytes: u64,
+    pub allocated_bytes: u64,
+}
+impl Plan {
+    /// True only if the concrete assignment reaches the proven lower bound.
+    pub fn minimum_storage_proven(&self) -> bool {
+        self.lower_bound_bytes == Some(self.allocated_bytes)
+    }
+    pub fn lifetime(&self, resource: Resource) -> Option<&Lifetime> {
+        self.resources
+            .get(resource.0)?
+            .as_ref()
+            .filter(|r| r.id == resource)
+    }
+}
+impl FrameGraph {
+    pub fn resource(&mut self, name: impl Into<String>, kind: Kind, imported: bool) -> Resource {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+        let id = Resource(
+            self.resources.len(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        );
+        self.resources.push(Declaration {
+            id,
+            name: name.into(),
+            kind,
+            imported,
+            exported: false,
+        });
+        id
+    }
+    pub fn export(&mut self, id: Resource) -> Result<(), String> {
+        self.resources
+            .get_mut(id.0)
+            .filter(|r| r.id == id)
+            .ok_or("unknown export")?
+            .exported = true;
+        Ok(())
+    }
+    pub fn pass(
+        &mut self,
+        name: impl Into<String>,
+        pipe: Pipe,
+        uses: impl IntoIterator<Item = Use>,
+        keep: bool,
+    ) -> usize {
+        let id = self.tasks.len();
+        self.tasks.push(Task {
+            name: name.into(),
+            pipe,
+            uses: uses.into_iter().collect(),
+            keep,
+            dependencies: Vec::new(),
+        });
+        id
+    }
+    pub fn depends_on(&mut self, pass: usize, producer: usize) -> Result<(), String> {
+        if producer >= pass || pass >= self.tasks.len() {
+            return Err("dependency must reference an earlier pass".into());
+        }
+        self.tasks[pass].dependencies.push(producer);
+        Ok(())
+    }
+
+    // Coordinate compression preserves independent mips and byte ranges
+    // without allocating a state entry per byte or per texel.
+    fn boundaries(&self) -> Result<Vec<Vec<u64>>, String> {
+        let mut keys = Vec::new();
+        for r in &self.resources {
+            if r.name.trim().is_empty()
+                || r.kind.units() == 0
+                || matches!(r.kind,Kind::Image{size,mips,..}
+                if size.contains(&0) || mips > 32-size[0].max(size[1]).leading_zeros())
+            {
+                return Err(format!("invalid resource {}", r.name));
+            }
+            keys.push(vec![0, r.kind.units()]);
+        }
+        for pass in &self.tasks {
+            if pass.name.trim().is_empty() {
+                return Err("empty pass name".into());
+            }
+            for u in &pass.uses {
+                let r = self
+                    .resources
+                    .get(u.resource.0)
+                    .filter(|r| r.id == u.resource)
+                    .ok_or("unknown resource")?;
+                let end = if u.range.end == u64::MAX {
+                    r.kind.units()
+                } else {
+                    u.range.end
+                };
+                if u.range.start >= end
+                    || end > r.kind.units()
+                    || matches!(u.access, Access::Color | Access::Sample)
+                        && !matches!(r.kind, Kind::Image { .. })
+                    || matches!(u.access, Access::Color) && pass.pipe != Pipe::Graphics
+                    || pass.pipe == Pipe::Copy
+                        && !matches!(
+                            u.access,
+                            Access::CopySrc | Access::CopyDst | Access::Read | Access::Write
+                        )
+                {
+                    return Err(format!(
+                        "{}: invalid {:?} of {}",
+                        pass.name, u.access, r.name
+                    ));
+                }
+                keys[u.resource.0].extend([u.range.start, end]);
+            }
+        }
+        for k in &mut keys {
+            k.sort_unstable();
+            k.dedup();
+        }
+        Ok(keys)
+    }
+
+    /// A dedicated compute lane is a capability of the executor. On one
+    /// queue all work stays ordered. Multi-queue lifetime reuse requires
+    /// proof of ordering across both lanes.
+    pub fn compile(&self, async_compute: bool) -> Result<Plan, String> {
+        self.compile_inner(async_compute, false)
+    }
+
+    /// Search independent pass orders at graph construction time. The original
+    /// order wins ties. A hard limit is checked before allocating GPU memory.
+    pub fn compile_packed(&self, async_compute: bool, limit: Option<u64>) -> Result<Plan, String> {
+        let plan = self.compile_inner(async_compute, true)?;
+        if let Some(cap) = limit
+            && plan.allocated_bytes > cap
+        {
+            if let Some(floor) = plan.lower_bound_bytes
+                && floor > cap
+            {
+                return Err(format!(
+                    "graph requires at least {floor} bytes, budget is {cap}"
+                ));
+            }
+            return Err(format!(
+                "best verified graph uses {} bytes, budget is {cap}",
+                plan.allocated_bytes
+            ));
+        }
+        Ok(plan)
+    }
+
+    fn compile_inner(&self, async_compute: bool, search: bool) -> Result<Plan, String> {
+        let keys = self.boundaries()?;
+        let mut writes: Vec<Vec<Option<usize>>> =
+            keys.iter().map(|k| vec![None; k.len() - 1]).collect();
+        let mut edges = Vec::new();
+        let mut uses = Vec::new();
+        let mut roots = vec![];
+        for (i, p) in self.tasks.iter().enumerate() {
+            let mut access = BTreeMap::new();
+            let mut deps: BTreeSet<_> = p.dependencies.iter().copied().collect();
+            if p.keep {
+                roots.push(i);
+            }
+            for u in &p.uses {
+                let ri = u.resource.0;
+                let r = &self.resources[ri];
+                let k = &keys[ri];
+                let start = k.partition_point(|&v| v < u.range.start);
+                let end = k.partition_point(|&v| v < u.range.end).min(k.len() - 1);
+                for j in start..end {
+                    if let Some(prev) = access.insert((ri, j), u.access) {
+                        if prev != u.access || u.access.writes() {
+                            return Err(format!("{}: overlapping uses of {}", p.name, r.name));
+                        }
+                        continue;
+                    }
+                    if u.access.writes() {
+                        writes[ri][j] = Some(i);
+                        if r.imported {
+                            roots.push(i);
+                        }
+                    } else if let Some(writer) = writes[ri][j] {
+                        deps.insert(writer);
+                    } else if !r.imported {
+                        return Err(format!("{}: uninitialized read of {}", p.name, r.name));
+                    }
+                }
+            }
+            edges.push(deps);
+            uses.push(access);
+        }
+        for (r, w) in self.resources.iter().zip(&writes) {
+            if r.exported {
+                for writer in w {
+                    if let Some(id) = writer {
+                        roots.push(*id);
+                    } else if !r.imported {
+                        return Err(format!("unwritten export {}", r.name));
+                    }
+                }
+            }
+        }
+        let mut live = vec![false; self.tasks.len()];
+        while let Some(i) = roots.pop() {
+            if !std::mem::replace(&mut live[i], true) {
+                roots.extend(edges[i].iter().copied());
+            }
+        }
+        let declared: Vec<_> = live
+            .iter()
+            .enumerate()
+            .filter_map(|(i, &v)| v.then_some(i))
+            .collect();
+        let mut best = self.place(async_compute, &keys, &uses, &mut edges, &declared)?;
+        if search {
+            let floor = self.storage_floor(&best);
+            best.lower_bound_bytes = Some(floor);
+            if best.minimum_storage_proven() {
+                return Ok(best);
+            }
+            let baseline = best.allocated_bytes;
+            let mut tested = 1;
+            for order in self.orders(&declared, &edges) {
+                let mut hazards = edges.clone();
+                let candidate = self.place(async_compute, &keys, &uses, &mut hazards, &order)?;
+                tested += 1;
+                if candidate.allocated_bytes < best.allocated_bytes {
+                    best = candidate;
+                    if best.allocated_bytes == floor {
+                        break;
+                    }
+                }
+            }
+            best.baseline_bytes = baseline;
+            best.lower_bound_bytes = Some(floor);
+            best.schedules_tested = tested;
+        }
+        Ok(best)
+    }
+
+    fn place(
+        &self,
+        async_compute: bool,
+        keys: &[Vec<u64>],
+        uses: &[BTreeMap<(usize, usize), Access>],
+        edges: &mut [BTreeSet<usize>],
+        order: &[usize],
+    ) -> Result<Plan, String> {
+        let mut cells: Vec<Vec<Cell>> = keys
+            .iter()
+            .map(|k| vec![Cell::default(); k.len() - 1])
+            .collect();
+        let mut passes = Vec::new();
+        let mut waves = vec![0; self.tasks.len()];
+        let mut resources = vec![None::<Lifetime>; self.resources.len()];
+        let lane = |i: usize| async_compute && self.tasks[i].pipe == Pipe::Compute;
+        for &i in order {
+            let p = &self.tasks[i];
+            let mut barriers = vec![];
+            let deps = &mut edges[i];
+            for (&(ri, j), &to) in &uses[i] {
+                let c = &mut cells[ri][j];
+                if to.writes() {
+                    deps.extend(c.writer);
+                    deps.append(&mut c.readers);
+                    c.prior_layout.clear();
+                    c.writer = Some(i);
+                } else {
+                    // Two read layouts may still require a transition. Do
+                    // not move a change of layout across an active reader.
+                    if c.state.is_some_and(|state| state != to) {
+                        c.prior_layout.clone_from(&c.readers);
+                    }
+                    deps.extend(c.prior_layout.iter().copied());
+                    c.readers.insert(i);
+                }
+                let r = &self.resources[ri];
+                let life = resources[ri].get_or_insert_with(|| Lifetime {
+                    id: r.id,
+                    name: r.name.clone(),
+                    first: passes.len(),
+                    last: passes.len(),
+                    slot: None,
+                    bytes: r.kind.bytes(),
+                });
+                life.last = passes.len();
+                if r.kind != Kind::Token && (c.state != Some(to) || to.writes()) {
+                    barriers.push(Transition {
+                        resource: r.id,
+                        range: keys[ri][j]..keys[ri][j + 1],
+                        from: c.state,
+                        to,
+                        alias: None,
+                    });
+                }
+                c.state = Some(to);
+            }
+            if deps.iter().any(|&j| waves[j] == 0) {
+                return Err(format!("invalid schedule before {}", p.name));
+            }
+            let wave = deps.iter().map(|&j| waves[j]).max().unwrap_or(0);
+            waves[i] = wave + 1;
+            passes.push(Scheduled {
+                index: i,
+                name: p.name.clone(),
+                pipe: p.pipe,
+                dependencies: deps.iter().copied().collect(),
+                waits: deps
+                    .iter()
+                    .copied()
+                    .filter(|&j| lane(j) != lane(i))
+                    .collect(),
+                barriers,
+                wave,
+            });
+        }
+        let clocks = async_compute.then(|| self.retirement_clocks(&passes));
+        let mut slots = Vec::<Kind>::new();
+        let mut owners = Vec::<(usize, usize)>::new();
+        let mut logical_bytes = 0u64;
+        let mut allocated_bytes = 0u64;
+        let mut order: Vec<_> = resources
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| Some((v.as_ref()?.first, i)))
+            .collect();
+        order.sort_unstable();
+        for (first, i) in order {
+            let desc = &self.resources[i];
+            let life = resources[i].as_mut().ok_or("missing resource interval")?;
+            if desc.exported {
+                life.last = passes.len();
+            }
+            if desc.imported || desc.kind == Kind::Token {
+                continue;
+            }
+            logical_bytes = logical_bytes
+                .checked_add(life.bytes)
+                .ok_or("resource budget overflow")?;
+            // Declaration order alone says nothing about concurrent lanes.
+            // Require all previous uses to happen before all new uses.
+            let slot = owners
+                .iter()
+                .enumerate()
+                .find(|(j, (last, old))| {
+                    *last < first
+                        && slots[*j] == desc.kind
+                        && clocks
+                            .as_ref()
+                            .is_none_or(|clock| clock[*old].precedes(&clock[i]))
+                })
+                .map(|(j, _)| j);
+            let index = if let Some(index) = slot {
+                let (last, old) = owners[index];
+                let after = passes[last].index;
+                let first_pass = &mut passes[first];
+                for b in first_pass.barriers.iter_mut().filter(|b| b.resource.0 == i) {
+                    b.alias = Some(self.resources[old].id);
+                }
+                // A cross-lane reuse is already fenced transitively. Avoid
+                // manufacturing another queue wait just for the physical slot.
+                if lane(after) == lane(first_pass.index)
+                    && !first_pass.dependencies.contains(&after)
+                {
+                    first_pass.dependencies.push(after);
+                }
+                owners[index] = (life.last, i);
+                index
+            } else {
+                allocated_bytes = allocated_bytes
+                    .checked_add(life.bytes)
+                    .ok_or("allocation overflow")?;
+                slots.push(desc.kind);
+                owners.push((life.last, i));
+                slots.len() - 1
+            };
+            life.slot = Some(index);
+        }
+        // Aliasing imposes ordering even when the two logical resources have
+        // no data edge. Recompute waves before scheduling parallel recording.
+        waves.fill(0);
+        for p in &mut passes {
+            p.wave = p
+                .dependencies
+                .iter()
+                .map(|&j| waves[j] + 1)
+                .max()
+                .unwrap_or(0);
+            waves[p.index] = p.wave;
+        }
+        Ok(Plan {
+            lower_bound_bytes: None,
+            baseline_bytes: allocated_bytes,
+            schedules_tested: 1,
+            passes,
+            resources,
+            slots,
+            logical_bytes,
+            allocated_bytes,
+        })
+    }
+}

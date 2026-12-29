@@ -1,0 +1,293 @@
+//! Explicit Vulkan queue for independent, one-output compute producers.
+//! This path never extracts wgpu command buffers or uses wgpu's VkQueue.
+//! The two queues are in one family. A binary semaphore gates the copy back
+//! to a normal wgpu buffer. Other devices use an ordinary wgpu compute pass.
+use ash::vk;
+use std::sync::{Arc, Mutex};
+use wgpu::hal::api::Vulkan;
+
+#[derive(Clone)]
+pub(crate) struct Lane {
+    queue: Arc<Mutex<vk::Queue>>,
+    family: u32,
+    raw: ash::Device,
+}
+pub(crate) fn open(
+    adapter: &wgpu::Adapter,
+    desc: &wgpu::DeviceDescriptor<'_>,
+) -> Option<(wgpu::Device, wgpu::Queue, Lane)> {
+    if adapter.get_info().backend != wgpu::Backend::Vulkan {
+        return None;
+    }
+    // SAFETY: preserve the HAL feature chain and first queue. Increase the
+    // count only for a compute-capable family advertising a second queue.
+    let (open, family) = unsafe {
+        let hal = adapter.as_hal::<Vulkan>()?;
+        let available = hal
+            .shared_instance()
+            .raw_instance()
+            .get_physical_device_queue_family_properties(hal.raw_physical_device());
+        let mut family = None;
+        let opened = hal
+            .open_with_callback(
+                desc.required_features,
+                &desc.required_limits,
+                &desc.memory_hints,
+                Some(Box::new(|args| {
+                    if let [q] = args.queue_create_infos.as_mut_slice()
+                        && q.queue_count == 1
+                        && let Some(properties) = available.get(q.queue_family_index as usize)
+                        && properties.queue_count >= 2
+                        && properties.queue_flags.contains(vk::QueueFlags::COMPUTE)
+                    {
+                        family = Some(q.queue_family_index);
+                        *q = q.queue_priorities(&[1., 1.]);
+                    }
+                })),
+            )
+            .ok()?;
+        (opened, family?)
+    };
+    // SAFETY: same adapter and descriptor as the HAL open above. Queue 1
+    // exists only if the callback requested it and device creation succeeded.
+    let (device, queue) = unsafe { adapter.create_device_from_hal::<Vulkan>(open, desc) }.ok()?;
+    let raw = unsafe { device.as_hal::<Vulkan>()? }.raw_device().clone();
+    let second = unsafe { raw.get_device_queue(family, 1) };
+    Some((
+        device,
+        queue,
+        Lane {
+            raw,
+            family,
+            queue: Arc::new(Mutex::new(second)),
+        },
+    ))
+}
+
+pub(super) struct Flight {
+    lane: Lane,
+    device: wgpu::Device,
+    buffer: wgpu::Buffer,
+    pool: vk::CommandPool,
+    module: vk::ShaderModule,
+    pipeline: vk::Pipeline,
+    layout: vk::PipelineLayout,
+    descriptor_pool: vk::DescriptorPool,
+    descriptor_layout: vk::DescriptorSetLayout,
+    ready: vk::Semaphore,
+    fence: vk::Fence,
+    submitted: bool,
+}
+impl Drop for Flight {
+    fn drop(&mut self) {
+        // SAFETY: each handle is exclusive to this dispatch. An abandoned
+        // dispatch waits for its own fence. A joined flight is held until the
+        // consuming queue has also retired. The owning device is still alive.
+        unsafe {
+            let d = &self.lane.raw;
+            if self.submitted {
+                let _ = d.wait_for_fences(&[self.fence], true, u64::MAX);
+            }
+            d.destroy_command_pool(self.pool, None);
+            d.destroy_pipeline(self.pipeline, None);
+            d.destroy_shader_module(self.module, None);
+            d.destroy_pipeline_layout(self.layout, None);
+            d.destroy_descriptor_pool(self.descriptor_pool, None);
+            d.destroy_descriptor_set_layout(self.descriptor_layout, None);
+            d.destroy_semaphore(self.ready, None);
+            d.destroy_fence(self.fence, None);
+        }
+    }
+}
+fn error(e: vk::Result) -> String {
+    format!("XRG Vulkan compute: {e:?}")
+}
+impl Flight {
+    pub(super) fn launch(
+        lane: Lane,
+        d: &wgpu::Device,
+        buffer: wgpu::Buffer,
+        words: &[u32],
+        groups: [u32; 3],
+    ) -> Result<Self, String> {
+        let raw = lane.raw.clone();
+        let mut job = Self {
+            lane,
+            device: d.clone(),
+            buffer,
+            pool: vk::CommandPool::null(),
+            module: vk::ShaderModule::null(),
+            pipeline: vk::Pipeline::null(),
+            layout: vk::PipelineLayout::null(),
+            descriptor_pool: vk::DescriptorPool::null(),
+            descriptor_layout: vk::DescriptorSetLayout::null(),
+            ready: vk::Semaphore::null(),
+            fence: vk::Fence::null(),
+            submitted: false,
+        };
+        // SAFETY: only the private, fully initialized storage buffer is
+        // referenced. No application command can use it before the join.
+        // The validated entry has exactly one storage descriptor and no
+        // push constants. The command pool belongs to the requested family.
+        unsafe {
+            let handle = job
+                .buffer
+                .as_hal::<Vulkan>()
+                .ok_or("expected Vulkan storage")?
+                .raw_handle();
+            job.pool = raw
+                .create_command_pool(
+                    &vk::CommandPoolCreateInfo::default()
+                        .queue_family_index(job.lane.family)
+                        .flags(vk::CommandPoolCreateFlags::TRANSIENT),
+                    None,
+                )
+                .map_err(error)?;
+            let bindings = [vk::DescriptorSetLayoutBinding::default()
+                .binding(0)
+                .descriptor_count(1)
+                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                .stage_flags(vk::ShaderStageFlags::COMPUTE)];
+            job.descriptor_layout = raw
+                .create_descriptor_set_layout(
+                    &vk::DescriptorSetLayoutCreateInfo::default().bindings(&bindings),
+                    None,
+                )
+                .map_err(error)?;
+            let layouts = [job.descriptor_layout];
+            job.layout = raw
+                .create_pipeline_layout(
+                    &vk::PipelineLayoutCreateInfo::default().set_layouts(&layouts),
+                    None,
+                )
+                .map_err(error)?;
+            let sizes = [vk::DescriptorPoolSize {
+                ty: vk::DescriptorType::STORAGE_BUFFER,
+                descriptor_count: 1,
+            }];
+            job.descriptor_pool = raw
+                .create_descriptor_pool(
+                    &vk::DescriptorPoolCreateInfo::default()
+                        .max_sets(1)
+                        .pool_sizes(&sizes),
+                    None,
+                )
+                .map_err(error)?;
+            let sets = raw
+                .allocate_descriptor_sets(
+                    &vk::DescriptorSetAllocateInfo::default()
+                        .descriptor_pool(job.descriptor_pool)
+                        .set_layouts(&layouts),
+                )
+                .map_err(error)?;
+            let info = [vk::DescriptorBufferInfo::default()
+                .buffer(handle)
+                .range(job.buffer.size())];
+            raw.update_descriptor_sets(
+                &[vk::WriteDescriptorSet::default()
+                    .dst_set(sets[0])
+                    .dst_binding(0)
+                    .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                    .buffer_info(&info)],
+                &[],
+            );
+            job.module = raw
+                .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(words), None)
+                .map_err(error)?;
+            let stage = vk::PipelineShaderStageCreateInfo::default()
+                .module(job.module)
+                .name(c"main")
+                .stage(vk::ShaderStageFlags::COMPUTE);
+            let desc = vk::ComputePipelineCreateInfo::default()
+                .stage(stage)
+                .layout(job.layout);
+            job.pipeline =
+                match raw.create_compute_pipelines(vk::PipelineCache::null(), &[desc], None) {
+                    Ok(v) => v[0],
+                    Err((partial, e)) => {
+                        for p in partial {
+                            raw.destroy_pipeline(p, None);
+                        }
+                        return Err(error(e));
+                    }
+                };
+            let command = raw
+                .allocate_command_buffers(
+                    &vk::CommandBufferAllocateInfo::default()
+                        .command_pool(job.pool)
+                        .level(vk::CommandBufferLevel::PRIMARY)
+                        .command_buffer_count(1),
+                )
+                .map_err(error)?[0];
+            raw.begin_command_buffer(
+                command,
+                &vk::CommandBufferBeginInfo::default()
+                    .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT),
+            )
+            .map_err(error)?;
+            raw.cmd_fill_buffer(command, handle, 0, job.buffer.size(), 0);
+            let barrier = vk::MemoryBarrier::default()
+                .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                .dst_access_mask(vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::SHADER_READ);
+            raw.cmd_pipeline_barrier(
+                command,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::DependencyFlags::empty(),
+                &[barrier],
+                &[],
+                &[],
+            );
+            raw.cmd_bind_pipeline(command, vk::PipelineBindPoint::COMPUTE, job.pipeline);
+            raw.cmd_bind_descriptor_sets(
+                command,
+                vk::PipelineBindPoint::COMPUTE,
+                job.layout,
+                0,
+                &sets,
+                &[],
+            );
+            raw.cmd_dispatch(command, groups[0], groups[1], groups[2]);
+            raw.end_command_buffer(command).map_err(error)?;
+            job.ready = raw
+                .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
+                .map_err(error)?;
+            job.fence = raw
+                .create_fence(&vk::FenceCreateInfo::default(), None)
+                .map_err(error)?;
+            let signal = [job.ready];
+            let commands = [command];
+            let submit = vk::SubmitInfo::default()
+                .command_buffers(&commands)
+                .signal_semaphores(&signal);
+            let q = job.lane.queue.lock().map_err(|_| "compute lane poisoned")?;
+            raw.queue_submit(*q, &[submit], job.fence).map_err(error)?;
+            job.submitted = true;
+        }
+        Ok(job)
+    }
+    pub(super) fn join(mut self, queue: &wgpu::Queue) -> Result<wgpu::Buffer, String> {
+        let size = self.buffer.size();
+        let output = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("XRG joined buffer"),
+            size,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_DST
+                | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let mut encoder = self.device.create_command_encoder(&Default::default());
+        encoder.copy_buffer_to_buffer(&self.buffer, 0, &output, 0, size);
+        let command = encoder.finish();
+        // SAFETY: guaranteed to be the primary queue of this device. Release
+        // the HAL lock before submitting. The next submission waits for the
+        // producer. If another submit wins, queue order still covers the copy.
+        unsafe { queue.as_hal::<Vulkan>() }
+            .ok_or("expected Vulkan queue")?
+            .add_wait_semaphore(self.ready, None, vk::PipelineStageFlags::ALL_COMMANDS);
+        queue.submit([command]);
+        self.submitted = false;
+        queue.on_submitted_work_done(move || drop(self));
+        Ok(output)
+    }
+}

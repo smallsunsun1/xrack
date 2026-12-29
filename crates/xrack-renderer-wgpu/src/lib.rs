@@ -62,6 +62,7 @@ pub use feature_graph::{
 };
 pub use feature_profile::{FeatureReport, FeatureSample, measure_render_features};
 mod optimization;
+pub mod rdg;
 pub use optimization::RenderOptimizer;
 mod scene3d;
 #[cfg(not(target_family = "wasm"))]
@@ -596,6 +597,26 @@ impl RenderDevice {
         surface: Option<&wgpu::Surface<'_>>,
         selection: GpuSelection,
     ) -> Result<Self, String> {
+        Self::request_graph_device(instance, surface, selection, false)
+            .await
+            .map(|v| v.0)
+    }
+    /// Explicitly negotiate a second same-family Vulkan queue for independent
+    /// producers. A single-queue device returns a serial producer lane.
+    pub async fn request_with_compute(
+        instance: wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+    ) -> Result<(Self, rdg::ComputeLane), String> {
+        let (gpu, lane) =
+            Self::request_graph_device(instance, surface, GpuSelection::from_env()?, true).await?;
+        Ok((gpu, lane.ok_or("missing compute lane")?))
+    }
+    async fn request_graph_device(
+        instance: wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+        selection: GpuSelection,
+        allow: bool,
+    ) -> Result<(Self, Option<rdg::ComputeLane>), String> {
         let adapter = selection.select(&instance, surface).await?;
         let supported_limits = adapter.limits();
         let browser_gl = cfg!(all(target_arch = "wasm32", target_os = "unknown"))
@@ -708,7 +729,7 @@ impl RenderDevice {
             required_limits,
             ..Default::default()
         };
-        let (device, queue) = scene3d::ray::device(&adapter, standard).await?;
+        let (device, queue, lane) = rdg::request(&adapter, standard, allow).await?;
         selection.validate_device(&device, &queue)?;
         if std::env::var_os("XRACK_GPU_CAPABILITIES").is_some_and(|value| value == "1") {
             eprintln!(
@@ -723,15 +744,18 @@ impl RenderDevice {
             // Queue initialization is pending. Start it while the first frame is recorded.
             queue.submit([]);
         }
-        Ok(Self {
-            instance,
-            adapter,
-            #[cfg(not(target_arch = "wasm32"))]
-            programs: compilation::cache(&device),
-            device,
-            queue,
-            system_fonts: Arc::new(OnceLock::new()),
-        })
+        Ok((
+            Self {
+                instance,
+                adapter,
+                #[cfg(not(target_arch = "wasm32"))]
+                programs: compilation::cache(&device),
+                device,
+                queue,
+                system_fonts: Arc::new(OnceLock::new()),
+            },
+            lane,
+        ))
     }
 
     pub fn supports_surface(&self, surface: &wgpu::Surface<'_>) -> bool {
@@ -1338,7 +1362,8 @@ impl Renderer {
             let submit = |batch: render_graph::Submission| {
                 let (ending, token) = tail();
                 if batch.mask() != 0 || ending.iter().any(Option::is_some) {
-                    batch.submit_with_tail(&queue, ending);
+                    let order = rdg::submission_order_for(batch.mask(), None);
+                    batch.submit_planned_with_tail(&queue, order, ending);
                 }
                 token
             };
@@ -2639,7 +2664,7 @@ impl Renderer {
             .set(Stage::Transfer, transfer)
             .set(Stage::Readback, timings);
         #[cfg(not(xrg_experiment))]
-        let submitted = batch.submit_indexed(&self.queue);
+        let submitted = rdg::submit(batch, &self.queue, None);
         #[cfg(xrg_experiment)]
         let submitted = {
             let mask = batch.mask();
@@ -2655,7 +2680,7 @@ impl Renderer {
             } else {
                 None
             };
-            batch.submit_planned(&self.queue, plan)
+            rdg::submit(batch, &self.queue, plan)
         };
         self.offscreen_submission = Some(submitted);
     }

@@ -435,7 +435,7 @@ pub fn fuse_effects(
                     *functions.get(i).ok_or("unknown point effect")?,
                     vec![uv, color, b.swizzle(Tri, p), size],
                 );
-                if i == 0 {
+                if i == 0 && !effects[i].full_strength {
                     b.call(helper(&module, "xr_effect_output")?, vec![pos, filtered])
                 } else {
                     let alpha =
@@ -447,13 +447,17 @@ pub fn fuse_effects(
                         None,
                     );
                     let output = b.compose(rgba, vec![b.mul(positive, alpha), alpha]);
-                    let strength = b.at(p, 3);
-                    let mix = b.math(Math::Mix, prev, Some(output), Some(strength));
-                    b.expr(E::Select {
-                        condition: b.binary(Bin::GreaterEqual, strength, b.f(1.)),
-                        accept: output,
-                        reject: mix,
-                    })
+                    if effects[i].full_strength {
+                        output
+                    } else {
+                        let strength = b.at(p, 3);
+                        let mix = b.math(Math::Mix, prev, Some(output), Some(strength));
+                        b.expr(E::Select {
+                            condition: b.binary(Bin::GreaterEqual, strength, b.f(1.)),
+                            accept: output,
+                            reject: mix,
+                        })
+                    }
                 }
             }
             ffi::XRS_PRESENT
