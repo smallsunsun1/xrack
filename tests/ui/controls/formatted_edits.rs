@@ -970,3 +970,54 @@ fn rich_table_markdown_literal_cell_edit_and_rejection_keep_markup_and_revision(
     command(&mut p, "drop-grid", |ui| ui.invoke_drop_grid());
     assert_eq!(document(&p), source);
 }
+
+#[test]
+fn paragraph_import_commands_and_rule_preserve_selection_and_history_in_both_engines() {
+    use xrack_runtime::{Color, Length, TextHorizontalAlignment};
+    let mut p = make();
+    p.assert_property(
+        "quoted",
+        Demo::get_quoted,
+        StyledText::from_markdown("> **River**\n\n---\n\n[map](#go)").unwrap(),
+    );
+    let original = StyledText::from_plain_text("North\nSouth");
+    p.set("note", original.clone(), |ui| ui.set_note(original.clone()));
+    select(&mut p, 6, 0);
+    command(&mut p, "inset", |ui| ui.invoke_inset());
+    p.assert_property("left-space", Demo::get_left_space, Length(26.));
+    p.assert_property("right-space", Demo::get_right_space, Length(10.));
+    p.assert_property("line-inset", Demo::get_line_inset, Length(-8.));
+    p.assert_property(
+        "alignment",
+        Demo::get_alignment,
+        TextHorizontalAlignment::Justify,
+    );
+    command(&mut p, "quote", |ui| ui.invoke_quote());
+    p.assert_property("quotation", Demo::get_quotation, 2);
+    command(&mut p, "shade", |ui| ui.invoke_shade());
+    p.assert_property(
+        "paragraph-tint",
+        Demo::get_paragraph_tint,
+        Color(0xbaddeaff),
+    );
+    command(&mut p, "unshade", |ui| ui.invoke_unshade());
+    command(&mut p, "fixed", |ui| ui.invoke_fixed());
+    p.assert_property("fixed-height", Demo::get_fixed_height, Length(33.));
+    command(&mut p, "multiply-height", |ui| ui.invoke_multiply_height());
+    p.assert_property("line-factor", Demo::get_line_factor, 1.5);
+    p.assert_property("fixed-height", Demo::get_fixed_height, Length(0.));
+    command(&mut p, "natural-height", |ui| ui.invoke_natural_height());
+    p.assert_property("line-factor", Demo::get_line_factor, 1.);
+    assert_eq!(document(&p).paragraph_style_at(6), Default::default());
+    select(&mut p, 8, 8);
+    let before = document(&p);
+    command(&mut p, "separator", |ui| ui.invoke_separator());
+    let separated = document(&p);
+    assert_eq!(separated.text(), "North\nSo\n\nuth");
+    assert!(separated.paragraph_style_at(9).rule);
+    undo(&mut p);
+    p.assert_property("note", Demo::get_note, before);
+    redo(&mut p);
+    select(&mut p, 9, 9);
+    p.assert_property("on-rule", Demo::get_on_rule, true);
+}

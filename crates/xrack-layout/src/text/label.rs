@@ -56,6 +56,9 @@ impl TextAlignment {
         Self::from_node(node, direction, default)
     }
 
+    pub(crate) fn is_justified(self) -> bool {
+        self.mode == TextHorizontalAlignment::Justify
+    }
     pub(crate) fn has_offset(self) -> bool {
         self.mode != TextHorizontalAlignment::Left
     }
@@ -89,7 +92,7 @@ impl TextAlignment {
         match self.mode {
             Horizontal::Center => 0.5,
             Horizontal::Right => 1.0,
-            Horizontal::Start if rtl => 1.0,
+            Horizontal::Start | Horizontal::Justify if rtl => 1.0,
             Horizontal::End if !rtl => 1.0,
             _ => 0.0,
         }
@@ -105,7 +108,9 @@ impl TextAlignment {
         let natural_rtl = self.direction.is_none()
             && matches!(
                 self.mode,
-                TextHorizontalAlignment::Start | TextHorizontalAlignment::End
+                TextHorizontalAlignment::Start
+                    | TextHorizontalAlignment::End
+                    | TextHorizontalAlignment::Justify
             )
             && InitialInfo::new(text, None)
                 .paragraphs
@@ -1112,7 +1117,12 @@ impl LabelPlan {
                 maximum: f32::INFINITY,
             });
         let line_height = heights.nominal;
-        let by_height = available.height / line_height;
+        let minimum = heights.document.map_or(line_height, |d| {
+            d.paragraphs().iter().fold(line_height, |min, p| {
+                min.min(p.style.line_height.resolve(line_height))
+            })
+        });
+        let by_height = available.height / minimum;
         let by_height = if elide {
             // The measured height is a rounded product of the line count and height.
             by_height.next_up().floor()
@@ -1583,7 +1593,7 @@ impl LabelPlan {
                     + heights
                         .document
                         .map_or(0., |doc| doc.paragraph_gap_before(line.range.start));
-                let end = start + measure(&line.range).max(line_height);
+                let end = start + measure(&line.range).max(1.);
                 if (elide && end > available.height.next_up())
                     || (!elide && start >= available.height)
                 {

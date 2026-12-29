@@ -114,8 +114,9 @@ pub use text::list_layout::ListLayout;
 #[doc(hidden)]
 pub use text::observation::EditorMeasure;
 #[doc(hidden)]
-pub use text::presentation::{DisplayText, display_text, editor_styles, entry_origin};
+pub use text::paragraph_layout::ParagraphBand;
 #[doc(hidden)]
+pub use text::presentation::{DisplayText, display_text, editor_styles, entry_origin};
 pub use text::typography::{InlineFontMetrics, InlineLineMetrics};
 use text::{label, password, styled_fragments, styled_text, text_area, visual_text};
 #[doc(hidden)]

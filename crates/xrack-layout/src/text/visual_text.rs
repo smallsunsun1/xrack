@@ -53,6 +53,7 @@ struct DeferredVisualLine {
 struct VisualLineGeometry {
     cells: Vec<VisualGrapheme>,
     visual: Vec<usize>,
+    expanded: Vec<Range<usize>>,
     width: f32,
     rtl: bool,
 }
@@ -127,6 +128,7 @@ impl VisualTextLine {
         Self(VisualLineStorage::Ready(VisualLineGeometry {
             cells,
             visual,
+            expanded: Vec::new(),
             width,
             rtl,
         }))
@@ -157,6 +159,7 @@ impl VisualTextLine {
             VisualLineStorage::Ready(geometry) => {
                 geometry.cells.capacity() * std::mem::size_of::<VisualGrapheme>()
                     + geometry.visual.capacity() * std::mem::size_of::<usize>()
+                    + geometry.expanded.capacity() * std::mem::size_of::<Range<usize>>()
             }
             VisualLineStorage::Deferred(line) => {
                 // A grapheme takes at least one UTF-8 byte. Reserve space
@@ -281,9 +284,47 @@ impl VisualTextLine {
         VisualLineGeometry {
             cells,
             visual,
+            expanded: Vec::new(),
             width: pen.max(0.0),
             rtl,
         }
+    }
+
+    /// Apply extra advances in visual order. All hit testing, selection
+    /// shapes and IME rectangles observe these same adjusted cluster edges.
+    pub(super) fn justify(&mut self, text: &str, target: f32) {
+        let spare = target - self.width();
+        if !spare.is_finite() || spare < 0.01 {
+            return;
+        }
+        let gaps = super::paragraph_layout::gaps(text);
+        if gaps.is_empty() {
+            return;
+        }
+        let mut ready = self.geometry().clone();
+        let advance = spare / gaps.len() as f32;
+        let mut shift = 0.;
+        for index in &ready.visual {
+            let cell = &mut ready.cells[*index];
+            let slot = gaps
+                .binary_search_by_key(&cell.bytes.start, |r| r.start)
+                .is_ok();
+            let add = if slot { advance } else { 0. };
+            cell.leading += shift + if cell.rtl { add } else { 0. };
+            cell.trailing += shift + if cell.rtl { 0. } else { add };
+            shift += add;
+        }
+        ready.width += shift;
+        ready.expanded = gaps;
+        self.0 = VisualLineStorage::Ready(ready);
+    }
+
+    #[doc(hidden)]
+    pub fn expanded_at(&self, offset: usize) -> bool {
+        self.geometry()
+            .expanded
+            .binary_search_by_key(&offset, |r| r.start)
+            .is_ok()
     }
 
     pub fn width(&self) -> f32 {

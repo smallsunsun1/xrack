@@ -14,6 +14,7 @@ use std::{
 #[derive(Clone)]
 pub struct StyledFragments {
     grid: super::table_grid::TableGrid,
+    bands: Option<Arc<[crate::ParagraphBand]>>,
     storage: Storage,
     duplicate_ink: Option<DuplicateInk>,
     selection_bounds: Option<Arc<[Option<SelectionBounds>]>>,
@@ -136,6 +137,13 @@ impl StyledFragmentBlock {
 }
 
 impl StyledFragments {
+    pub(super) fn with_bands(mut self, bands: Vec<crate::ParagraphBand>) -> Self {
+        self.bands = (!bands.is_empty()).then(|| bands.into());
+        self
+    }
+    pub fn paragraph_bands(&self) -> &[crate::ParagraphBand] {
+        self.bands.as_deref().unwrap_or_default()
+    }
     pub(super) fn with_grid(mut self, grid: super::table_grid::TableGrid) -> Self {
         self.grid = grid;
         self
@@ -155,6 +163,7 @@ impl StyledFragments {
             duplicate_ink: None,
             selection_bounds: None,
             grid: Default::default(),
+            bands: None,
             ordered_line_height: None,
         }
     }
@@ -205,6 +214,7 @@ impl StyledFragments {
             duplicate_ink,
             selection_bounds: None,
             grid: Default::default(),
+            bands: None,
             ordered_line_height,
         }
     }
@@ -213,6 +223,7 @@ impl StyledFragments {
     pub fn allocated_bytes(&self) -> usize {
         self.capacity() * std::mem::size_of::<StyledFragment>()
             + self.grid.allocated_bytes()
+            + std::mem::size_of_val(self.paragraph_bands())
             + self
                 .duplicate_ink
                 .as_ref()
@@ -274,6 +285,7 @@ impl StyledFragments {
                 duplicate_ink,
                 selection_bounds: None,
                 grid: Default::default(),
+                bands: None,
                 ordered_line_height,
             };
         }
@@ -307,6 +319,7 @@ impl StyledFragments {
             duplicate_ink,
             selection_bounds: self.selection_bounds.clone(),
             grid: Default::default(),
+            bands: None,
             ordered_line_height,
         };
         if result.selection_bounds.is_some() {
@@ -681,6 +694,7 @@ impl From<Vec<StyledFragment>> for StyledFragments {
             duplicate_ink: None,
             selection_bounds: None,
             grid: Default::default(),
+            bands: None,
             ordered_line_height: None,
         }
     }
@@ -723,7 +737,7 @@ impl fmt::Debug for StyledFragments {
 
 impl PartialEq for StyledFragments {
     fn eq(&self, other: &Self) -> bool {
-        if self.grid != other.grid {
+        if self.grid != other.grid || self.bands != other.bands {
             return false;
         }
         if let (Storage::Flat(left), Storage::Flat(right)) = (&self.storage, &other.storage) {

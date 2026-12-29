@@ -2,9 +2,12 @@ use crate::{ImageAsset, StyledLink, StyledRun, StyledText, StyledTextError, Text
 use std::{collections::VecDeque, ops::Range};
 use unicode_segmentation::UnicodeSegmentation;
 
+mod css;
 mod editor;
 mod export;
 mod images;
+#[cfg(test)]
+mod import_tests;
 pub use images::{INLINE_OBJECT, InlineImage, StyledImage};
 mod inline;
 mod links;
@@ -26,7 +29,8 @@ pub use editor::{DocumentMark, SelectionAttribute};
 pub use inline::RichTextFormat;
 pub use model::{DocumentChange, DocumentModel, TextDocument};
 pub use paragraphs::{
-    HeadingLevel, ParagraphFormat, ParagraphSpace, ParagraphStyle, StyledParagraph,
+    HeadingLevel, LineScale, ParagraphFormat, ParagraphLineHeight, ParagraphSpace, ParagraphStyle,
+    StyledParagraph, TextDistance,
 };
 pub use sections::DocumentSection;
 pub use typography::{FontFamilyName, InlineFontSize, TextBaseline};
@@ -647,7 +651,8 @@ impl ParagraphBuilder {
     }
 
     fn build_block(self, id: DocumentBlockId) -> Result<DocumentBlock, DocumentError> {
-        let style = self.paragraph.unwrap_or_default();
+        let mut style = self.paragraph.unwrap_or_default();
+        style.rule &= self.text.is_empty();
         Ok(DocumentBlock {
             id,
             kind: DocumentBlockKind::Paragraph(self.finish()?.with_block_style(style)?),

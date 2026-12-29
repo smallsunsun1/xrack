@@ -734,7 +734,9 @@ impl Type {
             Self::TextWrap => &["word-wrap", "no-wrap", "char-wrap"],
             Self::MouseSelectionMode => &["characters", "words", "caret"],
             Self::InputValidity => &["invalid", "intermediate", "acceptable"],
-            Self::TextHorizontalAlignment => &["start", "end", "left", "center", "right"],
+            Self::TextHorizontalAlignment => {
+                &["start", "end", "left", "center", "right", "justify"]
+            }
             Self::TextVerticalAlignment => &["top", "center", "bottom"],
             Self::TextOverflow => &["clip", "elide"],
             Self::InputType => &[

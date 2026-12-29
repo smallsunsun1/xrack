@@ -326,7 +326,7 @@ LogicalResult LiteralOp::verify() {
     valid = spelling == "invalid" || spelling == "intermediate" || spelling == "acceptable";
   } else if (isa<TextHorizontalAlignmentType>(type)) {
     valid = spelling == "start" || spelling == "end" || spelling == "left" ||
-            spelling == "center" || spelling == "right";
+            spelling == "center" || spelling == "right" || spelling == "justify";
   } else if (isa<TextVerticalAlignmentType>(type)) {
     valid = spelling == "top" || spelling == "center" || spelling == "bottom";
   } else if (isa<TextOverflowType>(type)) {

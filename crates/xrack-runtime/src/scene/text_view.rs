@@ -343,6 +343,45 @@ impl TextView {
                 .into(),
         )
     }
+    pub fn paragraph_margin_left(&self) -> crate::Length {
+        let p = self.paragraph.get(Default::default);
+        crate::Length(p.margin_left.pixels().into())
+    }
+    pub fn paragraph_margin_right(&self) -> crate::Length {
+        let p = self.paragraph.get(Default::default);
+        crate::Length(p.margin_right.pixels().into())
+    }
+    pub fn first_line_indent(&self) -> crate::Length {
+        let p = self.paragraph.get(Default::default);
+        crate::Length(p.first_line_indent.pixels().into())
+    }
+    pub fn paragraph_line_height(&self) -> crate::Length {
+        let p = self.paragraph.get(Default::default);
+        crate::Length(match p.line_height {
+            crate::ParagraphLineHeight::Fixed(sz) => sz.pixels().into(),
+            _ => 0.,
+        })
+    }
+    pub fn paragraph_line_height_factor(&self) -> f64 {
+        let p = self.paragraph.get(Default::default);
+        match p.line_height {
+            crate::ParagraphLineHeight::Multiple(scale) => f64::from(scale.units()) / 1000.,
+            crate::ParagraphLineHeight::Natural => 1.,
+            _ => 0.,
+        }
+    }
+    pub fn quote_depth(&self) -> i64 {
+        let p = self.paragraph.get(Default::default);
+        i64::from(p.quote_depth)
+    }
+    pub fn paragraph_background(&self) -> crate::Color {
+        let p = self.paragraph.get(Default::default);
+        p.background.unwrap_or_default()
+    }
+    pub fn horizontal_rule(&self) -> bool {
+        let p = self.paragraph.get(Default::default);
+        p.rule
+    }
     pub fn paragraph_space_after(&self) -> crate::Length {
         crate::Length(
             self.paragraph

@@ -380,6 +380,15 @@ impl StyledText {
         }
         let mut lines = super::document::paragraph_ranges(self.text());
         for p in &paragraphs {
+            if p.style.quote_depth > crate::ParagraphStyle::MAX_QUOTE_DEPTH
+                || p.style.rule
+                    && (p.start != p.end
+                        || p.style.list.is_some()
+                        || p.style.cell.is_some()
+                        || p.style.heading.is_some())
+            {
+                return Err(StyledTextError::InvalidParagraphRange);
+            }
             if p.style.cell.is_some_and(|cell| {
                 !cell.is_valid() || p.style.heading.is_some() || p.style.list.is_some()
             }) {
@@ -785,6 +794,7 @@ pub(super) struct Markdown {
     pub(super) paragraph_break: bool,
     table: Option<super::document::TableBuilder>,
     after_table: bool,
+    code_start: Option<usize>,
     lists: Vec<ListState>,
 }
 
@@ -907,7 +917,11 @@ impl Markdown {
                         self.paragraph.heading = crate::HeadingLevel::new(level as i64)
                     }
                     Tag::Emphasis => self.style.italic = true,
-                    Tag::CodeBlock(_) => self.style.monospace = true,
+                    Tag::CodeBlock(_) => {
+                        self.code_start = Some(self.text.len());
+                        self.style.monospace = true;
+                    }
+                    Tag::BlockQuote(_) => self.begin_quote()?,
                     Tag::Strikethrough => self.style.strikethrough = true,
                     Tag::List(start) => self.begin_list(start),
                     Tag::Item => self.begin_item()?,
@@ -923,13 +937,21 @@ impl Markdown {
                     TagEnd::TableCell => self.end_cell()?,
                     TagEnd::TableHead | TagEnd::TableRow => self.end_row()?,
                     TagEnd::Table => self.end_table()?,
+                    TagEnd::BlockQuote(_) => {
+                        self.paragraph.quote_depth = self.paragraph.quote_depth.saturating_sub(1);
+                        self.paragraph_break = true;
+                    }
+                    TagEnd::CodeBlock => self.end_code_block(),
                     _ => {}
                 }
                 if matches!(tag, TagEnd::Heading(_)) {
                     self.paragraph.heading = None;
                 }
                 if matches!(tag, TagEnd::Item) {
-                    self.paragraph = Default::default();
+                    self.paragraph = crate::ParagraphStyle {
+                        quote_depth: self.paragraph.quote_depth,
+                        ..Default::default()
+                    };
                 }
                 if tag == TagEnd::Link {
                     self.end_link();
@@ -945,6 +967,7 @@ impl Markdown {
                     self.paragraph_break = true;
                 }
             }
+            Event::Rule => self.thematic_break()?,
             Event::TaskListMarker(checked) => self.set_task(checked)?,
             Event::Text(text) => self.append(&text, self.style.clone()),
             Event::Code(text) => self.append(
@@ -962,6 +985,54 @@ impl Markdown {
             _ => return Err(StyledTextError::Unsupported("inline element")),
         }
         Ok(())
+    }
+
+    pub(super) fn begin_quote(&mut self) -> Result<(), StyledTextError> {
+        if self.paragraph.quote_depth >= crate::ParagraphStyle::MAX_QUOTE_DEPTH {
+            return Err(StyledTextError::Unsupported("quote nesting limit exceeded"));
+        }
+        self.paragraph.quote_depth += 1;
+        self.paragraph_break = true;
+        Ok(())
+    }
+
+    pub(super) fn thematic_break(&mut self) -> Result<(), StyledTextError> {
+        if self.in_table() || self.active_link.is_some() {
+            return Err(StyledTextError::Unsupported("rule inside a cell or link"));
+        }
+        let previous = self.paragraph;
+        self.compact_paragraph(
+            crate::ParagraphStyle {
+                quote_depth: previous.quote_depth,
+                rule: true,
+                ..Default::default()
+            },
+            !self.is_empty(),
+        );
+        self.paragraph = previous;
+        self.paragraph_break = true;
+        Ok(())
+    }
+
+    fn end_code_block(&mut self) {
+        // The parser includes the LF before the closing fence. It is a
+        // delimiter, unlike any earlier blank lines authored inside the block.
+        if let Some(start) = self.code_start.take()
+            && self.text.len() > start
+            && self.text.ends_with('\n')
+        {
+            self.text.pop();
+            let end = self.text.len();
+            if self.paragraphs.last().is_some_and(|p| p.start > end) {
+                self.paragraphs.pop();
+            }
+            if let Some(run) = self.runs.last_mut().filter(|r| r.end > end) {
+                run.end = end;
+                if run.start >= end {
+                    self.runs.pop();
+                }
+            }
+        }
     }
 
     fn begin_list(&mut self, start: Option<u64>) {
@@ -1039,6 +1110,7 @@ impl Markdown {
         self.compact_paragraph(
             crate::ParagraphStyle {
                 list: Some(item),
+                quote_depth: self.paragraph.quote_depth,
                 ..Default::default()
             },
             !self.is_empty(),
@@ -1091,13 +1163,10 @@ impl Markdown {
         if text.is_empty() {
             return;
         }
-        if std::mem::take(&mut self.paragraph_break) && !self.text.is_empty() && !self.after_table {
-            if !self.text.ends_with('\n') {
-                self.text.push('\n');
-            }
-            if !self.text.ends_with("\n\n") {
-                self.text.push('\n');
-            }
+        // A block boundary is one editable separator. Paragraph spacing
+        // belongs to layout, not to empty paragraphs inserted into the text.
+        if std::mem::take(&mut self.paragraph_break) && !self.is_empty() && !self.after_table {
+            self.text.push('\n');
         }
         self.after_table = false;
         let start = self.text.len();
@@ -1341,6 +1410,13 @@ mod tests {
                     })),
                     space_before: crate::ParagraphSpace::from_units(0),
                     space_after: crate::ParagraphSpace::from_units(0),
+                    margin_left: crate::ParagraphSpace::from_units(0),
+                    margin_right: crate::ParagraphSpace::from_units(0),
+                    first_line_indent: crate::TextDistance::from_units(0),
+                    line_height: crate::ParagraphLineHeight::Natural,
+                    background: None,
+                    quote_depth: 0,
+                    rule: false,
                 },
             }
         }
@@ -1374,7 +1450,7 @@ mod tests {
         use crate::ListMarker;
         assert!(
             text.text()
-                .contains("构建示例\n运行测试\n检查输出\n\n完成后记录结果")
+                .contains("构建示例\n运行测试\n检查输出\n完成后记录结果")
         );
         for (content, marker, depth) in [
             ("构建示例", ListMarker::Numbered(3), 1),
@@ -1395,7 +1471,7 @@ mod tests {
     #[test]
     fn markdown_merges_nested_styles_and_preserves_paragraphs() {
         let text = StyledText::from_markdown("**粗体 *italic***\n\n`code` ~~old~~").unwrap();
-        assert_eq!(text.text(), "粗体 italic\n\ncode old");
+        assert_eq!(text.text(), "粗体 italic\ncode old");
         let runs = text.runs();
         assert_eq!(runs.len(), 4);
         let value = |run: &StyledRun| &text.text()[run.start..run.end];

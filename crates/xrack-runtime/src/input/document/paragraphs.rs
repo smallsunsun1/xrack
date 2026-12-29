@@ -69,6 +69,81 @@ impl ParagraphSpace {
     }
 }
 
+/// Signed lengths for hanging indents and spacing, quantized like font sizes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TextDistance(i32);
+
+impl TextDistance {
+    pub fn from_pixels(value: f64) -> Option<Self> {
+        (-512.0..=512.0)
+            .contains(&value)
+            .then(|| Self((value * 64.).round() as i32))
+    }
+
+    pub fn pixels(self) -> f32 {
+        self.0 as f32 / 64.
+    }
+
+    #[doc(hidden)]
+    pub const fn units(self) -> i32 {
+        self.0
+    }
+    #[doc(hidden)]
+    pub const fn from_units(units: i32) -> Self {
+        if units >= -32768 && units <= 32768 {
+            Self(units)
+        } else {
+            Self(0)
+        }
+    }
+}
+
+/// One thousand units per natural line height.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LineScale(u16);
+
+impl LineScale {
+    pub fn new(factor: f64) -> Option<Self> {
+        (0.1..=10.)
+            .contains(&factor)
+            .then(|| Self((factor * 1000.).round() as u16))
+    }
+    pub fn factor(self) -> f32 {
+        f32::from(self.0) / 1000.
+    }
+    #[doc(hidden)]
+    pub const fn units(self) -> u16 {
+        self.0
+    }
+    #[doc(hidden)]
+    pub const fn from_units(units: u16) -> Self {
+        if units >= 100 && units <= 10000 {
+            Self(units)
+        } else {
+            Self(1000)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ParagraphLineHeight {
+    #[default]
+    Natural,
+    Multiple(LineScale),
+    Fixed(InlineFontSize),
+}
+
+impl ParagraphLineHeight {
+    pub fn resolve(self, natural: f32) -> f32 {
+        match self {
+            Self::Natural => natural,
+            Self::Multiple(scale) => natural * scale.factor(),
+            Self::Fixed(size) => size.pixels(),
+        }
+        .max(1.)
+    }
+}
+
 /// None inherits the control's alignment or the ordinary body font.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ParagraphStyle {
@@ -80,6 +155,14 @@ pub struct ParagraphStyle {
     pub cell: Option<super::TableCell>,
     pub space_before: ParagraphSpace,
     pub space_after: ParagraphSpace,
+    pub margin_left: ParagraphSpace,
+    pub margin_right: ParagraphSpace,
+    pub first_line_indent: TextDistance,
+    pub line_height: ParagraphLineHeight,
+    pub background: Option<crate::Color>,
+    pub quote_depth: u8,
+    /// Thematic break on an empty paragraph. Typing into it creates body text.
+    pub rule: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,6 +178,12 @@ pub enum ParagraphFormat {
     Direction(Option<crate::LayoutDirection>),
     SpaceBefore(ParagraphSpace),
     SpaceAfter(ParagraphSpace),
+    MarginLeft(ParagraphSpace),
+    MarginRight(ParagraphSpace),
+    FirstLineIndent(TextDistance),
+    LineHeight(ParagraphLineHeight),
+    Background(Option<crate::Color>),
+    QuoteDepth(u8),
     Heading(Option<HeadingLevel>),
     List(Option<super::ListItem>),
     IndentList,
@@ -113,6 +202,8 @@ impl ParagraphFormat {
 }
 
 impl ParagraphStyle {
+    pub const MAX_QUOTE_DEPTH: u8 = 8;
+
     #[doc(hidden)]
     pub fn resolve_direction(
         text: &str,
@@ -138,14 +229,24 @@ impl ParagraphStyle {
             ParagraphFormat::Direction(value) => self.direction = value,
             ParagraphFormat::SpaceBefore(value) => self.space_before = value,
             ParagraphFormat::SpaceAfter(value) => self.space_after = value,
+            ParagraphFormat::MarginLeft(value) => self.margin_left = value,
+            ParagraphFormat::MarginRight(value) => self.margin_right = value,
+            ParagraphFormat::FirstLineIndent(value) => self.first_line_indent = value,
+            ParagraphFormat::LineHeight(value) => self.line_height = value,
+            ParagraphFormat::Background(value) => self.background = value,
+            ParagraphFormat::QuoteDepth(value) => {
+                self.quote_depth = value.min(Self::MAX_QUOTE_DEPTH)
+            }
             ParagraphFormat::Heading(value) => {
                 self.heading = value;
+                self.rule &= value.is_none();
                 if value.is_some() {
                     self.list = None;
                 }
             }
             ParagraphFormat::List(value) => {
                 self.list = value;
+                self.rule &= value.is_none();
                 if value.is_some() {
                     self.heading = None;
                 }
@@ -179,6 +280,7 @@ impl ParagraphStyle {
     pub(super) fn continuation(self) -> Self {
         Self {
             heading: None,
+            rule: false,
             list: self.list.map(super::ListItem::continuation),
             ..self
         }
@@ -203,6 +305,21 @@ pub(crate) fn paragraph_ranges(text: &str) -> impl Iterator<Item = Range<usize>>
 }
 
 impl StyledText {
+    /// Include both separators so the rule can be inserted between any
+    /// two graphemes without reusing the adjacent paragraph's formatting.
+    pub fn horizontal_rule() -> Self {
+        Self::from_plain_text("\n\n")
+            .with_paragraphs(vec![StyledParagraph {
+                start: 1,
+                end: 1,
+                style: ParagraphStyle {
+                    rule: true,
+                    ..Default::default()
+                },
+            }])
+            .unwrap_or_default()
+    }
+
     /// Resolve an authored direction first, then the paragraph's first
     /// strong character. Neutral and empty paragraphs inherit the fallback.
     pub fn paragraph_direction_at(
@@ -375,7 +492,7 @@ impl StyledText {
         let entries = paragraph_ranges(value.text())
             .filter_map(|line| {
                 let start = line.start;
-                let style = if start < range.start {
+                let mut style = if start < range.start {
                     self.paragraph_style_at(start)
                 } else if start > tail {
                     self.paragraph_style_at(range.end + (start - tail))
@@ -405,6 +522,7 @@ impl StyledText {
                 } else {
                     before.continuation()
                 };
+                style.rule &= line.is_empty();
                 (style != ParagraphStyle::default()).then_some(StyledParagraph {
                     start,
                     end: line.end,

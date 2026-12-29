@@ -41,6 +41,7 @@ impl StyledText {
             let mut out = String::new();
             let mut lists = HtmlLists::default();
             let mut after_table = false;
+            let mut quotes = 0;
             for line in super::paragraph_ranges(&self.text()[range.clone()]) {
                 let line = range.start + line.start..range.start + line.end;
                 let style = self.paragraph_style_at(line.start);
@@ -59,6 +60,21 @@ impl StyledText {
                     continue;
                 }
                 after_table = false;
+                if quotes != style.quote_depth {
+                    lists.close(&mut out, 0);
+                    for _ in style.quote_depth..quotes {
+                        out.push_str("</blockquote>");
+                    }
+                    for _ in quotes..style.quote_depth {
+                        out.push_str("<blockquote>");
+                    }
+                    quotes = style.quote_depth;
+                }
+                if style.rule && line.is_empty() {
+                    lists.close(&mut out, 0);
+                    out.push_str("<hr>");
+                    continue;
+                }
                 let cell = style.cell.filter(|_| complete(line.start));
                 let tag = if let Some(cell) = cell {
                     lists.close(&mut out, 0);
@@ -103,10 +119,31 @@ impl StyledText {
                     });
                 }
                 out.push_str(" style=\"margin:0;white-space:pre-wrap");
-                for (side, space) in [("top", style.space_before), ("bottom", style.space_after)] {
+                for (side, space) in [
+                    ("top", style.space_before),
+                    ("bottom", style.space_after),
+                    ("left", style.margin_left),
+                    ("right", style.margin_right),
+                ] {
                     if space.pixels() > 0. {
                         let _ = write!(out, ";margin-{side}:{}px", space.pixels());
                     }
+                }
+                if style.first_line_indent.pixels() != 0. {
+                    let _ = write!(out, ";text-indent:{}px", style.first_line_indent.pixels());
+                }
+                match style.line_height {
+                    crate::ParagraphLineHeight::Natural => {}
+                    crate::ParagraphLineHeight::Fixed(height) => {
+                        let _ = write!(out, ";line-height:{}px", height.pixels());
+                    }
+                    crate::ParagraphLineHeight::Multiple(scale) => {
+                        let _ = write!(out, ";line-height:{}%", f64::from(scale.units()) / 10.);
+                    }
+                }
+                if let Some(background) = style.background {
+                    out.push_str(";background-color:");
+                    css_color(&mut out, background);
                 }
                 if let Some(alignment) = style.alignment {
                     use crate::TextHorizontalAlignment::*;
@@ -116,6 +153,7 @@ impl StyledText {
                         Right => "right",
                         Start => "start",
                         End => "end",
+                        Justify => "justify",
                     };
                     if matches!(alignment, Start | End) {
                         let _ = write!(out, ";text-align:{name}");
@@ -139,6 +177,9 @@ impl StyledText {
                 }
             }
             lists.close(&mut out, 0);
+            for _ in 0..quotes {
+                out.push_str("</blockquote>");
+            }
             return out;
         }
         let mut out = String::from("<span style=\"white-space:pre-wrap\">");
@@ -248,6 +289,14 @@ fn escape(out: &mut String, value: &str) {
     }
 }
 
+fn css_color(out: &mut String, color: crate::Color) {
+    if color.0 as u8 == 255 {
+        let _ = write!(out, "#{:06x}", color.0 >> 8);
+    } else {
+        let _ = write!(out, "#{:08x}", color.0);
+    }
+}
+
 fn write_span(out: &mut String, value: &str, style: TextStyle) {
     let marks = [
         (style.bold, "<b>", "</b>"),
@@ -278,13 +327,15 @@ fn write_span(out: &mut String, value: &str, style: TextStyle) {
     if has_css {
         out.push_str("<span style=\"");
         if let Some(color) = style.color {
-            let _ = write!(out, "color:#{:06x}", color.0 >> 8);
+            out.push_str("color:");
+            css_color(out, color);
         }
         if let Some(background) = style.background {
             if style.color.is_some() {
                 out.push(';');
             }
-            let _ = write!(out, "background-color:#{:06x}", background.0 >> 8);
+            out.push_str("background-color:");
+            css_color(out, background);
         }
         if let Some(family) = &style.font_family {
             if style.color.is_some() || style.background.is_some() {

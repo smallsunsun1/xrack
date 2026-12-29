@@ -636,6 +636,7 @@ fn annotate_paragraph(run: &mut AccessibleNode, document: Option<&StyledText>, s
         Some(TextHorizontalAlignment::Center) => run.set_text_align(accesskit::TextAlign::Center),
         Some(TextHorizontalAlignment::Left) => run.set_text_align(accesskit::TextAlign::Left),
         Some(TextHorizontalAlignment::Right) => run.set_text_align(accesskit::TextAlign::Right),
+        Some(TextHorizontalAlignment::Justify) => run.set_text_align(accesskit::TextAlign::Justify),
         _ => {}
     }
 }

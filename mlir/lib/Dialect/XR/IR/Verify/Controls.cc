@@ -384,6 +384,14 @@ bool verification::supportsTextQuery(ItemKind kind, llvm::StringRef name) {
       name == "paragraph-direction" ||
       name == "table-row" || name == "table-column" || name == "table-rows" ||
       name == "table-columns" || name == "table-header" ||
+      name == "paragraph-margin-left" ||
+      name == "paragraph-margin-right" ||
+      name == "first-line-indent" ||
+      name == "paragraph-line-height" ||
+      name == "paragraph-line-height-factor" ||
+      name == "quote-depth" ||
+      name == "paragraph-background" ||
+      name == "horizontal-rule" ||
       name == "paragraph-space-before" || name == "paragraph-space-after" ||
       name == "list-depth" || name == "list-marker" || name == "task-checked")
     return styled || kind == ItemKind::TextArea || kind == ItemKind::TextEdit;
@@ -408,6 +416,14 @@ LogicalResult TextQueryOp::verify() {
     return emitOpError("requires a text owner");
   if (inputs.empty()) {
     if (((name == "line-count" || name == "text-length" || name == "heading-level") && isa<IntType>(type)) ||
+        ((name == "paragraph-margin-left" ||
+          name == "paragraph-margin-right" ||
+          name == "first-line-indent" ||
+          name == "paragraph-line-height") && isa<LengthType>(type)) ||
+        ((name == "paragraph-line-height-factor") && isa<FloatType>(type)) ||
+        ((name == "quote-depth") && isa<IntType>(type)) ||
+        ((name == "paragraph-background") && isa<ColorType>(type)) ||
+        ((name == "horizontal-rule") && isa<BoolType>(type)) ||
         (name == "paragraph-alignment" && isa<TextHorizontalAlignmentType>(type)) ||
         (name == "paragraph-direction" && isa<LayoutDirectionType>(type)) ||
         ((name == "paragraph-space-before" || name == "paragraph-space-after") &&

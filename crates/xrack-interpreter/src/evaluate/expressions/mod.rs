@@ -92,6 +92,22 @@ impl Instance {
                         ("paragraph-alignment", []) => {
                             Value::TextHorizontalAlignment(view.paragraph_alignment())
                         }
+                        ("paragraph-margin-left", []) => {
+                            Value::Length(view.paragraph_margin_left())
+                        }
+                        ("paragraph-margin-right", []) => {
+                            Value::Length(view.paragraph_margin_right())
+                        }
+                        ("first-line-indent", []) => Value::Length(view.first_line_indent()),
+                        ("paragraph-line-height", []) => {
+                            Value::Length(view.paragraph_line_height())
+                        }
+                        ("paragraph-line-height-factor", []) => {
+                            Value::Float(view.paragraph_line_height_factor())
+                        }
+                        ("quote-depth", []) => Value::Int(view.quote_depth()),
+                        ("paragraph-background", []) => Value::Color(view.paragraph_background()),
+                        ("horizontal-rule", []) => Value::Bool(view.horizontal_rule()),
                         ("heading-level", []) => Value::Int(view.heading_level()),
                         ("table-row", []) => Value::Int(view.table_row()),
                         ("table-column", []) => Value::Int(view.table_column()),

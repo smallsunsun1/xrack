@@ -34,6 +34,14 @@ pub fn requirements(name: &str) -> Option<Requirements> {
         "hovered-link" => HOVER,
         "link-at" => LINKS,
         "selection-link" => FORMATTING | SELECTION_LINK,
+        "paragraph-margin-left"
+        | "paragraph-margin-right"
+        | "first-line-indent"
+        | "paragraph-line-height"
+        | "paragraph-line-height-factor"
+        | "quote-depth"
+        | "paragraph-background"
+        | "horizontal-rule" => PARAGRAPH,
         "paragraph-direction" => PARAGRAPH | DIRECTION,
         "paragraph-alignment"
         | "table-row"

@@ -92,16 +92,18 @@ impl TableGrid {
                     == unicode_bidi::Direction::Rtl;
                 let align = style.horizontal.at_paragraph(Some(document), range.start);
                 let cell = grid.at(i);
-                let (x, space, extent) = cell.map_or((0., available.width, spans[i]), |c| {
-                    (
-                        c.rect.x + c.padding,
-                        c.rect.width - 2. * c.padding,
-                        c.table_width,
-                    )
-                });
+                let inset = super::paragraph_layout::Insets::at(document, range.start).total();
+                let (x, space, extent) =
+                    cell.map_or((0., available.width, spans[i] + inset), |c| {
+                        (
+                            c.rect.x + c.padding,
+                            c.rect.width - 2. * c.padding,
+                            c.table_width,
+                        )
+                    });
                 width = width.max(extent);
                 let offset = if space.is_finite() {
-                    align.offset((space - spans[i]).max(0.), rtl)
+                    align.offset((space - spans[i] - inset).max(0.), rtl)
                 } else {
                     0.
                 };

@@ -2,7 +2,7 @@
 
 /// Compatibility level expected by the Rust code emitted by xrackc.
 #[doc(hidden)]
-pub const CODEGEN_ABI_VERSION: u32 = 129;
+pub const CODEGEN_ABI_VERSION: u32 = 130;
 
 #[doc(hidden)]
 pub use xrack_syntax::builtins::{
@@ -234,10 +234,10 @@ pub use image_asset::{ImageAsset, ImageIdentity, ImagePixels, LoadedAnimation, L
 pub use input::document::{
     DocumentBlock, DocumentBlockId, DocumentBlockKind, DocumentChange, DocumentError, DocumentMark,
     DocumentModel, DocumentPosition, DocumentSection, DocumentSelection, FontFamilyName,
-    HeadingLevel, INLINE_OBJECT, InlineFontSize, InlineImage, ListItem, ListKind, ListMarker,
-    ParagraphFormat, ParagraphSpace, ParagraphStyle, RichDocument, RichTextFormat,
-    SelectionAttribute, StyledImage, StyledParagraph, TableCell, TableOperation, TableUpdate,
-    TextBaseline, TextDocument,
+    HeadingLevel, INLINE_OBJECT, InlineFontSize, InlineImage, LineScale, ListItem, ListKind,
+    ListMarker, ParagraphFormat, ParagraphLineHeight, ParagraphSpace, ParagraphStyle, RichDocument,
+    RichTextFormat, SelectionAttribute, StyledImage, StyledParagraph, TableCell, TableOperation,
+    TableUpdate, TextBaseline, TextDistance, TextDocument,
 };
 pub use input::gamepad::GamepadEvent;
 pub use input_mask::{InputMask, MaskDelete, MaskEdit};
@@ -1722,6 +1722,7 @@ pub enum TextHorizontalAlignment {
     Left,
     Center,
     Right,
+    Justify,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

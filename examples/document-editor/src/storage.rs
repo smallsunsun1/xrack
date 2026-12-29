@@ -22,7 +22,7 @@ const MAX_PIXELS: u64 = 16 << 20;
 const MAX_IMAGES: usize = 128;
 const MAX_ALT: usize = 4096;
 
-const DOCUMENT_VERSION: u32 = 3;
+const DOCUMENT_VERSION: u32 = 4;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -124,6 +124,22 @@ struct ParagraphEntry {
     space_before: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     space_after: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    margin_left: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    margin_right: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_line_indent: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    line_height_px: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    line_height_scale: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quote_depth: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rule: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    background: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -174,6 +190,7 @@ impl ParagraphEntry {
             Some("center") => Some(Center),
             Some("start") => Some(Start),
             Some("end") => Some(End),
+            Some("justify") => Some(Justify),
             _ => return Err(io::Error::other("Unknown paragraph alignment")),
         };
         let heading = self
@@ -207,6 +224,27 @@ impl ParagraphEntry {
             }),
             space_before: space(self.space_before)?,
             space_after: space(self.space_after)?,
+            margin_left: space(self.margin_left)?,
+            margin_right: space(self.margin_right)?,
+            first_line_indent: xrack::TextDistance::from_pixels(
+                self.first_line_indent.unwrap_or_default(),
+            )
+            .ok_or_else(|| io::Error::other("Invalid first line indent"))?,
+            quote_depth: self.quote_depth.unwrap_or(0),
+            background: self.background.map(xrack::Color),
+            rule: self.rule.unwrap_or(false),
+            line_height: match (self.line_height_px, self.line_height_scale) {
+                (None, None) => xrack::ParagraphLineHeight::Natural,
+                (Some(px), None) => xrack::ParagraphLineHeight::Fixed(
+                    xrack::InlineFontSize::from_pixels(px)
+                        .ok_or_else(|| io::Error::other("Invalid line height"))?,
+                ),
+                (None, Some(factor)) => xrack::ParagraphLineHeight::Multiple(
+                    xrack::LineScale::new(factor)
+                        .ok_or_else(|| io::Error::other("Invalid line height factor"))?,
+                ),
+                _ => return Err(io::Error::other("Multiple line heights")),
+            },
         })
     }
     fn encode(value: xrack::ParagraphStyle) -> Self {
@@ -218,6 +256,7 @@ impl ParagraphEntry {
                 Center => "center",
                 Start => "start",
                 End => "end",
+                Justify => "justify",
             }
             .into()
         });
@@ -236,6 +275,25 @@ impl ParagraphEntry {
                 columns: c.columns,
                 header: c.header,
             }),
+            margin_left: (value.margin_left.pixels() > 0.)
+                .then(|| value.margin_left.pixels().into()),
+            margin_right: (value.margin_right.pixels() > 0.)
+                .then(|| value.margin_right.pixels().into()),
+            first_line_indent: (value.first_line_indent.pixels() != 0.)
+                .then(|| value.first_line_indent.pixels().into()),
+            quote_depth: (value.quote_depth > 0).then_some(value.quote_depth),
+            rule: value.rule.then_some(true),
+            background: value.background.map(|c| c.0),
+            line_height_px: match value.line_height {
+                xrack::ParagraphLineHeight::Fixed(px) => Some(px.pixels().into()),
+                _ => None,
+            },
+            line_height_scale: match value.line_height {
+                xrack::ParagraphLineHeight::Multiple(factor) => {
+                    Some(f64::from(factor.units()) / 1000.)
+                }
+                _ => None,
+            },
             space_before: (value.space_before.pixels() > 0.)
                 .then(|| value.space_before.pixels().into()),
             space_after: (value.space_after.pixels() > 0.)
@@ -773,7 +831,7 @@ mod tests {
         let mut broken = data.clone();
         broken["blocks"][1]["asset"] = 1.into();
         assert!(decode_document(&broken.to_string()).is_err());
-        for invalid in [0, 1, 2, 4] {
+        for invalid in [0, 1, 2, 3, 5] {
             let mut wrong = data.clone();
             wrong["version"] = invalid.into();
             assert!(decode_document(&wrong.to_string()).is_err());
@@ -797,7 +855,7 @@ mod tests {
         assert_eq!(read(&file).unwrap().styled_text().unwrap(), text);
         let data: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
-        assert_eq!(data["version"], 3);
+        assert_eq!(data["version"], DOCUMENT_VERSION);
         assert_eq!(data["blocks"][1]["style"]["cell"]["header"], true);
         for (key, n) in [("row", 3), ("column", 1), ("columns", 0), ("rows", 32)] {
             let mut broken = data.clone();
@@ -830,7 +888,7 @@ mod tests {
         let serialized = fs::read_to_string(&path).unwrap();
         assert!(!serialized.contains("map.png"));
         let file: serde_json::Value = serde_json::from_str(&serialized).unwrap();
-        assert_eq!(file["version"], 3);
+        assert_eq!(file["version"], DOCUMENT_VERSION);
         assert_eq!(file["assets"].as_array().unwrap().len(), 1);
         assert_eq!(file["blocks"][1]["inline_images"][0]["asset"], 0);
         assert_eq!(read(&path).unwrap().styled_text().unwrap(), text);
@@ -1069,7 +1127,7 @@ mod tests {
         );
         fs::write(
             &path,
-            r#"{"version":3,"assets":[],"blocks":[{"kind":"paragraph","text":"北","runs":[],"links":[[0,1,"a"]]}]}"#,
+            r#"{"version":4,"assets":[],"blocks":[{"kind":"paragraph","text":"北","runs":[],"links":[[0,1,"a"]]}]}"#,
         )
         .unwrap();
         assert!(read(&path).is_err());

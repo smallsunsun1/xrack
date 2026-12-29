@@ -266,6 +266,66 @@ pub(crate) const RICH_TEXT_EDITING: &[BuiltinSignature] = &[
         "Set 0px through 512px of space after each selected paragraph. Wrapped lines keep their natural height."
     ),
     method!(
+        "set-paragraph-margin-left",
+        ["space: length"],
+        None,
+        "Set the physical left margin on selected paragraphs, from 0px to 512px."
+    ),
+    method!(
+        "set-paragraph-margin-right",
+        ["space: length"],
+        None,
+        "Set the physical right margin on selected paragraphs, from 0px to 512px."
+    ),
+    method!(
+        "set-first-line-indent",
+        ["distance: length"],
+        None,
+        "Indent the first visual line on the leading side. A negative value uses space in its margin."
+    ),
+    method!(
+        "set-paragraph-line-height",
+        ["height: length"],
+        None,
+        "Set a fixed line height in logical pixels. Inline pictures still fit."
+    ),
+    method!(
+        "set-paragraph-line-height-factor",
+        ["factor: float"],
+        None,
+        "Scale natural line height by a factor from 0.1 to 10."
+    ),
+    method!(
+        "reset-paragraph-line-height",
+        [],
+        None,
+        "Restore the natural line height derived from the fonts and images."
+    ),
+    method!(
+        "set-quote-depth",
+        ["depth: int"],
+        None,
+        "Set the quotation depth from 0 to 8 on selected paragraphs. Zero clears quotation formatting."
+    ),
+    method!(
+        "set-paragraph-background",
+        ["color: color"],
+        None,
+        "Set the background of each selected paragraph, including wrapped lines."
+    ),
+    method!(
+        "reset-paragraph-background",
+        [],
+        None,
+        "Remove the paragraph background without changing inline highlights."
+    ),
+    method!(
+        "insert-horizontal-rule",
+        [],
+        None,
+        "Insert an editable thematic break and continue on a new line."
+    ),
+    method!(
         "insert-table-row",
         [],
         None,

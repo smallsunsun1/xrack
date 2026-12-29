@@ -426,7 +426,7 @@ pub fn decode(ty: &Type, spelling: &str) -> Result<Literal, String> {
         Type::MouseSelectionMode => enumeration!(MouseSelectionMode,
             "characters" => Characters, "words" => Words, "caret" => Caret),
         Type::TextHorizontalAlignment => enumeration!(TextHorizontalAlignment,
-            "start" => Start, "end" => End, "left" => Left, "center" => Center, "right" => Right),
+            "start" => Start, "end" => End, "left" => Left, "center" => Center, "right" => Right, "justify" => Justify),
         Type::TextVerticalAlignment => enumeration!(TextVerticalAlignment,
             "top" => Top, "center" => Center, "bottom" => Bottom),
         Type::TextOverflow => enumeration!(TextOverflow, "clip" => Clip, "elide" => Elide),

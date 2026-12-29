@@ -68,6 +68,35 @@ impl TextSystem {
     }
 }
 
+/// Paint paragraph decorations before any inline backgrounds or selection.
+pub(crate) fn draw_band(
+    canvas: &mut Canvas<WGPURenderer>,
+    band: xrack_layout::ParagraphBand,
+    origin: Point,
+    mut tint: xrack_painter::Color,
+) {
+    let mut fill = |rect: xrack_layout::Rect, ink| {
+        let mut path = Path::new();
+        path.rect(
+            origin.x + rect.x,
+            origin.y + rect.y,
+            rect.width,
+            rect.height,
+        );
+        canvas.fill_path(&path, &Paint::color(ink));
+    };
+    if let Some(background) = band.background {
+        fill(band.bounds, color(background));
+    }
+    tint.a *= 0.48;
+    for rail in band.rails() {
+        fill(rail, tint);
+    }
+    if let Some(line) = band.separator() {
+        fill(line, tint);
+    }
+}
+
 /// The grid is below inline highlights, glyphs and selection. Use the same
 /// theme tint on editable surfaces and labels, including dark themes.
 pub(crate) fn draw_cell(
@@ -561,7 +590,14 @@ impl LayoutCache {
             return Some(cached.plan.clone());
         }
 
-        if document.has_typography() {
+        if document.has_typography()
+            || matches!(
+                node.properties.get("horizontal-alignment"),
+                Some(Value::TextHorizontalAlignment(
+                    TextHorizontalAlignment::Justify
+                ))
+            )
+        {
             // The fixed paint slots are keyed only by bold, italic and
             // monospace. A named family or script must not reuse them.
             let mut paints = HashMap::new();
@@ -1494,6 +1530,17 @@ pub(crate) fn draw(
     };
     // Backgrounds precede all glyphs so the next run's rectangle cannot
     // obscure an italic overhang. Selection remains on top of the highlight.
+    for &band in plan.fragments.paragraph_bands() {
+        draw_band(
+            canvas,
+            band,
+            Point {
+                x: bounds.x,
+                y: bounds.y,
+            },
+            color(tint),
+        );
+    }
     for (mut cell, header) in plan.fragments.table_cells() {
         if prepared_clip.is_some_and(|(start, end)| cell.y + cell.height < start || cell.y > end) {
             continue;

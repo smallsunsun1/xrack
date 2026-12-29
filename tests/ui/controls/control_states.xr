@@ -255,6 +255,28 @@ export component FormattedEditorDemo inherits Window {
     out property <int> level <- field.heading-level;
     out property <length> before-space <- field.paragraph-space-before;
     out property <length> after-space <- field.paragraph-space-after;
+    out property <length> left-space <- field.paragraph-margin-left;
+    out property <length> right-space <- field.paragraph-margin-right;
+    out property <length> line-inset <- field.first-line-indent;
+    out property <length> fixed-height <- field.paragraph-line-height;
+    out property <float> line-factor <- field.paragraph-line-height-factor;
+    out property <int> quotation <- field.quote-depth;
+    out property <color> paragraph-tint <- field.paragraph-background;
+    out property <bool> on-rule <- field.horizontal-rule;
+    out property <styled-text> quoted: @markdown("> **River**\n\n---\n\n[map](#go)");
+    public function inset() {
+        field.set-paragraph-margin-left(26px);
+        field.set-paragraph-margin-right(10px);
+        field.set-first-line-indent(-8px);
+        field.set-paragraph-alignment(TextHorizontalAlignment.justify);
+    }
+    public function fixed() { field.set-paragraph-line-height(33px); }
+    public function multiply-height() { field.set-paragraph-line-height-factor(1.5); }
+    public function natural-height() { field.reset-paragraph-line-height(); }
+    public function quote() { field.set-quote-depth(2); }
+    public function shade() { field.set-paragraph-background(#baddea); }
+    public function unshade() { field.reset-paragraph-background(); }
+    public function separator() { field.insert-horizontal-rule(); }
     out property <int> mirror-level <- mirror.heading-level;
     out property <string> target-link <- field.selection-link;
     out property <string> selected-face <- field.selection-font-family;

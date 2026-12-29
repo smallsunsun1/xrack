@@ -577,6 +577,26 @@ LogicalResult TextCommandOp::verify() {
   if (method == "insert-text" && args.size() == 2 &&
       isa<IntType>(args[0].getType()) && isa<StringType>(args[1].getType()))
     return success();
+  if ((method == "set-paragraph-margin-left" ||
+       method == "set-paragraph-margin-right" ||
+       method == "set-first-line-indent" ||
+       method == "set-paragraph-line-height") &&
+      args.size() == 1 && isa<LengthType>(args[0].getType()))
+    return success();
+  if ((method == "set-paragraph-line-height-factor") &&
+      args.size() == 1 && isa<FloatType>(args[0].getType()))
+    return success();
+  if ((method == "reset-paragraph-line-height" ||
+       method == "reset-paragraph-background" ||
+       method == "insert-horizontal-rule") &&
+      args.empty())
+    return success();
+  if ((method == "set-quote-depth") &&
+      args.size() == 1 && isa<IntType>(args[0].getType()))
+    return success();
+  if ((method == "set-paragraph-background") &&
+      args.size() == 1 && isa<ColorType>(args[0].getType()))
+    return success();
   if ((method == "set-heading-level" || method == "set-numbered-list") && args.size() == 1 &&
       isa<IntType>(args[0].getType()))
     return success();

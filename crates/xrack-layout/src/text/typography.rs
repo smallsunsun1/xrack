@@ -69,7 +69,23 @@ impl InlineLineMetrics {
             line.above = line.above.max(required.above);
             line.below = line.below.max(required.below);
         }
-        line
+        let height = document
+            .paragraph_style_at(range.start)
+            .line_height
+            .resolve(line.height());
+        // Split leading on both sides of the common baseline. Inline
+        // objects must still fit when the requested line height is small.
+        let object_height = document
+            .images_in(range.clone())
+            .iter()
+            .map(|i| i.image.height())
+            .fold(0., f32::max);
+        let height = height.max(object_height);
+        let above = (line.above + (height - line.height()) * 0.5).clamp(object_height, height);
+        Self {
+            above,
+            below: height - above,
+        }
     }
 }
 
@@ -104,6 +120,112 @@ mod tests {
 
     fn near(a: f32, b: f32) {
         assert!((a - b).abs() < 0.005, "{a} vs {b}")
+    }
+
+    fn formatted_plan(
+        html: &str,
+        width: f32,
+        wrap: TextWrap,
+    ) -> (StyledText, crate::TextAreaLayout, crate::StyledTextLayout) {
+        let doc = StyledText::from_html(html).unwrap();
+        let mut field = Node::new("TextArea", None);
+        field.set_editable_styled_text(doc.clone());
+        field.set_property("wrap", wrap.into());
+        field.set_property("padding", xrack_runtime::Length(0.).into());
+        let editor = Cells.measure_editor(
+            &field,
+            EditorMeasure {
+                value: doc.text(),
+                styles: Some(&doc),
+                bounds: Rect::new(0., 0., width, 1000.),
+                direction: None,
+                caret: None,
+                drag_scroll: None,
+                completion: None,
+            },
+        );
+        let mut label = Node::new("StyledText", None);
+        label.set_property("text", doc.clone().into());
+        label.set_property("wrap", wrap.into());
+        let label = Cells
+            .layout_styled_text(&label, Size::new(width, 1000.))
+            .unwrap();
+        (doc, editor, label)
+    }
+
+    #[test]
+    fn paragraph_insets_line_height_decorations_and_caret_share_one_plan() {
+        let html = "<blockquote><p style='margin-left:6px;margin-right:4px;text-indent:12px;line-height:150%;background-color:red'>abcdefghi</p></blockquote><hr><p style='line-height:24px'>End</p>";
+        let (doc, editor, label) = formatted_plan(html, 60., TextWrap::CharWrap);
+        assert_eq!(doc.text(), "abcdefghi\n\nEnd");
+        assert_eq!(editor.lines.as_ref(), &[0..4, 4..9, 10..10, 11..14]);
+        near(editor.line_offset(0), 36.);
+        near(editor.line_offset(1), 24.);
+        near(editor.line_height_at(0), 21.);
+        near(editor.line_top(2), 42.);
+        near(editor.line_height_at(3), 24.);
+        near(editor.content_height(), 80.);
+        near(label.metrics.height, editor.content_height());
+        let bands = label.fragments.paragraph_bands();
+        assert_eq!(bands.len(), 3);
+        assert_eq!(bands[0].rails().count(), 1);
+        assert!(bands[2].separator().is_some());
+        assert_eq!(bands[1].background, Some(xrack_runtime::Color(0xff0000ff)));
+        for (i, band) in bands.iter().enumerate() {
+            assert_eq!(Some(*band), editor.paragraph_band(&doc, i));
+        }
+        for (i, r) in editor.lines.iter().enumerate() {
+            if r.is_empty() {
+                continue;
+            }
+            let f = label
+                .fragments
+                .iter()
+                .find(|f| {
+                    f.source_span()
+                        .0
+                        .is_some_and(|range| range.start == r.start)
+                })
+                .unwrap();
+            near(f.bounds.x, editor.line_offset(i));
+            near(f.bounds.y, editor.line_top(i));
+        }
+    }
+
+    #[test]
+    fn paragraph_justification_keeps_hit_selection_and_final_line_in_sync() {
+        for text in ["aa bb cc dd", "中文排版测试文段"] {
+            let html = format!("<p align='justify'>{text}</p>");
+            let (doc, editor, mut label) = formatted_plan(&html, 32., TextWrap::CharWrap);
+            let first = editor.visual_line(0).unwrap();
+            near(first.width(), 31.);
+            assert!(editor.visual_line(1).unwrap().width() < 31.);
+            for cell in first.graphemes() {
+                let hit = editor.hit(
+                    doc.text(),
+                    Point {
+                        x: cell.leading + 0.1,
+                        y: 5.,
+                    },
+                    Point::default(),
+                    |_| 0.,
+                );
+                assert_eq!(hit.offset, cell.bytes.start);
+            }
+            near(first.selection_spans(0..editor.lines[0].end)[0].end, 31.);
+            let last = label
+                .fragments
+                .iter()
+                .take_while(|f| f.bounds.y == 0.)
+                .last()
+                .unwrap();
+            near(last.bounds.x + last.bounds.width, 32.);
+            label.shape_selection(&doc, |s, _| {
+                crate::VisualTextLine::new(s, s.char_indices().map(|(at, _)| (at, 5.)))
+            });
+            let hit = label.selection_hit(Point { x: 31.9, y: 2. }).unwrap();
+            assert_eq!(hit.offset, editor.lines[0].end);
+        }
     }
 
     #[test]

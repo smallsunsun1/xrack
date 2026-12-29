@@ -83,6 +83,30 @@ fn paragraph_data(p: &StyledParagraph) -> TokenStream {
         let name = format_ident!("{value:?}");
         quote!(::xrack_runtime::LayoutDirection::#name)
     });
+    let left = style.margin_left.units();
+    let right = style.margin_right.units();
+    let indent = style.first_line_indent.units();
+    let quote_depth = style.quote_depth;
+    let rule = style.rule;
+    let background = optional(
+        style.background,
+        |Color(rgba)| quote!(::xrack_runtime::Color(#rgba)),
+    );
+    use xrack_runtime::ParagraphLineHeight;
+    let line_height = match style.line_height {
+        ParagraphLineHeight::Natural => quote!(::xrack_runtime::ParagraphLineHeight::Natural),
+        ParagraphLineHeight::Multiple(scale) => {
+            let units = scale.units();
+            quote!(::xrack_runtime::ParagraphLineHeight::Multiple(::xrack_runtime::LineScale::from_units(#units)))
+        }
+        ParagraphLineHeight::Fixed(size) => {
+            let units = size.units();
+            quote!(match ::xrack_runtime::InlineFontSize::from_units(#units) {
+                ::core::option::Option::Some(size) => ::xrack_runtime::ParagraphLineHeight::Fixed(size),
+                ::core::option::Option::None => ::xrack_runtime::ParagraphLineHeight::Natural,
+            })
+        }
+    };
     let before = style.space_before.units();
     let after = style.space_after.units();
     let cell = optional(style.cell, |cell| {
@@ -105,6 +129,10 @@ fn paragraph_data(p: &StyledParagraph) -> TokenStream {
                 list: #list, cell: #cell,
                 space_before: ::xrack_runtime::ParagraphSpace::from_units(#before),
                 space_after: ::xrack_runtime::ParagraphSpace::from_units(#after),
+                margin_left: ::xrack_runtime::ParagraphSpace::from_units(#left),
+                margin_right: ::xrack_runtime::ParagraphSpace::from_units(#right),
+                first_line_indent: ::xrack_runtime::TextDistance::from_units(#indent),
+                quote_depth: #quote_depth, rule: #rule, line_height: #line_height, background: #background,
             },
         }
     }

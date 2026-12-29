@@ -760,6 +760,13 @@ impl<'a> Scope<'a> {
                 "set-font-family" | "set-link" => &[Type::String],
                 "set-paragraph-alignment" => &[Type::TextHorizontalAlignment],
                 "set-paragraph-direction" => &[Type::LayoutDirection],
+                "set-paragraph-margin-left"
+                | "set-paragraph-margin-right"
+                | "set-first-line-indent"
+                | "set-paragraph-line-height" => &[Type::Length],
+                "set-paragraph-line-height-factor" => &[Type::Float],
+                "set-quote-depth" => &[Type::Int],
+                "set-paragraph-background" => &[Type::Color],
                 "set-heading-level" | "set-numbered-list" => &[Type::Int],
                 "set-selection-offsets" | "edit-cell" | "remove-text" => &[Type::Int, Type::Int],
                 "replace-text" => &[Type::Int, Type::Int, Type::String],

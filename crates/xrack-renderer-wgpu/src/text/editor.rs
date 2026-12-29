@@ -95,6 +95,8 @@ impl StyledEditor<'_> {
                 let first = i;
                 i += 1;
                 while i < end
+                    && !visual.expanded_at(cells[i].bytes.start)
+                    && !visual.expanded_at(cells[i - 1].bytes.start)
                     && cells[i].rtl == cells[i - 1].rtl
                     && (cells[i].leading - cells[i - 1].trailing).abs() < 0.01
                 {

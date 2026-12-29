@@ -21,7 +21,7 @@ fn markdown_and_html_import_preserve_structure_links_emphasis_and_alt_text() {
     else {
         panic!("unexpected {parts:?}")
     };
-    assert_eq!(before.text(), "北风\n\nfirst and under");
+    assert_eq!(before.text(), "北风\nfirst and under");
     assert!(
         before
             .runs()
@@ -814,7 +814,20 @@ fn typography_strict_font_inputs_do_not_resolve_resources_or_keep_partial_styles
         let html = format!("<span style=\"color:#ffeedd;{css}\">X</span>");
         assert!(StyledText::from_html(&html).is_err(), "{html}");
         assert!(StyledText::from_clipboard_html("X", &html).is_none());
-        assert_eq!(StyledText::html_or_plain(&html).text(), html);
+        let preview = StyledText::html_or_plain(&html);
+        if css.starts_with("vertical-align:") {
+            assert_eq!(preview.text(), "X");
+            assert_eq!(
+                preview.runs()[0].style.color,
+                Some(crate::Color(0xffeeddff))
+            );
+            assert_eq!(
+                preview.runs()[0].style.baseline,
+                crate::TextBaseline::Normal
+            );
+        } else {
+            assert_eq!(preview.text(), html);
+        }
     }
     let long = "a".repeat(257);
     assert!(FontFamilyName::new(&long).is_none());
@@ -891,7 +904,7 @@ fn typography_document_and_preedit_preserve_directed_selection_links_and_typing(
 #[test]
 fn paragraph_formats_round_trip_headings_empty_lines_and_links_without_changing_text() {
     use crate::TextHorizontalAlignment::*;
-    let html = r##"<h2 align="right">北<span style="font-size:18px">风</span></h2><p style="text-align:center"><a href="#map">South</a></p>"##;
+    let html = r##"<h2 align="right">北<span style="font-size:18px">风</span></h2><p></p><p style="text-align:center"><a href="#map">South</a></p>"##;
     let value = StyledText::from_html(html).unwrap();
     assert_eq!(value.text(), "北风\n\nSouth");
     assert_eq!(value.paragraphs().len(), 2);

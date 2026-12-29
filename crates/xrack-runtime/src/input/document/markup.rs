@@ -2,6 +2,7 @@
 //! into text and style annotations. No browser, scripts or automatic resource
 //! loading are involved. The application owns the image resolver.
 use super::super::styled_text::Markdown;
+use super::css;
 use super::{DocumentBlockKind, DocumentError, ImageAsset, RichDocument, StyledText, TextStyle};
 use html5gum::{StartTag, Token, Tokenizer};
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
@@ -20,7 +21,7 @@ impl RichDocument {
         source: &str,
         resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
     ) -> Result<Self> {
-        Import::parse_markdown(source, false)?.finish(resolve)
+        Import::parse_markdown(source, false, false)?.finish(resolve)
     }
     /// Import an HTML document or fragment using the same block model and
     /// resource policy as Markdown. Unsupported markup fails explicitly.
@@ -35,9 +36,10 @@ impl RichDocument {
 }
 
 impl Import {
-    fn parse_markdown(source: &str, inline: bool) -> Result<Self> {
+    fn parse_markdown(source: &str, inline: bool, preview: bool) -> Result<Self> {
         let mut importer = Import {
             inline,
+            preview,
             ..Default::default()
         };
         let mut events = Parser::new_ext(source, Markdown::options());
@@ -114,19 +116,28 @@ impl StyledText {
         source: &str,
         resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
     ) -> Result<Self> {
-        Import::parse_markdown(source, true)?.finish_inline(resolve)
+        Import::parse_markdown(source, true, false)?.finish_inline(resolve)
     }
     /// A binding may be evaluated while the user is still typing markup.
-    /// Keep the entire input visible on error, with no partial annotations.
+    /// Ignore unsupported decorations locally. Never open external resources.
     pub fn html_or_plain(source: &str) -> Self {
-        Self::from_html(source).unwrap_or_else(|_| Self::from_plain_text(source))
+        let mut importer = Import {
+            preview: true,
+            ..Default::default()
+        };
+        importer
+            .html(source)
+            .and_then(|_| importer.pending_text())
+            .map(|v| v.text)
+            .unwrap_or_else(|_| Self::from_plain_text(source))
     }
 
     /// Runtime Markdown uses the document importer's link and nesting policy.
     /// Resolving image bytes always requires an explicit host decision.
     pub fn markdown_or_plain(source: &str) -> Self {
-        RichDocument::from_markdown_with_images(source, reject_image)
-            .and_then(|doc| doc.styled_text())
+        Import::parse_markdown(source, false, true)
+            .and_then(Import::pending_text)
+            .map(|v| v.text)
             .unwrap_or_else(|_| Self::from_plain_text(source))
     }
 
@@ -243,6 +254,8 @@ struct Import {
     tags: Vec<Frame>,
     pending_space: bool,
     compact_block: bool,
+    preview: bool,
+    sheet: css::StyleSheet,
 }
 
 struct PendingText {
@@ -400,11 +413,20 @@ impl Import {
             self.blocks.push(Pending::Text(text));
         }
         self.pending_space = false;
+        self.compact_block = false;
     }
 
     fn image(&mut self, source: String, alt: String, size: [Option<f64>; 2]) -> Result<()> {
         if source.trim().is_empty() || source.contains(char::is_control) {
             return Err(Markup("invalid image source"));
+        }
+        if self.preview {
+            if !crate::InlineImage::valid_alt(&alt) {
+                return Err(Markup("invalid image description"));
+            }
+            self.space();
+            self.text.append(&alt, self.text.style.clone());
+            return Ok(());
         }
         if self.inline {
             if !crate::InlineImage::valid_alt(&alt) {
@@ -491,8 +513,33 @@ impl Import {
 
     fn tokens(&mut self, markup: &str, mode: HtmlMode) -> Result<()> {
         let mut paragraph_gap = false;
+        let mut declarations: Option<String> = None;
         for token in Tokenizer::new(markup) {
             match token.map_err(|_| Markup("HTML tokenizer failed"))? {
+                Token::String(data) if declarations.is_some() => {
+                    if let Some(body) = declarations.as_mut() {
+                        if body.len().saturating_add(data.value.len()) > 65536 {
+                            return Err(Markup("stylesheet too large"));
+                        }
+                        body.push_str(string(&data.value)?);
+                    }
+                }
+                Token::EndTag(tag) if tag.name == b"style" && declarations.is_some() => {
+                    self.sheet
+                        .extend(&declarations.take().unwrap_or_default())?;
+                }
+                _ if declarations.is_some() => return Err(Markup("invalid stylesheet")),
+                Token::StartTag(tag)
+                    if tag.name == b"style"
+                        && mode == HtmlMode::Document
+                        && !tag.self_closing
+                        && tag.attributes.is_empty()
+                        && self.tags.last().is_some_and(|t| t.name == "head")
+                        && self.blocks.is_empty()
+                        && self.text.is_empty() =>
+                {
+                    declarations = Some(String::new());
+                }
                 // Qt's selection starts inside a paragraph and can end
                 // inside another. Accept only a matched separator pair.
                 Token::String(value)
@@ -535,6 +582,9 @@ impl Import {
                         && d.system_identifier.is_none() => {}
                 _ => return Err(Markup("invalid HTML or unsupported declaration")),
             }
+        }
+        if declarations.is_some() {
+            return Err(Markup("unclosed stylesheet"));
         }
         if paragraph_gap {
             return Err(Markup("incomplete paragraph boundary"));
@@ -609,6 +659,8 @@ impl Import {
                 "alt" | "src" | "width" | "height" => name == "img",
                 "style" => {
                     name == "span"
+                        || name == "pre"
+                        || name == "blockquote"
                         || paragraph_element(name)
                         || matches!(name, "table" | "td" | "th")
                         || matches!(name, "li" | "ul" | "ol")
@@ -635,6 +687,12 @@ impl Import {
         }
         match name {
             "meta" if attr(&tag, b"charset")?.is_some_and(|c| c.eq_ignore_ascii_case("utf-8")) => {
+                return Ok(());
+            }
+            "hr" => {
+                self.pending_space = false;
+                self.text.thematic_break()?;
+                self.compact_block = true;
                 return Ok(());
             }
             "br" => {
@@ -668,32 +726,40 @@ impl Import {
         } else {
             self.space();
         }
+        let declarations = self.sheet.resolve(
+            name,
+            attr(&tag, b"class")?.unwrap_or(""),
+            attr(&tag, b"id")?.unwrap_or(""),
+            attr(&tag, b"style")?.unwrap_or(""),
+        )?;
         let previous = self.text.style.clone();
         let paragraph = self.text.paragraph;
         let mut preserve_spaces =
             name == "pre" || self.tags.last().is_some_and(|f| f.preserve_spaces);
-        if paragraph_element(name) {
-            let block = paragraph_tag(&tag, paragraph)?;
+        if paragraph_element(name) || name == "blockquote" || name == "pre" {
+            let block = paragraph_tag(&tag, paragraph, &declarations, self.preview)?;
             preserve_spaces |= block.preserve;
             if self.text.in_cell() {
                 self.text.cell_paragraph(block.style)?;
                 self.text.paragraph = block.style;
-            } else if block.compact {
+            } else if !matches!(name, "div" | "blockquote") || (name == "div" && block.compact) {
                 self.text
                     .compact_paragraph(block.style, self.compact_block || !self.text.is_empty());
             } else {
                 self.text.paragraph = block.style;
             }
             if !self.text.in_cell() {
-                self.compact_block = block.compact;
+                self.compact_block =
+                    !matches!(name, "div" | "blockquote") || (name == "div" && block.compact);
             }
         }
         match name {
             "html" | "head" | "body" | "title" | "p" | "div" | "article" | "section" | "main"
-            | "figure" | "figcaption" | "blockquote" => {}
+            | "figure" | "figcaption" => {}
+            "blockquote" => self.text.begin_quote()?,
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {}
             "table" => {
-                let block = paragraph_tag(&tag, paragraph)?;
+                let block = paragraph_tag(&tag, paragraph, &declarations, self.preview)?;
                 self.text.begin_table(Vec::new())?;
                 self.text.paragraph = block.style;
                 self.pending_space = false;
@@ -702,7 +768,7 @@ impl Import {
             "thead" | "tbody" | "tfoot" => {}
             "tr" => self.text.table_row(header)?,
             "th" | "td" => {
-                let block = paragraph_tag(&tag, paragraph)?;
+                let block = paragraph_tag(&tag, paragraph, &declarations, self.preview)?;
                 self.text.table_cell(block.style, name == "th")?;
                 self.text.paragraph = block.style;
                 preserve_spaces |= block.preserve;
@@ -714,16 +780,7 @@ impl Import {
             "sub" => self.text.style.baseline = crate::TextBaseline::Subscript,
             "sup" => self.text.style.baseline = crate::TextBaseline::Superscript,
             "code" | "kbd" | "pre" => self.text.style.monospace = true,
-            "span" => {
-                if let Some(css) = attr(&tag, b"style")? {
-                    inline_style(
-                        &mut self.text.style,
-                        css,
-                        &mut preserve_spaces,
-                        self.text.paragraph.heading,
-                    )?;
-                }
-            }
+            "span" => {}
             "a" => {
                 let href = attr(&tag, b"href")?.ok_or(Markup("missing link destination"))?;
                 self.check_link(href)?;
@@ -741,7 +798,7 @@ impl Import {
                     None
                 };
                 self.text.push_event(Event::Start(Tag::List(start)))?;
-                let list = paragraph_tag(&tag, paragraph)?;
+                let list = paragraph_tag(&tag, paragraph, &declarations, self.preview)?;
                 self.text.paragraph.direction = list.style.direction;
                 self.text.paragraph.alignment = list.style.alignment;
                 if let Some(depth) = list.list_depth {
@@ -762,7 +819,7 @@ impl Import {
                     alignment: paragraph.alignment,
                     ..self.text.paragraph
                 };
-                let block = paragraph_tag(&tag, inherited)?;
+                let block = paragraph_tag(&tag, inherited, &declarations, self.preview)?;
                 preserve_spaces |= block.preserve;
                 self.text.update_current_paragraph(block.style);
                 if let Some(class) = attr(&tag, b"class")? {
@@ -774,6 +831,18 @@ impl Import {
                 }
             }
             _ => return Err(Markup("unsupported HTML element")),
+        }
+        if !declarations.is_empty() {
+            let block =
+                is_paragraph(name) || matches!(name, "li" | "ol" | "ul" | "td" | "th" | "table");
+            inline_style(
+                &mut self.text.style,
+                &declarations,
+                &mut preserve_spaces,
+                self.text.paragraph.heading,
+                block,
+                self.preview,
+            )?;
         }
         self.tags.push(Frame {
             name: name.to_owned(),
@@ -870,6 +939,7 @@ fn parse_alignment(value: &str) -> Result<crate::TextHorizontalAlignment> {
         "right" => Right,
         "start" => Start,
         "end" => End,
+        "justify" => Justify,
         _ => return Err(Markup("unsupported paragraph alignment")),
     })
 }
@@ -893,7 +963,12 @@ struct ParagraphTag {
 
 /// Keep vertical margins in logical pixels and validate the other numeric
 /// hints in a Qt clipboard without evaluating CSS.
-fn paragraph_tag(tag: &StartTag<()>, inherited: crate::ParagraphStyle) -> Result<ParagraphTag> {
+fn paragraph_tag(
+    tag: &StartTag<()>,
+    inherited: crate::ParagraphStyle,
+    style: &str,
+    preview: bool,
+) -> Result<ParagraphTag> {
     let name = string(&tag.name)?;
     let mut result = ParagraphTag {
         style: inherited,
@@ -908,7 +983,6 @@ fn paragraph_tag(tag: &StartTag<()>, inherited: crate::ParagraphStyle) -> Result
     if let Some(direction) = attr(tag, b"dir")? {
         result.style.direction = parse_direction(direction)?;
     }
-    let style = attr(tag, b"style")?.unwrap_or_default();
     for part in style
         .split(';')
         .map(str::trim)
@@ -923,26 +997,28 @@ fn paragraph_tag(tag: &StartTag<()>, inherited: crate::ParagraphStyle) -> Result
             "direction" => result.style.direction = parse_direction(value)?,
             "border-collapse" if name == "table" && matches!(value, "collapse" | "separate") => {}
             "white-space" if matches!(value, "pre" | "pre-wrap") => result.preserve = true,
-            "margin" if matches!(value, "0" | "0px") => {
-                result.compact = true;
-                result.style.space_before = Default::default();
-                result.style.space_after = Default::default();
-            }
-            "margin-top" | "margin-bottom" if paragraph_element(name) || name == "li" => {
-                let pixels = if value == "0" {
-                    0.
-                } else {
-                    absolute_pixels(value)?
-                };
-                let gap = crate::ParagraphSpace::from_pixels(pixels)
-                    .ok_or(Markup("paragraph spacing outside 0..512 logical pixels"))?;
-                if key.trim().eq_ignore_ascii_case("margin-top") {
-                    result.style.space_before = gap;
-                } else {
-                    result.style.space_after = gap;
-                }
+            "margin" => {
+                let [top, right, bottom, left] = css::margins(value)?;
+                result.style.space_before = top;
+                result.style.space_after = bottom;
+                result.style.margin_left = left;
+                result.style.margin_right = right;
                 result.compact = true;
             }
+            "margin-top" => {
+                result.style.space_before = css::margin(value)?;
+                result.compact = true;
+            }
+            "margin-bottom" => {
+                result.style.space_after = css::margin(value)?;
+                result.compact = true;
+            }
+            "margin-left" => result.style.margin_left = css::margin(value)?,
+            "margin-right" => result.style.margin_right = css::margin(value)?,
+            "text-indent" => result.style.first_line_indent = css::distance(value)?,
+            "line-height" => result.style.line_height = css::line_height(value)?,
+            "background-color" | "background" => result.style.background = Some(css::color(value)?),
+            key if css::inline_property(key) => {}
             "-qt-list-indent" if matches!(name, "ol" | "ul") => {
                 let depth = value
                     .parse::<u8>()
@@ -951,13 +1027,13 @@ fn paragraph_tag(tag: &StartTag<()>, inherited: crate::ParagraphStyle) -> Result
                     .ok_or(Markup("unsupported list depth"))?;
                 result.list_depth = Some(depth);
             }
-            "margin-top" | "margin-bottom" | "margin-left" | "margin-right" | "text-indent"
-            | "-qt-block-indent"
+            "-qt-block-indent"
                 if value
                     .strip_suffix("px")
                     .unwrap_or(value)
                     .parse::<f32>()
                     .is_ok_and(f32::is_finite) => {}
+            _ if preview => {}
             _ => return Err(Markup("unsupported paragraph style")),
         }
     }
@@ -995,7 +1071,9 @@ fn clipboard_paragraph(tag: &StartTag<()>) -> Result<crate::ParagraphStyle> {
     {
         return Err(Markup("invalid clipboard paragraph"));
     }
-    Ok(paragraph_tag(tag, Default::default())?.style)
+    let declarations = attr(tag, b"style")?.unwrap_or_default();
+    css::check_local(declarations)?;
+    Ok(paragraph_tag(tag, Default::default(), declarations, false)?.style)
 }
 
 /// CF_HTML and Qt place the initial block's tag before StartFragment.
@@ -1017,25 +1095,8 @@ fn first_clipboard_paragraph(prefix: &str) -> Result<crate::ParagraphStyle> {
     Ok(Default::default())
 }
 
-fn absolute_pixels(value: &str) -> Result<f64> {
-    let (number, scale) = if let Some(number) = value.strip_suffix("px") {
-        (number, 1.0)
-    } else if let Some(number) = value.strip_suffix("pt") {
-        // CSS absolute lengths use 96 px and 72 points per inch, independent
-        // of screen density and the host's accessibility scale.
-        (number, 96.0 / 72.0)
-    } else {
-        return Err(Markup("expected an absolute size in px or pt"));
-    };
-    let pixels = number
-        .parse::<f64>()
-        .map_err(|_| Markup("invalid absolute size"))?
-        * scale;
-    Ok(pixels)
-}
-
 fn inline_font_size(value: &str) -> Result<crate::InlineFontSize> {
-    crate::InlineFontSize::from_pixels(absolute_pixels(value)?)
+    crate::InlineFontSize::from_pixels(css::pixels(value)?)
         .ok_or(Markup("font size outside 1..512 logical pixels"))
 }
 
@@ -1045,6 +1106,8 @@ fn inline_style(
     input: &str,
     preserve_spaces: &mut bool,
     heading: Option<crate::HeadingLevel>,
+    block: bool,
+    preview: bool,
 ) -> Result<()> {
     for declaration in input.split(';').map(str::trim).filter(|s| !s.is_empty()) {
         let (name, value) = declaration
@@ -1054,13 +1117,9 @@ fn inline_style(
         let original = value.trim();
         let value = original.to_ascii_lowercase();
         match (name.as_str(), value.as_str()) {
-            ("color" | "background-color", hex) => {
-                let hex = hex
-                    .strip_prefix('#')
-                    .filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-                    .ok_or(Markup("expected a six-digit RGB color"))?;
-                let rgb = u32::from_str_radix(hex, 16).map_err(|_| Markup("invalid color"))?;
-                let color = Some(crate::Color((rgb << 8) | 255));
+            (key, _) if block && !css::inline_property(key) => {}
+            ("color" | "background-color" | "background", hex) => {
+                let color = Some(css::color(hex)?);
                 if name == "color" {
                     style.color = color;
                 } else {
@@ -1107,6 +1166,7 @@ fn inline_style(
                     }
                 }
             }
+            _ if preview => {}
             _ => return Err(Markup("unsupported span style")),
         }
     }

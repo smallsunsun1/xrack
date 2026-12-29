@@ -3,6 +3,7 @@ pub(crate) mod font_scale;
 pub(crate) mod label;
 pub(crate) mod list_layout;
 pub(crate) mod observation;
+pub(crate) mod paragraph_layout;
 pub(crate) mod password;
 pub(crate) mod presentation;
 pub(crate) mod styled_fragments;

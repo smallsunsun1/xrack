@@ -189,6 +189,7 @@ pub struct TextAreaLayout {
     boxes: Option<Arc<[LineBox]>>,
     lists: crate::ListLayout,
     grid: super::table_grid::TableGrid,
+    insets: Option<Arc<[super::paragraph_layout::Insets]>>,
 }
 
 pub(crate) fn grapheme_boundaries(text: &str) -> Vec<usize> {
@@ -269,6 +270,7 @@ impl TextAreaLayout {
             boxes: None,
             lists: Default::default(),
             grid: Default::default(),
+            insets: None,
         }
     }
 
@@ -395,6 +397,11 @@ impl TextAreaLayout {
             let breaks = grapheme_boundaries(content);
             let mut start = 0;
             while start < breaks.len() - 1 {
+                let width = document.map_or(width, |doc| {
+                    let inset =
+                        super::paragraph_layout::Insets::at(doc, range.start + breaks[start]);
+                    (width - inset.total()).max(0.)
+                });
                 let next = match wrap {
                     TextWrap::CharWrap => fitting_prefix(start, breaks.len() - 1, |index| {
                         advance(range.start + breaks[start]..range.start + breaks[index]) <= width
@@ -457,6 +464,7 @@ impl TextAreaLayout {
             boxes: None,
             lists: Default::default(),
             grid: Default::default(),
+            insets: None,
         }
     }
 
@@ -479,6 +487,25 @@ impl TextAreaLayout {
         }
         self.visual_line(i).map_or(0., VisualTextLine::width)
             + self.lists.gutter(self.lines[i].start)
+            + self.insets.as_ref().map_or(0., |v| v[i].total())
+    }
+
+    pub fn paragraph_band(
+        &self,
+        document: &xrack_runtime::StyledText,
+        i: usize,
+    ) -> Option<crate::ParagraphBand> {
+        let line = self.lines.get(i)?;
+        crate::ParagraphBand::for_line(
+            document,
+            line.start,
+            Rect::new(
+                0.,
+                self.line_top(i),
+                self.area.width,
+                self.line_height_at(i),
+            ),
+        )
     }
 
     pub fn table_cell_rect(&self, i: usize) -> Option<(Rect, bool)> {
@@ -522,6 +549,40 @@ impl TextAreaLayout {
         alignment: TextAlignment,
         advance: impl Fn(&str) -> f32,
     ) -> Self {
+        if let Some(doc) = document.filter(|d| !d.paragraphs().is_empty()) {
+            self.insets = Some(
+                self.lines
+                    .iter()
+                    .map(|r| super::paragraph_layout::Insets::at(doc, r.start))
+                    .collect(),
+            );
+        }
+        if let Some(visual) = &mut self.visual {
+            for (index, line) in self.lines.iter().enumerate() {
+                if !alignment.at_paragraph(document, line.start).is_justified()
+                    || !super::paragraph_layout::soft_end(text, line.end)
+                    || self
+                        .lines
+                        .get(index + 1)
+                        .is_none_or(|next| next.start != line.end)
+                {
+                    continue;
+                }
+                let space = self
+                    .grid
+                    .at(index)
+                    .map_or(self.area.width - 1., |c| c.rect.width - c.padding * 2.);
+                let inset = self.insets.as_ref().map_or(0., |v| v[index].total());
+                let target = space - inset - self.lists.gutter(line.start);
+                Arc::make_mut(visual)[index].justify(&text[line.clone()], target);
+            }
+        }
+        if self.insets.is_some() {
+            let width = (0..self.lines.len())
+                .map(|i| self.content_line_width(i))
+                .fold(0., f32::max);
+            self.max_scroll.x = (width + 1. - self.area.width).max(0.);
+        }
         self.offsets = (alignment.has_offset()
             || document.is_some_and(|d| !d.paragraphs().is_empty()))
         .then(|| {
@@ -534,19 +595,27 @@ impl TextAreaLayout {
                         || (advance(value), get_base_direction(value) == Direction::Rtl),
                         |line| (line.width(), line.is_rtl()),
                     );
+                    let inset = self
+                        .insets
+                        .as_ref()
+                        .map_or_else(Default::default, |v| v[index]);
                     if let Some(cell) = self.grid.at(index) {
-                        let free = (cell.rect.width - 2. * cell.padding - width).max(0.);
+                        let free =
+                            (cell.rect.width - 2. * cell.padding - width - inset.total()).max(0.);
                         return cell.rect.x
                             + cell.padding
+                            + inset.left
                             + alignment
                                 .at_paragraph(document, line.start)
                                 .offset(free, rtl);
                     }
                     let gutter = self.lists.gutter(line.start);
                     self.lists.leading(line.start)
-                        + alignment
-                            .at_paragraph(document, line.start)
-                            .offset((self.area.width - width - 1.0 - gutter).max(0.0), rtl)
+                        + inset.left
+                        + alignment.at_paragraph(document, line.start).offset(
+                            (self.area.width - width - 1.0 - gutter - inset.total()).max(0.0),
+                            rtl,
+                        )
                 })
                 .collect()
         });

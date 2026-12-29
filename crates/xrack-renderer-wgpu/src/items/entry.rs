@@ -1521,7 +1521,16 @@ pub(crate) fn draw_area(
     let projected = display
         .styles
         .as_deref()
-        .map(|text| text_system.styled_projection(node, text));
+        .map(|text| text_system.styled_projection(node, text))
+        .or_else(|| {
+            matches!(
+                node.properties.get("horizontal-alignment"),
+                Some(xrack_runtime::Value::TextHorizontalAlignment(
+                    xrack_runtime::TextHorizontalAlignment::Justify
+                ))
+            )
+            .then(|| xrack_runtime::StyledText::from_plain_text(display.value()))
+        });
     let styled = projected
         .as_ref()
         .map(|styles| crate::text::editor::StyledEditor {
@@ -1537,6 +1546,20 @@ pub(crate) fn draw_area(
         };
         let y = area.y + layout.line_top(index) - scroll.y;
         let height = layout.line_height_at(index);
+        if let Some(band) = projected
+            .as_ref()
+            .and_then(|doc| layout.paragraph_band(doc, index))
+        {
+            crate::text::styled_text::draw_band(
+                canvas,
+                band,
+                Point {
+                    x: origin,
+                    y: area.y - scroll.y,
+                },
+                color(foreground),
+            );
+        }
         if let Some((mut bounds, header)) = layout.table_cell_rect(index) {
             bounds.x += origin;
             bounds.y += area.y - scroll.y;
@@ -1648,7 +1671,7 @@ pub(crate) fn draw_area(
                 origin + caret.x,
                 area.y + caret.y - scroll.y + 1.0,
                 1.0,
-                height - 2.0,
+                (height - 2.0).max(1.),
             ),
             color(node.color("cursor-color").unwrap_or(theme.focus)),
         );

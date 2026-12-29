@@ -516,6 +516,16 @@ pub enum FocusCommandMethod {
     SetHeadingLevel,
     SetParagraphSpaceBefore,
     SetParagraphSpaceAfter,
+    SetParagraphMarginLeft,
+    SetParagraphMarginRight,
+    SetFirstLineIndent,
+    SetParagraphLineHeight,
+    SetParagraphLineHeightFactor,
+    ResetParagraphLineHeight,
+    SetQuoteDepth,
+    SetParagraphBackground,
+    ResetParagraphBackground,
+    InsertHorizontalRule,
     SetBulletList,
     SetNumberedList,
     SetTaskList,
@@ -583,6 +593,16 @@ impl FocusCommandMethod {
             "set-heading-level" => Self::SetHeadingLevel,
             "set-paragraph-space-before" => Self::SetParagraphSpaceBefore,
             "set-paragraph-space-after" => Self::SetParagraphSpaceAfter,
+            "set-paragraph-margin-left" => Self::SetParagraphMarginLeft,
+            "set-paragraph-margin-right" => Self::SetParagraphMarginRight,
+            "set-first-line-indent" => Self::SetFirstLineIndent,
+            "set-paragraph-line-height" => Self::SetParagraphLineHeight,
+            "set-paragraph-line-height-factor" => Self::SetParagraphLineHeightFactor,
+            "reset-paragraph-line-height" => Self::ResetParagraphLineHeight,
+            "set-quote-depth" => Self::SetQuoteDepth,
+            "set-paragraph-background" => Self::SetParagraphBackground,
+            "reset-paragraph-background" => Self::ResetParagraphBackground,
+            "insert-horizontal-rule" => Self::InsertHorizontalRule,
             "set-bulleted-list" => Self::SetBulletList,
             "set-numbered-list" => Self::SetNumberedList,
             "set-task-list" => Self::SetTaskList,
@@ -663,6 +683,16 @@ impl FocusCommandMethod {
                 | Self::SetHeadingLevel
                 | Self::SetParagraphSpaceBefore
                 | Self::SetParagraphSpaceAfter
+                | Self::SetParagraphMarginLeft
+                | Self::SetParagraphMarginRight
+                | Self::SetFirstLineIndent
+                | Self::SetParagraphLineHeight
+                | Self::SetParagraphLineHeightFactor
+                | Self::ResetParagraphLineHeight
+                | Self::SetQuoteDepth
+                | Self::SetParagraphBackground
+                | Self::ResetParagraphBackground
+                | Self::InsertHorizontalRule
                 | Self::SetBulletList
                 | Self::SetNumberedList
                 | Self::SetTaskList
@@ -790,6 +820,44 @@ impl FocusCommandMethod {
                 RichTextFormat::Paragraph(crate::ParagraphFormat::SpaceAfter(
                     crate::ParagraphSpace::from_pixels(value.0)?,
                 ))
+            }
+            (Self::SetParagraphMarginLeft, Some(Value::Length(v))) => RichTextFormat::Paragraph(
+                crate::ParagraphFormat::MarginLeft(crate::ParagraphSpace::from_pixels(v.0)?),
+            ),
+            (Self::SetParagraphMarginRight, Some(Value::Length(v))) => RichTextFormat::Paragraph(
+                crate::ParagraphFormat::MarginRight(crate::ParagraphSpace::from_pixels(v.0)?),
+            ),
+            (Self::SetFirstLineIndent, Some(Value::Length(v))) => RichTextFormat::Paragraph(
+                crate::ParagraphFormat::FirstLineIndent(crate::TextDistance::from_pixels(v.0)?),
+            ),
+            (Self::SetParagraphLineHeight, Some(Value::Length(v))) => {
+                RichTextFormat::Paragraph(crate::ParagraphFormat::LineHeight(
+                    crate::ParagraphLineHeight::Fixed(crate::InlineFontSize::from_pixels(v.0)?),
+                ))
+            }
+            (Self::SetParagraphLineHeightFactor, Some(Value::Float(v))) => {
+                RichTextFormat::Paragraph(crate::ParagraphFormat::LineHeight(
+                    crate::ParagraphLineHeight::Multiple(crate::LineScale::new(v)?),
+                ))
+            }
+            (Self::ResetParagraphLineHeight, None) => RichTextFormat::Paragraph(
+                crate::ParagraphFormat::LineHeight(crate::ParagraphLineHeight::Natural),
+            ),
+            (Self::SetQuoteDepth, Some(Value::Int(v))) => {
+                RichTextFormat::Paragraph(crate::ParagraphFormat::QuoteDepth(
+                    u8::try_from(v)
+                        .ok()
+                        .filter(|n| *n <= crate::ParagraphStyle::MAX_QUOTE_DEPTH)?,
+                ))
+            }
+            (Self::SetParagraphBackground, Some(Value::Color(v))) => {
+                RichTextFormat::Paragraph(crate::ParagraphFormat::Background(Some(v)))
+            }
+            (Self::ResetParagraphBackground, None) => {
+                RichTextFormat::Paragraph(crate::ParagraphFormat::Background(None))
+            }
+            (Self::InsertHorizontalRule, None) => {
+                return Some(RichTextCommand::Insert(crate::StyledText::horizontal_rule()));
             }
             (Self::SetHeadingLevel, Some(Value::Int(level))) => {
                 RichTextFormat::Paragraph(crate::ParagraphFormat::Heading(if level == 0 {

@@ -1475,6 +1475,27 @@ impl StyledTextLayout {
                 fragment.visual = Some(Arc::new(line));
                 continue;
             }
+            if fragment.line_baseline.is_some()
+                && fragment.range.len() <= 4
+                && let Some(text) = document.text().get(fragment.range.clone())
+                && text.chars().count() == 1
+                && (text == " " || !text.is_ascii())
+            {
+                let prefix = if fragment.rtl_mark() {
+                    '\u{200f}'.len_utf8()
+                } else {
+                    0
+                };
+                let line = VisualTextLine::new(
+                    &fragment.text(document),
+                    [(prefix, fragment.bounds.width)],
+                );
+                let size = line.allocated_bytes();
+                bytes += size;
+                allocated(start + index, size);
+                fragment.visual = Some(Arc::new(line));
+                continue;
+            }
             let cached = spans.as_ref().and_then(|spans| spans.get(fragment));
             let line = cached.unwrap_or_else(|| {
                 let style_key = (fragment.text(document), fragment.style());
@@ -1754,7 +1775,11 @@ impl StyledTextLayout {
         font_size: f32,
         advance: impl FnMut(&str, TextStyle) -> f32,
     ) -> Self {
-        if document.has_typography() {
+        if document.has_typography()
+            || super::label::LabelStyle::for_node(node, node.layout_direction())
+                .horizontal
+                .is_justified()
+        {
             let scale = crate::FontScale::default();
             return Self::with_run_metrics(
                 node,
@@ -1800,8 +1825,23 @@ impl StyledTextLayout {
             )
         };
         let base = measure(&TextStyle::default());
+        let label_style = super::label::LabelStyle::for_node(node, node.layout_direction());
+        // The ordinary label pipeline can trim a trailing break space.
+        // Justified text needs the same selectable gaps as an editor.
+        let shared_wrap = document.paragraphs().iter().any(|p| p.style.cell.is_some())
+            || !label_style.elide
+                && (label_style.horizontal.is_justified()
+                    || document
+                        .paragraphs()
+                        .iter()
+                        .any(|p| p.style.alignment == Some(TextHorizontalAlignment::Justify)));
         let measure_width = |range: Range<usize>, ellipsis: bool| {
-            let gutter = lists.gutter(range.start);
+            let gutter = lists.gutter(range.start)
+                + if shared_wrap {
+                    0.
+                } else {
+                    super::paragraph_layout::Insets::at(document, range.start).total()
+                };
             if range.is_empty() && !ellipsis {
                 return gutter;
             }
@@ -1819,8 +1859,7 @@ impl StyledTextLayout {
         let mut measure_line = |range: &Range<usize>| {
             crate::InlineLineMetrics::for_range(document, range, base, &mut measure)
         };
-        let (plan, heights, grid) = if document.paragraphs().iter().any(|p| p.style.cell.is_some())
-        {
+        let (mut plan, heights, grid) = if shared_wrap {
             super::table_grid::TableGrid::label(
                 node,
                 document,
@@ -1840,8 +1879,26 @@ impl StyledTextLayout {
             (plan, heights, Default::default())
         };
         let mut fragments = Vec::new();
-        for (line, metrics) in plan.lines.into_iter().zip(heights) {
+        let mut bands = Vec::new();
+        let horizontal =
+            super::label::LabelStyle::for_node(node, node.layout_direction()).horizontal;
+        let mut expanded = false;
+        for (index, (line, metrics)) in plan.lines.into_iter().zip(heights).enumerate() {
             let start = line.range.start;
+            let end = line.range.end;
+            let inset = super::paragraph_layout::Insets::at(document, start);
+            let extent = if available.width.is_finite() {
+                available.width
+            } else {
+                plan.size.width
+            };
+            if let Some(band) = crate::ParagraphBand::for_line(
+                document,
+                start,
+                Rect::new(0., line.origin.y, extent, metrics.height()),
+            ) {
+                bands.push(band);
+            }
             let first = fragments.len();
             collect_pieces(
                 document,
@@ -1852,9 +1909,42 @@ impl StyledTextLayout {
                 line.ellipsis,
                 &mut pieces,
             );
-            let mut x = line.origin.x + lists.leading(start);
+            let mut origin = line.origin.x + inset.left;
+            let mut extra = 0.;
+            let gaps = if !line.ellipsis
+                && available.width.is_finite()
+                && horizontal
+                    .at_paragraph(Some(document), start)
+                    .is_justified()
+                && super::paragraph_layout::soft_end(document.text(), end)
+            {
+                super::paragraph_layout::gaps(&document.text()[start..end])
+            } else {
+                Vec::new()
+            };
+            if !gaps.is_empty() {
+                split_adjusted_pieces(document, &mut pieces, start, &gaps);
+                let cell = grid.at(index);
+                let space =
+                    cell.map_or(available.width, |cell| cell.rect.width - cell.padding * 2.);
+                let total = pieces.iter().map(&mut width).sum::<f32>()
+                    + inset.total()
+                    + lists.gutter(start);
+                extra = (space - total).max(0.) / gaps.len() as f32;
+                if extra > 0. {
+                    expanded |= cell.is_none();
+                    origin = cell.map_or(0., |cell| cell.rect.x + cell.padding) + inset.left;
+                }
+            }
+            let mut x = origin + lists.leading(start);
             for piece in pieces.drain(..) {
-                let span = width(&piece);
+                let stretch = extra > 0.
+                    && gaps
+                        .binary_search_by_key(&piece.range.start.saturating_sub(start), |gap| {
+                            gap.start
+                        })
+                        .is_ok();
+                let span = width(&piece) + if stretch { extra } else { 0. };
                 let bounds = Rect::new(x, line.origin.y, span, metrics.height());
                 let mut fragment = StyledFragment::from_piece(piece, bounds);
                 fragment.line_baseline = Some(metrics.above);
@@ -1863,7 +1953,7 @@ impl StyledTextLayout {
             }
             if let Some(marker) = lists.marker(start) {
                 let bounds = Rect::new(
-                    if marker.rtl { x } else { line.origin.x },
+                    if marker.rtl { x } else { origin },
                     line.origin.y,
                     marker.gutter,
                     metrics.height(),
@@ -1886,10 +1976,16 @@ impl StyledTextLayout {
                 }
             }
         }
+        if expanded {
+            plan.metrics.width = available.width;
+            plan.size.width = available.width;
+        }
         Self {
             size: plan.size,
             metrics: plan.metrics,
-            fragments: StyledFragments::from(fragments).with_grid(grid),
+            fragments: StyledFragments::from(fragments)
+                .with_grid(grid)
+                .with_bands(bands),
         }
     }
 
@@ -2343,6 +2439,49 @@ fn replay_line_fragments(
         duplicate_ink.push(copied..fragments.len());
     }
     true
+}
+
+/// Blanks receive their own visual box. Split only at grapheme edges and
+/// preserve the visual order of right-to-left runs around those blanks.
+fn split_adjusted_pieces(
+    document: &StyledText,
+    pieces: &mut Vec<Piece>,
+    start: usize,
+    gaps: &[Range<usize>],
+) {
+    let input = std::mem::take(pieces);
+    for p in input {
+        let first = pieces.len();
+        let mut at = p.range.start;
+        let rtl =
+            p.rtl_mark || get_base_direction(&document.text()[p.range.clone()]) == Direction::Rtl;
+        let base = gaps.partition_point(|g| start + g.end <= at);
+        let mut add = |range: Range<usize>| {
+            if range.is_empty() {
+                return;
+            }
+            let rtl_mark =
+                rtl && get_base_direction(&document.text()[range.clone()]) != Direction::Rtl;
+            pieces.push(Piece {
+                range,
+                rtl_mark,
+                style: p.style.clone(),
+                link: p.link,
+            });
+        };
+        for slot in gaps[base..]
+            .iter()
+            .take_while(|g| start + g.start < p.range.end)
+        {
+            add(at..start + slot.start);
+            add(start + slot.start..start + slot.end);
+            at = start + slot.end;
+        }
+        add(at..p.range.end);
+        if rtl {
+            pieces[first..].reverse();
+        }
+    }
 }
 
 fn collect_pieces<'text>(

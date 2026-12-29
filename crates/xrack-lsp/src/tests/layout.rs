@@ -21,7 +21,7 @@ fn layout_direction_completes_direction_names_for_nested_bindings() {
 fn editors_offer_logical_and_physical_horizontal_alignment() {
     let items =
         complete_at("component App inherits Window { LineEdit { horizontal-alignment: | } }");
-    for alignment in ["start", "end", "left", "center", "right"] {
+    for alignment in ["start", "end", "left", "center", "right", "justify"] {
         assert!(
             items.iter().any(|item| item["label"] == alignment),
             "{alignment}: {items:?}"
