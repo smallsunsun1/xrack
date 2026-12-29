@@ -390,6 +390,61 @@ fn platform_shortcuts_preserve_mixed_script_selection_in_both_backends() {
 }
 
 #[test]
+fn rich_text_bold_survives_cjk_fallback_from_a_latin_primary_face() {
+    use xrack_layout::TextMeasurer;
+    use xrack_runtime::{Length, Node, StyledText};
+    let (mut renderer, _) = renderers();
+    // The bundled demo font deliberately omits Chinese. Require a real
+    // system fallback with both weights before testing the second choice.
+    let families = renderer.text.font_families();
+    let Some(family) = [
+        "PingFang SC",
+        "Microsoft YaHei",
+        "Noto Sans CJK SC",
+        "Noto Sans SC",
+    ]
+    .into_iter()
+    .find(|s| families.iter().any(|f| f.as_str() == *s)) else {
+        return;
+    };
+    let fonts = bundled_ui::BundledFontsDemo::new().render().fonts;
+    let mut render = |family: &str, source: &str| {
+        let mut root = Node::new("Window", None);
+        root.fonts = fonts;
+        let mut field = Node::new("TextEdit", None);
+        field.set_property("font-family", family.to_owned().into());
+        for (k, n) in [
+            ("width", 230.),
+            ("height", 60.),
+            ("font-size", 26.),
+            ("padding", 6.),
+        ] {
+            field.set_property(k, Length(n).into());
+        }
+        let doc = StyledText::from_markdown(source).unwrap();
+        field.set_property("text", doc.text().to_owned().into());
+        field.set_property("styled-content", doc.into());
+        root.children.push(field);
+        renderer
+            .snapshot(&root, 260, 90, 1., &Interaction::default())
+            .unwrap()
+            .rgba
+    };
+    let plain = "清晨六点";
+    let strong = "**清晨六点**";
+    if render(family, plain) == render(family, strong) {
+        return;
+    }
+    let normal = render("XRack Demo", plain);
+    let bold = render("XRack Demo", strong);
+    assert!(normal != bold, "lost the bold CJK fallback for {family}");
+    assert!(
+        normal == render("XRack Demo", plain),
+        "a cached bold face escaped to plain text"
+    );
+}
+
+#[test]
 fn rich_text_static_italic_fallback_preserves_layout_and_link_geometry() {
     use xrack_layout::layout;
     use xrack_runtime::{Length, Node, StyledText};

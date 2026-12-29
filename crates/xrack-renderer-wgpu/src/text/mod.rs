@@ -1814,6 +1814,7 @@ struct FontContext {
     families: Vec<String>,
     context: TextContext,
     fallback: Vec<FontId>,
+    bold_fallback: OnceCell<Box<[FontId]>>,
     catalog: RefCell<FontCatalog>,
     bundled: Option<RefCell<FontCatalog>>,
     #[cfg(target_os = "android")]
@@ -1842,6 +1843,45 @@ fn android_emoji_font(
 }
 
 impl FontContext {
+    /// Keep the fallback order, but use a bold face of each family if
+    /// available. The primary face often has no glyphs for CJK scripts.
+    /// Resolve once per context, and only for text requesting bold.
+    fn bold_fallback_fonts(&self) -> &[FontId] {
+        self.bold_fallback.get_or_init(|| {
+            let regular = &self.fallback;
+            #[cfg(target_os = "ios")]
+            let regular = self
+                .native_fallback
+                .as_ref()
+                .map_or(regular, |native| &native.bold_fonts);
+            let mut catalog = self.catalog.borrow_mut();
+            regular
+                .iter()
+                .map(|&font| {
+                    // Native fallback and emoji faces can have no database entry.
+                    let family = catalog.loaded.iter().find_map(|(&id, &loaded)| {
+                        if loaded != Some(font) {
+                            return None;
+                        }
+                        Some(catalog.db.face(id)?.families.first()?.0.clone())
+                    });
+                    let Some(family) = family else { return font };
+                    catalog
+                        .resolve(
+                            &self.context,
+                            &FontRequest {
+                                family,
+                                weight: 700,
+                                style: Style::Normal,
+                            },
+                            false,
+                        )
+                        .unwrap_or(font)
+                })
+                .collect()
+        })
+    }
+
     fn resolve(&self, request: FontRequest) -> StyledFace {
         let id = self
             .bundled
@@ -1870,17 +1910,13 @@ impl FontContext {
         font_size: f32,
         mut paint: Paint,
         centered: bool,
-        system_bold_text: bool,
+        bold_fallback: bool,
     ) -> CellPaint {
-        #[cfg(not(target_os = "ios"))]
-        let _ = system_bold_text;
-        let fallback = &self.fallback;
-        #[cfg(target_os = "ios")]
-        let fallback = self
-            .native_fallback
-            .as_ref()
-            .filter(|_| system_bold_text)
-            .map_or(fallback, |native| &native.bold_fonts);
+        let fallback = if bold_fallback {
+            self.bold_fallback_fonts()
+        } else {
+            &self.fallback
+        };
         let primary = face.and_then(|face| face.id);
         let ordered = primary.into_iter().chain(
             fallback
@@ -1949,6 +1985,7 @@ impl FontContext {
             families,
             context,
             fallback,
+            bold_fallback: OnceCell::new(),
             catalog,
             bundled,
             #[cfg(target_os = "android")]
@@ -2263,6 +2300,7 @@ impl TextSystem {
             families,
             context,
             fallback,
+            bold_fallback: OnceCell::new(),
             catalog,
             bundled: None,
             #[cfg(target_os = "android")]
@@ -2919,11 +2957,12 @@ impl TextSystem {
         tint: Color,
         style: TextStyle,
     ) -> CellPaint {
-        let CellPaint { mut paint, fonts } = self.paint_with_fonts(
+        let CellPaint { mut paint, fonts } = self.font_context().apply_paint(
             self.face(Some(node), style),
             self.font_size(node),
-            tint,
+            Paint::color(tint),
             false,
+            self.system_bold_text || style.bold,
         );
         paint.set_text_baseline(Baseline::Alphabetic);
         paint.set_text_decoration(TextDecoration {

@@ -43,6 +43,8 @@ For an independent outgoing clipboard check, put `Strings.to-html(value)` and `S
 
 To check pointer behavior, combine the two Qt editor types, both markup formats and both read-only states. Enable hover on the control. With a linked word surrounded by plain text, move in, click, move out and select part of it. In XRack also move the pointer off and back before releasing, scroll a second link into view and replace the source while the button is down. Verify that only a stationary click on the original document activates a link.
 
+Test font fallback separately from format metadata. With an upright-only family, an italic run should tilt without changing its advance or link bounds. A genuine italic face or an applicable variable font axis must not receive another tilt. For bold CJK text with a Latin primary font, verify that the fallback family supplies a heavier face when available and that returning to regular text restores the original pixels. A style flag alone cannot prove that formatting reached the display.
+
 ## Regression tests
 
 ```sh
