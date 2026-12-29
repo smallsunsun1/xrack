@@ -525,7 +525,8 @@ export component RichPad inherits Window {
     out property <string> destination: "";
     private property <bool> ready <- !body.input-method-composing;
     private property <bool> has-selection <- body.selection-start-offset != body.selection-end-offset;
-    private property <string> family: "";
+    private property <string> family: "sans-serif";
+    private property <bool> list-tools: false;
     private function use-family(name:string) {
         body.focus();
         if name=="" { body.reset-font-family(); }
@@ -533,7 +534,7 @@ export component RichPad inherits Window {
     }
 
     mounted => {
-        root.note = Strings.from-html(@tr("pad-source"));
+        root.note = Strings.from-html-with-lists(@tr("pad-source"));
         body.focus();
     }
 
@@ -582,13 +583,20 @@ export component RichPad inherits Window {
                         selected(value) => { root.use-family(value); }
                         accepted(value) => { root.use-family(value); }
                     }
-                    inherit-face := Tool { caption <- @tr("pad-inherit"); available <- root.ready; triggered => { root.family = ""; root.use-family(""); } }
+                    inherit-face := Tool { caption <- @tr("pad-inherit"); available <- root.ready; triggered => { root.family = "sans-serif"; root.use-family(""); } }
                     Rectangle { width: 1px; background: #dfe7e2; }
                     small-text := Tool { caption <- @tr("pad-size-small"); available <- root.ready; triggered => { body.focus(); body.set-font-size(15px); } }
                     regular-text := Tool { caption <- @tr("pad-body"); available <- root.ready; triggered => { body.focus(); body.reset-font-size(); } }
                     large-text := Tool { caption <- @tr("pad-size-large"); available <- root.ready; triggered => { body.focus(); body.set-font-size(24px); } }
                     title-text := Tool { caption <- @tr("pad-size-title"); available <- root.ready; triggered => { body.focus(); body.set-font-size(32px); } }
                     Rectangle { horizontal-stretch: 1; }
+                    show-lists := Tool {
+                        caption <- root.list-tools ? @tr("pad-paragraph-tools") : @tr("pad-list-tools");
+                        available <- root.ready;
+                        mark <- root.list-tools ? CheckState.checked : CheckState.unchecked;
+                        triggered => { root.list-tools = !root.list-tools; }
+                    }
+                    Rectangle { width: 1px; background: #dfe7e2; }
                     raised := Tool { caption <- @tr("pad-superscript"); mark <- body.selection-superscript; available <- root.ready; triggered => { body.focus(); body.toggle-superscript(); } }
                     lowered := Tool { caption <- @tr("pad-subscript"); mark <- body.selection-subscript; available <- root.ready; triggered => { body.focus(); body.toggle-subscript(); } }
                 }
@@ -620,7 +628,7 @@ export component RichPad inherits Window {
                 }
                 Rectangle { height: 1px; background: #dfe7e2; }
                 body := TextArea {
-                    vertical-stretch: 1; padding: 18px; font-size: 19px;
+                    vertical-stretch: 1; padding: 18px; font-size: 19px; font-family: "sans-serif";
                     accessible-name <- @tr("pad-title");
                     color: #233b36; background: #ffffff;
                     wrap: word-wrap; link-color: #146759;
@@ -632,7 +640,44 @@ export component RichPad inherits Window {
                     link-activated(href) => { root.destination = href; }
                     edited(value) => { root.destination = ""; }
                 }
-                HorizontalLayout {
+                if root.list-tools: HorizontalLayout {
+                    height: 34px; spacing: 6px;
+                    bullet-list := Tool {
+                        caption <- @tr("pad-bullets"); available <- root.ready;
+                        triggered => { body.focus(); body.set-bulleted-list(); }
+                    }
+                    number-list := Tool {
+                        caption <- @tr("pad-numbers"); available <- root.ready;
+                        triggered => { body.focus(); body.set-numbered-list(1); }
+                    }
+                    tasks := Tool {
+                        caption <- @tr("pad-tasks"); available <- root.ready;
+                        triggered => { body.focus(); body.set-task-list(); }
+                    }
+                    complete := Tool {
+                        caption <- @tr("pad-toggle"); available <- root.ready && (body.list-marker == "☑" || body.list-marker == "☐");
+                        mark <- body.task-checked ? CheckState.checked : CheckState.unchecked;
+                        triggered => { body.focus(); body.toggle-task(); }
+                    }
+                    outdent := Tool {
+                        caption <- @tr("pad-outdent"); available <- root.ready && body.list-depth > 0;
+                        triggered => { body.focus(); body.outdent-list(); }
+                    }
+                    indent := Tool {
+                        caption <- @tr("pad-indent"); available <- root.ready && body.list-depth > 0;
+                        triggered => { body.focus(); body.indent-list(); }
+                    }
+                    unlist := Tool {
+                        caption <- @tr("pad-unlist"); available <- root.ready && body.list-depth > 0;
+                        triggered => { body.focus(); body.clear-list(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    Label {
+                        text <- body.list-depth > 0 ? @tr("pad-level", level: body.list-depth, marker: body.list-marker) : @tr("pad-paragraph");
+                        color: #145c49; font-size: 14px; vertical-alignment: center; overflow: elide;
+                    }
+                }
+                if !root.list-tools: HorizontalLayout {
                     height: 34px; spacing: 6px;
                     normal-block := Tool {
                         caption <- @tr("pad-paragraph"); available <- root.ready;

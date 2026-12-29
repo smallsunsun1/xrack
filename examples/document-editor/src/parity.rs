@@ -471,5 +471,48 @@ fn formatted_scratchpad_is_a_host_free_two_way_editor_in_both_backends() {
         aot.click("undo");
         live.click("undo");
         assert_eq!(check(&aot, &live), title);
+        assert!(matches!(
+            source.list_marker_at(source.text().len()),
+            Some(xrack::ListMarker::Task(false))
+        ));
+        for action in [
+            "show-lists",
+            "number-list",
+            "indent",
+            "outdent",
+            "tasks",
+            "complete",
+            "unlist",
+        ] {
+            aot.click(action);
+            live.click(action);
+            let after = check(&aot, &live);
+            assert_eq!(after.text(), source.text());
+            assert_eq!(after.links(), source.links());
+            let end = after.text().len();
+            match action {
+                "number-list" | "outdent" => assert_eq!(
+                    after.list_marker_at(0),
+                    Some(xrack::ListMarker::Numbered(1))
+                ),
+                "indent" => assert_eq!(after.paragraph_style_at(end).list.unwrap().depth, 2),
+                "tasks" => assert_eq!(
+                    after.list_marker_at(0),
+                    Some(xrack::ListMarker::Task(false))
+                ),
+                "complete" => assert_eq!(
+                    after.list_marker_at(end),
+                    Some(xrack::ListMarker::Task(true))
+                ),
+                "unlist" => assert!(after.paragraphs().iter().all(|p| p.style.list.is_none())),
+                _ => assert_eq!(after, title),
+            }
+        }
+        aot.click("undo");
+        live.click("undo");
+        assert_eq!(
+            check(&aot, &live).list_marker_at(0),
+            Some(xrack::ListMarker::Task(true))
+        );
     }
 }

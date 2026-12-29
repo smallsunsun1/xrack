@@ -1308,3 +1308,75 @@ fn paragraph_alignment_and_heading_change_both_pixels_and_hit_regions() {
         assert_same_pixels(&before, &after);
     }
 }
+
+#[test]
+fn structured_lists_marker_changes_repaint_a_gutter_outside_the_link_text() {
+    use xrack_runtime::{Color, Length, Node, ParagraphFormat, StyledText};
+    let (mut retained, mut reference) = renderers();
+    retained.set_retained_styled_text_enabled(true);
+    reference.set_retained_styled_text_enabled(false);
+    let source=StyledText::from_html_with_lists(r##"<ul><li class="unchecked"><a href="#note"><span style="color:#d61f24">North</span></a></li></ul>"##).unwrap();
+    let done = source
+        .with_paragraph_format(0..0, ParagraphFormat::ToggleTask)
+        .unwrap();
+    let deeper = done
+        .with_paragraph_format(0..0, ParagraphFormat::IndentList)
+        .unwrap();
+    for kind in ["StyledText", "TextArea", "TextEdit"] {
+        let mut root = Node::new("Window", None);
+        let mut node = Node::new(kind, Some("sample"));
+        for (key, px) in [
+            ("width", 320.),
+            ("height", 96.),
+            ("font-size", 26.),
+            ("padding", 4.),
+        ] {
+            node.set_property(key, Length(px).into());
+        }
+        node.set_property("background", Color(0xffffffff).into());
+        node.set_property("color", Color(0x2015d8ff).into());
+        if kind == "StyledText" {
+            node.set_property("selectable", true.into());
+        }
+        root.children.push(node);
+        let input = Interaction::default();
+        let mut render = |r: &mut Renderer, value: &StyledText| {
+            if kind == "StyledText" {
+                root.children[0].set_property("text", value.clone().into());
+            } else {
+                root.children[0].set_editable_styled_text(value.clone());
+            }
+            let plan = xrack_layout::layout(&root, Size::new(320., 96.), &mut r.text);
+            let link = input
+                .visible_text_links(&root.children[0], &plan.children[0], &[0])
+                .next()
+                .unwrap()
+                .1;
+            let image = r.snapshot(&root, 320, 96, 1., &input).unwrap();
+            let blue: Vec<_> = image
+                .rgba
+                .chunks_exact(4)
+                .enumerate()
+                .filter(|(_, p)| p[2] > 140 && p[0] < 106 && p[1] < 106 && p[3] > 160)
+                .map(|(i, _)| i % 320)
+                .collect();
+            assert!(
+                blue.len() > 8 && blue.iter().all(|&x| (x as f32) < link.x),
+                "{kind}, {link:?}, {} marker pixels",
+                blue.len()
+            );
+            (image, link)
+        };
+        let (before, normal) = render(&mut retained, &source);
+        let (checked, same) = render(&mut retained, &done);
+        assert!(before.rgba != checked.rgba, "{kind} stale task state");
+        assert_eq!(normal, same);
+        let (nested, shifted) = render(&mut retained, &deeper);
+        assert!(
+            shifted.x > normal.x + 26. && (shifted.width - normal.width).abs() < 0.5,
+            "{kind} {normal:?} {shifted:?}"
+        );
+        assert_same_pixels(&nested, &render(&mut reference, &deeper).0);
+        assert_same_pixels(&before, &render(&mut retained, &source).0);
+    }
+}

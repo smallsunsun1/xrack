@@ -110,6 +110,8 @@ pub use swipe_gesture::SwipeDelivery;
 pub use table::{TableGeometry, table_heading_font_size};
 pub use text::font_scale::FontScale;
 #[doc(hidden)]
+pub use text::list_layout::ListLayout;
+#[doc(hidden)]
 pub use text::observation::EditorMeasure;
 #[doc(hidden)]
 pub use text::presentation::{DisplayText, display_text, editor_styles, entry_origin};

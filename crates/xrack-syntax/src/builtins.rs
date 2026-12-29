@@ -2790,6 +2790,7 @@ operations!(StringFunction {
     ReplaceAll => "replace-all", Lowercase => "lowercase", Uppercase => "uppercase",
     Split => "split", Join => "join",
     FromMarkdown => "from-markdown", FromHtml => "from-html", PlainText => "plain-text",
+    FromMarkdownWithLists => "from-markdown-with-lists", FromHtmlWithLists=>"from-html-with-lists",
     ToHtml => "to-html",
     IsInt => "is-int", IsFloat => "is-float", ToInt => "to-int", ToFloat => "to-float",
 });
@@ -2802,7 +2803,10 @@ impl StringFunction {
     pub const fn result(self) -> crate::ast::Type {
         use crate::ast::Type;
         match self {
-            Self::FromMarkdown | Self::FromHtml => Type::StyledText,
+            Self::FromMarkdown
+            | Self::FromHtml
+            | Self::FromMarkdownWithLists
+            | Self::FromHtmlWithLists => Type::StyledText,
             Self::Trim
             | Self::ReplaceAll
             | Self::Lowercase
@@ -8525,6 +8529,18 @@ const STANDARD_FUNCTIONS: &[Function] = &[
         ],
         "string",
         "Concatenates the fields with the separator between them. Bindings update when the fields change.",
+    ),
+    string(
+        StringFunction::FromMarkdownWithLists,
+        &[TEXT],
+        "styled-text",
+        "Import Markdown with editable list items and task states. Markers do not occupy text offsets. Invalid input stays literal.",
+    ),
+    string(
+        StringFunction::FromHtmlWithLists,
+        &[TEXT],
+        "styled-text",
+        "Import the HTML subset with list structure and no external resources. Invalid input stays literal.",
     ),
     string(
         StringFunction::FromMarkdown,

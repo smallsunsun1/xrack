@@ -1536,6 +1536,19 @@ pub(crate) fn draw_area(
         };
         let y = area.y + layout.line_top(index) - scroll.y;
         let height = layout.line_height_at(index);
+        if let Some((marker, left)) = layout.list_marker(index) {
+            let baseline = layout.line_baseline(index).unwrap_or(size);
+            text_system.draw_list_marker(
+                canvas,
+                node,
+                marker,
+                Point {
+                    x: origin + left,
+                    y: y + baseline,
+                },
+                color(foreground),
+            )?;
+        }
         let local = |span: &Range<usize>| {
             span.start.saturating_sub(line.start)..span.end.saturating_sub(line.start)
         };

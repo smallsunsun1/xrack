@@ -259,6 +259,13 @@ fn text_view_properties_queries_and_events_agree_in_cli_mcp_and_resources() {
         "set-heading-level(level: int)",
         "set-paragraph-alignment(alignment: TextHorizontalAlignment)",
         "reset-paragraph-alignment()",
+        "set-bulleted-list()",
+        "set-task-list()",
+        "set-numbered-list(start: int)",
+        "toggle-task()",
+        "indent-list()",
+        "outdent-list()",
+        "clear-list()",
         "insert-formatted-text(fragment: styled-text)",
     ] {
         assert!(

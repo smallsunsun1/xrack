@@ -63,16 +63,18 @@ impl EditorMeasure<'_> {
                         .measure_node_at_size(node, value, font(style).size, f32::MAX)
                         .width
                 };
+                let lists = crate::ListLayout::measure(styles, size, width);
                 return TextAreaLayout::shaped_ranges(
                     self.value,
                     area,
                     size * 1.4,
                     node.text_wrap(),
                     |range| {
-                        styles
-                            .spans(range)
-                            .map(|(part, s, _)| measure(&self.value[part], &s))
-                            .sum()
+                        lists.gutter(range.start)
+                            + styles
+                                .spans(range)
+                                .map(|(part, s, _)| measure(&self.value[part], &s))
+                                .sum::<f32>()
                     },
                     |range| {
                         let start = range.start;
@@ -86,6 +88,7 @@ impl EditorMeasure<'_> {
                         )
                     },
                 )
+                .with_lists(lists)
                 .with_run_metrics(styles, |style| font(style).estimated_line())
                 .aligned_paragraphs(
                     self.value,
@@ -288,8 +291,7 @@ fn editor(
     let scroll = layout.clamp_scroll(input.text_scroll(path));
     if view.observes(text_query::MEASURE) {
         let width = (0..layout.lines.len())
-            .filter_map(|i| layout.visual_line(i))
-            .map(VisualTextLine::width)
+            .map(|i| layout.content_line_width(i))
             .fold(0., f32::max);
         view.publish_metrics(TextViewMetrics {
             width,
@@ -393,7 +395,13 @@ pub(crate) fn publish(
         {
             style.alignment = Some(xrack_runtime::TextHorizontalAlignment::Left);
         }
-        view.publish_paragraph(style);
+        let marker = doc.and_then(|document| {
+            let caret = input
+                .displayed_editor(node, path)
+                .map_or(0, |edit| edit.caret(document.text()));
+            document.list_marker_at(caret)
+        });
+        view.publish_paragraph(style, marker);
     }
     if view.observes(text_query::FORMATTING) {
         let doc = if node.kind == ItemKind::StyledText {

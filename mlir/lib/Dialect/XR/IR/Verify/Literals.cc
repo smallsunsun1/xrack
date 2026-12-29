@@ -100,7 +100,8 @@ LogicalResult StringFunctionOp::verify() {
                        .Cases({"contains", "starts-with", "ends-with", "to-int", "to-float"}, 2)
                        .Cases({"trim", "is-empty", "character-count", "lowercase",
                                "uppercase", "is-int", "is-float", "from-html",
-                               "from-markdown", "plain-text", "to-html"}, 1)
+                               "from-markdown", "from-html-with-lists",
+                               "from-markdown-with-lists", "plain-text", "to-html"}, 1)
                        .Default(0);
   if (!arity || getInputs().size() != arity)
     return emitOpError("unknown string function or wrong argument count");
@@ -109,7 +110,8 @@ LogicalResult StringFunctionOp::verify() {
   Type result = llvm::StringSwitch<Type>(operation)
                     .Cases({"trim", "replace-all", "lowercase", "uppercase",
                             "plain-text", "to-html"}, string)
-                    .Cases({"from-html", "from-markdown"}, StyledTextType::get(context))
+                    .Cases({"from-html", "from-markdown", "from-html-with-lists",
+                            "from-markdown-with-lists"}, StyledTextType::get(context))
                     .Cases({"character-count", "to-int"}, IntType::get(context))
                     .Case("to-float", FloatType::get(context))
                     .Default(BoolType::get(context));

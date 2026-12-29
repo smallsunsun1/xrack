@@ -47,6 +47,7 @@ impl HeadingLevel {
 pub struct ParagraphStyle {
     pub alignment: Option<TextHorizontalAlignment>,
     pub heading: Option<HeadingLevel>,
+    pub list: Option<super::ListItem>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,19 +61,68 @@ pub struct StyledParagraph {
 pub enum ParagraphFormat {
     Alignment(Option<TextHorizontalAlignment>),
     Heading(Option<HeadingLevel>),
+    List(Option<super::ListItem>),
+    IndentList,
+    OutdentList,
+    ToggleTask,
+}
+
+impl ParagraphFormat {
+    fn following(self) -> Self {
+        if let Self::List(Some(item)) = self {
+            Self::List(Some(item.continuation()))
+        } else {
+            self
+        }
+    }
 }
 
 impl ParagraphStyle {
     pub fn changed(mut self, format: ParagraphFormat) -> Self {
         match format {
             ParagraphFormat::Alignment(value) => self.alignment = value,
-            ParagraphFormat::Heading(value) => self.heading = value,
+            ParagraphFormat::Heading(value) => {
+                self.heading = value;
+                if value.is_some() {
+                    self.list = None;
+                }
+            }
+            ParagraphFormat::List(value) => {
+                self.list = value;
+                if value.is_some() {
+                    self.heading = None;
+                }
+            }
+            ParagraphFormat::IndentList => {
+                if let Some(item) = &mut self.list {
+                    item.depth = item.depth.saturating_add(1).min(super::ListItem::MAX_DEPTH);
+                }
+            }
+            ParagraphFormat::OutdentList => {
+                if let Some(item) = &mut self.list {
+                    if item.depth <= 1 {
+                        self.list = None;
+                    } else {
+                        item.depth -= 1;
+                    }
+                }
+            }
+            ParagraphFormat::ToggleTask => {
+                if let Some(super::ListItem {
+                    kind: super::ListKind::Task { checked },
+                    ..
+                }) = &mut self.list
+                {
+                    *checked = !*checked;
+                }
+            }
         }
         self
     }
     pub(super) fn continuation(self) -> Self {
         Self {
             heading: None,
+            list: self.list.map(super::ListItem::continuation),
             ..self
         }
     }
@@ -114,13 +164,15 @@ impl StyledText {
         format: ParagraphFormat,
     ) -> Result<Self, DocumentError> {
         self.check_editor_range(&range)?;
+        let mut action = format;
         let entries = paragraph_ranges(self.text())
             .filter_map(|line| {
                 let mut style = self.paragraph_style_at(line.start);
                 if range.start <= line.end
                     && (line.start < range.end || range.is_empty() && line.start == range.start)
                 {
-                    style = style.changed(format);
+                    style = style.changed(action);
+                    action = action.following();
                 }
                 (style != ParagraphStyle::default()).then_some(StyledParagraph {
                     start: line.start,
@@ -176,9 +228,31 @@ impl StyledText {
         if self.paragraphs().is_empty() {
             return value;
         }
+        // The first visible item of each open level must not be renumbered
+        // when a formatted slice is inserted into a different document.
+        let mut numbered = [false; super::ListItem::MAX_DEPTH as usize];
         let entries = paragraph_ranges(value.text())
             .filter_map(|line| {
-                let style = self.paragraph_style_at(range.start + line.start);
+                let at = range.start + line.start;
+                let mut style = self.paragraph_style_at(at);
+                if let Some(item) = &mut style.list {
+                    let depth = item.depth.clamp(1, super::ListItem::MAX_DEPTH) as usize;
+                    numbered[depth..].fill(false);
+                    let previous = &mut numbered[depth - 1];
+                    if let super::ListKind::Numbered { start } = &mut item.kind {
+                        if !*previous
+                            && start.is_none()
+                            && let Some(super::ListMarker::Numbered(n)) = self.list_marker_at(at)
+                        {
+                            *start = Some(n);
+                        }
+                        *previous = true;
+                    } else {
+                        *previous = false;
+                    }
+                } else {
+                    numbered.fill(false);
+                }
                 (style != ParagraphStyle::default()).then_some(StyledParagraph {
                     start: line.start,
                     end: line.end,
@@ -203,6 +277,11 @@ impl StyledText {
         let after = self.paragraph_style_at(range.end);
         let at_start = |at| at == 0 || self.text()[..at].ends_with(['\r', '\n']);
         let tail = range.start + inserted.len();
+        let fragment = fragment.filter(|f| !f.paragraphs().is_empty());
+        let prepend = fragment.is_none()
+            && range.is_empty()
+            && at_start(range.start)
+            && inserted.ends_with(['\r', '\n']);
         let entries = paragraph_ranges(value.text())
             .filter_map(|line| {
                 let start = line.start;
@@ -211,9 +290,21 @@ impl StyledText {
                 } else if start > tail {
                     self.paragraph_style_at(range.end + (start - tail))
                 } else if start == tail && at_start(range.end) {
-                    after
-                } else if let Some(fragment) = fragment.filter(|f| !f.paragraphs().is_empty()) {
+                    if prepend {
+                        after.after_prepend()
+                    } else if inserted.is_empty() && !range.is_empty() {
+                        let middle = paragraph_ranges(&self.text()[range.clone()])
+                            .skip(1)
+                            .take_while(|p| p.start < range.len())
+                            .map(|p| self.paragraph_style_at(range.start + p.start));
+                        after.after_deleting_items(before, middle)
+                    } else {
+                        after
+                    }
+                } else if let Some(fragment) = fragment {
                     fragment.paragraph_style_at(start - range.start)
+                } else if start == range.start && prepend {
+                    before.prepended()
                 } else if start == range.start {
                     before
                 } else {
@@ -243,10 +334,12 @@ impl RichDocument {
         };
         let mut blocks = self.blocks().to_vec();
         let mut changed = false;
+        let mut action = format;
         for block in &mut blocks[first..limit] {
             if let DocumentBlockKind::Paragraph(text) = &mut block.kind {
                 let old = text.paragraph_style_at(0);
-                let style = old.changed(format);
+                let style = old.changed(action);
+                action = action.following();
                 if old != style {
                     *text = text.single_paragraph(style)?;
                     changed = true;

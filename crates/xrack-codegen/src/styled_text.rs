@@ -72,7 +72,19 @@ pub(crate) fn declaration(name: &Ident, text: &StyledText, shared: &TokenStream)
                 let name=quote::format_ident!("{}",format!("{value:?}"));
                 quote!(::core::option::Option::Some(::xrack_runtime::HeadingLevel::#name))
             });
-            quote!(::xrack_runtime::StyledParagraph{start:#start,end:#end,style: ::xrack_runtime::ParagraphStyle {alignment:#alignment,heading:#heading}})
+            let list=p.style.list.map_or_else(||quote!(::core::option::Option::None), |item|{
+                let depth=item.depth;
+                let kind=match item.kind{
+                    xrack_runtime::ListKind::Bullet=>quote!(::xrack_runtime::ListKind::Bullet),
+                    xrack_runtime::ListKind::Task{checked}=>quote!(::xrack_runtime::ListKind::Task{checked:#checked}),
+                    xrack_runtime::ListKind::Numbered{start}=>{
+                        let start=start.map_or_else(||quote!(::core::option::Option::None),|n|quote!(::core::option::Option::Some(#n)));
+                        quote!(::xrack_runtime::ListKind::Numbered{start:#start})
+                    }
+                };
+                quote!(::core::option::Option::Some(::xrack_runtime::ListItem{kind:#kind,depth:#depth}))
+            });
+            quote!(::xrack_runtime::StyledParagraph{start:#start,end:#end,style: ::xrack_runtime::ParagraphStyle {alignment:#alignment,heading:#heading,list:#list}})
         });
         quote!(::xrack_runtime::StyledText::from_compiled_document(#plain,&[#(#runs),*],LINKS,&[#(#paragraphs),*]))
     };

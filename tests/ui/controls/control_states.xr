@@ -253,6 +253,11 @@ export component FormattedEditorDemo inherits Window {
     out property <TextHorizontalAlignment> alignment <- field.paragraph-alignment;
     out property <int> level <- field.heading-level;
     out property <int> mirror-level <- mirror.heading-level;
+    out property <int> depth <- field.list-depth;
+    out property <string> marker <- field.list-marker;
+    out property <bool> completed <- field.task-checked;
+    out property <styled-text> ordered <- Strings.from-html-with-lists("<ol start='4'><li>Red</li><li>Blue</li></ol>");
+    out property <styled-text> tasks <- Strings.from-markdown-with-lists("- [ ] todo\n- [x] done");
     out property <styled-text> chapter: @markdown("# First\n\n### Third");
     out property <CheckState> weight <- field.selection-bold;
     out property <CheckState> slant <- field.selection-italic;
@@ -277,6 +282,13 @@ export component FormattedEditorDemo inherits Window {
     public function align-center() { field.set-paragraph-alignment(TextHorizontalAlignment.center); }
     public function inherit-alignment() { field.reset-paragraph-alignment(); }
     public function heading(n:int) { field.set-heading-level(n); }
+    public function bullets() {field.set-bulleted-list();}
+    public function numbers(start:int) {field.set-numbered-list(start);}
+    public function make-tasks() {field.set-task-list();}
+    public function check-task() {field.toggle-task();}
+    public function indent() {field.indent-list();}
+    public function outdent() {field.outdent-list();}
+    public function unlist() {field.clear-list();}
     public function plain() { field.clear-formatting(); }
     public function insert-fragment(value:styled-text) { field.insert-formatted-text(value); }
     public function append-word() { field.append-text("!"); }

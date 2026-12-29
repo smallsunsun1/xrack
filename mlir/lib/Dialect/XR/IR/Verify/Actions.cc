@@ -577,7 +577,7 @@ LogicalResult TextCommandOp::verify() {
   if (method == "insert-text" && args.size() == 2 &&
       isa<IntType>(args[0].getType()) && isa<StringType>(args[1].getType()))
     return success();
-  if (method == "set-heading-level" && args.size() == 1 &&
+  if ((method == "set-heading-level" || method == "set-numbered-list") && args.size() == 1 &&
       isa<IntType>(args[0].getType()))
     return success();
   if (method == "set-paragraph-alignment" && args.size() == 1 &&
@@ -604,6 +604,8 @@ LogicalResult TextCommandOp::verify() {
                   "reset-font-size", "reset-font-family",
                   "toggle-superscript", "toggle-subscript",
                   "reset-paragraph-alignment",
+                  "set-bulleted-list", "set-task-list", "toggle-task",
+                  "indent-list", "outdent-list", "clear-list",
                   "clear-formatting"}, true)
           .Cases({"select-all", "select-word", "clear-selection", "undo", "redo", "cut", "copy", "paste",
                   "cancel-edit", "clear-text"}, true)

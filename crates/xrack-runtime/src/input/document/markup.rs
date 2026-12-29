@@ -18,8 +18,19 @@ impl RichDocument {
         source: &str,
         resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
     ) -> Result<Self> {
+        Self::parse_markdown(source, resolve, false)
+    }
+
+    fn parse_markdown(
+        source: &str,
+        resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
+        structured_lists: bool,
+    ) -> Result<Self> {
         let mut importer = Import::default();
-        let mut events = Parser::new_ext(source, Options::ENABLE_STRIKETHROUGH);
+        importer.text.structured_lists = structured_lists;
+        let mut options = Options::ENABLE_STRIKETHROUGH;
+        options.set(Options::ENABLE_TASKLISTS, structured_lists);
+        let mut events = Parser::new_ext(source, options);
         while let Some(event) = events.next() {
             match event {
                 Event::Start(Tag::Image { dest_url, .. }) => {
@@ -86,6 +97,28 @@ impl RichDocument {
 }
 
 impl StyledText {
+    /// Preserve list membership and task state. Markers are layout data
+    /// and take up no editable bytes.
+    pub fn from_markdown_with_lists(source: &str) -> Result<Self> {
+        RichDocument::parse_markdown(source, reject_image, true)?.styled_text()
+    }
+
+    pub fn from_html_with_lists(source: &str) -> Result<Self> {
+        let mut importer = Import::default();
+        importer.text.structured_lists = true;
+        importer.html(source)?;
+        importer.finish(reject_image)?.styled_text()
+    }
+
+    #[doc(hidden)]
+    pub fn html_lists_or_plain(source: &str) -> Self {
+        Self::from_html_with_lists(source).unwrap_or_else(|_| Self::from_plain_text(source))
+    }
+    #[doc(hidden)]
+    pub fn markdown_lists_or_plain(source: &str) -> Self {
+        Self::from_markdown_with_lists(source).unwrap_or_else(|_| Self::from_plain_text(source))
+    }
+
     /// A binding may be evaluated while the user is still typing markup.
     /// Keep the entire input visible on error, with no partial annotations.
     pub fn html_or_plain(source: &str) -> Self {
@@ -117,11 +150,17 @@ impl StyledText {
         if plain.chars().any(|ch| ch.is_control() && ch != '\n') {
             return None;
         }
+        let framed;
         let (html, initial) = match html.split_once("<!--StartFragment-->") {
-            Some((prefix, body)) => (
-                body.split_once("<!--EndFragment-->")?.0,
-                first_clipboard_paragraph(prefix).ok()?,
-            ),
+            Some((prefix, body)) => {
+                let body = body.split_once("<!--EndFragment-->")?.0;
+                if let Some(list) = clipboard_list(prefix, body) {
+                    framed = list;
+                    (framed.as_str(), Default::default())
+                } else {
+                    (body, first_clipboard_paragraph(prefix).ok()?)
+                }
+            }
             None if html.contains("<!--EndFragment-->") => return None,
             None => (html, Default::default()),
         };
@@ -153,6 +192,7 @@ impl Import {
     fn fragment(html: &str, mode: HtmlMode, initial: crate::ParagraphStyle) -> Option<StyledText> {
         let mut importer = Self::default();
         importer.text.paragraph = initial;
+        importer.text.structured_lists = true;
         importer.tokens(html, mode).ok()?;
         // A clipboard is a flat fragment. Avoid splitting a long link into
         // a separate copy of its destination for every line of text.
@@ -343,6 +383,15 @@ impl Import {
     }
 
     fn characters(&mut self, value: &str, verbatim: bool) {
+        if self.text.structured_lists
+            && value.trim().is_empty()
+            && self
+                .tags
+                .last()
+                .is_some_and(|tag| matches!(tag.name.as_str(), "ol" | "ul"))
+        {
+            return;
+        }
         if self
             .tags
             .iter()
@@ -374,8 +423,12 @@ impl Import {
                 "lang" | "dir" | "title" | "id" | "class" => true,
                 "href" => name == "a",
                 "alt" | "src" | "width" | "height" => name == "img",
-                "style" => name == "span" || paragraph_element(name),
-                "align" => paragraph_element(name),
+                "style" => {
+                    name == "span"
+                        || paragraph_element(name)
+                        || self.text.structured_lists && matches!(name, "li" | "ul" | "ol")
+                }
+                "align" => paragraph_element(name) || self.text.structured_lists && name == "li",
                 "start" => name == "ol",
                 "charset" => name == "meta",
                 _ => false,
@@ -421,7 +474,8 @@ impl Import {
             let block = paragraph_tag(&tag, paragraph)?;
             preserve_spaces |= block.preserve;
             if block.compact {
-                self.text.compact_paragraph(block.style, self.compact_block);
+                self.text
+                    .compact_paragraph(block.style, self.compact_block || !self.text.is_empty());
             } else {
                 self.text.paragraph = block.style;
             }
@@ -465,6 +519,11 @@ impl Import {
                     None
                 };
                 self.text.push_event(Event::Start(Tag::List(start)))?;
+                if self.text.structured_lists
+                    && let Some(depth) = paragraph_tag(&tag, Default::default())?.list_depth
+                {
+                    self.text.set_list_depth(depth);
+                }
             }
             "li" => {
                 if !self
@@ -475,6 +534,18 @@ impl Import {
                     return Err(Markup("list item outside a list"));
                 }
                 self.text.push_event(Event::Start(Tag::Item))?;
+                if self.text.structured_lists {
+                    let block = paragraph_tag(&tag, self.text.paragraph)?;
+                    preserve_spaces |= block.preserve;
+                    self.text.update_current_paragraph(block.style);
+                    if let Some(class) = attr(&tag, b"class")? {
+                        match class {
+                            "checked" => self.text.set_task(true)?,
+                            "unchecked" => self.text.set_task(false)?,
+                            _ => {}
+                        }
+                    }
+                }
             }
             _ => return Err(Markup("unsupported HTML element")),
         }
@@ -535,6 +606,7 @@ struct ParagraphTag {
     style: crate::ParagraphStyle,
     compact: bool,
     preserve: bool,
+    list_depth: Option<u8>,
 }
 
 /// Keep only paragraph properties with a local representation. Numeric
@@ -565,6 +637,14 @@ fn paragraph_tag(tag: &StartTag<()>, inherited: crate::ParagraphStyle) -> Result
             "text-align" => result.style.alignment = Some(parse_alignment(value)?),
             "white-space" if matches!(value, "pre" | "pre-wrap") => result.preserve = true,
             "margin" if matches!(value, "0" | "0px") => result.compact = true,
+            "-qt-list-indent" if matches!(name, "ol" | "ul") => {
+                let depth = value
+                    .parse::<u8>()
+                    .ok()
+                    .filter(|n| (1..=crate::ListItem::MAX_DEPTH).contains(n))
+                    .ok_or(Markup("unsupported list depth"))?;
+                result.list_depth = Some(depth);
+            }
             "margin-top" | "margin-bottom" | "margin-left" | "margin-right" | "text-indent"
             | "-qt-block-indent"
                 if value
@@ -576,6 +656,27 @@ fn paragraph_tag(tag: &StartTag<()>, inherited: crate::ParagraphStyle) -> Result
         }
     }
     Ok(result)
+}
+
+// Qt can put the list container and first item's opening tag outside
+// StartFragment. Reparse those two adjacent tags through the same allowlist.
+fn clipboard_list(prefix: &str, content: &str) -> Option<String> {
+    let prefix = prefix.trim_end();
+    let start = prefix.rfind('<')?;
+    let item = &prefix[start..];
+    if !item.starts_with("<li") || !item.ends_with('>') {
+        return None;
+    }
+    let outer = prefix[..start].trim_end();
+    let list = &outer[outer.rfind('<')?..];
+    let closing = if list.starts_with("<ol") {
+        "</ol>"
+    } else if list.starts_with("<ul") {
+        "</ul>"
+    } else {
+        return None;
+    };
+    Some(format!("{list}{item}{content}</li>{closing}"))
 }
 
 fn clipboard_paragraph(tag: &StartTag<()>) -> Result<crate::ParagraphStyle> {

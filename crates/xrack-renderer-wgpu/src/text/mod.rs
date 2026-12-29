@@ -3186,6 +3186,9 @@ impl TextSystem {
         let layout = if let Some(styles) = styles {
             let projected = self.styled_projection(node, styles);
             let styles = &projected;
+            let lists = xrack_layout::ListLayout::measure(styles, size, |text| {
+                self.advance_node(node, text)
+            });
             let styled = editor::StyledEditor {
                 system: self,
                 node,
@@ -3196,9 +3199,10 @@ impl TextSystem {
                 area,
                 size * 1.4,
                 wrap,
-                |range| styled.advance(range),
+                |range| lists.gutter(range.start) + styled.advance(range),
                 |range| styled.shape(range),
             )
+            .with_lists(lists)
             .with_run_metrics(styles, |style| self.inline_line(node, style))
         } else {
             TextAreaLayout::shaped(

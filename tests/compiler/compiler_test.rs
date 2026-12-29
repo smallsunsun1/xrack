@@ -13498,6 +13498,66 @@ fn text_view_accessible_label_requires_a_stable_text_target() {
 }
 
 #[test]
+fn structured_lists_commands_parsers_and_observations_are_typed_in_source_and_mlir() {
+    let source = r#"export component Outline inherits Window {
+        in-out property <styled-text> content: @markdown("body");
+        in property <string> source;
+        body := TextArea {styled-content <-> root.content;}
+        out property <string> item <- body.list-marker;
+        out property <bool> done <- body.task-checked;
+        out property <int> depth <- body.list-depth;
+        out property <styled-text> html <- Strings.from-html-with-lists(root.source);
+        out property <styled-text> markdown <- Strings.from-markdown-with-lists(root.source);
+        public function apply(n:int) {
+            body.set-numbered-list(n); body.set-task-list(); body.toggle-task();
+            body.set-bulleted-list(); body.indent-list(); body.outdent-list(); body.clear-list();
+        }
+    }"#;
+    for kind in ["TextArea", "TextEdit"] {
+        let valid = source.replace("TextArea", kind);
+        compile(&valid, "outline.xr").unwrap();
+        let raw = lower(&valid, "outline.xr");
+        for (from, to) in [
+            (
+                r#"method = "set-numbered-list""#,
+                r#"method = "set-task-list""#,
+            ),
+            (
+                r#"method = "set-bulleted-list""#,
+                r#"method = "set-numbered-list""#,
+            ),
+            (r#"value = "list-marker""#, r#"value = "task-checked""#),
+            (r#"value = "list-depth""#, r#"value = "list-marker""#),
+        ] {
+            let bad = raw.replacen(from, to, 1);
+            assert_ne!(bad, raw, "{from}");
+            assert!(mlir::process(&bad).is_err(), "{from} -> {to}");
+        }
+        for (from, to) in [
+            ("styled-content <->", "styled-content <-"),
+            ("set-numbered-list(n)", "set-numbered-list(false)"),
+            ("set-bulleted-list()", "set-bulleted-list(n)"),
+            ("clear-list()", "clear-list(true)"),
+            ("toggle-task()", "toggle-task(1)"),
+            ("<string> item", "<int> item"),
+            (
+                "from-html-with-lists(root.source)",
+                "from-html-with-lists(42)",
+            ),
+            (
+                "from-markdown-with-lists(root.source)",
+                "from-markdown-with-lists()",
+            ),
+        ] {
+            assert!(
+                compile(&valid.replace(from, to), "invalid-outline.xr").is_err(),
+                "{to}"
+            );
+        }
+    }
+}
+
+#[test]
 fn typography_commands_and_selection_properties_remain_typed_in_raw_mlir() {
     let source = r#"export component Typeset inherits Window {
         in-out property <styled-text> content: @markdown("Hello");

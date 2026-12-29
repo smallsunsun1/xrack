@@ -509,6 +509,13 @@ pub enum FocusCommandMethod {
     SetParagraphAlignment,
     ResetParagraphAlignment,
     SetHeadingLevel,
+    SetBulletList,
+    SetNumberedList,
+    SetTaskList,
+    ToggleTask,
+    IndentList,
+    OutdentList,
+    ClearList,
     ClearFormatting,
     InsertFormattedText,
 }
@@ -554,6 +561,13 @@ impl FocusCommandMethod {
             "set-paragraph-alignment" => Self::SetParagraphAlignment,
             "reset-paragraph-alignment" => Self::ResetParagraphAlignment,
             "set-heading-level" => Self::SetHeadingLevel,
+            "set-bulleted-list" => Self::SetBulletList,
+            "set-numbered-list" => Self::SetNumberedList,
+            "set-task-list" => Self::SetTaskList,
+            "toggle-task" => Self::ToggleTask,
+            "indent-list" => Self::IndentList,
+            "outdent-list" => Self::OutdentList,
+            "clear-list" => Self::ClearList,
             "clear-formatting" => Self::ClearFormatting,
             "insert-formatted-text" => Self::InsertFormattedText,
             _ => return None,
@@ -612,6 +626,13 @@ impl FocusCommandMethod {
                 | Self::SetParagraphAlignment
                 | Self::ResetParagraphAlignment
                 | Self::SetHeadingLevel
+                | Self::SetBulletList
+                | Self::SetNumberedList
+                | Self::SetTaskList
+                | Self::ToggleTask
+                | Self::IndentList
+                | Self::OutdentList
+                | Self::ClearList
                 | Self::ClearFormatting
                 | Self::InsertFormattedText
         )
@@ -650,6 +671,33 @@ impl FocusCommandMethod {
                 RichTextFormat::ToggleBaseline(crate::TextBaseline::Subscript)
             }
             (Self::ClearFormatting, None) => RichTextFormat::Clear,
+            (Self::SetBulletList, None) => RichTextFormat::Paragraph(crate::ParagraphFormat::List(
+                Some(crate::ListItem::new(crate::ListKind::Bullet)),
+            )),
+            (Self::SetNumberedList, Some(Value::Int(start))) => {
+                RichTextFormat::Paragraph(crate::ParagraphFormat::List(Some(crate::ListItem::new(
+                    crate::ListKind::Numbered {
+                        start: Some(u32::try_from(start).ok()?),
+                    },
+                ))))
+            }
+            (Self::SetTaskList, None) => {
+                RichTextFormat::Paragraph(crate::ParagraphFormat::List(Some(crate::ListItem::new(
+                    crate::ListKind::Task { checked: false },
+                ))))
+            }
+            (Self::ToggleTask, None) => {
+                RichTextFormat::Paragraph(crate::ParagraphFormat::ToggleTask)
+            }
+            (Self::IndentList, None) => {
+                RichTextFormat::Paragraph(crate::ParagraphFormat::IndentList)
+            }
+            (Self::OutdentList, None) => {
+                RichTextFormat::Paragraph(crate::ParagraphFormat::OutdentList)
+            }
+            (Self::ClearList, None) => {
+                RichTextFormat::Paragraph(crate::ParagraphFormat::List(None))
+            }
             (Self::SetParagraphAlignment, Some(Value::TextHorizontalAlignment(align))) => {
                 RichTextFormat::Paragraph(crate::ParagraphFormat::Alignment(Some(align)))
             }

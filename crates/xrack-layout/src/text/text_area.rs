@@ -187,6 +187,7 @@ pub struct TextAreaLayout {
     visual: Option<Arc<[VisualTextLine]>>,
     offsets: Option<Arc<[f32]>>,
     boxes: Option<Arc<[LineBox]>>,
+    lists: crate::ListLayout,
 }
 
 pub(crate) fn grapheme_boundaries(text: &str) -> Vec<usize> {
@@ -265,6 +266,7 @@ impl TextAreaLayout {
             visual: Some(std::sync::Arc::from([line])),
             offsets: Some(std::sync::Arc::from([origin - bounds.x])),
             boxes: None,
+            lists: Default::default(),
         }
     }
 
@@ -412,7 +414,38 @@ impl TextAreaLayout {
             visual,
             offsets: None,
             boxes: None,
+            lists: Default::default(),
         }
+    }
+
+    #[doc(hidden)]
+    pub fn with_lists(mut self, lists: crate::ListLayout) -> Self {
+        if lists.is_empty() {
+            return self;
+        }
+        self.lists = lists;
+        let width = (0..self.lines.len())
+            .map(|i| self.content_line_width(i))
+            .fold(0., f32::max);
+        self.max_scroll.x = (width + 1. - self.area.width).max(0.);
+        self
+    }
+
+    pub fn content_line_width(&self, i: usize) -> f32 {
+        self.visual_line(i).map_or(0., VisualTextLine::width)
+            + self.lists.gutter(self.lines[i].start)
+    }
+
+    /// The label and its x coordinate relative to the editable viewport.
+    pub fn list_marker(&self, index: usize) -> Option<(xrack_runtime::ListMarker, f32)> {
+        let marker = self.lists.marker(self.lines.get(index)?.start)?;
+        let x = self.line_offset(index)
+            + if marker.rtl {
+                self.visual_line(index)?.width()
+            } else {
+                -marker.gutter
+            };
+        Some((marker.label, x + marker.shift))
     }
 
     pub fn aligned(
@@ -444,9 +477,11 @@ impl TextAreaLayout {
                         || (advance(value), get_base_direction(value) == Direction::Rtl),
                         |line| (line.width(), line.is_rtl()),
                     );
-                    alignment
-                        .at_paragraph(document, line.start)
-                        .offset((self.area.width - width - 1.0).max(0.0), rtl)
+                    let gutter = self.lists.gutter(line.start);
+                    self.lists.leading(line.start)
+                        + alignment
+                            .at_paragraph(document, line.start)
+                            .offset((self.area.width - width - 1.0 - gutter).max(0.0), rtl)
                 })
                 .collect()
         });

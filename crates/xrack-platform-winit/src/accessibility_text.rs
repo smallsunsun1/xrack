@@ -602,6 +602,23 @@ fn annotate_paragraph(run: &mut AccessibleNode, document: Option<&StyledText>, s
     if let Some(level) = style.heading {
         run.set_level(level.number().into());
     }
+    if let Some(item) = style.list {
+        use xrack_runtime::ListKind;
+        run.set_level(item.depth.into());
+        let list_style = match item.kind {
+            ListKind::Bullet => accesskit::ListStyle::Disc,
+            ListKind::Numbered { .. } => accesskit::ListStyle::Numeric,
+            ListKind::Task { checked } => {
+                run.set_toggled(if checked {
+                    accesskit::Toggled::True
+                } else {
+                    accesskit::Toggled::False
+                });
+                accesskit::ListStyle::Square
+            }
+        };
+        run.set_list_style(list_style);
+    }
     match style.alignment {
         Some(TextHorizontalAlignment::Center) => run.set_text_align(accesskit::TextAlign::Center),
         Some(TextHorizontalAlignment::Left) => run.set_text_align(accesskit::TextAlign::Left),
@@ -841,6 +858,35 @@ mod tests {
                 NodeId(id)
             },
         )
+    }
+
+    #[test]
+    fn structured_lists_expose_level_and_task_semantics_without_extra_offsets() {
+        let rich = StyledText::from_html_with_lists(
+            "<ol start='8'><li>one<ul><li class='checked'>two</li></ul></li><li>three</li></ol>",
+        )
+        .unwrap();
+        let mut area = Node::new("TextArea", Some("document"));
+        area.set_property("text", rich.text().to_owned().into());
+        area.set_property("styled-content", rich.clone().into());
+        let (_, runs) = runs_for(&area);
+        let visible = runs
+            .iter()
+            .map(|(_, n)| n.value().unwrap())
+            .collect::<String>();
+        assert_eq!(visible, rich.text());
+        let first = &runs[0].1;
+        assert_eq!(first.list_style(), Some(accesskit::ListStyle::Numeric));
+        assert_eq!(first.level(), Some(1));
+        let task = &runs
+            .iter()
+            .find(|(_, n)| n.value().unwrap().contains("two"))
+            .unwrap()
+            .1;
+        assert_eq!(task.level(), Some(2));
+        assert_eq!(task.list_style(), Some(accesskit::ListStyle::Square));
+        assert_eq!(task.toggled(), Some(accesskit::Toggled::True));
+        assert_eq!(runs.last().unwrap().1.level(), Some(1));
     }
 
     #[test]

@@ -92,6 +92,7 @@ pub struct TextView {
     hovered: Property<Rc<str>>,
     marks: Property<SelectionMarks>,
     paragraph: Property<crate::ParagraphStyle>,
+    list_marker: Property<Option<crate::ListMarker>>,
 }
 
 fn update(value: &Property<Rc<str>>, text: &str) {
@@ -209,7 +210,7 @@ impl TextView {
 
     pub fn clear(&self) {
         if self.observes(text_query::PARAGRAPH) {
-            self.publish_paragraph(Default::default());
+            self.publish_paragraph(Default::default(), None);
         }
         self.publish_text("", None, "", "", false);
         self.publish_cursor(Bounds2D::default());
@@ -228,8 +229,31 @@ impl TextView {
         self.marks.get(Default::default).bold
     }
 
-    pub fn publish_paragraph(&self, style: crate::ParagraphStyle) {
+    pub fn publish_paragraph(
+        &self,
+        style: crate::ParagraphStyle,
+        marker: Option<crate::ListMarker>,
+    ) {
         self.paragraph.set_if_changed(style);
+        self.list_marker.set_if_changed(marker);
+    }
+    pub fn list_depth(&self) -> i64 {
+        self.paragraph
+            .get(Default::default)
+            .list
+            .map_or(0, |item| i64::from(item.depth))
+    }
+    pub fn list_marker(&self) -> String {
+        self.list_marker
+            .get(Default::default)
+            .map(|m| m.to_string())
+            .unwrap_or_default()
+    }
+    pub fn task_checked(&self) -> bool {
+        matches!(
+            self.list_marker.get(Default::default),
+            Some(crate::ListMarker::Task(true))
+        )
     }
     pub fn paragraph_alignment(&self) -> crate::TextHorizontalAlignment {
         self.paragraph

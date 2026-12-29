@@ -67,6 +67,36 @@ struct ParagraphEntry {
     alignment: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     heading: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    list: Option<ListEntry>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+enum ListEntry {
+    Bullet { depth: u8 },
+    Numbered { depth: u8, start: Option<u32> },
+    Task { depth: u8, checked: bool },
+}
+
+impl ListEntry {
+    fn decode(self) -> xrack::ListItem {
+        use xrack::ListKind;
+        let (depth, kind) = match self {
+            Self::Bullet { depth } => (depth, ListKind::Bullet),
+            Self::Numbered { depth, start } => (depth, ListKind::Numbered { start }),
+            Self::Task { depth, checked } => (depth, ListKind::Task { checked }),
+        };
+        xrack::ListItem { depth, kind }
+    }
+    fn encode(item: xrack::ListItem) -> Self {
+        let depth = item.depth;
+        match item.kind {
+            xrack::ListKind::Bullet => Self::Bullet { depth },
+            xrack::ListKind::Numbered { start } => Self::Numbered { depth, start },
+            xrack::ListKind::Task { checked } => Self::Task { depth, checked },
+        }
+    }
 }
 
 impl ParagraphEntry {
@@ -91,7 +121,11 @@ impl ParagraphEntry {
         Ok(xrack::StyledParagraph {
             start: self.start,
             end: self.end,
-            style: xrack::ParagraphStyle { alignment, heading },
+            style: xrack::ParagraphStyle {
+                alignment,
+                heading,
+                list: self.list.map(ListEntry::decode),
+            },
         })
     }
     fn encode(value: &xrack::StyledParagraph) -> Self {
@@ -111,6 +145,7 @@ impl ParagraphEntry {
             end: value.end,
             alignment,
             heading: value.style.heading.map(|level| level.number()),
+            list: value.style.list.map(ListEntry::encode),
         }
     }
 }
@@ -630,6 +665,35 @@ mod tests {
             invalid["paragraphs"][0][name] = value;
             fs::write(&path, invalid.to_string()).unwrap();
             assert!(read(&path).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn structured_lists_storage_round_trips_numbers_nested_tasks_and_rejects_invalid_items() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("list.xrdoc");
+        let value = StyledText::from_html_with_lists(
+            "<ol start='8'><li>A<ul><li class='checked'>已完成</li></ul></li><li>B</li></ol>",
+        )
+        .unwrap();
+        let doc = RichDocument::from_styled_text(value.clone()).unwrap();
+        save(&path, &doc).unwrap();
+        assert_eq!(read(&path).unwrap().styled_text().unwrap(), value);
+        let file: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(file["paragraphs"][0]["list"]["start"], 8);
+        assert_eq!(file["paragraphs"][1]["list"]["checked"], true);
+        for entry in [
+            serde_json::json!({"kind":"numbered","start":-1,"depth":1}),
+            serde_json::json!({"kind":"bullet","depth":0}),
+            serde_json::json!({"kind":"task","checked":true,"depth":9}),
+            serde_json::json!({"kind":"task","depth":1}),
+            serde_json::json!({"kind":"numbered","depth":1,"unexpected":"discard"}),
+        ] {
+            let mut invalid = file.clone();
+            invalid["paragraphs"][0]["list"] = entry;
+            fs::write(&path, invalid.to_string()).unwrap();
+            assert!(read(&path).is_err());
         }
     }
 

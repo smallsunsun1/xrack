@@ -717,6 +717,7 @@ impl RetainedFragment {
             background: self.background,
             typography: self.typography.clone(),
             line_baseline: None,
+            marker: None,
             flags: self.flags,
             bounds: Rect::new(x, y, self.width, height),
             visual: None,
@@ -971,7 +972,7 @@ fn piece_text<'a>(document: &'a StyledText, range: &Range<usize>, rtl_mark: bool
 /// One shaped span in visual order. Bounds are local to the label.
 #[derive(Clone, Debug)]
 pub struct StyledFragment {
-    // Source pieces are nonempty. An empty range represents an ellipsis.
+    // An empty range denotes a synthetic ellipsis or list marker.
     range: Range<usize>,
     // Store the link index plus one, so None takes no additional space.
     link: Option<NonZeroUsize>,
@@ -979,6 +980,7 @@ pub struct StyledFragment {
     background: Color,
     typography: Option<Arc<RunTypography>>,
     line_baseline: Option<f32>,
+    marker: Option<(xrack_runtime::ListMarker, f32)>,
     flags: u8,
     pub bounds: Rect,
     visual: Option<Arc<VisualTextLine>>,
@@ -1069,6 +1071,7 @@ impl StyledFragment {
             && self.background == other.background
             && self.typography == other.typography
             && self.line_baseline == other.line_baseline
+            && self.marker == other.marker
             && self.flags == other.flags
             && (self
                 .visual
@@ -1098,6 +1101,7 @@ impl StyledFragment {
             background: style.background.unwrap_or_default(),
             typography: RunTypography::of(&style),
             line_baseline: None,
+            marker: None,
             flags: (u8::from(style.bold) * Self::BOLD)
                 | (u8::from(style.italic) * Self::ITALIC)
                 | (u8::from(style.monospace) * Self::MONOSPACE)
@@ -1157,7 +1161,20 @@ impl StyledFragment {
     }
 
     pub fn text<'a>(&self, document: &'a StyledText) -> Cow<'a, str> {
+        if let Some((marker, _)) = self.marker {
+            return Cow::Owned(marker.to_string());
+        }
         piece_text(document, &self.range, self.rtl_mark())
+    }
+
+    #[doc(hidden)]
+    pub fn marker_offset(&self) -> f32 {
+        self.marker.map_or(0., |(_, x)| x)
+    }
+
+    /// Synthetic markers do not contribute a byte range or a link.
+    pub fn list_marker(&self) -> Option<xrack_runtime::ListMarker> {
+        self.marker.map(|(label, _)| label)
     }
 
     /// Identifies the painted substring and its optional bidi prefix.
@@ -1723,6 +1740,9 @@ impl StyledTextLayout {
         let bidi = StyledBidi::new(document.text());
         let mut line_bidi = LineBidi::new();
         let mut pieces = Vec::new();
+        let lists = crate::ListLayout::measure(document, font_size, |text| {
+            advance(text, TextStyle::default())
+        });
         let mut width = |piece: &Piece| {
             advance(
                 &piece_text(document, &piece.range, piece.rtl_mark),
@@ -1736,8 +1756,9 @@ impl StyledTextLayout {
             available,
             font_size,
             |range, ellipsis| {
+                let gutter = lists.gutter(range.start);
                 if range.is_empty() && !ellipsis {
-                    return 0.;
+                    return gutter;
                 }
                 collect_pieces(
                     document,
@@ -1748,7 +1769,7 @@ impl StyledTextLayout {
                     ellipsis,
                     &mut pieces,
                 );
-                pieces.iter().map(&mut width).sum()
+                gutter + pieces.iter().map(&mut width).sum::<f32>()
             },
             |range| {
                 let line = crate::InlineLineMetrics::for_range(document, range, base, &mut measure);
@@ -1758,6 +1779,8 @@ impl StyledTextLayout {
         );
         let mut fragments = Vec::new();
         for (line, metrics) in plan.lines.into_iter().zip(heights) {
+            let start = line.range.start;
+            let first = fragments.len();
             collect_pieces(
                 document,
                 &bidi,
@@ -1767,7 +1790,7 @@ impl StyledTextLayout {
                 line.ellipsis,
                 &mut pieces,
             );
-            let mut x = line.origin.x;
+            let mut x = line.origin.x + lists.leading(start);
             for piece in pieces.drain(..) {
                 let span = width(&piece);
                 let bounds = Rect::new(x, line.origin.y, span, metrics.height());
@@ -1775,6 +1798,30 @@ impl StyledTextLayout {
                 fragment.line_baseline = Some(metrics.above);
                 fragments.push(fragment);
                 x += span;
+            }
+            if let Some(marker) = lists.marker(start) {
+                let bounds = Rect::new(
+                    if marker.rtl { x } else { line.origin.x },
+                    line.origin.y,
+                    marker.gutter,
+                    metrics.height(),
+                );
+                let mut part = StyledFragment::from_piece(
+                    Piece {
+                        range: start..start,
+                        style: TextStyle::default(),
+                        rtl_mark: false,
+                        link: None,
+                    },
+                    bounds,
+                );
+                part.line_baseline = Some(metrics.above);
+                part.marker = Some((marker.label, marker.shift));
+                if marker.rtl {
+                    fragments.push(part);
+                } else {
+                    fragments.insert(first, part);
+                }
             }
         }
         Self {

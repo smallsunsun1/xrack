@@ -102,6 +102,16 @@ pad-left = 左对齐
 pad-center = 居中
 pad-right = 右对齐
 pad-inherit-align = 默认对齐
+pad-list-tools = 列表
+pad-paragraph-tools = 段落
+pad-bullets = 项目符号
+pad-numbers = 编号
+pad-tasks = 任务
+pad-toggle = 切换完成
+pad-outdent = 减少缩进
+pad-indent = 增加缩进
+pad-unlist = 移除列表
+pad-level = 第 { $level } 级 · { $marker }
 pad-font = 字体
 pad-inherit = 默认字体
 pad-body = 正文
@@ -120,4 +130,4 @@ pad-insertion = 输入样式
 pad-hint = 选中文字来修改格式，也可以先选择样式再输入。此便笺不会保存到文件。
 pad-excerpt = <b>观察记录</b>　<i>一只翠鸟从树枝上飞向水面。</i><br>
 pad-source =
-    <p><span style="font-family:'Microsoft YaHei';font-size:26px"><b>沿着运河，寻找第一束光</b></span></p><p>星期六清晨，沿着老电车线往东走。穿过<span style="color:#b3452c"><b>红砖拱门</b></span>，就能看到停在岸边的木船。</p><p>我们在 <span style="background-color:#ffeb9d"><b>07:30</b></span> 于<a href="#bridge">石桥北侧</a>集合。带上相机和一壶热茶，沿栈道慢慢走到芦苇荡。</p><p align="center"><i>“太阳从水里升起时，连桥上的影子都染成了金色。”</i></p><p><u>沿岸记录</u>　芦苇荡面积 2.4 km<sup>2</sup>　·　水样 H<sub>2</sub>O　·　表层水温 17 °C</p>
+    <p><span style="font-family:'Microsoft YaHei';font-size:26px"><b>沿着运河，寻找第一束光</b></span></p><p>星期六清晨，沿着老电车线往东走。穿过<span style="color:#b3452c"><b>红砖拱门</b></span>，就能看到停在岸边的木船。</p><p>我们在 <span style="background-color:#ffeb9d"><b>07:30</b></span> 于<a href="#bridge">石桥北侧</a>集合。带上相机和一壶热茶，沿栈道慢慢走到芦苇荡。</p><p align="center"><i>“太阳从水里升起时，连桥上的影子都染成了金色。”</i></p><p><u>沿岸记录</u>　芦苇荡面积 2.4 km<sup>2</sup>　·　水样 H<sub>2</sub>O　·　表层水温 17 °C</p><ul><li class="checked">查好日出时间</li><li class="unchecked">记得带望远镜和记录本</li></ul>

@@ -5,6 +5,9 @@ use unicode_segmentation::UnicodeSegmentation;
 mod editor;
 mod export;
 mod inline;
+mod lists;
+pub(super) use lists::list_numbers;
+pub use lists::{ListItem, ListKind, ListMarker};
 mod markup;
 mod model;
 mod paragraphs;
@@ -215,6 +218,7 @@ impl RichDocument {
         };
         let mut offset = 0;
         let before = first_text.paragraph_style_at(0);
+        let formatted = fragment.filter(|value| !value.paragraphs().is_empty());
         for (index, line) in text.split('\n').enumerate() {
             if index != 0 {
                 replacement.push(builder.build_block(id)?);
@@ -228,9 +232,23 @@ impl RichDocument {
             builder.paragraph = Some(if index == 0 && start != 0 {
                 before
             } else if end == 0 && index + 1 == line_count && line.is_empty() {
-                last_text.paragraph_style_at(0)
-            } else if let Some(fragment) = fragment.filter(|value| !value.paragraphs().is_empty()) {
+                let after = last_text.paragraph_style_at(0);
+                if prepend && formatted.is_none() {
+                    after.after_prepend()
+                } else if first < last && text.is_empty() {
+                    let middle = self.blocks()[first + 1..last].iter().map(|block| {
+                        paragraph(block)
+                            .map(|text| text.paragraph_style_at(0))
+                            .unwrap_or_default()
+                    });
+                    after.after_deleting_items(before, middle)
+                } else {
+                    after
+                }
+            } else if let Some(fragment) = formatted {
                 fragment.paragraph_style_at(offset)
+            } else if index == 0 && prepend {
+                before.prepended()
             } else if index == 0 {
                 before
             } else {

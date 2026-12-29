@@ -674,6 +674,14 @@ fn text_view_live_markup_has_typed_signatures_and_diagnostics() {
     for (member, signature) in [
         ("to-html", "Strings.to-html(value: styled-text) -> string"),
         (
+            "from-html-with-lists",
+            "Strings.from-html-with-lists(text: string) -> styled-text",
+        ),
+        (
+            "from-markdown-with-lists",
+            "Strings.from-markdown-with-lists(text: string) -> styled-text",
+        ),
+        (
             "from-html",
             "Strings.from-html(text: string) -> styled-text",
         ),
@@ -817,6 +825,13 @@ fn formatted_commands_require_a_writable_styled_owner_and_typed_arguments() {
                 "set-heading-level",
                 "set-paragraph-alignment",
                 "reset-paragraph-alignment",
+                "set-bulleted-list",
+                "set-task-list",
+                "set-numbered-list",
+                "toggle-task",
+                "indent-list",
+                "outdent-list",
+                "clear-list",
                 "insert-formatted-text",
                 "clear-formatting",
             ] {

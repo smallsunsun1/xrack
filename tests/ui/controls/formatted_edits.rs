@@ -461,3 +461,91 @@ fn paragraph_empty_caret_enter_and_stale_composition_respect_the_same_style_owne
     p.assert_property("back", Demo::get_back, false);
     p.assert_property("note", Demo::get_note, replacement);
 }
+
+fn numbers(p: &mut Pair, n: i64) {
+    p.aot.update(|ui| ui.invoke_numbers(n));
+    p.interpreter.update(|ui| {
+        ui.invoke("numbers", &[Value::Int(n)]).unwrap();
+    });
+}
+
+#[test]
+fn structured_lists_are_typed_and_number_selected_paragraphs_without_changing_bytes() {
+    use xrack_runtime::ListMarker;
+    let mut p = make();
+    let source =
+        StyledText::from_html_with_lists("<ol start='4'><li>Red</li><li>Blue</li></ol>").unwrap();
+    p.assert_property("ordered", Demo::get_ordered, source.clone());
+    p.set("note", source.clone(), |ui| ui.set_note(source.clone()));
+    select(&mut p, 4, 8);
+    p.assert_property("marker", Demo::get_marker, "5.".into());
+    p.assert_property("depth", Demo::get_depth, 1);
+    p.assert_property("selected", Demo::get_selected, "Blue".into());
+    let part = p.aot.component().get_slice();
+    p.assert_property("slice", Demo::get_slice, part.clone());
+    assert_eq!(part.text(), "Blue");
+    assert_eq!(part.list_marker_at(0), Some(ListMarker::Numbered(5)));
+    let first = p.aot.component().get_cursor_box();
+    command(&mut p, "indent", |ui| ui.invoke_indent());
+    p.assert_property("marker", Demo::get_marker, "1.".into());
+    p.assert_property("depth", Demo::get_depth, 2);
+    let next = p.aot.component().get_cursor_box();
+    p.assert_property("cursor-box", Demo::get_cursor_box, next);
+    assert!(next.min().x.0 > first.min().x.0 + 10.);
+    command(&mut p, "outdent", |ui| ui.invoke_outdent());
+    assert_eq!(document(&p), source);
+    select(&mut p, 8, 0);
+    command(&mut p, "bullets", |ui| ui.invoke_bullets());
+    p.assert_property("marker", Demo::get_marker, "•".into());
+    let bullets = document(&p);
+    assert_eq!(bullets.text(), source.text());
+    for invalid in [-1, i64::from(u32::MAX) + 1] {
+        numbers(&mut p, invalid);
+        assert_eq!(document(&p), bullets);
+    }
+    numbers(&mut p, 23);
+    let renumbered = document(&p);
+    assert_eq!(renumbered.list_marker_at(4), Some(ListMarker::Numbered(24)));
+    p.assert_property("marker", Demo::get_marker, "23.".into());
+    p.assert_property("edits", Demo::get_edits, 0);
+    undo(&mut p);
+    assert_eq!(document(&p), bullets);
+    redo(&mut p);
+    p.assert_property("caret", Demo::get_caret, 0);
+    command(&mut p, "unlist", |ui| ui.invoke_unlist());
+    p.assert_property("depth", Demo::get_depth, 0);
+    p.assert_property("marker", Demo::get_marker, String::new());
+    assert_eq!(document(&p), StyledText::from_plain_text(source.text()));
+}
+
+#[test]
+fn structured_lists_keep_checks_independent_and_reset_new_tasks_on_enter() {
+    use xrack_runtime::ListMarker;
+    let mut p = make();
+    let source = StyledText::from_markdown_with_lists("- [ ] todo\n- [x] done").unwrap();
+    p.assert_property("tasks", Demo::get_tasks, source.clone());
+    let plain = StyledText::from_plain_text(source.text());
+    p.set("note", plain.clone(), |ui| ui.set_note(plain.clone()));
+    select(&mut p, 0, 9);
+    command(&mut p, "make-tasks", |ui| ui.invoke_make_tasks());
+    p.assert_property("completed", Demo::get_completed, false);
+    select(&mut p, 9, 9);
+    command(&mut p, "check-task", |ui| ui.invoke_check_task());
+    p.assert_property("completed", Demo::get_completed, true);
+    p.assert_property("marker", Demo::get_marker, "☑".into());
+    assert_eq!(document(&p), source);
+    assert!(p.aot.edit_focused(EditAction::Insert("\n")));
+    assert!(p.interpreter.edit_focused(EditAction::Insert("\n")));
+    let next = document(&p);
+    assert_eq!(next.text(), "todo\ndone\n");
+    assert_eq!(next.list_marker_at(10), Some(ListMarker::Task(false)));
+    p.assert_property("completed", Demo::get_completed, false);
+    command(&mut p, "unlist", |ui| ui.invoke_unlist());
+    p.assert_property("depth", Demo::get_depth, 0);
+    undo(&mut p);
+    p.assert_property("marker", Demo::get_marker, "☐".into());
+    undo(&mut p);
+    assert_eq!(document(&p), source);
+    p.assert_property("completed", Demo::get_completed, true);
+    p.assert_property("edits", Demo::get_edits, 2);
+}

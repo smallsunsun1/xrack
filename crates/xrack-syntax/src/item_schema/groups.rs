@@ -221,6 +221,9 @@ pub(crate) const RICH_TEXT: &[PropertyDecl] = properties! {
     "selection-subscript": CheckState => ReadOnly,
     "paragraph-alignment": TextHorizontalAlignment => ReadOnly,
     "heading-level": Int => ReadOnly,
+    "list-marker": String => ReadOnly,
+    "list-depth": Int => ReadOnly,
+    "task-checked": Bool => ReadOnly,
 };
 pub(crate) const TEXT_METRICS: &[PropertyDecl] = properties! {
     "content-height": Length => ReadOnly,

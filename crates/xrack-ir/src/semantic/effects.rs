@@ -757,7 +757,7 @@ impl<'a> Scope<'a> {
                 "set-font-size" => &[Type::Length],
                 "set-font-family" => &[Type::String],
                 "set-paragraph-alignment" => &[Type::TextHorizontalAlignment],
-                "set-heading-level" => &[Type::Int],
+                "set-heading-level" | "set-numbered-list" => &[Type::Int],
                 "set-selection-offsets" | "edit-cell" | "remove-text" => &[Type::Int, Type::Int],
                 "replace-text" => &[Type::Int, Type::Int, Type::String],
                 "insert-text" => &[Type::Int, Type::String],

@@ -242,6 +242,48 @@ pub(crate) const RICH_TEXT_EDITING: &[BuiltinSignature] = &[
         "Restore the control's horizontal alignment on the selected paragraphs."
     ),
     method!(
+        "set-bulleted-list",
+        [],
+        None,
+        "Apply bullets to the selected paragraphs."
+    ),
+    method!(
+        "set-numbered-list",
+        ["start: int"],
+        None,
+        "Number the selected paragraphs, starting at the supplied non-negative integer."
+    ),
+    method!(
+        "set-task-list",
+        [],
+        None,
+        "Start a list of unchecked tasks."
+    ),
+    method!(
+        "toggle-task",
+        [],
+        None,
+        "Toggle completion for selected tasks and leave other paragraphs alone."
+    ),
+    method!(
+        "indent-list",
+        [],
+        None,
+        "Increase the nesting of selected list items by one level."
+    ),
+    method!(
+        "outdent-list",
+        [],
+        None,
+        "Reduce nesting or remove a first-level marker."
+    ),
+    method!(
+        "clear-list",
+        [],
+        None,
+        "Remove the list structure without deleting item text."
+    ),
+    method!(
         "set-heading-level",
         ["level: int"],
         None,

@@ -105,6 +105,16 @@ pad-left = Left
 pad-center = Center
 pad-right = Right
 pad-inherit-align = Auto
+pad-list-tools = Lists
+pad-paragraph-tools = Paragraphs
+pad-bullets = Bullets
+pad-numbers = Number
+pad-tasks = Tasks
+pad-toggle = Toggle task
+pad-outdent = Outdent
+pad-indent = Indent
+pad-unlist = Remove list
+pad-level = Level { $level } · { $marker }
 pad-font = Font
 pad-inherit = Default
 pad-body = Body
@@ -123,4 +133,4 @@ pad-insertion = Typing style
 pad-hint = Select text to format it, or pick a style before typing. This scratchpad does not save files.
 pad-excerpt = <b>Field note</b> · <i>A kingfisher dives from a low branch.</i><br>
 pad-source =
-    <p><span style="font-family:'Georgia';font-size:26px"><b>First light on the canal</b></span></p><p>Follow the old tram line east. Walk through the <span style="color:#b3452c"><b>red brick arch</b></span> to see the boats along the bank.</p><p>Meet at <span style="background-color:#ffeb9d"><b>07:30</b></span> on the <a href="#bridge">north side of the bridge</a>. Bring a camera and a flask of tea.</p><p align="center"><i>“As the sun rose over the water, even the shadows of the bridge turned gold.”</i></p><p><u>Survey notes</u> · Reed beds 2.4 km<sup>2</sup> · Water sample H<sub>2</sub>O · Surface temperature 17 °C</p>
+    <p><span style="font-family:'Georgia';font-size:26px"><b>First light on the canal</b></span></p><p>Follow the old tram line east. Walk through the <span style="color:#b3452c"><b>red brick arch</b></span> to see the boats along the bank.</p><p>Meet at <span style="background-color:#ffeb9d"><b>07:30</b></span> on the <a href="#bridge">north side of the bridge</a>. Bring a camera and a flask of tea.</p><p align="center"><i>“As the sun rose over the water, even the shadows of the bridge turned gold.”</i></p><p><u>Survey notes</u> · Reed beds 2.4 km<sup>2</sup> · Water sample H<sub>2</sub>O · Surface temperature 17 °C</p><ul><li class="checked">Check the sunrise time</li><li class="unchecked">Pack binoculars and a field notebook</li></ul>

@@ -213,6 +213,11 @@ impl Interaction {
         source: EditSource,
         now: Instant,
     ) -> bool {
+        if source == EditSource::Keyboard
+            && let Some(changed) = self.rich_list_key(component, scene, action, now)
+        {
+            return changed;
+        }
         self.apply_text_edit(scene, action, source, now, |target, text, document| {
             deliver_edit(component, scene, target, text, document)
         })

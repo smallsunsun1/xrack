@@ -62,6 +62,56 @@ pub(super) fn deliver_edit(
 }
 
 impl Interaction {
+    // Markers are outside the editable string. At their left edge,
+    // Backspace reduces nesting before attempting to join paragraphs.
+    pub(super) fn rich_list_key(
+        &mut self,
+        component: &mut impl Component,
+        scene: &Node,
+        action: EditAction<'_>,
+        now: Instant,
+    ) -> Option<bool> {
+        if !matches!(
+            action,
+            EditAction::Insert("\n" | "\r" | "\r\n") | EditAction::Backspace
+        ) {
+            return None;
+        }
+        let target = self.focused.clone()?;
+        let node = scene.interactive_at_path(&target.path)?;
+        if !target.matches_node(node) || scene.row_key_at(&target.path) != target.row_key {
+            return Some(false);
+        }
+        let doc = node.editable_styled_text()?;
+        let editor = self.editor.as_ref()?;
+        if editor.is_composing() || !editor.selection(doc.text()).is_empty() {
+            return None;
+        }
+        let at = editor.caret(doc.text());
+        let style = doc.paragraph_style_at(at);
+        style.list?;
+        let start = at == 0 || doc.text()[..at].ends_with(['\r', '\n']);
+        if !start {
+            return None;
+        }
+        let change = match action {
+            EditAction::Backspace => xrack_runtime::ParagraphFormat::OutdentList,
+            EditAction::Insert(_)
+                if at == doc.text().len() || doc.text()[at..].starts_with(['\r', '\n']) =>
+            {
+                xrack_runtime::ParagraphFormat::List(None)
+            }
+            _ => return None,
+        };
+        Some(self.format_selection(
+            component,
+            scene,
+            &target,
+            RichTextFormat::Paragraph(change),
+            now,
+        ))
+    }
+
     pub(crate) fn apply_rich_text_command(
         &mut self,
         component: &mut impl Component,
@@ -240,6 +290,56 @@ mod tests {
     fn replay(input: &mut Interaction, ui: &mut Note, redo: bool) {
         let scene = ui.render();
         assert!(input.replay_text_edit(ui, &scene, redo));
+    }
+
+    #[test]
+    fn structured_lists_empty_enter_backspace_and_task_edits_have_atomic_history() {
+        use xrack_runtime::{ListMarker, ParagraphFormat};
+        let source = StyledText::from_markdown_with_lists("- [x] done").unwrap();
+        let mut ui = Note(source.clone());
+        let (mut input, _) = focus(&ui);
+        type_word(&mut input, &mut ui, "\n");
+        assert_eq!(ui.0.text(), "done\n");
+        assert_eq!(ui.0.list_marker_at(5), Some(ListMarker::Task(false)));
+        let second = ui.0.clone();
+        type_word(&mut input, &mut ui, "\n");
+        assert_eq!(ui.0.text(), "done\n");
+        assert_eq!(ui.0.list_marker_at(5), None);
+        replay(&mut input, &mut ui, false);
+        assert_eq!(ui.0, second);
+        replay(&mut input, &mut ui, false);
+        assert_eq!(ui.0, source);
+        let nested = source
+            .with_paragraph_format(0..0, ParagraphFormat::IndentList)
+            .unwrap();
+        let mut ui = Note(nested.clone());
+        let (mut input, _) = focus(&ui);
+        input.editor.as_mut().unwrap().place_caret(
+            ui.0.text(),
+            TextPosition {
+                offset: 0,
+                trailing: false,
+            },
+            false,
+        );
+        for depth in [Some(1), None] {
+            let scene = ui.render();
+            assert!(input.edit_text(
+                &mut ui,
+                &scene,
+                EditAction::Backspace,
+                EditSource::Keyboard,
+                Instant::now()
+            ));
+            assert_eq!(ui.0.text(), "done");
+            assert_eq!(
+                ui.0.paragraph_style_at(0).list.map(|item| item.depth),
+                depth
+            );
+        }
+        replay(&mut input, &mut ui, false);
+        replay(&mut input, &mut ui, false);
+        assert_eq!(ui.0, nested);
     }
 
     #[test]

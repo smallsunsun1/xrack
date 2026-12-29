@@ -22,6 +22,52 @@ use xrack_runtime::{
     TextVerticalAlignment, TextWrap, Value,
 };
 
+impl TextSystem {
+    /// Use the same baseline and tint in labels and in editable documents.
+    /// Drawing checks geometrically keeps color emoji fonts out of layout.
+    pub(crate) fn draw_list_marker(
+        &self,
+        canvas: &mut Canvas<WGPURenderer>,
+        node: &Node,
+        marker: xrack_runtime::ListMarker,
+        at: Point,
+        tint: xrack_painter::Color,
+    ) -> Result<(), String> {
+        let xrack_runtime::ListMarker::Task(checked) = marker else {
+            let paint = self.paint_styled(node, tint, TextStyle::default());
+            self.fill_text(canvas, at.x, at.y, &marker.to_string(), &paint)
+                .map_err(|error| format!("list marker drawing failed: {error}"))?;
+            return Ok(());
+        };
+        let edge = xrack_layout::ListLayout::task_width(self.font_size(node));
+        let stroke = edge * 0.09;
+        let x = at.x;
+        let y = at.y - edge;
+        let mut path = Path::new();
+        path.rounded_rect(
+            x + stroke * 0.5,
+            y + stroke * 0.5,
+            edge - stroke,
+            edge - stroke,
+            edge * 0.15,
+        );
+        let mut paint = Paint::color(tint);
+        paint.set_line_width(stroke);
+        canvas.stroke_path(&path, &paint);
+        if checked {
+            let mut mark = Path::new();
+            mark.move_to(x + edge * 0.23, y + edge * 0.5);
+            mark.line_to(x + edge * 0.43, y + edge * 0.7);
+            mark.line_to(x + edge * 0.79, y + edge * 0.3);
+            paint.set_line_width(stroke * 1.28);
+            paint.set_line_cap(xrack_painter::LineCap::Round);
+            paint.set_line_join(xrack_painter::LineJoin::Round);
+            canvas.stroke_path(&mark, &paint);
+        }
+        Ok(())
+    }
+}
+
 const MAX_LAYOUTS: usize = 4096;
 const MAX_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
@@ -1430,7 +1476,7 @@ pub(crate) fn draw(
             continue;
         }
         let spans = selection_spans(fragment, &selection);
-        let x = bounds.x + fragment.bounds.x;
+        let x = bounds.x + fragment.bounds.x + fragment.marker_offset();
         let y = bounds.y + local_y;
         if !spans.is_empty() {
             let mut path = Path::new();
@@ -1469,6 +1515,16 @@ pub(crate) fn draw(
         let baseline = fragment.line_baseline().map_or(baseline, |above| {
             above + system.inline_font(node, &style).shift
         });
+        if let Some(marker) = fragment.list_marker() {
+            system.draw_list_marker(
+                canvas,
+                node,
+                marker,
+                Point { x, y: y + baseline },
+                color(tint),
+            )?;
+            continue;
+        }
         let paint = paints
             .entry((style.clone(), tint))
             .or_insert_with(|| system.paint_styled(node, color(tint), style));

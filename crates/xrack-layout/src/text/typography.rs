@@ -245,6 +245,79 @@ mod tests {
     }
 
     #[test]
+    fn structured_lists_markers_have_no_caret_slots_and_repeat_only_on_hard_breaks() {
+        use xrack_runtime::{Length, ListMarker};
+        let value = StyledText::from_html_with_lists(
+            "<ol start='9'><li>abc def ghi jkl</li><li>ab</li><li>مرحبا</li></ol>",
+        )
+        .unwrap();
+        let mut node = Node::new("TextArea", None);
+        node.set_editable_styled_text(value.clone());
+        node.set_property("padding", Length(0.).into());
+        node.set_property("wrap", TextWrap::WordWrap.into());
+        let plan = Cells.measure_editor(
+            &node,
+            EditorMeasure {
+                value: value.text(),
+                styles: Some(&value),
+                bounds: Rect::new(0., 0., 52., 220.),
+                direction: None,
+                caret: None,
+                drag_scroll: None,
+                completion: None,
+            },
+        );
+        assert!(plan.lines.len() > 3);
+        let markers: Vec<_> = (0..plan.lines.len())
+            .filter_map(|i| plan.list_marker(i).map(|(marker, x)| (i, marker, x)))
+            .collect();
+        assert_eq!(markers.len(), 3);
+        let [(first, nine, x1), (second, ten, x2), (third, eleven, x3)] =
+            markers.try_into().unwrap();
+        assert_eq!(
+            (first, nine, ten, eleven),
+            (
+                0,
+                ListMarker::Numbered(9),
+                ListMarker::Numbered(10),
+                ListMarker::Numbered(11)
+            )
+        );
+        assert!(second > 1 && x1 > x2 && x2 >= 0.);
+        let gutter = plan.line_offset(first);
+        for i in 0..=second {
+            near(plan.line_offset(i), gutter);
+            assert!(plan.content_line_width(i) <= plan.area.width + 0.01);
+        }
+        assert!(x3 > plan.line_offset(third) + plan.visual_line(third).unwrap().width());
+        let at = plan.hit(
+            value.text(),
+            Point {
+                x: plan.area.x + x1,
+                y: plan.area.y + 1.,
+            },
+            Point::default(),
+            |_| 0.,
+        );
+        assert_eq!(at.offset, 0);
+        near(plan.caret_point(value.text(), at, |_| 0.).x, gutter);
+        let mut label = Node::new("StyledText", None);
+        label.set_property("text", value.clone().into());
+        label.set_property("wrap", TextWrap::WordWrap.into());
+        let measured = Cells
+            .layout_styled_text(&label, Size::new(52., 220.))
+            .unwrap();
+        let visible = measured
+            .fragments
+            .iter()
+            .filter(|f| f.source_span().0.is_none())
+            .map(|f| f.text(&value))
+            .collect::<Vec<_>>();
+        assert_eq!(visible, ["9.", "10.", "11."]);
+        assert_eq!(value.text(), "abc def ghi jkl\nab\nمرحبا");
+    }
+
+    #[test]
     fn typography_script_offsets_scale_once_and_do_not_change_the_document() {
         let scale = FontScale::linear(1.5).unwrap();
         let mut style = TextStyle {

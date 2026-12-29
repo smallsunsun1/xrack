@@ -896,6 +896,7 @@ fn paragraph_formats_round_trip_headings_empty_lines_and_links_without_changing_
     assert_eq!(
         value.paragraph_style_at(0),
         ParagraphStyle {
+            list: None,
             alignment: Some(Right),
             heading: Some(HeadingLevel::H2)
         }
@@ -980,6 +981,7 @@ fn paragraph_splice_rules_agree_for_flat_and_block_documents() {
     assert_eq!(
         split.paragraph_style_at(6),
         ParagraphStyle {
+            list: None,
             alignment: Some(Center),
             heading: None
         }
@@ -1005,6 +1007,7 @@ fn paragraph_splice_rules_agree_for_flat_and_block_documents() {
 fn paragraph_validation_preserves_crlf_and_empty_paragraphs() {
     let text = StyledText::from_plain_text("X\r\n\r\n中\n");
     let style = ParagraphStyle {
+        list: None,
         alignment: Some(crate::TextHorizontalAlignment::Right),
         heading: None,
     };
@@ -1081,4 +1084,166 @@ fn paragraph_import_and_clipboard_recover_the_initial_block_only() {
             StyledText::from_markdown(text).unwrap()
         );
     }
+}
+
+#[test]
+fn structured_lists_keep_legacy_text_separate_and_preserve_nested_numbering() {
+    let source = r##"<ol start="4"><li><b>Red</b><ul><li>北</li><li>👩‍💻</li></ul></li><li><a href="#go">Blue</a></li></ol>"##;
+    let doc = StyledText::from_html_with_lists(source).unwrap();
+    assert_eq!(doc.text(), "Red\n北\n👩‍💻\nBlue");
+    let blue = doc.text().find("Blue").unwrap();
+    assert_eq!(doc.list_marker_at(0), Some(ListMarker::Numbered(4)));
+    assert_eq!(doc.list_marker_at(4), Some(ListMarker::Bullet));
+    assert_eq!(doc.paragraph_style_at(4).list.unwrap().depth, 2);
+    assert_eq!(doc.list_marker_at(blue), Some(ListMarker::Numbered(5)));
+    assert_eq!(doc.links()[0].start, blue);
+    let html = doc.to_html();
+    assert_eq!(
+        StyledText::from_html_with_lists(&html).unwrap(),
+        doc,
+        "{html}"
+    );
+    assert_eq!(
+        StyledText::from_clipboard_html(doc.text(), &html),
+        Some(doc.clone())
+    );
+    let part = doc.html_fragment(blue..doc.text().len()).unwrap();
+    let pasted = StyledText::from_clipboard_html("Blue", &part).unwrap();
+    assert_eq!(pasted.list_marker_at(0), Some(ListMarker::Numbered(5)));
+    let old = StyledText::from_html("<ol start='4'><li>Red</li><li>Blue</li></ol>").unwrap();
+    assert_eq!(old.text(), "4. Red\n5. Blue");
+    assert_eq!(
+        StyledText::from_markdown("3. One\n4. Two").unwrap().text(),
+        "3. One\n4. Two"
+    );
+}
+
+#[test]
+fn structured_lists_task_state_and_numbering_follow_splits_splices_and_history() {
+    let task = StyledText::from_markdown_with_lists("- [ ] todo\n- [x] done").unwrap();
+    assert_eq!(task.text(), "todo\ndone");
+    assert_eq!(task.list_marker_at(0), Some(ListMarker::Task(false)));
+    assert_eq!(task.list_marker_at(5), Some(ListMarker::Task(true)));
+    let next = task.with_typed_text(9..9, "\nnew", None).unwrap();
+    assert_eq!(next.list_marker_at(10), Some(ListMarker::Task(false)));
+    assert_eq!(
+        StyledText::from_html_with_lists(&next.to_html()).unwrap(),
+        next
+    );
+    let mut doc = RichDocument::from_styled_text(next.clone()).unwrap();
+    doc.select_offsets(8, 5).unwrap();
+    doc.format_paragraphs(ParagraphFormat::ToggleTask).unwrap();
+    assert_eq!(
+        doc.styled_text().unwrap().list_marker_at(5),
+        Some(ListMarker::Task(false))
+    );
+    assert!(doc.undo());
+    assert_eq!(doc.styled_text().unwrap(), next);
+    assert_eq!(doc.selection_offsets().unwrap(), (8, 5));
+    let source = StyledText::from_markdown_with_lists("9. one\n10. two\n11. three").unwrap();
+    assert_eq!(source.text(), "one\ntwo\nthree");
+    let amended = source.with_typed_text(3..3, "\nmore", None).unwrap();
+    assert_eq!(amended.list_marker_at(4), Some(ListMarker::Numbered(10)));
+    assert_eq!(amended.list_marker_at(9), Some(ListMarker::Numbered(11)));
+    assert_eq!(amended.list_marker_at(13), Some(ListMarker::Numbered(12)));
+    let nested = amended
+        .with_paragraph_format(4..8, ParagraphFormat::IndentList)
+        .unwrap();
+    assert_eq!(nested.list_marker_at(4), Some(ListMarker::Numbered(1)));
+    assert_eq!(nested.list_marker_at(9), Some(ListMarker::Numbered(10)));
+    assert_eq!(
+        nested
+            .with_paragraph_format(4..8, ParagraphFormat::OutdentList)
+            .unwrap(),
+        amended
+    );
+    let removed = amended.with_typed_text(4..9, "", None).unwrap();
+    assert_eq!(removed, source);
+}
+
+#[test]
+fn structured_lists_keep_starts_across_clips_prepend_delete_and_restarts() {
+    let value =
+        StyledText::from_html_with_lists("<ol start='9'><li>A</li><li>B</li><li>C</li></ol>")
+            .unwrap();
+    let part = value.clipped(2..5);
+    assert_eq!(part.text(), "B\nC");
+    assert_eq!(part.list_marker_at(0), Some(ListMarker::Numbered(10)));
+    assert_eq!(part.list_marker_at(2), Some(ListMarker::Numbered(11)));
+    assert_eq!(
+        StyledText::default().with_fragment(0..0, &part).unwrap(),
+        part
+    );
+    for (range, inserted, expected) in [
+        (0..0, "\n", vec![9, 10, 11, 12]),
+        (0..0, "D\nE\n", vec![9, 10, 11, 12, 13]),
+        (0..2, "", vec![9, 10]),
+        (0..4, "", vec![9]),
+        (2..4, "", vec![9, 10]),
+    ] {
+        let flat = value
+            .with_typed_text(range.clone(), inserted, None)
+            .unwrap();
+        let mut doc = RichDocument::from_styled_text(value.clone()).unwrap();
+        doc.select_offsets(range.end, range.start).unwrap();
+        doc.replace_selection(inserted).unwrap();
+        assert_eq!(doc.styled_text().unwrap(), flat);
+        assert_eq!(
+            flat.paragraphs()
+                .iter()
+                .map(|p| flat.list_marker_at(p.start))
+                .collect::<Vec<_>>(),
+            expected
+                .into_iter()
+                .map(|v| Some(ListMarker::Numbered(v)))
+                .collect::<Vec<_>>()
+        );
+        assert!(doc.undo());
+        assert_eq!(doc.styled_text().unwrap(), value);
+    }
+    let tasks = StyledText::from_markdown_with_lists("- [x] done")
+        .unwrap()
+        .with_typed_text(0..0, "\n", None)
+        .unwrap();
+    assert_eq!(tasks.list_marker_at(0), Some(ListMarker::Task(false)));
+    assert_eq!(tasks.list_marker_at(1), Some(ListMarker::Task(true)));
+    let reset = StyledText::from_html_with_lists(
+        "<ol start='4'><li>A</li></ol><ol start='7'><li>B</li><li>C</li></ol>",
+    )
+    .unwrap();
+    for end in [2, 4] {
+        assert_eq!(
+            reset
+                .with_typed_text(0..end, "", None)
+                .unwrap()
+                .list_marker_at(0),
+            Some(ListMarker::Numbered(7))
+        );
+    }
+}
+
+#[test]
+fn structured_lists_import_validates_container_depth_and_external_attributes() {
+    for body in [
+        "<li>x</li>",
+        "<ol start='-1'><li>x</li></ol>",
+        "<ul style='-qt-list-indent:9'><li>x</li></ul>",
+        "<ol style='background:url(bad)'><li>x</li></ol>",
+        "<ul><li onclick='alert(1)'>x</li></ul>",
+    ] {
+        assert!(StyledText::from_html_with_lists(body).is_err(), "{body}");
+        assert!(StyledText::from_clipboard_html("x", body).is_none());
+    }
+    let qt = r#"<html><body><ol start="4" style="margin-top:0px;-qt-list-indent:1;"><li><!--StartFragment-->Red</li>
+<li>Blue<!--EndFragment--></li></ol></body></html>"#;
+    let doc = StyledText::from_clipboard_html("Red\r\nBlue", qt).unwrap();
+    assert_eq!(doc.list_marker_at(0), Some(ListMarker::Numbered(4)));
+    assert_eq!(doc.list_marker_at(4), Some(ListMarker::Numbered(5)));
+    assert!(
+        StyledText::from_clipboard_html(
+            "Red\nBlue",
+            &qt.replace("<li><!--", "<li onclick='x'><!--")
+        )
+        .is_none()
+    );
 }

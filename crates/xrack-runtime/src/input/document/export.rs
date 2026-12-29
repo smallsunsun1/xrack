@@ -39,19 +39,38 @@ impl StyledText {
             });
         if blocks {
             let mut out = String::new();
+            let mut lists = HtmlLists::default();
             for line in super::paragraph_ranges(&self.text()[range.clone()]) {
                 let line = range.start + line.start..range.start + line.end;
                 let style = self.paragraph_style_at(line.start);
-                let tag = match style.heading.map(|level| level.number()) {
-                    Some(1) => "h1",
-                    Some(2) => "h2",
-                    Some(3) => "h3",
-                    Some(4) => "h4",
-                    Some(5) => "h5",
-                    Some(6) => "h6",
-                    _ => "p",
+                let tag = if let Some(item) = style.list {
+                    lists.item(&mut out, item, self.list_marker_at(line.start));
+                    "li"
+                } else {
+                    lists.close(&mut out, 0);
+                    match style.heading.map(|level| level.number()) {
+                        Some(1) => "h1",
+                        Some(2) => "h2",
+                        Some(3) => "h3",
+                        Some(4) => "h4",
+                        Some(5) => "h5",
+                        Some(6) => "h6",
+                        _ => "p",
+                    }
                 };
-                let _ = write!(out, "<{tag} style=\"margin:0;white-space:pre-wrap");
+                let _ = write!(out, "<{tag}");
+                if let Some(crate::ListItem {
+                    kind: crate::ListKind::Task { checked },
+                    ..
+                }) = style.list
+                {
+                    out.push_str(if checked {
+                        " class=\"checked\""
+                    } else {
+                        " class=\"unchecked\""
+                    });
+                }
+                out.push_str(" style=\"margin:0;white-space:pre-wrap");
                 if let Some(alignment) = style.alignment {
                     use crate::TextHorizontalAlignment::*;
                     let name = match alignment {
@@ -69,8 +88,11 @@ impl StyledText {
                 }
                 out.push_str("\">");
                 self.write_inline(line, &mut out);
-                let _ = write!(out, "</{tag}>");
+                if style.list.is_none() {
+                    let _ = write!(out, "</{tag}>");
+                }
             }
+            lists.close(&mut out, 0);
             return out;
         }
         let mut out = String::from("<span style=\"white-space:pre-wrap\">");
@@ -103,6 +125,43 @@ impl StyledText {
         if anchor {
             out.push_str("</a>");
         }
+    }
+}
+
+/// Keep the parent li open until its nested list is complete. A fragment
+/// cut from the middle of a list begins at its current displayed number.
+#[derive(Default)]
+struct HtmlLists(Vec<(u8, bool)>);
+impl HtmlLists {
+    fn close(&mut self, out: &mut String, depth: u8) {
+        while self.0.last().is_some_and(|(level, _)| *level > depth) {
+            if let Some((_, ordered)) = self.0.pop() {
+                out.push_str(if ordered { "</li></ol>" } else { "</li></ul>" });
+            }
+        }
+    }
+
+    fn item(&mut self, out: &mut String, item: crate::ListItem, marker: Option<crate::ListMarker>) {
+        let ordered = matches!(item.kind, crate::ListKind::Numbered { .. });
+        self.close(out, item.depth);
+        if let Some(&(depth, previous)) = self.0.last()
+            && depth == item.depth
+        {
+            if previous == ordered
+                && !matches!(item.kind, crate::ListKind::Numbered { start: Some(_) })
+            {
+                out.push_str("</li>");
+                return;
+            }
+            self.close(out, depth.saturating_sub(1));
+        }
+        if let Some(crate::ListMarker::Numbered(number)) = marker {
+            let _ = write!(out, "<ol start=\"{number}\"");
+        } else {
+            out.push_str("<ul");
+        }
+        let _ = write!(out, " style=\"margin:0;-qt-list-indent:{}\">", item.depth);
+        self.0.push((item.depth, ordered));
     }
 }
 

@@ -93,6 +93,9 @@ impl Instance {
                             Value::TextHorizontalAlignment(view.paragraph_alignment())
                         }
                         ("heading-level", []) => Value::Int(view.heading_level()),
+                        ("list-depth", []) => Value::Int(view.list_depth()),
+                        ("list-marker", []) => Value::String(view.list_marker()),
+                        ("task-checked", []) => Value::Bool(view.task_checked()),
                         ("get-text", [Value::Int(a), Value::Int(b)]) => {
                             Value::String(view.get_text(*a, *b))
                         }

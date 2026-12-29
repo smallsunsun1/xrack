@@ -84,6 +84,7 @@ struct OwnedText {
     prefix: Option<VerifiedPrefix>,
     highlighted: std::sync::OnceLock<bool>,
     typography: std::sync::OnceLock<bool>,
+    numbers: std::sync::OnceLock<Box<[u32]>>,
 }
 
 #[derive(Debug)]
@@ -151,6 +152,7 @@ impl StyledText {
             prefix: None,
             highlighted: Default::default(),
             typography: Default::default(),
+            numbers: Default::default(),
         })))
     }
 
@@ -249,6 +251,14 @@ impl StyledText {
         }
     }
 
+    pub(super) fn list_number(&self, index: usize) -> u32 {
+        let compute = || super::document::list_numbers(self.text(), self.paragraphs());
+        match &self.0 {
+            Storage::Owned(value) => value.numbers.get_or_init(compute)[index],
+            Storage::Compiled(..) => compute()[index],
+        }
+    }
+
     fn shared_paragraphs(&self) -> Arc<[StyledParagraph]> {
         match &self.0 {
             Storage::Compiled(_, _, _, paragraphs) => Arc::from(*paragraphs),
@@ -266,6 +276,12 @@ impl StyledText {
         }
         let mut lines = super::document::paragraph_ranges(self.text());
         for p in &paragraphs {
+            if let Some(item) = p.style.list
+                && (!(1..=crate::ListItem::MAX_DEPTH).contains(&item.depth)
+                    || p.style.heading.is_some())
+            {
+                return Err(StyledTextError::InvalidParagraphRange);
+            }
             if lines.find(|line| line.start >= p.start) != Some(p.start..p.end) {
                 return Err(StyledTextError::InvalidParagraphRange);
             }
@@ -414,6 +430,7 @@ impl StyledText {
             prefix,
             highlighted: Default::default(),
             typography: Default::default(),
+            numbers: Default::default(),
         })))
     }
 
@@ -627,7 +644,14 @@ pub(super) struct Markdown {
     trusted_runs: usize,
     trusted_links: usize,
     pub(super) paragraph_break: bool,
-    lists: Vec<Option<u64>>,
+    pub(super) structured_lists: bool,
+    lists: Vec<ListState>,
+}
+
+struct ListState {
+    next: Option<u64>,
+    first: bool,
+    depth: u8,
 }
 
 impl Markdown {
@@ -667,7 +691,7 @@ impl Markdown {
                     Tag::CodeBlock(_) => self.style.monospace = true,
                     Tag::Strikethrough => self.style.strikethrough = true,
                     Tag::List(start) => self.begin_list(start),
-                    Tag::Item => self.begin_item(self.style.clone()),
+                    Tag::Item => self.begin_item(self.style.clone())?,
                     Tag::HtmlBlock => return Err(StyledTextError::Unsupported("HTML")),
                     Tag::Link { dest_url, .. } => self.begin_link(dest_url.into_string()),
                     Tag::Image { .. } => return Err(StyledTextError::Unsupported("images")),
@@ -678,6 +702,9 @@ impl Markdown {
                 self.style = self.stack.pop().unwrap_or_default();
                 if matches!(tag, TagEnd::Heading(_)) {
                     self.paragraph.heading = None;
+                }
+                if self.structured_lists && matches!(tag, TagEnd::Item) {
+                    self.paragraph = Default::default();
                 }
                 if tag == TagEnd::Link {
                     self.end_link();
@@ -693,6 +720,7 @@ impl Markdown {
                     self.paragraph_break = true;
                 }
             }
+            Event::TaskListMarker(checked) if self.structured_lists => self.set_task(checked)?,
             Event::Text(text) => self.append(&text, self.style.clone()),
             Event::Code(text) => self.append(
                 &text,
@@ -715,24 +743,93 @@ impl Markdown {
         if self.lists.is_empty() {
             self.paragraph_break = true;
         }
-        self.lists.push(start);
+        let depth = self
+            .lists
+            .last()
+            .map_or(1, |list| list.depth.saturating_add(1));
+        self.lists.push(ListState {
+            next: start,
+            first: true,
+            depth,
+        });
     }
 
-    fn begin_item(&mut self, style: TextStyle) {
+    pub(super) fn set_list_depth(&mut self, depth: u8) {
+        if let Some(list) = self.lists.last_mut() {
+            list.depth = depth;
+        }
+    }
+
+    pub(super) fn update_current_paragraph(&mut self, style: crate::ParagraphStyle) {
+        self.paragraph = style;
+        if let Some(last) = self.paragraphs.last_mut() {
+            last.style = style;
+        }
+    }
+    pub(super) fn set_task(&mut self, checked: bool) -> Result<(), StyledTextError> {
+        let Some(item) = self.paragraph.list.as_mut() else {
+            return Err(StyledTextError::Unsupported("task outside a list"));
+        };
+        item.kind = crate::ListKind::Task { checked };
+        if let Some(line) = self.paragraphs.last_mut() {
+            line.style = self.paragraph;
+        }
+        Ok(())
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.text.is_empty() && self.paragraphs.is_empty()
+    }
+
+    fn begin_item(&mut self, style: TextStyle) -> Result<(), StyledTextError> {
+        if self.structured_lists {
+            let Some(list) = self.lists.last_mut() else {
+                return Err(StyledTextError::Unsupported("item outside a list"));
+            };
+            if !(1..=crate::ListItem::MAX_DEPTH).contains(&list.depth) {
+                return Err(StyledTextError::Unsupported("list nesting limit exceeded"));
+            }
+            let kind = match list.next {
+                None => crate::ListKind::Bullet,
+                Some(n) => crate::ListKind::Numbered {
+                    start: if list.first {
+                        Some(u32::try_from(n).map_err(|_| {
+                            StyledTextError::Unsupported("list number out of range")
+                        })?)
+                    } else {
+                        None
+                    },
+                },
+            };
+            list.first = false;
+            let item = crate::ListItem {
+                kind,
+                depth: list.depth,
+            };
+            self.compact_paragraph(
+                crate::ParagraphStyle {
+                    list: Some(item),
+                    ..Default::default()
+                },
+                !self.is_empty(),
+            );
+            return Ok(());
+        }
         let indent = "  ".repeat(self.lists.len().saturating_sub(1));
-        let marker = match self.lists.last_mut() {
+        let marker = match self.lists.last_mut().map(|list| &mut list.next) {
             Some(Some(next)) => {
                 let marker = format!("{next}. ");
                 *next = next.saturating_add(1);
                 marker
             }
             Some(None) => "• ".into(),
-            None => return,
+            None => return Ok(()),
         };
         if !self.paragraph_break && !self.text.is_empty() && !self.text.ends_with('\n') {
             self.text.push('\n');
         }
         self.append(&format!("{indent}{marker}"), style);
+        Ok(())
     }
 
     pub(super) fn begin_link(&mut self, href: String) {
@@ -883,6 +980,7 @@ impl Markdown {
             prefix,
             highlighted: Default::default(),
             typography: Default::default(),
+            numbers: Default::default(),
         })))
     }
 

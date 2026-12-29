@@ -375,7 +375,8 @@ bool verification::supportsTextQuery(ItemKind kind, llvm::StringRef name) {
   bool styled = kind == ItemKind::StyledText;
   bool label = kind == ItemKind::Text || kind == ItemKind::Label;
   if (name == "link-at" || name == "hovered-link" || selectionFormatting(name) ||
-      name == "paragraph-alignment" || name == "heading-level")
+      name == "paragraph-alignment" || name == "heading-level" ||
+      name == "list-depth" || name == "list-marker" || name == "task-checked")
     return styled || kind == ItemKind::TextArea || kind == ItemKind::TextEdit;
   if (name == "truncated")
     return styled || label;
@@ -399,6 +400,9 @@ LogicalResult TextQueryOp::verify() {
   if (inputs.empty()) {
     if (((name == "line-count" || name == "text-length" || name == "heading-level") && isa<IntType>(type)) ||
         (name == "paragraph-alignment" && isa<TextHorizontalAlignmentType>(type)) ||
+        (name == "list-depth" && isa<IntType>(type)) ||
+        (name == "list-marker" && isa<StringType>(type)) ||
+        (name == "task-checked" && isa<BoolType>(type)) ||
         ((name == "content-width" || name == "content-height") && isa<LengthType>(type)) ||
         ((name == "display-text" || name == "preedit-text" || name == "hovered-link") &&
          isa<StringType>(type)) ||
