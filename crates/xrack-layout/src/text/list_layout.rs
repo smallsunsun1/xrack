@@ -47,7 +47,10 @@ impl ListLayout {
             };
             let col = &mut columns[usize::from(depth) - 1];
             *col = col.max(marker_width + gap + body_size * 0.15);
-            let rtl = get_base_direction(&document.text()[p.start..p.end]) == Direction::Rtl;
+            let rtl = p.style.direction.map_or_else(
+                || get_base_direction(&document.text()[p.start..p.end]) == Direction::Rtl,
+                |dir| dir == xrack_runtime::LayoutDirection::RightToLeft,
+            );
             rows.push(Row {
                 start: p.start,
                 end: p.end,

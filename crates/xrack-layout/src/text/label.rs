@@ -27,6 +27,7 @@ use xrack_runtime::{
 pub struct TextAlignment {
     mode: TextHorizontalAlignment,
     direction: Option<LayoutDirection>,
+    inherited: bool,
 }
 
 impl TextAlignment {
@@ -39,7 +40,11 @@ impl TextAlignment {
             Some(Value::TextHorizontalAlignment(alignment)) => *alignment,
             _ => default,
         };
-        Self { mode, direction }
+        Self {
+            mode,
+            direction,
+            inherited: node.properties.get("horizontal-alignment").is_none(),
+        }
     }
 
     pub fn editor(node: &Node, direction: Option<LayoutDirection>) -> Self {
@@ -60,10 +65,20 @@ impl TextAlignment {
         document: Option<&xrack_runtime::StyledText>,
         offset: usize,
     ) -> Self {
-        let mode = document
-            .and_then(|text| text.paragraph_style_at(offset).alignment)
-            .unwrap_or(self.mode);
-        Self { mode, ..self }
+        let Some(doc) = document else {
+            return self;
+        };
+        let style = doc.paragraph_style_at(offset);
+        let inherited = if self.inherited && style.direction.is_some() {
+            TextHorizontalAlignment::Start
+        } else {
+            self.mode
+        };
+        Self {
+            mode: style.alignment.unwrap_or(inherited),
+            direction: style.direction.or(self.direction),
+            ..self
+        }
     }
 
     fn factor(self, natural_rtl: bool) -> f32 {
@@ -991,6 +1006,7 @@ impl LabelPlan {
                 horizontal: TextAlignment {
                     mode: TextHorizontalAlignment::Start,
                     direction: Some(direction),
+                    inherited: false,
                 },
                 vertical: TextVerticalAlignment::Top,
                 wrap: TextWrap::WordWrap,
@@ -2423,6 +2439,7 @@ mod tests {
                 horizontal: TextAlignment {
                     mode: TextHorizontalAlignment::Center,
                     direction: None,
+                    inherited: false,
                 },
                 ..style
             },

@@ -509,6 +509,8 @@ pub enum FocusCommandMethod {
     ToggleSubscript,
     SetParagraphAlignment,
     ResetParagraphAlignment,
+    SetParagraphDirection,
+    ResetParagraphDirection,
     SetHeadingLevel,
     SetParagraphSpaceBefore,
     SetParagraphSpaceAfter,
@@ -566,6 +568,8 @@ impl FocusCommandMethod {
             "toggle-subscript" => Self::ToggleSubscript,
             "set-paragraph-alignment" => Self::SetParagraphAlignment,
             "reset-paragraph-alignment" => Self::ResetParagraphAlignment,
+            "set-paragraph-direction" => Self::SetParagraphDirection,
+            "reset-paragraph-direction" => Self::ResetParagraphDirection,
             "set-heading-level" => Self::SetHeadingLevel,
             "set-paragraph-space-before" => Self::SetParagraphSpaceBefore,
             "set-paragraph-space-after" => Self::SetParagraphSpaceAfter,
@@ -636,6 +640,8 @@ impl FocusCommandMethod {
                 | Self::ToggleSubscript
                 | Self::SetParagraphAlignment
                 | Self::ResetParagraphAlignment
+                | Self::SetParagraphDirection
+                | Self::ResetParagraphDirection
                 | Self::SetHeadingLevel
                 | Self::SetParagraphSpaceBefore
                 | Self::SetParagraphSpaceAfter
@@ -719,6 +725,12 @@ impl FocusCommandMethod {
             }
             (Self::SetParagraphAlignment, Some(Value::TextHorizontalAlignment(align))) => {
                 RichTextFormat::Paragraph(crate::ParagraphFormat::Alignment(Some(align)))
+            }
+            (Self::SetParagraphDirection, Some(Value::LayoutDirection(direction))) => {
+                RichTextFormat::Paragraph(crate::ParagraphFormat::Direction(Some(direction)))
+            }
+            (Self::ResetParagraphDirection, None) => {
+                RichTextFormat::Paragraph(crate::ParagraphFormat::Direction(None))
             }
             (Self::ResetParagraphAlignment, None) => {
                 RichTextFormat::Paragraph(crate::ParagraphFormat::Alignment(None))

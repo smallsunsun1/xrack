@@ -13608,12 +13608,15 @@ fn typography_commands_and_selection_properties_remain_typed_in_raw_mlir() {
         out property <length> before <- body.paragraph-space-before;
         out property <length> after <- body.paragraph-space-after;
         out property <TextHorizontalAlignment> alignment <- body.paragraph-alignment;
+        out property <LayoutDirection> direction <- body.paragraph-direction;
         public function choose(name:string, size:length) {
             body.set-font-family(name); body.set-font-size(size);
             body.set-link(name); body.remove-link(); body.duplicate-selection();
             body.set-heading-level(2); body.set-paragraph-alignment(TextHorizontalAlignment.center);
             body.set-paragraph-space-before(4px); body.set-paragraph-space-after(12px);
             body.reset-paragraph-alignment();
+            body.set-paragraph-direction(LayoutDirection.right-to-left);
+            body.reset-paragraph-direction();
             body.toggle-superscript(); body.toggle-subscript();
             body.reset-font-size(); body.reset-font-family();
         }
@@ -13657,6 +13660,11 @@ fn typography_commands_and_selection_properties_remain_typed_in_raw_mlir() {
             ("<length> selected-size", "<int> selected-size"),
             ("<CheckState> bg", "<bool> bg"),
             ("set-heading-level(2)", "set-heading-level(true)"),
+            (
+                "set-paragraph-direction(LayoutDirection.right-to-left)",
+                "set-paragraph-direction(TextHorizontalAlignment.left)",
+            ),
+            ("<LayoutDirection> direction", "<int> direction"),
             (
                 "set-paragraph-space-before(4px)",
                 "set-paragraph-space-before(4)",

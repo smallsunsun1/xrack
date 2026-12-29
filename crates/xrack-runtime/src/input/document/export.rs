@@ -59,6 +59,12 @@ impl StyledText {
                     }
                 };
                 let _ = write!(out, "<{tag}");
+                if let Some(direction) = style.direction {
+                    out.push_str(match direction {
+                        crate::LayoutDirection::LeftToRight => " dir=\"ltr\"",
+                        crate::LayoutDirection::RightToLeft => " dir=\"rtl\"",
+                    });
+                }
                 if let Some(crate::ListItem {
                     kind: crate::ListKind::Task { checked },
                     ..

@@ -20,6 +20,7 @@ pub const HOVER: Requirements = 256;
 pub const FORMATTING: Requirements = 512;
 pub const PARAGRAPH: Requirements = 1024;
 pub const SELECTION_LINK: Requirements = 2048;
+pub const DIRECTION: Requirements = 4096;
 
 pub fn requirements(name: &str) -> Option<Requirements> {
     Some(match name {
@@ -33,6 +34,7 @@ pub fn requirements(name: &str) -> Option<Requirements> {
         "hovered-link" => HOVER,
         "link-at" => LINKS,
         "selection-link" => FORMATTING | SELECTION_LINK,
+        "paragraph-direction" => PARAGRAPH | DIRECTION,
         "paragraph-alignment"
         | "heading-level"
         | "list-marker"

@@ -1477,3 +1477,74 @@ fn inline_image_pixels_hit_targets_and_cache_replacement_agree_in_rtl_and_ltr() 
         }
     }
 }
+
+#[test]
+fn paragraph_direction_moves_mixed_script_links_and_restores_previous_pixels() {
+    use xrack_runtime::{LayoutDirection, Length, Node, ParagraphFormat, StyledText};
+    let source=StyledText::from_html(r##"<a href="#a"><span style="color:#dc1717">ABC</span></a> 12 <a href="#b"><span style="color:#2020df">شرق</span></a>"##).unwrap();
+    let rtl = source
+        .with_paragraph_format(
+            0..0,
+            ParagraphFormat::Direction(Some(LayoutDirection::RightToLeft)),
+        )
+        .unwrap();
+    let (mut retained, mut clean) = renderers();
+    for kind in ["StyledText", "TextArea", "TextEdit"] {
+        let mut root = Node::new("Window", None);
+        let mut node = Node::new(kind, Some("text"));
+        for (key, n) in [
+            ("width", 380.),
+            ("height", 96.),
+            ("font-size", 24.),
+            ("padding", 4.),
+        ] {
+            node.set_property(key, Length(n).into());
+        }
+        if kind == "StyledText" {
+            node.set_property("selectable", true.into());
+        }
+        root.children.push(node);
+        let input = Interaction::default();
+        let mut draw = |r: &mut Renderer, document: &StyledText| {
+            if kind == "StyledText" {
+                root.children[0].set_property("text", document.clone().into());
+            } else {
+                root.children[0].set_editable_styled_text(document.clone());
+            }
+            let plan = xrack_layout::layout(&root, Size::new(380., 96.), &mut r.text);
+            let links = input
+                .visible_text_links(&root.children[0], &plan.children[0], &[0])
+                .collect::<Vec<_>>();
+            let bounds = |id| links.iter().find(|(index, _)| *index == id).unwrap().1;
+            let image = r.snapshot(&root, 380, 96, 1., &input).unwrap();
+            for (channel, rect) in [(0, bounds(0)), (2, bounds(1))] {
+                let pixels = image
+                    .rgba
+                    .chunks_exact(4)
+                    .enumerate()
+                    .filter(|(_, p)| {
+                        p[channel] > 153
+                            && p[(channel + 1) % 3] < 92
+                            && p[(channel + 2) % 3] < 92
+                            && p[3] > 160
+                    })
+                    .map(|(i, _)| (i % 380) as f32)
+                    .collect::<Vec<_>>();
+                assert!(pixels.len() > 14, "{kind}, channel {channel}");
+                assert!(
+                    pixels
+                        .iter()
+                        .all(|&x| x >= rect.x - 2.5 && x <= rect.x + rect.width + 2.5),
+                    "{kind}, {channel}, {rect:?}"
+                );
+            }
+            (image, bounds(0).x, bounds(1).x)
+        };
+        let (before, a, b) = draw(&mut retained, &source);
+        assert!(a < b, "{kind}: {a}, {b}");
+        let (after, a, b) = draw(&mut retained, &rtl);
+        assert!(a > b && a > 250., "{kind}: {a}, {b}");
+        assert_same_pixels(&after, &draw(&mut clean, &rtl).0);
+        assert_same_pixels(&before, &draw(&mut retained, &source).0);
+    }
+}

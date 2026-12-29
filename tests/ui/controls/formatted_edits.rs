@@ -815,3 +815,42 @@ fn formatted_duplicate_numbered_lines_and_images_respects_permissions_and_limits
     assert_eq!(document(&p), source);
     p.assert_property("caret", Demo::get_caret, 7);
 }
+
+#[test]
+fn paragraph_direction_is_a_typed_per_block_choice_in_both_backends() {
+    use xrack_runtime::LayoutDirection::*;
+    let mut p = make();
+    let source = StyledText::from_plain_text("West 12 شرق\nمرحبا");
+    p.set("note", source.clone(), |ui| ui.set_note(source.clone()));
+    select(&mut p, 0, 0);
+    p.assert_property("reading", Demo::get_reading, LeftToRight);
+    let natural = p.aot.component().get_cursor_box();
+    command(&mut p, "read-right", |ui| ui.invoke_read_right());
+    let forced = document(&p);
+    p.assert_property("reading", Demo::get_reading, RightToLeft);
+    let moved = p.aot.component().get_cursor_box();
+    p.assert_property("cursor-box", Demo::get_cursor_box, moved);
+    assert!(moved.min().x.0 - natural.min().x.0 > 140.);
+    assert_eq!(forced.text(), source.text());
+    assert_eq!(forced.paragraph_style_at(0).direction, Some(RightToLeft));
+    assert_eq!(
+        forced.paragraph_style_at(forced.text().len()).direction,
+        None
+    );
+    let end = forced.text().len() as i64;
+    select(&mut p, end, end);
+    p.assert_property("reading", Demo::get_reading, RightToLeft);
+    command(&mut p, "read-left", |ui| ui.invoke_read_left());
+    p.assert_property("reading", Demo::get_reading, LeftToRight);
+    command(&mut p, "natural-direction", |ui| {
+        ui.invoke_natural_direction()
+    });
+    assert_eq!(document(&p), forced);
+    p.assert_property("reading", Demo::get_reading, RightToLeft);
+    for _ in 0..3 {
+        undo(&mut p);
+    }
+    assert_eq!(document(&p), source);
+    p.assert_property("reading", Demo::get_reading, LeftToRight);
+    p.assert_property("cursor-box", Demo::get_cursor_box, natural);
+}

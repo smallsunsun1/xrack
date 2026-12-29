@@ -93,6 +93,9 @@ impl Instance {
                             Value::TextHorizontalAlignment(view.paragraph_alignment())
                         }
                         ("heading-level", []) => Value::Int(view.heading_level()),
+                        ("paragraph-direction", []) => {
+                            Value::LayoutDirection(view.paragraph_direction())
+                        }
                         ("selection-link", []) => Value::String(view.selection_link()),
                         ("selection-font-family", []) => {
                             Value::String(view.selection_font_family())

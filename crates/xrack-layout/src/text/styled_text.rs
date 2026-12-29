@@ -33,6 +33,36 @@ struct StyledBidi {
 }
 
 impl StyledBidi {
+    fn for_document(document: &StyledText) -> Self {
+        let text = document.text();
+        let mut result = Self::new(text);
+        if !document
+            .paragraphs()
+            .iter()
+            .any(|p| p.style.direction.is_some())
+        {
+            return result;
+        }
+        for info in &mut result.paragraphs {
+            let range = info.range.clone();
+            let Some(dir) = document.paragraph_style_at(range.start).direction else {
+                continue;
+            };
+            let level = match dir {
+                xrack_runtime::LayoutDirection::LeftToRight => Level::ltr(),
+                xrack_runtime::LayoutDirection::RightToLeft => Level::rtl(),
+            };
+            if info.level == level {
+                continue;
+            }
+            let parsed = BidiInfo::new(&text[range.clone()], Some(level));
+            info.level = level;
+            result.classes[range.clone()].copy_from_slice(&parsed.original_classes);
+            result.levels[range].copy_from_slice(&parsed.levels);
+        }
+        result
+    }
+
     fn new(text: &str) -> Self {
         if text.len() < 4096 {
             return Self::from_bidi_info(text);
@@ -1752,7 +1782,7 @@ impl StyledTextLayout {
         mut advance: impl FnMut(&str, TextStyle) -> f32,
         mut measure: impl FnMut(&TextStyle) -> crate::InlineLineMetrics,
     ) -> Self {
-        let bidi = StyledBidi::new(document.text());
+        let bidi = StyledBidi::for_document(document);
         let mut line_bidi = LineBidi::new();
         let mut pieces = Vec::new();
         let lists = crate::ListLayout::measure(document, font_size, |text| {

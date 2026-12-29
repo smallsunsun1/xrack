@@ -229,6 +229,7 @@ pub(crate) const RICH_TEXT: &[PropertyDecl] = properties! {
     "selection-text-color-state": CheckState => ReadOnly,
     "selection-text-background-state": CheckState => ReadOnly,
     "paragraph-alignment": TextHorizontalAlignment => ReadOnly,
+    "paragraph-direction": LayoutDirection => ReadOnly,
     "heading-level": Int => ReadOnly,
     "paragraph-space-before": Length => ReadOnly,
     "paragraph-space-after": Length => ReadOnly,

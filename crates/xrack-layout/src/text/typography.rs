@@ -319,6 +319,88 @@ mod tests {
     }
 
     #[test]
+    fn paragraph_direction_reorders_whole_clusters_links_and_list_gutters() {
+        use xrack_runtime::{LayoutDirection::*, Length, ParagraphFormat};
+        let natural = StyledText::from_html_with_lists(
+            r##"<ul><li><a href="#latin">AX</a> 12 <a href="#rtl">شرق</a></li></ul>"##,
+        )
+        .unwrap();
+        let rtl = natural
+            .with_paragraph_format(0..0, ParagraphFormat::Direction(Some(RightToLeft)))
+            .unwrap();
+        let measure = |doc: &StyledText| {
+            let mut node = Node::new("TextArea", None);
+            node.set_editable_styled_text(doc.clone());
+            node.set_property("padding", Length(0.).into());
+            Cells.measure_editor(
+                &node,
+                EditorMeasure {
+                    value: doc.text(),
+                    styles: Some(doc),
+                    bounds: Rect::new(0., 0., 200., 80.),
+                    direction: None,
+                    caret: None,
+                    drag_scroll: None,
+                    completion: None,
+                },
+            )
+        };
+        let normal = measure(&natural);
+        let forced = measure(&rtl);
+        let line = forced.visual_line(0).unwrap();
+        let first = &line.graphemes()[0];
+        let last = line.graphemes().last().unwrap();
+        assert!(line.is_rtl() && !normal.visual_line(0).unwrap().is_rtl());
+        assert!(first.leading > last.leading && !first.rtl && last.rtl);
+        near(line.width(), normal.visual_line(0).unwrap().width());
+        assert!(
+            forced.line_offset(0) > 110.
+                && forced.list_marker(0).unwrap().1 > forced.line_offset(0) + line.width()
+        );
+        for cell in line.graphemes() {
+            let x = cell.leading * 0.75 + cell.trailing * 0.25;
+            let hit = forced.hit(
+                rtl.text(),
+                Point {
+                    x: x + forced.area.x + forced.line_offset(0),
+                    y: forced.area.y + 4.,
+                },
+                Point::default(),
+                |_| 0.,
+            );
+            assert_eq!(hit.offset, cell.bytes.start);
+        }
+        let mut node = Node::new("StyledText", None);
+        node.set_property("text", rtl.clone().into());
+        let label = Cells
+            .layout_styled_text(&node, Size::new(200., 80.))
+            .unwrap();
+        let left = |id| {
+            label
+                .fragments
+                .iter()
+                .find(|f| f.link() == Some(id))
+                .unwrap()
+                .bounds
+                .x
+        };
+        assert!(left(0) > left(1));
+        assert!(
+            label
+                .fragments
+                .iter()
+                .last()
+                .unwrap()
+                .list_marker()
+                .is_some()
+        );
+        let emoji = "A 👩‍💻 e\u{301} 👋";
+        let line = crate::VisualTextLine::new(emoji, emoji.char_indices().map(|(at, _)| (at, 2.)))
+            .with_base_direction(emoji, Some(RightToLeft));
+        assert_eq!(line.graphemes().len(), 7);
+    }
+
+    #[test]
     fn paragraph_spacing_moves_both_surfaces_and_hit_tests_the_nearest_visible_line() {
         let value=StyledText::from_html("<p style='margin-top:22px;margin-bottom:20px'>AA BB</p><p style='margin-top:10px;margin-bottom:30px'>C</p>").unwrap();
         let mut node = Node::new("TextArea", None);

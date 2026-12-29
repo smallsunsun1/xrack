@@ -683,10 +683,13 @@ impl Import {
                     None
                 };
                 self.text.push_event(Event::Start(Tag::List(start)))?;
-                if self.text.structured_lists
-                    && let Some(depth) = paragraph_tag(&tag, Default::default())?.list_depth
-                {
-                    self.text.set_list_depth(depth);
+                if self.text.structured_lists {
+                    let list = paragraph_tag(&tag, paragraph)?;
+                    self.text.paragraph.direction = list.style.direction;
+                    self.text.paragraph.alignment = list.style.alignment;
+                    if let Some(depth) = list.list_depth {
+                        self.text.set_list_depth(depth);
+                    }
                 }
             }
             "li" => {
@@ -699,7 +702,12 @@ impl Import {
                 }
                 self.text.push_event(Event::Start(Tag::Item))?;
                 if self.text.structured_lists {
-                    let block = paragraph_tag(&tag, self.text.paragraph)?;
+                    let inherited = crate::ParagraphStyle {
+                        direction: paragraph.direction,
+                        alignment: paragraph.alignment,
+                        ..self.text.paragraph
+                    };
+                    let block = paragraph_tag(&tag, inherited)?;
                     preserve_spaces |= block.preserve;
                     self.text.update_current_paragraph(block.style);
                     if let Some(class) = attr(&tag, b"class")? {
@@ -765,6 +773,15 @@ fn parse_alignment(value: &str) -> Result<crate::TextHorizontalAlignment> {
     })
 }
 
+fn parse_direction(value: &str) -> Result<Option<crate::LayoutDirection>> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "rtl" => Ok(Some(crate::LayoutDirection::RightToLeft)),
+        "ltr" => Ok(Some(crate::LayoutDirection::LeftToRight)),
+        "auto" => Ok(None),
+        _ => Err(Markup("unsupported paragraph direction")),
+    }
+}
+
 #[derive(Default)]
 struct ParagraphTag {
     style: crate::ParagraphStyle,
@@ -787,6 +804,9 @@ fn paragraph_tag(tag: &StartTag<()>, inherited: crate::ParagraphStyle) -> Result
     if let Some(align) = attr(tag, b"align")? {
         result.style.alignment = Some(parse_alignment(align)?);
     }
+    if let Some(direction) = attr(tag, b"dir")? {
+        result.style.direction = parse_direction(direction)?;
+    }
     let style = attr(tag, b"style")?.unwrap_or_default();
     for part in style
         .split(';')
@@ -799,6 +819,7 @@ fn paragraph_tag(tag: &StartTag<()>, inherited: crate::ParagraphStyle) -> Result
         let value = value.trim();
         match key.trim().to_ascii_lowercase().as_str() {
             "text-align" => result.style.alignment = Some(parse_alignment(value)?),
+            "direction" => result.style.direction = parse_direction(value)?,
             "white-space" if matches!(value, "pre" | "pre-wrap") => result.preserve = true,
             "margin" if matches!(value, "0" | "0px") => {
                 result.compact = true;
@@ -868,7 +889,7 @@ fn clipboard_paragraph(tag: &StartTag<()>) -> Result<crate::ParagraphStyle> {
         || tag
             .attributes
             .keys()
-            .any(|key| !matches!(key.as_ref(), b"style" | b"align"))
+            .any(|key| !matches!(key.as_ref(), b"style" | b"align" | b"dir"))
     {
         return Err(Markup("invalid clipboard paragraph"));
     }

@@ -381,6 +381,7 @@ bool verification::supportsTextQuery(ItemKind kind, llvm::StringRef name) {
       name == "selection-font-size" || name == "selection-text-color" ||
       name == "selection-text-background" ||
       name == "paragraph-alignment" || name == "heading-level" ||
+      name == "paragraph-direction" ||
       name == "paragraph-space-before" || name == "paragraph-space-after" ||
       name == "list-depth" || name == "list-marker" || name == "task-checked")
     return styled || kind == ItemKind::TextArea || kind == ItemKind::TextEdit;
@@ -406,6 +407,7 @@ LogicalResult TextQueryOp::verify() {
   if (inputs.empty()) {
     if (((name == "line-count" || name == "text-length" || name == "heading-level") && isa<IntType>(type)) ||
         (name == "paragraph-alignment" && isa<TextHorizontalAlignmentType>(type)) ||
+        (name == "paragraph-direction" && isa<LayoutDirectionType>(type)) ||
         ((name == "paragraph-space-before" || name == "paragraph-space-after") &&
          isa<LengthType>(type)) ||
         (name == "list-depth" && isa<IntType>(type)) ||

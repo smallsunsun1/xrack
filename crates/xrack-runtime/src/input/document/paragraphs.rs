@@ -73,6 +73,8 @@ impl ParagraphSpace {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ParagraphStyle {
     pub alignment: Option<TextHorizontalAlignment>,
+    /// An explicit Unicode paragraph base direction. None uses the text.
+    pub direction: Option<crate::LayoutDirection>,
     pub heading: Option<HeadingLevel>,
     pub list: Option<super::ListItem>,
     pub space_before: ParagraphSpace,
@@ -89,6 +91,7 @@ pub struct StyledParagraph {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ParagraphFormat {
     Alignment(Option<TextHorizontalAlignment>),
+    Direction(Option<crate::LayoutDirection>),
     SpaceBefore(ParagraphSpace),
     SpaceAfter(ParagraphSpace),
     Heading(Option<HeadingLevel>),
@@ -109,9 +112,28 @@ impl ParagraphFormat {
 }
 
 impl ParagraphStyle {
+    #[doc(hidden)]
+    pub fn resolve_direction(
+        text: &str,
+        offset: usize,
+        fallback: crate::LayoutDirection,
+    ) -> crate::LayoutDirection {
+        let caret = text.floor_char_boundary(offset.min(text.len()));
+        let start = text[..caret].rfind(['\r', '\n']).map_or(0, |i| i + 1);
+        let end = text[caret..]
+            .find(['\r', '\n'])
+            .map_or(text.len(), |i| caret + i);
+        match unicode_bidi::get_base_direction(&text[start..end]) {
+            unicode_bidi::Direction::Ltr => crate::LayoutDirection::LeftToRight,
+            unicode_bidi::Direction::Rtl => crate::LayoutDirection::RightToLeft,
+            unicode_bidi::Direction::Mixed => fallback,
+        }
+    }
+
     pub fn changed(mut self, format: ParagraphFormat) -> Self {
         match format {
             ParagraphFormat::Alignment(value) => self.alignment = value,
+            ParagraphFormat::Direction(value) => self.direction = value,
             ParagraphFormat::SpaceBefore(value) => self.space_before = value,
             ParagraphFormat::SpaceAfter(value) => self.space_after = value,
             ParagraphFormat::Heading(value) => {
@@ -179,6 +201,19 @@ pub(crate) fn paragraph_ranges(text: &str) -> impl Iterator<Item = Range<usize>>
 }
 
 impl StyledText {
+    /// Resolve an authored direction first, then the paragraph's first
+    /// strong character. Neutral and empty paragraphs inherit the fallback.
+    pub fn paragraph_direction_at(
+        &self,
+        offset: usize,
+        fallback: crate::LayoutDirection,
+    ) -> crate::LayoutDirection {
+        if let Some(direction) = self.paragraph_style_at(offset).direction {
+            return direction;
+        }
+        ParagraphStyle::resolve_direction(self.text(), offset, fallback)
+    }
+
     /// Collapse adjacent margins once at a hard break. Outer margins and
     /// soft wraps contribute no extra space to a control's text area.
     pub fn paragraph_gap_before(&self, offset: usize) -> f32 {

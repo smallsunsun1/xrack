@@ -71,6 +71,44 @@ impl PartialEq for VisualTextLine {
 }
 
 impl VisualTextLine {
+    /// Reorder the measured graphemes for an authored paragraph direction.
+    /// Preserve each shaped cluster's advance and all committed byte indices.
+    #[doc(hidden)]
+    pub fn with_base_direction(
+        self,
+        text: &str,
+        direction: Option<xrack_runtime::LayoutDirection>,
+    ) -> Self {
+        let Some(direction) = direction else {
+            return self;
+        };
+        let rtl = direction == xrack_runtime::LayoutDirection::RightToLeft;
+        let base = if rtl {
+            unicode_bidi::Level::rtl()
+        } else {
+            unicode_bidi::Level::ltr()
+        };
+        let bidi = BidiInfo::new(text, Some(base));
+        let Some(para) = bidi.paragraphs.first() else {
+            return Self::from_visual_graphemes(Vec::new(), 0., rtl);
+        };
+        let levels = bidi.reordered_levels(para, para.range.clone());
+        let mut cells = self.graphemes().to_vec();
+        let order: Vec<_> = cells
+            .iter()
+            .map(|cell| levels.get(cell.bytes.start).copied().unwrap_or(base))
+            .collect();
+        let mut x = 0.;
+        for index in BidiInfo::reorder_visual(&order) {
+            let cell = &mut cells[index];
+            let next = x + (cell.trailing - cell.leading).abs();
+            cell.rtl = order[index].is_rtl();
+            (cell.leading, cell.trailing) = if cell.rtl { (next, x) } else { (x, next) };
+            x = next;
+        }
+        Self::from_visual_graphemes(cells, x, rtl)
+    }
+
     /// Places already shaped grapheme edges in logical and visual order.
     #[doc(hidden)]
     pub fn from_visual_graphemes(mut cells: Vec<VisualGrapheme>, width: f32, rtl: bool) -> Self {

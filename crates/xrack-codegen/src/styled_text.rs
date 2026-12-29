@@ -84,10 +84,14 @@ pub(crate) fn declaration(name: &Ident, text: &StyledText, shared: &TokenStream)
                 };
                 quote!(::core::option::Option::Some(::xrack_runtime::ListItem{kind:#kind,depth:#depth}))
             });
+            let direction=p.style.direction.map_or_else(||quote!(::core::option::Option::None),|value|{
+                let name=quote::format_ident!("{}",format!("{value:?}"));
+                quote!(::core::option::Option::Some(::xrack_runtime::LayoutDirection::#name))
+            });
             let before=p.style.space_before.units();
             let after=p.style.space_after.units();
             quote!(::xrack_runtime::StyledParagraph{start:#start,end:#end,style: ::xrack_runtime::ParagraphStyle {
-                alignment:#alignment,heading:#heading,list:#list,
+                alignment:#alignment,direction:#direction,heading:#heading,list:#list,
                 space_before: ::xrack_runtime::ParagraphSpace::from_units(#before),
                 space_after: ::xrack_runtime::ParagraphSpace::from_units(#after)
             }})

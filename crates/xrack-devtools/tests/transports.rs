@@ -263,6 +263,8 @@ fn text_view_properties_queries_and_events_agree_in_cli_mcp_and_resources() {
         "set-paragraph-space-before(space: length)",
         "set-paragraph-space-after(space: length)",
         "set-paragraph-alignment(alignment: TextHorizontalAlignment)",
+        "set-paragraph-direction(direction: LayoutDirection)",
+        "reset-paragraph-direction()",
         "reset-paragraph-alignment()",
         "set-bulleted-list()",
         "set-task-list()",

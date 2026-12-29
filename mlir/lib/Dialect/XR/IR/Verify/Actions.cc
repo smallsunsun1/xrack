@@ -583,6 +583,9 @@ LogicalResult TextCommandOp::verify() {
   if (method == "set-paragraph-alignment" && args.size() == 1 &&
       isa<TextHorizontalAlignmentType>(args[0].getType()))
     return success();
+  if (method == "set-paragraph-direction" && args.size() == 1 &&
+      isa<LayoutDirectionType>(args[0].getType()))
+    return success();
   if ((method == "set-font-size" || method == "set-paragraph-space-before" ||
        method == "set-paragraph-space-after") && args.size() == 1 &&
       isa<LengthType>(args[0].getType()))
@@ -604,7 +607,7 @@ LogicalResult TextCommandOp::verify() {
                   "reset-text-color", "reset-text-background",
                   "reset-font-size", "reset-font-family",
                   "toggle-superscript", "toggle-subscript",
-                  "reset-paragraph-alignment",
+                  "reset-paragraph-alignment", "reset-paragraph-direction",
                   "set-bulleted-list", "set-task-list", "toggle-task",
                   "indent-list", "outdent-list", "clear-list",
                   "remove-link", "duplicate-selection", "clear-formatting"}, true)

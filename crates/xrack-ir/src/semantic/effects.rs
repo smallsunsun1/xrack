@@ -759,6 +759,7 @@ impl<'a> Scope<'a> {
                 }
                 "set-font-family" | "set-link" => &[Type::String],
                 "set-paragraph-alignment" => &[Type::TextHorizontalAlignment],
+                "set-paragraph-direction" => &[Type::LayoutDirection],
                 "set-heading-level" | "set-numbered-list" => &[Type::Int],
                 "set-selection-offsets" | "edit-cell" | "remove-text" => &[Type::Int, Type::Int],
                 "replace-text" => &[Type::Int, Type::Int, Type::String],

@@ -1597,3 +1597,47 @@ fn formatted_link_at_the_caret_handles_complete_words_emoji_and_crlf() {
         .is_err()
     );
 }
+
+#[test]
+fn paragraph_direction_uses_block_markup_and_survives_splits_paste_and_clear() {
+    use crate::LayoutDirection::*;
+    let doc = StyledText::from_html_with_lists(
+        r#"<ol dir="rtl"><li>A</li><li style="direction:ltr">شرق</li></ol>"#,
+    )
+    .unwrap();
+    assert_eq!(doc.paragraph_direction_at(0, LeftToRight), RightToLeft);
+    assert_eq!(doc.paragraph_direction_at(2, RightToLeft), LeftToRight);
+    assert_eq!(
+        StyledText::from_html_with_lists(&doc.to_html()).unwrap(),
+        doc
+    );
+    let split = doc.with_typed_text(1..1, "\nB", None).unwrap();
+    assert_eq!(split.paragraph_direction_at(2, LeftToRight), RightToLeft);
+    assert_eq!(split.paragraph_direction_at(4, RightToLeft), LeftToRight);
+    let actual = split
+        .with_paragraph_format(0..split.text().len(), ParagraphFormat::Direction(None))
+        .unwrap();
+    assert_eq!(actual.paragraph_direction_at(2, RightToLeft), LeftToRight);
+    assert_eq!(actual.paragraph_direction_at(4, LeftToRight), RightToLeft);
+    let markup = "<p dir='rtl'><!--StartFragment-->X</p><p dir='ltr'>Y<!--EndFragment--></p>";
+    let pasted = StyledText::from_clipboard_html("X\r\nY", markup).unwrap();
+    assert_eq!(pasted.paragraph_style_at(0).direction, Some(RightToLeft));
+    assert_eq!(pasted.paragraph_style_at(2).direction, Some(LeftToRight));
+    assert_eq!(StyledText::from_html(&pasted.to_html()).unwrap(), pasted);
+    assert!(StyledText::from_clipboard_html("X\nY", &markup.replace("rtl", "reverse")).is_none());
+    assert_eq!(
+        ParagraphStyle::resolve_direction("123\r\nشرق", 1, RightToLeft),
+        RightToLeft
+    );
+    assert_eq!(
+        ParagraphStyle::resolve_direction("123\r\nشرق", 5, LeftToRight),
+        RightToLeft
+    );
+    let mut doc = RichDocument::from_styled_text(pasted.clone()).unwrap();
+    doc.select_offsets(3, 0).unwrap();
+    doc.format_paragraphs(ParagraphFormat::Direction(None))
+        .unwrap();
+    assert!(doc.styled_text().unwrap().paragraphs().is_empty());
+    assert!(doc.undo());
+    assert_eq!(doc.styled_text().unwrap(), pasted);
+}

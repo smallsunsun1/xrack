@@ -133,6 +133,8 @@ struct ParagraphEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     alignment: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    direction: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     heading: Option<u8>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     list: Option<ListEntry>,
@@ -199,6 +201,12 @@ impl ParagraphEntry {
             end: self.end,
             style: xrack::ParagraphStyle {
                 alignment,
+                direction: match self.direction.as_deref() {
+                    None => None,
+                    Some("ltr") => Some(xrack::LayoutDirection::LeftToRight),
+                    Some("rtl") => Some(xrack::LayoutDirection::RightToLeft),
+                    _ => return Err(io::Error::other("Unknown paragraph direction")),
+                },
                 heading,
                 list: self.list.map(ListEntry::decode),
                 space_before: space(self.space_before)?,
@@ -222,6 +230,10 @@ impl ParagraphEntry {
             start: value.start,
             end: value.end,
             alignment,
+            direction: value.style.direction.map(|dir| match dir {
+                xrack::LayoutDirection::LeftToRight => "ltr".into(),
+                xrack::LayoutDirection::RightToLeft => "rtl".into(),
+            }),
             heading: value.style.heading.map(|level| level.number()),
             list: value.style.list.map(ListEntry::encode),
             space_before: (value.style.space_before.pixels() > 0.)
@@ -869,17 +881,19 @@ mod tests {
     fn paragraph_formats_round_trip_and_invalid_block_ranges_fail_before_loading() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("paragraph.xrdoc");
-        let source = StyledText::from_html(r#"<h2 align="right" style="margin-bottom:8.5px">北风</h2><p style="margin-top:4px">South</p>"#).unwrap();
+        let source = StyledText::from_html(r#"<h2 align="right" dir="rtl" style="margin-bottom:8.5px">北风</h2><p style="margin-top:4px">South</p>"#).unwrap();
         let doc = RichDocument::from_styled_text(source.clone()).unwrap();
         save(&path, &doc).unwrap();
         assert_eq!(read(&path).unwrap().styled_text().unwrap(), source);
         let file: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(file["paragraphs"][0]["heading"], 2);
+        assert_eq!(file["paragraphs"][0]["direction"], "rtl");
         assert_eq!(file["paragraphs"][0]["space_after"], 8.5);
         for (name, value) in [
             ("end", serde_json::json!(1)),
             ("alignment", serde_json::json!("up")),
+            ("direction", serde_json::json!("invalid")),
             ("heading", serde_json::json!(7)),
             ("space_before", serde_json::json!(-1)),
             ("space_after", serde_json::json!(530)),

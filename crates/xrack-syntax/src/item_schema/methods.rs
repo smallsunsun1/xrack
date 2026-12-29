@@ -230,6 +230,18 @@ pub(crate) const RICH_TEXT_EDITING: &[BuiltinSignature] = &[
         "Lower the selection or future input, replacing superscript. Toggle again to restore the normal baseline."
     ),
     method!(
+        "set-paragraph-direction",
+        ["direction: LayoutDirection"],
+        None,
+        "Set the Unicode base direction on each selected paragraph, including the list marker side."
+    ),
+    method!(
+        "reset-paragraph-direction",
+        [],
+        None,
+        "Restore automatic direction detection for each selected paragraph."
+    ),
+    method!(
         "set-paragraph-alignment",
         ["alignment: TextHorizontalAlignment"],
         None,

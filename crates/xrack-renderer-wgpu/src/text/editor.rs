@@ -51,7 +51,11 @@ impl StyledEditor<'_> {
     pub(super) fn shape(&self, line: Range<usize>) -> VisualTextLine {
         let text = &self.styles.text()[line.clone()];
         let base = self.system.paint_node(self.node, Color::white(), false);
-        let order = self.system.shape_visual_line(text, &base, false);
+        let direction = self.styles.paragraph_style_at(line.start).direction;
+        let order = self
+            .system
+            .shape_visual_line(text, &base, false)
+            .with_base_direction(text, direction);
         let mut glyphs = Vec::new();
         let mut fragments = self.fragments(&line, &order);
         fragments.sort_by(|a, b| a.x.total_cmp(&b.x));
@@ -77,7 +81,7 @@ impl StyledEditor<'_> {
                     .map(|glyph| (fragment.range.start + glyph.byte_index, glyph.advance_x)),
             );
         }
-        VisualTextLine::new(text, glyphs)
+        VisualTextLine::new(text, glyphs).with_base_direction(text, direction)
     }
 
     /// One logical run may occupy disjoint visual intervals in a bidi line.

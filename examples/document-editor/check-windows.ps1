@@ -132,7 +132,69 @@ function Test-DraftRichEditor($Root, $Nodes, $Language) {
     Write-Output "Passed $Language UI Automation for an editable link, mixed selection, formatting and undo."
 }
 
-function Test-DraftRichNotes($Nodes, $Language) {
+function Invoke-DraftTool($Root, [string]$Label) {
+    $condition = [System.Windows.Automation.PropertyCondition]::new(
+        [System.Windows.Automation.AutomationElement]::NameProperty, $Label)
+    $until = [DateTime]::UtcNow.AddSeconds(8)
+    do {
+        $items = $Root.FindAll([System.Windows.Automation.TreeScope]::Descendants, $condition)
+        foreach ($item in $items) {
+            $pattern = $null
+            if ($item.Current.IsEnabled -and
+                $item.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+                $pattern.Invoke()
+                return
+            }
+        }
+        Start-Sleep -Milliseconds 100
+    } while ([DateTime]::UtcNow -lt $until)
+    throw "No enabled toolbar action $Label"
+}
+
+function Test-DraftNoteObjects($Root, $Editor, $Language, $Original, $Prefix, $Undo) {
+    $picture, $lists, $tasks, $check, $clear = if ($Language -eq 'zh-CN') {
+        '插入日出插图', '列表', '任务', '切换完成', '移除列表'
+    } else {
+        'Insert a sunrise illustration', 'Lists', 'Tasks', 'Toggle task', 'Remove list'
+    }
+    # The preceding sequence ended with an excerpt replacing the title.
+    Invoke-DraftTool $Root $Undo
+    $until = [DateTime]::UtcNow.AddSeconds(8)
+    do {
+        Start-Sleep -Milliseconds 80
+        $range = $Editor.DocumentRange
+    } while ($range.GetText(-1) -cne $Original -and [DateTime]::UtcNow -lt $until)
+    $title = Get-DraftRange $range 0 $Prefix.Length
+    $title.Select()
+    $base = $title.GetBoundingRectangles()[0]
+    $objectText = ([char]0xfffc).ToString() + $Original.Substring($Prefix.Length)
+    foreach ($name in @('32 px', $Undo, $picture, $Undo, $lists, $tasks, $check, $clear)) {
+        Invoke-DraftTool $Root $name
+        $until = [DateTime]::UtcNow.AddSeconds(8)
+        do {
+            Start-Sleep -Milliseconds 100
+            $range = $Editor.DocumentRange
+            $visible = $range.GetText(-1)
+            $rect = (Get-DraftRange $range 0 1).GetBoundingRectangles()[0]
+            if ($name -ceq $picture) {
+                $verified = $visible -ceq $objectText -and $rect.Width -gt $base.Width * 0.65
+            } else {
+                $verified = $visible -ceq $Original
+                if ($name -ceq '32 px') {
+                    $verified = $verified -and $rect.Height -gt $base.Height
+                } elseif ($name -ceq $tasks -or $name -ceq $check) {
+                    $verified = $verified -and $rect.X -gt $base.X + 5
+                } else {
+                    $verified = $verified -and [Math]::Abs($rect.X - $base.X) -lt 2 -and
+                        [Math]::Abs($rect.Height - $base.Height) -lt 2
+                }
+            }
+        } while (!$verified -and [DateTime]::UtcNow -lt $until)
+        if (!$verified) { throw "Note geometry failed after $name in $Language ($base to $rect)" }
+    }
+}
+
+function Test-DraftRichNotes($Root, $Nodes, $Language) {
     $bold, $insert, $undo, $redo, $prefix, $quote = if ($Language -eq 'zh-CN') {
         '粗体', '插入摘录', '撤销', '重做', '沿着', '观察记录'
     } else {
@@ -187,7 +249,8 @@ function Test-DraftRichNotes($Nodes, $Language) {
         } while (!$verified -and [DateTime]::UtcNow -lt $until)
         if (!$verified) { throw "Rich note step $index failed for $($steps[$index]) in $Language" }
     }
-    Write-Output "Passed $Language UI Automation for rich note selection, styling, insertion, undo and redo."
+    Test-DraftNoteObjects $Root $editor $Language $original $prefix $undo
+    Write-Output "Passed $Language UI Automation for note selection, font size, lists, inline image, insertion, undo and redo."
 }
 
 function Test-DraftPreview($Root, $Nodes, $Language) {
@@ -276,7 +339,7 @@ try {
         return
     }
     if ($RichDemo) {
-        Test-DraftRichNotes $nodes $Locale
+        Test-DraftRichNotes $root $nodes $Locale
         return
     }
 

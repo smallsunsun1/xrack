@@ -298,6 +298,12 @@ impl TextView {
             .alignment
             .unwrap_or_default()
     }
+    pub fn paragraph_direction(&self) -> crate::LayoutDirection {
+        self.paragraph
+            .get(Default::default)
+            .direction
+            .unwrap_or_default()
+    }
     pub fn paragraph_space_before(&self) -> crate::Length {
         crate::Length(
             self.paragraph

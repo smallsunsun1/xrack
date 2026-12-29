@@ -83,8 +83,9 @@ impl EditorMeasure<'_> {
                     },
                     |range| {
                         let start = range.start;
+                        let value = &self.value[range.clone()];
                         VisualTextLine::new(
-                            &self.value[range.clone()],
+                            value,
                             styles.spans(range).flat_map(|(part, s, _)| {
                                 self.value[part.clone()].grapheme_indices(true).map(
                                     move |(i, g)| {
@@ -99,6 +100,7 @@ impl EditorMeasure<'_> {
                                 )
                             }),
                         )
+                        .with_base_direction(value, styles.paragraph_style_at(start).direction)
                     },
                 )
                 .with_lists(lists)
@@ -390,10 +392,11 @@ pub(crate) fn publish(
         } else {
             crate::editor_styles(node, text_input_value(node))
         };
+        let text = doc.map_or_else(|| text_input_value(node), |doc| doc.text());
+        let caret = input
+            .displayed_editor(node, path)
+            .map_or(0, |edit| edit.caret(text));
         let mut style = doc.map_or_else(xrack_runtime::ParagraphStyle::default, |doc| {
-            let caret = input
-                .displayed_editor(node, path)
-                .map_or(0, |edit| edit.caret(doc.text()));
             doc.paragraph_style_at(caret)
         });
         if style.alignment.is_none()
@@ -404,16 +407,19 @@ pub(crate) fn publish(
         }
         if style.alignment.is_none()
             && node.kind != ItemKind::StyledText
+            && style.direction.is_none()
             && item.layout_direction_override().is_none()
         {
             style.alignment = Some(xrack_runtime::TextHorizontalAlignment::Left);
         }
-        let marker = doc.and_then(|document| {
-            let caret = input
-                .displayed_editor(node, path)
-                .map_or(0, |edit| edit.caret(document.text()));
-            document.list_marker_at(caret)
-        });
+        if view.observes(text_query::DIRECTION) && style.direction.is_none() {
+            style.direction = Some(xrack_runtime::ParagraphStyle::resolve_direction(
+                text,
+                caret,
+                item.layout_direction,
+            ));
+        }
+        let marker = doc.and_then(|document| document.list_marker_at(caret));
         view.publish_paragraph(style, marker);
     }
     if view.observes(text_query::FORMATTING) {

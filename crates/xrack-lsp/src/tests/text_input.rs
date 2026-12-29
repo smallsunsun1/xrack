@@ -849,6 +849,8 @@ fn formatted_commands_require_a_writable_styled_owner_and_typed_arguments() {
                 "set-paragraph-space-before",
                 "set-paragraph-space-after",
                 "set-paragraph-alignment",
+                "set-paragraph-direction",
+                "reset-paragraph-direction",
                 "reset-paragraph-alignment",
                 "set-bulleted-list",
                 "set-task-list",
