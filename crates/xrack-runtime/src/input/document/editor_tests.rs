@@ -1548,6 +1548,41 @@ fn formatted_link_changes_preserve_reverse_selection_and_cut_only_covered_destin
 }
 
 #[test]
+fn formatted_identical_plain_replacements_keep_paragraphs_objects_and_history_intact() {
+    for source in [
+        StyledText::from_html("<h2 dir='rtl'>X北</h2><p align='center'>Word</p><p>End</p>").unwrap(),
+        StyledText::from_html("<p style='margin:0'>North X</p><ol start='5'><li>First</li><li>Second</li></ol>").unwrap(),
+        StyledText::from_html("<p style='margin:0'>Hi</p><table><tr><th>A</th><th>B</th></tr><tr><td></td><td>2</td></tr></table>").unwrap(),
+        StyledText::from_html_with_inline_images("<b>e\u{301}</b><i>ast</i> <img src='p'>",|_|Ok(pixel())).unwrap(),
+    ]{
+        let offsets:Vec<_>=source.text().grapheme_indices(true).map(|(at,_)|at)
+            .chain(std::iter::once(source.text().len())).collect();
+        let mut doc=RichDocument::from_styled_text(source.clone()).unwrap();
+        let ids=doc.blocks().iter().map(|b|b.id).collect::<Vec<_>>();
+        for (i,&start) in offsets.iter().enumerate(){
+            for &end in &offsets[i+1..]{
+                doc.select_offsets(end,start).unwrap();
+                doc.replace_selection(&source.text()[start..end]).unwrap();
+                assert_eq!(doc.selection_offsets().unwrap(),(end,end));
+                assert_eq!(doc.styled_text().unwrap(),source);
+                assert!(doc.blocks().iter().map(|b|b.id).eq(ids.iter().copied()));
+                assert!(!doc.can_undo());
+            }
+        }
+    }
+    let mut doc = RichDocument::from_text("Keep me");
+    doc.select_offsets(7, 0).unwrap();
+    let bold = StyledText::from_html("<b>Keep me</b>").unwrap();
+    doc.replace_selection_with_styled_text(&bold).unwrap();
+    assert_eq!(doc.styled_text().unwrap(), bold);
+    assert!(doc.undo());
+    assert_eq!(doc.selection_offsets().unwrap(), (7, 0));
+    doc.replace_selection("Keep me").unwrap();
+    assert!(doc.redo());
+    assert_eq!(doc.styled_text().unwrap(), bold);
+}
+
+#[test]
 fn formatted_link_at_the_caret_handles_complete_words_emoji_and_crlf() {
     let doc = StyledText::from_plain_text("Red and e\u{301} 👩‍💻\r\nlast");
     for (at, word) in [

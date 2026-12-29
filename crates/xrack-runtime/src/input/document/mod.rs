@@ -210,6 +210,24 @@ impl RichDocument {
         let first_block = &self.blocks()[first];
         let first_text = paragraph(first_block)?;
         let last_text = paragraph(&self.blocks()[last])?;
+        // Replacing a selection with its exact plain string must not turn
+        // differently styled content into one run or renumber a list. A
+        // formatted fragment with the same bytes can still change metadata.
+        if fragment.is_none()
+            && !text.is_empty()
+            && (first != last || start != end)
+            && text.split('\n').map(Some).eq((first..=last).map(|i| {
+                let value = paragraph(&self.blocks()[i]).ok()?.text();
+                let left = if i == first { start } else { 0 };
+                let right = if i == last { end } else { value.len() };
+                value.get(left..right)
+            }))
+        {
+            return self.select(DocumentSelection::caret(DocumentPosition {
+                block: self.blocks()[last].id,
+                byte: end,
+            }));
+        }
         if (first_text.paragraph_style_at(0).cell.is_some()
             || last_text.paragraph_style_at(0).cell.is_some())
             && (first != last || text.contains('\n'))
