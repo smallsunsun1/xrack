@@ -202,6 +202,7 @@ impl Renderer {
             transient_bytes: transient
                 .cached_bytes
                 .saturating_add(transient.uncached_bytes)
+                .saturating_add(self.scene3d.transient_textures.feature_buffers.bytes())
                 .saturating_add(self.scene3d.feature_scratch_bytes()),
             limit: self.frame_cache_budget,
         }
@@ -216,6 +217,7 @@ impl Renderer {
             return usage;
         }
         let scratch = self.scene3d.feature_scratch_bytes();
+        let fixed = self.scene3d.transient_textures.feature_buffers.bytes();
         let retained = self
             .scene3d
             .trim_feature_scratch(scratch.saturating_sub(usage.over_budget()));
@@ -227,9 +229,11 @@ impl Renderer {
                 usage
                     .transient_bytes
                     .saturating_sub(retained)
+                    .saturating_sub(fixed)
                     .saturating_sub(usage.over_budget()),
             )
-            .saturating_add(retained);
+            .saturating_add(retained)
+            .saturating_add(fixed);
         if usage.over_budget() > 0 {
             let history = self.scene3d.reconstruction.history_bytes();
             usage.viewport_bytes = self
@@ -253,6 +257,14 @@ impl Renderer {
                 .saturating_sub(usage.over_budget());
             usage.ui_bytes =
                 pinned.saturating_add(self.retained_layers.trim_idle(&mut self.canvas, allowance));
+        }
+        if usage.over_budget() > 0 {
+            let history = self.scene3d.reconstruction.history_bytes();
+            let retained = self
+                .scene3d
+                .reconstruction
+                .trim_history(history.saturating_sub(usage.over_budget()));
+            usage.viewport_bytes = usage.viewport_bytes.saturating_sub(history - retained);
         }
         usage
     }

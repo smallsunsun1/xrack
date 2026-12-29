@@ -13,6 +13,7 @@ use xrack_runtime::{
 /// a feature. The default input is the incoming scene color.
 #[derive(Clone, Debug)]
 pub struct RenderFeaturePass {
+    history: bool,
     name: String,
     shader: String,
     input: Option<String>,
@@ -25,6 +26,7 @@ pub struct RenderFeaturePass {
 impl RenderFeaturePass {
     pub fn new(name: impl Into<String>, shader: impl Into<String>) -> Self {
         Self {
+            history: false,
             name: name.into(),
             shader: shader.into(),
             input: None,
@@ -54,6 +56,13 @@ impl RenderFeaturePass {
         self
     }
 
+    /// Append this pass's previous successful output as its last sampled
+    /// buffer. Test scene_has_buffer before reading a cold history.
+    pub fn with_history(mut self) -> Self {
+        self.history = true;
+        self
+    }
+
     /// Scale relative to the viewport in the range 0.25 through 1.
     pub fn scale(mut self, scale: f64) -> Self {
         self.scale = scale;
@@ -69,7 +78,7 @@ impl RenderFeaturePass {
         if !(0.25..=1.).contains(&self.scale) || !self.parameters.iter().all(|v| v.is_finite()) {
             return Err("invalid scale or non-finite parameters".into());
         }
-        if self.buffers.len() > MAX_BUFFERS {
+        if self.buffers.len() + usize::from(self.history) > MAX_BUFFERS {
             return Err(format!("too many texture inputs (limit {MAX_BUFFERS})"));
         }
         let (source, fields) = xrack_assets::scene_effect::prepare_scene_effect(&self.shader)?;
@@ -85,7 +94,7 @@ impl RenderFeaturePass {
             Vector3D::new(x, y, z),
         )
         .ok_or("invalid scene effect")?;
-        let buffers = self
+        let mut buffers: Vec<_> = self
             .buffers
             .into_iter()
             .map(|name| {
@@ -104,9 +113,26 @@ impl RenderFeaturePass {
                 .prepare(|_| None)
             })
             .collect();
+        if self.history {
+            buffers.push(
+                BufferInputDefinition {
+                    name: self.name.clone(),
+                    previous_frame: true,
+                    texture: "",
+                    data: None,
+                    item: "",
+                    capture: "",
+                    attachment: Default::default(),
+                    color_space: "",
+                    enabled: true,
+                    sampling: BufferSampling::DEFAULT,
+                }
+                .prepare(|_| None),
+            );
+        }
         // The runtime resolves a nonempty, unbound primary input to the
         // original image. The empty string has different semantics (previous).
-        Ok(pass.with_buffers(
+        Ok(pass.with_history(self.history).with_buffers(
             self.name,
             self.input.unwrap_or_else(|| "original".into()),
             buffers,
@@ -150,6 +176,19 @@ pub(crate) struct CompiledRun {
     pub count: usize,
     pub wgsl: Arc<str>,
     pub group: Option<[u32; 2]>,
+    pub alternate: Option<Box<CompiledRun>>,
+    pub shared: u32,
+    pub replay: usize,
+    guards: Vec<Option<[f32; 2]>>,
+}
+
+impl CompiledRun {
+    pub(crate) fn matches(&self, chain: &Chain) -> bool {
+        self.guards
+            .iter()
+            .zip(&chain.passes()[self.first..self.first + self.count])
+            .all(|(xy, p)| xy.is_none_or(|guard| guard == [p.parameters[0], p.parameters[1]]))
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -266,6 +305,9 @@ impl RenderFeature {
 
     pub(crate) fn cacheable(&self) -> bool {
         !matches!(self.0, Kind::RayTracing(true) | Kind::Reconstruction(_))
+            && self
+                .image_chain()
+                .is_none_or(|c| c.history_writers().is_empty())
     }
 
     pub(crate) fn ao_request(&self) -> Option<bool> {
@@ -408,6 +450,10 @@ impl RenderFeature {
             None
         };
         Ok(CompiledRun {
+            alternate: None,
+            shared: 0,
+            replay: 0,
+            guards: Vec::new(),
             first,
             count,
             wgsl: source.into(),
@@ -453,19 +499,34 @@ impl RenderFeature {
                         _ => return Err("unknown compiled effect engine".into()),
                     };
                     let source = run["wgsl"].as_str().ok_or("missing compiled shader")?;
-                    let compiled = Self::compiled_run(source, first, count, compute)?;
+                    let mut compiled = Self::compiled_run(source, first, count, compute)?;
+                    if let Some(alt) = run.get("alternate") {
+                        if compute || alt["engine"] != "compute" {
+                            return Err("invalid alternate engine".into());
+                        }
+                        let mut tile = Self::compiled_run(
+                            alt["wgsl"].as_str().ok_or("missing compute variant")?,
+                            first,
+                            count,
+                            true,
+                        )?;
+                        tile.shared = alt["shared"]
+                            .as_u64()
+                            .and_then(|v| u32::try_from(v).ok())
+                            .ok_or("invalid tile storage")?;
+                        tile.replay = alt["replay"]
+                            .as_u64()
+                            .and_then(|v| usize::try_from(v).ok())
+                            .ok_or("invalid replay estimate")?;
+                        compiled.alternate = Some(Box::new(tile));
+                    }
                     let guards: Vec<Option<[f32; 2]>> =
                         serde_json::from_value(run["xy"].clone()).map_err(|e| e.to_string())?;
                     if guards.len() != count {
                         return Err("invalid effect offset guards".into());
                     }
-                    if guards
-                        .iter()
-                        .zip(&parameters[first..next])
-                        .all(|(xy, p)| xy.is_none_or(|guard| guard == [p[0], p[1]]))
-                    {
-                        runs.push(compiled);
-                    }
+                    compiled.guards = guards;
+                    runs.push(compiled);
                 }
             }
             _ => return Err("unsupported XRack effect package".into()),
@@ -542,6 +603,48 @@ impl RenderFeature {
         Ok(Self(Kind::Images(model_passes(VecModel::from(live), Some))))
     }
 
+    /// Change live passes in execution order without re-parsing the package.
+    /// A changed sampling footprint can be recompiled by the live planner.
+    pub fn with_parameters(&self, parameters: &[[f32; 3]]) -> Result<Self, String> {
+        let chain = self
+            .image_chain()
+            .ok_or("parameters require an image feature")?;
+        if parameters.len() != chain.passes().len()
+            || parameters.iter().flatten().any(|v| !v.is_finite())
+        {
+            return Err("expected finite parameters for each live stage".into());
+        }
+        let passes: Vec<_> = chain
+            .passes()
+            .iter()
+            .cloned()
+            .zip(parameters)
+            .map(|(mut p, &value)| {
+                p.parameters = value;
+                p
+            })
+            .collect();
+        let chain = model_passes(VecModel::from(passes), Some);
+        Ok(Self(match self.compiled() {
+            Some(program) => Kind::Compiled(chain, program.clone()),
+            None => Kind::Images(chain),
+        }))
+    }
+
+    /// Submit compatible full-resolution effects as a single live graph.
+    /// Original sources also allow re-linking independently compiled packages.
+    pub fn compose(features: &[Self]) -> Result<Self, String> {
+        if features.is_empty() || !features.iter().all(joinable_images) {
+            return Err("composition requires compatible full-resolution color passes".into());
+        }
+        let entries: Vec<_> = features
+            .iter()
+            .enumerate()
+            .map(|(i, f)| ("", i as u64, f))
+            .collect();
+        join_images(&entries).ok_or_else(|| "unresolved image inputs".into())
+    }
+
     /// Live image passes before optimization. Native groups return zero
     /// because their work depends on the camera, visible objects and caches.
     pub fn pass_count(&self) -> usize {
@@ -551,6 +654,7 @@ impl RenderFeature {
 
 #[derive(Clone)]
 pub(crate) struct ImageBatch {
+    pub revision: u64,
     pub names: Arc<str>,
     pub feature: RenderFeature,
 }
@@ -558,17 +662,22 @@ pub(crate) struct ImageBatch {
 // A chain-local original is observable independently of the primary input.
 // Preserve this boundary, depth and vertex contracts, and differing grids.
 fn can_join(feature: &RenderFeature) -> bool {
-    feature.compiled().is_none()
-        && feature.image_chain().is_some_and(|chain| {
-            chain.passes().iter().all(|p| {
-                p.scale == 1.
-                    && !p.depth
-                    && !p.source.contains("scene_original_color")
-                    && !p.source.contains("xr_effect_original")
-                    && !xrack_runtime::scene_effect::needs_effect_camera(&p.source)
-                    && !xrack_runtime::scene_effect::has_effect_vertex(&p.source)
-            })
+    feature.compiled().is_none() && joinable_images(feature)
+}
+fn joinable_images(feature: &RenderFeature) -> bool {
+    feature.image_chain().is_some_and(|chain| {
+        if !chain.history_writers().is_empty() {
+            return false;
+        }
+        chain.passes().iter().all(|p| {
+            p.scale == 1.
+                && !p.depth
+                && !p.source.contains("scene_original_color")
+                && !p.source.contains("xr_effect_original")
+                && !xrack_runtime::scene_effect::needs_effect_camera(&p.source)
+                && !xrack_runtime::scene_effect::has_effect_vertex(&p.source)
         })
+    })
 }
 
 fn join_images(features: &[(&str, u64, &RenderFeature)]) -> Option<RenderFeature> {
@@ -578,15 +687,15 @@ fn join_images(features: &[(&str, u64, &RenderFeature)]) -> Option<RenderFeature
         let chain = feature.image_chain()?;
         let base = passes.len();
         for (i, pass) in chain.passes().iter().enumerate() {
-            let route = chain.route(i)?;
-            let input = match route.input {
+            let route = chain.route(i);
+            let input = match route.map_or(Input::Previous, |r| r.input) {
                 Input::Previous => (base + i).checked_sub(1),
                 Input::Original => base.checked_sub(1),
                 Input::Named(j) => Some(base + j),
             }
             .map_or_else(|| "original".to_owned(), |j| j.to_string());
-            let mut buffers = Vec::with_capacity(route.buffers.len());
-            for binding in &route.buffers {
+            let mut buffers = Vec::with_capacity(route.map_or(0, |r| r.buffers.len()));
+            for binding in route.into_iter().flat_map(|r| &r.buffers) {
                 let Some(BufferSource::Current(j)) = binding.source.as_ref() else {
                     return None;
                 };
@@ -658,12 +767,14 @@ pub(crate) fn image_batches(features: &[(&str, u64, &RenderFeature)]) -> Vec<Ima
                     .collect::<Vec<_>>()
                     .join(" + ");
                 result.push(ImageBatch {
+                    revision: rest[0].1,
                     names: names.into(),
                     feature,
                 });
                 rest = &rest[count..];
             } else {
                 result.push(ImageBatch {
+                    revision: rest[0].1,
                     names: rest[0].0.into(),
                     feature: rest[0].2.clone(),
                 });
@@ -692,6 +803,27 @@ mod tests {
 
     fn gain(name: &str) -> RenderFeaturePass {
         RenderFeaturePass::new(name, GAIN).parameters([0.5, 1., 1.])
+    }
+
+    #[test]
+    fn render_feature_declarative_plugin_and_parameter_contract() -> Result<(), String> {
+        struct Grade;
+        impl crate::RenderFeaturePlugin for Grade {
+            fn declare(&self, g: &mut crate::RenderFeatureGraph) -> Result<(), String> {
+                g.images("out", [gain("out")])
+            }
+        }
+        let registration = crate::register_render_plugin("test/declarative", Grade)?;
+        assert_eq!(registration.name(), "test/declarative");
+        let a = RenderFeature::new("out", [gain("out")])?;
+        let b = a.with_parameters(&[[0.1, 0.2, 0.3]])?;
+        assert_eq!(RenderFeature::compose(&[a.clone(), b])?.pass_count(), 2);
+        assert!(a.with_parameters(&[[f32::NAN; 3]]).is_err());
+        let temporal = RenderFeature::new("out", [gain("out").with_history()])?;
+        assert!(!temporal.cacheable());
+        assert_eq!(temporal.image_chain().unwrap().history_writers(), &[0]);
+        assert!(RenderFeature::compose(&[a, temporal]).is_err());
+        Ok(())
     }
 
     #[test]
@@ -804,6 +936,52 @@ mod tests {
 
     #[cfg(not(target_family = "wasm"))]
     #[test]
+    #[ignore = "requires a graphics adapter"]
+    fn render_feature_temporal_output_survives_only_consecutive_submissions()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use xrack_runtime::{Length, Node, Value};
+        let mut renderer = pollster::block_on(crate::Renderer::new(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))?;
+        let source = "fn scene_effect(uv:vec2f)->vec4f {
+            if scene_has_buffer(0u) { return scene_buffer_color(0u,uv).grba; }
+            return vec4f(1.,0.,0.,1.);
+        }";
+        let feature = RenderFeature::new(
+            "history",
+            [RenderFeaturePass::new("history", source).with_history()],
+        )?;
+        let _handle = register_render_feature("test/history", feature)?;
+        let mut root = Node::new("Window", None);
+        let mut node = Node::new("SceneView3D", Some("temporal"));
+        node.properties.insert("width", Length(64.).into());
+        node.properties.insert("height", Length(64.).into());
+        root.children.push(node);
+        let mut shot = |active: bool| -> Result<_, Box<dyn std::error::Error>> {
+            root.children[0].set_property(
+                "render-extensions",
+                Value::StringList(if active {
+                    vec!["test/history".into()]
+                } else {
+                    vec![]
+                }),
+            );
+            Ok(renderer
+                .snapshot(&root, 64, 64, 1., &Default::default())?
+                .rgba)
+        };
+        let cold = shot(true)?;
+        assert!(cold[0] > cold[1]);
+        let warm = shot(true)?;
+        assert!(warm[1] > warm[0]);
+        shot(false)?;
+        assert!(cold == shot(true)?);
+        Ok(())
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
     #[ignore = "requires a graphics adapter and XRACK_TEST_XRS_SHADER"]
     fn render_feature_offline_effect_ranges() -> Result<(), Box<dyn std::error::Error>> {
         use xrack_runtime::{Length, Node, Value};
@@ -870,6 +1048,7 @@ mod tests {
             ("split", "g".repeat(33), "", 2, "aot-segmented"),
             ("horizontal", "gxg".into(), "raster", 1, "aot-fused"),
             ("vertical", "gxyg".into(), "compute", 1, "aot-compute"),
+            ("dual", "gxyg".into(), "", 1, "aot-compute"),
             ("automatic", "gxyxy".into(), "", 1, "aot-compute"),
             ("windows", "x".repeat(9), "compute", 2, "aot-segmented"),
             ("mixed", "ggfgg".into(), "", 3, "aot-segmented"),
@@ -911,8 +1090,18 @@ mod tests {
                 String::from_utf8_lossy(&output.stderr)
             );
             let package = std::str::from_utf8(&output.stdout)?;
-            let candidate = RenderFeature::from_compiled_effects(package, &parameters)?;
+            let candidate = if name == "changed" {
+                let mut initial = parameters.clone();
+                initial[1][0] = 1.;
+                RenderFeature::from_compiled_effects(package, &initial)?
+                    .with_parameters(&parameters)?
+            } else {
+                RenderFeature::from_compiled_effects(package, &parameters)?
+            };
             let mut raw: serde_json::Value = serde_json::from_str(package)?;
+            if name == "dual" {
+                assert_eq!(raw["runs"][0]["alternate"]["engine"], "compute");
+            }
             if name == "split" {
                 let mut invalid = raw.clone();
                 invalid["runs"][1]["first"] = 0.into();
@@ -935,6 +1124,22 @@ mod tests {
                 .max()
                 .unwrap();
             println!("{name} route={path} passes={after:?} max_channel_delta={diff}");
+            if name == "dual" && !native {
+                assert!(matches!(path, "aot-fused" | "aot-compute"));
+                assert_eq!(after, Some(1));
+                assert!(diff <= 1);
+                continue;
+            }
+            if name == "changed"
+                && crate::RenderOptimizer::live_available()
+                && !native
+                && std::env::var_os("XRACK_XRG_EFFECTS").is_none()
+                && std::env::var_os("XRACK_XRG_COMPILE").is_none()
+            {
+                assert_eq!((after, path), (Some(1), "xrs-fused"));
+                assert!(diff <= 1);
+                continue;
+            }
             assert_eq!(
                 after,
                 if native { before } else { Some(expected) },
@@ -995,6 +1200,19 @@ mod tests {
                 let params = [[gain, 0., 0.], [0.; 3], [1., 0.25, 0.5]];
                 let baked = RenderFeature::from_compiled_effects(&package, &params)?;
                 assert!(!can_join(&baked));
+                if gain == 0.5 {
+                    assert!(renderer.prewarm_render_feature(&baked)? > 0);
+                    let start = std::time::Instant::now();
+                    while renderer.poll_render_features() != 0 {
+                        assert!(start.elapsed().as_secs() < 30);
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    assert_eq!(renderer.prewarm_render_feature(&baked)?, 0);
+                    assert_eq!(
+                        RenderFeature::compose(&[baked.clone(), baked.clone()])?.pass_count(),
+                        6
+                    );
+                }
                 let mut reference = root.clone();
                 reference.children[0].set_property(
                     "scene-effects",

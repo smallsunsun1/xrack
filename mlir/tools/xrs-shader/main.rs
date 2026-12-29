@@ -105,7 +105,7 @@ fn main() -> Result<(), String> {
             DepthInput, ShaderTextureKinds, effect_uniform_fields, has_effect_vertex,
             needs_effect_clock, needs_surface, shader, source_is_valid,
         };
-        use xrg_plans::graph::images::FUSION_BATCH;
+        use xrg_plans::graph::images::fusion_widths;
         let mut guards = Vec::new();
         let mut effects = Vec::new();
         for (i, source) in inputs.iter().enumerate() {
@@ -150,62 +150,83 @@ fn main() -> Result<(), String> {
             effects.push(effect);
             guards.push(guard);
         }
-        let compile = |parts: &[&PointEffect]| -> Result<_, String> {
+        let compile = |parts: &[&PointEffect]| -> Result<serde_json::Value, String> {
             let spatial = parts.iter().any(|p| p.offsets().len() > 1);
             if !spatial && !matches!(args.engine, Some(Engine::Compute)) {
-                return Ok((
-                    "raster",
-                    naga_ir::fuse_effects(parts, args.metal, false)?.module,
-                ));
+                let program = naga_ir::fuse_effects(parts, args.metal, false)?;
+                return Ok(serde_json::json!({
+                    "engine":"raster", "wgsl":naga_ir::write_wgsl(&program.module)?.source
+                }));
             }
             let limits = TileLimit {
                 lanes: args.lanes,
                 bytes: args.shared_bytes,
             };
-            let build =
-                |path| naga_ir::compile_neighborhood(parts, limits, path, args.metal, false);
-            if !matches!(args.engine, Some(Engine::Compute)) {
-                match build(NeighborhoodPath::Raster) {
-                    Ok(program) => return Ok(("raster", program.module)),
-                    Err(e) if args.engine.is_some() => return Err(e),
-                    Err(_) => {}
+            let build = |path| -> Result<_, String> {
+                let program =
+                    naga_ir::compile_neighborhood(parts, limits, path, args.metal, false)?;
+                let name = if path == NeighborhoodPath::Raster {
+                    "raster"
+                } else {
+                    "compute"
+                };
+                Ok(serde_json::json!({
+                    "engine":name, "wgsl":naga_ir::write_wgsl(&program.module)?.source,
+                    "shared":program.shared_bytes, "replay":program.replay_work
+                }))
+            };
+            match args.engine {
+                Some(Engine::Raster) => build(NeighborhoodPath::Raster),
+                Some(Engine::Compute) => build(NeighborhoodPath::Compute),
+                None => {
+                    let raster = build(NeighborhoodPath::Raster);
+                    let tile = build(NeighborhoodPath::Compute);
+                    match (raster, tile) {
+                        (Ok(mut draw), Ok(dispatch)) => {
+                            draw["alternate"] = dispatch;
+                            Ok(draw)
+                        }
+                        (Ok(p), _) | (_, Ok(p)) => Ok(p),
+                        (Err(a), Err(b)) => Err(format!("{a} / {b}")),
+                    }
                 }
             }
-            Ok(("compute", build(NeighborhoodPath::Compute)?.module))
         };
+
+        let costs: Vec<_> = effects
+            .iter()
+            .map(|p| p.as_ref().map(|p| (p.cost(), p.offsets().len())))
+            .collect();
+        let (widths, suffix) = fusion_widths(
+            &costs,
+            matches!(args.engine, Some(Engine::Raster)),
+            u64::from(args.lanes),
+        );
+        let n = effects.len();
         let mut runs = Vec::new();
         let mut first = 0;
-        while first < inputs.len() {
-            // Bound compilation work per program, not the length of a package.
-            // Avoid leaving an isolated final stage at a chunk boundary.
-            let mut parts: Vec<_> = effects[first..]
+        while first < n {
+            let mut parts: Vec<_> = effects[first..first + widths[first]]
                 .iter()
                 .map_while(Option::as_ref)
-                .take(FUSION_BATCH + 2)
                 .collect();
-            parts.truncate(if parts.len() == FUSION_BATCH + 1 {
-                FUSION_BATCH - 1
-            } else {
-                FUSION_BATCH
-            });
             let mut count = 1;
             while parts.len() > 1 {
-                let n = parts.len();
-                let result = compile(&parts).and_then(|(engine, module)| {
-                    Ok((engine, naga_ir::write_wgsl(&module)?.source))
-                });
-                match result {
-                    Ok((engine, wgsl)) => {
-                        runs.push(serde_json::json!({
-                            "first": first, "count": n, "engine": engine,
-                            "xy": &guards[first..first+n], "wgsl": wgsl,
-                        }));
-                        count = n;
+                let len = parts.len();
+                match compile(&parts) {
+                    Ok(mut run) => {
+                        run["first"] = first.into();
+                        run["count"] = len.into();
+                        run["xy"] = serde_json::json!(&guards[first..first + len]);
+                        runs.push(run);
+                        count = len;
                         break;
                     }
                     Err(e) => {
-                        eprintln!("splitting stages {first}..{} ({e})", first + n);
-                        parts.truncate(n.div_ceil(2));
+                        eprintln!("splitting stages {first}..{} ({e})", first + len);
+                        // Retry the cheapest remaining valid prefix.
+                        let next = (1..len).min_by_key(|&i| suffix[first + i]).unwrap_or(1);
+                        parts.truncate(next);
                     }
                 }
             }

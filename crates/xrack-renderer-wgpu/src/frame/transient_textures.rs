@@ -64,6 +64,7 @@ struct Submitted {
 /// sampled by the outer canvas after rendering a nested layer into it.
 #[derive(Default)]
 pub(crate) struct TransientTextures {
+    pub(crate) feature_buffers: crate::feature_graph::Scratch,
     frame: u64,
     available: Vec<Entry>,
     active: Vec<Entry>,

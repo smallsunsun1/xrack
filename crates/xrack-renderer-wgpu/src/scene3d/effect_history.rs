@@ -78,6 +78,7 @@ impl ViewKey {
 }
 
 struct View {
+    feature: Option<u64>,
     key: ViewKey,
     frame: u64,
     current: Option<Version>,
@@ -86,8 +87,9 @@ struct View {
 }
 
 impl View {
-    fn new(owner: Owner<'_>, frame: u64) -> Self {
+    fn new(owner: Owner<'_>, frame: u64, feature: Option<u64>) -> Self {
         Self {
+            feature,
             key: ViewKey::new(owner),
             frame,
             current: None,
@@ -109,6 +111,27 @@ pub(super) struct History {
 }
 
 impl History {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn feature_bytes(&self) -> u64 {
+        self.views
+            .iter()
+            .filter(|v| v.feature.is_some())
+            .map(View::bytes)
+            .sum()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn trim_features(&mut self, limit: u64) -> u64 {
+        let mut live = self.feature_bytes();
+        self.views.retain(|view| {
+            if live > limit && view.feature.is_some() && view.pending.is_none() {
+                live = live.saturating_sub(view.bytes());
+                return false;
+            }
+            true
+        });
+        live
+    }
+
     pub fn begin_frame(&mut self) {
         self.frame = self.frame.wrapping_add(1);
         self.views
@@ -116,7 +139,11 @@ impl History {
     }
 
     pub fn visit(&mut self, owner: Owner<'_>, active: bool) {
-        if let Some(view) = self.views.iter_mut().find(|view| view.key.matches(owner)) {
+        if let Some(view) = self
+            .views
+            .iter_mut()
+            .find(|view| view.feature.is_none() && view.key.matches(owner))
+        {
             view.frame = self.frame;
             view.retire = !active;
         }
@@ -127,7 +154,7 @@ impl History {
             let pending = view.pending.take();
             let retire = std::mem::take(&mut view.retire);
             if submitted {
-                if retire {
+                if retire || (view.feature.is_some() && pending.is_none()) {
                     return false;
                 }
                 if let Some(version) = pending {
@@ -143,6 +170,7 @@ impl History {
     pub fn prepare<'a>(
         &mut self,
         owner: Owner<'_>,
+        feature: Option<u64>,
         size: [u32; 2],
         chain: &'a Chain,
         formats: OutputFormats,
@@ -150,10 +178,13 @@ impl History {
         if chain.history_writers().is_empty() {
             return None;
         }
-        let index = self.views.iter().position(|view| view.key.matches(owner));
+        let index = self
+            .views
+            .iter()
+            .position(|view| view.feature == feature && view.key.matches(owner));
         let mut view = index
             .and_then(|index| self.views.remove(index))
-            .unwrap_or_else(|| View::new(owner, self.frame));
+            .unwrap_or_else(|| View::new(owner, self.frame, feature));
         view.frame = self.frame;
         view.retire = false;
         let mut requested = Vec::new();

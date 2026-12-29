@@ -163,6 +163,57 @@ struct Compiled {
     programs: Arc<HashMap<usize, Joined>>,
 }
 
+// Keep the general DAG planner in charge of fan-out, aliases and exports.
+// For a verified homogeneous linear chain, alternate two storage classes at
+// cost cuts. The Rust and MLIR planners then preserve the same boundaries,
+// and non-overlapping outputs two groups apart can still reuse a slot.
+fn budgeted_plan(
+    device: &wgpu::Device,
+    passes: &[PassKey],
+    backend: Backend,
+    trace: bool,
+    eligible: &[bool],
+    effects: &[Option<&xrg_plans::graph::naga_ir::PointEffect>],
+    raster_only: bool,
+) -> Result<Arc<ImagePlan>, String> {
+    if passes.len() < 2
+        || passes[0].desc.storage == 0
+        || !passes[0].inputs.is_empty()
+        || passes.iter().enumerate().any(|(i, p)| {
+            !eligible[i]
+                || p.desc.storage != passes[0].desc.storage
+                || i > 0 && p.inputs.as_slice() != [i - 1]
+        })
+    {
+        return plan(passes, backend, trace, eligible);
+    }
+    let costs: Vec<_> = effects
+        .iter()
+        .map(|p| p.map(|p| (p.cost(), p.offsets().len())))
+        .collect();
+    let lanes = device
+        .limits()
+        .max_compute_invocations_per_workgroup
+        .min(256);
+    let (widths, _) =
+        xrg_plans::graph::images::fusion_widths(&costs, raster_only, u64::from(lanes));
+    if widths[0] == passes.len() {
+        return plan(passes, backend, trace, eligible);
+    }
+    let mut keys = passes.to_vec();
+    let mut first = 0;
+    let mut storage = 1;
+    while first < keys.len() {
+        let end = first + widths[first];
+        for key in &mut keys[first..end] {
+            key.desc.storage = storage;
+        }
+        storage = 3 - storage;
+        first = end;
+    }
+    plan(&keys, backend, trace, eligible)
+}
+
 fn prepare(
     device: &wgpu::Device,
     passes: &[PassKey],
@@ -197,7 +248,7 @@ fn prepare(
         .map(|p| p.effect.as_deref().and_then(|s| unique.get(s)?.as_ref()))
         .collect();
     let eligible: Vec<_> = parts.iter().map(Option::is_some).collect();
-    let schedule = plan(passes, backend, trace, &eligible)?;
+    let schedule = budgeted_plan(device, passes, backend, trace, &eligible, &parts, true)?;
     let mut programs = HashMap::new();
     for &id in &schedule.order {
         if schedule.previous[id.index()].is_none() {

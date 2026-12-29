@@ -9,6 +9,62 @@ use std::{collections::BTreeMap, time::Instant};
 /// The MLIR FuseImages pass and the reference planner agree on this budget.
 pub const FUSION_BATCH: usize = 32;
 
+/// Per-start optimal width and suffix cost. Each valid input describes the
+/// imported expression count and number of source taps. None is a barrier.
+/// Scores rank legal options only and are not GPU duration estimates.
+pub fn fusion_widths(
+    effects: &[Option<(usize, usize)>],
+    raster_only: bool,
+    budget: u64,
+) -> (Vec<usize>, Vec<u64>) {
+    // Dynamic programming over legal contiguous intervals. A write/read
+    // has a fixed cost. Replaying expensive prefixes and keeping large
+    // programs live increases the cost of a single combined program.
+    let n = effects.len();
+    let mut suffix = vec![0u64; n + 1];
+    let mut widths = vec![1usize; n];
+    for first in (0..n).rev() {
+        suffix[first] = suffix[first + 1] + 1024;
+        let (mut body, mut replay, mut windows) = (0u64, 0u64, 1);
+        for (i, &(cost, taps)) in effects[first..]
+            .iter()
+            .map_while(Option::as_ref)
+            .take(FUSION_BATCH)
+            .enumerate()
+        {
+            let taps = taps as u64;
+            if i != 0 && taps > 1 {
+                windows += 1;
+            }
+            if windows > 8 {
+                break;
+            }
+            let cost = cost.min(1 << 20) as u64;
+            body += cost;
+            replay = replay.saturating_mul(taps).saturating_add(cost);
+            if i == 0 {
+                continue;
+            }
+            let expansion = replay.saturating_sub(body);
+            let stencil = if raster_only {
+                expansion
+            } else {
+                expansion.min((windows - 1) * 96)
+            };
+            let pressure = body.saturating_sub(budget.clamp(64, 512));
+            let score = suffix[first + i + 1]
+                .saturating_add(768)
+                .saturating_add(stencil)
+                .saturating_add(pressure * pressure / 1024);
+            if score < suffix[first] {
+                suffix[first] = score;
+                widths[first] = i + 1;
+            }
+        }
+    }
+    (widths, suffix)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ImageDesc {
     /// Equal nonzero IDs promise identical pure work given equal operands.
@@ -393,6 +449,17 @@ impl RenderGraph {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fusion_widths_respect_costs_windows_and_opaque_stages() {
+        let light = vec![Some((8, 1)); 33];
+        let (w, _) = fusion_widths(&light, false, 256);
+        assert!(w[0] > 1 && w[0] + w[w[0]] == 33);
+        let mut heavy = vec![Some((600, 1)); 12];
+        assert!(fusion_widths(&heavy, false, 128).0[0] < 12);
+        heavy[1] = None;
+        assert_eq!(fusion_widths(&heavy, false, 256).0[0], 1);
+        assert!(fusion_widths(&[Some((20, 5)); 11], false, 256).0[0] <= 8);
+    }
     #[test]
     fn fuse_chains_but_keep_shared_outputs_and_storage_boundaries() {
         for n in (2usize..=12).chain([FUSION_BATCH, FUSION_BATCH + 1, 2 * FUSION_BATCH + 3]) {

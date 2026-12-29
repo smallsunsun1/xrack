@@ -436,6 +436,13 @@ impl PostProcess {
             .position(|target| target.size == size && !self.leases.contains(&target.view));
         let entry = index
             .and_then(|index| targets.remove(index))
+            .or_else(|| {
+                if hdr {
+                    self.effects.take_hdr(size, &self.leases)
+                } else {
+                    None
+                }
+            })
             .unwrap_or_else(|| Attachment {
                 size,
                 view: color_target(
@@ -446,7 +453,11 @@ impl PostProcess {
                 ),
             });
         let view = entry.view.clone();
-        targets.truncate(RETAINED_VIEW_SIZES - 1);
+        while targets.len() >= RETAINED_VIEW_SIZES {
+            if let Some(old) = targets.pop_back() {
+                self.effects.recycle_hdr(old, &self.leases);
+            }
+        }
         targets.push_front(entry);
         view
     }
@@ -585,13 +596,14 @@ impl PostProcess {
             temporal.as_ref().unwrap_or(source)
         };
         // Each feature has private names and sees the preceding color as its
-        // original input. Only the authored chain owns viewport history.
+        // original input. Registration revisions isolate history namespaces.
         let mut effect_output: Option<Attachment> = None;
         let mut effect_stats = EffectStats::default();
-        let features = settings
-            .features
-            .iter()
-            .map(|f| (EffectList::from_feature(&f.feature), None, f.names.as_ref()));
+        let features = settings.features.iter().map(|f| {
+            let mut effects = EffectList::from_feature(&f.feature);
+            effects.revision = Some(f.revision);
+            (effects, owner, f.names.as_ref())
+        });
         for (effects, owner, name) in
             features.chain(std::iter::once((settings.effects, owner, "scene-effects")))
         {

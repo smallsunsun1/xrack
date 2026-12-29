@@ -11,8 +11,8 @@ use std::{cell::RefCell, rc::Rc, sync::mpsc};
 use xrack_painter::renderer::programs::DevicePrograms as _;
 
 struct Feedback {
-    tx: mpsc::SyncSender<(u64, u64)>,
-    rx: mpsc::Receiver<(u64, u64)>,
+    tx: mpsc::SyncSender<(u64, u64, usize)>,
+    rx: mpsc::Receiver<(u64, u64, usize)>,
     display_frame: u64,
     gpu_frame: u64,
     misses: u8,
@@ -45,6 +45,24 @@ impl Feedback {
             low: 0,
             cooldown: 0,
         }
+    }
+    fn drain(&mut self, current: u64, total: u64, scale: &mut u32) -> bool {
+        let old = *scale;
+        while let Ok((frame, ns, count)) = self.rx.try_recv() {
+            if frame <= self.gpu_frame || frame > current || current - frame > 8 || count == 0 {
+                continue;
+            }
+            self.gpu_frame = frame;
+            let target = (total / count as u64).max(1);
+            if self.target != target {
+                self.filtered = None;
+                self.high = 0;
+                self.low = 0;
+                self.target = target;
+            }
+            self.observe(ns, scale);
+        }
+        old != *scale
     }
     fn presented(&mut self, frame: u64, us: u64) {
         if frame <= self.display_frame {
@@ -139,14 +157,21 @@ impl ViewState {
     }
 }
 
+struct AutoView {
+    key: ViewKey,
+    controller: Feedback,
+    scale: u32,
+    seen: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Reconstruction {
     initialized: bool,
     upscaler: super::upscaler::Upscaler,
     quality: Option<RenderQuality>,
     scale: u32,
-    feedback: Option<Feedback>,
-    requested: bool,
+    target_ns: Option<u64>,
+    automatic: Vec<AutoView>,
     vendor_claimed: bool,
     views: Vec<ViewState>,
     programs: [Option<Program>; 4],
@@ -247,7 +272,7 @@ impl Reconstruction {
                     .and_then(|s| s.parse::<u64>().ok())
                     .filter(|n| (1000..=100_000).contains(n))
                     .unwrap_or(10000);
-                self.feedback = Some(Feedback::new(us * 1000));
+                self.target_ns = Some(us * 1000);
                 self.scale = 100;
             } else {
                 self.scale = match quality {
@@ -256,38 +281,41 @@ impl Reconstruction {
                 };
             }
         }
-        if let Some(controller) = &mut self.feedback {
+        if let Some(target) = self.target_ns {
             let current = collector.frame();
-            if let Some((frame, us)) = collector
-                .display_interval()
-                .filter(|(id, _)| current.saturating_sub(*id) <= 12)
-            {
-                controller.presented(frame, us);
-            } else if current.saturating_sub(controller.display_frame) > 12 {
-                controller.misses = 0;
+            if !self.automatic.is_empty() {
+                timer.measure_frame(current);
             }
-            while let Ok((frame, ns)) = controller.rx.try_recv() {
-                if self.requested
-                    && frame > controller.gpu_frame
-                    && current.saturating_sub(frame) <= 8
+            let mut latest = 0;
+            let mut presented = false;
+            for view in &mut self.automatic {
+                view.seen = false;
+                let controller = &mut view.controller;
+                let (samples, switches, receipts) =
+                    (controller.samples, controller.switches, controller.receipts);
+                if let Some((frame, us)) = collector
+                    .display_interval()
+                    .filter(|(id, _)| current.saturating_sub(*id) <= 12)
                 {
-                    controller.gpu_frame = frame;
-                    let before = self.scale;
-                    controller.observe(ns, &mut self.scale);
-                    if before != self.scale {
-                        timer.resolution_changed();
-                    }
+                    controller.presented(frame, us);
+                } else if current.saturating_sub(controller.display_frame) > 12 {
+                    controller.misses = 0;
                 }
+                if controller.drain(current, target, &mut view.scale) {
+                    timer.resolution_changed();
+                }
+                if controller.samples != samples {
+                    stats.scale_samples += controller.samples - samples;
+                    latest = latest.max(controller.last_ns);
+                }
+                stats.scale_switches += controller.switches - switches;
+                presented |= controller.receipts != receipts;
             }
-            if self.requested {
-                timer.measure_frame(controller.tx.clone());
+            if latest > 0 {
+                stats.scale_feedback_ns = latest;
             }
-            stats.scale_samples = controller.samples;
-            stats.scale_feedback_ns = controller.last_ns;
-            stats.scale_switches = controller.switches;
-            stats.scale_presentations = controller.receipts;
+            stats.scale_presentations += u64::from(presented);
         }
-        self.requested = false;
         self.vendor_claimed = false;
         // An abandoned recording may already have changed its motion buffers.
         self.views.retain(|v| !v.active);
@@ -295,11 +323,12 @@ impl Reconstruction {
     }
     pub(super) fn finish(&mut self, ok: bool) {
         if !ok {
-            self.requested = false;
+            self.automatic.clear();
             self.views.clear();
             return;
         }
         // A view missed in this submission must restart with a fresh history.
+        self.automatic.retain(|v| v.seen);
         self.views.retain_mut(|v| {
             let Some(pending) = v.pending.take() else {
                 return false;
@@ -329,6 +358,35 @@ impl Reconstruction {
             })
             .sum()
     }
+
+    // Only completed histories can be retired. Recording plans use stable
+    // indices until finish(). Prefer the primary view and fixed presets.
+    pub(crate) fn trim_history(&mut self, allowance: u64) -> u64 {
+        let mut bytes = self.history_bytes();
+        if bytes <= allowance || self.views.iter().any(|v| v.active || v.pending.is_some()) {
+            return bytes;
+        }
+        for fixed in [false, true] {
+            for i in (1..self.views.len()).rev() {
+                let pinned = self.views[i].previous.as_ref().is_some_and(|h| {
+                    !matches!(h.groups.reconstruction, None | Some(RenderQuality::Auto))
+                });
+                if pinned != fixed {
+                    continue;
+                }
+                self.views.remove(i);
+                bytes = self.history_bytes();
+                if bytes <= allowance {
+                    return bytes;
+                }
+            }
+        }
+        if bytes > allowance {
+            self.views.clear();
+            bytes = 0;
+        }
+        bytes
+    }
     fn view_scale(&self, quality: Option<RenderQuality>) -> u32 {
         match quality {
             Some(RenderQuality::Native) => 0,
@@ -354,8 +412,32 @@ impl Reconstruction {
         if !self.enabled_for(groups.reconstruction) || size[0] < 1280 || size[1] < 720 {
             return None;
         }
-        self.requested |= matches!(groups.reconstruction, None | Some(RenderQuality::Auto));
-        let scale = self.view_scale(groups.reconstruction);
+        let scale = if let Some(target) = self.target_ns
+            && matches!(groups.reconstruction, None | Some(RenderQuality::Auto))
+        {
+            let index = self
+                .automatic
+                .iter()
+                .position(|v| v.key.matches(owner))
+                .unwrap_or_else(|| {
+                    self.automatic.push(AutoView {
+                        key: ViewKey::new(owner),
+                        scale: 100,
+                        controller: Feedback::new(target),
+                        seen: false,
+                    });
+                    self.automatic.len() - 1
+                });
+            let view = &mut self.automatic[index];
+            if view.seen {
+                return None;
+            }
+            view.seen = true;
+            viewport_gpu_timing::track_resolution(view.controller.tx.clone());
+            view.scale
+        } else {
+            self.view_scale(groups.reconstruction)
+        };
         if scale == 100 {
             return None;
         }
@@ -803,6 +885,23 @@ fn previous_color(position:vec2f)->vec4f {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn render_feature_resolution_controllers_are_independent() {
+        let (mut a, mut b) = (Feedback::new(10_000_000), Feedback::new(10_000_000));
+        let (mut x, mut y) = (100, 100);
+        for frame in 1..=3 {
+            a.tx.try_send((frame, 7_000_000, 2)).unwrap();
+            b.tx.try_send((frame, 1_000_000, 2)).unwrap();
+            a.drain(frame, 10_000_000, &mut x);
+            b.drain(frame, 10_000_000, &mut y);
+        }
+        assert_eq!((x, y), (95, 100));
+        a.tx.try_send((2, 9_000_000, 2)).unwrap();
+        a.tx.try_send((4, 9_000_000, 2)).unwrap();
+        a.drain(18, 10_000_000, &mut x);
+        assert_eq!(a.samples, 3);
+    }
+
     #[test]
     fn budget_changes_slowly_and_recovers() {
         let mut f = Feedback::new(8000);

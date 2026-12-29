@@ -60,6 +60,8 @@ impl Joined {
         chain: &Chain,
         source: &wgpu::TextureView,
         dest: &Attachment,
+        cache: &mut inputs::Inputs,
+        queue: &wgpu::Queue,
     ) -> bool {
         let KernelProgram::Dispatch {
             pipeline, group, ..
@@ -72,13 +74,8 @@ impl Joined {
         append_floats(&mut data, [w as f32, h as f32]);
         data.resize(48, 0);
         self.append_uniforms(&mut data, chain);
-        let uniform = buffer(
-            ctx.device,
-            "XRS neighborhood parameters",
-            &data,
-            wgpu::BufferUsages::UNIFORM,
-        );
-        dispatch_neighborhood(ctx, pipeline, *group, source, dest, &uniform);
+        let uniform = cache.upload(ctx.device, queue, &data);
+        dispatch_neighborhood(ctx, pipeline, *group, source, dest, &uniform, cache);
         true
     }
 }
@@ -212,7 +209,16 @@ fn link_variant(
             }
         }
     }
-    let schedule = plan(&keys, Backend::Mlir, trace, &eligible)?;
+    let refs: Vec<_> = parts.iter().map(Option::as_ref).collect();
+    let schedule = budgeted_plan(
+        device,
+        &keys,
+        Backend::Mlir,
+        trace,
+        &eligible,
+        &refs,
+        choice == Choice::Raster,
+    )?;
     // Compiling the same program twice would waste cold-start time and
     // give the selector duplicate candidates on ordinary point chains.
     if schedule.as_ref() == base && prefixes.iter().all(Option::is_none) {

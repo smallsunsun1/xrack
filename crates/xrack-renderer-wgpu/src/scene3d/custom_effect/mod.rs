@@ -24,6 +24,9 @@ use crate::render_feature::CompiledRun;
 
 #[cfg(all(xrg_experiment, xrg_live))]
 mod graph;
+mod inputs;
+#[cfg(not(target_arch = "wasm32"))]
+mod warm;
 
 use super::{
     Attachment, DEPTH_FORMAT, HDR_FORMAT, append_floats, attachment_view, buffer,
@@ -85,6 +88,7 @@ impl<'a> EffectSettings<'a> {
 
 #[derive(Default, Clone, Copy)]
 pub(super) struct EffectList<'a> {
+    pub(super) revision: Option<u64>,
     single: Option<EffectSettings<'a>>,
     chain: Option<&'a Chain>,
     compiled: Option<&'a crate::render_feature::CompiledEffects>,
@@ -101,11 +105,21 @@ impl<'a> EffectList<'a> {
     }
 
     pub(super) fn from_feature(feature: &'a crate::RenderFeature) -> Self {
+        let chain = feature.image_chain().map(|c| c.as_ref());
+        let compiled = feature.compiled().filter(|p| {
+            // If no specialization matches, the live compiler can prove a
+            // new footprint and reuse its normal parameter-keyed cache.
+            !crate::RenderOptimizer::live_available()
+                || crate::RenderOptimizer::configured() == crate::RenderOptimizer::Native
+                || p.runs.is_empty()
+                || chain.is_some_and(|c| p.runs.iter().any(|r| r.matches(c)))
+        });
         Self {
+            revision: None,
             #[cfg(all(xrg_experiment, xrg_live))]
             feature: true,
-            chain: feature.image_chain().map(|chain| chain.as_ref()),
-            compiled: feature.compiled(),
+            chain,
+            compiled,
             single: None,
         }
     }
@@ -264,6 +278,9 @@ pub(super) struct EffectStats {
 
 #[derive(Default)]
 pub(super) struct Effects {
+    #[cfg(not(target_arch = "wasm32"))]
+    warming: Vec<warm::Job>,
+    inputs: inputs::Inputs,
     pub formats: OutputFormats,
     pipelines: VecDeque<Pipeline>,
     kernels: VecDeque<OfflineKernel>,
@@ -339,18 +356,45 @@ struct BufferTexture<'a> {
 }
 
 impl Effects {
+    // A postprocess source and a scratch image can have consecutive lives.
+    // Transfer ownership rather than putting a view on two free lists.
+    pub(super) fn take_hdr(
+        &mut self,
+        size: [u32; 2],
+        leases: &DisplayLeases,
+    ) -> Option<Attachment> {
+        let index = self.outputs.iter().position(|a| {
+            a.size == size && a.view.texture().format() == HDR_FORMAT && !leases.contains(&a.view)
+        })?;
+        let target = self.outputs.remove(index)?;
+        self.inputs.release_view(&target.view);
+        Some(target)
+    }
+
+    pub(super) fn recycle_hdr(&mut self, target: Attachment, leases: &DisplayLeases) {
+        if self.outputs.len() < RETAINED_TARGETS
+            && !leases.contains(&target.view)
+            && target.view.texture().format() == HDR_FORMAT
+        {
+            self.outputs.push_back(target);
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn scratch_bytes(&self, leases: &DisplayLeases) -> u64 {
         self.outputs
             .iter()
             .filter(|a| !leases.contains(&a.view))
             .map(|a| texture_bytes(a.size, a.view.texture().format()))
-            .sum()
+            .sum::<u64>()
+            + self.inputs.bytes()
+            + self.history.feature_bytes()
     }
 
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn trim_scratch(&mut self, leases: &DisplayLeases, limit: u64) -> u64 {
-        let mut used = 0u64;
+        self.inputs = Default::default();
+        let mut used = self.history.trim_features(limit);
         self.outputs.retain(|a| {
             if leases.contains(&a.view) {
                 return true;
@@ -439,6 +483,8 @@ impl Effects {
         if chain.is_empty() {
             return (last, stats);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.collect_warm();
         let camera = chain
             .passes()
             .any(|pass| needs_effect_camera(pass.source))
@@ -447,9 +493,10 @@ impl Effects {
             .filter(|_| chain.uses_clock())
             .map(|owner| (owner, self.clocks.sample(owner)));
         let mut advanced_clock = false;
-        let mut history = owner
-            .zip(chain.chain)
-            .and_then(|(owner, chain)| self.history.prepare(owner, ctx.size, chain, self.formats));
+        let mut history = owner.zip(chain.chain).and_then(|(owner, stages)| {
+            self.history
+                .prepare(owner, chain.revision, ctx.size, stages, self.formats)
+        });
         let mut retained = BTreeMap::<usize, (usize, Attachment)>::new();
         let mut target_capacity = RETAINED_TARGETS;
         let pipeline_capacity = chain.chain.map_or(MAX_PIPELINES, |chain| {
@@ -503,45 +550,57 @@ impl Effects {
             })
             .chain(declared.take(if planned.is_some() { 0 } else { usize::MAX }));
         let mut passes = declared.peekable();
-        while let Some((index, settings)) = passes.next() {
+        'stage: while let Some((index, settings)) = passes.next() {
             // The fallback chain only reads the preceding output. Advance
             // over a compiled range once its draw or dispatch was recorded.
             if let Some(run) = offline.next_if(|run| run.first == index)
                 && let Some(stages) = chain.chain
+                && run.matches(stages)
             {
                 let previous = last.as_ref().map_or(original, |pass| &pass.view);
-                let inputs = PassInputs {
-                    compiled: Some((run, &stages.passes()[index..index + run.count])),
-                    #[cfg(all(xrg_experiment, xrg_live))]
-                    joined: None,
-                    original,
-                    input: previous,
-                    previous,
-                    buffers: &[],
-                    retained: &retained,
-                    destination: None,
-                    clock: EffectClock::default(),
-                    camera: None,
-                };
-                if let Some(output) = self.render_pass(
-                    ctx,
-                    inputs,
-                    (None, None),
-                    settings,
-                    pipeline_capacity,
-                    &mut stats,
-                    leases,
-                ) {
-                    stats.route = if run.count != stages.passes().len() {
-                        "aot-segmented"
-                    } else if run.group.is_some() {
-                        "aot-compute"
-                    } else {
-                        "aot-fused"
+                let mut variants = [Some(run), run.alternate.as_deref()];
+                if variants[1].is_some_and(|tile| prefer_compute(ctx.device, ctx.size, tile)) {
+                    variants.swap(0, 1);
+                }
+                for run in variants.into_iter().flatten() {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if self.warming.iter().any(|task| task.contains(&run.wgsl)) {
+                        continue;
+                    }
+                    let inputs = PassInputs {
+                        compiled: Some((run, &stages.passes()[index..index + run.count])),
+                        #[cfg(all(xrg_experiment, xrg_live))]
+                        joined: None,
+                        original,
+                        input: previous,
+                        previous,
+                        buffers: &[],
+                        retained: &retained,
+                        destination: None,
+                        clock: EffectClock::default(),
+                        camera: None,
                     };
-                    last = Some(output);
-                    passes.nth(run.count - 2);
-                    continue;
+                    if let Some(output) = self.render_pass(
+                        ctx,
+                        inputs,
+                        (None, None),
+                        settings,
+                        pipeline_capacity,
+                        &mut stats,
+                        leases,
+                        queue,
+                    ) {
+                        stats.route = if run.count != stages.passes().len() {
+                            "aot-segmented"
+                        } else if run.group.is_some() {
+                            "aot-compute"
+                        } else {
+                            "aot-fused"
+                        };
+                        last = Some(output);
+                        passes.nth(run.count - 2);
+                        continue 'stage;
+                    }
                 }
             }
             // The tail owns the destination, the head owns the incoming image.
@@ -583,7 +642,7 @@ impl Effects {
             #[cfg(all(xrg_experiment, xrg_live))]
             if let Some((program, chain)) = joined
                 && let Some(dest) = planned.as_ref().and_then(|p| p.image(index))
-                && program.dispatch(ctx, chain, input, dest)
+                && program.dispatch(ctx, chain, input, dest, &mut self.inputs, queue)
             {
                 stats.passes += 1;
                 stats.pixels += dest.size.into_iter().map(u64::from).product::<u64>();
@@ -744,6 +803,7 @@ impl Effects {
                 pipeline_capacity,
                 &mut stats,
                 leases,
+                queue,
             );
             retained.retain(|_, (last_read, _)| *last_read > index);
             if let Some(rendered) = rendered {
@@ -793,6 +853,7 @@ impl Effects {
         self.outputs.truncate(target_capacity);
         #[cfg(all(xrg_experiment, xrg_live))]
         self.trim_graph_pool();
+        self.inputs.retain_views(original, &self.outputs);
         (last, stats)
     }
 
@@ -805,6 +866,7 @@ impl Effects {
         pipeline_capacity: usize,
         stats: &mut EffectStats,
         leases: &DisplayLeases,
+        queue: &wgpu::Queue,
     ) -> Option<Attachment> {
         let surface = surface.filter(|_| settings.surface);
         let depth = surface
@@ -901,12 +963,14 @@ impl Effects {
                     && slot.view.texture().format() == format
                     && slot.view.texture().usage().contains(usage)
                     && !leases.contains(&slot.view)
-                    && &slot.view != inputs.previous
-                    && &slot.view != inputs.original
+                    && slot.view.texture() != ctx.target.texture()
+                    && slot.view.texture() != inputs.previous.texture()
+                    && slot.view.texture() != inputs.original.texture()
+                    && slot.view.texture() != inputs.input.texture()
                     && !inputs
                         .retained
                         .values()
-                        .any(|(_, active)| active.view == slot.view)
+                        .any(|(_, active)| active.view.texture() == slot.view.texture())
             });
             let cached = previous.and_then(|index| self.outputs.remove(index));
             cached.unwrap_or_else(|| Attachment {
@@ -968,14 +1032,17 @@ impl Effects {
                 append_floats(&mut bytes, [x, y, z, stage.strength]);
             }
         }
-        let uniform = buffer(
-            ctx.device,
-            "XRack scene effect frame",
-            &bytes,
-            wgpu::BufferUsages::UNIFORM,
-        );
+        let uniform = self.inputs.upload(ctx.device, queue, &bytes);
         if let Some((pipeline, group)) = kernel {
-            dispatch_neighborhood(ctx, pipeline, group, inputs.input, &output, &uniform);
+            dispatch_neighborhood(
+                ctx,
+                pipeline,
+                group,
+                inputs.input,
+                &output,
+                &uniform,
+                &mut self.inputs,
+            );
             stats.passes += 1;
             stats.pixels += size.into_iter().map(u64::from).product::<u64>();
             self.outputs.push_front(output.clone());
@@ -993,7 +1060,7 @@ impl Effects {
             },
             wgpu::BindGroupEntry {
                 binding: 2,
-                resource: uniform.as_entire_binding(),
+                resource: uniform.resource(true),
             },
             wgpu::BindGroupEntry {
                 binding: 4,
@@ -1086,11 +1153,24 @@ impl Effects {
                     ]
                 }),
         );
-        let bindings = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("XRack scene effect inputs"),
-            layout: &program.layout,
-            entries: &entries,
-        });
+        let create = || {
+            ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("XRack scene effect inputs"),
+                layout: &program.layout,
+                entries: &entries,
+            })
+        };
+        let bindings = if entries.len() == 4 {
+            self.inputs.bind(
+                inputs::ProgramKey::Draw(program.layout.clone(), sampler.clone()),
+                &uniform,
+                inputs.input,
+                inputs.original,
+                create,
+            )
+        } else {
+            create()
+        };
         let mut pass = crate::viewport_gpu_timing::render_pass(
             ctx.encoder,
             &wgpu::RenderPassDescriptor {
@@ -1108,7 +1188,7 @@ impl Effects {
             },
         );
         pass.set_pipeline(&program.pipeline);
-        pass.set_bind_group(0, &bindings, &[]);
+        pass.set_bind_group(0, &bindings, &[uniform.offset]);
         pass.draw(0..program.vertex_count, 0..1);
         drop(pass);
         stats.passes += 1;
@@ -1129,27 +1209,36 @@ fn dispatch_neighborhood(
     group: [u32; 2],
     source: &wgpu::TextureView,
     dest: &Attachment,
-    uniform: &wgpu::Buffer,
+    uniform: &inputs::Record,
+    cache: &mut inputs::Inputs,
 ) {
     let [w, h] = dest.size;
-    let bindings = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("XRS neighborhood inputs"),
-        layout: &pipeline.get_bind_group_layout(0),
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: wgpu::BindingResource::TextureView(source),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: uniform.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: wgpu::BindingResource::TextureView(&dest.view),
-            },
-        ],
-    });
+    let bindings = cache.bind(
+        inputs::ProgramKey::Compute(pipeline.clone(), uniform.offset),
+        uniform,
+        source,
+        &dest.view,
+        || {
+            ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("XRS neighborhood inputs"),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(source),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: uniform.resource(false),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&dest.view),
+                    },
+                ],
+            })
+        },
+    );
     let mut pass = crate::viewport_gpu_timing::compute_pass(
         ctx.encoder,
         &wgpu::ComputePassDescriptor {
@@ -1211,6 +1300,42 @@ fn neighborhood_pipeline(
         return Err(error.to_string());
     }
     Ok(pipeline)
+}
+
+fn prefer_compute(device: &wgpu::Device, size: [u32; 2], tile: &CompiledRun) -> bool {
+    let Some([x, y]) = tile.group else {
+        return false;
+    };
+    let limits = device.limits();
+    if tile.shared > limits.max_compute_workgroup_storage_size
+        || tile.replay <= 4
+        || size[0] < x
+        || size[1] < y
+    {
+        return false;
+    }
+    #[cfg(xrg_experiment)]
+    {
+        use xrg_plans::graph::cost::{Route, Work};
+        let hardware = super::xrg_view::profile(device);
+        let mut work = Work {
+            replay: tile.replay,
+            ..Default::default()
+        };
+        work.add(hardware, size, [x, y], tile.shared);
+        hardware.initial(work) == Route::Compute
+    }
+    #[cfg(not(xrg_experiment))]
+    {
+        let mib = match device.adapter_info().device_type {
+            wgpu::DeviceType::Cpu => return false,
+            wgpu::DeviceType::DiscreteGpu => 192,
+            wgpu::DeviceType::IntegratedGpu => 96,
+            _ => 48,
+        };
+        let groups = u64::from(size[0].div_ceil(x)) * u64::from(size[1].div_ceil(y));
+        groups.saturating_mul(u64::from(tile.shared)) <= mib * 1024 * 1024
+    }
 }
 
 struct OfflineKernel {
@@ -1423,7 +1548,7 @@ impl Program {
                 2,
                 wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
+                    has_dynamic_offset: true,
                     min_binding_size: None,
                 },
             ),

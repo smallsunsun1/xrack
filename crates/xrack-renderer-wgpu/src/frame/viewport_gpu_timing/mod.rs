@@ -27,7 +27,7 @@ pub(crate) struct ViewportGpuTimer {
     trace: Option<FrameTrace>,
     lod: SceneBudgetTiming,
     resolve_after_ui: bool,
-    frame_feedback: Option<mpsc::SyncSender<(u64, u64)>>,
+    frame_feedback: Option<u64>,
     capture: Option<Request>,
     feedback: Option<Feedback>,
     slots: [Option<Slot>; 3],
@@ -152,7 +152,7 @@ struct Recording {
 }
 
 struct Pending {
-    frame_feedback: Option<mpsc::SyncSender<(u64, u64)>>,
+    frame_feedback: Option<u64>,
     capture: Option<Request>,
     feedback: Option<Feedback>,
     private: bool,
@@ -229,9 +229,97 @@ struct Passes {
 }
 
 struct Viewport {
+    resolution: Option<mpsc::SyncSender<(u64, u64, usize)>>,
     path: Vec<usize>,
     id: Option<String>,
     samples: Vec<RenderSampleTarget>,
+}
+
+// Attach to the actual timing scope. Identical viewport IDs in repeated rows
+// and captures must not share a controller or a delayed readback.
+pub(crate) fn track_resolution(tx: mpsc::SyncSender<(u64, u64, usize)>) {
+    ACTIVE.with(|active| {
+        if let Some(timing) = active.borrow().as_ref().and_then(|a| a.timing.as_ref()) {
+            timing.passes.borrow_mut().viewports[timing.view].resolution = Some(tx);
+        }
+    });
+}
+
+fn resolution_spans(
+    views: &[Viewport],
+    entries: &[(usize, String)],
+    bytes: &[u8],
+    period: f32,
+    frame: u64,
+) {
+    if entries.len() * 16 != bytes.len() {
+        return;
+    }
+    let count = views.iter().filter(|v| v.resolution.is_some()).count();
+    if count == 0 {
+        return;
+    }
+    // Preserve the full frame (including UI) for a single view. With multiple
+    // views exclude shared UI and measure each span without summing overlaps.
+    if let [only] = views {
+        if let (Some(tx), Some(ns)) = (&only.resolution, gpu_span(bytes, period)) {
+            let _ = tx.try_send((frame, ns, 1));
+        }
+        return;
+    }
+    let mut spans = vec![(u64::MAX, 0u64, true); views.len()];
+    for ((index, _), pair) in entries.iter().zip(bytes.as_chunks::<16>().0) {
+        if *index == UI {
+            continue;
+        }
+        let Some(span) = spans.get_mut(*index) else {
+            return;
+        };
+        let [a, b] = pair.as_chunks::<8>().0 else {
+            return;
+        };
+        let start = u64::from_ne_bytes(*a);
+        let end = u64::from_ne_bytes(*b);
+        span.0 = span.0.min(start);
+        span.1 = span.1.max(end);
+        span.2 &= start != 0 && end >= start;
+    }
+    for (view, (first, last, valid)) in views.iter().zip(spans) {
+        if let Some(tx) = &view.resolution
+            && valid
+            && last > first
+            && period.is_finite()
+            && period > 0.
+        {
+            let ns = ((last - first) as f64 * f64::from(period)).round() as u64;
+            if (1..=1_000_000_000).contains(&ns) {
+                let _ = tx.try_send((frame, ns, count));
+            }
+        }
+    }
+}
+
+#[test]
+fn render_feature_resolution_feedback_is_scoped() {
+    let (a, rx) = mpsc::sync_channel(2);
+    let (b, ry) = mpsc::sync_channel(2);
+    let view = |tx| Viewport {
+        resolution: Some(tx),
+        path: vec![],
+        id: None,
+        samples: vec![],
+    };
+    let views = [view(a), view(b)];
+    let entries = [0, 1, 0, UI].map(|i| (i, String::new()));
+    let bytes: Vec<_> = [100u64, 160, 120, 130, 140, 180, 200, 500]
+        .into_iter()
+        .flat_map(u64::to_ne_bytes)
+        .collect();
+    resolution_spans(&views, &entries, &bytes, 2., 7);
+    assert_eq!(rx.try_recv().unwrap(), (7, 160, 2));
+    assert_eq!(ry.try_recv().unwrap(), (7, 20, 2));
+    resolution_spans(&views, &entries, &bytes[..32], 2., 8);
+    assert!(rx.try_recv().is_err() && ry.try_recv().is_err());
 }
 
 struct ActiveViewport {
@@ -339,8 +427,8 @@ impl ViewportGpuTimer {
 
     /// Independent from the optional per-viewport calibration channel.
     /// Includes the painter passes without triggering command inspection.
-    pub(crate) fn measure_frame(&mut self, tx: mpsc::SyncSender<(u64, u64)>) {
-        self.frame_feedback = Some(tx);
+    pub(crate) fn measure_frame(&mut self, serial: u64) {
+        self.frame_feedback = Some(serial);
     }
     /// Let a new raster size settle before changing the second quality knob.
     pub(crate) fn resolution_changed(&mut self) {
@@ -434,6 +522,7 @@ impl ViewportGpuTimer {
         let mut collection = passes.borrow_mut();
         let view = collection.viewports.len();
         collection.viewports.push(Viewport {
+            resolution: None,
             path: path.to_vec(),
             id: id.map(str::to_owned),
             samples: samples.to_vec(),
@@ -615,12 +704,16 @@ impl ViewportGpuTimer {
                     let period = queue.get_timestamp_period();
                     // Scale against the elapsed span, never the sum of
                     // overlapping vertex, fragment and compute intervals.
-                    if let Some(tx) = &pending.frame_feedback
+                    if let Some(serial) = pending.frame_feedback
                         && !pending.passes.truncated
-                        && pending.passes.viewports.len() == 1
-                        && let Some(ns) = gpu_span(&mapped, period)
                     {
-                        let _ = tx.try_send((pending.frame, ns));
+                        resolution_spans(
+                            &pending.passes.viewports,
+                            &pending.passes.entries,
+                            &mapped,
+                            period,
+                            serial,
+                        );
                     }
                     let timeline = (pending.capture.is_some()
                         || pending.frame_feedback.is_some()

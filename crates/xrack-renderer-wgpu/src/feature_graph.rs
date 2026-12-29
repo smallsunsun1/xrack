@@ -3,6 +3,7 @@ use crate::{
     SceneExtensionCaptureInput, SceneExtensionPrepare, SceneExtensionRegistration,
     SceneExtensionRender, SceneRenderExtension, register_scene_extension, render_graph::PassGraph,
 };
+use std::sync::{Arc, Weak};
 use std::{cell::RefCell, collections::BTreeMap};
 
 /// A producer may write only its declared scratch buffers and has no other
@@ -12,15 +13,19 @@ pub trait RenderFeaturePlugin: 'static {
     fn prepare(
         &self,
         pass: &str,
-        context: &mut SceneExtensionPrepare<'_>,
-        resources: FeatureResources<'_>,
-    ) -> Result<(), String>;
+        _context: &mut SceneExtensionPrepare<'_>,
+        _resources: FeatureResources<'_>,
+    ) -> Result<(), String> {
+        Err(format!("missing prepare callback for {pass}"))
+    }
     fn execute(
         &self,
         pass: &str,
-        context: &mut SceneExtensionRender<'_>,
-        resources: FeatureResources<'_>,
-    ) -> Result<(), String>;
+        _context: &mut SceneExtensionRender<'_>,
+        _resources: FeatureResources<'_>,
+    ) -> Result<(), String> {
+        Err(format!("missing color callback for {pass}"))
+    }
     fn captures(&self) -> &'static [SceneExtensionCaptureInput] {
         &[]
     }
@@ -38,6 +43,7 @@ struct Task {
 /// and may request sampled depth. Its output is the next task's color input.
 #[derive(Default)]
 pub struct RenderFeatureGraph {
+    feature: Option<crate::RenderFeature>,
     storage: BTreeMap<&'static str, u64>,
     tasks: Vec<Task>,
     depth: bool,
@@ -46,6 +52,22 @@ pub struct RenderFeatureGraph {
 }
 
 impl RenderFeatureGraph {
+    /// Declare a built-in group, authored graph or offline package. The
+    /// renderer owns its execution, so no prepare or color hook is required.
+    pub fn feature(&mut self, feature: crate::RenderFeature) -> Result<(), String> {
+        if self.feature.is_some() {
+            return Err("duplicate feature declaration".into());
+        }
+        self.feature = Some(feature);
+        Ok(())
+    }
+    pub fn images(
+        &mut self,
+        output: &str,
+        passes: impl IntoIterator<Item = crate::RenderFeaturePass>,
+    ) -> Result<(), String> {
+        self.feature(crate::RenderFeature::new(output, passes)?)
+    }
     pub fn storage(&mut self, name: &'static str, bytes: u64) -> Result<(), String> {
         if name.trim().is_empty()
             || bytes == 0
@@ -237,7 +259,18 @@ impl RenderFeatureGraph {
         if self.limit.is_some_and(|limit| bytes > limit) {
             return Err(format!("feature requires {bytes} bytes of live storage"));
         }
+        // All producers of a plugin are recorded together. A slot reaching
+        // the color phase remains private while other plugins prepare.
+        let mut shareable = vec![true; slots.len()];
+        for &i in &order {
+            if self.tasks[i].writes.is_empty() {
+                for name in &self.tasks[i].reads {
+                    shareable[bindings[name]] = false;
+                }
+            }
+        }
         Ok(Layout {
+            shareable,
             order,
             bindings,
             sizes: slots.into_iter().map(|s| s.0).collect(),
@@ -247,6 +280,7 @@ impl RenderFeatureGraph {
 }
 
 struct Layout {
+    shareable: Vec<bool>,
     order: Vec<usize>,
     bindings: BTreeMap<&'static str, usize>,
     sizes: Vec<u64>,
@@ -259,7 +293,7 @@ struct Layout {
 pub struct FeatureResources<'a> {
     task: &'a Task,
     layout: &'a Layout,
-    buffers: &'a [wgpu::Buffer],
+    buffers: &'a [Arc<wgpu::Buffer>],
 }
 impl FeatureResources<'_> {
     pub fn buffer(&self, name: &str) -> Result<&wgpu::Buffer, String> {
@@ -273,6 +307,7 @@ impl FeatureResources<'_> {
             .bindings
             .get(name)
             .and_then(|&i| self.buffers.get(i))
+            .map(Arc::as_ref)
             .ok_or_else(|| format!("unbound feature buffer {name:?}"))
     }
     pub fn scratch_bytes(&self) -> u64 {
@@ -280,11 +315,63 @@ impl FeatureResources<'_> {
     }
 }
 
+/// Per-renderer weak references. Dropping the final registration releases
+/// its allocations. Equal-sized slots used together never alias.
+#[derive(Default)]
+pub(crate) struct Scratch(Vec<(bool, Weak<wgpu::Buffer>)>);
+impl Scratch {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn bytes(&self) -> u64 {
+        self.0
+            .iter()
+            .filter_map(|(_, b)| b.upgrade())
+            .map(|b| b.size())
+            .sum()
+    }
+    fn allocate(
+        &mut self,
+        device: &wgpu::Device,
+        layout: &Layout,
+    ) -> (Vec<Arc<wgpu::Buffer>>, u64) {
+        self.0.retain(|(_, b)| b.strong_count() > 0);
+        let mut buffers = Vec::with_capacity(layout.sizes.len());
+        let mut bytes = 0;
+        for (&size, &share) in layout.sizes.iter().zip(&layout.shareable) {
+            let cached = if share {
+                self.0
+                    .iter()
+                    .filter(|(shared, _)| *shared)
+                    .filter_map(|(_, b)| b.upgrade())
+                    .find(|b| {
+                        b.size() == size && !buffers.iter().any(|other| Arc::ptr_eq(b, other))
+                    })
+            } else {
+                None
+            };
+            let entry = cached.unwrap_or_else(|| {
+                bytes += size;
+                let b = Arc::new(device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("XRack render feature scratch"),
+                    size,
+                    mapped_at_creation: false,
+                    usage: wgpu::BufferUsages::STORAGE
+                        | wgpu::BufferUsages::COPY_DST
+                        | wgpu::BufferUsages::COPY_SRC,
+                }));
+                self.0.push((share, Arc::downgrade(&b)));
+                b
+            });
+            buffers.push(entry);
+        }
+        (buffers, bytes)
+    }
+}
+
 struct Plugin<P> {
     plugin: P,
     graph: RenderFeatureGraph,
     layout: Layout,
-    resident: RefCell<Option<(wgpu::Device, Vec<wgpu::Buffer>)>>,
+    resident: RefCell<Option<(wgpu::Device, Vec<Arc<wgpu::Buffer>>)>>,
 }
 impl<P: RenderFeaturePlugin> SceneRenderExtension for Plugin<P> {
     fn needs_depth(&self) -> bool {
@@ -313,24 +400,10 @@ impl<P: RenderFeaturePlugin> SceneRenderExtension for Plugin<P> {
                 return Err("feature storage exceeds device limits".into());
             }
             let allocation = crate::feature_profile::begin("plugin storage");
-            let buffers = self
-                .layout
-                .sizes
-                .iter()
-                .map(|&size| {
-                    device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("XRack render feature scratch"),
-                        size,
-                        mapped_at_creation: false,
-                        usage: wgpu::BufferUsages::STORAGE
-                            | wgpu::BufferUsages::COPY_DST
-                            | wgpu::BufferUsages::COPY_SRC,
-                    })
-                })
-                .collect();
+            let (buffers, allocated) = ctx.targets.feature_buffers.allocate(device, &self.layout);
             *cache = Some((device.clone(), buffers));
             if let Some(marker) = allocation {
-                marker.finish("allocate", 0, self.layout.bytes);
+                marker.finish("allocate", 0, allocated);
             }
         }
         let (_, buffers) = cache.as_ref().ok_or("missing feature buffers")?;
@@ -388,6 +461,17 @@ pub fn register_render_plugin(
 ) -> Result<SceneExtensionRegistration, String> {
     let mut graph = RenderFeatureGraph::default();
     plugin.declare(&mut graph)?;
+    if let Some(feature) = graph.feature.take() {
+        if !graph.tasks.is_empty()
+            || !graph.storage.is_empty()
+            || !graph.required.is_empty()
+            || graph.limit.is_some()
+            || !plugin.captures().is_empty()
+        {
+            return Err("a declarative feature cannot also own native tasks or captures".into());
+        }
+        return crate::register_render_feature(name, feature);
+    }
     let layout = graph.compile()?;
     register_scene_extension(
         name,
@@ -404,6 +488,31 @@ pub fn register_render_plugin(
 mod tests {
     use super::*;
     #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    #[ignore = "requires a graphics adapter"]
+    fn feature_graph_shares_only_prepare_storage() -> Result<(), Box<dyn std::error::Error>> {
+        let mut g = RenderFeatureGraph::default();
+        g.storage("a", 16)?;
+        g.storage("b", 16)?;
+        g.prepare("init", &[], &["a"], 1)?;
+        g.prepare("consume", &["a"], &["b"], 1)?;
+        g.color("draw", &["b"], false)?;
+        let l = g.compile()?;
+        let renderer = pollster::block_on(crate::Renderer::new(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))?;
+        let mut pool = Scratch::default();
+        let (a, n) = pool.allocate(&renderer.device, &l);
+        let (b, m) = pool.allocate(&renderer.device, &l);
+        assert_eq!((n, m, pool.bytes()), (32, 16, 48));
+        assert!(Arc::ptr_eq(&a[0], &b[0]));
+        assert!(!Arc::ptr_eq(&a[1], &b[1]));
+        drop((a, b));
+        assert_eq!(pool.bytes(), 0);
+        Ok(())
+    }
+    #[test]
     fn feature_graph_lifetimes_hazards_and_pruning() -> Result<(), String> {
         let mut g = RenderFeatureGraph::default();
         for n in ["a", "b", "c", "dead"] {
@@ -419,6 +528,8 @@ mod tests {
         assert_eq!(l.bytes, 32);
         assert_eq!(l.bindings["a"], l.bindings["c"]);
         assert_ne!(l.bindings["a"], l.bindings["b"]);
+        assert!(!l.shareable[l.bindings["c"]]);
+        assert!(l.shareable[l.bindings["b"]]);
         g.scratch_limit(31);
         assert!(g.compile().is_err());
         g.scratch_limit(64);

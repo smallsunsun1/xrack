@@ -489,6 +489,9 @@ fn render_feature_reconstruction_keeps_view_histories_independent() -> Result<()
     let both = renderer.scene3d.reconstruction.history_bytes();
     assert!(both >= (960 * 540 + 1088 * 612) * 16);
     assert!(renderer.frame_cache_usage().viewport_bytes >= both);
+    let trimmed = renderer.scene3d.reconstruction.trim_history(both - 1);
+    assert!(trimmed > 0 && trimmed < both);
+    draw(&mut renderer, &root, 2, 1)?;
     root.children[0].set_property("camera-yaw", Value::Float(64.));
     draw(&mut renderer, &root, 2, 1)?;
     root.children[1].set_property("scene-effect-history-revision", Value::Int(7));
@@ -501,6 +504,25 @@ fn render_feature_reconstruction_keeps_view_histories_independent() -> Result<()
     renderer.scene3d.reconstruction.finish(false);
     assert_eq!(renderer.scene3d.reconstruction.history_bytes(), 0);
     draw(&mut renderer, &root, 2, 0)?;
+    if renderer
+        .device
+        .features()
+        .contains(wgpu::Features::TIMESTAMP_QUERY)
+    {
+        renderer.set_render_quality(RenderQuality::Auto);
+        for view in &mut root.children {
+            view.set_property("render-extensions", Value::StringList(Vec::new()));
+            view.set_property("cache-rendering", Value::Bool(false));
+        }
+        let before = renderer.scene_draw_stats().scale_samples;
+        for _ in 0..6 {
+            renderer.snapshot(&root, 1280, 1440, 1., &input)?;
+            renderer.device.poll(wgpu::PollType::wait_indefinitely())?;
+        }
+        let received = renderer.scene_draw_stats().scale_samples - before;
+        println!("two automatic viewports received {received} timestamp samples");
+        assert!((2..=12).contains(&received));
+    }
     Ok(())
 }
 
@@ -940,6 +962,9 @@ fn two_views_never_alias_mixed_color_outputs() -> Result<()> {
     if !supported(&renderer.device, 4096 * INSTANCE_STRIDE) {
         return Ok(());
     }
+    // Advance the two-camera reference and culled scenes in lockstep.
+    // A second draw on the same renderer advances the ray sample sequence.
+    let mut reference = setup()?;
     let input = Interaction::default();
     let mut window = with_data(4096, false, true);
     let mut second = window.children[0].clone();
@@ -955,6 +980,11 @@ fn two_views_never_alias_mixed_color_outputs() -> Result<()> {
             window.children[1]
                 .properties
                 .insert("frustum-culling", Value::Bool(enabled));
+            let renderer = if enabled {
+                &mut renderer
+            } else {
+                &mut reference
+            };
             let before = renderer.scene_draw_stats();
             let image = renderer.snapshot(&window, 640, 720, 1., &input)?.rgba;
             let after = renderer.scene_draw_stats();

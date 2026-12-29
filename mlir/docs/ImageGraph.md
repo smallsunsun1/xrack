@@ -94,7 +94,11 @@ SceneView3D {
 
 The first argument to `RenderFeature::new` selects the output. Passes may be declared in any order. Omit `input` to sample the incoming color or name another pass to sample its output. Each `buffer(name)` adds an input for `scene_buffer_color(slot, uv)`, in slot order. `scale` sets the pass resolution relative to the viewport. Use `with_depth()` for `scene_depth(uv)`. The builder validates WGSL and rejects duplicate outputs, cycles and missing dependencies, then prunes unreachable passes.
 
-Native callbacks keep their original stages. Registered graphs run once per name in list order after temporal resolve and before authored `scene-effects` and bloom. Each graph receives the previous graph's color with its own local names. The renderer rebases local producers and buffer slots for adjacent compatible full-resolution graphs. Depth, camera, custom vertices, a change of grid and explicit original-image reads preserve separate graphs. The compiler verifies each potential fusion. Named captures and views with internal passes disabled skip these graphs. Use authored effects for history, clocks, custom uniforms or material surface data.
+Native callbacks keep their original stages. Registered graphs run once per name in list order after temporal resolve and before authored `scene-effects` and bloom. Each graph receives the previous graph's color with its own local names. The renderer rebases local producers and buffer slots for adjacent compatible full-resolution graphs. Depth, camera, custom vertices, a change of grid and explicit original-image reads preserve separate graphs. The compiler verifies each potential fusion. Named captures and views with internal passes disabled skip these graphs. Use authored effects for clocks, custom uniforms or material surface data.
+
+Call `with_history()` on a pass to append its last submitted output to the sampled buffer list. For a pass with no other buffers, test `scene_has_buffer(0u)` before reading `scene_buffer_color(0u, uv)`. History is scoped by viewport and registration revision. A missing pass or a new registration starts cold. Temporal passes block cross-graph fusion and viewport cache reuse.
+
+Use `RenderFeature::compose(&[first, second])?` to explicitly combine compatible full-resolution color graphs, including the original stages of offline packages. This creates one graph for live compilation. Use independent registrations to preserve precompiled ranges. `feature.with_parameters(&values)?` returns a new feature with the same shader sources. Values follow the execution order of live passes.
 
 The regular renderer runs the pruned graph directly. In an XRG renderer built with `--define=xrg_live=true`, leaving `XRACK_XRG_EFFECTS` unset automatically selects MLIR planning and device-aware XRS fusion for eligible registered graphs. The optimizer can reuse intermediate storage, fold equivalent passes and fuse compatible shaders. A depth read, an unavailable compiler plan or an unsupported graph retains sequential execution. The optimization does not reorder arbitrary native callbacks. Set `XRACK_XRG_EFFECTS=off` for a sequential comparison or `XRACK_XRG_DUMP=1` to inspect compilation. Subtract successive `scene_draw_stats().custom_effect_passes` values to measure executed passes on a redrawn view.
 
@@ -146,17 +150,53 @@ let blur = RenderFeature::from_compiled_effects(
 )?;
 ```
 
-Without an explicit engine the compiler tries a fragment program first. If spatial replay exceeds its budget, it tries tiled compute. Use `--engine raster` to keep fragment execution. Each program covers up to 32 consecutive stages. The compiler splits longer chains and retries smaller ranges when a program exceeds its resource budget. A single effect runs directly.
+The offline compiler and live planner share a cost model for linear chains. It scores potential cuts using expression counts, repeated sampling and the cost of storing an intermediate. A program can cover up to 32 stages. Longer chains use multiple programs. With no explicit engine the compiler emits both raster and tiled compute variants of eligible spatial ranges. The renderer selects a variant from the adapter limits, viewport size, replay work and estimated tile traffic. It can retry the other variant on device rejection. Use `--engine raster` or `--engine compute` to force a single variant.
 
-The sampling proof accepts integer offsets up to eight texels along each axis and at most 25 distinct taps per effect. A tile can have up to eight spatial windows. For offsets derived from `scene_effect_parameters().xy`, supply one `--offset` per input. Missing or fractional offsets leave the affected stage standalone. When runtime XY differs from a proven offset, the loader keeps the original shaders for that range. Color parameters remain editable. Other ranges can still fuse.
+The sampling proof accepts integer offsets up to eight texels along each axis and at most 25 distinct taps per effect. A tile can have up to eight spatial windows. For offsets derived from `scene_effect_parameters().xy`, supply one `--offset` per input. Missing or fractional offsets leave the affected stage standalone. When runtime XY differs from a proven offset, that range uses the original shaders. If no optimized range matches and live MLIR is enabled, the renderer can specialize the original graph for the new footprint. Color parameters remain editable. Other ranges can still fuse.
 
 Use `--metal` for Metal rounding. A target mismatch, unavailable HDR intermediate or `XRACK_RENDER_OPTIMIZER=native` selects the original shaders. Device pipeline rejection affects only that range. A packaged feature keeps its own boundary beside a live graph. Reports show `aot-fused` for one draw, `aot-compute` for one dispatch, `aot-segmented` for a chain containing multiple passes and at least one optimized range, or `offline sequential fallback` for the original stages.
 
 For the gain/curve/tint GPU comparison, set `--test_env=XRACK_TEST_EFFECT_PACKAGE=/absolute/path/to/grade.xrfx` on `//crates/xrack-renderer-wgpu:render_feature_test`. To exercise the compiler and renderer together, also set `--test_env=XRACK_TEST_XRS_SHADER=/absolute/path/to/xrs-shader` to a host executable accessible to the test. The test compares long chains, partial workgroups, blur, mixed ranges and changed offsets against sequential execution.
 
+### Prewarming and reuse
+
+On native hosts call `renderer.prewarm_render_feature(&feature)?` before the first draw to queue up to 64 eligible pipelines. It returns the number queued. `renderer.poll_render_features()` publishes ready batches and returns the number still pending. Drawing also polls. A pending compiled range can draw its original shaders. Pipelines requiring dynamic depth or extra textures still use their normal build path.
+
+Effect uniforms occupy immutable aligned records in three rotating pages. Fullscreen draws use dynamic offsets, and the binding cache matches the input views, pipeline layout and uniform page. Eligible HDR attachments move between the postprocess and effect pools only while unleased.
+
 ## Native plugins and private storage
 
-Implement [RenderFeaturePlugin](../../crates/xrack-renderer-wgpu/src/feature_graph.rs) and keep the handle from `register_render_plugin(name, plugin)`. Select the name with the same `render-extensions` list. The declaration can use this pattern.
+Implement [RenderFeaturePlugin](../../crates/xrack-renderer-wgpu/src/feature_graph.rs) and retain the handle from `register_render_plugin(name, plugin)`. For a declarative plugin, implement only `declare` and call either `graph.feature(existing_feature)` or `graph.images(output, passes)`. The latter uses the same dependency and history checks as `RenderFeature::new`. Select the registered name in `render-extensions`.
+
+This example blends one quarter of the previous output into the current input. The first frame uses the incoming color.
+
+```rust
+use xrack::renderer::{
+    RenderFeatureGraph, RenderFeaturePass, RenderFeaturePlugin,
+    SceneExtensionRegistration, register_render_plugin,
+};
+
+struct Trail;
+
+impl RenderFeaturePlugin for Trail {
+    fn declare(&self, graph: &mut RenderFeatureGraph) -> Result<(), String> {
+        let shader = r#"
+            fn scene_effect(uv: vec2f) -> vec4f {
+                let current = scene_color(uv);
+                if !scene_has_buffer(0u) { return current; }
+                return mix(current, scene_buffer_color(0u, uv), 0.25);
+            }
+        "#;
+        graph.images("trail", [RenderFeaturePass::new("trail", shader).with_history()])
+    }
+}
+
+fn install() -> Result<SceneExtensionRegistration, String> {
+    register_render_plugin("app/trail", Trail)
+}
+```
+
+Plugins that record their own commands declare storage and native tasks instead. A physical slot used exclusively during preparation can be shared across sequential plugins on one renderer. A slot still needed during color rendering stays private. Record writes on the supplied encoder and keep buffer handles scoped to their tasks.
 
 ```rust
 fn declare(&self, graph: &mut RenderFeatureGraph) -> Result<(), String> {
