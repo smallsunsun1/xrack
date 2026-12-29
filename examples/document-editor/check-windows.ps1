@@ -194,6 +194,37 @@ function Test-DraftNoteObjects($Root, $Editor, $Language, $Original, $Prefix, $U
     }
 }
 
+function Test-DraftNoteTable($Root, $Editor, $Language, $Original, $Undo) {
+    $paragraphs, $table, $select, $insert, $row, $column, $remove = if ($Language -eq 'zh-CN') {
+        '段落', '表格', '全选', '插入 2 × 2', '加行', '加列', '移除表格'
+    } else {
+        'Paragraphs', 'Table', 'Select all', 'Insert 2 × 2', '+ Row', '+ Column', 'Remove table'
+    }
+    Invoke-DraftTool $Root $paragraphs
+    Invoke-DraftTool $Root $table
+    Invoke-DraftTool $Root $select
+    # An empty grid has one LF per cell plus the outer insertion point.
+    # UI Automation can expose a Windows CRLF for each LF.
+    $actions = @($insert, $row, $column, $remove, $Undo, $Undo, $Undo, $Undo)
+    $expected = @(5, 7, 10, 0, 10, 7, 5, -1)
+    for ($index = 0; $index -lt $actions.Count; $index++) {
+        Invoke-DraftTool $Root $actions[$index]
+        $until = [DateTime]::UtcNow.AddSeconds(8)
+        do {
+            Start-Sleep -Milliseconds 80
+            $text = $Editor.DocumentRange.GetText(-1)
+            if ($expected[$index] -lt 0) {
+                $verified = $text -ceq $Original
+            } else {
+                $verified = ($text -replace '\r\n?', "`n") -ceq ("`n" * $expected[$index])
+            }
+        } while (!$verified -and [DateTime]::UtcNow -lt $until)
+        if (!$verified) {
+            throw "Unexpected cell count after $($actions[$index]) in $Language (step $index, $($text.Length) characters)"
+        }
+    }
+}
+
 function Test-DraftRichNotes($Root, $Nodes, $Language) {
     $bold, $insert, $undo, $redo, $prefix, $quote = if ($Language -eq 'zh-CN') {
         '粗体', '插入摘录', '撤销', '重做', '沿着', '观察记录'
@@ -250,7 +281,8 @@ function Test-DraftRichNotes($Root, $Nodes, $Language) {
         if (!$verified) { throw "Rich note step $index failed for $($steps[$index]) in $Language" }
     }
     Test-DraftNoteObjects $Root $editor $Language $original $prefix $undo
-    Write-Output "Passed $Language UI Automation for note selection, font size, lists, inline image, insertion, undo and redo."
+    Test-DraftNoteTable $Root $editor $Language $original $undo
+    Write-Output "Passed $Language UI Automation for selection, font size, lists, inline images, table editing, undo and redo."
 }
 
 function Test-DraftPreview($Root, $Nodes, $Language) {
