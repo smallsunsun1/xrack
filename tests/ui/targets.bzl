@@ -127,6 +127,7 @@ def ui_targets():
         srcs = [
             "ui/controls/batch_cells.rs",
             "ui/controls/control_states_test.rs",
+            "ui/controls/editor_links.rs",
             "ui/controls/text_surface.rs",
         ],
         crate_root = "ui/controls/control_states_test.rs",

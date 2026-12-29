@@ -14,9 +14,10 @@ impl Interaction {
         }
         if let Some((start, target)) = self.press_origin.zip(self.pressed.as_ref())
             && target.text_link_index().is_some()
-            && target
-                .node_in(scene)
-                .is_some_and(Node::selectable_styled_text)
+            && target.node_in(scene).is_some_and(|node| {
+                node.selectable_styled_text()
+                    || matches!(node.kind, ItemKind::TextEdit | ItemKind::TextArea)
+            })
             && (point.x - start.x).hypot(point.y - start.y)
                 > crate::pointer_events::PRESS_AND_HOLD_SLOP
         {

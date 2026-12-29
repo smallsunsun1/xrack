@@ -281,14 +281,19 @@ impl FontContext {
         }
     }
 
-    fn canvas_needs_slant(&self, font: FontId, style: Style) -> bool {
+    pub(super) fn needs_synthetic_slant(&self, font: FontId, style: Style) -> bool {
         let needs_slant = |face: &OutlineFace<'_>| {
             !face.is_italic()
                 && !face.is_oblique()
-                && !face.variation_axes().into_iter().any(|axis| match style {
-                    Style::Italic => axis.tag == Tag::from_bytes(b"ital") && axis.max_value >= 1.0,
-                    Style::Oblique => axis.tag == Tag::from_bytes(b"slnt") && axis.min_value < 0.0,
-                    Style::Normal => false,
+                && !face.variation_axes().into_iter().any(|axis| {
+                    // Paint requests both the ital and fallback slnt axes
+                    // for italic text. Oblique requests only slnt.
+                    (style == Style::Italic
+                        && axis.tag == Tag::from_bytes(b"ital")
+                        && axis.max_value >= 1.0)
+                        || (style != Style::Normal
+                            && axis.tag == Tag::from_bytes(b"slnt")
+                            && axis.min_value < 0.0)
                 })
         };
         self.bundled
@@ -448,7 +453,7 @@ impl CanvasTextPaint {
                     && metrics
                         .glyphs
                         .iter()
-                        .all(|glyph| fonts.canvas_needs_slant(glyph.font_id, self.style))
+                        .all(|glyph| fonts.needs_synthetic_slant(glyph.font_id, self.style))
                 {
                     OBLIQUE_DEGREES.to_radians()
                 } else {

@@ -61,12 +61,28 @@ pub(crate) fn fill_selected_text(
         paint,
         spans,
         selected_color,
-        |canvas, paint| {
-            text_system
-                .fill_text(canvas, origin.x, origin.y, text, paint)
-                .map(|_| ())
-        },
+        |canvas, paint| text_system.fill_editor_run(canvas, origin.x, origin.y, text, paint),
     )
+}
+
+/// Keep the alphabetic baseline, advance widths and selection clips fixed.
+/// The transform applies to the ink, never to the layout or hit regions.
+pub(super) fn with_text_slant(
+    canvas: &mut Canvas<WGPURenderer>,
+    baseline: f32,
+    angle: f32,
+    draw: impl FnOnce(&mut Canvas<WGPURenderer>) -> Result<(), ErrorKind>,
+) -> Result<(), ErrorKind> {
+    if angle == 0. {
+        return draw(canvas);
+    }
+    canvas.save();
+    canvas.translate(0., baseline);
+    canvas.skew_x(angle);
+    canvas.translate(0., -baseline);
+    let result = draw(canvas);
+    canvas.restore();
+    result
 }
 
 pub(crate) fn fill_with_selection(
@@ -2624,6 +2640,43 @@ impl TextSystem {
             || context.native_fallback.as_ref().is_some_and(|fallback| {
                 fallback.regular.0 == id || fallback.bold.as_ref().is_some_and(|font| font.0 == id)
             })
+    }
+
+    fn fill_editor_run(
+        &self,
+        canvas: &mut Canvas<WGPURenderer>,
+        x: f32,
+        y: f32,
+        text: &str,
+        paint: &Paint,
+    ) -> Result<(), ErrorKind> {
+        let draw = |canvas: &mut Canvas<WGPURenderer>| {
+            self.fill_text(canvas, x, y, text, paint).map(|_| ())
+        };
+        if paint.font_italic() != Some(true) || text.is_empty() {
+            return draw(canvas);
+        }
+        // Font fallback may use a different family for part of this run.
+        // Never slant an already-italic face or a variable ital/slnt axis.
+        let fonts = self.font_context();
+        let metrics = self.context().measure_text(0., y, text, paint)?;
+        let mut previous = None;
+        for glyph in &metrics.glyphs {
+            let font = glyph.font_id;
+            if previous == Some(font) {
+                continue;
+            }
+            if !fonts.needs_synthetic_slant(font, Style::Italic) {
+                return draw(canvas);
+            }
+            previous = Some(font);
+        }
+        with_text_slant(
+            canvas,
+            metrics.baseline(),
+            canvas_path::OBLIQUE_DEGREES.to_radians(),
+            draw,
+        )
     }
 
     pub(crate) fn fill_text(

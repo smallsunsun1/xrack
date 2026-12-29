@@ -1,0 +1,231 @@
+//! A small interoperable HTML fragment, independent of the native clipboard.
+//! The serializer emits known tags only. It never passes input markup through.
+use super::{StyledText, TextStyle};
+use std::{fmt::Write, ops::Range};
+
+impl StyledText {
+    /// Export the visible text, inline marks, RGB colors and portable links.
+    /// File paths and application actions remain ordinary, inert labels.
+    pub fn to_html(&self) -> String {
+        self.serialize_html(0..self.text().len())
+    }
+
+    /// Both endpoints must be committed UTF-8 grapheme boundaries.
+    pub fn html_fragment(&self, range: Range<usize>) -> Option<String> {
+        self.text().get(range.clone())?;
+        if [range.start, range.end]
+            .iter()
+            .any(|&i| crate::floor_grapheme_boundary(self.text(), i) != i)
+        {
+            return None;
+        }
+        Some(self.serialize_html(range))
+    }
+
+    fn serialize_html(&self, range: Range<usize>) -> String {
+        if range.is_empty() {
+            return String::new();
+        }
+        let mut out = String::from("<span style=\"white-space:pre-wrap\">");
+        let mut active = None;
+        let mut anchor = false;
+        for (part, style, link) in self.spans(range) {
+            // A single link may span many changes of style. Keep it whole
+            // so copying it cannot accidentally amplify a long destination.
+            if active != link {
+                if anchor {
+                    out.push_str("</a>");
+                }
+                active = link;
+                anchor = false;
+                if let Some(link) = link.filter(|l| portable_href(&l.href)) {
+                    out.push_str("<a href=\"");
+                    escape(&mut out, &link.href);
+                    out.push_str("\">");
+                    anchor = true;
+                }
+            }
+            write_span(&mut out, &self.text()[part], style);
+        }
+        if anchor {
+            out.push_str("</a>");
+        }
+        out.push_str("</span>");
+        out
+    }
+}
+
+fn portable_href(value: &str) -> bool {
+    if value.trim() != value || value.contains(char::is_control) || value.contains('\\') {
+        return false;
+    }
+    if value.starts_with('#') {
+        return true;
+    }
+    url::Url::parse(value).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https" | "mailto")
+            && url.username().is_empty()
+            && url.password().is_none()
+    })
+}
+
+fn escape(out: &mut String, value: &str) {
+    let mut chars = value.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            '\r' => {
+                chars.next_if_eq(&'\n');
+                out.push_str("<br>");
+            }
+            '\n' => out.push_str("<br>"),
+            '\0' => out.push('\u{fffd}'),
+            _ => out.push(ch),
+        }
+    }
+}
+
+fn write_span(out: &mut String, value: &str, style: TextStyle) {
+    let marks = [
+        (style.bold, "<b>", "</b>"),
+        (style.italic, "<i>", "</i>"),
+        (style.underline, "<u>", "</u>"),
+        (style.strikethrough, "<s>", "</s>"),
+        (style.monospace, "<code>", "</code>"),
+    ];
+    for (on, start, _) in marks {
+        if on {
+            out.push_str(start);
+        }
+    }
+    if let Some(color) = style.color {
+        let _ = write!(out, "<span style=\"color:#{:06x}\">", color.0 >> 8);
+    }
+    escape(out, value);
+    if style.color.is_some() {
+        out.push_str("</span>");
+    }
+    for (on, _, end) in marks.into_iter().rev() {
+        if on {
+            out.push_str(end);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Color, StyledLink, StyledRun};
+    use std::borrow::Cow;
+
+    #[test]
+    fn html_keeps_one_anchor_across_marks_whitespace_and_graphemes() {
+        let value = "  北👩‍💻e\u{301}  阿\n\tcentre  ";
+        let start = "  ".len();
+        let split = "  北".len();
+        let end = value.find("  阿").unwrap();
+        let marks = TextStyle {
+            bold: true,
+            italic: true,
+            underline: true,
+            monospace: true,
+            strikethrough: true,
+            color: Some(Color(0x2317aaff)),
+        };
+        let source = StyledText::from_parts(
+            value,
+            vec![
+                StyledRun {
+                    start,
+                    end: split,
+                    style: marks,
+                },
+                StyledRun {
+                    start: split,
+                    end,
+                    style: TextStyle {
+                        bold: true,
+                        ..Default::default()
+                    },
+                },
+            ],
+            vec![StyledLink {
+                start,
+                end,
+                href: Cow::Borrowed("https://example.test/?a=1&b=2"),
+            }],
+        )
+        .unwrap();
+        let html = source.to_html();
+        assert_eq!(html.matches("<a href=").count(), 1);
+        assert!(html.contains("#2317aa") && html.contains("&amp;b=2"));
+        assert_eq!(StyledText::from_html(&html).unwrap(), source);
+        let sub = source.html_fragment(split..end).unwrap();
+        assert_eq!(
+            StyledText::from_html(&sub).unwrap(),
+            source.clipped(split..end)
+        );
+        assert!(source.html_fragment(start..split + 1).is_none());
+        assert!(source.html_fragment(split + "👩".len()..end).is_none());
+        assert!(source.html_fragment(0..usize::MAX).is_none());
+        assert_eq!(source.html_fragment(start..start).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn html_never_promotes_literal_markup_or_private_links_to_active_content() {
+        let label = "<img src=x onerror=run()> \"quoted\" & '文字'";
+        for href in [
+            "javascript:hello()",
+            "data:text/html,no",
+            "file:///note",
+            "internal:open",
+            "//example.test/a",
+            "../private",
+            "https://admin:pw@example.test",
+            "https://example.test\nmore",
+            "\\bad",
+        ] {
+            let doc = StyledText::from_parts(
+                label,
+                vec![],
+                vec![StyledLink {
+                    start: 0,
+                    end: label.len(),
+                    href: href.to_owned().into(),
+                }],
+            )
+            .unwrap();
+            let html = doc.to_html();
+            assert!(
+                !html.contains("<img") && !html.contains("<a "),
+                "unsafe export {html}"
+            );
+            let imported = StyledText::from_html(&html).unwrap();
+            assert_eq!(imported.text(), label);
+            assert!(imported.links().is_empty());
+        }
+        for href in [
+            "#road",
+            "mailto:hello@example.test",
+            "https://example.test/\"onclick=\"bad",
+        ] {
+            let doc = StyledText::from_parts(
+                label,
+                vec![],
+                vec![StyledLink {
+                    start: 0,
+                    end: label.len(),
+                    href: href.to_owned().into(),
+                }],
+            )
+            .unwrap();
+            let html = doc.to_html();
+            assert!(!html.contains("\"onclick="));
+            assert_eq!(StyledText::from_html(&html).unwrap(), doc);
+        }
+    }
+}

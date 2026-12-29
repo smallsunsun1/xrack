@@ -208,6 +208,16 @@ pub(crate) const EDITOR_STATE: &[PropertyDecl] = properties! {
     "input-method-composing": Bool => ReadOnly,
     "preedit-text": String => ReadOnly,
 };
+pub(crate) const RICH_TEXT: &[PropertyDecl] = properties! {
+    "copy-with-formatting": Bool => Binding,
+    "hovered-link": String => ReadOnly,
+    "link-color": Color => Binding affects Paint,
+    "selection-bold": CheckState => ReadOnly,
+    "selection-italic": CheckState => ReadOnly,
+    "selection-underline": CheckState => ReadOnly,
+    "selection-strikethrough": CheckState => ReadOnly,
+    "selection-monospace": CheckState => ReadOnly,
+};
 pub(crate) const TEXT_METRICS: &[PropertyDecl] = properties! {
     "content-height": Length => ReadOnly,
     "content-width": Length => ReadOnly,

@@ -390,6 +390,164 @@ fn platform_shortcuts_preserve_mixed_script_selection_in_both_backends() {
 }
 
 #[test]
+fn rich_text_static_italic_fallback_preserves_layout_and_link_geometry() {
+    use xrack_layout::layout;
+    use xrack_runtime::{Length, Node, StyledText};
+    let mut renderer = pollster::block_on(Renderer::with_text(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+        xrack_renderer_wgpu::TextSystem::bundled_only(),
+    ))
+    .unwrap();
+    let fonts = bundled_ui::BundledFontsDemo::new().render().fonts;
+    for kind in ["TextEdit", "StyledText"] {
+        let mut render = |markup: &str| {
+            let mut root = Node::new("Window", None);
+            root.fonts = fonts.clone();
+            root.set_property("default-font-family", "XRack Demo".to_owned().into());
+            let mut field = Node::new(kind, Some("text"));
+            for (key, v) in [
+                ("x", 12.),
+                ("y", 10.),
+                ("width", 250.),
+                ("height", 68.),
+                ("font-size", 38.),
+                ("padding", 4.),
+            ] {
+                field.set_property(key, Length(v).into());
+            }
+            let styled = StyledText::from_markdown(markup).unwrap();
+            if kind == "StyledText" {
+                field.set_property("text", styled.into());
+            } else {
+                field.set_property("text", styled.text().to_owned().into());
+                field.set_property("styled-content", styled.into());
+            }
+            root.children.push(field);
+            let input = Interaction::default();
+            let shot = renderer.snapshot(&root, 280, 90, 1., &input).unwrap();
+            let frame = layout(&root, Size::new(280., 90.), &mut renderer.text);
+            let links = input
+                .visible_text_links(&root.children[0], &frame.children[0], &[0])
+                .collect::<Vec<_>>();
+            (shot, links)
+        };
+        let (normal, links) = render("[WWWW](#a)");
+        let (italic, tilted) = render("[*WWWW*](#a)");
+        let (restored, again) = render("[WWWW](#a)");
+        assert!(!links.is_empty(), "{kind}");
+        assert_eq!(links, tilted, "{kind} changed hit bounds");
+        assert_eq!(links, again);
+        let changed = normal
+            .rgba
+            .chunks_exact(4)
+            .zip(italic.rgba.chunks_exact(4))
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(changed > 20, "{kind} did not synthesize a slant");
+        assert_same_pixels(&normal, &restored);
+    }
+}
+
+#[test]
+fn rich_text_editor_links_and_formatted_copy_match_both_execution_engines() {
+    use xrack_layout::Point;
+    use xrack_renderer_wgpu::preview::PreviewScene;
+    use xrack_runtime::{KeyModifiers, StyledText, Value};
+    let (a, b) = renderers();
+    let mut ui = control_states_ui::RichLinkDemo::new();
+    ui.set_rich_copy(true);
+    let live = interpret_example("tests/ui/controls/control_states.xr")
+        .create("RichLinkDemo")
+        .unwrap();
+    live.set("rich-copy", Value::Bool(true)).unwrap();
+    let mut snapshots = Vec::new();
+    for (mut renderer, mut view) in [
+        (
+            a,
+            PreviewScene::new(Box::new(ui.as_weak().upgrade().unwrap())),
+        ),
+        (b, PreviewScene::new(Box::new(live.clone()))),
+    ] {
+        view.render_animated(&mut renderer).unwrap();
+        let (root, _, _) = view.inspect_frame().unwrap();
+        let image = renderer
+            .snapshot(root, 420, 248, 1., &Interaction::default())
+            .unwrap();
+        for (top, bottom) in [(14, 50), (74, 110)] {
+            let link_pixels = image
+                .rgba
+                .chunks_exact(4)
+                .enumerate()
+                .filter(|(i, p)| {
+                    (top..bottom).contains(&(*i / 420)) && p[0] > 185 && p[1] < 72 && p[2] < 137
+                })
+                .count();
+            assert!(link_pixels > 10, "no link tint at y={top}: {link_pixels}");
+        }
+        snapshots.push(image);
+        let handle = root.children[0].geometry_handle().unwrap();
+        let field = handle.text_view();
+        let point = Point { x: 44., y: 29. };
+        view.hover(point);
+        assert_eq!(field.hovered_link(), "#n");
+        view.click(point);
+        view.render_animated(&mut renderer).unwrap();
+        assert_eq!(view.inspect_frame().unwrap().2, Some(&[0][..]));
+        let key = |view: &mut PreviewScene, renderer: &mut Renderer, k: &str| {
+            let event = KeyEvent {
+                key: k.into(),
+                modifiers: KeyModifiers {
+                    control: true,
+                    primary: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            assert!(view.keyboard(renderer, &event, true), "{k}");
+            view.keyboard(renderer, &event, false);
+        };
+        key(&mut view, &mut renderer, "a");
+        key(&mut view, &mut renderer, "c");
+        let (copy, html) = view.take_clipboard_request_with_html().unwrap();
+        assert_eq!(copy.text.as_deref(), Some("Northbound and Southbound"));
+        let content = StyledText::from_html(&html.unwrap()).unwrap();
+        assert_eq!(content.text(), copy.text.unwrap());
+        assert_eq!(content.links().len(), 2);
+        assert_eq!(content.links()[1].href, "#s");
+        assert!(view.take_clipboard_request().is_none());
+        key(&mut view, &mut renderer, "x");
+        let (cut, html) = view.take_clipboard_request_with_html().unwrap();
+        assert!(html.is_some());
+        assert!(!view.finish_clipboard(cut.id, false, ""));
+        view.render_animated(&mut renderer).unwrap();
+        assert_eq!(
+            view.inspect_frame().unwrap().0.children[0].text("text"),
+            Some("Northbound and Southbound")
+        );
+        key(&mut view, &mut renderer, "c");
+        let plain = view.take_clipboard_request().unwrap();
+        assert_eq!(plain.text, cut.text);
+        assert!(view.take_clipboard_request_with_html().is_none());
+        key(&mut view, &mut renderer, "v");
+        let (read, other) = view.take_clipboard_request_with_html().unwrap();
+        assert!(read.text.is_none() && other.is_none());
+        assert!(view.finish_clipboard(read.id, true, "<b>plain</b>"));
+        view.render_animated(&mut renderer).unwrap();
+        assert_eq!(
+            view.inspect_frame().unwrap().0.children[0].text("text"),
+            Some("<b>plain</b>")
+        );
+        assert_eq!(field.hovered_link(), "");
+    }
+    assert_same_pixels(&snapshots[0], &snapshots[1]);
+    assert_eq!(ui.get_activated(), 1);
+    assert_eq!(ui.get_opened(), "#n");
+    assert_eq!(live.get("activated").unwrap(), Value::Int(1));
+    assert_eq!(live.get("opened").unwrap(), Value::String("#n".into()));
+}
+
+#[test]
 fn text_view_matches_the_painted_caret_and_hover_across_scroll_and_ime() {
     use xrack_layout::Point;
     use xrack_renderer_wgpu::preview::PreviewScene;

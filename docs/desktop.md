@@ -90,6 +90,14 @@ bazel build --config=android //examples/native-modules:webview_apk
 
 Register the `on_*` callback of the component and start the interface with the normal `run(ui)` or `Desktop::open(ui)`. `bazel run //examples/async_demo:async_demo` Run a background search using multi-wire Tokio Runtime, and use `spawn_local` to wait for Tokio `JoinHandle`. Upon completion of the request, UI Future check the request ID and update the results list, candidate and single-line data. You can also call the weak handle `upgrade_in_event_loop` directly after the result is obtained from the background. The network request is driven by the applied Tokio runtime.
 
+## Formatted clipboard output
+
+The default clipboard representation remains plain text. Opt in on an individual `TextArea`, `TextEdit` or selectable `StyledText` with `copy-with-formatting: true`. A desktop host offers the selected plain text and HTML through the same clipboard request. If the optional format fails, it retries the plain representation. The browser's main-thread adapter writes the HTML only after the clipboard event accepts `text/plain`. Paste reads plain text. Android and iOS native adapters and the C host retain their existing plain-text behavior.
+
+A Rust host can call `take_clipboard_request_with_html()` on an `EmbeddedView` or `PreviewScene`. It returns `Option<(ClipboardRequest, Option<String>)>`. Take each request once. The existing `take_clipboard_request()` consumes the same request and discards the optional HTML. A missing `request.text` means a read. For a write, offer the plain text and any HTML together. Acknowledge the original request ID through `finish_clipboard`. A failed or superseded cut cannot remove the selection.
+
+`StyledText::to_html()` exports a complete inline fragment. `html_fragment(range)` rejects endpoints outside the string or inside a grapheme. Output includes RGB colors, five inline marks, escaped text and eligible destinations. It excludes application actions, file paths and URLs with embedded credentials. A web link may still contain sensitive query parameters. Keep formatted copy off for confidential views. No rendering or copy operation opens the destination.
+
 ## Text geometry in an embedded host
 
 Built-in windows, the embedded preview and the headless driver publish [text queries](controls.md#text-measurements-and-queries) from the prepared frame. A custom host using `LayoutObservers` directly should call `sync_frame` and then `sync_text(frame, input, measurer)`. Refresh after caret placement, composition or text scrolling even when the component reuses its previous layout. Reuse the renderer's text measurer to preserve font fallback and visual line breaks.

@@ -608,7 +608,7 @@ impl Declaration {
                     for method in crate::text_query::METHODS {
                         add(&method.signature, Some(cap));
                     }
-                    if cap == Capability::SelectableText {
+                    if self.property("hovered-link").is_some() {
                         add(&crate::text_query::LINK_AT.signature, Some(cap));
                     }
                 }

@@ -292,7 +292,7 @@ impl Target {
     }
 
     pub(crate) fn for_text_link(node: &Node, path: &[usize], index: usize) -> Option<Self> {
-        let document = node.styled_text("text")?;
+        let document = node.link_document()?;
         document.links().get(index)?;
         let mut target = Self::from_node(path.to_vec(), node, true, None);
         target.text_link = Some(TextLinkTarget {
@@ -1731,11 +1731,13 @@ pub(crate) fn valid_item<'a, 'b>(
     let node = target.node_in(scene)?;
     let layout = layout.at_path(&target.path)?;
     let eligible = if let Some(link) = &target.text_link {
-        layout.enabled
-            && node.styled_text("text") == Some(&link.document)
-            && layout
-                .text_link_regions()
-                .any(|(index, _)| index == link.index)
+        layout.visible
+            && layout.enabled
+            && node.link_document() == Some(&link.document)
+            && (layout.editor_links().is_some()
+                || layout
+                    .text_link_regions()
+                    .any(|(index, _)| index == link.index))
     } else {
         target.focusable == focusable(node) && eligible(node, layout)
     };

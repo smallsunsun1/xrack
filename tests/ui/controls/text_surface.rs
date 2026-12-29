@@ -161,6 +161,26 @@ fn reactive_markup_rebases_link_and_style_ranges_and_falls_back_as_one_unit() {
     p.set("last", 1_i64, |ui| ui.set_last(1));
     let expected = StyledText::from_markdown("**[ort](#n)**").unwrap();
     p.assert_property("excerpt", Demo::get_excerpt, expected.clone());
+    p.aot.update(|ui| ui.invoke_select_title(5, 0));
+    p.interpreter.update(|ui| {
+        ui.invoke("select-title", &[Value::Int(5), Value::Int(0)])
+            .unwrap();
+    });
+    p.assert_property(
+        "title-weight",
+        Demo::get_title_weight,
+        xrack_runtime::CheckState::Checked,
+    );
+    p.aot.update(|ui| ui.invoke_select_title(0, 8));
+    p.interpreter.update(|ui| {
+        ui.invoke("select-title", &[Value::Int(0), Value::Int(8)])
+            .unwrap();
+    });
+    p.assert_property(
+        "title-weight",
+        Demo::get_title_weight,
+        xrack_runtime::CheckState::PartiallyChecked,
+    );
     // Highlighter text has not caught up with the committed document yet.
     p.assert_property(
         "styled-slice",

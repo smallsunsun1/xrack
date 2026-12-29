@@ -1271,14 +1271,16 @@ pub fn has_button_check_state(element: OperationRef<'_>) -> bool {
 }
 
 pub fn has_text_link_handler(element: OperationRef<'_>) -> bool {
-    element.item_kind() == Some(ItemKind::StyledText)
-        && element.children().any(|child| {
-            child.kind() == OperationKind::Handler
-                && matches!(
-                    child.attribute("name"),
-                    Some("link-activated" | "link-hovered")
-                )
-        })
+    matches!(
+        element.item_kind(),
+        Some(ItemKind::StyledText | ItemKind::TextArea | ItemKind::TextEdit)
+    ) && element.children().any(|child| {
+        child.kind() == OperationKind::Handler
+            && matches!(
+                child.attribute("name"),
+                Some("link-activated" | "link-hovered")
+            )
+    })
 }
 
 /// Determine whether a repeated scene needs state that follows model row keys.

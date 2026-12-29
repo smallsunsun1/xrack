@@ -1014,6 +1014,12 @@ fn glyph_run(
         font,
         font_size: size,
         baseline,
+        shear_angle: -run
+            .run()
+            .synthesis()
+            .skew()
+            .unwrap_or_default()
+            .to_radians(),
         ink,
         variations: run
             .run()
@@ -1080,16 +1086,18 @@ pub(crate) fn paint_run(
         selection,
         selected_tint,
         |canvas, paint| {
-            canvas.fill_glyph_run(
-                font,
-                &run.variations,
-                run.glyphs.iter().map(|glyph| PositionedGlyph {
-                    glyph_id: glyph.id,
-                    x: origin.x + glyph.x,
-                    y: baseline + glyph.y,
-                }),
-                paint,
-            )?;
+            crate::text::with_text_slant(canvas, baseline, run.shear_angle, |canvas| {
+                canvas.fill_glyph_run(
+                    font,
+                    &run.variations,
+                    run.glyphs.iter().map(|glyph| PositionedGlyph {
+                        glyph_id: glyph.id,
+                        x: origin.x + glyph.x,
+                        y: baseline + glyph.y,
+                    }),
+                    paint,
+                )
+            })?;
             for (enabled, [offset, thickness]) in [
                 (style.underline || fragment.link().is_some(), run.underline),
                 (style.strikethrough, run.strikethrough),

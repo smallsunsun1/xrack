@@ -21,6 +21,16 @@ pub enum SelectionAttribute<T> {
     Mixed,
 }
 
+impl<T: Copy + PartialEq> SelectionAttribute<T> {
+    pub(crate) fn include(&mut self, value: T) {
+        *self = match *self {
+            Self::Empty => Self::Uniform(value),
+            Self::Uniform(previous) if previous == value => *self,
+            _ => Self::Mixed,
+        };
+    }
+}
+
 impl DocumentMark {
     fn flag(self, style: &mut TextStyle) -> &mut bool {
         match self {
@@ -362,15 +372,9 @@ impl RichDocument {
         &self,
         read: impl Fn(TextStyle) -> T,
     ) -> Result<SelectionAttribute<T>, DocumentError> {
-        use SelectionAttribute::*;
-        let mut result = Empty;
+        let mut result = SelectionAttribute::Empty;
         self.selected_runs(|_, _, style| {
-            let value = read(style);
-            result = match result {
-                Empty => Uniform(value),
-                Uniform(previous) if previous == value => result,
-                _ => Mixed,
-            };
+            result.include(read(style));
         })?;
         Ok(result)
     }

@@ -139,9 +139,12 @@ LogicalResult ElementVerifier::verifyIndicatorsAndText(BindOp bind) {
   if (!validTextEditorAppearance(kind, name, bind.getInput().getType()))
     return child.emitOpError(
         "incorrect text editor appearance property or type");
-  if (name == "link-color" && (kind != ItemKind::StyledText ||
+  if (name == "link-color" && (!supportsTextQuery(kind, "link-at") ||
                                !isa<ColorType>(bind.getInput().getType())))
-    return child.emitOpError("link-color requires StyledText and a color");
+    return child.emitOpError("link-color requires a color on StyledText, TextArea or TextEdit");
+  if (name == "copy-with-formatting" &&
+      (!supportsTextQuery(kind, "link-at") || !isa<BoolType>(bind.getInput().getType())))
+    return child.emitOpError("copy-with-formatting requires a boolean on a rich text control");
   if ((name == "selection-color" || name == "selected-text-color") &&
       (!(isTextEditor(kind) || kind == ItemKind::StyledText) ||
        !isa<ColorType>(bind.getInput().getType())))

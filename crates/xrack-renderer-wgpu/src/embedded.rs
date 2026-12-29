@@ -1035,6 +1035,14 @@ impl EmbeddedView {
         self.scene.take_clipboard_request()
     }
 
+    /// Get a clipboard request with optional HTML on outgoing rich copies.
+    /// Always write the plain representation and acknowledge the same ID.
+    pub fn take_clipboard_request_with_html(
+        &mut self,
+    ) -> Option<(ClipboardRequest, Option<String>)> {
+        self.scene.take_clipboard_request_with_html()
+    }
+
     #[doc(hidden)]
     pub fn begin_native_dialog(&mut self) -> Option<xrack_runtime::NativeDialogPresentation> {
         self.scene.begin_native_dialog()

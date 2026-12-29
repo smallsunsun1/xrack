@@ -203,6 +203,33 @@ fn text_view_properties_queries_and_events_agree_in_cli_mcp_and_resources() {
         let caret = &spec["properties"]["cursor-rectangle"];
         assert_eq!(caret["type"], "bounds2d");
         assert_eq!(caret["bindable"], false);
+        let props = &spec["properties"];
+        for name in [
+            "selection-bold",
+            "selection-italic",
+            "selection-underline",
+            "selection-strikethrough",
+            "selection-monospace",
+        ] {
+            assert_eq!(props[name]["type"], "checkstate");
+            assert_eq!(props[name]["bindable"], false);
+        }
+        assert_eq!(props["copy-with-formatting"]["type"], "bool");
+        assert_eq!(props["hovered-link"]["type"], "string");
+        assert!(
+            spec["methods"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["signature"] == "link-at(x: length, y: length) -> string")
+        );
+        assert!(
+            spec["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["signature"] == "link-activated(string)")
+        );
         assert!(
             spec["methods"]
                 .as_array()

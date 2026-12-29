@@ -352,6 +352,28 @@ impl Interaction {
         let routed_point = projected
             .as_ref()
             .map_or(point, |projection| projection.point);
+        // Resolve editor links only after the ordinary pointer path has
+        // accounted for overlays, clipping and offscreen projections.
+        if matches!(
+            purpose,
+            HitPurpose::Button(xrack_runtime::PointerButton::Primary) | HitPurpose::Hover
+        ) && let Hit::Target(target) = &result
+            && matches!(
+                target.source_kind,
+                Some(ItemKind::TextArea | ItemKind::TextEdit)
+            )
+            && let Some(item) = layout.at_path(&target.path)
+            && item.enabled
+            && item.editor_links().is_some()
+            && let Some(node) = scene.at_path(&target.path)
+            && let Some(local) = item.map_from_window(routed_point)
+            && let Some((index, _)) = self
+                .visible_text_links(node, item, &target.path)
+                .find(|(_, rect)| rect.contains(local))
+            && let Some(link) = Target::for_text_link(node, &target.path, index)
+        {
+            result = Hit::ControlPart(link, ControlAction::ActivateTextLink(index));
+        }
         if let Some(motion) = &self.swipe_page_motion {
             let moving = &motion.page.target.path;
             let hit_path = match &result {

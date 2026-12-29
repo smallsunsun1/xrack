@@ -220,20 +220,24 @@ fn editor(
         item.bounds
     };
     let completion = input.combo_completion(node, path);
-    let layout = metrics.measure_editor(
-        node,
-        EditorMeasure {
-            value,
-            styles: shown.styles.as_deref(),
-            bounds: local(bounds, item.bounds),
-            direction: item.layout_direction_override(),
-            caret: shown.caret,
-            drag_scroll: edit.and_then(|edit| edit.horizontal_drag_scroll()),
-            completion: completion
-                .as_ref()
-                .map(|hint| (hint.suffix(), local(item.clip, item.bounds))),
-        },
-    );
+    let layout = if let Some(plan) = item.editor_links().filter(|_| mark.is_empty()) {
+        plan.layout.clone()
+    } else {
+        metrics.measure_editor(
+            node,
+            EditorMeasure {
+                value,
+                styles: shown.styles.as_deref(),
+                bounds: local(bounds, item.bounds),
+                direction: item.layout_direction_override(),
+                caret: shown.caret,
+                drag_scroll: edit.and_then(|edit| edit.horizontal_drag_scroll()),
+                completion: completion
+                    .as_ref()
+                    .map(|hint| (hint.suffix(), local(item.clip, item.bounds))),
+            },
+        )
+    };
     let scroll = layout.clamp_scroll(input.text_scroll(path));
     if view.observes(text_query::MEASURE) {
         let width = (0..layout.lines.len())
@@ -318,6 +322,32 @@ pub(crate) fn publish(
     path: &[usize],
     text: &mut impl TextMeasurer,
 ) {
+    if view.observes(text_query::FORMATTING) {
+        let doc = if node.kind == ItemKind::StyledText {
+            node.styled_text("text")
+        } else {
+            crate::editor_styles(node, text_input_value(node))
+        };
+        let selection = doc
+            .zip(input.displayed_editor(node, path))
+            .map(|(doc, edit)| (doc, edit.selection(doc.text())));
+        view.publish_formatting(selection);
+    }
+    if view.observes(text_query::LINKS) {
+        let document = node.link_document();
+        let links = input
+            .visible_text_links(node, item, path)
+            .filter_map(|(index, bounds)| {
+                let dest = &document?.links().get(index)?.href;
+                let r = local(bounds, item.bounds);
+                Some(TextViewLink {
+                    bounds: rectangle(r.x, r.y, r.width, r.height),
+                    href: Rc::from(dest.as_ref()),
+                })
+            })
+            .collect();
+        view.publish_links(links);
+    }
     let size = Size::new(item.bounds.width, item.bounds.height);
     match node.kind {
         ItemKind::Text | ItemKind::Label => {
@@ -390,20 +420,6 @@ fn styled(
     };
     let value = document.text();
     view.publish_text(value, Some(document), "", "", false);
-    if view.observes(text_query::LINKS) {
-        let links = item
-            .text_link_regions()
-            .filter_map(|(index, bounds)| {
-                let dest = &document.links().get(index)?.href;
-                let r = local(bounds, item.bounds);
-                Some(TextViewLink {
-                    bounds: rectangle(r.x, r.y, r.width, r.height),
-                    href: Rc::from(dest.as_ref()),
-                })
-            })
-            .collect();
-        view.publish_links(links);
-    }
     if !view.observes(text_query::MEASURE | text_query::POSITIONS | text_query::CURSOR) {
         return;
     }
@@ -550,7 +566,7 @@ mod tests {
         let editor = input.editor.as_mut().unwrap();
         editor.set_selection(original, 5, TextPosition::default());
         editor.set_preedit("bei".to_owned(), Some((2, 2)));
-        let handle = GeometryHandle::default().with_text_view(u8::MAX);
+        let handle = GeometryHandle::default().with_text_view(text_query::Requirements::MAX);
         let view = handle.text_view();
         publish(
             view,
@@ -589,7 +605,7 @@ mod tests {
         let value = "北👩‍💻e\u{301}\r\nب";
         let root = field("TextEdit", value);
         let bounds = layout(&root, Size::new(320., 240.), &mut Cells);
-        let handle = GeometryHandle::default().with_text_view(u8::MAX);
+        let handle = GeometryHandle::default().with_text_view(text_query::Requirements::MAX);
         let view = handle.text_view();
         publish(
             view,
@@ -639,7 +655,7 @@ mod tests {
             },
         );
         editor.set_preedit("zh".to_owned(), Some((2, 2)));
-        let handle = GeometryHandle::default().with_text_view(u8::MAX);
+        let handle = GeometryHandle::default().with_text_view(text_query::Requirements::MAX);
         let view = handle.text_view();
         let sync = |input: &Interaction| {
             publish(
@@ -675,7 +691,7 @@ mod tests {
         let target = input.accessibility_target(&root, &bounds, &[0]).unwrap();
         input.focus_target(&root, &bounds, target);
         input.sync_editor(&root);
-        let handle = GeometryHandle::default().with_text_view(u8::MAX);
+        let handle = GeometryHandle::default().with_text_view(text_query::Requirements::MAX);
         let view = handle.text_view();
         publish(
             view,

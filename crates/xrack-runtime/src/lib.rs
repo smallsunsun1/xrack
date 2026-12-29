@@ -2921,11 +2921,7 @@ impl Node {
         if self.observations.is_some() {
             features |= ComponentObserver as u32;
         }
-        if self.kind == ItemKind::StyledText
-            && self
-                .styled_text(PropertyId::TEXT)
-                .is_some_and(|value| !value.links().is_empty())
-        {
+        if self.link_document().is_some() {
             features |= TextLinks as u32;
         }
         if self.mounted_item.is_some() {
@@ -3824,6 +3820,31 @@ impl Node {
         }
     }
 
+    /// A syntax highlighter can lag behind an edit. Its old offsets cannot
+    /// name links in the current document, even if an offset is still valid.
+    #[doc(hidden)]
+    pub fn link_document(&self) -> Option<&StyledText> {
+        let document = match self.kind {
+            ItemKind::StyledText => self.styled_text(PropertyId::TEXT)?,
+            ItemKind::TextArea | ItemKind::TextEdit => {
+                let styled = self.styled_text("styled-content")?;
+                if self.is_password() || styled.text() != text_input_value(self) {
+                    return None;
+                }
+                styled
+            }
+            _ => return None,
+        };
+        (!document.links().is_empty()).then_some(document)
+    }
+
+    #[doc(hidden)]
+    pub fn matches_editor_link_source(&self, value: &str, revision: i64) -> bool {
+        self.text_document_revision() == revision
+            && !self.is_password()
+            && text_input_value(self) == value
+    }
+
     /// Resolve a link only while the displayed document matches the live binding.
     #[doc(hidden)]
     pub fn try_prepare_text_link<E>(
@@ -3832,19 +3853,27 @@ impl Node {
         input: InputRoute<'_>,
         live: impl FnOnce() -> Result<StyledText, E>,
     ) -> Result<Option<&str>, E> {
-        let Some(document) = self.styled_text(PropertyId::TEXT) else {
-            return Ok(None);
-        };
         let href = match index.into() {
             None => "",
             Some(i) => {
+                let Some(document) = self.link_document() else {
+                    return Ok(None);
+                };
                 let Some(link) = document.links().get(i) else {
                     return Ok(None);
                 };
                 link.href.as_ref()
             }
         };
-        input.try_prepare(|| Ok(true), || Ok((live()? == *document).then_some(href)))
+        let property = if self.kind == ItemKind::StyledText {
+            "text"
+        } else {
+            "styled-content"
+        };
+        input.try_prepare(
+            || Ok(true),
+            || Ok((self.styled_text(property) == Some(&live()?)).then_some(href)),
+        )
     }
 
     #[doc(hidden)]

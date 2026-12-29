@@ -431,12 +431,14 @@ builtin_item!(
 
 builtin_item!(
     TEXT_AREA => MultilineEntry,
-    [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, FONT, EDGE_PADDING, SELECTION, TEXT_METRICS, TEXT_EDITOR, TEXT_INPUT, WRAP],
+    [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, FONT, EDGE_PADDING, SELECTION, TEXT_METRICS, TEXT_EDITOR, TEXT_INPUT, WRAP, RICH_TEXT],
     [Focusable, TextEditing],
     properties {
         "styled-content": StyledText => Binding,
     }
     events {
+        "link-activated"(String),
+        "link-hovered"(String),
         "edited"(String),
         "editing-finished"(String, Bool),
     }
@@ -444,12 +446,14 @@ builtin_item!(
 
 builtin_item!(
     TEXT_EDIT => MultilineEntry,
-    [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, FONT, EDGE_PADDING, SELECTION, TEXT_METRICS, TEXT_EDITOR, TEXT_INPUT, WRAP],
+    [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, BORDER_CORNERS, BORDER, FONT, EDGE_PADDING, SELECTION, TEXT_METRICS, TEXT_EDITOR, TEXT_INPUT, WRAP, RICH_TEXT],
     [Focusable, TextEditing],
     properties {
         "styled-content": StyledText => Binding,
     }
     events {
+        "link-activated"(String),
+        "link-hovered"(String),
         "edited"(String),
         "editing-finished"(String, Bool),
     }

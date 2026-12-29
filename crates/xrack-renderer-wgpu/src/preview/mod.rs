@@ -106,7 +106,7 @@ pub struct PreviewScene {
     focus_observers: FocusObservers,
     hover_observers: HoverObservers,
     hover_pointer: Option<Point>,
-    clipboard_request: Option<ClipboardRequest>,
+    clipboard_request: Option<(ClipboardRequest, Option<String>)>,
     clipboard_edit: Option<(u64, ClipboardEdit)>,
     embedded_text_menu: Option<NativeTextMenu>,
     pending_text_menu: Option<EmbeddedTextMenu>,
@@ -464,7 +464,7 @@ impl PreviewScene {
                     {
                         self.clipboard_edit = None;
                         if let Some(text) = self.component.copy_table_at(&scene, &path, &columns) {
-                            self.queue_clipboard(Some(text), None);
+                            self.queue_clipboard(Some(text), None, None);
                         }
                         return true;
                     }
@@ -474,6 +474,7 @@ impl PreviewScene {
                         && let Some(apply) = destination.prepare(&*self.component, &scene)
                     {
                         self.queue_clipboard(
+                            None,
                             None,
                             Some(ClipboardEdit::Table { destination, apply }),
                         );
@@ -4806,22 +4807,37 @@ impl PreviewScene {
             return false;
         };
         let text = (command != TextCommand::Paste).then(|| context.selection().to_owned());
+        let html = text.as_ref().and_then(|_| context.selection_html(scene));
         let edit = (command != TextCommand::Copy).then_some(ClipboardEdit::Text {
             context,
             cut: command == TextCommand::Cut,
         });
-        self.queue_clipboard(text, edit);
+        self.queue_clipboard(text, html, edit);
         true
     }
 
-    fn queue_clipboard(&mut self, text: Option<String>, edit: Option<ClipboardEdit>) {
+    fn queue_clipboard(
+        &mut self,
+        text: Option<String>,
+        html: Option<String>,
+        edit: Option<ClipboardEdit>,
+    ) {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        self.clipboard_request = Some(ClipboardRequest { id, text });
+        self.clipboard_request = Some((ClipboardRequest { id, text }, html));
         self.clipboard_edit = edit.map(|edit| (id, edit));
     }
 
     pub fn take_clipboard_request(&mut self) -> Option<ClipboardRequest> {
+        self.take_clipboard_request_with_html()
+            .map(|(request, _)| request)
+    }
+
+    /// Consume the same pending request as the plain API, including an
+    /// optional text/html representation for an opt-in copy or cut.
+    pub fn take_clipboard_request_with_html(
+        &mut self,
+    ) -> Option<(ClipboardRequest, Option<String>)> {
         self.clipboard_request.take()
     }
 

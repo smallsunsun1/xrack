@@ -975,7 +975,7 @@ impl Builder<'_> {
             && self.nodes[first_child_node..]
                 .iter()
                 .any(|(_, child)| child.supports_action(Action::ShowContextMenu));
-        if node.kind == ItemKind::StyledText {
+        if node.link_document().is_some() {
             children.extend(self.text_links(node, item, path, row));
         }
         let ios_tree_controls = self.ios
@@ -2378,11 +2378,11 @@ impl Builder<'_> {
         path: &[usize],
         row: Option<(RowKey, usize)>,
     ) -> Vec<NodeId> {
-        let Some(document) = node.styled_text("text") else {
+        let Some(document) = node.link_document() else {
             return Vec::new();
         };
         let mut regions = BTreeMap::<usize, Rect>::new();
-        for (index, rect) in item.text_link_regions() {
+        for (index, rect) in self.input.visible_text_links(node, item, path) {
             regions
                 .entry(index)
                 .and_modify(|area| {
@@ -2412,7 +2412,9 @@ impl Builder<'_> {
                     self.input
                         .text_link_target(self.scene, self.layout, path, index)
                 {
-                    accessible.add_action(Action::Focus);
+                    if node.kind == ItemKind::StyledText {
+                        accessible.add_action(Action::Focus);
+                    }
                     accessible.add_action(Action::Click);
                     if self.input.focused.as_ref() == Some(&target) {
                         self.focus = id;
@@ -5616,6 +5618,68 @@ mod tests {
                 node.role() == Role::Label && node.value() == Some("Full text")
             })
         );
+    }
+
+    #[test]
+    fn rich_text_editor_links_follow_scroll_composition_and_retired_destinations() {
+        let mut field = Node::new("TextArea", Some("note"));
+        for (key, value) in [
+            ("width", 190.),
+            ("height", 31.),
+            ("font-size", 15.),
+            ("padding", 5.),
+        ] {
+            length(&mut field, key, value);
+        }
+        let rich = xrack_runtime::StyledText::from_markdown("[first](#a)\n\n[second](#b)").unwrap();
+        field.set_property("text", rich.text().to_owned().into());
+        field.set_property("styled-content", rich.into());
+        let mut window = Node::new("Window", None);
+        window.children.push(field);
+        let scene = Rc::new(window);
+        let layout = Rc::new(layout(&scene, Size::new(220., 100.), &mut Text));
+        let mut input = Interaction::default();
+        input.focus_next(&scene, &layout, false);
+        input.sync_editor(&scene);
+        let field = input.focused.clone().unwrap();
+        let mut projection = Projection::default();
+        let tree = projection
+            .update(&scene, &layout, &input, 1., None)
+            .unwrap();
+        let (first, link) = named(&tree, "first");
+        assert_eq!(link.role(), Role::Link);
+        assert_eq!(link.url(), Some("#a"));
+        assert!(link.supports_action(Action::Click));
+        assert!(!link.supports_action(Action::Focus));
+        // Text runs preserve URLs for range queries even off screen.
+        // Only visible links should get independent activation targets.
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::Link && n.url() == Some("#b"))
+        );
+        let Some(Route::TextLink(old)) = projection.route(first) else {
+            panic!("missing editor link")
+        };
+        input.set_text_scroll(&field, xrack_layout::Point { x: 0., y: 42. });
+        assert!(input.text_link_activation(&scene, &layout, &old).is_none());
+        let tree = projection
+            .update(&scene, &layout, &input, 1., None)
+            .unwrap();
+        assert_eq!(named(&tree, "second").1.url(), Some("#b"));
+        assert!(
+            !tree
+                .nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::Link && n.url() == Some("#a"))
+        );
+        assert!(input.begin_text_composition(&scene, 9));
+        assert!(input.update_text_composition(&scene, 9, "bei".into()));
+        let tree = projection
+            .update(&scene, &layout, &input, 1., None)
+            .unwrap();
+        assert!(!tree.nodes.iter().any(|(_, n)| n.role() == Role::Link));
     }
 
     #[test]

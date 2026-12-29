@@ -71,6 +71,17 @@ impl Instance {
                         ("display-text", []) => Value::String(view.display_text()),
                         ("preedit-text", []) => Value::String(view.preedit_text()),
                         ("hovered-link", []) => Value::String(view.hovered_link()),
+                        ("selection-bold", []) => Value::CheckState(view.selection_bold()),
+                        ("selection-italic", []) => Value::CheckState(view.selection_italic()),
+                        ("selection-underline", []) => {
+                            Value::CheckState(view.selection_underline())
+                        }
+                        ("selection-strikethrough", []) => {
+                            Value::CheckState(view.selection_strikethrough())
+                        }
+                        ("selection-monospace", []) => {
+                            Value::CheckState(view.selection_monospace())
+                        }
                         ("cursor-rectangle", []) => Value::Bounds2D(view.cursor_rectangle()),
                         ("get-text", [Value::Int(a), Value::Int(b)]) => {
                             Value::String(view.get_text(*a, *b))

@@ -2790,6 +2790,7 @@ operations!(StringFunction {
     ReplaceAll => "replace-all", Lowercase => "lowercase", Uppercase => "uppercase",
     Split => "split", Join => "join",
     FromMarkdown => "from-markdown", FromHtml => "from-html", PlainText => "plain-text",
+    ToHtml => "to-html",
     IsInt => "is-int", IsFloat => "is-float", ToInt => "to-int", ToFloat => "to-float",
 });
 
@@ -2807,7 +2808,8 @@ impl StringFunction {
             | Self::Lowercase
             | Self::Uppercase
             | Self::Join
-            | Self::PlainText => Type::String,
+            | Self::PlainText
+            | Self::ToHtml => Type::String,
             Self::Split => Type::StringList,
             Self::CharacterCount | Self::ToInt => Type::Int,
             Self::ToFloat => Type::Float,
@@ -8532,6 +8534,15 @@ const STANDARD_FUNCTIONS: &[Function] = &[
         &[TEXT],
         "styled-text",
         "Formats a supported HTML fragment. Invalid or unsupported markup is displayed literally. No scripts or external resources are loaded.",
+    ),
+    string(
+        StringFunction::ToHtml,
+        &[Parameter::with_type(
+            "value: styled-text",
+            &Type::StyledText,
+        )],
+        "string",
+        "Exports an escaped HTML fragment with inline styles and portable links. Other destinations remain inert text.",
     ),
     string(
         StringFunction::PlainText,

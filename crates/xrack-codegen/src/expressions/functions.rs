@@ -162,7 +162,7 @@ impl<'a> Generator<'a> {
 
         let text = |index| self.text_fragment(self.operand(op, index)?, context);
         let kind = StringFunction::parse(value).ok_or("unknown string function")?;
-        let a = if kind == StringFunction::PlainText {
+        let a = if matches!(kind, StringFunction::PlainText | StringFunction::ToHtml) {
             arg(0)?
         } else {
             text(0)?
@@ -175,6 +175,7 @@ impl<'a> Generator<'a> {
                 quote!(::xrack_runtime::StyledText::html_or_plain((#a).as_ref()))
             }
             StringFunction::PlainText => quote!((#a).text().to_owned()),
+            StringFunction::ToHtml => quote!((#a).to_html()),
             StringFunction::Trim => quote!((#a).as_ref().trim().to_owned()),
             StringFunction::IsEmpty => quote!((#a).as_ref().is_empty()),
             StringFunction::Contains => {

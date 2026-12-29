@@ -399,13 +399,17 @@ impl CanvasSession {
         };
         let handled = self.view.keyboard(&event, true);
         self.view.keyboard(&event, false);
-        let Some(request) = self.view.take_clipboard_request() else {
+        let Some((request, html)) = self.view.take_clipboard_request_with_html() else {
             return Ok(handled);
         };
         let result = if let Some(text) = request.text {
-            transfer
-                .set_data("text/plain", &text)
-                .map(|()| String::new())
+            transfer.set_data("text/plain", &text).map(|()| {
+                // A browser can accept plain text and refuse optional types.
+                if let Some(html) = html {
+                    let _ = transfer.set_data("text/html", &html);
+                }
+                String::new()
+            })
         } else {
             transfer.get_data("text/plain")
         };

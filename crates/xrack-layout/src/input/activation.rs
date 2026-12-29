@@ -334,6 +334,14 @@ impl Interaction {
         target: &Target,
     ) -> Option<ControlInput> {
         let index = target.text_link_index()?;
+        let item = layout.at_path(&target.path)?;
+        if item.editor_links().is_some()
+            && !self
+                .visible_text_links(target.node_in(scene)?, item, &target.path)
+                .any(|(i, _)| i == index)
+        {
+            return None;
+        }
         let scope = self
             .focused_popup(layout)
             .or_else(|| self.active_dialog(layout));

@@ -48,6 +48,11 @@ impl<'a> Generator<'a> {
         let behavior = kind.behavior();
         let is_root = path.is_empty();
         let body = match behavior {
+            Behavior::MultilineEntry if xrack_mlir::has_text_link_handler(element) => {
+                let submit = self.text_submission_action(element)?;
+                let link = self.text_link_action(element)?;
+                quote!({ if action == ::xrack_runtime::ControlAction::ValidateTextSubmission { #submit } else { #link } })
+            }
             Behavior::TextEntry | Behavior::MultilineEntry => {
                 self.text_submission_action(element)?
             }

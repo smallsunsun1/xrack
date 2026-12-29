@@ -171,6 +171,7 @@ pub(super) fn string_function(
             xrack_runtime::StyledText::html_or_plain(text),
         )),
         (PlainText, [Value::StyledText(value)]) => Ok(Value::String(value.text().to_owned())),
+        (ToHtml, [Value::StyledText(value)]) => Ok(Value::String(value.to_html())),
         (Trim, [Value::String(text)]) => Ok(Value::String(text.trim().to_owned())),
         (IsEmpty, [Value::String(text)]) => Ok(Value::Bool(text.is_empty())),
         (Contains, [Value::String(text), Value::String(part)]) => {

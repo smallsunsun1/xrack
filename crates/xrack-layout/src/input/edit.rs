@@ -701,6 +701,30 @@ impl TextEditContext {
         &self.text[self.selection.clone()]
     }
 
+    /// Optional HTML for an outgoing clipboard operation. Keep plain text
+    /// available to every host. Never include stale or obscured content.
+    pub fn selection_html(&self, scene: &Node) -> Option<String> {
+        if self.password || self.selection.is_empty() {
+            return None;
+        }
+        let node = self.target.node_in(scene)?;
+        if node.is_password()
+            || !node.boolean("copy-with-formatting", false)
+            || self.target.document_revision != node.text_document_revision()
+            || xrack_runtime::text_input_value(node) != self.text
+        {
+            return None;
+        }
+        let value = match node.kind {
+            xrack_runtime::ItemKind::StyledText => node.styled_text("text")?,
+            xrack_runtime::ItemKind::TextEdit | xrack_runtime::ItemKind::TextArea => {
+                crate::editor_styles(node, &self.text)?
+            }
+            _ => return None,
+        };
+        value.html_fragment(self.selection.clone())
+    }
+
     pub fn is_current(&self, input: &Interaction, scene: &Node) -> bool {
         input
             .editor

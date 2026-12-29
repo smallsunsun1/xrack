@@ -240,7 +240,8 @@ Read these values from a named item after its host has prepared a frame. They up
 | Editors and `StyledText` | `position-at(x, y)` | Nearest committed byte offset at two local lengths, or `-1` when there is no prepared layout |
 | Editors and `StyledText` | `get-text(start, end)`, `get-formatted-text(start, end)` | Committed substring as `string` or `styled-text`. Style runs and link ranges are rebased to zero. |
 | Editors and `StyledText` | `is-right-to-left(start, end)` | Whether the first strong character in the range has right-to-left direction |
-| `StyledText` | `link-at(x, y)`, `hovered-link` | Link target at a local point or under the pointer. Both use an empty string outside a link. |
+| `StyledText`, `TextArea`, `TextEdit` | `link-at(x, y)`, `hovered-link` | Link target at a local point or under the pointer. Both use an empty string outside a link. |
+| Same three controls | `selection-bold`, `selection-italic`, `selection-underline`, `selection-strikethrough`, `selection-monospace` | Read-only `CheckState` for each explicit mark on the committed selection or at the insertion caret |
 
 Editors here are `TextArea`, `TextEdit`, `TextInput`, `LineEdit`, `SearchField` and an editable `ComboBox`. Before a frame is available, hidden controls and inactive combo editors return empty text, zero metrics and invalid bounds. Convert window points to control coordinates first. A scrolled position can be outside the viewport. An input method can place its caret inside the marked text even though no committed offset exists there.
 
@@ -253,11 +254,36 @@ Password queries never return raw text, styled ranges or marked text. `display-t
 Editors draw the insertion caret in `cursor-color` when supplied, falling back to the focus color. Set `cursor-visible: false` to draw your own caret using `cursor-rectangle`. The binding controls painting only. Focus, selection, the marked underline, native candidate anchor and text commands continue to work.
 
 ### Links and selection
-Use `[label](target)` in Markdown to create a link. Set `link-color` to style it. A click or keyboard activation with Enter emits `link-activated(target)`. The application decides how to handle that target.
+Use `[label](target)` in Markdown to create a link. Set `link-color` to style it. A run's explicit foreground color takes priority. The application decides how to handle `link-activated(target)`. A short click activates a link in a rich multiline editor or in `StyledText`. Enter also activates a keyboard-focused link in `StyledText`. In an editor the insertion caret keeps keyboard focus.
+
+```xr
+export component LinkedNote inherits Window {
+    in property <string> markup: "Visit the [**river** trail](#river)";
+    private property <styled-text> formatted <- Strings.from-markdown(root.markup);
+    out property <string> destination: "";
+    out property <CheckState> bold-state <- body.selection-bold;
+    out property <string> selection-html <- Strings.to-html(
+        body.get-formatted-text(body.selection-start-offset, body.selection-end-offset));
+    body := TextArea {
+        text <- Strings.plain-text(root.formatted);
+        styled-content <- root.formatted;
+        read-only: true;
+        copy-with-formatting: true;
+        link-color: #006a53;
+        link-activated(href) => { root.destination = href; }
+    }
+}
+```
+
+The editor uses the same wrapped glyphs for hit testing and paint. Pass local coordinates to `link-at` without subtracting padding or adding scroll. A drag selects text. Changing the text, link or document revision between press and release invalidates the press. Editors suspend link targeting during IME composition and whenever `styled-content` no longer matches `text`. This prevents a late highlighter or a transient replacement from activating a stale destination. The desktop accessibility projection exposes visible links as individual actions.
+
+Formatting observations report `CheckState.checked` when all selected characters carry an explicit mark and `CheckState.partially-checked` for a mix. Other selections report `CheckState.unchecked`. Line breaks alone carry no marks. A caret reads the typing style to its left, or the style on its right at the start of a paragraph. Readback ignores link decoration, the control's base font and provisional IME text. Use `persistent-selection` when moving focus to a toolbar. For writes, the [Draft example](../examples/document-editor/README.md) uses `RichDocument` to preserve one undo history.
+
+Copy and cut send plain text by default. Set `copy-with-formatting: true` to add a `text/html` representation on desktop and in the main-thread browser host. A destination can choose either representation. The plain representation contains the visible selection. The optional HTML can include its link destinations. Passwords, active composition and stale style ranges never produce a formatted copy. Paste continues to read plain text. See [host behavior](desktop.md#formatted-clipboard-output) and [comparison cases](testing/rich-text.md).
 
 Use `link-hovered(href)` to show a destination without opening it. It fires when the target changes and receives an empty string on leave. A direct transition from one link to the next delivers the next target once. The pointer respects clipping, disabled items and overlapping controls. A geometric `link-at` query is independent of pointer ownership. Anonymous `StyledText` items inside `for` templates can handle both events using their row record. A stale activation is discarded if the row disappears or its link changes.
 
-Set `selectable: true` to enable dragging, word selection by double-click and plain text copying. A short click activates a link. Dragging from the link selects text. Read `selected-text` or call `select-all()`, `select-word()`, `set-selection-offsets(anchor, focus)`, `clear-selection()` and `copy()`. A full selection includes content hidden by elision.
+In `StyledText`, set `selectable: true` to enable dragging, word selection by double-click and copying. A short click activates a link. Dragging from the link selects text. Read `selected-text` or call `select-all()`, `select-word()`, `set-selection-offsets(anchor, focus)`, `clear-selection()` and `copy()`. A full selection includes content hidden by elision.
 
 An example of Android inventory **Open bulletin** shows light-touch links, long word selections, copying of pure text from the edit menu, and post-cut link hits. The device returns to a target `//examples/android:bulletin_ui_test`. [Android Example](../examples/android/guide.md#rich-text-touch-input)
 

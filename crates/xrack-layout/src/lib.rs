@@ -346,6 +346,7 @@ impl PaintPath {
 #[derive(Clone, Debug, Default)]
 struct LayoutDetails {
     texture_only: bool,
+    editor_links: Option<Rc<text::editor_links::EditorLinks>>,
     baseline_offset: f32,
     content_bounds: Option<Rect>,
     list_section_headers: Option<Box<[ListSectionHeader]>>,
@@ -388,6 +389,7 @@ impl LayoutDetails {
         }
         compare!(
             texture_only,
+            editor_links,
             baseline_offset,
             content_bounds,
             list_section_headers,
@@ -3859,6 +3861,16 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             layout_direction: self.layout_direction.unwrap_or_default(),
             direction_override: self.layout_direction,
             details: LayoutDetails {
+                editor_links: if visible {
+                    text::editor_links::EditorLinks::prepare(
+                        node,
+                        bounds,
+                        self.layout_direction,
+                        self.text,
+                    )
+                } else {
+                    None
+                },
                 content_bounds: scroll_area.or_else(|| {
                     page.filter(|_| node.application_window)
                         .map(|page| page.body)

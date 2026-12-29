@@ -368,6 +368,8 @@ fn text_view_reads_and_point_queries_complete_only_on_compatible_items() {
         ("LineEdit", "position-a", "position-at"),
         ("ComboBox", "position-to-", "position-to-rectangle"),
         ("StyledText", "link-a", "link-at"),
+        ("TextArea", "link-a", "link-at"),
+        ("TextEdit", "hovered-", "hovered-link"),
         ("StyledText", "hovered-", "hovered-link"),
         ("Label", "line-co", "line-count"),
         ("Text", "trun", "truncated"),
@@ -413,7 +415,9 @@ fn text_view_reads_and_point_queries_complete_only_on_compatible_items() {
     for invalid in [
         valid.replace("f.text-length", "1px"),
         valid.replace("text:", "display-text:"),
-        valid.replace("f.get-text(0, f.cursor-offset)", "f.link-at(0px, 1px)"),
+        valid
+            .replace("f.get-text(0, f.cursor-offset)", "f.link-at(0px, 1px)")
+            .replace("TextArea", "LineEdit"),
     ] {
         assert!(
             !analysis::analyze(URI, &invalid, None)
@@ -611,8 +615,62 @@ fn text_view_accessible_labels_complete_only_stable_static_text_targets() {
 }
 
 #[test]
+fn rich_text_marks_and_clipboard_are_scoped_to_rich_surfaces() {
+    for kind in [
+        "TextArea",
+        "TextEdit",
+        "StyledText",
+        "TextInput",
+        "LineEdit",
+        "Label",
+        "SearchField",
+    ] {
+        let supported = matches!(kind, "TextArea" | "TextEdit" | "StyledText");
+        let bindings = complete_at(&format!("component Demo inherits Window {{ {kind} {{ |"));
+        for (name, ty) in [
+            ("copy-with-formatting", "bool"),
+            ("link-color", "color"),
+            ("link-activated", "event handler (string)"),
+            ("link-hovered", "event handler (string)"),
+        ] {
+            assert_eq!(
+                bindings
+                    .iter()
+                    .any(|i| i["label"] == name && i["detail"] == ty),
+                supported,
+                "{kind}.{name}"
+            );
+        }
+        let reads = complete_at(&format!(
+            "component Demo inherits Window {{ field := {kind} {{}} out property <CheckState> mark <- field.|"
+        ));
+        for name in [
+            "selection-bold",
+            "selection-italic",
+            "selection-underline",
+            "selection-strikethrough",
+            "selection-monospace",
+        ] {
+            assert_eq!(
+                reads.iter().any(|i| i["label"] == name
+                    && i["detail"]
+                        .as_str()
+                        .is_some_and(|ty| ty.eq_ignore_ascii_case("read-only CheckState"))),
+                supported,
+                "{kind}.{name}"
+            );
+            assert!(
+                !bindings.iter().any(|i| i["label"] == name),
+                "{kind}.{name}"
+            );
+        }
+    }
+}
+
+#[test]
 fn text_view_live_markup_has_typed_signatures_and_diagnostics() {
     for (member, signature) in [
+        ("to-html", "Strings.to-html(value: styled-text) -> string"),
         (
             "from-html",
             "Strings.from-html(text: string) -> styled-text",

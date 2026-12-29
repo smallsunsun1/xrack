@@ -621,6 +621,56 @@ fn tumbler_frame_tracks_visible_labels_only() {
 }
 
 #[test]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn rich_text_clipboard_requests_include_a_plain_alternative_only_when_allowed() {
+    use xrack_runtime::StyledText;
+    for kind in ["TextEdit", "TextArea", "StyledText"] {
+        let mut field = Node::new(kind, None);
+        let doc = StyledText::from_markdown("[**North**](#n) route").unwrap();
+        if kind == "StyledText" {
+            field.set_property("selectable", true.into());
+            field.set_property("text", doc.clone().into());
+        } else {
+            field.set_property("text", doc.text().to_owned().into());
+            field.set_property("styled-content", doc.clone().into());
+        }
+        let mut input = Interaction::default();
+        input.focused = Some(Target::from_node(vec![], &field, true, None));
+        input.sync_editor(&field);
+        input
+            .editor
+            .as_mut()
+            .unwrap()
+            .apply(doc.text(), EditAction::SelectAll);
+        assert!(
+            matches!(clipboard::edit_request(&input,&field,&ClipboardShortcut::Copy),Some((clipboard::Operation::Write(plain),_)) if plain==doc.text())
+        );
+        field.set_property("copy-with-formatting", true.into());
+        let (clipboard::Operation::WriteHtml { plain, html }, _) =
+            clipboard::edit_request(&input, &field, &ClipboardShortcut::Copy).unwrap()
+        else {
+            panic!("missing formatted copy for {kind}")
+        };
+        assert_eq!(plain, doc.text());
+        assert_eq!(StyledText::from_html(&html).unwrap(), doc);
+        if kind == "StyledText" {
+            assert!(clipboard::edit_request(&input, &field, &ClipboardShortcut::Cut).is_none());
+        } else {
+            assert!(matches!(
+                clipboard::edit_request(&input, &field, &ClipboardShortcut::Cut),
+                Some((clipboard::Operation::WriteHtml { .. }, _))
+            ));
+            field.set_property("read-only", true.into());
+            assert!(clipboard::edit_request(&input, &field, &ClipboardShortcut::Cut).is_none());
+            assert!(matches!(
+                clipboard::edit_request(&input, &field, &ClipboardShortcut::Copy),
+                Some((clipboard::Operation::WriteHtml { .. }, _))
+            ));
+        }
+    }
+}
+
+#[test]
 fn password_clipboard_allows_paste_and_rejects_copy_and_cut_even_when_revealed() {
     use xrack_runtime::InputType;
 
@@ -640,7 +690,9 @@ fn password_clipboard_allows_paste_and_rejects_copy_and_cut_even_when_revealed()
     field
         .properties
         .insert("input-type", InputType::Password.into());
+    field.set_property("copy-with-formatting", true.into());
     assert!(!normal.is_current(&input, &field));
+    assert!(normal.selection_html(&field).is_none());
     for revealed in [false, true] {
         field.properties.insert("password-visible", revealed.into());
         assert!(clipboard::edit_request(&input, &field, &ClipboardShortcut::Copy).is_none());

@@ -363,12 +363,18 @@ LogicalResult GameActionReadOp::verify() {
   return success();
 }
 
+static bool selectionFormatting(llvm::StringRef name) {
+  return name == "selection-bold" || name == "selection-italic" ||
+         name == "selection-underline" || name == "selection-strikethrough" ||
+         name == "selection-monospace";
+}
+
 bool verification::supportsTextQuery(ItemKind kind, llvm::StringRef name) {
   bool editor = isTextEditor(kind);
   bool styled = kind == ItemKind::StyledText;
   bool label = kind == ItemKind::Text || kind == ItemKind::Label;
-  if (name == "link-at" || name == "hovered-link")
-    return styled;
+  if (name == "link-at" || name == "hovered-link" || selectionFormatting(name))
+    return styled || kind == ItemKind::TextArea || kind == ItemKind::TextEdit;
   if (name == "truncated")
     return styled || label;
   if (name == "preedit-text" || name == "display-text")
@@ -394,6 +400,7 @@ LogicalResult TextQueryOp::verify() {
         ((name == "display-text" || name == "preedit-text" || name == "hovered-link") &&
          isa<StringType>(type)) ||
         (name == "cursor-rectangle" && isa<Bounds2DType>(type)) ||
+        (selectionFormatting(name) && isa<CheckStateType>(type)) ||
         (name == "truncated" && isa<BoolType>(type)))
       return success();
   } else if (inputs.size() == 1 && name == "position-to-rectangle" &&

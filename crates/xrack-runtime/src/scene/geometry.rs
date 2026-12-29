@@ -347,7 +347,7 @@ impl GeometryHandle {
         }))
     }
 
-    pub fn with_text_view(self, needs: u8) -> Self {
+    pub fn with_text_view(self, needs: crate::text_query::Requirements) -> Self {
         self.0
             .text
             .get_or_init(|| Box::new(crate::TextView::new(needs)));
@@ -361,7 +361,7 @@ impl GeometryHandle {
     pub fn text_view(&self) -> &crate::TextView {
         self.0
             .text
-            .get_or_init(|| Box::new(crate::TextView::new(u8::MAX)))
+            .get_or_init(|| Box::new(crate::TextView::new(crate::text_query::Requirements::MAX)))
     }
 
     pub fn with_scene_texture_size(self) -> Self {

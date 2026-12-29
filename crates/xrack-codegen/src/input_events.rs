@@ -120,9 +120,23 @@ impl<'a> Generator<'a> {
             routed_input: true,
             ..TableProjection::new(context)
         };
+        let editor = matches!(
+            element.require_item_kind()?,
+            ItemKind::TextArea | ItemKind::TextEdit
+        );
+        let live_editor = if editor {
+            let value = self.control_value(element, "text", Type::String)?;
+            let revision =
+                self.row_binding_or(element, "document-revision", quote!(0_i64), &projection)?;
+            quote!(
+                if !node.matches_editor_link_source(&(#value), #revision) { return false; }
+            )
+        } else {
+            TokenStream::new()
+        };
         let text = self.row_binding_or(
             element,
-            "text",
+            if editor { "styled-content" } else { "text" },
             quote!(::xrack_runtime::StyledText::default()),
             &projection,
         )?;
@@ -150,6 +164,7 @@ impl<'a> Generator<'a> {
                 ::xrack_runtime::ControlAction::HoverTextLink(i) => (i,true),
                 _ => return false,
             };
+            #live_editor
             let Some(__xr_href) = node.prepare_text_link(index, input, || #text) else {
                 return false;
             };

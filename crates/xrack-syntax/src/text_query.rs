@@ -5,16 +5,21 @@ use crate::{
 };
 
 /// Only collect the information a component actually uses.
-pub const SOURCE: u8 = 1;
-pub const DISPLAY: u8 = 2;
-pub const MEASURE: u8 = 4;
-pub const POSITIONS: u8 = 8;
-pub const CURSOR: u8 = 16;
-pub const LINKS: u8 = 32;
-pub const PREEDIT: u8 = 64;
-pub const LENGTH: u8 = 128;
+pub type Requirements = u16;
 
-pub fn requirements(name: &str) -> Option<u8> {
+pub const SOURCE: Requirements = 1;
+pub const DISPLAY: Requirements = 2;
+pub const MEASURE: Requirements = 4;
+pub const POSITIONS: Requirements = 8;
+pub const CURSOR: Requirements = 16;
+pub const LINKS: Requirements = 32;
+pub const PREEDIT: Requirements = 64;
+pub const LENGTH: Requirements = 128;
+
+pub const HOVER: Requirements = 256;
+pub const FORMATTING: Requirements = 512;
+
+pub fn requirements(name: &str) -> Option<Requirements> {
     Some(match name {
         "get-text" | "get-formatted-text" | "is-right-to-left" => SOURCE,
         "text-length" => LENGTH,
@@ -23,7 +28,13 @@ pub fn requirements(name: &str) -> Option<u8> {
         "content-width" | "content-height" | "line-count" | "truncated" => MEASURE,
         "cursor-rectangle" => CURSOR,
         "position-at" | "position-to-rectangle" => POSITIONS,
-        "hovered-link" | "link-at" => LINKS,
+        "hovered-link" => HOVER,
+        "link-at" => LINKS,
+        "selection-bold"
+        | "selection-italic"
+        | "selection-underline"
+        | "selection-strikethrough"
+        | "selection-monospace" => FORMATTING,
         _ => return None,
     })
 }
@@ -108,7 +119,7 @@ pub const LINK_AT: Method = Method {
 };
 
 pub fn method(kind: ItemKind, name: &str) -> Option<&'static Method> {
-    if kind == ItemKind::StyledText && name == LINK_AT.signature.name {
+    if name == LINK_AT.signature.name && kind.declaration().property("hovered-link").is_some() {
         return Some(&LINK_AT);
     }
     if !item_text_selection_kind(kind) {

@@ -121,6 +121,7 @@ struct Import {
 struct Frame {
     name: String,
     style: TextStyle,
+    preserve_spaces: bool,
     depth: usize,
 }
 
@@ -255,7 +256,7 @@ impl Import {
         {
             return;
         }
-        if self.tags.iter().any(|f| f.name == "pre") {
+        if self.tags.last().is_some_and(|f| f.preserve_spaces) {
             self.text.append(value, self.text.style);
             return;
         }
@@ -318,6 +319,8 @@ impl Import {
             self.space();
         }
         let previous = self.text.style;
+        let mut preserve_spaces =
+            name == "pre" || self.tags.last().is_some_and(|f| f.preserve_spaces);
         match name {
             "html" | "head" | "body" | "title" | "p" | "div" | "article" | "section" | "main"
             | "figure" | "figcaption" | "blockquote" => {}
@@ -328,7 +331,7 @@ impl Import {
             "code" | "kbd" | "pre" => self.text.style.monospace = true,
             "span" => {
                 if let Some(css) = attr(&tag, b"style")? {
-                    inline_style(&mut self.text.style, css)?;
+                    inline_style(&mut self.text.style, css, &mut preserve_spaces)?;
                 }
             }
             "a" => {
@@ -364,6 +367,7 @@ impl Import {
         self.tags.push(Frame {
             name: name.to_owned(),
             style: previous,
+            preserve_spaces,
             depth: self.text.stack.len(),
         });
         if tag.self_closing {
@@ -395,7 +399,7 @@ impl Import {
 }
 
 // This allowlist maps author formatting to TextStyle. It never evaluates CSS.
-fn inline_style(style: &mut TextStyle, input: &str) -> Result<()> {
+fn inline_style(style: &mut TextStyle, input: &str, preserve_spaces: &mut bool) -> Result<()> {
     for declaration in input.split(';').map(str::trim).filter(|s| !s.is_empty()) {
         let (name, value) = declaration
             .split_once(':')
@@ -414,6 +418,7 @@ fn inline_style(style: &mut TextStyle, input: &str) -> Result<()> {
             ("font-weight", "bold" | "700") => style.bold = true,
             ("font-style", "italic") => style.italic = true,
             ("font-family", "monospace") => style.monospace = true,
+            ("white-space", "pre-wrap" | "pre") => *preserve_spaces = true,
             ("text-decoration", v) if !v.is_empty() => {
                 for flag in v.split_ascii_whitespace() {
                     match flag {

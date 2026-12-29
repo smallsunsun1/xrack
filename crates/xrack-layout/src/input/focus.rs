@@ -1,5 +1,19 @@
 use super::*;
 
+impl Target {
+    // Pointer and accessibility actions retain an exact link identity.
+    // Editing, selection, and IME sessions belong to the editor itself.
+    fn focus_owner(mut self) -> Self {
+        if matches!(
+            self.source_kind,
+            Some(ItemKind::TextEdit | ItemKind::TextArea)
+        ) {
+            self.text_link = None;
+        }
+        self
+    }
+}
+
 impl Interaction {
     pub(super) fn set_focus(&mut self, focus: Option<Target>) {
         self.set_focus_with_reason(focus, xrack_runtime::FocusReason::KeyboardNavigation);
@@ -15,6 +29,7 @@ impl Interaction {
         focus: Option<Target>,
         reason: xrack_runtime::FocusReason,
     ) {
+        let focus = focus.map(Target::focus_owner);
         // Switching input modality on the same control must not reset its
         // selection, draft or popup, or emit a second focus-gained event.
         if self.focused == focus
@@ -533,7 +548,7 @@ impl Interaction {
             target.clone(),
             xrack_runtime::FocusReason::PointerClick,
         );
-        self.focused.as_ref() == Some(&target)
+        self.focused.as_ref() == Some(&target.focus_owner())
     }
 
     pub(super) fn focus_target_with_reason(

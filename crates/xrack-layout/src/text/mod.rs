@@ -1,3 +1,4 @@
+pub(crate) mod editor_links;
 pub(crate) mod font_scale;
 pub(crate) mod label;
 pub(crate) mod observation;

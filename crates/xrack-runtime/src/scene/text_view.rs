@@ -1,6 +1,6 @@
 //! Reactive text observations belong to a mounted control, never to a
 //! renderer or an IME. Native and interpreted components share this state.
-use crate::{Bounds2D, Length, Property, StyledText, text_query};
+use crate::{Bounds2D, CheckState, Length, Property, SelectionAttribute, StyledText, text_query};
 use std::{any::Any, rc::Rc};
 use unicode_bidi::{BidiClass, bidi_class};
 
@@ -25,9 +25,48 @@ pub struct TextViewLink {
     pub href: Rc<str>,
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+struct SelectionMarks {
+    bold: CheckState,
+    italic: CheckState,
+    underline: CheckState,
+    strikethrough: CheckState,
+    monospace: CheckState,
+}
+
+impl SelectionMarks {
+    fn read(document: &StyledText, range: std::ops::Range<usize>) -> Self {
+        let mut marks = [SelectionAttribute::Empty; 5];
+        document.visit_selected_styles(range, |style| {
+            let flags = [
+                style.bold,
+                style.italic,
+                style.underline,
+                style.strikethrough,
+                style.monospace,
+            ];
+            for (mark, flag) in marks.iter_mut().zip(flags) {
+                mark.include(flag);
+            }
+        });
+        let [bold, italic, underline, strikethrough, monospace] = marks.map(|mark| match mark {
+            SelectionAttribute::Empty => CheckState::Unchecked,
+            SelectionAttribute::Uniform(value) => value.into(),
+            SelectionAttribute::Mixed => CheckState::PartiallyChecked,
+        });
+        Self {
+            bold,
+            italic,
+            underline,
+            strikethrough,
+            monospace,
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct TextView {
-    needs: u8,
+    needs: text_query::Requirements,
     bytes: Property<i64>,
     committed: Property<StyledText>,
     display: Property<Rc<str>>,
@@ -37,6 +76,7 @@ pub struct TextView {
     map: Property<Option<Rc<dyn TextPositionMap>>>,
     links: Property<Rc<[TextViewLink]>>,
     hovered: Property<Rc<str>>,
+    marks: Property<SelectionMarks>,
 }
 
 fn update(value: &Property<Rc<str>>, text: &str) {
@@ -46,14 +86,14 @@ fn update(value: &Property<Rc<str>>, text: &str) {
 }
 
 impl TextView {
-    pub(crate) fn new(needs: u8) -> Self {
+    pub(crate) fn new(needs: text_query::Requirements) -> Self {
         Self {
             needs,
             ..Default::default()
         }
     }
 
-    pub fn observes(&self, mask: u8) -> bool {
+    pub fn observes(&self, mask: text_query::Requirements) -> bool {
         self.needs & mask != 0
     }
 
@@ -119,7 +159,17 @@ impl TextView {
     }
 
     pub fn publish_hovered_link(&self, href: &str) {
-        update(&self.hovered, href);
+        if self.observes(text_query::HOVER) {
+            update(&self.hovered, href);
+        }
+    }
+
+    pub fn publish_formatting(&self, selection: Option<(&StyledText, std::ops::Range<usize>)>) {
+        self.marks.set_if_changed(
+            selection.map_or_else(SelectionMarks::default, |(doc, range)| {
+                SelectionMarks::read(doc, range)
+            }),
+        );
     }
 
     pub fn clear(&self) {
@@ -129,8 +179,27 @@ impl TextView {
         self.clear_map();
         if self.observes(text_query::LINKS) {
             self.publish_links(Vec::new());
-            self.publish_hovered_link("");
         }
+        self.publish_hovered_link("");
+        if self.observes(text_query::FORMATTING) {
+            self.publish_formatting(None);
+        }
+    }
+
+    pub fn selection_bold(&self) -> CheckState {
+        self.marks.get(Default::default).bold
+    }
+    pub fn selection_italic(&self) -> CheckState {
+        self.marks.get(Default::default).italic
+    }
+    pub fn selection_underline(&self) -> CheckState {
+        self.marks.get(Default::default).underline
+    }
+    pub fn selection_strikethrough(&self) -> CheckState {
+        self.marks.get(Default::default).strikethrough
+    }
+    pub fn selection_monospace(&self) -> CheckState {
+        self.marks.get(Default::default).monospace
     }
 
     pub fn text_length(&self) -> i64 {

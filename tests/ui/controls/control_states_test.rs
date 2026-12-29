@@ -1,6 +1,7 @@
 #![cfg(test)]
 
 mod batch_cells;
+mod editor_links;
 mod text_surface;
 
 use control_states_ui::{EditingStates, InteractionStates};

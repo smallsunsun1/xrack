@@ -17,6 +17,11 @@ use xrack_runtime::{Node, TextCommand};
 pub(crate) enum Operation {
     Read,
     Write(String),
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    WriteHtml {
+        plain: String,
+        html: String,
+    },
 }
 
 pub(crate) enum ClipboardValue {
@@ -97,6 +102,10 @@ fn perform(
             Err(error) => Err(error),
         },
         Operation::Write(text) => clipboard.set_text(text).map(|()| ClipboardValue::Written),
+        Operation::WriteHtml { plain, html } => clipboard
+            .set_html(html.as_str(), Some(plain.as_str()))
+            .or_else(|_| clipboard.set_text(plain))
+            .map(|()| ClipboardValue::Written),
     }
 }
 
@@ -318,7 +327,12 @@ pub(super) fn edit_request(
     let operation = if command == TextCommand::Paste {
         Operation::Read
     } else {
-        Operation::Write(context.selection().to_owned())
+        let plain = context.selection().to_owned();
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        if let Some(html) = context.selection_html(scene) {
+            return Some((Operation::WriteHtml { plain, html }, context));
+        }
+        Operation::Write(plain)
     };
     Some((operation, context))
 }

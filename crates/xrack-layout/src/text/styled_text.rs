@@ -997,6 +997,8 @@ pub struct StyledGlyphRun {
     pub font: Arc<StyledGlyphFont>,
     pub font_size: f32,
     pub baseline: f32,
+    /// Synthetic slant requested by the shaper, in canvas radians.
+    pub shear_angle: f32,
     pub ink: Option<[f32; 2]>,
     pub variations: Box<[i16]>,
     pub glyphs: Box<[StyledGlyph]>,

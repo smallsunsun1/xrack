@@ -292,13 +292,11 @@ builtin_item!(
 
 builtin_item!(
     STYLED_TEXT => StyledText,
-    [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT, SELECTION, WRAP, TEXT_METRICS],
+    [ANCHORS, TRANSFORM, GEOMETRY, PLACEMENT, GRID_CELL, ITEM, ACCESSIBILITY, FONT, SELECTION, WRAP, TEXT_METRICS, RICH_TEXT],
     [Focusable, SelectableText],
     properties {
         "accessible-ignored": Bool => Binding affects Accessibility,
         "horizontal-alignment": TextHorizontalAlignment => Binding,
-        "hovered-link": String => ReadOnly,
-        "link-color": Color => Binding affects Paint,
         "max-lines": Int => Binding,
         "overflow": TextOverflow => Binding,
         "selectable": Bool => Binding,

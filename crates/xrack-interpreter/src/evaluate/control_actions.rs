@@ -295,12 +295,12 @@ impl Instance {
             (Behavior::SpinBox | Behavior::DoubleSpinBox, Action::Spin(action)) => {
                 self.spin_action(element, node, action, input)
             }
-            (Behavior::StyledText, Action::ActivateTextLink(index))
+            (Behavior::StyledText | Behavior::MultilineEntry, Action::ActivateTextLink(index))
                 if element.handlers.contains_key("link-activated") =>
             {
                 self.text_link_event(element, node, Some(index), "link-activated", input)
             }
-            (Behavior::StyledText, Action::HoverTextLink(index))
+            (Behavior::StyledText | Behavior::MultilineEntry, Action::HoverTextLink(index))
                 if element.handlers.contains_key("link-hovered") =>
             {
                 self.text_link_event(element, node, index, "link-hovered", input)
@@ -464,13 +464,37 @@ impl Instance {
         event: &str,
         input: InputRoute<'_>,
     ) -> Result<bool> {
+        let property = if node.kind.behavior() == Behavior::MultilineEntry {
+            let Some(Value::String(value)) = self.control_value(element, "text")? else {
+                return Ok(false);
+            };
+            let key = "document-revision";
+            let revision = match element.state_bindings.get(key) {
+                Some(states) => self.input_state_value(states)?,
+                None => None,
+            };
+            let revision = match revision {
+                Some(v) => Some(v),
+                None => self.binding_value(element, key)?,
+            };
+            let revision = match revision {
+                Some(Value::Int(i)) => i,
+                _ => 0,
+            };
+            if !node.matches_editor_link_source(&value, revision) {
+                return Ok(false);
+            }
+            "styled-content"
+        } else {
+            "text"
+        };
         let target = node.try_prepare_text_link(index, input, || {
-            if let Some(cases) = element.state_bindings.get("text")
+            if let Some(cases) = element.state_bindings.get(property)
                 && let Some(Value::StyledText(text)) = self.input_state_value(cases)?
             {
                 return Ok(text);
             }
-            Ok(match self.binding_value(element, "text")? {
+            Ok(match self.binding_value(element, property)? {
                 Some(Value::StyledText(text)) => text,
                 _ => xrack_runtime::StyledText::default(),
             })

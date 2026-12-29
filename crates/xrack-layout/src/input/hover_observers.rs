@@ -110,7 +110,7 @@ impl HoverDelivery {
                         && target
                             .text_link
                             .as_ref()
-                            .is_none_or(|link| node.styled_text("text") != Some(&link.document)))
+                            .is_none_or(|link| node.link_document() != Some(&link.document)))
                 {
                     return false;
                 }

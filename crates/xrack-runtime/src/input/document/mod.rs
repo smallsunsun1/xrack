@@ -3,6 +3,7 @@ use std::{collections::VecDeque, ops::Range};
 use unicode_segmentation::UnicodeSegmentation;
 
 mod editor;
+mod export;
 mod markup;
 mod model;
 mod sections;
@@ -349,22 +350,55 @@ fn typing_attributes(
 ) -> (Option<TextStyle>, Option<&StyledLink>) {
     let replaced = end.filter(|end| *end > at);
     let paragraph_start = at == 0 || text.text().as_bytes().get(at - 1) == Some(&b'\n');
-    let style = text.runs().iter().find_map(|run| {
-        let inside = if paragraph_start || replaced.is_some() {
-            run.start <= at && at < run.end
-        } else {
-            run.start < at && at <= run.end
-        };
-        inside.then_some(run.style)
-    });
-    let link = text.links().iter().find(|link| match replaced {
-        Some(end) => link.start <= at && end <= link.end,
-        None => link.start < at && at < link.end,
-    });
+    let right = paragraph_start || replaced.is_some();
+    let runs = text.runs();
+    let index = runs.partition_point(|run| if right { run.end <= at } else { run.end < at });
+    let style = runs
+        .get(index)
+        .filter(|run| {
+            if right {
+                run.start <= at
+            } else {
+                run.start < at
+            }
+        })
+        .map(|run| run.style);
+    let links = text.links();
+    let link = links
+        .get(links.partition_point(|link| link.end <= at))
+        .filter(|link| match replaced {
+            Some(end) => link.start <= at && end <= link.end,
+            None => link.start < at && at < link.end,
+        });
     (style, link)
 }
 
 impl StyledText {
+    /// Visit only committed characters. Paragraph separators by themselves
+    /// have no marks. A caret inherits the same formatting as IME insertion.
+    pub(crate) fn visit_selected_styles(
+        &self,
+        range: Range<usize>,
+        mut visit: impl FnMut(TextStyle),
+    ) {
+        if self.text().get(range.clone()).is_none() {
+            return;
+        }
+        if range.is_empty() {
+            visit(
+                typing_attributes(self, range.start, None)
+                    .0
+                    .unwrap_or_default(),
+            );
+            return;
+        }
+        for (span, style, _) in self.spans(range) {
+            if self.text()[span].contains(|c| !matches!(c, '\r' | '\n')) {
+                visit(style);
+            }
+        }
+    }
+
     /// Extract a committed range without merging adjacent, distinct links.
     /// The caller has clamped both offsets to grapheme boundaries.
     pub(crate) fn clipped(&self, range: Range<usize>) -> Self {

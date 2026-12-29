@@ -18,10 +18,13 @@ pub(crate) struct StyledEditor<'a> {
 impl StyledEditor<'_> {
     /// Intersect runs and links, including unstyled gaps. For scrolled
     /// documents start directly at the first range that overlaps this line.
-    fn segments(&self, line: Range<usize>) -> impl Iterator<Item = (Range<usize>, TextStyle)> + '_ {
+    fn segments(
+        &self,
+        line: Range<usize>,
+    ) -> impl Iterator<Item = (Range<usize>, TextStyle, bool)> + '_ {
         self.styles.spans(line).map(|(range, mut style, link)| {
             style.underline |= link.is_some();
-            (range, style)
+            (range, style, link.is_some())
         })
     }
 
@@ -33,7 +36,7 @@ impl StyledEditor<'_> {
 
     pub(super) fn advance(&self, line: Range<usize>) -> f32 {
         self.segments(line)
-            .map(|(range, style)| {
+            .map(|(range, style, _)| {
                 self.system.advance_painted(
                     &self.styles.text()[range],
                     &self.paint(style, Color::white()),
@@ -71,7 +74,7 @@ impl StyledEditor<'_> {
     fn fragments(&self, line: &Range<usize>, visual: &VisualTextLine) -> Vec<Fragment> {
         let cells = visual.graphemes();
         let mut result = Vec::new();
-        for (range, style) in self.segments(line.clone()) {
+        for (range, style, link) in self.segments(line.clone()) {
             let mut i = cells.partition_point(|g| g.bytes.end <= range.start - line.start);
             let end = cells.partition_point(|g| g.bytes.start < range.end - line.start);
             while i < end {
@@ -88,6 +91,7 @@ impl StyledEditor<'_> {
                     range: cells[first].bytes.start..last.bytes.end,
                     x: cells[first].leading.min(last.trailing),
                     style,
+                    link,
                 });
             }
         }
@@ -108,7 +112,11 @@ impl StyledEditor<'_> {
                 .color
                 .filter(|_| ink.enabled)
                 .map(crate::color)
-                .unwrap_or(ink.tint);
+                .unwrap_or(if part.link && ink.enabled {
+                    ink.link_tint
+                } else {
+                    ink.tint
+                });
             let paint = self.paint(part.style, tint);
             fill_with_selection(
                 canvas,
@@ -118,15 +126,13 @@ impl StyledEditor<'_> {
                 ink.selected,
                 ink.selection_color,
                 |canvas, paint| {
-                    self.system
-                        .fill_text(
-                            canvas,
-                            ink.origin.x + part.x,
-                            ink.origin.y,
-                            &text[part.range.clone()],
-                            paint,
-                        )
-                        .map(|_| ())
+                    self.system.fill_editor_run(
+                        canvas,
+                        ink.origin.x + part.x,
+                        ink.origin.y,
+                        &text[part.range.clone()],
+                        paint,
+                    )
                 },
             )?;
         }
@@ -138,11 +144,13 @@ struct Fragment {
     range: Range<usize>,
     x: f32,
     style: TextStyle,
+    link: bool,
 }
 pub(crate) struct LineInk<'a> {
     pub clip: Rect,
     pub origin: Point,
     pub tint: Color,
+    pub link_tint: Color,
     pub enabled: bool,
     pub selected: &'a [Range<f32>],
     pub selection_color: Option<Color>,

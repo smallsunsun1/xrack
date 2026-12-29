@@ -562,7 +562,7 @@ struct Generator<'a> {
     scene_view_targets: BTreeSet<&'a str>,
     scene_item_targets: BTreeSet<&'a str>,
     scene_texture_size_targets: BTreeSet<&'a str>,
-    text_view_targets: BTreeMap<&'a str, u8>,
+    text_view_targets: BTreeMap<&'a str, xrack_syntax::text_query::Requirements>,
     spatial_pose_targets: BTreeSet<&'a str>,
     camera_2d_targets: BTreeSet<&'a str>,
     physics_body_targets: BTreeSet<&'a str>,

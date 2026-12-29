@@ -13476,6 +13476,60 @@ fn text_view_accessible_label_requires_a_stable_text_target() {
 }
 
 #[test]
+fn rich_text_links_marks_and_exports_have_verified_types() {
+    let source = r##"export component App inherits Window {
+        out property <string> last: "";
+        body := TextArea {
+            text: "North"; styled-content: @markdown("**[North](#n)**");
+            copy-with-formatting: true; link-color: #00765b;
+            link-activated(href) => {root.last=href;}
+            link-hovered(href) => {root.last=href;}
+        }
+        out property <CheckState> strong <- body.selection-bold;
+        out property <string> url <- body.link-at(1px,2px);
+        out property <string> hover <- body.hovered-link;
+        out property <string> html <- Strings.to-html(body.get-formatted-text(0,5));
+    }"##;
+    for kind in ["TextArea", "TextEdit"] {
+        let code = source.replace("TextArea", kind);
+        if let Err(error) = compile(&code, "rich.xr") {
+            panic!("{error}")
+        }
+        let raw = lower(&code, "rich.xr");
+        for (from, to) in [
+            (r#"value = "selection-bold""#, r#"value = "display-text""#),
+            (r#"value = "hovered-link""#, r#"value = "selection-bold""#),
+            (r#"value = "to-html""#, r#"value = "from-html""#),
+            (
+                r#"name = "copy-with-formatting""#,
+                r#"name = "selection-underline""#,
+            ),
+        ] {
+            let bad = raw.replacen(from, to, 1);
+            assert_ne!(raw, bad);
+            assert!(mlir::process(&bad).is_err(), "{from} -> {to}");
+        }
+    }
+    for (from, to) in [
+        ("copy-with-formatting: true", "copy-with-formatting: 1"),
+        (
+            "copy-with-formatting: true",
+            "selection-italic: CheckState.checked",
+        ),
+        ("link-activated(href)", "link-activated()"),
+        ("body.get-formatted-text", "body.get-text"),
+        ("body.link-at(1px,2px)", "body.link-at(1,2)"),
+        ("<CheckState> strong", "<bool> strong"),
+        ("link-color: #00765b", "link-color: true"),
+    ] {
+        assert!(
+            compile(&source.replace(from, to), "invalid-rich.xr").is_err(),
+            "{to}"
+        );
+    }
+}
+
+#[test]
 fn text_view_queries_check_receiver_arguments_and_result_types_in_mlir() {
     let source = r#"export component Demo inherits Window {
         f := TextArea { text: "北👩‍💻"; }
@@ -13484,6 +13538,8 @@ fn text_view_queries_check_receiver_arguments_and_result_types_in_mlir() {
         out property <bounds2d> caret <- f.cursor-rectangle;
         out property <string> display <- f.display-text;
         out property <string> mark <- f.preedit-text;
+        single := TextInput {}
+        out property <string> typing <- single.preedit-text;
         out property <bool> rtl <- f.is-right-to-left(0, f.text-length);
         out property <length> width-read <- f.content-width;
         out property <int> count <- f.line-count;
@@ -13512,7 +13568,7 @@ fn text_view_queries_check_receiver_arguments_and_result_types_in_mlir() {
         (r#"value = "get-formatted-text""#, r#"value = "get-text""#),
         (r#"value = "from-html""#, r#"value = "plain-text""#),
         (r#"value = "plain-text""#, r#"value = "trim""#),
-        (r#"value = "preedit-text""#, r#"value = "hovered-link""#),
+        (r#"value = "preedit-text""#, r#"value = "link-at""#),
     ] {
         let bad = raw.replacen(from, to, 1);
         assert_ne!(raw, bad);
@@ -13523,7 +13579,8 @@ fn text_view_queries_check_receiver_arguments_and_result_types_in_mlir() {
         ("f.position-to-rectangle(1)", "f.position-to-rectangle(1px)"),
         ("f.display-text", "label.display-text"),
         ("f.line-count", "label.position-at(1px,2px)"),
-        ("t.link-at", "f.link-at"),
+        ("t.link-at", "single.link-at"),
+        ("single.preedit-text", "single.hovered-link"),
         (
             "Strings.from-html(root.sub)",
             "Strings.from-html(root.part)",
