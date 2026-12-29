@@ -243,6 +243,13 @@ export component FormattedEditorDemo inherits Window {
     out property <int> caret <- field.cursor-offset;
     out property <bool> back <- field.can-undo;
     out property <bool> forward <- field.can-redo;
+    out property <CheckState> superscript <- field.selection-superscript;
+    out property <CheckState> subscript <- field.selection-subscript;
+    out property <length> measured-height <- field.content-height;
+    out property <length> measured-width <- field.content-width;
+    out property <bounds2d> cursor-box <- field.cursor-rectangle;
+    out property <bounds2d> last-box <- field.position-to-rectangle(field.text-length);
+    out property <CheckState> mirror-script <- mirror.selection-superscript;
     out property <CheckState> weight <- field.selection-bold;
     out property <CheckState> slant <- field.selection-italic;
     out property <styled-text> slice <- field.get-formatted-text(field.selection-start-offset,field.selection-end-offset);
@@ -256,6 +263,12 @@ export component FormattedEditorDemo inherits Window {
     public function reset-color() { field.reset-text-color(); }
     public function highlight() { field.set-text-background(#ffeb9d); }
     public function reset-highlight() { field.reset-text-background(); }
+    public function raise-text() { field.toggle-superscript(); }
+    public function lower-text() { field.toggle-subscript(); }
+    public function set-size(size: length) { field.set-font-size(size); }
+    public function set-family(name: string) { field.set-font-family(name); }
+    public function reset-family() { field.reset-font-family(); }
+    public function reset-size() { field.reset-font-size(); }
     public function plain() { field.clear-formatting(); }
     public function insert-fragment(value:styled-text) { field.insert-formatted-text(value); }
     public function append-word() { field.append-text("!"); }
@@ -288,7 +301,7 @@ export component FormattedEditorDemo inherits Window {
     }
     mirror := StyledText {
         x: 122px; y: 190px; width: 260px; height: 48px;
-        font-size: 16px; text <- root.note;
+        font-size: 16px; text <- root.note; selectable:true;
     }
 }
 

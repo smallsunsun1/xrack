@@ -366,7 +366,8 @@ LogicalResult GameActionReadOp::verify() {
 static bool selectionFormatting(llvm::StringRef name) {
   return name == "selection-bold" || name == "selection-italic" ||
          name == "selection-underline" || name == "selection-strikethrough" ||
-         name == "selection-monospace";
+         name == "selection-monospace" || name == "selection-superscript" ||
+         name == "selection-subscript";
 }
 
 bool verification::supportsTextQuery(ItemKind kind, llvm::StringRef name) {

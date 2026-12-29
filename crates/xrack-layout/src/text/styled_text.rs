@@ -149,6 +149,7 @@ impl LineBidi<'_> {
 
 /// Source-order spans and byte-page lookups shared by every width of a document.
 struct PreparedSpans {
+    document: StyledText,
     styles: Vec<StyleSpan>,
     advances: Option<Vec<Cell<[f32; 2]>>>,
     level_ends: Vec<u32>,
@@ -158,7 +159,9 @@ struct PreparedSpans {
 
 struct StyleSpan {
     end: u32,
-    style: TextStyle,
+    // A zero index is the inherited style. All other entries refer to
+    // immutable runs in the retained document, even across link splits.
+    style: u32,
     link: u32,
 }
 
@@ -186,7 +189,7 @@ impl PreparedSpans {
             if styles.len() <= max_styles {
                 styles.push(StyleSpan {
                     end: range.end as u32,
-                    style,
+                    style: style.map_or(0, |run| run as u32 + 1),
                     link: link.map_or(0, |link| link as u32 + 1),
                 });
             }
@@ -247,6 +250,7 @@ impl PreparedSpans {
             });
         }
         Some(Self {
+            document: document.clone(),
             styles,
             advances: None,
             level_ends,
@@ -279,6 +283,11 @@ impl PreparedSpans {
         self.level_ends[self.level_run(start)] as usize
     }
 
+    fn style_of(&self, span: &StyleSpan) -> Option<&TextStyle> {
+        let index = span.style.checked_sub(1)? as usize;
+        Some(&self.document.runs()[index].style)
+    }
+
     fn visit_styles(
         &self,
         range: Range<usize>,
@@ -293,7 +302,7 @@ impl PreparedSpans {
             }
             visit(
                 start..end,
-                span.style,
+                self.style_of(span).cloned().unwrap_or_default(),
                 span.link.checked_sub(1).map(|link| link as usize),
             );
             if end == range.end {
@@ -335,7 +344,7 @@ impl PreparedSpans {
             let (start, end) = (range.start, range.end);
             self.styles[self.first_style(start)..]
                 .iter()
-                .map(move |span| ((span.end as usize).min(end) - start, span.style))
+                .map(move |span| ((span.end as usize).min(end) - start, self.style_of(span)))
         };
         for ((left_end, left_style), (right_end, right_style)) in styles(left).zip(styles(right)) {
             if left_end != right_end || left_style != right_style {
@@ -655,11 +664,33 @@ impl RetainedWidths {
     }
 }
 
+/// The common case keeps only a single optional pointer. Explicit font
+/// overrides share the same immutable data across repeated line placements.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct RunTypography {
+    family: Option<xrack_runtime::FontFamilyName>,
+    size: Option<xrack_runtime::InlineFontSize>,
+    baseline: xrack_runtime::TextBaseline,
+}
+
+impl RunTypography {
+    fn of(style: &TextStyle) -> Option<Arc<Self>> {
+        style.has_typography().then(|| {
+            Arc::new(Self {
+                family: style.font_family.clone(),
+                size: style.font_size,
+                baseline: style.baseline,
+            })
+        })
+    }
+}
+
 struct RetainedFragment {
     range: Range<u32>,
     link: u32,
     color: Color,
     background: Color,
+    typography: Option<Arc<RunTypography>>,
     flags: u8,
     width: f32,
 }
@@ -672,6 +703,7 @@ impl RetainedFragment {
             link: u32::try_from(fragment.link.map_or(0, NonZeroUsize::get)).ok()?,
             color: fragment.color,
             background: fragment.background,
+            typography: fragment.typography.clone(),
             flags: fragment.flags,
             width: fragment.bounds.width,
         })
@@ -683,6 +715,8 @@ impl RetainedFragment {
             link: NonZeroUsize::new(self.link as usize),
             color: self.color,
             background: self.background,
+            typography: self.typography.clone(),
+            line_baseline: None,
             flags: self.flags,
             bounds: Rect::new(x, y, self.width, height),
             visual: None,
@@ -943,6 +977,8 @@ pub struct StyledFragment {
     link: Option<NonZeroUsize>,
     color: Color,
     background: Color,
+    typography: Option<Arc<RunTypography>>,
+    line_baseline: Option<f32>,
     flags: u8,
     pub bounds: Rect,
     visual: Option<Arc<VisualTextLine>>,
@@ -1031,6 +1067,8 @@ impl StyledFragment {
             && self.link == other.link
             && self.color == other.color
             && self.background == other.background
+            && self.typography == other.typography
+            && self.line_baseline == other.line_baseline
             && self.flags == other.flags
             && (self
                 .visual
@@ -1058,6 +1096,8 @@ impl StyledFragment {
             link: link.and_then(|index| NonZeroUsize::new(index + 1)),
             color: style.color.unwrap_or_default(),
             background: style.background.unwrap_or_default(),
+            typography: RunTypography::of(&style),
+            line_baseline: None,
             flags: (u8::from(style.bold) * Self::BOLD)
                 | (u8::from(style.italic) * Self::ITALIC)
                 | (u8::from(style.monospace) * Self::MONOSPACE)
@@ -1126,6 +1166,12 @@ impl StyledFragment {
         (self.source_range(), self.rtl_mark())
     }
 
+    /// Baseline relative to the top of this line before script offsets.
+    #[doc(hidden)]
+    pub fn line_baseline(&self) -> Option<f32> {
+        self.line_baseline
+    }
+
     pub fn style(&self) -> TextStyle {
         TextStyle {
             bold: self.flags & Self::BOLD != 0,
@@ -1135,6 +1181,15 @@ impl StyledFragment {
             underline: self.flags & Self::UNDERLINE != 0,
             color: (self.flags & Self::COLOR != 0).then_some(self.color),
             background: (self.flags & Self::BACKGROUND != 0).then_some(self.background),
+            font_family: self
+                .typography
+                .as_ref()
+                .and_then(|font| font.family.clone()),
+            font_size: self.typography.as_ref().and_then(|font| font.size),
+            baseline: self
+                .typography
+                .as_ref()
+                .map_or_else(Default::default, |font| font.baseline),
         }
     }
 
@@ -1364,7 +1419,7 @@ impl StyledTextLayout {
                 let line = lines
                     .entry(style_key)
                     .or_insert_with_key(|(text, style)| {
-                        let line = shape(text, *style);
+                        let line = shape(text, style.clone());
                         if counted.is_none() {
                             let size = line.allocated_bytes();
                             bytes += size;
@@ -1633,7 +1688,96 @@ impl StyledTextLayout {
         font_size: f32,
         advance: impl FnMut(&str, TextStyle) -> f32,
     ) -> Self {
+        if document.has_typography() {
+            let scale = crate::FontScale::default();
+            return Self::with_run_metrics(
+                node,
+                document,
+                available,
+                font_size,
+                advance,
+                |style| {
+                    crate::InlineFontMetrics::resolve(style, font_size, &scale).estimated_line()
+                },
+            );
+        }
         Self::build(node, document, available, font_size, advance, None, None)
+    }
+
+    /// A mixed-size document still uses the regular Unicode line breaking,
+    /// bidi ordering and truncation policy. Both the label and editor use
+    /// the same face measurements to reserve space on either side of a line.
+    #[doc(hidden)]
+    pub fn with_run_metrics(
+        node: &Node,
+        document: &StyledText,
+        available: Size,
+        font_size: f32,
+        mut advance: impl FnMut(&str, TextStyle) -> f32,
+        mut measure: impl FnMut(&TextStyle) -> crate::InlineLineMetrics,
+    ) -> Self {
+        let bidi = StyledBidi::new(document.text());
+        let mut line_bidi = LineBidi::new();
+        let mut pieces = Vec::new();
+        let mut width = |piece: &Piece| {
+            advance(
+                &piece_text(document, &piece.range, piece.rtl_mark),
+                piece.style.clone(),
+            )
+        };
+        let mut heights = Vec::new();
+        let base = measure(&TextStyle::default());
+        let plan = LabelPlan::with_run_heights(
+            node,
+            available,
+            font_size,
+            |range, ellipsis| {
+                if range.is_empty() && !ellipsis {
+                    return 0.;
+                }
+                collect_pieces(
+                    document,
+                    &bidi,
+                    None,
+                    &mut line_bidi,
+                    range,
+                    ellipsis,
+                    &mut pieces,
+                );
+                pieces.iter().map(&mut width).sum()
+            },
+            |range| {
+                let line = crate::InlineLineMetrics::for_range(document, range, base, &mut measure);
+                heights.push(line);
+                line.height()
+            },
+        );
+        let mut fragments = Vec::new();
+        for (line, metrics) in plan.lines.into_iter().zip(heights) {
+            collect_pieces(
+                document,
+                &bidi,
+                None,
+                &mut line_bidi,
+                line.range,
+                line.ellipsis,
+                &mut pieces,
+            );
+            let mut x = line.origin.x;
+            for piece in pieces.drain(..) {
+                let span = width(&piece);
+                let bounds = Rect::new(x, line.origin.y, span, metrics.height());
+                let mut fragment = StyledFragment::from_piece(piece, bounds);
+                fragment.line_baseline = Some(metrics.above);
+                fragments.push(fragment);
+                x += span;
+            }
+        }
+        Self {
+            size: plan.size,
+            metrics: plan.metrics,
+            fragments: fragments.into(),
+        }
     }
 
     #[doc(hidden)]
@@ -1798,7 +1942,7 @@ impl StyledTextLayout {
             let mut measure = || {
                 advance(
                     &piece_text(document, &piece.range, piece.rtl_mark),
-                    piece.style,
+                    piece.style.clone(),
                 )
             };
             if let Some(((spans, cache), invalidated)) = advance_cache
@@ -1951,7 +2095,7 @@ impl StyledTextLayout {
                         Piece {
                             range: line.range.start..probe.tail.start,
                             rtl_mark: false,
-                            style: leading.style,
+                            style: spans.style_of(leading).cloned().unwrap_or_default(),
                             link: leading.link.checked_sub(1).map(|link| link as usize),
                         },
                         Rect::new(x, line.origin.y, width, font_size * 1.4),
@@ -2058,7 +2202,7 @@ fn replay_line_fragments(
             Piece {
                 range: line.range.start..end,
                 rtl_mark: false,
-                style: leading.style,
+                style: spans.style_of(leading).cloned().unwrap_or_default(),
                 link: leading.link.checked_sub(1).map(|link| link as usize),
             },
             bounds,
@@ -2237,7 +2381,7 @@ fn split_run(
     pieces: &mut Vec<Piece>,
 ) {
     let first = pieces.len();
-    let append = |range: Range<usize>, style, link| {
+    let mut append = |range: Range<usize>, style, link| {
         let rtl_mark = rtl && get_base_direction(&document.text()[range.clone()]) != Direction::Rtl;
         pieces.push(Piece {
             range,
@@ -2249,7 +2393,12 @@ fn split_run(
     if let Some(spans) = spans {
         spans.visit_styles(range, append);
     } else {
-        visit_style_spans(document, range, append);
+        visit_style_spans(document, range, |span, index, link| {
+            let style = index
+                .map(|i| document.runs()[i].style.clone())
+                .unwrap_or_default();
+            append(span, style, link)
+        });
     }
     if rtl {
         pieces[first..].reverse();
@@ -2259,7 +2408,7 @@ fn split_run(
 fn visit_style_spans(
     document: &StyledText,
     range: Range<usize>,
-    mut visit: impl FnMut(Range<usize>, TextStyle, Option<usize>),
+    mut visit: impl FnMut(Range<usize>, Option<usize>, Option<usize>),
 ) {
     let mut start = range.start;
     let styles = document.runs();
@@ -2270,9 +2419,9 @@ fn visit_style_spans(
         let style_run = styles.get(style_index);
         let link_run = links.get(link_index);
         let (style, style_end) = match style_run {
-            Some(run) if run.start <= start => (run.style, run.end),
-            Some(run) => (TextStyle::default(), run.start),
-            None => (TextStyle::default(), range.end),
+            Some(run) if run.start <= start => (Some(style_index), run.end),
+            Some(run) => (None, run.start),
+            None => (None, range.end),
         };
         let (link, link_end) = match link_run {
             Some(link) if link.start <= start => (Some(link_index), link.end),
@@ -2304,7 +2453,7 @@ mod tests {
             .map(|index| StyledRun {
                 start: index * 2,
                 end: index * 2 + 1,
-                style,
+                style: style.clone(),
             })
             .collect();
         let links = (0..count)
@@ -2319,7 +2468,7 @@ mod tests {
         let bidi = StyledBidi::new(document.text());
         let prepared = PreparedSpans::new(&document, &bidi).unwrap();
         let last_link = &prepared.styles[prepared.first_style((count - 1) * 2)];
-        assert_eq!(last_link.style, style);
+        assert_eq!(prepared.style_of(last_link), Some(&style));
         assert_eq!(last_link.link as usize, count);
     }
 
@@ -3185,11 +3334,11 @@ mod tests {
         let plain = TextStyle::default();
         let bold = TextStyle {
             bold: true,
-            ..plain
+            ..TextStyle::default()
         };
         let italic = TextStyle {
             italic: true,
-            ..plain
+            ..TextStyle::default()
         };
         let document = StyledText::from_parts(
             "abcdefghij",
@@ -3197,12 +3346,12 @@ mod tests {
                 StyledRun {
                     start: 1,
                     end: 4,
-                    style: bold,
+                    style: bold.clone(),
                 },
                 StyledRun {
                     start: 6,
                     end: 8,
-                    style: italic,
+                    style: italic.clone(),
                 },
             ],
             [(0, 3), (5, 7), (8, 10)]
@@ -3225,11 +3374,11 @@ mod tests {
                 .map(|piece| (piece.range, piece.style, piece.link))
                 .collect::<Vec<_>>(),
             [
-                (2..3, bold, Some(0)),
+                (2..3, bold.clone(), Some(0)),
                 (3..4, bold, None),
-                (4..5, plain, None),
-                (5..6, plain, Some(1)),
-                (6..7, italic, Some(1)),
+                (4..5, plain.clone(), None),
+                (5..6, plain.clone(), Some(1)),
+                (6..7, italic.clone(), Some(1)),
                 (7..8, italic, None),
                 (8..9, plain, Some(2)),
             ]
@@ -3247,13 +3396,14 @@ mod tests {
                 underline: flags & 16 != 0,
                 color: (flags & 32 != 0).then_some(Color(0)),
                 background: (flags & 64 != 0).then_some(Color(0x5cb3caff)),
+                ..Default::default()
             };
             for rtl in [false, true] {
                 let fragment = StyledFragment::from_piece(
                     Piece {
                         range: 10..22,
                         rtl_mark: rtl,
-                        style,
+                        style: style.clone(),
                         link: Some(0),
                     },
                     Rect::default(),

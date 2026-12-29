@@ -91,7 +91,7 @@ impl StyledEditor<'_> {
                     range: cells[first].bytes.start..last.bytes.end,
                     x: cells[first].leading.min(last.trailing),
                     width: (cells[first].leading - last.trailing).abs(),
-                    style,
+                    style: style.clone(),
                     link,
                 });
             }
@@ -118,7 +118,13 @@ impl StyledEditor<'_> {
                 } else {
                     ink.tint
                 });
-            let paint = self.paint(part.style, tint);
+            let mut paint = self.paint(part.style.clone(), tint);
+            let y = if let Some(baseline) = ink.baseline {
+                paint.set_text_baseline(Baseline::Alphabetic);
+                ink.origin.y + baseline + self.system.inline_font(self.node, &part.style).shift
+            } else {
+                ink.origin.y
+            };
             fill_with_selection(
                 canvas,
                 ink.clip,
@@ -130,7 +136,7 @@ impl StyledEditor<'_> {
                     self.system.fill_editor_run(
                         canvas,
                         ink.origin.x + part.x,
-                        ink.origin.y,
+                        y,
                         &text[part.range.clone()],
                         paint,
                     )
@@ -160,6 +166,7 @@ impl Fragment {
 pub(crate) struct LineInk<'a> {
     pub clip: Rect,
     pub origin: Point,
+    pub baseline: Option<f32>,
     pub tint: Color,
     pub link_tint: Color,
     pub enabled: bool,

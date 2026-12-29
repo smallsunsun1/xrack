@@ -277,10 +277,11 @@ impl Instance {
                     .first()
                     .map(|arg| self.evaluate(arg, args))
                     .transpose()?;
-                let request = command
-                    .rich_command(operand)
-                    .ok_or_else(|| evaluation("invalid rich text command arguments"))?;
-                self.focus_handle(target)?.request_rich_text(request);
+                // Operand types have been verified. Out-of-range dynamic sizes
+                // and invalid family names are no-ops in both execution paths.
+                if let Some(request) = command.rich_command(operand) {
+                    self.focus_handle(target)?.request_rich_text(request);
+                }
             }
             Statement::Focus(target, command, operands) => {
                 let (text, offsets) = if command.uses_text_operand() {

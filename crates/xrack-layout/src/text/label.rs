@@ -413,6 +413,19 @@ pub struct PlannedLabelLine {
     pub origin: Point,
 }
 
+struct LineHeights<'a> {
+    nominal: f32,
+    measure: Option<&'a mut dyn FnMut(&Range<usize>) -> f32>,
+}
+impl From<f32> for LineHeights<'_> {
+    fn from(size: f32) -> Self {
+        Self {
+            nominal: size * 1.4,
+            measure: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TitleLayout {
     pub height: f32,
@@ -925,6 +938,27 @@ impl LabelPlan {
         )
     }
 
+    pub(crate) fn with_run_heights(
+        node: &Node,
+        available: Size,
+        size: f32,
+        advance: impl FnMut(Range<usize>, bool) -> f32,
+        mut measure: impl FnMut(&Range<usize>) -> f32,
+    ) -> Self {
+        Self::build_plan(
+            node.text("text").unwrap_or(""),
+            available,
+            LineHeights {
+                nominal: size * 1.4,
+                measure: Some(&mut measure),
+            },
+            LabelStyle::for_node(node, node.layout_direction()),
+            advance,
+            None,
+            None,
+        )
+    }
+
     pub(crate) fn leading_title(
         node: &Node,
         title: &str,
@@ -980,7 +1014,7 @@ impl LabelPlan {
         let plan = Self::build_plan(
             text,
             available,
-            size,
+            size.into(),
             style,
             &mut advance,
             measurements.as_deref_mut(),
@@ -999,7 +1033,15 @@ impl LabelPlan {
             if let Some(lines) = &mut measurements {
                 lines.truncate(measurement_count);
             }
-            return Self::build_plan(text, available, size, style, advance, measurements, None);
+            return Self::build_plan(
+                text,
+                available,
+                size.into(),
+                style,
+                advance,
+                measurements,
+                None,
+            );
         }
         plan
     }
@@ -1007,7 +1049,7 @@ impl LabelPlan {
     fn build_plan(
         text: &str,
         available: Size,
-        size: f32,
+        heights: LineHeights<'_>,
         style: LabelStyle,
         mut advance: impl FnMut(Range<usize>, bool) -> f32,
         mut measurements: Option<&mut Vec<LineMeasurement>>,
@@ -1038,7 +1080,7 @@ impl LabelPlan {
                 minimum: 0.0,
                 maximum: f32::INFINITY,
             });
-        let line_height = size * 1.4;
+        let line_height = heights.nominal;
         let by_height = available.height / line_height;
         let by_height = if elide {
             // The measured height is a rounded product of the line count and height.
@@ -1498,12 +1540,35 @@ impl LabelPlan {
             }
         }
 
+        // The nominal height is a lower bound. After wrapping, a larger
+        // inline face may leave room for fewer lines. Clipping includes
+        // partial lines, while elision needs a complete final line.
+        let mut tops = Vec::new();
+        let mut limit = limit;
+        let mut actual_height = 0.0;
+        if let Some(measure) = heights.measure {
+            for (index, line) in raw.iter().take(limit).enumerate() {
+                let end = actual_height + measure(&line.range).max(line_height);
+                if (elide && end > available.height.next_up())
+                    || (!elide && actual_height >= available.height)
+                {
+                    limit = index;
+                    break;
+                }
+                tops.push(actual_height);
+                actual_height = end;
+            }
+        }
         let truncated = raw.len() > limit;
         raw.truncate(limit);
         let mut shortened = truncated;
         let line_count = raw.len();
         let last = raw.len().saturating_sub(1);
-        let height = raw.len() as f32 * line_height;
+        let height = if tops.is_empty() {
+            raw.len() as f32 * line_height
+        } else {
+            actual_height
+        };
         let free = if available.height.is_finite() {
             (available.height - height).max(0.0)
         } else {
@@ -1586,7 +1651,11 @@ impl LabelPlan {
                         ellipsis,
                         origin: Point {
                             x,
-                            y: top + index as f32 * line_height,
+                            y: top
+                                + tops
+                                    .get(index)
+                                    .copied()
+                                    .unwrap_or(index as f32 * line_height),
                         },
                     }
                 },

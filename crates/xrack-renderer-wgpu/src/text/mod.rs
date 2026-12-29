@@ -2876,7 +2876,14 @@ impl TextSystem {
         (family, weight, italic): (&str, u16, bool),
         style: TextStyle,
     ) -> Option<FontRequest> {
-        let family = if style.monospace { "monospace" } else { family };
+        let family = if style.monospace {
+            "monospace"
+        } else {
+            style
+                .font_family
+                .as_ref()
+                .map_or(family, |family| family.as_str())
+        };
         let weight = self.effective_weight(if style.bold { weight.max(700) } else { weight });
         let italic = italic || style.italic;
         if family.is_empty() && weight == 400 && !italic && !self.font_context().fallback.is_empty()
@@ -2951,6 +2958,24 @@ impl TextSystem {
         self.styled_paint_with_fonts(node, tint, style).paint
     }
 
+    #[doc(hidden)]
+    pub fn inline_font(&self, node: &Node, style: &TextStyle) -> xrack_layout::InlineFontMetrics {
+        xrack_layout::InlineFontMetrics::resolve(style, self.font_size(node), &self.font_scale)
+    }
+
+    pub(crate) fn inline_line(
+        &self,
+        node: &Node,
+        style: &TextStyle,
+    ) -> xrack_layout::InlineLineMetrics {
+        let font = self.inline_font(node, style);
+        let paint = self.paint_styled(node, Color::white(), style.clone());
+        self.context().measure_font(&paint).map_or_else(
+            |_| font.estimated_line(),
+            |metrics| font.line(metrics.ascender(), metrics.descender()),
+        )
+    }
+
     pub(super) fn styled_paint_with_fonts(
         &self,
         node: &Node,
@@ -2958,8 +2983,8 @@ impl TextSystem {
         style: TextStyle,
     ) -> CellPaint {
         let CellPaint { mut paint, fonts } = self.font_context().apply_paint(
-            self.face(Some(node), style),
-            self.font_size(node),
+            self.face(Some(node), style.clone()),
+            self.inline_font(node, &style).size,
             Paint::color(tint),
             false,
             self.system_bold_text || style.bold,
@@ -3159,6 +3184,7 @@ impl TextSystem {
                 |range| styled.advance(range),
                 |range| styled.shape(range),
             )
+            .with_run_metrics(styles, |style| self.inline_line(node, style))
         } else {
             TextAreaLayout::shaped(
                 text,
@@ -3517,6 +3543,9 @@ impl TextMeasurer for TextSystem {
         let Some(document) = node.styled_text("text") else {
             return false;
         };
+        if document.has_typography() {
+            return false;
+        }
         let attributes = self.font_attributes(Some(node));
         let fonts = self.font_context();
         let base = fonts.catalog.borrow();
@@ -3544,10 +3573,10 @@ impl TextMeasurer for TextSystem {
             known.catalog_generations = catalog_generations;
             known.styles = 0;
         }
-        for style in
-            std::iter::once(TextStyle::default()).chain(document.runs().iter().map(|run| run.style))
+        for style in std::iter::once(TextStyle::default())
+            .chain(document.runs().iter().map(|run| run.style.clone()))
         {
-            let bit = 1 << crate::styled_text::shaping_style_index(style);
+            let bit = 1 << crate::styled_text::shaping_style_index(&style);
             if known.styles & bit != 0 {
                 continue;
             }
@@ -3655,21 +3684,21 @@ mod word_advances_tests {
         let regular = TextStyle::default();
         let bold = TextStyle {
             bold: true,
-            ..regular
+            ..TextStyle::default()
         };
 
         assert!(!system.can_defer_styled_text(&node));
-        let _ = system.resolve_face(attributes, regular);
+        let _ = system.resolve_face(attributes, regular.clone());
         assert!(!system.can_defer_styled_text(&node));
-        let _ = system.resolve_face(attributes, bold);
+        let _ = system.resolve_face(attributes, bold.clone());
         assert!(system.can_defer_styled_text(&node));
 
         for weight in 100..228 {
-            let _ = system.resolve_face(("Other Family", weight, false), regular);
+            let _ = system.resolve_face(("Other Family", weight, false), regular.clone());
         }
         assert!(!system.can_defer_styled_text(&node));
-        let _ = system.resolve_face(attributes, regular);
-        let _ = system.resolve_face(attributes, bold);
+        let _ = system.resolve_face(attributes, regular.clone());
+        let _ = system.resolve_face(attributes, bold.clone());
         assert!(system.can_defer_styled_text(&node));
     }
 

@@ -210,6 +210,8 @@ fn text_view_properties_queries_and_events_agree_in_cli_mcp_and_resources() {
             "selection-underline",
             "selection-strikethrough",
             "selection-monospace",
+            "selection-superscript",
+            "selection-subscript",
         ] {
             assert_eq!(props[name]["type"], "checkstate");
             assert_eq!(props[name]["bindable"], false);
@@ -248,6 +250,12 @@ fn text_view_properties_queries_and_events_agree_in_cli_mcp_and_resources() {
         "set-text-color(color: color)",
         "set-text-background(color: color)",
         "reset-text-background()",
+        "set-font-family(family: string)",
+        "set-font-size(size: length)",
+        "reset-font-family()",
+        "reset-font-size()",
+        "toggle-superscript()",
+        "toggle-subscript()",
         "insert-formatted-text(fragment: styled-text)",
     ] {
         assert!(

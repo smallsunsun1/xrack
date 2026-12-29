@@ -501,7 +501,13 @@ impl Cache {
             return None;
         }
         let text = node.styled_text("text")?;
-        if text.text().is_empty() || text.text().len() > 1024 * 1024 || text.text().contains('\r') {
+        // The retained paragraph key assumes a uniform family and line
+        // height. Mixed typography has a separate, full-style layout cache.
+        if text.has_typography()
+            || text.text().is_empty()
+            || text.text().len() > 1024 * 1024
+            || text.text().contains('\r')
+        {
             return None;
         }
         let (family, weight, italic) = system.retained_text_font(node);
@@ -851,7 +857,11 @@ fn materialize(
                 metrics.line_height,
             );
             fragments.push(StyledFragment::from_shaped_run(
-                source, span.style, span.link, bounds, glyphs,
+                source,
+                span.style.clone(),
+                span.link,
+                bounds,
+                glyphs,
             ));
         }
     }
@@ -941,7 +951,7 @@ fn inline_spans(input: &StyledText, bytes: Range<usize>) -> Vec<InlineSpan> {
             let style = styles
                 .peek()
                 .filter(|run| run.start <= source.start)
-                .map_or_else(TextStyle::default, |run| run.style);
+                .map_or_else(TextStyle::default, |run| run.style.clone());
             let link = links
                 .peek()
                 .filter(|(_, link)| link.start <= source.start)

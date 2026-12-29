@@ -35,12 +35,12 @@ impl<'a> EditRequest<'a> {
             }
             document.with_fragment(range, fragment)
         } else if self.source == EditSource::Paste {
-            document.with_plain_paste(range, &edit.inserted, editor.typing_style)
+            document.with_plain_paste(range, &edit.inserted, editor.typing_style.clone())
         } else {
             if !matches!(self.action, EditAction::Insert(_)) {
                 editor.typing_style = None;
             }
-            document.with_typed_text(range, &edit.inserted, editor.typing_style)
+            document.with_typed_text(range, &edit.inserted, editor.typing_style.clone())
         }
         .ok()?;
         (updated.text() == edit.text).then_some(updated)
@@ -157,9 +157,9 @@ impl Interaction {
             let Ok(inherited) = document.typing_style_at(selection.start) else {
                 return false;
             };
-            let current = editor.typing_style.unwrap_or(inherited);
-            let updated = format.change_typing_style(current);
-            if updated == current {
+            let current = editor.typing_style.as_ref().unwrap_or(&inherited);
+            let updated = format.change_typing_style(current.clone());
+            if &updated == current {
                 return false;
             }
             editor.typing_style = (updated != inherited).then_some(updated);
@@ -182,7 +182,7 @@ impl Interaction {
                 removed: String::new(),
                 inserted: String::new(),
             },
-            state,
+            state.clone(),
             state,
         );
         history.push_content(next, record, Group::Atomic, now, Some(&updated));
@@ -300,7 +300,16 @@ mod tests {
         assert_eq!(ui.0.runs()[0].end, ui.0.text().len());
         replay(&mut input, &mut ui, false);
         assert_eq!(ui.0, initial);
-        assert!(input.editor.as_ref().unwrap().typing_style.unwrap().bold);
+        assert!(
+            input
+                .editor
+                .as_ref()
+                .unwrap()
+                .typing_style
+                .as_ref()
+                .unwrap()
+                .bold
+        );
         replay(&mut input, &mut ui, true);
         assert!(ui.0.runs()[0].style.bold);
     }

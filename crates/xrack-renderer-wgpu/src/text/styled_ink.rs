@@ -414,16 +414,15 @@ fn ink_style(fragment: &StyledFragment) -> TextStyle {
     style
 }
 
-fn paint_slot(style: TextStyle) -> usize {
+fn paint_slot(style: &TextStyle) -> usize {
     let TextStyle {
         bold,
         italic,
         monospace,
         underline,
         strikethrough,
-        color: _,
-        background: _,
-    } = style;
+        ..
+    } = *style;
     usize::from(bold)
         | (usize::from(italic) << 1)
         | (usize::from(monospace) << 2)
@@ -437,7 +436,7 @@ fn source_run_key(fragment: &StyledFragment) -> u64 {
     let (start, end) = source.map_or((0, 0), |range| (range.start as u64, range.end as u64));
     start
         | (end << RUN_OFFSET_BITS)
-        | ((paint_slot(ink_style(fragment)) as u64) << (2 * RUN_OFFSET_BITS))
+        | ((paint_slot(&ink_style(fragment)) as u64) << (2 * RUN_OFFSET_BITS))
         | (u64::from(rtl) << 63)
 }
 
@@ -547,9 +546,12 @@ fn measure_ink_runs<'a>(
     // Preserve first-use order when the paints register fallback fonts.
     for fragment in fragments.clone() {
         let style = ink_style(fragment);
-        let slot = &mut paints[paint_slot(style)];
+        let slot = &mut paints[paint_slot(&style)];
         if slot.is_none() {
-            *slot = Some((style, system.paint_styled(node, Color::white(), style)));
+            *slot = Some((
+                style.clone(),
+                system.paint_styled(node, Color::white(), style),
+            ));
         }
     }
     if let Some(registered_fonts) = registered_fonts
@@ -569,19 +571,19 @@ fn measure_ink_runs<'a>(
     for fragment in fragments {
         let style = ink_style(fragment);
         let text = fragment.text(document);
-        let key = hasher.hash_one((text.as_ref(), style));
+        let key = hasher.hash_one((text.as_ref(), &style));
         if seen
             .get(&key)
             .is_some_and(|(old, old_style)| *old == text && *old_style == style)
         {
             continue;
         }
-        let (_, paint) = paints[paint_slot(style)].as_ref()?;
+        let (_, paint) = paints[paint_slot(&style)].as_ref()?;
         let measure = || {
             let context = system.context();
             let [top, bottom] = if let Some(ink) = cached_ink
                 .as_ref()
-                .and_then(|cache| cache.get(text.as_ref(), style))
+                .and_then(|cache| cache.get(text.as_ref(), &style))
             {
                 [baseline + ink[0], baseline + ink[1]]
             } else {
@@ -597,7 +599,7 @@ fn measure_ink_runs<'a>(
             Some(span)
         };
         let shape = if let Some(spans) = &mut spans {
-            spans.measure(key, text.as_ref(), style, measure)
+            spans.measure(key, text.as_ref(), style.clone(), measure)
         } else {
             measure()
         }?;

@@ -24,7 +24,7 @@ pub fn floor_grapheme_boundary(text: &str, position: usize) -> usize {
         .map_or(0, |(index, _)| index)
 }
 
-#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Hash, PartialEq, Eq)]
 pub struct TextStyle {
     pub bold: bool,
     pub italic: bool,
@@ -34,10 +34,22 @@ pub struct TextStyle {
     pub color: Option<Color>,
     /// Inline highlight drawn behind the text, below an active selection.
     pub background: Option<Color>,
+    pub font_family: Option<crate::FontFamilyName>,
+    pub font_size: Option<crate::InlineFontSize>,
+    pub baseline: crate::TextBaseline,
+}
+
+impl TextStyle {
+    #[doc(hidden)]
+    pub fn has_typography(&self) -> bool {
+        self.font_size.is_some()
+            || self.font_family.is_some()
+            || self.baseline != crate::TextBaseline::Normal
+    }
 }
 
 /// A half-open UTF-8 byte range. Gaps use the element's base style.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StyledRun {
     pub start: usize,
     pub end: usize,
@@ -65,6 +77,7 @@ struct OwnedText {
     links: Arc<[StyledLink]>,
     prefix: Option<VerifiedPrefix>,
     highlighted: std::sync::OnceLock<bool>,
+    typography: std::sync::OnceLock<bool>,
 }
 
 #[derive(Debug)]
@@ -111,6 +124,7 @@ impl StyledText {
             links,
             prefix: None,
             highlighted: Default::default(),
+            typography: Default::default(),
         })))
     }
 
@@ -166,6 +180,15 @@ impl StyledText {
         }
     }
 
+    #[doc(hidden)]
+    pub fn has_typography(&self) -> bool {
+        let check = || self.runs().iter().any(|run| run.style.has_typography());
+        match &self.0 {
+            Storage::Owned(value) => *value.typography.get_or_init(check),
+            Storage::Compiled(..) => check(),
+        }
+    }
+
     /// Keep the common unhighlighted paint path to a single traversal.
     #[doc(hidden)]
     pub fn has_highlights(&self) -> bool {
@@ -207,7 +230,7 @@ impl StyledText {
                 if run.start > at {
                     to = to.min(run.start);
                 } else {
-                    style = run.style;
+                    style = run.style.clone();
                     to = to.min(run.end);
                 }
             }
@@ -310,6 +333,7 @@ impl StyledText {
             links: links.into(),
             prefix,
             highlighted: Default::default(),
+            typography: Default::default(),
         })))
     }
 
@@ -540,7 +564,7 @@ impl Markdown {
     pub(super) fn push_event(&mut self, event: Event<'_>) -> Result<(), StyledTextError> {
         match event {
             Event::Start(tag) => {
-                self.stack.push(self.style);
+                self.stack.push(self.style.clone());
                 match tag {
                     Tag::Paragraph => {}
                     Tag::Strong | Tag::Heading { .. } => self.style.bold = true,
@@ -548,7 +572,7 @@ impl Markdown {
                     Tag::CodeBlock(_) => self.style.monospace = true,
                     Tag::Strikethrough => self.style.strikethrough = true,
                     Tag::List(start) => self.begin_list(start),
-                    Tag::Item => self.begin_item(self.style),
+                    Tag::Item => self.begin_item(self.style.clone()),
                     Tag::HtmlBlock => return Err(StyledTextError::Unsupported("HTML")),
                     Tag::Link { dest_url, .. } => self.begin_link(dest_url.into_string()),
                     Tag::Image { .. } => return Err(StyledTextError::Unsupported("images")),
@@ -571,16 +595,16 @@ impl Markdown {
                     self.paragraph_break = true;
                 }
             }
-            Event::Text(text) => self.append(&text, self.style),
+            Event::Text(text) => self.append(&text, self.style.clone()),
             Event::Code(text) => self.append(
                 &text,
                 TextStyle {
                     monospace: true,
-                    ..self.style
+                    ..self.style.clone()
                 },
             ),
-            Event::SoftBreak => self.append(" ", self.style),
-            Event::HardBreak => self.append("\n", self.style),
+            Event::SoftBreak => self.append(" ", self.style.clone()),
+            Event::HardBreak => self.append("\n", self.style.clone()),
             Event::Html(_) | Event::InlineHtml(_) => {
                 return Err(StyledTextError::Unsupported("HTML"));
             }
@@ -727,6 +751,7 @@ impl Markdown {
             links: links.into(),
             prefix,
             highlighted: Default::default(),
+            typography: Default::default(),
         })))
     }
 
@@ -761,7 +786,7 @@ impl Markdown {
                 }
             }
             if let Some(run) = self.runs.get(index).filter(|run| run.start <= start) {
-                push_run(&mut runs, start, start + grapheme.len(), run.style);
+                push_run(&mut runs, start, start + grapheme.len(), run.style.clone());
             }
         }
         (runs, normalized_links)
@@ -936,7 +961,7 @@ mod tests {
             style,
         };
         assert_eq!(
-            StyledText::from_runs(plain, vec![invalid]).unwrap_err(),
+            StyledText::from_runs(plain, vec![invalid.clone()]).unwrap_err(),
             StyledTextError::InvalidRange
         );
         let text = StyledText::from_markdown("**a**&#769;🧑‍💻").unwrap();

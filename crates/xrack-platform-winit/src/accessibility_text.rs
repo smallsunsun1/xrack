@@ -384,7 +384,13 @@ pub(crate) fn project_text(
         let newline = range.end > line.end;
         let offsets = character_offsets(value, range);
         let count = offsets.len() - 1;
-        let y = origin.y + index as f32 * height;
+        let y = origin.y
+            + layout
+                .as_ref()
+                .map_or(index as f32 * height, |layout| layout.line_top(index));
+        let height = layout
+            .as_ref()
+            .map_or(height, |layout| layout.line_height_at(index));
         let positions = layout
             .as_ref()
             .and_then(|layout| layout.visual_line(index))
@@ -409,7 +415,7 @@ pub(crate) fn project_text(
             let text = &value[start_byte..end_byte];
             let id = allocate_id(start_byte, text);
             let mut run = text_run(text, offsets, &word_starts);
-            annotate_run(&mut run, node, style, link);
+            annotate_run(&mut run, node, style, link, text_system);
             if first != 0
                 && let Some((previous_id, previous)) = nodes.last_mut()
             {
@@ -515,7 +521,7 @@ pub(crate) fn project_styled_text(
             let text = &value[start..end];
             let id = allocate_id(start, text);
             let mut run = text_run(text, offsets, &starts);
-            annotate_run(&mut run, node, style, link);
+            annotate_run(&mut run, node, style, link, None);
             if let Some(((bounds, _, _), positions)) = geometry.as_ref().zip(positions.as_ref()) {
                 publish_geometry(
                     &mut run,
@@ -571,7 +577,13 @@ fn annotated_span<'a>(
     (first + count, style, link.map(|l| l.href.as_ref()))
 }
 
-fn annotate_run(run: &mut AccessibleNode, node: &Node, style: TextStyle, link: Option<&str>) {
+fn annotate_run(
+    run: &mut AccessibleNode,
+    node: &Node,
+    style: TextStyle,
+    link: Option<&str>,
+    system: Option<&TextSystem>,
+) {
     if style.bold {
         run.set_font_weight(700.);
     }
@@ -580,6 +592,30 @@ fn annotate_run(run: &mut AccessibleNode, node: &Node, style: TextStyle, link: O
     }
     if style.monospace {
         run.set_font_family("monospace");
+    } else if let Some(name) = &style.font_family {
+        run.set_font_family(name.as_str());
+    }
+    if style.has_typography() {
+        let font = system.map_or_else(
+            || {
+                xrack_layout::InlineFontMetrics::resolve(
+                    &style,
+                    font_size(node),
+                    &Default::default(),
+                )
+            },
+            |sys| sys.inline_font(node, &style),
+        );
+        run.set_font_size(font.size);
+        match style.baseline {
+            xrack_runtime::TextBaseline::Normal => {}
+            xrack_runtime::TextBaseline::Superscript => {
+                run.set_vertical_offset(accesskit::VerticalOffset::Superscript)
+            }
+            xrack_runtime::TextBaseline::Subscript => {
+                run.set_vertical_offset(accesskit::VerticalOffset::Subscript)
+            }
+        }
     }
     let color = |c: xrack_runtime::Color| {
         let [red, green, blue, alpha] = c.0.to_be_bytes();
@@ -789,6 +825,8 @@ mod tests {
             strikethrough: true,
             color: Some(xrack_runtime::Color(0x2468acff)),
             background: Some(xrack_runtime::Color(0xffd690ff)),
+            font_size: xrack_runtime::InlineFontSize::from_pixels(30.),
+            baseline: xrack_runtime::TextBaseline::Superscript,
             ..Default::default()
         };
         let rich = StyledText::from_parts(
@@ -820,6 +858,11 @@ mod tests {
         assert_eq!(runs[2].1.underline().unwrap().color.red, 0x24);
         assert_eq!(runs[2].1.foreground_color().unwrap().blue, 0xac);
         assert_eq!(runs[2].1.background_color().unwrap().green, 0xd6);
+        assert_eq!(runs[2].1.font_size(), Some(20.));
+        assert_eq!(
+            runs[2].1.vertical_offset(),
+            Some(accesskit::VerticalOffset::Superscript)
+        );
         assert!(runs[3].1.background_color().is_none());
         assert_eq!(runs[2].1.url(), Some("https://example.com/field"));
         assert_eq!(runs[2].1.character_lengths(), &["👩‍💻".len() as u8]);

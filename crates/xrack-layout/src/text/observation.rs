@@ -38,6 +38,7 @@ impl EditorMeasure<'_> {
         metrics: &mut (impl TextMeasurer + ?Sized),
     ) -> TextAreaLayout {
         let size = metrics.font_size(node);
+        let scale = metrics.font_scale();
         let metrics = RefCell::new(metrics);
         let width = |text: &str| {
             metrics
@@ -47,6 +48,49 @@ impl EditorMeasure<'_> {
         };
         let area = text_editor_viewport(node, self.bounds);
         if is_multiline_text_input(node.kind) {
+            if let Some(styles) = self
+                .styles
+                .filter(|value| value.has_typography() && value.text() == self.value)
+            {
+                let font = |style: &xrack_runtime::TextStyle| {
+                    crate::InlineFontMetrics::resolve(style, size, &scale)
+                };
+                let measure = |value: &str, style: &xrack_runtime::TextStyle| {
+                    metrics
+                        .borrow_mut()
+                        .measure_node_at_size(node, value, font(style).size, f32::MAX)
+                        .width
+                };
+                return TextAreaLayout::shaped_ranges(
+                    self.value,
+                    area,
+                    size * 1.4,
+                    node.text_wrap(),
+                    |range| {
+                        styles
+                            .spans(range)
+                            .map(|(part, s, _)| measure(&self.value[part], &s))
+                            .sum()
+                    },
+                    |range| {
+                        let start = range.start;
+                        VisualTextLine::new(
+                            &self.value[range.clone()],
+                            styles.spans(range).flat_map(|(part, s, _)| {
+                                self.value[part.clone()]
+                                    .grapheme_indices(true)
+                                    .map(move |(i, g)| (part.start - start + i, measure(g, &s)))
+                            }),
+                        )
+                    },
+                )
+                .with_run_metrics(styles, |style| font(style).estimated_line())
+                .aligned(
+                    self.value,
+                    TextAlignment::editor(node, self.direction),
+                    width,
+                );
+            }
             return TextAreaLayout::shaped_ranges(
                 self.value,
                 area,
@@ -111,9 +155,9 @@ fn caret_rect(layout: &TextAreaLayout, scroll: Point, pos: TextPosition) -> Boun
     });
     rectangle(
         layout.area.x + layout.line_offset(line) + x - scroll.x,
-        layout.area.y + line as f32 * layout.line_height - scroll.y,
+        layout.area.y + layout.line_top(line) - scroll.y,
         1.,
-        layout.line_height,
+        layout.line_height_at(line),
     )
 }
 
@@ -135,9 +179,9 @@ struct EditorMap {
 
 impl TextPositionMap for EditorMap {
     fn position_at(&self, x: f32, y: f32) -> usize {
-        let line = (((y - self.layout.area.y + self.scroll.y) / self.layout.line_height).floor()
-            as usize)
-            .min(self.layout.lines.len() - 1);
+        let line = self
+            .layout
+            .line_at_y(y - self.layout.area.y + self.scroll.y);
         let x = x - self.layout.area.x - self.layout.line_offset(line) + self.scroll.x;
         let offset = self.layout.lines[line].start
             + self.layout.visual_line(line).map_or(0, |l| l.hit(x).offset);
@@ -246,7 +290,7 @@ fn editor(
             .fold(0., f32::max);
         view.publish_metrics(TextViewMetrics {
             width,
-            height: layout.line_height * layout.lines.len() as f32,
+            height: layout.content_height(),
             lines: layout.lines.len(),
             truncated: false,
         });
@@ -332,7 +376,10 @@ pub(crate) fn publish(
         let selection = doc
             .zip(editor)
             .map(|(doc, edit)| (doc, edit.selection(doc.text())));
-        view.publish_formatting_with_typing(selection, editor.and_then(|edit| edit.typing_style));
+        view.publish_formatting_with_typing(
+            selection,
+            editor.and_then(|edit| edit.typing_style.clone()),
+        );
     }
     if view.observes(text_query::LINKS) {
         let document = node.link_document();

@@ -82,6 +82,12 @@ impl Instance {
                         ("selection-monospace", []) => {
                             Value::CheckState(view.selection_monospace())
                         }
+                        ("selection-superscript", []) => {
+                            Value::CheckState(view.selection_superscript())
+                        }
+                        ("selection-subscript", []) => {
+                            Value::CheckState(view.selection_subscript())
+                        }
                         ("cursor-rectangle", []) => Value::Bounds2D(view.cursor_rectangle()),
                         ("get-text", [Value::Int(a), Value::Int(b)]) => {
                             Value::String(view.get_text(*a, *b))

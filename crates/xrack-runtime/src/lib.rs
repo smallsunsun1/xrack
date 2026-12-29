@@ -2,7 +2,7 @@
 
 /// Compatibility level expected by the Rust code emitted by xrackc.
 #[doc(hidden)]
-pub const CODEGEN_ABI_VERSION: u32 = 128;
+pub const CODEGEN_ABI_VERSION: u32 = 129;
 
 #[doc(hidden)]
 pub use xrack_syntax::builtins::{
@@ -233,8 +233,8 @@ pub use image_asset::WeakLoadedImage;
 pub use image_asset::{ImageAsset, ImageIdentity, ImagePixels, LoadedAnimation, LoadedImage};
 pub use input::document::{
     DocumentBlock, DocumentBlockId, DocumentBlockKind, DocumentChange, DocumentError, DocumentMark,
-    DocumentModel, DocumentPosition, DocumentSection, DocumentSelection, RichDocument,
-    RichTextFormat, SelectionAttribute, TextDocument,
+    DocumentModel, DocumentPosition, DocumentSection, DocumentSelection, FontFamilyName,
+    InlineFontSize, RichDocument, RichTextFormat, SelectionAttribute, TextBaseline, TextDocument,
 };
 pub use input::gamepad::GamepadEvent;
 pub use input_mask::{InputMask, MaskDelete, MaskEdit};

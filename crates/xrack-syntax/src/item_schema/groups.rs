@@ -217,6 +217,8 @@ pub(crate) const RICH_TEXT: &[PropertyDecl] = properties! {
     "selection-underline": CheckState => ReadOnly,
     "selection-strikethrough": CheckState => ReadOnly,
     "selection-monospace": CheckState => ReadOnly,
+    "selection-superscript": CheckState => ReadOnly,
+    "selection-subscript": CheckState => ReadOnly,
 };
 pub(crate) const TEXT_METRICS: &[PropertyDecl] = properties! {
     "content-height": Length => ReadOnly,

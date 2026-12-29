@@ -650,6 +650,8 @@ fn rich_text_marks_and_clipboard_are_scoped_to_rich_surfaces() {
             "selection-underline",
             "selection-strikethrough",
             "selection-monospace",
+            "selection-superscript",
+            "selection-subscript",
         ] {
             assert_eq!(
                 reads.iter().any(|i| i["label"] == name
@@ -806,6 +808,12 @@ fn formatted_commands_require_a_writable_styled_owner_and_typed_arguments() {
                 "reset-text-color",
                 "set-text-background",
                 "reset-text-background",
+                "set-font-size",
+                "set-font-family",
+                "reset-font-size",
+                "reset-font-family",
+                "toggle-superscript",
+                "toggle-subscript",
                 "insert-formatted-text",
                 "clear-formatting",
             ] {

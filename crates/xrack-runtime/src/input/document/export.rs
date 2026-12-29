@@ -96,14 +96,27 @@ fn write_span(out: &mut String, value: &str, style: TextStyle) {
         (style.underline, "<u>", "</u>"),
         (style.strikethrough, "<s>", "</s>"),
         (style.monospace, "<code>", "</code>"),
+        (
+            style.baseline == crate::TextBaseline::Subscript,
+            "<sub>",
+            "</sub>",
+        ),
+        (
+            style.baseline == crate::TextBaseline::Superscript,
+            "<sup>",
+            "</sup>",
+        ),
     ];
     for (on, start, _) in marks {
         if on {
             out.push_str(start);
         }
     }
-    let colored = style.color.is_some() || style.background.is_some();
-    if colored {
+    let has_css = style.color.is_some()
+        || style.background.is_some()
+        || style.font_family.is_some()
+        || style.font_size.is_some();
+    if has_css {
         out.push_str("<span style=\"");
         if let Some(color) = style.color {
             let _ = write!(out, "color:#{:06x}", color.0 >> 8);
@@ -114,10 +127,24 @@ fn write_span(out: &mut String, value: &str, style: TextStyle) {
             }
             let _ = write!(out, "background-color:#{:06x}", background.0 >> 8);
         }
+        if let Some(family) = &style.font_family {
+            if style.color.is_some() || style.background.is_some() {
+                out.push(';');
+            }
+            out.push_str("font-family:'");
+            escape(out, family.as_str());
+            out.push('\'');
+        }
+        if let Some(size) = style.font_size {
+            if style.color.is_some() || style.background.is_some() || style.font_family.is_some() {
+                out.push(';');
+            }
+            let _ = write!(out, "font-size:{}px", size.pixels());
+        }
         out.push_str("\">");
     }
     escape(out, value);
-    if colored {
+    if has_css {
         out.push_str("</span>");
     }
     for (on, _, end) in marks.into_iter().rev() {
@@ -147,6 +174,7 @@ mod tests {
             strikethrough: true,
             color: Some(Color(0x2317aaff)),
             background: Some(Color(0xfce6c3ff)),
+            ..Default::default()
         };
         let source = StyledText::from_parts(
             value,

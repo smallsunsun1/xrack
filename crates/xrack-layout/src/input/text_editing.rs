@@ -423,7 +423,7 @@ impl Interaction {
             }
             return false;
         }
-        let group = Group::for_edit(source, action, before, &edit);
+        let group = Group::for_edit(source, action, &before, &edit);
         let after = editor.selection_state(&edit.text);
         if active
             && !self.editor_window_inactive

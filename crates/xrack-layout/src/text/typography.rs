@@ -1,0 +1,214 @@
+//! Vertical geometry shared by display text, editors and accessibility.
+//! Logical offsets grow downwards. A positive shift lowers the glyph baseline.
+use crate::FontScale;
+use std::ops::Range;
+use xrack_runtime::{StyledText, TextBaseline, TextStyle};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InlineFontMetrics {
+    pub size: f32,
+    pub shift: f32,
+}
+
+impl InlineFontMetrics {
+    pub fn resolve(style: &TextStyle, default_size: f32, scale: &FontScale) -> Self {
+        let nominal = style
+            .font_size
+            .map_or(default_size, |size| scale.layout_size(size.pixels()));
+        let (factor, offset) = match style.baseline {
+            TextBaseline::Normal => (1.0, 0.0),
+            TextBaseline::Subscript => (2.0 / 3.0, 0.2),
+            TextBaseline::Superscript => (2.0 / 3.0, -0.36),
+        };
+        Self {
+            size: (nominal * factor).max(1.0),
+            shift: nominal * offset,
+        }
+    }
+
+    /// Accommodate the actual face as well as the usual 1.4 em line box.
+    pub fn line(self, ascent: f32, descent: f32) -> InlineLineMetrics {
+        let ascent = ascent.max(0.);
+        let below = (self.size * 1.4 - ascent).max(descent.abs());
+        InlineLineMetrics {
+            above: (ascent - self.shift).max(0.),
+            below: (below + self.shift).max(0.),
+        }
+    }
+
+    pub fn estimated_line(self) -> InlineLineMetrics {
+        self.line(self.size * 0.8, self.size * 0.2)
+    }
+}
+
+/// A line has one common baseline, even if individual runs move above or
+/// below it. Empty lines and smaller runs retain the editor's base strut.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InlineLineMetrics {
+    pub above: f32,
+    pub below: f32,
+}
+impl InlineLineMetrics {
+    pub fn height(self) -> f32 {
+        (self.above + self.below).max(1.)
+    }
+    pub(crate) fn for_range(
+        document: &StyledText,
+        range: &Range<usize>,
+        base: Self,
+        measure: &mut impl FnMut(&TextStyle) -> Self,
+    ) -> Self {
+        let mut line = base;
+        let runs = document.runs();
+        let first = runs.partition_point(|run| run.end <= range.start);
+        for run in runs[first..].iter().take_while(|run| run.start < range.end) {
+            let required = measure(&run.style);
+            line.above = line.above.max(required.above);
+            line.below = line.below.max(required.below);
+        }
+        line
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LineBox {
+    pub top: f32,
+    pub metrics: InlineLineMetrics,
+}
+impl LineBox {
+    pub fn bottom(self) -> f32 {
+        self.top + self.metrics.height()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        EditorMeasure, Point, Rect, Size, TextAreaMotion, TextEdit, TextMeasurer, TextPosition,
+    };
+    use xrack_runtime::{Node, TextOverflow, TextVerticalAlignment, TextWrap};
+
+    struct Cells;
+    impl TextMeasurer for Cells {
+        fn measure(&mut self, text: &str, size: f32, _: f32) -> Size {
+            Size::new(text.chars().count() as f32 * size * 0.5, size * 1.4)
+        }
+        fn font_size(&self, _: &Node) -> f32 {
+            10.
+        }
+    }
+
+    fn near(a: f32, b: f32) {
+        assert!((a - b).abs() < 0.005, "{a} vs {b}")
+    }
+
+    #[test]
+    fn typography_mixed_editor_lines_share_caret_hit_test_paging_and_scroll() {
+        let styled =
+            StyledText::from_html("a<br><span style='font-size:30px'>ab</span><br>c<br>d").unwrap();
+        let mut node = Node::new("TextArea", None);
+        node.set_editable_styled_text(styled.clone());
+        node.set_property("wrap", TextWrap::NoWrap.into());
+        node.set_property("padding", xrack_runtime::Length(0.).into());
+        let value = styled.text();
+        let mut plan = Cells.measure_editor(
+            &node,
+            EditorMeasure {
+                value,
+                styles: Some(&styled),
+                bounds: Rect::new(0., 0., 210., 35.),
+                direction: None,
+                caret: None,
+                drag_scroll: None,
+                completion: None,
+            },
+        );
+        assert_eq!(&*plan.lines, &[0..1, 2..4, 5..6, 7..8]);
+        near(plan.line_top(2), 56.);
+        near(plan.line_height_at(1), 42.);
+        near(plan.content_height(), 84.);
+        near(plan.visual_line(1).unwrap().width(), 30.);
+        let pos = TextPosition {
+            offset: 3,
+            trailing: false,
+        };
+        let pt = plan.caret_point(value, pos, |_| 0.);
+        near(pt.x, 15.);
+        near(pt.y, 14.);
+        let hit = plan.hit(
+            value,
+            Point {
+                x: pt.x + plan.area.x,
+                y: plan.area.y + pt.y + 36.,
+            },
+            Point::default(),
+            |_| 0.,
+        );
+        assert_eq!(hit.offset, 3);
+        assert_eq!(plan.line_at_y(55.9), 1);
+        assert_eq!(plan.line_at_y(56.), 2);
+        assert_eq!(plan.visible_lines(Point { x: 0., y: 14. }), 1..2);
+        let mut edit = TextEdit::default();
+        plan.move_caret(value, &mut edit, TextAreaMotion::PageDown, false, |_| 0.);
+        assert_eq!(edit.caret(value), 2);
+        plan.move_caret(value, &mut edit, TextAreaMotion::PageDown, false, |_| 0.);
+        assert_eq!(edit.caret(value), 5);
+        let viewport = Rect::new(0., 0., plan.area.width, 42.);
+        plan = plan.with_viewport(viewport);
+        near(plan.max_scroll.y, 42.);
+        near(plan.keep_visible(Point::default(), pt).y, 14.);
+        assert_eq!(plan.visible_lines(Point { x: 0., y: 14. }), 1..2);
+    }
+
+    #[test]
+    fn typography_label_uses_real_heights_for_alignment_elision_and_clipping() {
+        let styled =
+            StyledText::from_html("<span style='font-size:24px'>Big</span><br>next<br>end")
+                .unwrap();
+        let mut node = Node::new("StyledText", None);
+        node.set_property("text", styled.into());
+        node.set_property("vertical-alignment", TextVerticalAlignment::Bottom.into());
+        let whole = Cells
+            .layout_styled_text(&node, Size::new(240., 100.))
+            .unwrap();
+        near(whole.metrics.height, 61.6);
+        near(whole.fragments[0].bounds.y, 38.4);
+        near(whole.fragments[1].bounds.y, 72.);
+        near(whole.fragments[0].bounds.width, 36.);
+        let clipped = Cells
+            .layout_styled_text(&node, Size::new(240., 40.))
+            .unwrap();
+        assert_eq!(clipped.metrics.lines, 2);
+        assert!(clipped.metrics.truncated);
+        node.set_property("overflow", TextOverflow::Elide.into());
+        let elided = Cells
+            .layout_styled_text(&node, Size::new(240., 40.))
+            .unwrap();
+        assert_eq!(elided.metrics.lines, 1);
+        near(elided.metrics.height, 33.6);
+        assert!(elided.metrics.truncated);
+        assert!(elided.fragments.iter().any(|f| f.source_span().0.is_none()));
+    }
+
+    #[test]
+    fn typography_script_offsets_scale_once_and_do_not_change_the_document() {
+        let scale = FontScale::linear(1.5).unwrap();
+        let mut style = TextStyle {
+            font_size: xrack_runtime::InlineFontSize::from_pixels(24.),
+            ..Default::default()
+        };
+        let normal = InlineFontMetrics::resolve(&style, 12., &scale);
+        near(normal.size, 36.);
+        near(normal.shift, 0.);
+        style.baseline = TextBaseline::Superscript;
+        let raised = InlineFontMetrics::resolve(&style, 12., &scale);
+        style.baseline = TextBaseline::Subscript;
+        let lowered = InlineFontMetrics::resolve(&style, 12., &scale);
+        near(raised.size, 24.);
+        near(lowered.size, 24.);
+        assert!(raised.shift < 0. && lowered.shift > 0.);
+        assert!(raised.estimated_line().above > lowered.estimated_line().above);
+        assert!(raised.estimated_line().below < lowered.estimated_line().below);
+    }
+}

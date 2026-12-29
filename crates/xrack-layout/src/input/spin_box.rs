@@ -34,7 +34,7 @@ impl Interaction {
             return;
         }
         let before = previous.selection_state(&text);
-        let group = Group::for_edit(source, action, before, &change);
+        let group = Group::for_edit(source, action, &before, &change);
         let after = edit.selection_state(&change.text);
         let (next, record) = Record::new(change, before, after);
         let draft = self.spin_draft.get_or_insert_with(|| SpinDraft {

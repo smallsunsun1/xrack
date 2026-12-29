@@ -329,7 +329,7 @@ impl Import {
 
     fn space(&mut self) {
         if std::mem::take(&mut self.pending_space) && self.text.has_inline_text() {
-            self.text.append(" ", self.text.style);
+            self.text.append(" ", self.text.style.clone());
         }
     }
 
@@ -342,14 +342,14 @@ impl Import {
             return;
         }
         if verbatim || self.tags.last().is_some_and(|f| f.preserve_spaces) {
-            self.text.append(value, self.text.style);
+            self.text.append(value, self.text.style.clone());
             return;
         }
         for word in value.split_inclusive([' ', '\r', '\n', '\t', '\u{c}']) {
             let text = word.trim_end_matches([' ', '\r', '\n', '\t', '\u{c}']);
             if !text.is_empty() {
                 self.space();
-                self.text.append(text, self.text.style);
+                self.text.append(text, self.text.style.clone());
             }
             if text.len() != word.len() {
                 self.pending_space = true;
@@ -383,7 +383,7 @@ impl Import {
             }
             "br" => {
                 self.pending_space = false;
-                self.text.append("\n", self.text.style);
+                self.text.append("\n", self.text.style.clone());
                 return Ok(());
             }
             "img" => {
@@ -403,7 +403,7 @@ impl Import {
         } else {
             self.space();
         }
-        let previous = self.text.style;
+        let previous = self.text.style.clone();
         let mut preserve_spaces =
             name == "pre" || self.tags.last().is_some_and(|f| f.preserve_spaces);
         match name {
@@ -413,6 +413,8 @@ impl Import {
             "i" | "em" => self.text.style.italic = true,
             "u" | "ins" => self.text.style.underline = true,
             "del" | "s" | "strike" => self.text.style.strikethrough = true,
+            "sub" => self.text.style.baseline = crate::TextBaseline::Subscript,
+            "sup" => self.text.style.baseline = crate::TextBaseline::Superscript,
             "code" | "kbd" | "pre" => self.text.style.monospace = true,
             "span" => {
                 if let Some(css) = attr(&tag, b"style")? {
@@ -518,6 +520,24 @@ fn clipboard_paragraph(tag: &StartTag<()>) -> Result<bool> {
         }))
 }
 
+fn inline_font_size(value: &str) -> Result<crate::InlineFontSize> {
+    let (number, scale) = if let Some(number) = value.strip_suffix("px") {
+        (number, 1.0)
+    } else if let Some(number) = value.strip_suffix("pt") {
+        // CSS absolute lengths use 96 px and 72 points per inch, independent
+        // of screen density and the host's accessibility scale.
+        (number, 96.0 / 72.0)
+    } else {
+        return Err(Markup("expected an absolute font size in px or pt"));
+    };
+    let pixels = number
+        .parse::<f64>()
+        .map_err(|_| Markup("invalid font size"))?
+        * scale;
+    crate::InlineFontSize::from_pixels(pixels)
+        .ok_or(Markup("font size outside 1..512 logical pixels"))
+}
+
 // This allowlist maps author formatting to TextStyle. It never evaluates CSS.
 fn inline_style(style: &mut TextStyle, input: &str, preserve_spaces: &mut bool) -> Result<()> {
     for declaration in input.split(';').map(str::trim).filter(|s| !s.is_empty()) {
@@ -525,7 +545,8 @@ fn inline_style(style: &mut TextStyle, input: &str, preserve_spaces: &mut bool) 
             .split_once(':')
             .ok_or(Markup("invalid span style"))?;
         let name = name.trim().to_ascii_lowercase();
-        let value = value.trim().to_ascii_lowercase();
+        let original = value.trim();
+        let value = original.to_ascii_lowercase();
         match (name.as_str(), value.as_str()) {
             ("color" | "background-color", hex) => {
                 let hex = hex
@@ -545,6 +566,21 @@ fn inline_style(style: &mut TextStyle, input: &str, preserve_spaces: &mut bool) 
             ("font-family", "monospace" | "'monospace'" | "\"monospace\"") => {
                 style.monospace = true
             }
+            ("font-family", _) => {
+                let name = original
+                    .strip_prefix('\'')
+                    .and_then(|n| n.strip_suffix('\''))
+                    .or_else(|| original.strip_prefix('"').and_then(|n| n.strip_suffix('"')))
+                    .unwrap_or(original);
+                style.font_family = Some(
+                    crate::FontFamilyName::new(name)
+                        .ok_or(Markup("expected a single local font family"))?,
+                );
+            }
+            ("font-size", v) => style.font_size = Some(inline_font_size(v)?),
+            ("vertical-align", "sub") => style.baseline = crate::TextBaseline::Subscript,
+            ("vertical-align", "super") => style.baseline = crate::TextBaseline::Superscript,
+            ("vertical-align", "baseline") => style.baseline = crate::TextBaseline::Normal,
             ("white-space", "pre-wrap" | "pre") => *preserve_spaces = true,
             ("text-decoration", v) if !v.is_empty() => {
                 for flag in v.split_ascii_whitespace() {

@@ -113,6 +113,8 @@ pub use text::font_scale::FontScale;
 pub use text::observation::EditorMeasure;
 #[doc(hidden)]
 pub use text::presentation::{DisplayText, display_text, editor_styles, entry_origin};
+#[doc(hidden)]
+pub use text::typography::{InlineFontMetrics, InlineLineMetrics};
 use text::{label, password, styled_fragments, styled_text, text_area, visual_text};
 #[doc(hidden)]
 pub use text_area::is_basic_han_text;
@@ -212,6 +214,25 @@ pub trait TextMeasurer {
     fn layout_styled_text(&mut self, node: &Node, available: Size) -> Option<StyledTextLayout> {
         let document = node.styled_text("text")?;
         let size = self.font_size(node);
+        if document.has_typography() {
+            let scale = self.font_scale();
+            return Some(StyledTextLayout::with_run_metrics(
+                node,
+                document,
+                available,
+                size,
+                |text, style| {
+                    self.measure_node_at_size(
+                        node,
+                        text,
+                        InlineFontMetrics::resolve(&style, size, &scale).size,
+                        f32::MAX,
+                    )
+                    .width
+                },
+                |style| InlineFontMetrics::resolve(style, size, &scale).estimated_line(),
+            ));
+        }
         Some(StyledTextLayout::new(
             node,
             document,
@@ -287,10 +308,12 @@ pub trait TextMeasurer {
         &mut self,
         node: &Node,
         value: &str,
-        _style: xrack_runtime::TextStyle,
+        style: xrack_runtime::TextStyle,
     ) -> VisualTextLine {
+        let font = InlineFontMetrics::resolve(&style, self.font_size(node), &self.font_scale());
         text::observation::shape_default(value, |part| {
-            self.measure_node(node, part, f32::MAX).width
+            self.measure_node_at_size(node, part, font.size, f32::MAX)
+                .width
         })
     }
 }

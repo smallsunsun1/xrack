@@ -68,6 +68,12 @@ struct Run {
     color: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     background: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    font_family: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    font_size: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    baseline: Option<String>,
 }
 
 impl Formatted {
@@ -75,20 +81,42 @@ impl Formatted {
         let runs = self
             .runs
             .into_iter()
-            .map(|r| StyledRun {
-                start: r.start,
-                end: r.end,
-                style: TextStyle {
-                    bold: r.bold,
-                    italic: r.italic,
-                    underline: r.underline,
-                    strikethrough: r.strikethrough,
-                    monospace: r.monospace,
-                    color: r.color.map(Color),
-                    background: r.background.map(Color),
-                },
+            .map(|r| {
+                Ok(StyledRun {
+                    start: r.start,
+                    end: r.end,
+                    style: TextStyle {
+                        bold: r.bold,
+                        italic: r.italic,
+                        underline: r.underline,
+                        strikethrough: r.strikethrough,
+                        monospace: r.monospace,
+                        color: r.color.map(Color),
+                        background: r.background.map(Color),
+                        font_family: r
+                            .font_family
+                            .map(|family| {
+                                xrack::FontFamilyName::new(&family)
+                                    .ok_or_else(|| io::Error::other("Invalid inline font family"))
+                            })
+                            .transpose()?,
+                        font_size: r
+                            .font_size
+                            .map(|size| {
+                                xrack::InlineFontSize::from_pixels(size.into())
+                                    .ok_or_else(|| io::Error::other("Invalid inline font size"))
+                            })
+                            .transpose()?,
+                        baseline: match r.baseline.as_deref() {
+                            None | Some("normal") => xrack::TextBaseline::Normal,
+                            Some("subscript") => xrack::TextBaseline::Subscript,
+                            Some("superscript") => xrack::TextBaseline::Superscript,
+                            _ => return Err(io::Error::other("Unknown baseline position")),
+                        },
+                    },
+                })
             })
-            .collect();
+            .collect::<io::Result<Vec<_>>>()?;
         let links = self
             .links
             .into_iter()
@@ -116,6 +144,17 @@ impl Formatted {
                     monospace: r.style.monospace,
                     color: r.style.color.map(|c| c.0),
                     background: r.style.background.map(|c| c.0),
+                    font_family: r
+                        .style
+                        .font_family
+                        .as_ref()
+                        .map(|family| family.as_str().to_owned()),
+                    font_size: r.style.font_size.map(|size| size.pixels()),
+                    baseline: match r.style.baseline {
+                        xrack::TextBaseline::Normal => None,
+                        xrack::TextBaseline::Superscript => Some("superscript".into()),
+                        xrack::TextBaseline::Subscript => Some("subscript".into()),
+                    },
                 })
                 .collect(),
             links: styled

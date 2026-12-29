@@ -34,7 +34,9 @@ pub fn requirements(name: &str) -> Option<Requirements> {
         | "selection-italic"
         | "selection-underline"
         | "selection-strikethrough"
-        | "selection-monospace" => FORMATTING,
+        | "selection-monospace"
+        | "selection-superscript"
+        | "selection-subscript" => FORMATTING,
         _ => return None,
     })
 }

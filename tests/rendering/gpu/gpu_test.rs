@@ -18213,14 +18213,14 @@ fn styled_editor_uses_the_same_glyph_positions_for_display_and_hits() {
             StyledRun {
                 start: 6,
                 end: 11,
-                style,
+                style: style.clone(),
             },
             StyledRun {
                 start: 12,
                 end: text.len(),
                 style: TextStyle {
                     italic: true,
-                    ..style
+                    ..style.clone()
                 },
             },
         ],

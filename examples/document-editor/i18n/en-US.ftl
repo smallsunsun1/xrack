@@ -98,6 +98,14 @@ pad-title = Rich notes
 pad-insert = Insert excerpt
 pad-copy = Copy
 pad-paste = Paste
+pad-font = Font
+pad-inherit = Default
+pad-body = Body
+pad-size-small = 15 px
+pad-size-large = 24 px
+pad-size-title = 32 px
+pad-superscript = Superscript
+pad-subscript = Subscript
 pad-ink = Rust
 pad-ink-description = Set text color to rust red
 pad-highlight = Highlight
@@ -108,4 +116,4 @@ pad-insertion = Typing style
 pad-hint = Select text to format it, or pick a style before typing. This scratchpad does not save files.
 pad-excerpt = <b>Field note</b> · <i>A kingfisher dives from a low branch.</i><br>
 pad-source =
-    <b>First light on the canal</b><br><br>Follow the old tram line east on Saturday morning. Walk through the <span style="color:#b3452c"><b>red brick arch</b></span> to see the wooden boats moored along the bank.<br><br>Meet at <span style="background-color:#ffeb9d"><b>07:30</b></span> on the <a href="#bridge">north side of the bridge</a>. Bring a camera and a flask of tea for the walk to the reed beds.<br><br><i>“As the sun rose over the water, even the shadows of the bridge turned gold.”</i><br><br><u>Pack for the walk</u> · binoculars, a notebook and a light raincoat.
+    <span style="font-family:'Georgia';font-size:26px"><b>First light on the canal</b></span><br><br>Follow the old tram line east. Walk through the <span style="color:#b3452c"><b>red brick arch</b></span> to see the boats along the bank.<br><br>Meet at <span style="background-color:#ffeb9d"><b>07:30</b></span> on the <a href="#bridge">north side of the bridge</a>. Bring a camera and a flask of tea.<br><br><i>“As the sun rose over the water, even the shadows of the bridge turned gold.”</i><br><br><u>Survey notes</u> · Reed beds 2.4 km<sup>2</sup> · Water sample H<sub>2</sub>O · Surface temperature 17 °C

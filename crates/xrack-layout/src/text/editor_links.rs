@@ -59,9 +59,9 @@ impl EditorLinks {
                 for span in visual.selection_spans(range) {
                     let rect = Rect::new(
                         layout.area.x + layout.line_offset(n) + span.start,
-                        layout.area.y + n as f32 * layout.line_height,
+                        layout.area.y + layout.line_top(n),
                         span.end - span.start,
-                        layout.line_height,
+                        layout.line_height_at(n),
                     );
                     spans.push((index, rect));
                 }

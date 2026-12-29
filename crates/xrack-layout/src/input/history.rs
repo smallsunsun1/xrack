@@ -79,7 +79,7 @@ impl Group {
     pub(crate) fn for_edit(
         source: EditSource,
         action: EditAction<'_>,
-        before: SelectionState,
+        before: &SelectionState,
         edit: &AppliedEdit,
     ) -> Self {
         if source != EditSource::Keyboard || !before.collapsed() {
@@ -254,15 +254,15 @@ impl Record {
             }
             _ => return false,
         }
-        self.after = next.after;
+        self.after.clone_from(&next.after);
         true
     }
 
     fn apply(&self, current: &str, redo: bool) -> (String, SelectionState) {
         let (remove, insert, selection) = if redo {
-            (&self.removed, &self.inserted, self.after)
+            (&self.removed, &self.inserted, self.after.clone())
         } else {
-            (&self.inserted, &self.removed, self.before)
+            (&self.inserted, &self.removed, self.before.clone())
         };
         let range = self.start..self.start + remove.len();
         debug_assert_eq!(&current[range.clone()], remove);

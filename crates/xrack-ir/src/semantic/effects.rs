@@ -754,6 +754,8 @@ impl<'a> Scope<'a> {
             let types: &[Type] = match method {
                 "insert-formatted-text" => &[Type::StyledText],
                 "set-text-color" | "set-text-background" => &[Type::Color],
+                "set-font-size" => &[Type::Length],
+                "set-font-family" => &[Type::String],
                 "set-selection-offsets" | "edit-cell" | "remove-text" => &[Type::Int, Type::Int],
                 "replace-text" => &[Type::Int, Type::Int, Type::String],
                 "insert-text" => &[Type::Int, Type::String],

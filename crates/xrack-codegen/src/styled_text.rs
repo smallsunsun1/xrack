@@ -7,7 +7,7 @@ pub(crate) fn declaration(name: &Ident, text: &StyledText, shared: &TokenStream)
     let runs = text.runs().iter().map(|run| {
         let start = run.start;
         let end = run.end;
-        let style = run.style;
+        let style = &run.style;
         let bold = style.bold;
         let italic = style.italic;
         let monospace = style.monospace;
@@ -22,6 +22,15 @@ pub(crate) fn declaration(name: &Ident, text: &StyledText, shared: &TokenStream)
         };
         let color = tint(style.color);
         let background = tint(style.background);
+        let family=style.font_family.as_ref().map_or_else(||quote!(::core::option::Option::None),|value|{
+            let family=value.as_str();
+            quote!(::core::option::Option::Some(::xrack_runtime::FontFamilyName::from_compiled(#family)))
+        });
+        let size=style.font_size.map_or_else(||quote!(::core::option::Option::None),|value|{
+            let units=value.units();
+            quote!(::xrack_runtime::InlineFontSize::from_units(#units))
+        });
+        let baseline=quote::format_ident!("{}",format!("{:?}",style.baseline));
         quote! {
             ::xrack_runtime::StyledRun {
                 start: #start,
@@ -34,6 +43,9 @@ pub(crate) fn declaration(name: &Ident, text: &StyledText, shared: &TokenStream)
                     underline: #underline,
                     color: #color,
                     background: #background,
+                    font_family: #family,
+                    font_size: #size,
+                    baseline: ::xrack_runtime::TextBaseline::#baseline,
                 },
             }
         }

@@ -6,23 +6,35 @@ use super::{
 };
 use std::ops::Range;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RichTextFormat {
     Toggle(DocumentMark),
     Foreground(Option<crate::Color>),
     Background(Option<crate::Color>),
+    FontSize(Option<crate::InlineFontSize>),
+    FontFamily(Option<crate::FontFamilyName>),
+    ToggleBaseline(crate::TextBaseline),
     Clear,
 }
 
 impl RichTextFormat {
-    pub fn change_typing_style(self, mut style: TextStyle) -> TextStyle {
+    pub fn change_typing_style(&self, mut style: TextStyle) -> TextStyle {
         match self {
             Self::Toggle(mark) => {
                 let flag = mark.flag(&mut style);
                 *flag = !*flag;
             }
-            Self::Foreground(color) => style.color = color,
-            Self::Background(color) => style.background = color,
+            Self::Foreground(color) => style.color = *color,
+            Self::Background(color) => style.background = *color,
+            Self::FontSize(size) => style.font_size = *size,
+            Self::FontFamily(name) => style.font_family = name.clone(),
+            Self::ToggleBaseline(target) => {
+                style.baseline = if style.baseline == *target {
+                    crate::TextBaseline::Normal
+                } else {
+                    *target
+                }
+            }
             Self::Clear => style = TextStyle::default(),
         }
         style
@@ -129,15 +141,25 @@ impl StyledText {
             return Ok(self.clone());
         }
         let mut all = true;
+        if let RichTextFormat::ToggleBaseline(target) = format {
+            self.visit_selected_styles(range.clone(), |style| all &= style.baseline == target);
+        }
         if let RichTextFormat::Toggle(mark) = format {
             self.visit_selected_styles(range.clone(), |mut style| all &= *mark.flag(&mut style));
         }
         let mut edits = Vec::new();
         for (part, style, _) in self.spans(range.clone()) {
-            let mut changed = style;
-            match format {
+            let mut changed = style.clone();
+            match &format {
                 RichTextFormat::Toggle(mark) => *mark.flag(&mut changed) = !all,
-                _ => changed = format.change_typing_style(style),
+                RichTextFormat::ToggleBaseline(target) => {
+                    changed.baseline = if all {
+                        crate::TextBaseline::Normal
+                    } else {
+                        *target
+                    }
+                }
+                _ => changed = format.change_typing_style(changed),
             }
             if style == changed {
                 continue;
@@ -149,7 +171,7 @@ impl StyledText {
                     edits.push(StyledRun {
                         start,
                         end: start + value.len(),
-                        style: changed,
+                        style: changed.clone(),
                     });
                 }
                 start += chunk.len();
@@ -182,7 +204,11 @@ impl StyledText {
         let mut runs = self.runs().iter().peekable();
         for edit in edits {
             while let Some(run) = runs.peek().filter(|run| run.start < edit.start) {
-                add(at.max(run.start), edit.start.min(run.end), run.style);
+                add(
+                    at.max(run.start),
+                    edit.start.min(run.end),
+                    run.style.clone(),
+                );
                 if run.end > edit.start {
                     break;
                 }
@@ -192,7 +218,7 @@ impl StyledText {
             at = edit.end;
         }
         for run in runs {
-            add(at.max(run.start), run.end, run.style);
+            add(at.max(run.start), run.end, run.style.clone());
         }
         Ok(self.with_edited_runs(result)?)
     }

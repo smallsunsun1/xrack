@@ -196,7 +196,7 @@ impl AppliedEdit {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SelectionState {
     caret: TextPosition,
     anchor: usize,
@@ -204,7 +204,7 @@ pub(crate) struct SelectionState {
 }
 
 impl SelectionState {
-    pub(crate) fn collapsed(self) -> bool {
+    pub(crate) fn collapsed(&self) -> bool {
         self.caret.offset == self.anchor
     }
 }
@@ -385,7 +385,7 @@ impl TextEdit {
         SelectionState {
             caret: self.position(text),
             anchor: self.anchor(text),
-            typing_style: self.typing_style,
+            typing_style: self.typing_style.clone(),
         }
     }
 
@@ -702,7 +702,7 @@ impl TextEditContext {
             target: target.clone(),
             text: text.into_owned(),
             document: scene.at_path(&target.path)?.editable_styled_text().cloned(),
-            typing_style: editor.typing_style,
+            typing_style: editor.typing_style.clone(),
             selection,
             caret,
             password: scene.at_path(&target.path)?.is_password(),
@@ -770,7 +770,11 @@ impl TextEditContext {
                     node.is_password() == self.password
                         && node.editable_styled_text() == self.document.as_ref()
                 })
-                && self.typing_style == input.editor.as_ref().and_then(|edit| edit.typing_style)
+                && self.typing_style.as_ref()
+                    == input
+                        .editor
+                        .as_ref()
+                        .and_then(|edit| edit.typing_style.as_ref())
                 && self.text == text
                 && self.selection == selection
                 && self.caret == caret

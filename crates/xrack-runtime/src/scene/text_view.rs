@@ -32,11 +32,13 @@ struct SelectionMarks {
     underline: CheckState,
     strikethrough: CheckState,
     monospace: CheckState,
+    superscript: CheckState,
+    subscript: CheckState,
 }
 
 impl SelectionMarks {
     fn read(document: &StyledText, range: std::ops::Range<usize>) -> Self {
-        let mut marks = [SelectionAttribute::Empty; 5];
+        let mut marks = [SelectionAttribute::Empty; 7];
         document.visit_selected_styles(range, |style| {
             let flags = [
                 style.bold,
@@ -44,12 +46,22 @@ impl SelectionMarks {
                 style.underline,
                 style.strikethrough,
                 style.monospace,
+                style.baseline == crate::TextBaseline::Superscript,
+                style.baseline == crate::TextBaseline::Subscript,
             ];
             for (mark, flag) in marks.iter_mut().zip(flags) {
                 mark.include(flag);
             }
         });
-        let [bold, italic, underline, strikethrough, monospace] = marks.map(|mark| match mark {
+        let [
+            bold,
+            italic,
+            underline,
+            strikethrough,
+            monospace,
+            superscript,
+            subscript,
+        ] = marks.map(|mark| match mark {
             SelectionAttribute::Empty => CheckState::Unchecked,
             SelectionAttribute::Uniform(value) => value.into(),
             SelectionAttribute::Mixed => CheckState::PartiallyChecked,
@@ -60,6 +72,8 @@ impl SelectionMarks {
             underline,
             strikethrough,
             monospace,
+            superscript,
+            subscript,
         }
     }
 }
@@ -182,6 +196,8 @@ impl TextView {
                         italic: style.italic.into(),
                         underline: style.underline.into(),
                         monospace: style.monospace.into(),
+                        superscript: (style.baseline == crate::TextBaseline::Superscript).into(),
+                        subscript: (style.baseline == crate::TextBaseline::Subscript).into(),
                         strikethrough: style.strikethrough.into(),
                     };
                 }
@@ -218,6 +234,12 @@ impl TextView {
     }
     pub fn selection_monospace(&self) -> CheckState {
         self.marks.get(Default::default).monospace
+    }
+    pub fn selection_superscript(&self) -> CheckState {
+        self.marks.get(Default::default).superscript
+    }
+    pub fn selection_subscript(&self) -> CheckState {
+        self.marks.get(Default::default).subscript
     }
 
     pub fn text_length(&self) -> i64 {

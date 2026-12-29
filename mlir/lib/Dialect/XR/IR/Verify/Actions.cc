@@ -577,7 +577,11 @@ LogicalResult TextCommandOp::verify() {
   if (method == "insert-text" && args.size() == 2 &&
       isa<IntType>(args[0].getType()) && isa<StringType>(args[1].getType()))
     return success();
-  if (method == "append-text" && args.size() == 1 && isa<StringType>(args[0].getType()))
+  if (method == "set-font-size" && args.size() == 1 &&
+      isa<LengthType>(args[0].getType()))
+    return success();
+  if ((method == "append-text" || method == "set-font-family") &&
+      args.size() == 1 && isa<StringType>(args[0].getType()))
     return success();
   if (method == "insert-formatted-text" && args.size() == 1 &&
       isa<StyledTextType>(args[0].getType()))
@@ -591,6 +595,8 @@ LogicalResult TextCommandOp::verify() {
           .Cases({"toggle-bold", "toggle-italic", "toggle-underline",
                   "toggle-strikethrough", "toggle-monospace",
                   "reset-text-color", "reset-text-background",
+                  "reset-font-size", "reset-font-family",
+                  "toggle-superscript", "toggle-subscript",
                   "clear-formatting"}, true)
           .Cases({"select-all", "select-word", "clear-selection", "undo", "redo", "cut", "copy", "paste",
                   "cancel-edit", "clear-text"}, true)

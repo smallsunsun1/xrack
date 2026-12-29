@@ -707,7 +707,9 @@ fn formatted_plain_paste_uses_left_affinity_and_protects_link_endpoints() {
         underline: true,
         ..Default::default()
     };
-    let pending = document.with_plain_paste(0..0, "X", Some(typing)).unwrap();
+    let pending = document
+        .with_plain_paste(0..0, "X", Some(typing.clone()))
+        .unwrap();
     assert_eq!(pending.runs()[0].style, typing);
 }
 
@@ -749,4 +751,137 @@ fn formatted_background_is_independent_from_foreground_and_undo() {
         StyledText::from_html("<span style='background-color:url(http://example.org)'>x</span>")
             .is_err()
     );
+}
+
+#[test]
+fn typography_html_css_and_clipboard_round_trip_with_one_continuous_link() {
+    use crate::TextBaseline::*;
+    let html = r##"<span style="font-family:'Noto Sans CJK SC';font-size:18pt;color:#193355;background-color:#ffefe0"><a href="#source"><b>北</b>H<sub>2</sub>O · km<sup>2</sup></a></span>"##;
+    let value = StyledText::from_html(html).unwrap();
+    assert_eq!(value.text(), "北H2O · km2");
+    let single = |byte: usize| value.spans(byte..value.text().len()).next().unwrap().1;
+    assert_eq!(value.links().len(), 1);
+    assert!(single(0).bold);
+    let first = value.text().find('2').unwrap();
+    assert_eq!(single(first).baseline, Subscript);
+    assert_eq!(single(first + 1).baseline, Normal);
+    assert_eq!(single(value.text().len() - 1).baseline, Superscript);
+    for run in value.runs() {
+        assert_eq!(run.style.font_size.unwrap().pixels(), 24.);
+        assert_eq!(
+            run.style.font_family.as_ref().unwrap().as_str(),
+            "Noto Sans CJK SC"
+        );
+    }
+    let out = value.to_html();
+    assert!(
+        out.contains("font-size:24px") && out.contains("font-family:'Noto Sans CJK SC'"),
+        "{out}"
+    );
+    assert_eq!(StyledText::from_html(&out).unwrap(), value);
+    assert_eq!(
+        StyledText::from_clipboard_html(value.text(), &out),
+        Some(value.clone())
+    );
+    let css=StyledText::from_html("<span style=\"font-size:13.5px;vertical-align:super\">X<span style='vertical-align:baseline'>Y</span>Z</span>").unwrap();
+    assert_eq!(css.runs()[0].style.font_size.unwrap().pixels(), 13.5);
+    assert_eq!(css.runs()[1].style.baseline, Normal);
+    assert_eq!(css.runs()[2].style.baseline, Superscript);
+    assert_eq!(StyledText::from_html(&css.to_html()).unwrap(), css);
+}
+
+#[test]
+fn typography_strict_font_inputs_do_not_resolve_resources_or_keep_partial_styles() {
+    for css in [
+        "font-size:0px",
+        "font-size:513px",
+        "font-size:-2pt",
+        "font-size:100%",
+        "font-size:1em",
+        "font-size:NaNpx",
+        "font-size:infpt",
+        "font-size:calc(4px)",
+        "font-family:",
+        "font-family:url(foo)",
+        "font-family:../x",
+        "font-family:Arial, serif",
+        "font-family:'missing",
+        "vertical-align:middle",
+        "vertical-align:-2px",
+    ] {
+        let html = format!("<span style=\"color:#ffeedd;{css}\">X</span>");
+        assert!(StyledText::from_html(&html).is_err(), "{html}");
+        assert!(StyledText::from_clipboard_html("X", &html).is_none());
+        assert_eq!(StyledText::html_or_plain(&html).text(), html);
+    }
+    let long = "a".repeat(257);
+    assert!(FontFamilyName::new(&long).is_none());
+    assert_eq!(
+        FontFamilyName::new(" 思源宋体 ").unwrap().as_str(),
+        "思源宋体"
+    );
+    assert_eq!(
+        FontFamilyName::new("Arial").unwrap(),
+        FontFamilyName::from_compiled("Arial")
+    );
+    for n in [1., 12.25, 16.875, 512.] {
+        let size = InlineFontSize::from_pixels(n).unwrap();
+        assert_eq!(InlineFontSize::from_units(size.units()), Some(size));
+        assert_eq!(f64::from(size.pixels()), n);
+    }
+    for n in [f64::NAN, f64::INFINITY, -1., 512.1] {
+        assert!(InlineFontSize::from_pixels(n).is_none());
+    }
+}
+
+#[test]
+fn typography_document_and_preedit_preserve_directed_selection_links_and_typing() {
+    use TextBaseline::*;
+    let original = StyledText::from_html(r##"<a href="#x">北风</a><br><i>H</i>2O"##).unwrap();
+    let mut doc = RichDocument::from_styled_text(original.clone()).unwrap();
+    let end = original.text().len();
+    doc.select_offsets(end, 0).unwrap();
+    let family = FontFamilyName::new("serif").unwrap();
+    let size = InlineFontSize::from_pixels(28.).unwrap();
+    doc.set_font_family(Some(family.clone())).unwrap();
+    doc.set_font_size(Some(size)).unwrap();
+    doc.set_baseline(Superscript).unwrap();
+    assert_eq!(
+        doc.selection_font_family().unwrap(),
+        SelectionAttribute::Uniform(Some(family.clone()))
+    );
+    assert_eq!(
+        doc.selection_font_size().unwrap(),
+        SelectionAttribute::Uniform(Some(size))
+    );
+    assert_eq!(
+        doc.selection_baseline().unwrap(),
+        SelectionAttribute::Uniform(Superscript)
+    );
+    let value = doc.styled_text().unwrap();
+    assert_eq!(value.links(), original.links());
+    let marked = value.with_preedit(0..3, "be\u{301}i").unwrap();
+    assert_eq!(marked.runs()[0].style.font_family.as_ref(), Some(&family));
+    assert_eq!(marked.runs()[0].style.font_size, Some(size));
+    assert_eq!(doc.styled_text().unwrap(), value);
+    assert!(doc.undo() && doc.undo() && doc.undo());
+    assert_eq!(doc.styled_text().unwrap(), original);
+    assert_eq!(doc.selection_offsets().unwrap(), (end, 0));
+    assert!(doc.redo() && doc.redo() && doc.redo());
+    let swap = value
+        .with_format(0..end, RichTextFormat::ToggleBaseline(Subscript))
+        .unwrap();
+    assert!(swap.runs().iter().all(|r| r.style.baseline == Subscript));
+    let mixed = swap
+        .with_format(0..3, RichTextFormat::ToggleBaseline(Superscript))
+        .unwrap();
+    let uniform = mixed
+        .with_format(0..end, RichTextFormat::ToggleBaseline(Subscript))
+        .unwrap();
+    assert_eq!(uniform, swap);
+    let restored = uniform
+        .with_format(0..end, RichTextFormat::ToggleBaseline(Subscript))
+        .unwrap();
+    assert!(restored.runs().iter().all(|r| r.style.baseline == Normal));
+    assert_eq!(restored.links(), original.links());
 }

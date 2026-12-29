@@ -1441,6 +1441,8 @@ LogicalResult verification::verifyReferences(ComponentOp component,
                   "toggle-strikethrough", "toggle-monospace", "set-text-color",
                   "reset-text-color", "set-text-background",
                   "reset-text-background", "clear-formatting",
+                  "set-font-size", "reset-font-size", "set-font-family",
+                  "reset-font-family", "toggle-superscript", "toggle-subscript",
                   "insert-formatted-text"}, true)
           .Default(false);
       if (richEdit && !hasWritableStyledContent(target)) {

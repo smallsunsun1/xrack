@@ -8,10 +8,12 @@ mod inline;
 mod markup;
 mod model;
 mod sections;
+mod typography;
 pub use editor::{DocumentMark, SelectionAttribute};
 pub use inline::RichTextFormat;
 pub use model::{DocumentChange, DocumentModel, TextDocument};
 pub use sections::DocumentSection;
+pub use typography::{FontFamilyName, InlineFontSize, TextBaseline};
 
 const HISTORY_LIMIT: usize = 64;
 
@@ -223,7 +225,7 @@ impl RichDocument {
                 builder.append(fragment, offset..offset + line.len());
                 offset += line.len() + 1;
             } else {
-                builder.insert(line, style, link);
+                builder.insert(line, style.clone(), link);
             }
         }
         let inserted_end = builder.text.len();
@@ -242,7 +244,7 @@ impl RichDocument {
 
     /// Apply a style to the ordered text selection, leaving images and links intact.
     pub fn apply_style(&mut self, style: TextStyle) -> Result<(), DocumentError> {
-        self.format_selection(|_| style)
+        self.format_selection(|_| style.clone())
     }
 
     pub fn insert_image_after(
@@ -388,7 +390,7 @@ fn typing_attributes(
                 run.start < at
             }
         })
-        .map(|run| run.style);
+        .map(|run| run.style.clone());
     let links = text.links();
     let link = links
         .get(links.partition_point(|link| link.end <= at))
@@ -512,7 +514,7 @@ impl ParagraphBuilder {
                     Some(StyledRun {
                         start,
                         end,
-                        style: run.style,
+                        style: run.style.clone(),
                     })
                 }),
         );

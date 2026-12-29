@@ -249,10 +249,16 @@ impl TextSystem {
                     let line = geometry.visual_line(index)?;
                     let start = geometry.lines[index].start;
                     let x = area.x + geometry.line_offset(index) - scroll.x;
-                    let y = area.y + index as f32 * geometry.line_height - scroll.y;
+                    let y = area.y + geometry.line_top(index) - scroll.y;
                     let selection =
                         selection.start.saturating_sub(start)..selection.end.saturating_sub(start);
-                    Some(collect(line, selection, x, y, geometry.line_height))
+                    Some(collect(
+                        line,
+                        selection,
+                        x,
+                        y,
+                        geometry.line_height_at(index),
+                    ))
                 })
                 .flatten()
                 .collect()
@@ -406,7 +412,7 @@ impl TextSystem {
                         geometry.area,
                         geometry.area.x + caret.x - scroll.x,
                         geometry.area.y + caret.y - scroll.y,
-                        geometry.line_height,
+                        geometry.line_height_at(geometry.line_index(position)),
                     )
                 })
                 .collect()
@@ -1230,7 +1236,7 @@ impl TextSystem {
             area.x + caret.x - scroll.x,
             area.y + caret.y - scroll.y,
             1.0,
-            geometry.line_height,
+            geometry.height_at_y(caret.y),
         ));
         (rect.width > 0.0 && rect.height > 0.0).then_some(rect)
     }
@@ -1281,13 +1287,12 @@ impl TextSystem {
                     scroll = geometry.keep_visible(scroll, caret);
                 }
                 let area = geometry.area;
+                let height = geometry.height_at_y(caret.y);
                 Rect::new(
                     area.x + (caret.x - scroll.x).clamp(0.0, area.width),
-                    area.y
-                        + (caret.y - scroll.y)
-                            .clamp(0.0, (area.height - geometry.line_height).max(0.0)),
+                    area.y + (caret.y - scroll.y).clamp(0.0, (area.height - height).max(0.0)),
                     1.0,
-                    geometry.line_height,
+                    height,
                 )
             });
             input.set_text_scroll(&target.clone(), scroll);
@@ -1505,7 +1510,6 @@ pub(crate) fn draw_area(
     }
     let scroll = layout.clamp_scroll(text.scroll);
     let size = text_system.font_size(node);
-    let height = layout.line_height;
     let origin = area.x - scroll.x;
     let advance = |text: &str| text_system.advance_node(node, text);
     let foreground = theme.editor_foreground(node, display.placeholder, enabled);
@@ -1527,7 +1531,8 @@ pub(crate) fn draw_area(
         let Some(visual) = layout.visual_line(index) else {
             continue;
         };
-        let y = area.y + index as f32 * height - scroll.y;
+        let y = area.y + layout.line_top(index) - scroll.y;
+        let height = layout.line_height_at(index);
         let local = |span: &Range<usize>| {
             span.start.saturating_sub(line.start)..span.end.saturating_sub(line.start)
         };
@@ -1577,6 +1582,7 @@ pub(crate) fn draw_area(
                     crate::text::editor::LineInk {
                         clip: area,
                         origin: Point { x, y },
+                        baseline: layout.line_baseline(index),
                         tint: color(foreground),
                         link_tint: color(node.color("link-color").unwrap_or(theme.focus)),
                         enabled,
@@ -1611,6 +1617,7 @@ pub(crate) fn draw_area(
         && let Some(position) = display.caret
     {
         let caret = layout.caret_point(display.value(), position, advance);
+        let height = layout.line_height_at(layout.line_index(position));
         fill_rect(
             canvas,
             Rect::new(

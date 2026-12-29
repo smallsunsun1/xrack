@@ -56,7 +56,11 @@ pub fn display_text<'a>(
             styles = styles
                 .and_then(|style| {
                     style
-                        .with_typed_text(selection.clone(), &edit.preedit, edit.typing_style)
+                        .with_typed_text(
+                            selection.clone(),
+                            &edit.preedit,
+                            edit.typing_style.clone(),
+                        )
                         .ok()
                 })
                 .map(Cow::Owned);

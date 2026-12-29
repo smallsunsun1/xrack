@@ -387,7 +387,7 @@ def XR_SwipeCancelOp : XR_Op<"swipe_cancel", [ParentOneOf<["CallbackOp", "Handle
   let hasVerifier = 1;
 }
 def XR_TextCommandOp : XR_Op<"text_command", [ParentOneOf<["CallbackOp", "HandlerOp", "IfOp", "ForOp"]>]> {
-  let arguments = (ins Variadic<AnyTypeOf<[XR_Int, XR_String, XR_Color, XR_StyledText]>>:$args, StrAttr:$owner, StrAttr:$method);
+  let arguments = (ins Variadic<AnyTypeOf<[XR_Int, XR_String, XR_Color, XR_StyledText, XR_Length]>>:$args, StrAttr:$owner, StrAttr:$method);
   let hasVerifier = 1;
 }
 def XR_ScrollCommandOp : XR_Op<"scroll_command", [ParentOneOf<["CallbackOp", "HandlerOp", "IfOp", "ForOp"]>]> {

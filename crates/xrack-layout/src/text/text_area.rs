@@ -1,3 +1,4 @@
+use super::typography::{InlineLineMetrics, LineBox};
 use crate::{
     EditAction, Point, Rect, TextAlignment, TextEdit, TextPosition, VisualTextLine,
     selection_drag_axis,
@@ -178,11 +179,14 @@ impl TextAreaMotion {
 #[derive(Clone, PartialEq)]
 pub struct TextAreaLayout {
     pub area: Rect,
+    /// Nominal height, used directly on uniform text. Use line_height_at
+    /// when addressing a particular line of a rich document.
     pub line_height: f32,
     pub lines: Arc<[Range<usize>]>,
     pub max_scroll: Point,
     visual: Option<Arc<[VisualTextLine]>>,
     offsets: Option<Arc<[f32]>>,
+    boxes: Option<Arc<[LineBox]>>,
 }
 
 pub(crate) fn grapheme_boundaries(text: &str) -> Vec<usize> {
@@ -260,6 +264,7 @@ impl TextAreaLayout {
             max_scroll: Point::default(),
             visual: Some(std::sync::Arc::from([line])),
             offsets: Some(std::sync::Arc::from([origin - bounds.x])),
+            boxes: None,
         }
     }
 
@@ -406,6 +411,7 @@ impl TextAreaLayout {
             max_scroll,
             visual,
             offsets: None,
+            boxes: None,
         }
     }
 
@@ -432,6 +438,80 @@ impl TextAreaLayout {
         self
     }
 
+    #[doc(hidden)]
+    pub fn with_run_metrics(
+        mut self,
+        document: &xrack_runtime::StyledText,
+        mut measure: impl FnMut(&xrack_runtime::TextStyle) -> InlineLineMetrics,
+    ) -> Self {
+        if !document.has_typography() {
+            return self;
+        }
+        let base = measure(&xrack_runtime::TextStyle::default());
+        let mut y = 0.;
+        self.boxes = Some(
+            self.lines
+                .iter()
+                .map(|range| {
+                    let metrics = InlineLineMetrics::for_range(document, range, base, &mut measure);
+                    let line = LineBox { top: y, metrics };
+                    y = line.bottom();
+                    line
+                })
+                .collect(),
+        );
+        self.max_scroll.y = (y - self.area.height).max(0.);
+        self
+    }
+
+    pub fn line_top(&self, index: usize) -> f32 {
+        self.boxes.as_ref().map_or_else(
+            || index as f32 * self.line_height,
+            |lines| {
+                lines
+                    .get(index)
+                    .map_or_else(|| self.content_height(), |line| line.top)
+            },
+        )
+    }
+
+    pub fn line_height_at(&self, index: usize) -> f32 {
+        self.boxes
+            .as_ref()
+            .and_then(|lines| lines.get(index))
+            .map_or(self.line_height, |line| line.metrics.height())
+    }
+
+    pub fn line_baseline(&self, index: usize) -> Option<f32> {
+        self.boxes
+            .as_ref()?
+            .get(index)
+            .map(|line| line.metrics.above)
+    }
+
+    pub fn content_height(&self) -> f32 {
+        self.boxes
+            .as_deref()
+            .and_then(|lines| lines.last())
+            .map_or(self.line_height * self.lines.len() as f32, |line| {
+                line.bottom()
+            })
+    }
+
+    pub fn line_at_y(&self, y: f32) -> usize {
+        self.boxes
+            .as_ref()
+            .map_or_else(
+                || (y / self.line_height).floor() as usize,
+                |lines| lines.partition_point(|line| line.bottom() <= y),
+            )
+            .min(self.lines.len().saturating_sub(1))
+    }
+
+    pub fn height_at_y(&self, y: f32) -> f32 {
+        self.line_height_at(self.line_at_y(y))
+    }
+
     pub fn line_offset(&self, index: usize) -> f32 {
         self.offsets.as_ref().map_or(0.0, |offsets| offsets[index])
     }
@@ -443,7 +523,7 @@ impl TextAreaLayout {
     pub fn with_viewport(mut self, area: Rect) -> Self {
         debug_assert_eq!(area.width, self.area.width);
         self.area = area;
-        self.max_scroll.y = (self.lines.len() as f32 * self.line_height - area.height).max(0.0);
+        self.max_scroll.y = (self.content_height() - area.height).max(0.0);
         self
     }
 
@@ -493,12 +573,17 @@ impl TextAreaLayout {
             x: scroll.x.max(caret.x + 1.0 - self.area.width).min(caret.x),
             y: scroll
                 .y
-                .max(caret.y + self.line_height - self.area.height)
+                .max(caret.y + self.height_at_y(caret.y) - self.area.height)
                 .min(caret.y),
         })
     }
 
     pub fn visible_lines(&self, scroll: Point) -> Range<usize> {
+        if let Some(lines) = &self.boxes {
+            let start = lines.partition_point(|line| line.bottom() <= scroll.y);
+            let end = lines.partition_point(|line| line.top < scroll.y + self.area.height);
+            return start..end.max(start);
+        }
         let top = (scroll.y / self.line_height).floor() as usize;
         let bottom = ((scroll.y + self.area.height) / self.line_height).ceil() as usize;
         top.min(self.lines.len())..bottom.min(self.lines.len())
@@ -536,7 +621,7 @@ impl TextAreaLayout {
                         })
                     },
                 ),
-            y: line as f32 * self.line_height,
+            y: self.line_top(line),
         }
     }
 
@@ -575,7 +660,7 @@ impl TextAreaLayout {
         scroll: Point,
         advance: impl Fn(&str) -> f32,
     ) -> TextPosition {
-        let line = ((point.y - self.area.y + scroll.y) / self.line_height).floor() as usize;
+        let line = self.line_at_y(point.y - self.area.y + scroll.y);
         self.position_on_line(
             text,
             line.min(self.lines.len() - 1),
@@ -699,6 +784,12 @@ impl TextAreaLayout {
                 let next = match motion {
                     TextAreaMotion::Up => line.saturating_sub(1),
                     TextAreaMotion::Down => (line + 1).min(self.lines.len() - 1),
+                    TextAreaMotion::PageUp if self.boxes.is_some() => self
+                        .line_at_y(self.line_top(line) - self.area.height)
+                        .min(line.saturating_sub(1)),
+                    TextAreaMotion::PageDown if self.boxes.is_some() => self
+                        .line_at_y(self.line_top(line) + self.area.height)
+                        .max((line + 1).min(self.lines.len() - 1)),
                     TextAreaMotion::PageUp => line.saturating_sub(page),
                     TextAreaMotion::PageDown => (line + page).min(self.lines.len() - 1),
                     _ => unreachable!("vertical movement only"),

@@ -500,6 +500,12 @@ pub enum FocusCommandMethod {
     ResetTextColor,
     SetTextBackground,
     ResetTextBackground,
+    SetFontFamily,
+    ResetFontFamily,
+    SetFontSize,
+    ResetFontSize,
+    ToggleSuperscript,
+    ToggleSubscript,
     ClearFormatting,
     InsertFormattedText,
 }
@@ -536,6 +542,12 @@ impl FocusCommandMethod {
             "reset-text-color" => Self::ResetTextColor,
             "set-text-background" => Self::SetTextBackground,
             "reset-text-background" => Self::ResetTextBackground,
+            "set-font-family" => Self::SetFontFamily,
+            "reset-font-family" => Self::ResetFontFamily,
+            "set-font-size" => Self::SetFontSize,
+            "reset-font-size" => Self::ResetFontSize,
+            "toggle-superscript" => Self::ToggleSuperscript,
+            "toggle-subscript" => Self::ToggleSubscript,
             "clear-formatting" => Self::ClearFormatting,
             "insert-formatted-text" => Self::InsertFormattedText,
             _ => return None,
@@ -585,6 +597,12 @@ impl FocusCommandMethod {
                 | Self::ResetTextColor
                 | Self::SetTextBackground
                 | Self::ResetTextBackground
+                | Self::SetFontFamily
+                | Self::ResetFontFamily
+                | Self::SetFontSize
+                | Self::ResetFontSize
+                | Self::ToggleSuperscript
+                | Self::ToggleSubscript
                 | Self::ClearFormatting
                 | Self::InsertFormattedText
         )
@@ -608,6 +626,20 @@ impl FocusCommandMethod {
                 RichTextFormat::Background(Some(color))
             }
             (Self::ResetTextBackground, None) => RichTextFormat::Background(None),
+            (Self::SetFontFamily, Some(Value::String(family))) => {
+                RichTextFormat::FontFamily(Some(crate::FontFamilyName::new(&family)?))
+            }
+            (Self::ResetFontFamily, None) => RichTextFormat::FontFamily(None),
+            (Self::SetFontSize, Some(Value::Length(size))) => {
+                RichTextFormat::FontSize(Some(crate::InlineFontSize::from_pixels(size.0)?))
+            }
+            (Self::ResetFontSize, None) => RichTextFormat::FontSize(None),
+            (Self::ToggleSuperscript, None) => {
+                RichTextFormat::ToggleBaseline(crate::TextBaseline::Superscript)
+            }
+            (Self::ToggleSubscript, None) => {
+                RichTextFormat::ToggleBaseline(crate::TextBaseline::Subscript)
+            }
             (Self::ClearFormatting, None) => RichTextFormat::Clear,
             (Self::InsertFormattedText, Some(Value::StyledText(fragment))) => {
                 return Some(RichTextCommand::Insert(fragment));

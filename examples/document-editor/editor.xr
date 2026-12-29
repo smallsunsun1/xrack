@@ -518,13 +518,19 @@ export component TextPreview inherits Window {
 // One two-way value, no host edit callback and no separate undo stack.
 export component RichPad inherits Window {
     title <- @tr("pad-window");
-    width: 960px; height: 600px;
+    width: 960px; height: 692px;
     background: #f1f4f0; color-scheme: light; accent-color: #145c49;
     in-out property <styled-text> note;
     out property <string> selected <- body.selected-text;
     out property <string> destination: "";
     private property <bool> ready <- !body.input-method-composing;
     private property <bool> has-selection <- body.selection-start-offset != body.selection-end-offset;
+    private property <string> family: "";
+    private function use-family(name:string) {
+        body.focus();
+        if name=="" { body.reset-font-family(); }
+        else { body.set-font-family(name); }
+    }
 
     mounted => {
         root.note = Strings.from-html(@tr("pad-source"));
@@ -560,6 +566,32 @@ export component RichPad inherits Window {
             background: #ffffff; border-color: #cedad2; border-width: 1px; border-radius: 14px;
             VerticalLayout {
                 width: 100%; height: 100%; padding: 16px; spacing: 12px;
+                HorizontalLayout {
+                    height: 36px; spacing: 6px;
+                    family-name := Label {
+                        text <- @tr("pad-font"); color: #516960; font-size: 14px;
+                        vertical-alignment: center;
+                    }
+                    family-picker := ComboBox {
+                        width: 174px; height: 34px; editable: true;
+                        current-index: -1;
+                        model: ["Georgia", "Arial", "Times New Roman", "Microsoft YaHei", "SimSun", "Noto Sans CJK SC", "serif", "sans-serif"];
+                        edit-text <-> root.family;
+                        accessible-labelled-by: family-name;
+                        enabled <- root.ready;
+                        selected(value) => { root.use-family(value); }
+                        accepted(value) => { root.use-family(value); }
+                    }
+                    inherit-face := Tool { caption <- @tr("pad-inherit"); available <- root.ready; triggered => { root.family = ""; root.use-family(""); } }
+                    Rectangle { width: 1px; background: #dfe7e2; }
+                    small-text := Tool { caption <- @tr("pad-size-small"); available <- root.ready; triggered => { body.focus(); body.set-font-size(15px); } }
+                    regular-text := Tool { caption <- @tr("pad-body"); available <- root.ready; triggered => { body.focus(); body.reset-font-size(); } }
+                    large-text := Tool { caption <- @tr("pad-size-large"); available <- root.ready; triggered => { body.focus(); body.set-font-size(24px); } }
+                    title-text := Tool { caption <- @tr("pad-size-title"); available <- root.ready; triggered => { body.focus(); body.set-font-size(32px); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    raised := Tool { caption <- @tr("pad-superscript"); mark <- body.selection-superscript; available <- root.ready; triggered => { body.focus(); body.toggle-superscript(); } }
+                    lowered := Tool { caption <- @tr("pad-subscript"); mark <- body.selection-subscript; available <- root.ready; triggered => { body.focus(); body.toggle-subscript(); } }
+                }
                 HorizontalLayout {
                     height: 36px; spacing: 6px;
                     bold := Tool { mark <- body.selection-bold; strong: true; caption <- @tr("bold"); available <- root.ready; triggered => { body.focus(); body.toggle-bold(); } }

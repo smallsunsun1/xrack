@@ -96,7 +96,7 @@ type SpanWidths = HashMap<u64, SpanMeasurement>;
 pub(crate) struct CachedStyledInk<'a>(std::cell::Ref<'a, SpanWidths>);
 
 impl CachedStyledInk<'_> {
-    pub(crate) fn get(&self, text: &str, style: TextStyle) -> Option<[f32; 2]> {
+    pub(crate) fn get(&self, text: &str, style: &TextStyle) -> Option<[f32; 2]> {
         let style = shaping_style_index(style);
         let key = self.0.hasher().hash_one((style, text));
         let measurement = self.0.get(&key)?;
@@ -137,7 +137,7 @@ fn short_width_key(text: &str, style_index: usize, capacity: usize) -> Option<(u
 
 type ShapingPaints = [Option<CellPaint>; 8];
 
-pub(crate) fn shaping_style_index(style: TextStyle) -> usize {
+pub(crate) fn shaping_style_index(style: &TextStyle) -> usize {
     usize::from(style.bold) | (usize::from(style.italic) << 1) | (usize::from(style.monospace) << 2)
 }
 
@@ -210,7 +210,7 @@ impl SelectionShapes {
         if text.len() > 256 {
             return shape();
         }
-        let key = self.entries.hasher().hash_one((text, style));
+        let key = self.entries.hasher().hash_one((text, &style));
         match self.entries.entry(key) {
             Entry::Occupied(entry) => {
                 let retained = entry.get();
@@ -308,11 +308,11 @@ pub(crate) fn unchanged_paragraph_prefix(previous: &StyledText, next: &StyledTex
     let styles_match = previous.runs()[verified_runs..]
         .iter()
         .take_while(|run| run.start < end)
-        .map(|run| (run.start, run.end.min(end), run.style))
+        .map(|run| (run.start, run.end.min(end), &run.style))
         .eq(next.runs()[verified_runs..]
             .iter()
             .take_while(|run| run.start < end)
-            .map(|run| (run.start, run.end.min(end), run.style)));
+            .map(|run| (run.start, run.end.min(end), &run.style)));
     let links_match = previous.links()[verified_links..]
         .iter()
         .take_while(|link| link.start < end)
@@ -454,6 +454,64 @@ impl LayoutCache {
             return Some(cached.plan.clone());
         }
 
+        if document.has_typography() {
+            // The fixed paint slots are keyed only by bold, italic and
+            // monospace. A named family or script must not reuse them.
+            let mut paints = HashMap::new();
+            let mut cached = self.take(&key).unwrap_or_else(|| {
+                let plan = StyledTextLayout::with_run_metrics(
+                    node,
+                    document,
+                    available,
+                    system.font_size(node),
+                    |text, style| {
+                        let paint = paints.entry(style).or_insert_with_key(|style| {
+                            system.paint_styled(node, xrack_painter::Color::white(), style.clone())
+                        });
+                        system.advance_painted(text, paint)
+                    },
+                    |style| system.inline_line(node, style),
+                );
+                CachedLayout {
+                    plan: Rc::new(plan),
+                    document: document.clone(),
+                    reusable_widths: None,
+                    lines: None,
+                    shaped_fragments: 0,
+                    selection_allocations: Vec::new(),
+                    registered_fonts: system.registered_font_counts(),
+                    prefix: None,
+                    last_used: 0,
+                    eviction_stamp: 0,
+                    bytes: 0,
+                }
+            });
+            if selection {
+                let plan = Rc::make_mut(&mut cached.plan);
+                let mut bytes = 0;
+                plan.shape_selection_recording_shared(
+                    document,
+                    0,
+                    |text, style| {
+                        let paint = paints.entry(style).or_insert_with_key(|style| {
+                            system.paint_styled(node, xrack_painter::Color::white(), style.clone())
+                        });
+                        Arc::new(system.shape_visual_line(text, paint, false))
+                    },
+                    |first_fragment, n| {
+                        bytes += n;
+                        cached.selection_allocations.push(SelectionAllocation {
+                            first_fragment,
+                            total_bytes: bytes,
+                        });
+                    },
+                );
+                cached.shaped_fragments = plan.fragments.len();
+            }
+            let result = cached.plan.clone();
+            self.insert(key, cached);
+            return Some(result);
+        }
         let mut paints = ShapingPaints::default();
         let share_spans = self.prepare_shaped_spans(system, document, &key.settings.font);
         let mut cached = self.take(&key).unwrap_or_else(|| {
@@ -519,7 +577,7 @@ impl LayoutCache {
                 .iter_range(cached.shaped_fragments..plan.fragments.len())
             {
                 let style = fragment.style();
-                paints[shaping_style_index(style)]
+                paints[shaping_style_index(&style)]
                     .get_or_insert_with(|| shaping_paint(system, node, style));
             }
             let registered_fonts = system.registered_font_counts();
@@ -537,7 +595,7 @@ impl LayoutCache {
             };
             let defer_geometry = document.text().len() >= 4096;
             let mut shape = |text: &str, style: TextStyle| {
-                let paint = paints[shaping_style_index(style)]
+                let paint = paints[shaping_style_index(&style)]
                     .get_or_insert_with(|| shaping_paint(system, node, style));
                 Arc::new(system.shape_visual_line(text, &paint.paint, defer_geometry))
             };
@@ -559,7 +617,9 @@ impl LayoutCache {
                     plan.shape_selection_recording_by_span(
                         0,
                         source,
-                        |text, style| selection.get_or_shape(text, style, || shape(text, style)),
+                        |text, style| {
+                            selection.get_or_shape(text, style.clone(), || shape(text, style))
+                        },
                         allocate,
                     );
                 } else {
@@ -569,7 +629,7 @@ impl LayoutCache {
                         |text, style| {
                             spans
                                 .selection
-                                .get_or_shape(text, style, || shape(text, style))
+                                .get_or_shape(text, style.clone(), || shape(text, style))
                         },
                         allocate,
                     );
@@ -727,7 +787,7 @@ impl LayoutCache {
                 .map(|run| StyledRun {
                     start: run.start.saturating_sub(split),
                     end: run.end - split,
-                    style: run.style,
+                    style: run.style.clone(),
                 })
                 .collect(),
             document.links()[first_link..]
@@ -987,7 +1047,7 @@ fn layout(
     };
     let mut unretained_widths = 0_usize;
     let advance = |text: &str, style| {
-        let style_index = shaping_style_index(style);
+        let style_index = shaping_style_index(&style);
         let slot = &mut paints[style_index];
         let paint = match slot {
             Some(paint) => paint,
@@ -1153,7 +1213,7 @@ fn warm_native_masks<'a>(
     let mut outlines = 0;
     'visible: for fragment in fragments {
         let style = fragment.style();
-        let slot = &mut paints[shaping_style_index(style)];
+        let slot = &mut paints[shaping_style_index(&style)];
         let paint = match slot {
             Some(paint) => paint,
             None => {
@@ -1269,13 +1329,14 @@ pub(crate) fn draw(
             .measure_font(&base)
             .map_or_else(|_| system.font_size(node), |metrics| metrics.ascender())
     };
-    let prepared_clip = if prepared && system.styled_ink.borrow().enabled() {
+    let variable = document.has_typography();
+    let prepared_clip = if (prepared || variable) && system.styled_ink.borrow().enabled() {
         crate::retained_text::clip_range(canvas, layout)
     } else {
         None
     };
     let highlighted = layout.enabled && document.has_highlights();
-    let visible = if !prepared && scale.is_finite() && scale > 0.0 {
+    let visible = if !prepared && !variable && scale.is_finite() && scale > 0.0 {
         system.styled_ink.borrow_mut().visible_fragments(
             canvas,
             system,
@@ -1388,8 +1449,11 @@ pub(crate) fn draw(
             continue;
         }
         style.underline |= link;
+        let baseline = fragment.line_baseline().map_or(baseline, |above| {
+            above + system.inline_font(node, &style).shift
+        });
         let paint = paints
-            .entry((style, tint))
+            .entry((style.clone(), tint))
             .or_insert_with(|| system.paint_styled(node, color(tint), style));
         fill_selected_text(
             canvas,

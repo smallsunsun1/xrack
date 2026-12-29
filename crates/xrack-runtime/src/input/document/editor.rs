@@ -21,12 +21,12 @@ pub enum SelectionAttribute<T> {
     Mixed,
 }
 
-impl<T: Copy + PartialEq> SelectionAttribute<T> {
+impl<T: PartialEq> SelectionAttribute<T> {
     pub(crate) fn include(&mut self, value: T) {
-        *self = match *self {
-            Self::Empty => Self::Uniform(value),
-            Self::Uniform(previous) if previous == value => *self,
-            _ => Self::Mixed,
+        match self {
+            Self::Empty => *self = Self::Uniform(value),
+            Self::Uniform(previous) if *previous == value => {}
+            _ => *self = Self::Mixed,
         };
     }
 }
@@ -277,7 +277,7 @@ impl RichDocument {
                     let style = runs
                         .get(runs.partition_point(|r| r.end <= from))
                         .filter(|r| r.start <= from)
-                        .map(|r| r.style);
+                        .map(|r| r.style.clone());
                     let links = old.links();
                     let link = links
                         .get(links.partition_point(|r| r.end <= from))
@@ -287,7 +287,7 @@ impl RichDocument {
                             blocks.push(std::mem::take(&mut pending).build_block(id)?);
                             id = take_id(&mut next_id)?;
                         }
-                        pending.insert(text, style, link);
+                        pending.insert(text, style.clone(), link);
                     }
                     caret = Some((blocks.len(), pending.text.len()));
                     at = change.end;
@@ -368,7 +368,7 @@ impl RichDocument {
         }))
     }
 
-    fn selected_attribute<T: Copy + PartialEq>(
+    fn selected_attribute<T: PartialEq>(
         &self,
         read: impl Fn(TextStyle) -> T,
     ) -> Result<SelectionAttribute<T>, DocumentError> {
@@ -385,6 +385,43 @@ impl RichDocument {
         mark: DocumentMark,
     ) -> Result<SelectionAttribute<bool>, DocumentError> {
         self.selected_attribute(|mut style| *mark.flag(&mut style))
+    }
+
+    pub fn selection_font_size(
+        &self,
+    ) -> Result<SelectionAttribute<Option<InlineFontSize>>, DocumentError> {
+        self.selected_attribute(|s| s.font_size)
+    }
+
+    pub fn selection_font_family(
+        &self,
+    ) -> Result<SelectionAttribute<Option<FontFamilyName>>, DocumentError> {
+        self.selected_attribute(|s| s.font_family)
+    }
+
+    pub fn selection_baseline(&self) -> Result<SelectionAttribute<TextBaseline>, DocumentError> {
+        self.selected_attribute(|s| s.baseline)
+    }
+
+    pub fn set_font_size(
+        &mut self,
+        font_size: Option<InlineFontSize>,
+    ) -> Result<(), DocumentError> {
+        self.format_selection(|style| TextStyle { font_size, ..style })
+    }
+
+    pub fn set_font_family(
+        &mut self,
+        font_family: Option<FontFamilyName>,
+    ) -> Result<(), DocumentError> {
+        self.format_selection(|style| TextStyle {
+            font_family: font_family.clone(),
+            ..style
+        })
+    }
+
+    pub fn set_baseline(&mut self, baseline: TextBaseline) -> Result<(), DocumentError> {
+        self.format_selection(|style| TextStyle { baseline, ..style })
     }
 
     /// Uniform(None) means every glyph inherits its color from the editor.
@@ -451,7 +488,7 @@ impl RichDocument {
                     visit(i, at..run.start, TextStyle::default());
                 }
                 let end = run.end.min(limit);
-                visit(i, at.max(run.start)..end, run.style);
+                visit(i, at.max(run.start)..end, run.style.clone());
                 at = end;
             }
             if at < limit {
@@ -467,7 +504,7 @@ impl RichDocument {
     ) -> Result<(), DocumentError> {
         let mut edits = std::collections::BTreeMap::<usize, Vec<StyledRun>>::new();
         self.selected_runs(|i, span, style| {
-            let updated = change(style);
+            let updated = change(style.clone());
             if style != updated {
                 edits.entry(i).or_default().push(StyledRun {
                     start: span.start,

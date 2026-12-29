@@ -77,12 +77,12 @@ fn formatted_toolbar_and_undo_preserve_links_reverse_selection_and_event_counts(
     redo(&mut p);
     p.assert_property("note", Demo::get_note, marked);
     command(&mut p, "decorate", |ui| ui.invoke_decorate());
-    let style = document(&p).runs()[0].style;
+    let style = document(&p).runs()[0].style.clone();
     assert!(style.bold && style.monospace && style.strikethrough && style.underline);
     assert_eq!(style.color, Some(Color(0xb53326ff)));
     command(&mut p, "highlight", |ui| ui.invoke_highlight());
     let highlighted = document(&p);
-    let mark = highlighted.runs()[0].style;
+    let mark = &highlighted.runs()[0].style;
     assert_eq!(mark.background, Some(Color(0xffeb9dff)));
     assert_eq!(mark.color, style.color);
     command(&mut p, "reset-color", |ui| ui.invoke_reset_color());

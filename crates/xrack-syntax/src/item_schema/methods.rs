@@ -194,10 +194,46 @@ pub(crate) const RICH_TEXT_EDITING: &[BuiltinSignature] = &[
         "Remove inline highlighting without changing the foreground, marks or links. Requires two-way styled-content."
     ),
     method!(
+        "set-font-family",
+        ["family: string"],
+        None,
+        "Apply one local font family to the selection or future input. Requires two-way styled-content."
+    ),
+    method!(
+        "reset-font-family",
+        [],
+        None,
+        "Restore the inherited family and keep the other marks."
+    ),
+    method!(
+        "set-font-size",
+        ["size: length"],
+        None,
+        "Apply a font size from 1px to 512px before system scaling. Requires two-way styled-content."
+    ),
+    method!(
+        "reset-font-size",
+        [],
+        None,
+        "Restore the editor's font size without changing the other marks."
+    ),
+    method!(
+        "toggle-superscript",
+        [],
+        None,
+        "Raise the selection or future input, replacing subscript. Toggle again to restore the normal baseline."
+    ),
+    method!(
+        "toggle-subscript",
+        [],
+        None,
+        "Lower the selection or future input, replacing superscript. Toggle again to restore the normal baseline."
+    ),
+    method!(
         "clear-formatting",
         [],
         None,
-        "Clear explicit inline marks, foreground and highlight while preserving links. Requires two-way styled-content."
+        "Clear inline marks, colors, font and baseline overrides while preserving links. Requires two-way styled-content."
     ),
     method!(
         "insert-formatted-text",
