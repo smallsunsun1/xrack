@@ -195,6 +195,7 @@ py_binary(
 )
 
 exports_files([
+    "accesskit_consumer_text_formats.patch",
     "accesskit_macos_mixed_state.patch",
     "android_downloads.cfg",
     "android_maven_install.json",

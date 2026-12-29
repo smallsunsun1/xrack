@@ -315,6 +315,10 @@ impl<C: Component> Application<C> {
         }
         #[cfg(not(target_os = "android"))]
         if !native_active {
+            let next = focused.as_ref().filter(|_| ime_allowed);
+            if state.ime_backend.requires_reset(next) {
+                state.window.set_ime_allowed(false);
+            }
             state.window.set_ime_allowed(ime_allowed);
         }
         #[cfg(target_os = "ios")]
@@ -335,10 +339,14 @@ impl<C: Component> Application<C> {
                 .or(list_caret)
         {
             #[cfg(not(target_os = "android"))]
-            state.window.set_ime_cursor_area(
-                LogicalPosition::new(caret.x, caret.y),
-                LogicalSize::new(caret.width, caret.height),
-            );
+            if ime_allowed && self.focus_active {
+                // An inactive window can retain a selection and relayout while
+                // another window on this thread owns the native IME.
+                state.window.set_ime_cursor_area(
+                    state.ime_backend.origin(caret),
+                    LogicalSize::new(caret.width, caret.height),
+                );
+            }
             #[cfg(target_os = "android")]
             let _ = caret;
         }

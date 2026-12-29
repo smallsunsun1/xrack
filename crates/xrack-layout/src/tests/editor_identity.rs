@@ -43,6 +43,71 @@ fn focus(input: &mut Interaction, frame: &PreparedFrame) {
     input.sync_editor(scene);
 }
 #[test]
+fn changing_only_the_document_revision_clears_history_and_retained_selection() {
+    let mut input = Interaction::default();
+    let mut doc = Document("old".into());
+    let owner = ItemMounts::default();
+    let frame = |revision: i64, value: &str, input: &Interaction| {
+        let mut field = node("TextArea", "editor");
+        field.properties.insert("text", value.to_owned().into());
+        field
+            .properties
+            .insert("document-revision", revision.into());
+        field.properties.insert("persistent-selection", true.into());
+        field.set_item_mount(&owner, "editor");
+        length(&mut field, "width", 210.);
+        length(&mut field, "height", 90.);
+        let mut root = node("Window", "root");
+        root.children.push(field);
+        let size = Size::new(240., 180.);
+        FrameCache::default().prepare(Rc::new(root), size, input, |scene| {
+            let layout = layout_with_input(&scene, size, &mut Text, input);
+            (scene, layout)
+        })
+    };
+    let initial = frame(1, &doc.0, &input);
+    focus(&mut input, &initial);
+    assert!(input.edit_text(
+        &mut doc,
+        initial.scene(),
+        EditAction::ReplaceAll("相同🙂"),
+        EditSource::Keyboard,
+        web_time::Instant::now()
+    ));
+    let first = frame(1, &doc.0, &input);
+    input.sync_editor(first.scene());
+    input
+        .editor
+        .as_mut()
+        .unwrap()
+        .apply_multiline(&doc.0, EditAction::SelectAll);
+    let paste = TextEditContext::capture(&input, first.scene()).unwrap();
+    assert!(input.begin_text_composition(first.scene(), 7));
+    assert!(input.update_text_composition(first.scene(), 7, "候选".into()));
+    let next = frame(2, &doc.0, &input);
+    input.reconcile_frame(&next, None);
+    input.sync_editor(next.scene());
+    assert!(!input.text_composition_active());
+    assert!(!paste.is_current(&input, next.scene()));
+    assert_eq!(
+        input.finish_text_composition(next.scene(), 7),
+        (false, false)
+    );
+    assert!(input.editor.as_ref().unwrap().selection(&doc.0).is_empty());
+    assert!(!input.replay_text_edit(&mut doc, next.scene(), false));
+    assert_eq!(doc.0, "相同🙂");
+    input
+        .editor
+        .as_mut()
+        .unwrap()
+        .apply_multiline(&doc.0, EditAction::SelectAll);
+    input.clear_focus();
+    let third = frame(3, &doc.0, &input);
+    focus(&mut input, &third);
+    assert!(input.editor.as_ref().unwrap().selection(&doc.0).is_empty());
+}
+
+#[test]
 fn history_moves_with_the_mount_and_never_leaks_into_the_same_slot() {
     let owner = ItemMounts::default();
     let mut input = Interaction::default();

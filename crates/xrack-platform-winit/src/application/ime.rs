@@ -2,6 +2,53 @@
 use super::*;
 use xrack_layout::{CustomEditContext, TextEditContext};
 
+#[cfg(not(target_os = "android"))]
+pub(crate) enum ImeBackend {
+    Rectangle,
+    Xim(Option<Box<Target>>),
+}
+
+#[cfg(not(target_os = "android"))]
+impl ImeBackend {
+    pub(crate) fn new(window: &Window) -> Self {
+        use winit::raw_window_handle::HasWindowHandle as _;
+        Self::from_handle(window.window_handle().ok().map(|h| h.as_raw()))
+    }
+
+    fn from_handle(handle: Option<winit::raw_window_handle::RawWindowHandle>) -> Self {
+        use winit::raw_window_handle::RawWindowHandle;
+        match handle {
+            Some(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)) => Self::Xim(None),
+            _ => Self::Rectangle,
+        }
+    }
+
+    // XIM may keep the entire preedit in its own popup and deliver only
+    // the final commit. Switching directly between editors in one window
+    // must retire that native input context, even without a Preedit event.
+    pub(super) fn requires_reset(&mut self, next: Option<&Target>) -> bool {
+        let Self::Xim(previous) = self else {
+            return false;
+        };
+        if previous.as_deref() == next {
+            return false;
+        }
+        let switched = previous.is_some() && next.is_some();
+        *previous = next.cloned().map(Box::new);
+        switched
+    }
+
+    // Winit sends a full rectangle on Wayland and Windows. XIM receives
+    // only the spot position. Use the bottom edge to avoid covering the row.
+    pub(crate) fn origin(&self, caret: xrack_layout::Rect) -> LogicalPosition<f32> {
+        let y = match self {
+            Self::Xim(_) => caret.y + caret.height,
+            Self::Rectangle => caret.y,
+        };
+        LogicalPosition::new(caret.x, y)
+    }
+}
+
 pub(crate) enum ImeOwner {
     Editor(TextEditContext),
     Native(CustomEditContext),
@@ -34,8 +81,8 @@ impl ImeOwner {
 
 impl<C: Component> Application<C> {
     pub(super) fn reconcile_native_ime(&mut self) {
-        if let Some(ImeOwner::Native(context)) = &self.ime_owner
-            && !context.is_current(&self.input, self.frame.scene())
+        if let Some(owner @ (ImeOwner::Native(_) | ImeOwner::Editor(_))) = &self.ime_owner
+            && !owner.current(&self.input, self.frame.scene())
         {
             self.invalidate_ime();
         }
@@ -56,6 +103,10 @@ impl<C: Component> Application<C> {
     }
 
     pub(crate) fn handle_ime(&mut self, event: Ime) {
+        if !self.focus_active && matches!(event, Ime::Preedit(..) | Ime::Commit(_)) {
+            self.invalidate_ime();
+            return;
+        }
         match event {
             Ime::Enabled => {
                 self.ime_owner = None;
@@ -162,4 +213,37 @@ impl<C: Component> Application<C> {
             }
         }
     }
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+#[test]
+fn xim_retires_a_changed_editor_and_positions_the_popup_below_text() {
+    use winit::raw_window_handle::{
+        RawWindowHandle, Win32WindowHandle, XcbWindowHandle, XlibWindowHandle,
+    };
+
+    let caret = xrack_layout::Rect::new(15.5, 31.25, 1., 24.75);
+    let mut node = Node::new("TextArea", Some("editor"));
+    let editor = Target::from_node(vec![0], &node, true, None);
+    let other = Target::from_node(vec![1], &node, true, None);
+    node.set_property("document-revision", 1_i64.into());
+    let replacement = Target::from_node(vec![0], &node, true, None);
+    for raw in [
+        RawWindowHandle::Xlib(XlibWindowHandle::new(1)),
+        RawWindowHandle::Xcb(XcbWindowHandle::new(std::num::NonZeroU32::MIN)),
+    ] {
+        let mut backend = ImeBackend::from_handle(Some(raw));
+        assert_eq!(backend.origin(caret), LogicalPosition::new(15.5, 56.));
+        assert!(!backend.requires_reset(Some(&editor)));
+        assert!(!backend.requires_reset(Some(&editor)));
+        assert!(backend.requires_reset(Some(&replacement)));
+        assert!(backend.requires_reset(Some(&other)));
+        assert!(!backend.requires_reset(None));
+        assert!(!backend.requires_reset(Some(&other)));
+    }
+    let win = Win32WindowHandle::new(std::num::NonZeroIsize::new(1).unwrap());
+    let mut backend = ImeBackend::from_handle(Some(RawWindowHandle::Win32(win)));
+    assert_eq!(backend.origin(caret), LogicalPosition::new(15.5, 31.25));
+    assert!(!backend.requires_reset(Some(&editor)));
+    assert!(!backend.requires_reset(Some(&other)));
 }

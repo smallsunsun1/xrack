@@ -29,6 +29,17 @@ impl<C: Component> Application<C> {
         let Some(state) = self.state.as_mut().filter(|state| state.window.id() == id) else {
             return;
         };
+        // Without a reparenting window manager X11 can move the client using
+        // only a parent-relative ConfigureNotify. Winit then sends no Moved
+        // event. Refresh AT-SPI screen coordinates before publishing focus.
+        #[cfg(all(unix, not(target_vendor = "apple"), not(target_os = "android")))]
+        if matches!(event, WindowEvent::Focused(true))
+            && let Ok(position) = state.window.outer_position()
+        {
+            state
+                .accessibility
+                .process_event(&state.window, &WindowEvent::Moved(position));
+        }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         state.accessibility.process_event(&state.window, &event);
         if let WindowEvent::ScaleFactorChanged { scale_factor, .. } = &event

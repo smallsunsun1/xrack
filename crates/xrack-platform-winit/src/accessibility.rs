@@ -146,6 +146,7 @@ enum Location {
 struct Key {
     location: Location,
     mounted_item: Option<xrack_runtime::MountedItemId>,
+    document_revision: i64,
     kind: &'static str,
     id: Option<std::borrow::Cow<'static, str>>,
     option: Option<(usize, String)>,
@@ -172,6 +173,7 @@ impl Key {
         Self {
             location,
             mounted_item: node.mounted_item().map(xrack_runtime::MountedItem::id),
+            document_revision: node.text_document_revision(),
             kind: node.kind.name(),
             id: node.element_id_owned(),
             option: node
@@ -4097,6 +4099,38 @@ mod tests {
     }
 
     #[test]
+    fn identical_text_in_a_new_document_retires_accessible_edit_actions() {
+        let build = |rev: i64| {
+            let mut root = Node::new("Window", None);
+            let mut field = Node::new("TextArea", Some("draft"));
+            field.set_property("document-revision", rev.into());
+            field.set_property("accessible-name", "Workspace".to_owned().into());
+            field.set_property("text", "文档".to_owned().into());
+            length(&mut field, "width", 200.);
+            length(&mut field, "height", 60.);
+            root.children.push(field);
+            let scene = Rc::new(root);
+            let frame = Rc::new(layout(&scene, Size::new(240., 90.), &mut Text));
+            (scene, frame)
+        };
+        let mut tree = Projection::default();
+        let mut input = Interaction::default();
+        let (first, layout) = build(1);
+        input.accessibility_focus(input.accessibility_target(&first, &layout, &[0]).unwrap());
+        input.sync_editor(&first);
+        let initial = tree.update(&first, &layout, &input, 1., None).unwrap();
+        let (id, node) = named(&initial, "Workspace");
+        let selection = *node.text_selection().unwrap();
+        assert!(tree.text_selection(id, selection, "文档").is_some());
+        let (second, frame) = build(2);
+        input.sync_editor(&second);
+        let changed = tree.update(&second, &frame, &input, 1., None).unwrap();
+        assert_ne!(id, named(&changed, "Workspace").0);
+        assert!(tree.route(id).is_none());
+        assert!(tree.text_selection(id, selection, "文档").is_none());
+    }
+
+    #[test]
     fn native_editor_exposes_accessible_text_and_selection() {
         struct Editor;
         impl xrack_runtime::CustomItem for Editor {
@@ -5457,6 +5491,23 @@ mod tests {
             .text_selection(id, *node.text_selection().unwrap(), &plain)
             .unwrap();
         assert_eq!((anchor, focus.offset), (0, plain.len()));
+        assert!(
+            update
+                .nodes
+                .iter()
+                .any(|(_, run)| run.role() == Role::TextRun
+                    && run.value() == Some("Alpha")
+                    && run.font_weight() == Some(700.0))
+        );
+        assert!(
+            update
+                .nodes
+                .iter()
+                .any(|(_, run)| run.role() == Role::TextRun
+                    && run.value() == Some("link")
+                    && run.url() == Some("#a")
+                    && run.underline().is_some())
+        );
         assert!(
             update
                 .nodes

@@ -14,10 +14,11 @@ const GROUP_INTERVAL: Duration = Duration::from_millis(750);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum EditorKey {
-    Mounted(xrack_runtime::MountedItemId),
+    Mounted(xrack_runtime::MountedItemId, i64),
     Placement {
         path: Vec<usize>,
         row: Option<(usize, RowKey)>,
+        document_revision: i64,
     },
 }
 
@@ -30,7 +31,7 @@ impl EditorKey {
                 .mounted_item()
                 .or_else(|| target.node_in(scene)?.mounted_item().map(|item| item.id()))
         {
-            return Self::Mounted(id);
+            return Self::Mounted(id, target.document_revision);
         }
         let mut path = target.path.clone();
         let row = target.row_key.and_then(|key| {
@@ -47,7 +48,11 @@ impl EditorKey {
                 path[slot] = 0;
             }
         }
-        Self::Placement { path, row }
+        Self::Placement {
+            path,
+            row,
+            document_revision: target.document_revision,
+        }
     }
 }
 

@@ -7,8 +7,8 @@ use super::{
 use std::ops::Range;
 use xrack_runtime::{Node, StyledText};
 
-/// An asynchronous highlighter or an active IME can be one revision behind.
-/// Never index the editor's current text with stale byte offsets.
+/// Check against the committed value before projecting any marked text.
+/// Never index the editor's current text with stale highlighter offsets.
 pub(crate) fn content<'a>(node: &'a Node, text: &str) -> Option<&'a StyledText> {
     let style = node.styled_text("styled-content")?;
     (!node.is_password()
@@ -27,42 +27,9 @@ impl StyledEditor<'_> {
     /// Intersect runs and links, including unstyled gaps. For scrolled
     /// documents start directly at the first range that overlaps this line.
     fn segments(&self, line: Range<usize>) -> impl Iterator<Item = (Range<usize>, TextStyle)> + '_ {
-        let mut at = line.start;
-        let runs = self.styles.runs();
-        let links = self.styles.links();
-        let mut r = runs.partition_point(|run| run.end <= at);
-        let mut l = links.partition_point(|link| link.end <= at);
-        std::iter::from_fn(move || {
-            if at >= line.end {
-                return None;
-            }
-            let mut to = line.end;
-            let mut style = TextStyle::default();
-            if let Some(run) = runs.get(r) {
-                if run.start > at {
-                    to = to.min(run.start);
-                } else {
-                    style = run.style;
-                    to = to.min(run.end);
-                }
-            }
-            if let Some(link) = links.get(l) {
-                if link.start > at {
-                    to = to.min(link.start);
-                } else {
-                    style.underline = true;
-                    to = to.min(link.end);
-                }
-            }
-            if runs.get(r).is_some_and(|run| run.end == to) {
-                r += 1;
-            }
-            if links.get(l).is_some_and(|link| link.end == to) {
-                l += 1;
-            }
-            let range = at..to;
-            at = to;
-            Some((range, style))
+        self.styles.spans(line).map(|(range, mut style, link)| {
+            style.underline |= link.is_some();
+            (range, style)
         })
     }
 

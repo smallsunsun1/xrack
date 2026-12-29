@@ -10,8 +10,8 @@ use xrack_layout::{
 use xrack_renderer_wgpu::TextSystem;
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
-    LayoutDirection, Node, TextCommand, TextCommandAvailability, TextWrap, combo_editable,
-    is_multiline_text_input, is_text_input, spin_editable, text_input_value,
+    LayoutDirection, Node, StyledText, TextCommand, TextCommandAvailability, TextStyle, TextWrap,
+    combo_editable, is_multiline_text_input, is_text_input, spin_editable, text_input_value,
 };
 
 // AccessKit represents word start indices with u8. Runs on the same visual
@@ -257,6 +257,11 @@ pub(crate) fn project_text(
         .is_password()
         .then(|| PasswordMask::for_node(node, source));
     let value = mask.as_ref().map_or(source, PasswordMask::display);
+    // Only publish attributes of the committed, unmasked document. Marked
+    // text is transient and must not change the screen reader's byte offsets.
+    let styles = node.styled_text("styled-content").filter(|rich| {
+        mask.is_none() && is_multiline_text_input(node.kind) && rich.text() == source
+    });
     let editor = input.displayed_editor(node, path);
     let displayed_mask = node
         .password_masked()
@@ -394,6 +399,7 @@ pub(crate) fn project_text(
         let mut first = 0;
         loop {
             let limit = (first + RUN_CHARACTERS).min(count);
+            let (limit, style, link) = annotated_span(styles, &offsets, first, limit);
             let end = positions
                 .as_ref()
                 .map_or(limit, |positions| contiguous_end(positions, first, limit));
@@ -403,6 +409,7 @@ pub(crate) fn project_text(
             let text = &value[start_byte..end_byte];
             let id = allocate_id(start_byte, text);
             let mut run = text_run(text, offsets, &word_starts);
+            annotate_run(&mut run, node, style, link);
             if first != 0
                 && let Some((previous_id, previous)) = nodes.last_mut()
             {
@@ -454,6 +461,7 @@ pub(crate) fn project_styled_text(
     mut allocate_id: impl FnMut(usize, &str) -> NodeId,
 ) -> (TextDocument, Vec<(NodeId, AccessibleNode)>) {
     let value = text_input_value(node);
+    let styles = node.styled_text("text").filter(|rich| rich.text() == value);
     let mut fragments = layout
         .styled_text
         .iter()
@@ -497,6 +505,7 @@ pub(crate) fn project_styled_text(
         let mut first = 0;
         loop {
             let limit = (first + RUN_CHARACTERS).min(count);
+            let (limit, style, link) = annotated_span(styles, &offsets, first, limit);
             let last = positions
                 .as_ref()
                 .map_or(limit, |positions| contiguous_end(positions, first, limit));
@@ -506,6 +515,7 @@ pub(crate) fn project_styled_text(
             let text = &value[start..end];
             let id = allocate_id(start, text);
             let mut run = text_run(text, offsets, &starts);
+            annotate_run(&mut run, node, style, link);
             if let Some(((bounds, _, _), positions)) = geometry.as_ref().zip(positions.as_ref()) {
                 publish_geometry(
                     &mut run,
@@ -543,6 +553,65 @@ pub(crate) fn project_styled_text(
         }
     }
     (document, nodes)
+}
+
+fn annotated_span<'a>(
+    styles: Option<&'a StyledText>,
+    offsets: &[usize],
+    first: usize,
+    limit: usize,
+) -> (usize, TextStyle, Option<&'a str>) {
+    let Some((span, style, link)) =
+        styles.and_then(|s| s.spans(offsets[first]..offsets[limit]).next())
+    else {
+        return (limit, TextStyle::default(), None);
+    };
+    // Keep the same character boundaries as the selection and bidi geometry.
+    let count = offsets[first..=limit].partition_point(|byte| *byte < span.end);
+    (first + count, style, link.map(|l| l.href.as_ref()))
+}
+
+fn annotate_run(run: &mut AccessibleNode, node: &Node, style: TextStyle, link: Option<&str>) {
+    if style.bold {
+        run.set_font_weight(700.);
+    }
+    if style.italic {
+        run.set_italic();
+    }
+    if style.monospace {
+        run.set_font_family("monospace");
+    }
+    let color = |c: xrack_runtime::Color| {
+        let [red, green, blue, alpha] = c.0.to_be_bytes();
+        accesskit::Color {
+            red,
+            green,
+            blue,
+            alpha,
+        }
+    };
+    if let Some(tint) = style.color {
+        run.set_foreground_color(color(tint));
+    }
+    if let Some(href) = link {
+        run.set_url(href);
+    }
+    if style.underline || link.is_some() || style.strikethrough {
+        let tint = style
+            .color
+            .or_else(|| node.color("color"))
+            .unwrap_or(xrack_runtime::Color(0x000000ff));
+        let line = accesskit::TextDecoration {
+            style: accesskit::TextDecorationStyle::Solid,
+            color: color(tint),
+        };
+        if style.underline || link.is_some() {
+            run.set_underline(line);
+        }
+        if style.strikethrough {
+            run.set_strikethrough(line);
+        }
+    }
 }
 
 fn text_run(text: &str, offsets: &[usize], word_starts: &[usize]) -> AccessibleNode {
@@ -684,6 +753,104 @@ fn character_offsets(value: &str, range: Range<usize>) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn runs_for(node: &Node) -> (TextDocument, Vec<(NodeId, AccessibleNode)>) {
+        let rect = Rect::new(0., 0., 500., 120.);
+        let mut id = 0;
+        project_text(
+            node,
+            rect,
+            &[],
+            &Interaction::default(),
+            (1., Transform2D::IDENTITY, None, rect),
+            None,
+            |_, _| {
+                id += 1;
+                NodeId(id)
+            },
+        )
+    }
+
+    #[test]
+    fn formatting_boundaries_keep_accessible_text_and_reverse_selection_intact() {
+        use xrack_runtime::{StyledLink, StyledRun};
+        let value = "北e\u{301}👩‍💻عرب";
+        let bold_start = "北".len();
+        let link_start = "北e\u{301}".len();
+        let bold_end = "北e\u{301}👩‍💻".len();
+        let mut area = Node::new("TextArea", Some("document"));
+        let style = TextStyle {
+            bold: true,
+            italic: true,
+            monospace: true,
+            strikethrough: true,
+            color: Some(xrack_runtime::Color(0x2468acff)),
+            ..Default::default()
+        };
+        let rich = StyledText::from_parts(
+            value,
+            vec![StyledRun {
+                start: bold_start,
+                end: bold_end,
+                style,
+            }],
+            vec![StyledLink {
+                start: link_start,
+                end: value.len(),
+                href: "https://example.com/field".into(),
+            }],
+        )
+        .unwrap();
+        area.set_property("text", value.to_owned().into());
+        area.set_property("styled-content", rich.into());
+        let (document, runs) = runs_for(&area);
+        let values: Vec<_> = runs.iter().map(|(_, n)| n.value().unwrap()).collect();
+        assert_eq!(values, ["北", "e\u{301}", "👩‍💻", "عرب"]);
+        assert_eq!(values.concat(), value);
+        assert_eq!(runs[0].1.font_weight(), None);
+        assert_eq!(runs[1].1.font_weight(), Some(700.));
+        assert_eq!(runs[1].1.font_family(), Some("monospace"));
+        assert!(runs[1].1.is_italic());
+        assert_eq!(runs[1].1.underline(), None);
+        assert!(runs[2].1.strikethrough().is_some());
+        assert_eq!(runs[2].1.underline().unwrap().color.red, 0x24);
+        assert_eq!(runs[2].1.foreground_color().unwrap().blue, 0xac);
+        assert_eq!(runs[2].1.url(), Some("https://example.com/field"));
+        assert_eq!(runs[2].1.character_lengths(), &["👩‍💻".len() as u8]);
+        assert!(runs[3].1.underline().is_some());
+        assert_eq!(runs[3].1.font_weight(), None);
+        let position = TextPosition {
+            offset: link_start,
+            trailing: true,
+        };
+        let selected = document.selection_at(value.len(), position);
+        assert_eq!(selected.focus.node, runs[1].0);
+        assert_eq!(document.decode(selected), Some((value.len(), position)));
+        for pair in runs.windows(2) {
+            assert_eq!(pair[0].1.next_on_line(), Some(pair[1].0));
+            assert_eq!(pair[1].1.previous_on_line(), Some(pair[0].0));
+        }
+        area.set_property("text", "changed".to_owned().into());
+        let (_, stale) = runs_for(&area);
+        assert_eq!(stale.len(), 1);
+        assert!(stale[0].1.url().is_none());
+        assert!(stale[0].1.font_weight().is_none());
+    }
+
+    #[test]
+    fn a_secret_editor_does_not_leak_style_splits_or_destinations() {
+        let mut node = Node::new("LineEdit", None);
+        let rich = StyledText::from_markdown("a[**key**](#private)").unwrap();
+        node.set_property("text", rich.text().to_owned().into());
+        node.set_property("styled-content", rich.into());
+        node.set_property("input-type", xrack_runtime::InputType::Password.into());
+        let (_, runs) = runs_for(&node);
+        assert_eq!(runs.len(), 1);
+        let run = &runs[0].1;
+        assert_eq!(run.value(), Some("••••"));
+        assert!(run.url().is_none());
+        assert!(run.font_weight().is_none());
+    }
 
     #[test]
     fn round_trips_both_visual_sides_of_a_soft_wrap() {

@@ -3016,11 +3016,28 @@ impl TextSystem {
         text: &str,
         direction: Option<LayoutDirection>,
     ) -> TextAreaLayout {
+        self.text_area_layout_with_styles(
+            node,
+            bounds,
+            text,
+            direction,
+            editor::content(node, text),
+        )
+    }
+
+    pub(crate) fn text_area_layout_with_styles(
+        &self,
+        node: &Node,
+        bounds: Rect,
+        text: &str,
+        direction: Option<LayoutDirection>,
+        styles: Option<&xrack_runtime::StyledText>,
+    ) -> TextAreaLayout {
+        debug_assert!(styles.is_none_or(|s| s.text() == text));
         let alignment = TextAlignment::editor(node, direction);
         let area = text_editor_viewport(node, bounds);
         let size = self.font_size(node);
         let face = self.face(Some(node), TextStyle::default());
-        let styles = editor::content(node, text);
         let wrap = node.text_wrap();
         if let Some(last) = &*self.edit_layout.borrow()
             && last.styles.as_ref() == styles

@@ -390,6 +390,95 @@ fn platform_shortcuts_preserve_mixed_script_selection_in_both_backends() {
 }
 
 #[test]
+fn styled_ime_uses_the_same_mixed_script_geometry_for_paint_and_candidate_anchor() {
+    use xrack_layout::{TextPosition, layout};
+    use xrack_runtime::{Color, Length, Node, StyledRun, StyledText, TextStyle};
+    let (mut renderer, _) = renderers();
+    let mut scene = Node::new("Window", None);
+    let mut area = Node::new("TextArea", Some("body"));
+    let source = "Wi 中文🙂 مرحبا e\u{301} after";
+    let accent = TextStyle {
+        bold: true,
+        monospace: true,
+        color: Some(Color(0xec1454ff)),
+        ..Default::default()
+    };
+    let original = StyledText::from_runs(
+        source,
+        vec![StyledRun {
+            start: 0,
+            end: source.len(),
+            style: accent,
+        }],
+    )
+    .unwrap();
+    area.set_property("text", source.to_string().into());
+    area.set_property("styled-content", original.clone().into());
+    for (key, value) in [("width", 390.), ("height", 155.), ("font-size", 19.)] {
+        area.set_property(key, Length(value).into());
+    }
+    scene.children.push(area);
+    let size = Size::new(400., 160.);
+    let frame = layout(&scene, size, &mut renderer.text);
+    let mut input = Interaction::default();
+    let target = input.accessibility_target(&scene, &frame, &[0]).unwrap();
+    input.focus_target(&scene, &frame, target);
+    input.sync_editor(&scene);
+    let start = source.find("中文").unwrap();
+    let end = start + "中文".len();
+    for mark in ["拼音", "👩‍💻", "العربية", "e\u{301}"] {
+        let edit = input.editor.as_mut().unwrap();
+        edit.set_selection(
+            source,
+            end,
+            TextPosition {
+                offset: start,
+                trailing: false,
+            },
+        );
+        edit.set_preedit(mark.into(), Some((mark.len(), mark.len())));
+        let ime = renderer
+            .text
+            .editor_ime_area(&mut input, &scene, &frame, true)
+            .unwrap();
+        let preview = original.with_preedit(start..end, mark).unwrap();
+        let mut committed = scene.clone();
+        committed.children[0].set_property("text", preview.text().to_owned().into());
+        committed.children[0].set_property("styled-content", preview.clone().into());
+        let expected_frame = layout(&committed, size, &mut renderer.text);
+        let mut reference = input.clone();
+        let editor = reference.editor.as_mut().unwrap();
+        editor.set_preedit(String::new(), None);
+        editor.place_caret(
+            preview.text(),
+            TextPosition {
+                offset: start + mark.len(),
+                trailing: true,
+            },
+            false,
+        );
+        let expected = renderer
+            .text
+            .editor_ime_area(&mut reference, &committed, &expected_frame, true)
+            .unwrap();
+        assert_eq!(ime, expected, "{mark}");
+        assert!(ime.width > 0. && ime.height > 0. && ime.x >= 0. && ime.y >= 0.);
+        let pixels = renderer.snapshot(&scene, 400, 160, 1., &input).unwrap();
+        let red = pixels
+            .rgba
+            .chunks_exact(4)
+            .filter(|p| p[0] > 180 && p[1] < 75 && p[2] < 130)
+            .count();
+        assert!(red > 15, "lost text tint while composing {mark}");
+        assert_eq!(scene.children[0].text("text"), Some(source));
+        assert_eq!(
+            scene.children[0].styled_text("styled-content"),
+            Some(&original)
+        );
+    }
+}
+
+#[test]
 fn ime_anchor_respects_the_visible_part_of_the_editor() {
     use xrack_layout::{TextEdit, TextPosition, layout};
     use xrack_renderer_wgpu::TextSystem;

@@ -285,6 +285,16 @@ python_abi_toolchain = "@rules_rust_pyo3//:current_pyo3_toolchain"
     for name in ["pyo3-build-config", "pyo3-ffi"]
 ]
 
+# Keep format-unit navigation and AT-SPI attribute ranges aligned with the
+# TextRun attributes read at individual characters.
+crate.annotation(
+    repositories = ["crates"],
+    crate = "accesskit_consumer",
+    version = "0.39.2",
+    patch_args = ["-p1"],
+    patches = ["//bazel:accesskit_consumer_text_formats.patch"],
+)
+
 # Preserve the native AppKit mixed value for tri-state check boxes.
 crate.annotation(
     repositories = ["crates"],

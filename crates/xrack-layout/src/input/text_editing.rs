@@ -2,6 +2,21 @@ use super::*;
 
 impl Interaction {
     pub fn sync_editor(&mut self, scene: &Node) {
+        // Keep keyboard focus on the same control but retire the old text
+        // session. Mobile keyboard adapters hold their own copies of Target.
+        if let Some(target) = &mut self.focused
+            && let Some(node) = target.node_in(scene)
+            && target.document_revision != node.text_document_revision()
+        {
+            target.document_revision = node.text_document_revision();
+            self.editor = None;
+            self.editor_press = None;
+            self.last_editor_click = None;
+            self.text_selection_scroll = None;
+            self.touch_selection_handles = None;
+            self.text_offsets.remove(&target.path);
+            self.history.break_group();
+        }
         let target_node = self
             .focused
             .as_ref()

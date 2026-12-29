@@ -1,0 +1,11 @@
+--- a/src/text.rs
++++ b/src/text.rs
+@@ -1434,6 +1434,8 @@
+             || self.language() != other.language()
+             || self.font_size() != other.font_size()
+             || self.font_weight() != other.font_weight()
++            || self.is_italic() != other.is_italic()
++            || self.url() != other.url()
+             || self.background_color() != other.background_color()
+             || self.foreground_color() != other.foreground_color()
+             || self.overline() != other.overline()

@@ -15,6 +15,8 @@ use xrack_runtime::Value;
 
 mod keyboard_touch;
 mod numeric_accessibility;
+#[cfg(windows)]
+mod windows_ime;
 
 impl<C: Component> Application<C> {
     pub(super) fn set_test_layout(&mut self, layout: Rc<LayoutNode>) {
@@ -4288,6 +4290,66 @@ fn selecting_committed_ime_text_preserves_real_composition_and_avoids_model_writ
             finished
         );
     }
+}
+
+#[test]
+fn swapping_an_identical_builtin_document_retires_ime_selection_and_paste() {
+    struct Field {
+        text: String,
+        revision: i64,
+    }
+    impl Component for Field {
+        fn render(&self) -> Node {
+            let mut field = Node::new("TextArea", Some("draft"));
+            field.set_property("text", self.text.clone().into());
+            field.set_property("persistent-selection", true.into());
+            field.set_property("document-revision", self.revision.into());
+            field
+        }
+        fn dispatch(&mut self, _: &str, _: &str) -> bool {
+            false
+        }
+        fn edit_at(&mut self, _: &Node, _: &[usize], value: String) -> bool {
+            self.text = value;
+            true
+        }
+    }
+    let original = "A中文🙂 العربية";
+    let mut app = Application::new(
+        Field {
+            text: original.into(),
+            revision: 11,
+        },
+        LocalExecutor::new(|| {}),
+    );
+    app.focus_active = true;
+    app.input.focused = Some(Target::from_node(vec![], app.frame.scene(), true, None));
+    app.input.sync_editor(app.frame.scene());
+    let paste = xrack_layout::TextEditContext::capture(&app.input, app.frame.scene()).unwrap();
+    let owner = app.input.focused.clone();
+    app.handle_ime(Ime::Preedit("zhong".into(), Some((5, 5))));
+    assert!(app.input.text_composition_active());
+    app.component.revision = 12;
+    app.set_test_scene(Rc::new(app.component.render()));
+    app.input.sync_editor(app.frame.scene());
+    assert!(!app.input.text_composition_active());
+    assert_ne!(owner, app.input.focused);
+    assert_eq!(
+        app.input.focused.as_ref().unwrap().element_id(),
+        Some("draft")
+    );
+    assert!(!paste.is_current(&app.input, app.frame.scene()));
+    app.handle_ime(Ime::Preedit(String::new(), None));
+    app.handle_ime(Ime::Commit("迟到".into()));
+    assert_eq!(app.component.text, original);
+    app.focus_active = false;
+    app.handle_ime(Ime::Commit("未聚焦".into()));
+    assert_eq!(app.component.text, original);
+    app.focus_active = true;
+    app.handle_ime(Ime::Enabled);
+    app.handle_ime(Ime::Preedit("zhong".into(), Some((5, 5))));
+    app.handle_ime(Ime::Commit("中".into()));
+    assert_eq!(app.component.text, format!("{original}中"));
 }
 
 #[test]

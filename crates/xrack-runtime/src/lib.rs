@@ -233,8 +233,8 @@ pub use image_asset::WeakLoadedImage;
 pub use image_asset::{ImageAsset, ImageIdentity, ImagePixels, LoadedAnimation, LoadedImage};
 pub use input::document::{
     DocumentBlock, DocumentBlockId, DocumentBlockKind, DocumentChange, DocumentError, DocumentMark,
-    DocumentModel, DocumentPosition, DocumentSelection, RichDocument, SelectionAttribute,
-    TextDocument,
+    DocumentModel, DocumentPosition, DocumentSection, DocumentSelection, RichDocument,
+    SelectionAttribute, TextDocument,
 };
 pub use input::gamepad::GamepadEvent;
 pub use input_mask::{InputMask, MaskDelete, MaskEdit};
@@ -3954,6 +3954,19 @@ impl Node {
 
     pub fn is_password(&self) -> bool {
         self.input_type() == InputType::Password
+    }
+
+    /// Application-assigned document generation. Change it when reusing an
+    /// editor for another document, even if the displayed bytes are identical.
+    #[doc(hidden)]
+    pub fn text_document_revision(&self) -> i64 {
+        if is_text_input(self.kind)
+            || matches!(self.kind, ItemKind::ComboBox | ItemKind::StyledText)
+        {
+            self.int(PropertyId::DOCUMENT_REVISION).unwrap_or_default()
+        } else {
+            0
+        }
     }
 
     pub fn password_masked(&self) -> bool {

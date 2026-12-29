@@ -658,6 +658,11 @@ LogicalResult ElementVerifier::verifyEditors(BindOp bind) {
        !isa<BoolType>(type)))
     return child.emitOpError(
         "persistent-selection requires a boolean on a text editor");
+  if (name == "document-revision" &&
+      (!(isTextEditor(kind) || kind == ItemKind::StyledText) ||
+       !isa<IntType>(type)))
+    return child.emitOpError(
+        "document-revision requires an integer on a text editor or StyledText");
   if (name == "mouse-selection-mode" &&
       (!(isTextEditor(kind) || kind == ItemKind::StyledText) ||
        !isa<MouseSelectionModeType>(type)))

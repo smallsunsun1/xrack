@@ -195,6 +195,34 @@ fn select_all_can_paste_without_a_previously_focused_cell() {
 }
 
 #[test]
+fn a_late_composition_cannot_write_to_a_different_table_row() {
+    fn exercise<C: Component>(driver: &mut UiDriver<C>) {
+        driver.click_at_path(&[0, 0, 0, 0]);
+        assert!(driver.begin_table_edit());
+        let first = driver.input().focused.as_ref().unwrap().row_key;
+        assert!(driver.begin_composition(40));
+        assert!(driver.update_composition(40, "zhong"));
+        driver.click_at_path(&[0, 1, 0, 0]);
+        let second = driver.input().focused.as_ref().unwrap().row_key;
+        assert_ne!(first, second);
+        assert!(driver.begin_table_edit());
+        assert!(!driver.finish_composition(40, "误写"));
+        assert!(driver.begin_composition(41));
+        assert!(driver.update_composition(41, "新行🙂"));
+        assert!(driver.finish_composition(41, "新行🙂"));
+        assert_eq!(
+            driver.finish_table_edit(),
+            xrack_testing::TableEditCommit::Changed
+        );
+    }
+    let mut p = grid();
+    exercise(&mut p.aot);
+    exercise(&mut p.interpreter);
+    select(&mut p, [0, 0, 1, 0]);
+    check(&p, "A\n新行🙂");
+}
+
+#[test]
 fn frozen_and_scrolling_rows_keep_independent_identities_during_edits() {
     let mut p = grid();
     p.set("pinned-rows", 1_i64, |ui| ui.set_pinned_rows(1));

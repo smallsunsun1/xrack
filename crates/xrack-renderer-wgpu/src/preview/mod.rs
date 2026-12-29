@@ -123,6 +123,9 @@ pub struct PreviewScene {
     session: xrack_layout::WindowSession,
     png: Vec<u8>,
     target: Option<Rc<Node>>,
+    // Track the raw component snapshot even for non-animated frames. A host
+    // read or a canvas callback can consume scene_dirty before input arrives.
+    input_scene: std::rc::Weak<Node>,
     transition: SceneTransition,
     stack_transitions: StackTransitions,
     embedded_back_gesture: Option<EmbeddedBack>,
@@ -193,6 +196,7 @@ impl PreviewScene {
             session: xrack_layout::WindowSession::default(),
             png: Vec::new(),
             target: None,
+            input_scene: std::rc::Weak::new(),
             transition: SceneTransition::default(),
             stack_transitions: StackTransitions::default(),
             embedded_back_gesture: None,
@@ -997,7 +1001,7 @@ impl PreviewScene {
     }
 
     pub fn begin_text_composition(&mut self, renderer: &mut Renderer, id: u64) -> bool {
-        self.flush_pointer_carets(renderer, Instant::now());
+        self.refresh_native_editor(renderer);
         let Some((scene, _)) = self.frame.as_ref().map(PreparedFrame::parts) else {
             return false;
         };
@@ -1137,7 +1141,13 @@ impl PreviewScene {
     }
 
     pub(crate) fn refresh_native_editor(&mut self, renderer: &mut Renderer) {
-        if self.component.scene_dirty() || !self.focus.is_empty() || !self.scroll.is_empty() {
+        if self.component.scene_dirty()
+            || !self.focus.is_empty()
+            || !self.scroll.is_empty()
+            || !self
+                .input_scene
+                .ptr_eq(&Rc::downgrade(&self.component.render_shared()))
+        {
             self.refresh_input_frame(renderer);
         }
         self.flush_pointer_carets(renderer, Instant::now());
@@ -4183,6 +4193,7 @@ impl PreviewScene {
 
     fn scene(&mut self, animated: bool) -> Rc<Node> {
         let target = self.component.render_shared();
+        self.input_scene = Rc::downgrade(&target);
         if !animated {
             return target;
         }

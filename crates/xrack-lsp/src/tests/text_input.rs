@@ -358,6 +358,32 @@ fn styled_text_completes_read_only_selection_operations() {
 }
 
 #[test]
+fn document_revision_is_an_integer_on_editors_and_selectable_text() {
+    for kind in [
+        "TextArea",
+        "TextEdit",
+        "LineEdit",
+        "TextInput",
+        "SearchField",
+        "ComboBox",
+        "StyledText",
+        "Label",
+        "Button",
+    ] {
+        let items = complete_at(&format!(
+            "component Demo inherits Window {{ {kind} {{ document-rev| }} }}"
+        ));
+        assert_eq!(
+            items
+                .iter()
+                .any(|item| item["label"] == "document-revision" && item["detail"] == "int"),
+            !matches!(kind, "Label" | "Button"),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
 fn persistent_selection_completes_on_text_editors() {
     for (kind, supported) in [
         ("TextArea", true),

@@ -1010,10 +1010,12 @@ impl EmbeddedView {
     }
 
     pub fn update_composition(&mut self, id: u64, text: String) -> bool {
+        self.scene.refresh_native_editor(&mut self.renderer);
         self.scene.update_text_composition(id, text)
     }
 
     pub fn commit_composition(&mut self, id: u64, text: &str) -> bool {
+        self.scene.refresh_native_editor(&mut self.renderer);
         self.scene.finish_text_composition(id, text)
     }
 

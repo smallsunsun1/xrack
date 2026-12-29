@@ -165,6 +165,7 @@ dispatch_keys! {
         DELAY => "delay",
         DISABLED_DATES => "disabled-dates",
         DISABLED_WEEKDAYS => "disabled-weekdays",
+        DOCUMENT_REVISION => "document-revision",
         EDIT_ON_TAB => "edit-on-tab",
         ENABLED_ROLE => "enabled-role",
         ENVIRONMENT => "environment",

@@ -80,8 +80,12 @@ impl RichDocument {
     /// Text-only projection. An image is a block, not a hidden character.
     /// A caller editing a document with images must use block positions.
     pub fn plain_text(&self) -> Result<String, DocumentError> {
+        Self::plain_blocks(self.blocks())
+    }
+
+    fn plain_blocks(blocks: &[DocumentBlock]) -> Result<String, DocumentError> {
         let mut text = String::new();
-        for (i, block) in self.blocks().iter().enumerate() {
+        for (i, block) in blocks.iter().enumerate() {
             if i != 0 {
                 text.push('\n');
             }
@@ -92,8 +96,15 @@ impl RichDocument {
 
     /// One selectable styled surface, with all runs and link offsets rebased.
     pub fn styled_text(&self) -> Result<StyledText, DocumentError> {
+        Self::styled_blocks(self.blocks())
+    }
+
+    pub(super) fn styled_blocks(blocks: &[DocumentBlock]) -> Result<StyledText, DocumentError> {
+        if let [block] = blocks {
+            return paragraph(block).cloned();
+        }
         let mut out = ParagraphBuilder::default();
-        for (i, block) in self.blocks().iter().enumerate() {
+        for (i, block) in blocks.iter().enumerate() {
             if i != 0 {
                 out.text.push('\n');
             }
@@ -104,8 +115,15 @@ impl RichDocument {
     }
 
     /// Convert an LF-normalized editor byte offset to a grapheme-safe position.
-    pub fn position_at(&self, mut byte: usize) -> Result<DocumentPosition, DocumentError> {
-        for block in self.blocks() {
+    pub fn position_at(&self, byte: usize) -> Result<DocumentPosition, DocumentError> {
+        Self::position_in(self.blocks(), byte)
+    }
+
+    pub(super) fn position_in(
+        blocks: &[DocumentBlock],
+        mut byte: usize,
+    ) -> Result<DocumentPosition, DocumentError> {
+        for block in blocks {
             let text = paragraph(block)?.text();
             if byte <= text.len() {
                 if grapheme_ceiling(text, byte) != byte {
@@ -122,8 +140,19 @@ impl RichDocument {
     }
 
     pub fn offset_of(&self, position: DocumentPosition) -> Result<usize, DocumentError> {
+        self.offset_in(0..self.blocks().len(), position)
+    }
+
+    pub(super) fn offset_in(
+        &self,
+        range: Range<usize>,
+        position: DocumentPosition,
+    ) -> Result<usize, DocumentError> {
         let (index, byte) = self.locate(position)?;
-        self.blocks()[..index]
+        if !range.contains(&index) {
+            return Err(DocumentError::InvalidPosition);
+        }
+        self.blocks()[range.start..index]
             .iter()
             .try_fold(byte, |offset, block| {
                 Ok(offset + paragraph(block)?.text().len() + 1)
@@ -285,13 +314,31 @@ impl RichDocument {
         if needle.is_empty() {
             return Ok(false);
         }
-        let text = self.plain_text()?;
-        let needle = normalize_lines(needle);
         let (a, b) = self.selection_offsets()?;
-        let start = a.max(b);
+        let Some(found) = Self::find_in_blocks(self.blocks(), a.max(b), needle, wrap)? else {
+            return Ok(false);
+        };
+        self.select(found)?;
+        Ok(true)
+    }
+
+    pub(super) fn find_in_blocks(
+        blocks: &[DocumentBlock],
+        start: usize,
+        needle: &str,
+        wrap: bool,
+    ) -> Result<Option<DocumentSelection>, DocumentError> {
+        let flat;
+        let text = if let [block] = blocks {
+            paragraph(block)?.text()
+        } else {
+            flat = Self::plain_blocks(blocks)?;
+            &flat
+        };
+        let needle = normalize_lines(needle);
         let matches = |i: usize| {
             text[i..].starts_with(needle.as_ref())
-                && grapheme_ceiling(&text, i + needle.len()) == i + needle.len()
+                && grapheme_ceiling(text, i + needle.len()) == i + needle.len()
         };
         let next = text[start..]
             .grapheme_indices(true)
@@ -303,10 +350,12 @@ impl RichDocument {
             )
             .find(|&i| matches(i));
         let Some(index) = next else {
-            return Ok(false);
+            return Ok(None);
         };
-        self.select_offsets(index, index + needle.len())?;
-        Ok(true)
+        Ok(Some(DocumentSelection {
+            anchor: Self::position_in(blocks, index)?,
+            focus: Self::position_in(blocks, index + needle.len())?,
+        }))
     }
 
     fn selected_attribute<T: Copy + PartialEq>(

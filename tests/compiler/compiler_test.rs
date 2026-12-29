@@ -13431,6 +13431,37 @@ fn styled_text_selectable_enables_read_only_text_commands() {
 }
 
 #[test]
+fn editor_document_revisions_use_integer_bindings_in_both_frontends() {
+    let source = r#"export component App inherits Window {
+        in property <int> revision;
+        TextArea { document-revision <- root.revision; }
+        TextEdit { document-revision: 1; }
+        LineEdit { document-revision: 2; }
+        SearchField { document-revision: 3; }
+        TextInput { document-revision: 4; }
+        ComboBox { editable: true; document-revision: 5; }
+        StyledText { selectable: true; document-revision: 6; }
+    }"#;
+    if let Err(error) = compile(source, "revision.xr") {
+        panic!("{error}");
+    }
+    assert!(compile(&source.replace("TextArea", "Label"), "revision.xr").is_err());
+    assert!(compile(&source.replace("root.revision", "false"), "revision.xr").is_err());
+    let raw = lower(source, "revision.xr");
+    let other = raw.replacen(
+        "kind = #xr.item_kind<TextArea>",
+        "kind = #xr.item_kind<Label>",
+        1,
+    );
+    assert_ne!(raw, other);
+    assert!(
+        mlir::process(&other)
+            .unwrap_err()
+            .contains("document-revision")
+    );
+}
+
+#[test]
 fn persistent_selection_is_a_boolean_editor_binding() {
     let source = r#"
         export component App inherits Window {

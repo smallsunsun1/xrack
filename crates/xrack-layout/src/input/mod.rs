@@ -159,6 +159,7 @@ pub struct Target {
     // Used only to recover keyboard focus after a compatible program replacement.
     source_kind: Option<ItemKind>,
     radio_option_key: Option<RowKey>,
+    document_revision: i64,
 }
 
 impl PartialEq for Target {
@@ -172,6 +173,7 @@ impl PartialEq for Target {
             && self.radio_option_key == other.radio_option_key
             && self.focus_target_id == other.focus_target_id
             && self.mounted_item == other.mounted_item
+            && self.document_revision == other.document_revision
     }
 }
 
@@ -208,6 +210,7 @@ impl Target {
         target.focus_target_id = node.focus_target_id();
         target.mounted_item = node.mounted_item().map(xrack_runtime::MountedItem::id);
         target.source_kind = Some(node.kind);
+        target.document_revision = node.text_document_revision();
         target
     }
 
@@ -229,6 +232,7 @@ impl Target {
             mounted_item: None,
             source_kind: None,
             radio_option_key: None,
+            document_revision: 0,
         };
         target.set_element_id(id);
         target
@@ -1440,6 +1444,7 @@ impl PersistentEditor {
 
     fn matches(&self, node: &Node) -> bool {
         node.boolean("persistent-selection", false)
+            && self.target.document_revision == node.text_document_revision()
             && (is_text_input(node.kind) || combo_editable(node) || node.selectable_styled_text())
             && self.focus.as_ref() == node.focus_target()
             && node.is_password() == self.password

@@ -1,0 +1,415 @@
+//! Import a deliberately small set of document semantics. HTML is tokenized
+//! into text and style annotations. No browser, scripts or automatic resource
+//! loading are involved. The application owns the image resolver.
+use super::super::styled_text::Markdown;
+use super::{DocumentBlockKind, DocumentError, ImageAsset, RichDocument, StyledText, TextStyle};
+use html5gum::{StartTag, Token, Tokenizer};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+
+const DEPTH: usize = 128;
+type Result<T> = std::result::Result<T, DocumentError>;
+use DocumentError::Markup;
+
+impl RichDocument {
+    /// Import Markdown, including safe HTML fragments and referenced images.
+    /// Pictures are standalone blocks. The resolver is called in reading order
+    /// only after all markup has been validated.
+    pub fn from_markdown_with_images(
+        source: &str,
+        resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
+    ) -> Result<Self> {
+        let mut importer = Import::default();
+        let mut events = Parser::new_ext(source, Options::ENABLE_STRIKETHROUGH);
+        while let Some(event) = events.next() {
+            match event {
+                Event::Start(Tag::Image { dest_url, .. }) => {
+                    let mut alt = String::new();
+                    for fragment in events.by_ref() {
+                        match fragment {
+                            Event::End(TagEnd::Image) => break,
+                            Event::Text(text) | Event::Code(text) => alt.push_str(&text),
+                            Event::SoftBreak | Event::HardBreak => alt.push(' '),
+                            Event::Start(Tag::Emphasis | Tag::Strong | Tag::Strikethrough)
+                            | Event::End(
+                                TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough,
+                            ) => {}
+                            _ => return Err(Markup("unsupported image description")),
+                        }
+                    }
+                    importer.image(dest_url.into_string(), alt)?;
+                }
+                Event::Start(Tag::HtmlBlock) => {
+                    // One raw tag can span several lines and parser events.
+                    let mut html = String::new();
+                    for event in events.by_ref() {
+                        match event {
+                            Event::End(TagEnd::HtmlBlock) => break,
+                            Event::Html(text) => html.push_str(&text),
+                            _ => return Err(Markup("invalid HTML block")),
+                        }
+                    }
+                    importer.html(&html)?;
+                }
+                Event::Html(html) | Event::InlineHtml(html) => importer.html(&html)?,
+                other => {
+                    if let Event::Start(Tag::Link { dest_url, .. }) = &other {
+                        importer.check_link(dest_url)?;
+                    }
+                    if matches!(other, Event::Start(_)) {
+                        importer.check_depth()?;
+                    }
+                    if matches!(other, Event::End(_))
+                        && importer
+                            .tags
+                            .last()
+                            .is_some_and(|frame| frame.depth >= importer.text.stack.len())
+                    {
+                        return Err(Markup("HTML crosses a Markdown boundary"));
+                    }
+                    importer.text.push_event(other)?;
+                }
+            }
+        }
+        importer.finish(resolve)
+    }
+
+    /// Import an HTML document or fragment using the same block model and
+    /// resource policy as Markdown. Unsupported markup fails explicitly.
+    pub fn from_html_with_images(
+        source: &str,
+        resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
+    ) -> Result<Self> {
+        let mut importer = Import::default();
+        importer.html(source)?;
+        importer.finish(resolve)
+    }
+}
+
+impl StyledText {
+    /// Import supported HTML formatting without resolving any image sources.
+    pub fn from_html(source: &str) -> Result<Self> {
+        RichDocument::from_html_with_images(source, |_| {
+            Err("use RichDocument with an image resolver".into())
+        })?
+        .styled_text()
+    }
+}
+
+#[derive(Default)]
+struct Import {
+    text: Markdown,
+    blocks: Vec<Pending>,
+    tags: Vec<Frame>,
+    pending_space: bool,
+}
+
+struct Frame {
+    name: String,
+    style: TextStyle,
+    depth: usize,
+}
+
+enum Pending {
+    Text(StyledText),
+    Image { source: String, alt: String },
+}
+
+fn string(bytes: &[u8]) -> Result<&str> {
+    std::str::from_utf8(bytes).map_err(|_| Markup("invalid UTF-8 in HTML"))
+}
+
+fn attr<'a>(tag: &'a StartTag<()>, key: &[u8]) -> Result<Option<&'a str>> {
+    tag.attributes
+        .get(key)
+        .map(|s| string(&s.value))
+        .transpose()
+}
+
+fn is_paragraph(name: &str) -> bool {
+    matches!(
+        name,
+        "p" | "div"
+            | "section"
+            | "main"
+            | "article"
+            | "blockquote"
+            | "figure"
+            | "figcaption"
+            | "pre"
+            | "h1"
+            | "h2"
+            | "h3"
+            | "h4"
+            | "h5"
+            | "h6"
+    )
+}
+
+impl Import {
+    fn check_depth(&self) -> Result<()> {
+        if self.tags.len() + self.text.stack.len() >= DEPTH {
+            return Err(Markup("nesting limit exceeded"));
+        }
+        Ok(())
+    }
+
+    fn check_link(&self, value: &str) -> Result<()> {
+        let value = value.trim();
+        if self.text.active_link.is_some() || value.contains(char::is_control) {
+            return Err(Markup("invalid or nested link"));
+        }
+        if let Ok(url) = url::Url::parse(value)
+            && !matches!(url.scheme(), "http" | "https" | "mailto")
+        {
+            return Err(Markup("unsupported link scheme"));
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) {
+        if let Some(text) = self.text.take_text() {
+            self.blocks.push(Pending::Text(text));
+        }
+        self.pending_space = false;
+    }
+
+    fn image(&mut self, source: String, alt: String) -> Result<()> {
+        if self.text.active_link.is_some() {
+            return Err(Markup("linked images are not supported"));
+        }
+        if source.trim().is_empty() || source.contains(char::is_control) {
+            return Err(Markup("invalid image source"));
+        }
+        self.flush();
+        self.blocks.push(Pending::Image { source, alt });
+        Ok(())
+    }
+
+    fn finish(
+        mut self,
+        mut resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
+    ) -> Result<RichDocument> {
+        if !self.tags.is_empty() || !self.text.stack.is_empty() || self.text.active_link.is_some() {
+            return Err(Markup("unclosed element"));
+        }
+        self.flush();
+        let mut blocks = Vec::new();
+        for block in self.blocks {
+            match block {
+                Pending::Text(text) => {
+                    let doc = RichDocument::from_styled_text(text)?;
+                    blocks.extend(doc.state.blocks.into_iter().map(|b| b.kind));
+                }
+                Pending::Image { source, alt } => {
+                    let source = resolve(&source).map_err(DocumentError::Image)?;
+                    blocks.push(DocumentBlockKind::Image { source, alt });
+                }
+            }
+        }
+        RichDocument::from_blocks(blocks)
+    }
+
+    fn html(&mut self, markup: &str) -> Result<()> {
+        for token in Tokenizer::new(markup) {
+            match token.map_err(|_| Markup("HTML tokenizer failed"))? {
+                Token::StartTag(tag) => self.open(tag)?,
+                Token::EndTag(tag) => self.close(string(&tag.name)?)?,
+                Token::String(value) => self.characters(string(&value.value)?),
+                Token::Comment(_) => {}
+                Token::Doctype(d)
+                    if d.name == b"html"
+                        && d.public_identifier.is_none()
+                        && d.system_identifier.is_none() => {}
+                _ => return Err(Markup("invalid HTML or unsupported declaration")),
+            }
+        }
+        Ok(())
+    }
+
+    fn space(&mut self) {
+        if std::mem::take(&mut self.pending_space) && self.text.has_inline_text() {
+            self.text.append(" ", self.text.style);
+        }
+    }
+
+    fn characters(&mut self, value: &str) {
+        if self
+            .tags
+            .iter()
+            .any(|f| f.name == "head" || f.name == "title")
+        {
+            return;
+        }
+        if self.tags.iter().any(|f| f.name == "pre") {
+            self.text.append(value, self.text.style);
+            return;
+        }
+        for word in value.split_inclusive([' ', '\r', '\n', '\t', '\u{c}']) {
+            let text = word.trim_end_matches([' ', '\r', '\n', '\t', '\u{c}']);
+            if !text.is_empty() {
+                self.space();
+                self.text.append(text, self.text.style);
+            }
+            if text.len() != word.len() {
+                self.pending_space = true;
+            }
+        }
+    }
+
+    fn open(&mut self, tag: StartTag<()>) -> Result<()> {
+        let name = string(&tag.name)?;
+        for key in tag.attributes.keys() {
+            let key = string(key)?;
+            let allowed = match key {
+                "lang" | "dir" | "title" | "id" | "class" => true,
+                "href" => name == "a",
+                "alt" | "src" | "width" | "height" => name == "img",
+                "style" => name == "span",
+                "start" => name == "ol",
+                "charset" => name == "meta",
+                _ => false,
+            };
+            if !allowed {
+                return Err(Markup("unsupported HTML attribute"));
+            }
+        }
+        if self.tags.iter().any(|f| f.name == "head") && !matches!(name, "title" | "meta") {
+            return Err(Markup("unsupported document metadata"));
+        }
+        match name {
+            "meta" if attr(&tag, b"charset")?.is_some_and(|c| c.eq_ignore_ascii_case("utf-8")) => {
+                return Ok(());
+            }
+            "br" => {
+                self.pending_space = false;
+                self.text.append("\n", self.text.style);
+                return Ok(());
+            }
+            "img" => {
+                return self.image(
+                    attr(&tag, b"src")?
+                        .ok_or(Markup("missing image source"))?
+                        .to_owned(),
+                    attr(&tag, b"alt")?.unwrap_or("").to_owned(),
+                );
+            }
+            _ => {}
+        }
+        self.check_depth()?;
+        if is_paragraph(name) {
+            self.pending_space = false;
+            self.text.paragraph_break = true;
+        } else {
+            self.space();
+        }
+        let previous = self.text.style;
+        match name {
+            "html" | "head" | "body" | "title" | "p" | "div" | "article" | "section" | "main"
+            | "figure" | "figcaption" | "blockquote" => {}
+            "b" | "strong" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => self.text.style.bold = true,
+            "i" | "em" => self.text.style.italic = true,
+            "u" | "ins" => self.text.style.underline = true,
+            "del" | "s" | "strike" => self.text.style.strikethrough = true,
+            "code" | "kbd" | "pre" => self.text.style.monospace = true,
+            "span" => {
+                if let Some(css) = attr(&tag, b"style")? {
+                    inline_style(&mut self.text.style, css)?;
+                }
+            }
+            "a" => {
+                let href = attr(&tag, b"href")?.ok_or(Markup("missing link destination"))?;
+                self.check_link(href)?;
+                self.text.begin_link(href.to_owned());
+            }
+            "ul" | "ol" => {
+                let start = if name == "ol" {
+                    Some(
+                        attr(&tag, b"start")?
+                            .unwrap_or("1")
+                            .parse()
+                            .map_err(|_| Markup("invalid ordered list start"))?,
+                    )
+                } else {
+                    None
+                };
+                self.text.push_event(Event::Start(Tag::List(start)))?;
+            }
+            "li" => {
+                if !self
+                    .tags
+                    .last()
+                    .is_some_and(|f| matches!(f.name.as_str(), "ul" | "ol"))
+                {
+                    return Err(Markup("list item outside a list"));
+                }
+                self.text.push_event(Event::Start(Tag::Item))?;
+            }
+            _ => return Err(Markup("unsupported HTML element")),
+        }
+        self.tags.push(Frame {
+            name: name.to_owned(),
+            style: previous,
+            depth: self.text.stack.len(),
+        });
+        if tag.self_closing {
+            self.close(name)?;
+        }
+        Ok(())
+    }
+
+    fn close(&mut self, name: &str) -> Result<()> {
+        let frame = self.tags.pop().ok_or(Markup("unexpected closing tag"))?;
+        if frame.name != name || frame.depth != self.text.stack.len() {
+            return Err(Markup("mismatched closing tag"));
+        }
+        match name {
+            "a" => self.text.end_link(),
+            "ul" | "ol" => self
+                .text
+                .push_event(Event::End(TagEnd::List(name == "ol")))?,
+            "li" => self.text.push_event(Event::End(TagEnd::Item))?,
+            _ => {}
+        }
+        if is_paragraph(name) {
+            self.pending_space = false;
+            self.text.paragraph_break = true;
+        }
+        self.text.style = frame.style;
+        Ok(())
+    }
+}
+
+// This allowlist maps author formatting to TextStyle. It never evaluates CSS.
+fn inline_style(style: &mut TextStyle, input: &str) -> Result<()> {
+    for declaration in input.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+        let (name, value) = declaration
+            .split_once(':')
+            .ok_or(Markup("invalid span style"))?;
+        let name = name.trim().to_ascii_lowercase();
+        let value = value.trim().to_ascii_lowercase();
+        match (name.as_str(), value.as_str()) {
+            ("color", hex) => {
+                let hex = hex
+                    .strip_prefix('#')
+                    .filter(|s| s.len() == 6 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .ok_or(Markup("expected a six-digit RGB color"))?;
+                let rgb = u32::from_str_radix(hex, 16).map_err(|_| Markup("invalid color"))?;
+                style.color = Some(crate::Color((rgb << 8) | 255));
+            }
+            ("font-weight", "bold" | "700") => style.bold = true,
+            ("font-style", "italic") => style.italic = true,
+            ("font-family", "monospace") => style.monospace = true,
+            ("text-decoration", v) if !v.is_empty() => {
+                for flag in v.split_ascii_whitespace() {
+                    match flag {
+                        "underline" => style.underline = true,
+                        "line-through" => style.strikethrough = true,
+                        _ => return Err(Markup("unsupported text decoration")),
+                    }
+                }
+            }
+            _ => return Err(Markup("unsupported span style")),
+        }
+    }
+    Ok(())
+}

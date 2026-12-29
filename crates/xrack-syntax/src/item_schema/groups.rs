@@ -186,6 +186,7 @@ pub(crate) const SELECTION: &[PropertyDecl] = properties! {
     "can-copy": Bool => ReadOnly,
     "color": Color => Binding affects Paint(StyledText),
     "cursor-offset": Int => ReadOnly,
+    "document-revision": Int => Binding,
     "enabled": Bool => Binding,
     "mouse-selection-mode": MouseSelectionMode => Binding,
     "persistent-selection": Bool => Binding,

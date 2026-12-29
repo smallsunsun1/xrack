@@ -430,6 +430,8 @@ struct WindowState {
     accessibility_active: bool,
     #[cfg(not(target_os = "android"))]
     ime_purpose: ImePurpose,
+    #[cfg(not(target_os = "android"))]
+    ime_backend: application::ImeBackend,
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     file_drop: Option<file_drop::FileDropBridge>,
     #[cfg(target_os = "macos")]
@@ -846,6 +848,8 @@ impl WindowState {
             accessibility_active: false,
             #[cfg(not(target_os = "android"))]
             ime_purpose: ImePurpose::Normal,
+            #[cfg(not(target_os = "android"))]
+            ime_backend: application::ImeBackend::new(&window),
             #[cfg(any(target_os = "macos", target_os = "ios"))]
             file_drop: None,
             #[cfg(target_os = "macos")]

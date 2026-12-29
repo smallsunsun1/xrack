@@ -19,6 +19,7 @@ basisu = "=0.1.0"
 bcdec_rs = "=0.2.0"
 flate2.workspace = true
 fontdb.workspace = true
+html5gum = { version = "=0.9.2", default-features = false }
 lyon_tessellation.workspace = true
 svgtypes.workspace = true
 rustybuzz.workspace = true

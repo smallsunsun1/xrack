@@ -204,7 +204,7 @@ impl TextSystem {
         };
         let value = input.editor_value(node);
         let display = display_text(node, &value, Some(editor), true);
-        let selection = display.selection;
+        let selection = display.selection.clone();
         if selection.is_empty() || !item.visible || !item.enabled {
             return Vec::new();
         }
@@ -241,8 +241,7 @@ impl TextSystem {
                 })
         };
         if is_multiline_text_input(node.kind) {
-            let geometry =
-                self.text_area_layout_in_direction(node, bounds, &display.content, direction);
+            let geometry = display.area_layout(self, node, bounds, direction);
             let scroll = geometry.clamp_scroll(input.text_scroll(&target.path));
             geometry
                 .visible_lines(scroll)
@@ -784,10 +783,35 @@ pub(crate) struct EntryText<'a> {
 
 struct DisplayText<'a> {
     content: Cow<'a, str>,
+    styles: Option<Cow<'a, xrack_runtime::StyledText>>,
     selection: Range<usize>,
     composition: Range<usize>,
     caret: Option<TextPosition>,
     placeholder: bool,
+}
+
+impl DisplayText<'_> {
+    fn value(&self) -> &str {
+        self.styles
+            .as_deref()
+            .map_or(&self.content, |style| style.text())
+    }
+
+    fn area_layout(
+        &self,
+        system: &TextSystem,
+        node: &Node,
+        bounds: Rect,
+        direction: Option<LayoutDirection>,
+    ) -> TextAreaLayout {
+        system.text_area_layout_with_styles(
+            node,
+            bounds,
+            self.value(),
+            direction,
+            self.styles.as_deref(),
+        )
+    }
 }
 
 struct LineHitOptions<'a> {
@@ -809,6 +833,11 @@ fn display_text<'a>(
     active: bool,
 ) -> DisplayText<'a> {
     let mut content = Cow::Borrowed(value);
+    let mut styles = if is_multiline_text_input(node.kind) {
+        crate::text::editor::content(node, value).map(Cow::Borrowed)
+    } else {
+        None
+    };
     let mut selection = 0..0;
     let mut composition = 0..0;
     let mut caret = None;
@@ -817,9 +846,14 @@ fn display_text<'a>(
         if !active || edit.preedit.is_empty() {
             caret = Some(edit.position(value));
         } else {
-            content
-                .to_mut()
-                .replace_range(selection.clone(), &edit.preedit);
+            styles = styles
+                .and_then(|style| style.with_preedit(selection.clone(), &edit.preedit).ok())
+                .map(Cow::Owned);
+            if styles.is_none() {
+                content
+                    .to_mut()
+                    .replace_range(selection.clone(), &edit.preedit);
+            }
             composition = selection.start..selection.start + edit.preedit.len();
             caret = edit.preedit_cursor.map(|cursor| TextPosition {
                 offset: composition.start + cursor,
@@ -830,7 +864,7 @@ fn display_text<'a>(
             });
         }
     }
-    let placeholder = content.is_empty();
+    let placeholder = styles.is_none() && content.is_empty();
     if placeholder {
         content = node.text("placeholder-text").unwrap_or("").into();
     } else if node.password_masked() {
@@ -848,6 +882,7 @@ fn display_text<'a>(
     }
     DisplayText {
         content,
+        styles,
         selection,
         composition,
         caret,
@@ -1227,9 +1262,9 @@ impl TextSystem {
         direction: Option<LayoutDirection>,
     ) -> (TextAreaLayout, Option<Point>) {
         let display = display_text(node, node.text("text").unwrap_or(""), editor, true);
-        let layout = self.text_area_layout_in_direction(node, bounds, &display.content, direction);
+        let layout = display.area_layout(self, node, bounds, direction);
         let caret = display.caret.map(|position| {
-            layout.caret_point(&display.content, position, |text| {
+            layout.caret_point(display.value(), position, |text| {
                 self.advance_node(node, text)
             })
         });
@@ -1433,6 +1468,7 @@ pub(crate) fn draw(
 ) -> Result<bool, String> {
     let DisplayText {
         mut content,
+        styles: _,
         selection,
         composition,
         caret,
@@ -1563,8 +1599,7 @@ pub(crate) fn draw_area(
     enabled: bool,
 ) -> Result<(), String> {
     let display = display_text(node, text.value, text.editor, text.active);
-    let layout =
-        text_system.text_area_layout_in_direction(node, bounds, &display.content, text.direction);
+    let layout = display.area_layout(text_system, node, bounds, text.direction);
     let area = layout.area;
     if area.width <= 0.0 || area.height <= 0.0 {
         return Ok(());
@@ -1579,8 +1614,9 @@ pub(crate) fn draw_area(
     let selected_color = node.color("selected-text-color").map(color);
     let highlight = color(theme.text_selection(node));
     canvas.intersect_scissor(area.x, area.y, area.width, area.height);
-    let styled = crate::text::editor::content(node, &display.content)
-        .filter(|_| !display.placeholder)
+    let styled = display
+        .styles
+        .as_deref()
         .map(|styles| crate::text::editor::StyledEditor {
             system: text_system,
             node,
@@ -1643,7 +1679,7 @@ pub(crate) fn draw_area(
                 text_system,
                 area,
                 Point { x, y },
-                &display.content[line.clone()],
+                &display.value()[line.clone()],
                 &paint,
                 &selected,
                 selected_color,
@@ -1661,7 +1697,7 @@ pub(crate) fn draw_area(
     if text.active
         && let Some(position) = display.caret
     {
-        let caret = layout.caret_point(&display.content, position, advance);
+        let caret = layout.caret_point(display.value(), position, advance);
         fill_rect(
             canvas,
             Rect::new(

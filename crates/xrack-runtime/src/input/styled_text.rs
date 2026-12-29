@@ -139,6 +139,54 @@ impl StyledText {
         }
     }
 
+    /// Split a UTF-8 range at each change of style or link, including plain
+    /// gaps. Offsets refer to the whole string, even for a single visual line.
+    /// An invalid range yields no spans.
+    pub fn spans(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> impl Iterator<Item = (std::ops::Range<usize>, TextStyle, Option<&StyledLink>)> + '_ {
+        let mut at = range.start;
+        let end = self.text().get(range.clone()).map_or(at, |_| range.end);
+        let runs = self.runs();
+        let links = self.links();
+        let mut r = runs.partition_point(|run| run.end <= at);
+        let mut l = links.partition_point(|link| link.end <= at);
+        std::iter::from_fn(move || {
+            if at >= end {
+                return None;
+            }
+            let mut to = end;
+            let mut style = TextStyle::default();
+            let mut target = None;
+            if let Some(run) = runs.get(r) {
+                if run.start > at {
+                    to = to.min(run.start);
+                } else {
+                    style = run.style;
+                    to = to.min(run.end);
+                }
+            }
+            if let Some(link) = links.get(l) {
+                if link.start > at {
+                    to = to.min(link.start);
+                } else {
+                    target = Some(link);
+                    to = to.min(link.end);
+                }
+            }
+            if runs.get(r).is_some_and(|run| run.end == to) {
+                r += 1;
+            }
+            if links.get(l).is_some_and(|link| link.end == to) {
+                l += 1;
+            }
+            let range = at..to;
+            at = to;
+            Some((range, style, target))
+        })
+    }
+
     /// Rewrite link destinations and add links to runs outside explicit links.
     /// Ranges come from the document's validated annotations, in source order.
     pub fn rewrite_links(
@@ -414,16 +462,16 @@ fn valid_ranges(text: &str, ranges: impl Iterator<Item = (usize, usize)>) -> boo
 }
 
 #[derive(Default)]
-struct Markdown {
+pub(super) struct Markdown {
     text: String,
     runs: Vec<StyledRun>,
     links: Vec<StyledLink>,
-    active_link: Option<StyledLink>,
-    style: TextStyle,
-    stack: Vec<TextStyle>,
+    pub(super) active_link: Option<StyledLink>,
+    pub(super) style: TextStyle,
+    pub(super) stack: Vec<TextStyle>,
     trusted_runs: usize,
     trusted_links: usize,
-    paragraph_break: bool,
+    pub(super) paragraph_break: bool,
     lists: Vec<Option<u64>>,
 }
 
@@ -444,7 +492,7 @@ impl Markdown {
         }
     }
 
-    fn push_event(&mut self, event: Event<'_>) -> Result<(), StyledTextError> {
+    pub(super) fn push_event(&mut self, event: Event<'_>) -> Result<(), StyledTextError> {
         match event {
             Event::Start(tag) => {
                 self.stack.push(self.style);
@@ -520,7 +568,7 @@ impl Markdown {
         self.append(&format!("{indent}{marker}"), style);
     }
 
-    fn begin_link(&mut self, href: String) {
+    pub(super) fn begin_link(&mut self, href: String) {
         self.active_link = Some(StyledLink {
             start: 0,
             end: 0,
@@ -528,13 +576,13 @@ impl Markdown {
         });
     }
 
-    fn end_link(&mut self) {
+    pub(super) fn end_link(&mut self) {
         if let Some(link) = self.active_link.take().filter(|link| link.start < link.end) {
             self.links.push(link);
         }
     }
 
-    fn append(&mut self, text: &str, style: TextStyle) {
+    pub(super) fn append(&mut self, text: &str, style: TextStyle) {
         if text.is_empty() {
             return;
         }
@@ -559,6 +607,28 @@ impl Markdown {
 
     fn finish(self) -> StyledText {
         self.finish_with_prefix(None)
+    }
+
+    pub(super) fn has_inline_text(&self) -> bool {
+        !self.paragraph_break && !self.text.is_empty() && !self.text.ends_with('\n')
+    }
+
+    /// Finish the text before an image while retaining open emphasis and
+    /// list state. This is used only by the non-streaming document importer.
+    pub(super) fn take_text(&mut self) -> Option<StyledText> {
+        self.paragraph_break = false;
+        if self.text.is_empty() {
+            return None;
+        }
+        Some(
+            Self {
+                text: std::mem::take(&mut self.text),
+                runs: std::mem::take(&mut self.runs),
+                links: std::mem::take(&mut self.links),
+                ..Self::default()
+            }
+            .finish(),
+        )
     }
 
     fn finish_with_prefix(self, previous: Option<(Weak<OwnedText>, usize)>) -> StyledText {

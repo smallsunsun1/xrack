@@ -1068,7 +1068,10 @@ fn current<'a>(
     let node = scene
         .interactive_at_path(&target.path)
         .filter(|node| input.is_text_editor(node, target) || spin_editable(node))?;
-    if !target.matches_node(node) || scene.row_key_at(&target.path) != target.row_key {
+    if !target.matches_node(node)
+        || scene.row_key_at(&target.path) != target.row_key
+        || target.document_revision != node.text_document_revision()
+    {
         return None;
     }
     let editor = input.editor.as_ref()?;

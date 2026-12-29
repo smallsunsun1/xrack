@@ -1,5 +1,21 @@
 use super::*;
 
+// Enabled, visible and conditional rows all default to true. Drop only
+// literal defaults and preserve the order and short-circuiting of bindings.
+fn input_guards(checks: impl IntoIterator<Item = TokenStream>) -> TokenStream {
+    let mut checks = checks.into_iter().filter(|check| {
+        let mut tokens = check.clone().into_iter();
+        !matches!(
+            (tokens.next(), tokens.next()),
+            (Some(proc_macro2::TokenTree::Ident(id)), None) if id == "true"
+        )
+    });
+    let Some(first) = checks.next() else {
+        return quote!(true);
+    };
+    quote!((#first) #(&& (#checks))*)
+}
+
 impl<'a> Generator<'a> {
     pub(super) fn standard_table_model(
         &self,
@@ -426,7 +442,7 @@ impl<'a> Generator<'a> {
             let receiver = projection.expression.receiver;
             guards.push(quote!(#receiver.#count(false) == 0));
         }
-        Ok(quote!(#((#guards) &&)* true))
+        Ok(input_guards(guards))
     }
 
     fn row_shown(
@@ -436,7 +452,7 @@ impl<'a> Generator<'a> {
     ) -> Result<TokenStream, String> {
         let conditions = self.row_conditions_met(element, projection)?;
         let visible = self.row_binding_or(element, "visible", quote!(true), projection)?;
-        Ok(quote!((#conditions) && (#visible)))
+        Ok(input_guards([conditions, visible]))
     }
 
     pub(super) fn element_allows_editing(
@@ -446,7 +462,7 @@ impl<'a> Generator<'a> {
     ) -> Result<TokenStream, String> {
         let enabled = self.row_binding_or(element, "enabled", quote!(true), projection)?;
         let shown = self.row_shown(element, projection)?;
-        Ok(quote!((#enabled) && (#shown)))
+        Ok(input_guards([enabled, shown]))
     }
 
     pub(super) fn element_allows_routed_input(
@@ -461,7 +477,11 @@ impl<'a> Generator<'a> {
         let enabled = self.row_binding_or(element, "enabled", quote!(true), projection)?;
         let conditions = self.row_conditions_met(element, projection)?;
         let visible = self.row_binding_or(element, "visible", quote!(true), projection)?;
-        Ok(quote!((#enabled) && (#conditions) && input.visible(|| #visible)))
+        Ok(input_guards([
+            enabled,
+            conditions,
+            quote!(input.visible(|| #visible)),
+        ]))
     }
 
     fn table_paste_projection(

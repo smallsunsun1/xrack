@@ -1135,7 +1135,11 @@ impl<'a> Generator<'a> {
                 self.row_input_flag(node, "enabled", quote!(true), scope, &projection, false)?;
             let guards = self.row_input_conditions(node, scope)?;
             let prefix = &path[..depth];
-            let target = depth == path.len();
+            let target = if depth == path.len() {
+                at_target.clone()
+            } else {
+                quote!(false)
+            };
             let scope_guard = if node.require_item_kind() == Ok(ItemKind::GroupBox)
                 && let Some(next) = path.get(depth).copied().or(child_slot)
             {
@@ -1156,7 +1160,7 @@ impl<'a> Generator<'a> {
             };
             checks.push(quote! {
                 __xr_input.available(|| __xr_row_node.at_path(&[#(#prefix),*]).is_some_and(|__xr_node| {
-                    (!__xr_node.input_requires_enabled(#target && (#at_target)) || (#enabled))
+                    (!__xr_node.input_requires_enabled(#target) || (#enabled))
                         && #((#guards) &&)* (#visibility) #scope_guard
                 }))
             });

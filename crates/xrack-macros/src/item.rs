@@ -174,6 +174,8 @@ fn interface(input: DeriveInput) -> Result<Interface> {
         inputs: vec![],
         signals: vec![],
     };
+    let mut has_name = accessible_name.is_some();
+    let mut has_description = false;
     if let Some(label) = accessible_name {
         if label.chars().any(char::is_control) {
             return Err(Error::new(result.name.span(), "invalid accessible name"));
@@ -216,6 +218,7 @@ fn interface(input: DeriveInput) -> Result<Interface> {
         }
         if attr.path().is_ident("property") {
             let (inner, reactive) = property_type(&item.ty)?;
+            let mut accessibility = None;
             let writable = if matches!(attr.meta, syn::Meta::Path(_)) {
                 false
             } else {
@@ -226,6 +229,33 @@ fn interface(input: DeriveInput) -> Result<Interface> {
                 let options: Vec<_> = names.iter().map(String::as_str).collect();
                 match options.as_slice() {
                     ["in_out"] => true,
+                    ["accessible_name"] | ["accessible_description"] => {
+                        if spelling(inner)? != "string" {
+                            return Err(Error::new_spanned(
+                                attr,
+                                "an accessible name or description requires a string input",
+                            ));
+                        }
+                        let (defined, property) = if options[0] == "accessible_name" {
+                            (&mut has_name, "accessible-name")
+                        } else {
+                            (&mut has_description, "accessible-description")
+                        };
+                        if std::mem::replace(defined, true) {
+                            return Err(Error::new_spanned(
+                                attr,
+                                format!("duplicate {property} on this item"),
+                            ));
+                        }
+                        if matches!(key.as_str(), "accessible-name" | "accessible-description") {
+                            return Err(Error::new_spanned(
+                                &field,
+                                "choose a field name distinct from the built-in accessibility properties",
+                            ));
+                        }
+                        accessibility = Some(property);
+                        false
+                    }
                     ["local"] | ["local", "paint"] => {
                         if !reactive {
                             return Err(Error::new_spanned(
@@ -239,7 +269,7 @@ fn interface(input: DeriveInput) -> Result<Interface> {
                     _ => {
                         return Err(Error::new_spanned(
                             attr,
-                            "expected #[property], #[property(in_out)], #[property(local)] or #[property(local, paint)]",
+                            "expected #[property] or one of in_out, accessible_name, accessible_description, local or local, paint",
                         ));
                     }
                 }
@@ -249,6 +279,11 @@ fn interface(input: DeriveInput) -> Result<Interface> {
             result
                 .source
                 .push_str(&format!("    {mode} property <{ty}> {key};\n"));
+            if let Some(property) = accessibility {
+                result
+                    .source
+                    .push_str(&format!("    {property} <- root.{key};\n"));
+            }
             result.inputs.push(Input {
                 field,
                 reactive,
@@ -456,6 +491,55 @@ fn derives(attr: &Attribute, name: &str) -> bool {
                     .iter()
                     .any(|path| path.segments.last().is_some_and(|s| s.ident == name))
             })
+}
+
+#[cfg(test)]
+mod accessibility_tests {
+    use super::interface;
+
+    #[test]
+    fn translated_inputs_bind_native_accessibility_properties() {
+        let item = interface(syn::parse_quote! {
+            pub struct Meter {
+                #[property(accessible_name)]
+                action_label: String,
+                #[property(accessible_description)]
+                details: Property<String>,
+            }
+        })
+        .unwrap();
+        assert!(
+            item.source
+                .contains("accessible-name <- root.action-label;")
+        );
+        assert!(
+            item.source
+                .contains("accessible-description <- root.details;")
+        );
+        assert!(item.inputs.iter().all(|field| !field.writable));
+    }
+
+    #[test]
+    fn inaccessible_or_ambiguous_labels_are_diagnostics() {
+        for input in [
+            syn::parse_quote! { pub struct Wrong { #[property(accessible_name)] count: i64 } },
+            syn::parse_quote! {
+                #[xrack(accessible_name = "Static")]
+                pub struct TwoNames { #[property(accessible_name)] caption: String }
+            },
+            syn::parse_quote! {
+                pub struct Duplicate {
+                    #[property(accessible_description)] a: String,
+                    #[property(accessible_description)] b: String,
+                }
+            },
+            syn::parse_quote! {
+                pub struct SelfReference { #[property(accessible_name)] accessible_name: String }
+            },
+        ] {
+            assert!(interface(input).is_err());
+        }
+    }
 }
 
 pub(super) fn source(input: TokenStream) -> Result<TokenStream> {

@@ -3,16 +3,19 @@ use std::{collections::VecDeque, ops::Range};
 use unicode_segmentation::UnicodeSegmentation;
 
 mod editor;
+mod markup;
 mod model;
+mod sections;
 pub use editor::{DocumentMark, SelectionAttribute};
 pub use model::{DocumentChange, DocumentModel, TextDocument};
+pub use sections::DocumentSection;
 
 const HISTORY_LIMIT: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct DocumentBlockId(u64);
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DocumentBlockKind {
     Paragraph(StyledText),
     Image { source: ImageAsset, alt: String },
@@ -58,6 +61,10 @@ pub enum DocumentError {
     MultilineParagraph,
     #[error("document block IDs exhausted")]
     IdOverflow,
+    #[error("unsupported or invalid document markup: {0}")]
+    Markup(&'static str),
+    #[error("could not load document image: {0}")]
+    Image(String),
     #[error(transparent)]
     StyledText(#[from] StyledTextError),
 }
@@ -163,14 +170,7 @@ impl RichDocument {
         let first_block = &self.blocks()[first];
         let first_text = paragraph(first_block)?;
         let last_text = paragraph(&self.blocks()[last])?;
-        let style = first_text.runs().iter().find_map(|run| {
-            (run.start < start && start <= run.end || start == 0 && run.start == 0)
-                .then_some(run.style)
-        });
-        let link = first_text
-            .links()
-            .iter()
-            .find(|link| link.start < start && start < link.end);
+        let (style, link) = typing_attributes(first_text, start, (first == last).then_some(end));
         let mut builder = ParagraphBuilder::default();
         builder.append(first_text, 0..start);
         let mut replacement = Vec::new();
@@ -338,6 +338,63 @@ fn grapheme_ceiling(text: &str, byte: usize) -> usize {
         .unwrap_or(text.len())
 }
 
+// Use the same insertion affinity for the transient IME view and the final
+// document edit. At a paragraph start or for a replacement take the style
+// of the first affected grapheme. A caret within a line prefers the left.
+// An insertion on a link's boundary must not silently extend the link.
+fn typing_attributes(
+    text: &StyledText,
+    at: usize,
+    end: Option<usize>,
+) -> (Option<TextStyle>, Option<&StyledLink>) {
+    let replaced = end.filter(|end| *end > at);
+    let paragraph_start = at == 0 || text.text().as_bytes().get(at - 1) == Some(&b'\n');
+    let style = text.runs().iter().find_map(|run| {
+        let inside = if paragraph_start || replaced.is_some() {
+            run.start <= at && at < run.end
+        } else {
+            run.start < at && at <= run.end
+        };
+        inside.then_some(run.style)
+    });
+    let link = text.links().iter().find(|link| match replaced {
+        Some(end) => link.start <= at && end <= link.end,
+        None => link.start < at && at < link.end,
+    });
+    (style, link)
+}
+
+impl StyledText {
+    /// Display a transient IME replacement without writing to the document.
+    /// Both endpoints are UTF-8 byte offsets at extended grapheme boundaries.
+    /// Surviving ranges are rebased, including links and combining sequences.
+    pub fn with_preedit(
+        &self,
+        replaced: Range<usize>,
+        marked: &str,
+    ) -> Result<Self, DocumentError> {
+        let text = self.text();
+        if replaced.start > replaced.end
+            || replaced.end > text.len()
+            || grapheme_ceiling(text, replaced.start) != replaced.start
+            || grapheme_ceiling(text, replaced.end) != replaced.end
+        {
+            return Err(DocumentError::InvalidPosition);
+        }
+        if text[replaced.clone()] == *marked {
+            return Ok(self.clone());
+        }
+        let mut builder = ParagraphBuilder::default();
+        let same_paragraph = !text[replaced.clone()].contains(['\r', '\n']);
+        let (style, link) =
+            typing_attributes(self, replaced.start, same_paragraph.then_some(replaced.end));
+        builder.append(self, 0..replaced.start);
+        builder.insert(marked, style, link);
+        builder.append(self, replaced.end..text.len());
+        builder.finish()
+    }
+}
+
 #[derive(Default)]
 struct ParagraphBuilder {
     text: String,
@@ -405,7 +462,14 @@ impl ParagraphBuilder {
         }
     }
 
-    fn build_block(mut self, id: DocumentBlockId) -> Result<DocumentBlock, DocumentError> {
+    fn build_block(self, id: DocumentBlockId) -> Result<DocumentBlock, DocumentError> {
+        Ok(DocumentBlock {
+            id,
+            kind: DocumentBlockKind::Paragraph(self.finish()?),
+        })
+    }
+
+    fn finish(mut self) -> Result<StyledText, DocumentError> {
         // An inserted combining mark can join the grapheme on either side.
         // The merged grapheme retains the formatting of its first character.
         let mut runs: Vec<StyledRun> = Vec::new();
@@ -453,10 +517,7 @@ impl ParagraphBuilder {
                 }
             }
         }
-        Ok(DocumentBlock {
-            id,
-            kind: DocumentBlockKind::Paragraph(StyledText::from_parts(self.text, runs, links)?),
-        })
+        Ok(StyledText::from_parts(self.text, runs, links)?)
     }
 }
 

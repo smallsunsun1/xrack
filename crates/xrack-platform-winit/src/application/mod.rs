@@ -14,6 +14,8 @@ mod effects;
 mod frame;
 mod gestures;
 mod ime;
+#[cfg(not(target_os = "android"))]
+pub(super) use ime::ImeBackend;
 pub(super) use ime::ImeOwner;
 mod keyboard;
 mod lifecycle;
