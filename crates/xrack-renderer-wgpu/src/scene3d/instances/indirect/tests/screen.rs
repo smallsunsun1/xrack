@@ -26,55 +26,8 @@ fn shared_screen_receivers_compare_pixels_and_time() -> Result<()> {
     } else {
         (1280, 720)
     };
-    use xrack_runtime::{
-        VecModel,
-        scene3d::{SceneGeometryInput, SceneNodeDefinition, model_nodes},
-    };
-    let mesh = triangle_mesh(true)?;
-    let model = model_nodes(&VecModel::from((0usize..120).collect::<Vec<_>>()), |i| {
-        SceneNodeDefinition {
-            id: format!("face-{i}"),
-            visible: true,
-            opacity: 1.,
-            layers: u64::MAX,
-            position: [
-                (i % 15) as f64 * 0.63 - 4.4,
-                (i / 15) as f64 * 0.63 - 2.1,
-                (i % 5) as f64 * 0.23,
-            ],
-            scale: [1.5; 3],
-            color: if i % 3 == 0 {
-                Color(0x38d5adff)
-            } else {
-                Color(0xf08020ff)
-            },
-            instance_count_override: -1,
-            lod_bias: 1.,
-            camera_lod_bias: 1.,
-            instancing_lod_range: [0., -1.],
-            instancing_lod_factor: -1.,
-            geometry: Some(SceneGeometryInput::Authored(Some(mesh.clone()))),
-            ..Default::default()
-        }
-        .prepare(|_| None, true)
-    });
-    let mut root = scene(1, false);
+    let mut root = reflective_scene(width, height)?;
     let input = Interaction::default();
-    root.children[0].set_properties([
-        ("model", Value::SceneObjects(model)),
-        ("width", Length(width as f64).into()),
-        ("height", Length(height as f64).into()),
-        ("screen-space-reflections", Value::Bool(true)),
-        ("screen-space-global-illumination", Value::Bool(true)),
-        ("ambient-occlusion", Value::Bool(true)),
-        ("ssgi-steps", Value::Int(10)),
-        ("ssgi-rays", Value::Int(4)),
-        ("ssr-steps", Value::Int(32)),
-        ("ray-tracing", Value::Bool(false)),
-        ("cache-rendering", Value::Bool(false)),
-        ("shadows", Value::Bool(false)),
-        ("ambient-intensity", Value::Float(0.5)),
-    ]);
     for (i, e) in engines.iter_mut().enumerate() {
         e.set_render_quality(crate::RenderQuality::Native);
         e.scene3d.screen_lighting.force_shared_trace = Some(i == 1);
@@ -163,6 +116,59 @@ fn shared_screen_receivers_compare_pixels_and_time() -> Result<()> {
     }
     let e = &mut engines[1];
     e.scene3d.screen_lighting.force_shared_trace = None;
+    // Exercise a cold renderer so scheduling, prewarm and cache reuse are
+    // visible independently from the two fixed benchmark arms.
+    let mut trace = crate::rdg::FrameHistory::new(24);
+    let mut cold = setup()?;
+    cold.set_render_quality(crate::RenderQuality::Native);
+    for i in 0..24 {
+        camera(&mut root, i as f64 * 0.19, true);
+        root.children[0].set_property("ssgi-simulated-bounce-enabled", Value::Bool(i % 3 == 0));
+        trace.record(&mut cold, |renderer| {
+            renderer.snapshot(&root, width, height, 1., &input)
+        })?;
+    }
+    cold.device.poll(wgpu::PollType::wait_indefinitely())?;
+    trace.poll(&mut cold);
+    let coverage = cold.screen_pipeline_coverage();
+    assert_eq!(
+        coverage.draws,
+        coverage.cold + coverage.cached + coverage.prewarmed
+    );
+    assert!(coverage.cached > 0);
+    let insights = trace.json();
+    assert_eq!(insights["frames"].as_array().unwrap().len(), 24);
+    let mut alias = false;
+    for frame in insights["frames"].as_array().unwrap() {
+        let region = frame["graphs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|g| g["scope"] == "screen lighting")
+            .ok_or("missing lighting plan")?;
+        let plan = &region["plan"];
+        if plan["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["label"] == "simulate_bounce")
+        {
+            assert!(plan["allocated_bytes"].as_u64() < plan["logical_bytes"].as_u64());
+            alias = true;
+        }
+    }
+    assert!(alias);
+    assert!(trace.html().contains("screen lighting"));
+    println!("PSO {coverage:?}");
+    if let Some(dir) = std::env::var_os("XRACK_FRAME_IR_REPORT") {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::write(dir.join("frames.html"), trace.html())?;
+        std::fs::write(
+            dir.join("frames.json"),
+            serde_json::to_vec_pretty(&insights)?,
+        )?;
+    }
+    root.children[0].set_property("ssgi-simulated-bounce-enabled", Value::Bool(false));
     for i in 0..48 {
         camera(&mut root, i as f64 * 0.25, true);
         e.snapshot(&root, width, height, 1., &input)?;
@@ -176,4 +182,56 @@ fn shared_screen_receivers_compare_pixels_and_time() -> Result<()> {
         }
     }
     Err("screen policy did not settle".into())
+}
+
+pub(super) fn reflective_scene(width: u32, height: u32) -> Result<Node> {
+    use xrack_runtime::{
+        VecModel,
+        scene3d::{SceneGeometryInput, SceneNodeDefinition, model_nodes},
+    };
+    let mesh = triangle_mesh(true)?;
+    let model = model_nodes(&VecModel::from((0usize..120).collect::<Vec<_>>()), |i| {
+        SceneNodeDefinition {
+            id: format!("face-{i}"),
+            visible: true,
+            opacity: 1.,
+            layers: u64::MAX,
+            position: [
+                (i % 15) as f64 * 0.63 - 4.4,
+                (i / 15) as f64 * 0.63 - 2.1,
+                (i % 5) as f64 * 0.23,
+            ],
+            scale: [1.5; 3],
+            color: if i % 3 == 0 {
+                Color(0x38d5adff)
+            } else {
+                Color(0xf08020ff)
+            },
+            instance_count_override: -1,
+            lod_bias: 1.,
+            camera_lod_bias: 1.,
+            instancing_lod_range: [0., -1.],
+            instancing_lod_factor: -1.,
+            geometry: Some(SceneGeometryInput::Authored(Some(mesh.clone()))),
+            ..Default::default()
+        }
+        .prepare(|_| None, true)
+    });
+    let mut root = scene(1, false);
+    root.children[0].set_properties([
+        ("model", Value::SceneObjects(model)),
+        ("width", Length(width as f64).into()),
+        ("height", Length(height as f64).into()),
+        ("screen-space-reflections", Value::Bool(true)),
+        ("screen-space-global-illumination", Value::Bool(true)),
+        ("ambient-occlusion", Value::Bool(true)),
+        ("ssgi-steps", Value::Int(10)),
+        ("ssgi-rays", Value::Int(4)),
+        ("ssr-steps", Value::Int(32)),
+        ("ray-tracing", Value::Bool(false)),
+        ("cache-rendering", Value::Bool(false)),
+        ("shadows", Value::Bool(false)),
+        ("ambient-intensity", Value::Float(0.5)),
+    ]);
+    Ok(root)
 }

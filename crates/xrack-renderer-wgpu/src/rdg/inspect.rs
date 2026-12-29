@@ -1,5 +1,7 @@
 //! Opt-in capture. The normal path does not construct labels or graph dumps.
 use super::*;
+mod history;
+pub use history::FrameHistory;
 use std::cell::RefCell;
 thread_local! {
     static ACTIVE:RefCell<Option<Vec<(String,Plan)>>>=const{RefCell::new(None)};

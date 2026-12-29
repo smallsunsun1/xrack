@@ -4,7 +4,7 @@
 pub(super) mod calibration;
 pub(in crate::scene3d) mod triangles;
 use super::shadow::ShadowAtlas;
-use crate::render_graph::PassGraph;
+use crate::rdg::Region;
 use std::collections::VecDeque;
 use xrack_runtime::scene3d::forward_view::{Pass, View};
 use xrack_runtime::scene3d::{SceneLight, ShadowRadius, ShadowSamplePattern};
@@ -35,7 +35,7 @@ fn compatible(view: View, reference: Plan, proposed: Plan, reorder: bool) -> boo
 fn schedule(view: View, overlap: bool) -> Result<Plan, String> {
     // Keep the reference planner independent of XRG. Propagate the longest
     // producer cost and use declaration order for equal-weight branches.
-    let mut graph = PassGraph::default();
+    let mut graph = Region::default();
     let stages = view.describe(overlap, |pass, deps: &[(Pass, u32)], weight| {
         let cost = weight + deps.iter().map(|d| d.1).max().unwrap_or_default();
         let node = (pass, cost);
@@ -48,7 +48,7 @@ fn schedule(view: View, overlap: bool) -> Result<Plan, String> {
         }
         Ok(node)
     })?;
-    let order = graph.order(&[stages.output], |(pass, _)| u8::from(pass.raster()))?;
+    let (order, _) = graph.compile(stages.output, |(pass, _)| pass.raster())?;
     let (ao_first, geometry_first) = stages.execution_order(&order)?;
     let receiver_taps = if view.shadow
         && overlap

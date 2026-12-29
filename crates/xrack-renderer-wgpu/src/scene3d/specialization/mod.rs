@@ -13,6 +13,14 @@ pub(crate) mod joint;
 #[cfg(all(xrg_experiment, xrg_live))]
 pub(crate) use compiled::FrameCheck;
 mod race;
+
+#[derive(Clone, Copy)]
+pub(crate) enum Stage {
+    #[cfg(all(xrg_experiment, xrg_live))]
+    Soften,
+    Highlights,
+    Screen,
+}
 pub(crate) use controller::Decision;
 use controller::{Controller, signature};
 
@@ -133,7 +141,7 @@ impl<T: Copy> Family<T> {
         result
     }
     pub(crate) fn whole(&self, size: [u32; 2], workload: impl Hash) -> Option<Selection<T>> {
-        self.pick(size, workload, [1; 3], true)
+        self.pick(size, workload, [1; 3], true, None)
     }
     /// Compare exact pass ranges. A zero pass count requests an unmeasured
     /// warm-up of that choice without giving its timing to another candidate.
@@ -143,7 +151,16 @@ impl<T: Copy> Family<T> {
         workload: impl Hash,
         counts: [usize; 3],
     ) -> Option<Selection<T>> {
-        self.pick(size, workload, counts, false)
+        self.pick(size, workload, counts, false, None)
+    }
+    pub(crate) fn measure_stage(
+        &self,
+        stage: Stage,
+        size: [u32; 2],
+        workload: impl Hash,
+        counts: [usize; 3],
+    ) -> Option<Selection<T>> {
+        self.pick(size, workload, counts, false, Some(stage))
     }
     fn pick(
         &self,
@@ -151,11 +168,20 @@ impl<T: Copy> Family<T> {
         workload: impl Hash,
         counts: [usize; 3],
         whole: bool,
+        _stage: Option<Stage>,
     ) -> Option<Selection<T>> {
         let frame = ACTIVE.with_borrow(Clone::clone)?;
         let mut controller = frame.service.0.try_borrow_mut().ok()?;
         let request = self.request(size, workload, whole);
         let decision = controller.choose(&frame.device, request);
+        #[cfg(all(xrg_experiment, xrg_live))]
+        let decision = {
+            let mut d = decision;
+            if let Some(stage) = _stage {
+                controller.composition.register(stage, &mut d);
+            }
+            d
+        };
         let index = decision.order[0];
         let count = counts[index];
         if count == 0 {

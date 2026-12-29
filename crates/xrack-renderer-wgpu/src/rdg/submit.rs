@@ -111,6 +111,10 @@ pub(super) fn frame(order: &[Stage], mask: u16) -> Result<Plan, String> {
     graph.export(*handles.get(&Stage::Readback).ok_or("missing output")?)?;
     graph.compile(false)
 }
+pub(crate) fn checked(stages: &[Stage], mask: u16) -> Result<SubmissionOrder, String> {
+    let plan = frame(stages, mask)?;
+    SubmissionOrder::checked(plan.passes.iter().map(|p| stages[p.index]).collect())
+}
 pub(crate) fn order(mask: u16, live: Option<&SubmissionOrder>) -> Option<&SubmissionOrder> {
     static AOT: [OnceLock<Option<SubmissionOrder>>; MASKS] = [const { OnceLock::new() }; MASKS];
     let plan = live.or_else(|| {
@@ -119,7 +123,7 @@ pub(crate) fn order(mask: u16, live: Option<&SubmissionOrder>) -> Option<&Submis
         }
         let i = usize::from(mask);
         AOT.get(i)?
-            .get_or_init(|| SubmissionOrder::checked(ORDERS[i].to_vec()).ok())
+            .get_or_init(|| checked(&ORDERS[i], mask).ok())
             .as_ref()
     });
     if inspect::active()

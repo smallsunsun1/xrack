@@ -22,6 +22,16 @@ A pass declares resources before recording. An entry with `keep = true`, an impo
 
 Buffer ranges are in bytes. Single-sample color images use half-open ranges of `layer * mips + mip`. Use a separate declaration for each disjoint range or an entire resource with `all`. A read of an uninitialized region, a conflicting use in one pass, a foreign handle or a missing export fails compilation. Byte counts estimate payload size before driver alignment. They exclude imported objects and driver allocations.
 
+## Executable regions and shader reflection
+
+Submission masks and live submission orders go through the same dependency checks. The native forward planner and the native and XRG world planners lower their ordered producers to [typed regions](../../crates/xrack-renderer-wgpu/src/rdg/region.rs). Tokens in these regions express ordering only. Per-view and world executors still own their device resources. The [screen lighting region](../../crates/xrack-renderer-wgpu/src/scene3d/screen_lighting/frame.rs) also supplies actual texture lifetimes, read bindings, attachment versions and the pass list used for encoding.
+
+Compile a [`ShaderInterface`](../../crates/xrack-renderer-wgpu/src/rdg/reflection.rs) from WGSL or from a validated Naga module. Use `entry(name)` to select one entry point, including accesses in called functions. `FrameGraph::reflected` takes a mapping from reflected group/binding pairs to declared versions and a list of color outputs with their load flags. It handles compute and fullscreen fragment stages with resource-free vertex shaders. Binding formats and detailed pipeline compatibility remain subject to device validation. Samplers carry no storage. Vertex buffers, copies, external side effects and disjoint view ranges still need explicit declarations.
+
+Use `Kind::Attachment` for imported single-view depth and color targets with an explicit sample count. A loaded attachment or a read-modify-write storage binding requires initialized contents. Use `resolve_color` for the same-pass write into a single-sample output. Adjacent intervals on the same resource with equal before/after states are coalesced.
+
+Storage-only plugins can use `RenderFeatureGraph::prepare_wgsl` to derive reads and writes from reachable group-zero bindings. Map binding numbers to scratch names. Declare an intermediate with `storage_slice` and bind it with `storage_binding` to permit different logical sizes to share a physical buffer across disjoint lifetimes. Bind exactly that range. A full buffer request for a slice is rejected. This optimization reuses a whole compatible allocation at offset zero and does not alias unrelated texture formats or allocate platform heaps.
+
 ## Shared immutable expressions
 
 Use [`rdg::CommonGraph<K, D>`](../../crates/xrack-renderer-wgpu/src/rdg/common.rs) when independent features describe pure computations on the same immutable versions. Every call to `import` creates a new version. Reuse that ID for readers of the same snapshot. Create a fresh ID after a write, a resolve or a different viewport. The kernel key includes all parameters, sampler state and shader semantics. The descriptor key includes result format, extent, sample count and usage.
@@ -36,6 +46,16 @@ assert!(plan.shared(a, b));
 ```
 
 The live renderer interns equal typed keys for the XRG image optimizer. Native builds use structural value numbering. Input order matters. `order()` lists live operations once in dependency order and `producer(id)` resolves an alias to the surviving value. Use `used_mlir()` to identify the selected compiler. The plan is a description only. Its owner provides an implementation that can execute the shared work. Keep callbacks, mutable resources and external side effects outside this graph.
+
+### Generating a multi-target fragment shader
+
+[`rdg::FragmentGraph`](../../crates/xrack-renderer-wgpu/src/rdg/fusion.rs) takes a common WGSL helper library and ordered calls from the same pixel position. Declare a boolean guard and a terminal shading call for each output. The compiler canonicalizes reachable expressions, emits shared values once, preserves guards around terminal calls and flattens named result structures into color locations. A terminal may return one `vec4f` directly or a structure of `vec4f` fields. Use `uv()` to request the vertex shader’s `@location(0) vec2f` interpolation alongside `position()`. A false guard returns zero. The compiler rejects writes, atomics, discard, unsupported uniformity requirements and excess targets. The caller must prove that the sample grids and immutable inputs match and that intermediate helpers can be evaluated eagerly.
+
+[Bloom and flare](../../crates/xrack-renderer-wgpu/src/scene3d/bloom/paired/mod.rs) can use different thresholds, channel modes, gain and knee parameters while sharing the same four HDR samples. The generated shader retains the exact texel loads at even extents and the original interpolated UVs at odd extents. The device must support two RGBA16F attachments. Matching extraction settings retain the existing shared-prefix policy.
+
+The reflected graph schedules the extraction draws together, reconstructs the two chains in sequence and exports two distinct images. Smaller levels with disjoint lifetimes can share slots. The display lease prevents overwriting retained outputs. The GPU comparison times just the one or two extraction draws and checks frame cost. Both candidates run the same reduction and reconstruction plan. Graph memory totals exclude device alignment, bind groups and retained views.
+
+SSR and SSGI use this generator with a four-target budget. If generation fails the two independent entries remain available. Use `Renderer::screen_pipeline_coverage()` for screen lighting draw requests, hits, first-use creation, prewarmed hits and late variants. The optional XRS worker prepares alternate trace pipelines. These counters cover the lighting pipeline cache, excluding other passes and driver-internal caching.
 
 ## Scheduling to a memory budget
 
@@ -115,7 +135,13 @@ let mut exec = exec.with_storage_draw(r#"
 
 The executor owns both the producer and this fullscreen draw. The callback records the other passes. On an independent submission the draw reads the private storage buffer after the semaphore wait. Its encoder is sealed before the callback resumes. On a serial submission it uses the ordinary arena buffer. Check `used_direct()` after submission. The private slot still counts toward the staging budget and is reused only after retirement. Exported images, consumer readback and synchronization still have their usual costs. The general callback path retains the copy at the join.
 
+### Multiple producers
+
+`TimedArena::into_producers` takes a slice of `ProducerSpec` values. The producers must be the first live tasks, have no incoming dependencies, and each write one distinct full private storage buffer. Programs are matched to tasks by pass index. All budgets and dependencies are checked before allocation. Work on the graphics prefix can run alongside the compute batch. The first dependent submission waits for the complete batch. An insufficient private staging budget or busy slot selects serial work for the batch. The direct storage draw remains a single-producer feature. The reported compute span includes gaps between dispatches.
+
 ## Inspect a frame
+
+`FrameHistory::new(24)` keeps a bounded history for one renderer. Wrap each draw with `history.record(&mut renderer, |r| ...)`, then call `history.poll(&mut renderer)` during normal device progress. `latest()` exposes the current snapshot for an in-process viewer. `json()` and `html()` export the ring including GPU intervals, pass filters, per-frame lighting PSO counts, resource lifetimes, transitions and specialization decisions. Empty intervals remain missing. Do not sample a second capture object on the same draw.
 
 ```rust
 use xrack::renderer::{GpuPassCapture, rdg};
@@ -163,7 +189,7 @@ Read `renderer.specialization_feedback()` for all families or `renderer.effect_f
 
 Eligible [effect packages](ImageGraph.md) provide up to three implementations of the same range. The shared controller uses timestamps for the effect and the surrounding frame. [Live MLIR candidates and joint comparisons](AdaptiveRendering.md#shared-runtime-feedback) participate in the same rotation. The renderer alternates paired measurements after warming each program. It drops missing, truncated or mismatched pass layouts. A deferred build or a fallback draw cannot supply the challenger's measurement.
 
-A candidate needs at least five wins across six pairs and a median improvement of at least 5%. A kernel win is vetoed if at least four frames slow down and the median frame loss exceeds both 3% and 2 μs. A 5% frame improvement with five frame wins may break a tie when kernel time does not increase.
+A candidate needs at least five wins across six pairs and a median improvement of at least 5%. A kernel win is vetoed if at least four frames slow down and the median frame loss exceeds both 3% and 2 μs. A 5% frame improvement with five frame wins may break a tie when kernel time does not increase. A local slowdown up to 10% is allowed only if all six frame pairs improve and the median frame saving reaches 8%, 2 μs and twice the additional local cost. Separate screen-space traces can also compare SSR-first and GI-first schedules on whole frames, outside the local trace comparison.
 
 The controller holds the result for 240 draws, checking approximately once every 16 draws. A different frame layout prompts immediate confirmation. When the layout matches, a kernel time deviation over 35% must coincide with a relative change of at least 18% in its fraction of total frame time. This prevents uniform changes in GPU clock rate from continually reopening selection. Three consecutive deviations reopen selection early. The thresholds compare GPU times and do not estimate presentation latency.
 

@@ -9,6 +9,7 @@ use super::{
     postprocess::{DisplayLeases, RETAINED_VIEW_SIZES},
 };
 
+mod paired;
 mod shared;
 #[cfg(xrg_experiment)]
 mod tiles;
@@ -124,6 +125,7 @@ impl BloomSettings {
 }
 
 pub(super) struct BloomOutput {
+    pub shared: bool,
     pub view: wgpu::TextureView,
     pub passes: u64,
     pub pixels: u64,
@@ -149,6 +151,7 @@ struct Pyramid {
 }
 
 pub(super) struct Bloom {
+    paired: Option<paired::Program>,
     shared_plan: Option<shared::Plan>,
     #[cfg(test)]
     pub(super) force_shared: Option<bool>,
@@ -184,6 +187,7 @@ impl Bloom {
     pub fn new(device: &wgpu::Device, _queue: &wgpu::Queue) -> Self {
         let (shader, extract, reduce, expand) = Self::filters(device);
         Self {
+            paired: None,
             shared_plan: None,
             #[cfg(test)]
             force_shared: None,
@@ -407,6 +411,7 @@ impl Bloom {
         let area = |level: &Level| level.size.into_iter().map(u64::from).product::<u64>();
         Some((
             BloomOutput {
+                shared: branch.is_some(),
                 view: active.first()?.view.clone(),
                 passes: (2 * active.len() - 1 - (start - compute_passes.max(1))) as u64,
                 allocations,
@@ -444,6 +449,17 @@ impl Filter {
         expand: bool,
         label: &'static str,
     ) -> Self {
+        Self::pipeline(device, shader, entry, expand, label, 1)
+    }
+
+    fn pipeline(
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        entry: &str,
+        expand: bool,
+        label: &'static str,
+        count: usize,
+    ) -> Self {
         let pipeline = device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(label),
             layout: None,
@@ -457,11 +473,14 @@ impl Filter {
                 module: shader,
                 entry_point: Some(entry),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: HDR_FORMAT,
-                    blend: expand.then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+                targets: &vec![
+                    Some(wgpu::ColorTargetState {
+                        format: HDR_FORMAT,
+                        blend: expand.then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    });
+                    count
+                ],
             }),
             primitive: Default::default(),
             depth_stencil: None,
@@ -484,6 +503,16 @@ impl Filter {
         sampler: &wgpu::Sampler,
         uniform: Option<&wgpu::Buffer>,
     ) -> wgpu::BindGroup {
+        self.bind_inputs(device, source, sampler, uniform.as_slice())
+    }
+
+    fn bind_inputs(
+        &self,
+        device: &wgpu::Device,
+        source: &wgpu::TextureView,
+        sampler: &wgpu::Sampler,
+        uniforms: &[&wgpu::Buffer],
+    ) -> wgpu::BindGroup {
         let mut entries = vec![
             wgpu::BindGroupEntry {
                 binding: 0,
@@ -494,9 +523,9 @@ impl Filter {
                 resource: wgpu::BindingResource::Sampler(sampler),
             },
         ];
-        if let Some(uniform) = uniform {
+        for (i, uniform) in uniforms.iter().enumerate() {
             entries.push(wgpu::BindGroupEntry {
-                binding: 2,
+                binding: 2 + i as u32,
                 resource: uniform.as_entire_binding(),
             });
         }
@@ -513,23 +542,34 @@ impl Filter {
         target: &wgpu::TextureView,
         input: &wgpu::BindGroup,
     ) {
+        self.draw_targets(encoder, [target], input);
+    }
+
+    fn draw_targets<const N: usize>(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        targets: [&wgpu::TextureView; N],
+        input: &wgpu::BindGroup,
+    ) {
         let mut pass = crate::viewport_gpu_timing::render_pass(
             encoder,
             &wgpu::RenderPassDescriptor {
                 label: Some(self.label),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: if self.expand {
-                            wgpu::LoadOp::Load
-                        } else {
-                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                color_attachments: &targets.map(|view| {
+                    Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: if self.expand {
+                                wgpu::LoadOp::Load
+                            } else {
+                                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                            },
+                            store: wgpu::StoreOp::Store,
                         },
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
+                    })
+                }),
                 ..Default::default()
             },
         );

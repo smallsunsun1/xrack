@@ -244,24 +244,45 @@ impl TimedArena {
         groups: [u32; 3],
         staging_limit: u64,
     ) -> Result<OverlapArena, String> {
+        self.into_producers(
+            lane,
+            &[ProducerSpec {
+                pass: producer,
+                wgsl,
+                groups,
+            }],
+            staging_limit,
+        )
+    }
+    /// Freeze a batch of independent compute roots. Each producer writes a
+    /// separate buffer. One rendezvous precedes the first dependent pass.
+    pub fn into_producers(
+        self,
+        lane: &ComputeLane,
+        programs: &[ProducerSpec<'_>],
+        staging_limit: u64,
+    ) -> Result<OverlapArena, String> {
         if self.device != lane.device {
             return Err("compute lane belongs to another device".into());
         }
         let parallel = (lane.independent() && staging_limit != 0)
             .then(|| self.schedule(true).ok())
             .flatten()
-            .filter(|p| {
-                p.passes.first().is_some_and(|x| x.index == producer)
-                    && p.passes.iter().any(|pass| pass.waits.contains(&producer))
+            .filter(|plan| {
+                programs.iter().all(|spec| {
+                    plan.passes
+                        .iter()
+                        .take(programs.len())
+                        .any(|p| p.index == spec.pass)
+                        && plan.passes.iter().any(|p| p.waits.contains(&spec.pass))
+                })
             });
         OverlapArena::prepare(
             lane.clone(),
             self.arena,
             self.graph,
             parallel,
-            producer,
-            wgsl,
-            groups,
+            programs,
             staging_limit,
         )
     }

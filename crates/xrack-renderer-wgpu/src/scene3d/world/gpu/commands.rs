@@ -42,6 +42,7 @@ impl Resources {
         #[cfg(xrg_experiment)]
         let plan_ns = plan_start.elapsed().as_nanos();
         self.plan = Some(work);
+        crate::rdg::observe("world dependencies", &plan.region);
         stats.passes.clear();
         stats.passes.extend_from_slice(&plan.commands);
         stats.passes.extend_from_slice(&plan.raster);

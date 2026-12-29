@@ -3,6 +3,16 @@ use super::*;
 #[test]
 #[ignore = "requires GPU timestamps"]
 fn shared_highlights_compare_pixels_and_time() -> Result<()> {
+    compare_highlights(false)
+}
+
+#[test]
+#[ignore = "requires GPU timestamps"]
+fn shared_highlights_different_thresholds() -> Result<()> {
+    compare_highlights(true)
+}
+
+fn compare_highlights(paired: bool) -> Result<()> {
     let rotation = std::env::var("XRACK_EFFECT_ROUND")
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
@@ -34,7 +44,10 @@ fn shared_highlights_compare_pixels_and_time() -> Result<()> {
         ("bloom", Value::Bool(true)),
         ("lens-flare", Value::Bool(true)),
         ("bloom-threshold", Value::Float(0.2)),
-        ("lens-flare-threshold", Value::Float(0.2)),
+        (
+            "lens-flare-threshold",
+            Value::Float(if paired { 0.48 } else { 0.2 }),
+        ),
         ("shadows", Value::Bool(false)),
         ("ray-tracing", Value::Bool(false)),
         ("cache-rendering", Value::Bool(false)),
@@ -59,6 +72,42 @@ fn shared_highlights_compare_pixels_and_time() -> Result<()> {
         let max = a.iter().zip(&b).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
         println!("glow={glow} flare={flare} max_delta={max}");
         assert_eq!(max, 0);
+    }
+    if paired {
+        for (w, h, mask, bias, high) in [
+            (321, 181, 5, 0.13, true),
+            (320, 181, 1, -1., false),
+            (333, 174, 63, 0.0, true),
+            (width, height, 31, -1., false),
+        ] {
+            root.children[0].set_properties([
+                ("width", Length(w as f64).into()),
+                ("height", Length(h as f64).into()),
+                ("bloom-level-mask", Value::Int(mask)),
+                ("bloom-high-quality", Value::Bool(high)),
+                ("lens-flare-bloom-bias", Value::Float(bias)),
+                (
+                    "bloom-soft-knee",
+                    Value::Float(if high { 0.1 } else { 0.5 }),
+                ),
+                ("bloom-bleed", Value::Float(if high { 0.3 } else { 0.0 })),
+                (
+                    "bloom-hdr-max",
+                    Value::Float(if high { 2.3 } else { 65504.0 }),
+                ),
+                (
+                    "lens-flare-bloom-scale",
+                    Value::Float(if high { 1.3 } else { 1.0 }),
+                ),
+            ]);
+            let [a, b] = engines
+                .each_mut()
+                .map(|e| e.snapshot(&root, w, h, 1., &input));
+            let (a, b) = (a?.rgba, b?.rgba);
+            let max = a.iter().zip(&b).map(|(x, y)| x.abs_diff(*y)).max().unwrap();
+            println!("size={w}x{h} mask={mask} bias={bias} high={high} max_delta={max}");
+            assert_eq!(max, 0);
+        }
     }
     let target = engines[0].device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Shared highlights"),
@@ -110,7 +159,7 @@ fn shared_highlights_compare_pixels_and_time() -> Result<()> {
                 .iter()
                 .filter(|r| r.1.to_lowercase().contains("bloom"))
                 .count();
-            assert_eq!(count, [14, 11][i], "{rows:?}");
+            assert_eq!(count, [14, if paired { 13 } else { 11 }][i], "{rows:?}");
             println!(
                 "high,{round},{i},{},{},{},{},{count}",
                 (queued - start).as_nanos(),
@@ -121,6 +170,11 @@ fn shared_highlights_compare_pixels_and_time() -> Result<()> {
             drop(image);
         }
     }
+    let family = if paired {
+        "HDR sample sharing"
+    } else {
+        "Bloom + flare"
+    };
     let e = &mut engines[1];
     e.scene3d
         .postprocess
@@ -131,11 +185,75 @@ fn shared_highlights_compare_pixels_and_time() -> Result<()> {
         if let Some(choice) = e
             .specialization_feedback()
             .into_iter()
-            .find(|x| x.family == "Bloom + flare" && x.settled)
+            .find(|x| x.family == family && x.settled)
         {
             println!("adaptive {choice:?}");
             return Ok(());
         }
     }
     Err("highlight policy did not settle".into())
+}
+
+#[cfg(all(xrg_experiment, xrg_live))]
+#[test]
+#[ignore = "requires live XRG view tuning and GPU timestamps"]
+fn tune_screen_with_highlights() -> Result<()> {
+    let gpu = pollster::block_on(crate::RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut renderer = Renderer::with_device(gpu)?;
+    renderer.set_render_quality(crate::RenderQuality::Native);
+    let input = Interaction::default();
+    let (w, h) = (640, 360);
+    let mut root = super::screen::reflective_scene(w, h)?;
+    root.children[0].set_properties([
+        ("ambient-occlusion", Value::Bool(false)),
+        ("ssgi-scale", Value::Float(0.5)),
+        ("ssgi-occlusion", Value::Float(0.5)),
+        ("bloom", Value::Bool(true)),
+        ("lens-flare", Value::Bool(true)),
+        ("bloom-threshold", Value::Float(0.2)),
+        ("lens-flare-threshold", Value::Float(0.48)),
+        ("multisampling", Value::Bool(false)),
+    ]);
+    let mut history = crate::rdg::FrameHistory::new(24);
+    let mut seen = std::collections::BTreeSet::new();
+    let mut stable = false;
+    for i in 0..190 {
+        camera(&mut root, (i % 32) as f64 * 0.17 - 3., true);
+        history.record(&mut renderer, |r| r.snapshot(&root, w, h, 1., &input))?;
+        assert!(renderer.specializations.started() <= 1);
+        for f in renderer.specialization_feedback() {
+            if f.settled && seen.insert(f.family) {
+                println!("frame={i} {f:?}");
+            }
+        }
+        if seen.contains("screen lighting + Bloom") {
+            stable = true;
+            break;
+        }
+    }
+    history.poll(&mut renderer);
+    let data = history.json();
+    let graphs = data["frames"].as_array().unwrap().last().unwrap()["graphs"]
+        .as_array()
+        .unwrap();
+    assert!(graphs.iter().any(|g| g["scope"] == "screen lighting"));
+    let p = &graphs
+        .iter()
+        .find(|g| g["scope"] == "bloom and flare")
+        .ok_or("missing bloom plan")?["plan"];
+    assert!(p["allocated_bytes"].as_u64() < p["logical_bytes"].as_u64());
+    if let Some(dir) = std::env::var_os("XRACK_FRAME_IR_REPORT") {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::write(dir.join("frames.html"), history.html())?;
+        std::fs::write(dir.join("frames.json"), serde_json::to_vec_pretty(&data)?)?;
+    }
+    assert!(
+        stable && seen.contains("SSR + GI") && seen.contains("HDR sample sharing"),
+        "{:?}",
+        renderer.specialization_feedback()
+    );
+    Ok(())
 }

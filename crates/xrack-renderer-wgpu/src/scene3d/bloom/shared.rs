@@ -86,6 +86,11 @@ impl Bloom {
         leases: &DisplayLeases,
     ) -> (Option<BloomOutput>, Option<BloomOutput>) {
         if let Some(f) = flare
+            && let Some([a, b]) = self.paired(device, encoder, source, size, [glow, f], leases)
+        {
+            return (Some(a), Some(b));
+        }
+        if let Some(f) = flare
             && self.common(glow, f)
             && source.texture().format() == HDR_FORMAT
             && size == [source.texture().width(), source.texture().height()]
@@ -177,6 +182,7 @@ pub(super) fn reconstruct(
         pixels += raw[i - 1].size.into_iter().map(u64::from).product::<u64>();
     }
     BloomOutput {
+        shared: true,
         view: scratch[0].view.clone(),
         passes: (raw.len() - 1) as u64,
         pixels,

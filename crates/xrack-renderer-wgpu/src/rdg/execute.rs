@@ -23,7 +23,19 @@ pub struct Bindings<'a> {
 impl<'a> Bindings<'a> {
     pub fn buffer(&self, id: Resource) -> Result<&'a wgpu::Buffer, String> {
         self.check(id)?;
+        if self.arena.desc[id.0].sized_binding {
+            return Err("use storage_binding for a sized buffer".into());
+        }
         self.arena.buffer(id)
+    }
+    pub fn storage_binding(&self, id: Resource) -> Result<wgpu::BufferBinding<'a>, String> {
+        self.check(id)?;
+        let buffer = self.arena.buffer(id)?;
+        Ok(wgpu::BufferBinding {
+            buffer,
+            offset: 0,
+            size: wgpu::BufferSize::new(self.arena.desc[id.0].kind.bytes()),
+        })
     }
     pub fn texture(&self, id: Resource) -> Result<&'a wgpu::Texture, String> {
         self.check(id)?;
@@ -39,6 +51,7 @@ impl<'a> Bindings<'a> {
 }
 fn buffer_use(a: Access) -> (B, BS) {
     match a {
+        Access::Uniform => (B::UNIFORM, BS::UNIFORM),
         Access::CopySrc => (B::COPY_SRC, BS::COPY_SRC),
         Access::CopyDst => (B::COPY_DST, BS::COPY_DST),
         a if a.writes() => (B::STORAGE, BS::STORAGE_READ_WRITE),
@@ -49,7 +62,8 @@ fn texture_use(a: Access) -> (T, TS) {
     match a {
         Access::CopySrc => (T::COPY_SRC, TS::COPY_SRC),
         Access::CopyDst => (T::COPY_DST, TS::COPY_DST),
-        Access::Color => (T::RENDER_ATTACHMENT, TS::COLOR_TARGET),
+        Access::Color | Access::ColorLoad => (T::RENDER_ATTACHMENT, TS::COLOR_TARGET),
+        Access::StorageReadWrite => (T::STORAGE_BINDING, TS::STORAGE_READ_WRITE),
         Access::StorageWrite | Access::Write => (T::STORAGE_BINDING, TS::STORAGE_WRITE_ONLY),
         Access::StorageRead => (T::STORAGE_BINDING, TS::STORAGE_READ_ONLY),
         _ => (T::TEXTURE_BINDING, TS::RESOURCE),
@@ -77,16 +91,16 @@ impl Arena {
         graph: &FrameGraph,
         plan: Plan,
     ) -> Result<Self, String> {
-        Self::allocate_with_copy(device, graph, plan, None)
+        Self::allocate_with_copy(device, graph, plan, &[])
     }
     fn allocate_with_copy(
         device: &wgpu::Device,
         graph: &FrameGraph,
         plan: Plan,
-        copy: Option<Resource>,
+        copy: &[Resource],
     ) -> Result<Self, String> {
         let mut usage = vec![(B::empty(), T::empty()); plan.slots.len()];
-        if let Some(id) = copy {
+        for &id in copy {
             let slot = plan
                 .lifetime(id)
                 .and_then(|v| v.slot)
@@ -148,7 +162,9 @@ impl Arena {
                         view_formats: &[],
                     }))
                 }
-                Kind::Token => return Err("token has no physical storage".into()),
+                Kind::Token | Kind::Attachment { .. } => {
+                    return Err("cannot allocate external or token slot".into());
+                }
             })
         }
         let handles = plan
@@ -168,13 +184,13 @@ impl Arena {
         &self.plan
     }
     pub(super) fn replace_plan(&mut self, graph: &FrameGraph, plan: Plan) -> Result<(), String> {
-        self.replace_with_copy(graph, plan, None)
+        self.replace_with_copy(graph, plan, &[])
     }
     pub(super) fn replace_with_copy(
         &mut self,
         graph: &FrameGraph,
         plan: Plan,
-        copy: Option<Resource>,
+        copy: &[Resource],
     ) -> Result<(), String> {
         let mut next = Self::allocate_with_copy(&self.device, graph, plan, copy)?;
         for (desc, handle) in self.desc.iter().zip(&self.handles) {
@@ -199,6 +215,24 @@ impl Arena {
             .flat_map(|p| &p.uses)
             .filter(|u| u.resource == id);
         let valid = match (&handle, d.kind) {
+            (
+                Physical::Texture(t),
+                Kind::Attachment {
+                    size,
+                    format,
+                    samples,
+                },
+            ) => {
+                size == [t.width(), t.height()]
+                    && t.format() == format
+                    && t.sample_count() == samples
+                    && t.dimension() == wgpu::TextureDimension::D2
+                    && t.mip_level_count() == 1
+                    && t.depth_or_array_layers() == 1
+                    && uses
+                        .into_iter()
+                        .all(|u| t.usage().contains(texture_use(u.access).0))
+            }
             (Physical::Buffer(b), Kind::Buffer { bytes }) => {
                 b.size() == bytes
                     && uses
@@ -325,6 +359,11 @@ impl Arena {
         for b in &p.barriers {
             match self.desc[b.resource.0].kind {
                 Kind::Token => {}
+                Kind::Attachment { .. } => images.push(wgpu::TextureTransition {
+                    texture: self.texture(b.resource)?,
+                    selector: None,
+                    state: texture_use(b.to).1,
+                }),
                 Kind::Buffer { .. } => {
                     // wgpu tracks whole buffers. Leave mixed ranged accesses
                     // to the actual recorded commands.

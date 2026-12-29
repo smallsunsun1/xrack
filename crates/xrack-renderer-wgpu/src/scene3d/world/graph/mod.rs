@@ -1,7 +1,7 @@
 //! Logical resource dependencies. The compiler starts at frame outputs,
 //! drops unused work and rejects missing producers, cycles and backwards
 //! edges across the boundary of SceneView3D's opaque render pass.
-use crate::render_graph::PassGraph;
+use crate::rdg::Region;
 /// Scratch is initialized and consumed inside its producer. The Compact
 /// pass finishes scatter before either Occluders or MeshletCull starts.
 /// Only their private masks alias. Draw indices and counters remain live.
@@ -68,9 +68,10 @@ impl WorldPass {
     }
 }
 #[derive(Default)]
-struct Graph(PassGraph<WorldPass>);
+struct Graph(Region<WorldPass>);
 #[derive(Debug)]
 pub(super) struct Plan {
+    pub region: crate::rdg::Plan,
     pub commands: Vec<WorldPass>,
     pub raster: Vec<WorldPass>,
     #[cfg(xrg_experiment)]
@@ -81,9 +82,10 @@ impl Graph {
         self.0.add(key, inputs)
     }
     fn compile(&self, output: WorldPass) -> Result<Plan, String> {
-        let mut commands = self.0.order(&[output], |p| u8::from(p.raster()))?;
+        let (mut commands, region) = self.0.compile(output, WorldPass::raster)?;
         let raster = commands.split_off(commands.partition_point(|p| !p.raster()));
         Ok(Plan {
+            region,
             commands,
             raster,
             #[cfg(xrg_experiment)]
@@ -173,35 +175,6 @@ impl Work {
     }
 
     pub fn compile(self) -> Result<Plan, String> {
-        if crate::rdg::capturing() {
-            use crate::rdg::{Access, FrameGraph, Kind, Pipe, Resource};
-            let mut frame = FrameGraph::default();
-            let mut ids = std::collections::BTreeMap::<WorldPass, Resource>::new();
-            let root = self.describe(|key, inputs| {
-                let name = format!("{key:?}");
-                let out = frame.resource(&name, Kind::Token, false);
-                let reads = inputs
-                    .iter()
-                    .filter_map(|i| ids.get(i))
-                    .map(|r| r.all(Access::Read));
-                frame.pass(
-                    name,
-                    if key.raster() {
-                        Pipe::Graphics
-                    } else {
-                        Pipe::Compute
-                    },
-                    reads.chain([out.all(Access::Write)]),
-                    false,
-                );
-                ids.insert(key, out);
-            });
-            if let Some(&output) = ids.get(&root)
-                && let Ok(plan) = frame.export(output).and_then(|()| frame.compile(false))
-            {
-                crate::rdg::observe("world dependencies", &plan);
-            }
-        }
         #[cfg(xrg_experiment)]
         if let Some(backend) = crate::optimization::world_backend() {
             return live::compile(self, backend).or_else(|error| {

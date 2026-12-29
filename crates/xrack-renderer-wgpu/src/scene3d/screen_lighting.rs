@@ -11,6 +11,9 @@ use super::{
     screen_depth,
 };
 
+mod frame;
+mod pso;
+
 pub(super) const REFLECTION_METADATA_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 pub(super) const INDIRECT_METADATA_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Uint;
 
@@ -172,19 +175,11 @@ pub(super) struct ScreenLighting {
     data: [Option<Attachment>; 3],
     params: Option<(Vec<u8>, wgpu::Buffer)>,
     scratch: Vec<u8>,
-    reflection: [Option<Attachment>; 2],
-    indirect: [Option<Attachment>; 2],
-    filtered: Option<Attachment>,
-    shaders: [Option<wgpu::ShaderModule>; 4],
-    trace: [[Option<PassPipeline>; 8]; screen_depth::MODES],
-    shared_plan: Option<([u32; 2], [u32; 2], bool)>,
-    shared_trace: [[Option<PassPipeline>; 4]; screen_depth::MODES],
+    shaders: [Option<ScreenProgram>; 4],
+    frames: frame::Frames,
+    coverage: crate::rdg::PipelineCoverage,
     #[cfg(test)]
     pub(super) force_shared_trace: Option<bool>,
-    indirect_trace: [[Option<PassPipeline>; 2]; screen_depth::MODES],
-    bounce: [[Option<PassPipeline>; 2]; screen_depth::MODES],
-    denoise: Option<PassPipeline>,
-    composite: [[Option<PassPipeline>; 12]; screen_depth::MODES],
     #[cfg(test)]
     pub(super) force_general_composite: bool,
 }
@@ -366,36 +361,20 @@ impl ScreenLighting {
         let multisampled = samples.multisampled();
         let packed = indirect_size.is_some();
         let shader_index = 2 * usize::from(packed) + usize::from(multisampled);
-        let shader = self.shaders[shader_index]
+        let program = self.shaders[shader_index]
             .get_or_insert_with(|| make_shader(device, multisampled, packed));
-        let texture = |binding, view| wgpu::BindGroupEntry {
-            binding,
-            resource: wgpu::BindingResource::TextureView(view),
+        let snapshot = match &target {
+            ScreenTarget::Multisampled { depth_snapshot, .. } => Some(*depth_snapshot),
+            _ => None,
         };
-        let uniform = wgpu::BindGroupEntry {
-            binding: 0,
-            resource: params.as_entire_binding(),
-        };
-        let mut ray_inputs = vec![
-            uniform.clone(),
-            texture(1, &surfaces.radiance),
-            texture(2, depth),
-            texture(3, &surfaces.data[0]),
-        ];
-        if let ScreenTarget::Multisampled { depth_snapshot, .. } = target {
-            ray_inputs.push(wgpu::BindGroupEntry {
-                binding: 7,
-                resource: depth_snapshot.as_entire_binding(),
-            });
-        }
-        let reflected = reflection_size.map(|n| trace_targets(&mut self.reflection, device, n));
-        let diffuse = indirect_size.map(|n| trace_targets(&mut self.indirect, device, n));
         let clip = settings.reflection.is_some_and(|v| v.clip_depth)
             && matches!(
                 projection,
                 screen_depth::Mode::Flat | screen_depth::Mode::FlatReverse
             );
-        let ms = usize::from(multisampled);
+        let mut fixed_trace = false;
+        #[cfg(all(xrg_experiment, not(target_arch = "wasm32")))]
+        let mut can_pair = false;
         let mut combined = false;
         let mut probe = None;
         if let (Some(r), Some(i), Some(ssr), Some(gi)) = (
@@ -404,20 +383,22 @@ impl ScreenLighting {
             settings.reflection,
             settings.indirect,
         ) && surfaces.indirect == IndirectLayout::Full
+            && program.generated
             && crate::rdg::adaptive()
             && device.limits().max_color_attachments >= 4
             && device.limits().max_color_attachment_bytes_per_sample >= 32
         {
-            if self.shared_plan.is_none_or(|(a, b, _)| (a, b) != (r, i)) {
-                self.shared_plan = Some((r, i, common_receivers(r, i).unwrap_or(false)));
-            }
-            if self.shared_plan.is_some_and(|(_, _, ok)| ok) {
+            if r == i {
+                #[cfg(all(xrg_experiment, not(target_arch = "wasm32")))]
+                {
+                    can_pair = true;
+                }
                 // Equal receiver grids remove a full pass. Seed the shared
                 // implementation, then let measured register pressure or
                 // whole-frame regressions select the separate pipelines.
                 let family = crate::specialization::Family::new(
                     "SSR + GI",
-                    2,
+                    3,
                     ("shared receivers", true),
                     ("separate", false),
                 );
@@ -426,12 +407,14 @@ impl ScreenLighting {
                 #[cfg(not(test))]
                 let fixed: Option<bool> = None;
                 if let Some(forced) = fixed {
+                    fixed_trace = true;
                     combined = forced;
-                } else if let Some(choice) = family.measure(
+                } else if let Some(choice) = family.measure_stage(
+                    crate::specialization::Stage::Screen,
                     size,
                     (
                         r,
-                        samples.get(),
+                        samples.slot(),
                         depth_mode,
                         clip,
                         ssr.steps,
@@ -448,146 +431,55 @@ impl ScreenLighting {
                 }
             }
         }
-        if !combined && let Some(views) = reflected {
-            let index = shader_index + usize::from(clip) * 4;
-            let trace = self.trace[depth_mode][index].get_or_insert_with(|| {
-                PassPipeline::new(
-                    device,
-                    shader,
-                    "trace",
-                    HDR_FORMAT,
-                    SampleCount::Single,
-                    (projection, clip),
-                )
-            });
-            trace.draw(device, encoder, &ray_inputs, &effect_attachments(views));
-        }
-        let indirect = diffuse.zip(indirect_size).map(|(views, size)| {
-            ray_inputs.push(texture(4, &surfaces.data[1]));
-            if combined && let Some([color, guide]) = reflected {
-                let trace = self.shared_trace[depth_mode][ms + usize::from(clip) * 2]
-                    .get_or_insert_with(|| {
-                        PassPipeline::new(
-                            device,
-                            shader,
-                            "trace_shared",
-                            HDR_FORMAT,
-                            SampleCount::Single,
-                            (projection, clip),
-                        )
-                    });
-                let attachments = [color, guide, views[0], views[1]]
-                    .map(|v| Some(color_attachment(v, wgpu::Color::TRANSPARENT)));
-                trace.draw(device, encoder, &ray_inputs, &attachments);
-            } else {
-                let trace = self.indirect_trace[depth_mode][ms].get_or_insert_with(|| {
-                    PassPipeline::new(
-                        device,
-                        shader,
-                        "trace_indirect",
-                        HDR_FORMAT,
-                        SampleCount::Single,
-                        (projection, false),
-                    )
-                });
-                trace.draw(device, encoder, &ray_inputs, &effect_attachments(views));
-            }
-            if let Some(timer) = probe {
-                timer.finish(encoder);
-            }
-            let filtered = Attachment::get(&mut self.filtered, device, size, HDR_FORMAT, 1, true);
-            let filter = self.denoise.get_or_insert_with(|| {
-                PassPipeline::new(
-                    device,
-                    shader,
-                    "denoise_indirect",
-                    HDR_FORMAT,
-                    SampleCount::Single,
-                    (screen_depth::Mode::Flat, false),
-                )
-            });
-            filter.draw(
-                device,
-                encoder,
-                &[uniform.clone(), texture(9, views[0]), texture(10, views[1])],
-                &[Some(color_attachment(filtered, wgpu::Color::TRANSPARENT))],
-            );
-            let second = if bounce > 0.0 {
-                let pipeline = self.bounce[depth_mode][usize::from(multisampled)]
-                    .get_or_insert_with(|| {
-                        PassPipeline::new(
-                            device,
-                            shader,
-                            "simulate_bounce",
-                            HDR_FORMAT,
-                            SampleCount::Single,
-                            (projection, false),
-                        )
-                    });
-                // The first trace has already been filtered, so its raw buffer
-                // can be overwritten without reading and writing the same texture.
-                let mut inputs: Vec<_> = ray_inputs
-                    .iter()
-                    .filter(|input| input.binding != 1)
-                    .cloned()
-                    .collect();
-                inputs.extend([texture(9, filtered), texture(10, views[1])]);
-                pipeline.draw(
-                    device,
-                    encoder,
-                    &inputs,
-                    &[Some(color_attachment(views[0], wgpu::Color::TRANSPARENT))],
-                );
-                views[0]
-            } else {
-                filtered
-            };
-            [filtered, views[1], second]
-        });
-        let Some([reflected, reflection_guide]) =
-            reflected.or(indirect.map(|[light, guide, _]| [light, guide]))
-        else {
+        if reflection_size.is_none() && indirect_size.is_none() {
             return [0; 3];
-        };
+        }
+        #[cfg(all(xrg_experiment, not(target_arch = "wasm32")))]
+        if can_pair && !fixed_trace && device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+            program.warm(device, projection, clip, combined, &mut self.coverage);
+        }
+        // Alternate complete schedules only on unreserved frames. The
+        // local comparison always measures consecutive trace passes.
+        let diffuse_first = !combined
+            && !fixed_trace
+            && probe.is_none()
+            && reflection_size.is_some()
+            && indirect_size.is_some()
+            && crate::specialization::Family::new(
+                "lighting order",
+                1,
+                ("SSR first", false),
+                ("GI first", true),
+            )
+            .choose_frame(
+                size,
+                (
+                    reflection_size,
+                    indirect_size,
+                    bounce > 0.,
+                    depth_mode,
+                    samples.get(),
+                    clip,
+                ),
+            );
         // The 4x single-bounce variants have smaller resource interfaces.
         // Keep the general pipeline for all other combinations.
         let single_bounce = samples == SampleCount::X4 && packed && bounce == 0.0;
         #[cfg(test)]
         let single_bounce = single_bounce && !self.force_general_composite;
         let diffuse_only = single_bounce && surfaces.indirect == IndirectLayout::Diffuse;
-        let mut composite_inputs = vec![
-            uniform,
-            texture(2, depth),
-            texture(3, &surfaces.data[0]),
-            texture(4, &surfaces.data[1]),
-            texture(5, &surfaces.data[2]),
-        ];
-        if !diffuse_only {
-            composite_inputs.extend([texture(6, reflected), texture(8, reflection_guide)]);
-        }
-        if let Some([light, guide, bounce]) = indirect {
-            composite_inputs.extend([texture(9, light), texture(10, guide)]);
-            if !single_bounce {
-                composite_inputs.push(texture(11, bounce));
-            }
-        }
-        let (mode, fragment, format, attachment) = match target {
-            ScreenTarget::Single { color, hdr } => {
-                composite_inputs.push(texture(1, &surfaces.radiance));
-                (
-                    usize::from(hdr),
-                    "composite",
-                    if hdr { HDR_FORMAT } else { COLOR_FORMAT },
-                    color_attachment(color, wgpu::Color::TRANSPARENT),
-                )
-            }
+        let (fragment, format, attachment) = match target {
+            ScreenTarget::Single { color, hdr } => (
+                "composite",
+                if hdr { HDR_FORMAT } else { COLOR_FORMAT },
+                color_attachment(color, wgpu::Color::TRANSPARENT),
+            ),
             ScreenTarget::Multisampled {
                 color,
                 resolve,
                 keep_samples,
                 ..
             } => (
-                1 + samples.slot(),
                 "composite_samples",
                 HDR_FORMAT,
                 wgpu::RenderPassColorAttachment {
@@ -605,24 +497,44 @@ impl ScreenLighting {
                 },
             ),
         };
-        let (slot, fragment) = if diffuse_only {
-            (10, "composite_diffuse_samples")
+        let composite = if diffuse_only {
+            "composite_diffuse_samples"
         } else if single_bounce {
-            (11, "composite_reflected_samples")
+            "composite_reflected_samples"
         } else {
-            (5 * usize::from(packed) + mode, fragment)
+            fragment
         };
-        let composite = self.composite[depth_mode][slot].get_or_insert_with(|| {
-            PassPipeline::new(
+        let key = frame::Key {
+            size,
+            ssr: reflection_size,
+            gi: indirect_size,
+            layout: surfaces.indirect,
+            samples,
+            format,
+            depth: depth.texture().format(),
+            bounce: bounce > 0.,
+            combined,
+            diffuse_first,
+            composite,
+            resolve: attachment.resolve_target.is_some(),
+        };
+        self.frames
+            .encode(
                 device,
-                shader,
-                fragment,
-                format,
-                samples,
-                (projection, false),
+                encoder,
+                key,
+                program,
+                params,
+                surfaces,
+                depth,
+                snapshot,
+                attachment,
+                probe,
+                projection,
+                clip,
+                &mut self.coverage,
             )
-        });
-        composite.draw(device, encoder, &composite_inputs, &[Some(attachment)]);
+            .expect("verified screen-lighting frame");
         [
             reflection_size,
             indirect_size,
@@ -632,33 +544,39 @@ impl ScreenLighting {
     }
 }
 
-// Both paths are bound to the same immutable opaque surface versions in
-// this resolve. No value here is a cached texture or valid across views.
-fn common_receivers(r: [u32; 2], i: [u32; 2]) -> Result<bool, String> {
-    let mut graph = crate::rdg::CommonGraph::default();
-    let depth = graph.import(([0, 0], "depth"));
-    let surface = graph.import(([0, 0], "surface"));
-    let mut describe = |size, kind| -> Result<_, String> {
-        let pixel = graph.pure("address", (size, "pixel"), &[])?;
-        let nearest = graph.pure("nearest", (size, "sample"), &[pixel, depth])?;
-        let metadata = graph.pure("read surface", (size, "packed"), &[surface, nearest])?;
-        let origin = graph.pure("unproject", (size, "position"), &[depth, pixel])?;
-        let trace = graph.pure(kind, (size, "lighting"), &[metadata, origin])?;
-        Ok((trace, metadata, origin))
-    };
-    let (ssr, a, b) = describe(r, "specular")?;
-    let (gi, c, d) = describe(i, "indirect")?;
-    let plan = graph.compile(&[ssr, gi])?;
-    Ok(plan.shared(a, c) && plan.shared(b, d))
+struct ScreenProgram {
+    pipelines: pso::Pipelines,
+    shader: wgpu::ShaderModule,
+    reflected: crate::rdg::ShaderInterface,
+    generated: bool,
 }
 
-#[test]
-fn common_receiver_grid_needs_matching_samples() {
-    assert_eq!(common_receivers([321, 181], [321, 181]), Ok(true));
-    assert_eq!(common_receivers([321, 181], [321, 180]), Ok(false));
+fn generate_pair(source: &str) -> Result<crate::rdg::FusedFragment, String> {
+    let mut g = crate::rdg::FragmentGraph::default();
+    for specular in [true, false] {
+        let pos = g.position();
+        let pixel = g.call("trace_pixel", &[pos])?;
+        let sample = g.call("nearest_sample", &[pixel])?;
+        let data = g.call("trace_data", &[pixel, sample])?;
+        let origin = g.call("trace_origin", &[pixel])?;
+        if specular {
+            let surface = g.call("reflection_surface", &[data])?;
+            let guard = g.call("specular_active", &[surface])?;
+            let result = g.call("reflect_from", &[surface, origin])?;
+            g.output(guard, result)?;
+        } else {
+            let normal = g.call("diffuse_normal", &[data])?;
+            let material = g.call("trace_material", &[pixel, sample])?;
+            let bounce = g.call("receives_diffuse", &[material])?;
+            let guard = g.call("diffuse_active", &[normal, data, material, bounce])?;
+            let result = g.call("indirect_from", &[pos, origin, normal, bounce])?;
+            g.output(guard, result)?;
+        }
+    }
+    g.compile(source, "trace_shared", 4)
 }
 
-fn make_shader(device: &wgpu::Device, multisampled: bool, packed: bool) -> wgpu::ShaderModule {
+fn make_shader(device: &wgpu::Device, multisampled: bool, packed: bool) -> ScreenProgram {
     let (depth, texture) = if multisampled {
         (
             include_str!("screen_reflection_msaa.wgsl"),
@@ -684,25 +602,30 @@ fn make_shader(device: &wgpu::Device, multisampled: bool, packed: bool) -> wgpu:
         indirect,
     ]
     .join("\n");
-    device.cached_shader_module(wgpu::ShaderModuleDescriptor {
+    let fused = if packed && crate::rdg::adaptive() {
+        generate_pair(&source)
+            .inspect_err(|error| tracing::warn!(%error,"using separate screen traces"))
+            .ok()
+    } else {
+        None
+    };
+    let (source, reflected, generated) = if let Some(f) = fused {
+        (f.source, f.interface, true)
+    } else {
+        let interface =
+            crate::rdg::ShaderInterface::wgsl(&source).expect("valid screen shader library");
+        (source, interface, false)
+    };
+    let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("XRack screen-space lighting"),
         source: wgpu::ShaderSource::Wgsl(source.into()),
-    })
-}
-
-fn trace_targets<'a>(
-    pool: &'a mut [Option<Attachment>; 2],
-    device: &wgpu::Device,
-    size: [u32; 2],
-) -> [&'a wgpu::TextureView; 2] {
-    pool.each_mut()
-        .map(|slot| Attachment::get(slot, device, size, HDR_FORMAT, 1, true))
-}
-
-fn effect_attachments(
-    views: [&wgpu::TextureView; 2],
-) -> [Option<wgpu::RenderPassColorAttachment<'_>>; 2] {
-    views.map(|view| Some(color_attachment(view, wgpu::Color::TRANSPARENT)))
+    });
+    ScreenProgram {
+        pipelines: Default::default(),
+        shader,
+        reflected,
+        generated,
+    }
 }
 
 fn color_attachment(
@@ -754,6 +677,7 @@ fn surface_formats(multisampled: bool, indirect: IndirectLayout) -> [wgpu::Textu
     [HDR_FORMAT, metadata, metadata, HDR_FORMAT]
 }
 
+#[derive(Clone)]
 struct PassPipeline {
     label: &'static str,
     render: wgpu::RenderPipeline,
@@ -768,6 +692,7 @@ impl PassPipeline {
         format: wgpu::TextureFormat,
         samples: SampleCount,
         (projection, clip_depth): (screen_depth::Mode, bool),
+        output_count: usize,
     ) -> Self {
         let compilation = screen_depth::compilation(projection);
         let mut constants;
@@ -806,11 +731,6 @@ impl PassPipeline {
                 write_mask: wgpu::ColorWrites::ALL,
             }),
         ];
-        let output_count = match fragment {
-            "trace_shared" => 4,
-            "trace" | "trace_indirect" => 2,
-            _ => 1,
-        };
         let [base, guide] = targets;
         let targets = [base, guide.clone(), guide.clone(), guide];
         let render = device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {

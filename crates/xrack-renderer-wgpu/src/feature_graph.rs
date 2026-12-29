@@ -44,6 +44,7 @@ struct Task {
 #[derive(Default)]
 pub struct RenderFeatureGraph {
     feature: Option<crate::RenderFeature>,
+    slices: std::collections::BTreeSet<&'static str>,
     storage: BTreeMap<&'static str, u64>,
     tasks: Vec<Task>,
     depth: bool,
@@ -80,6 +81,54 @@ impl RenderFeatureGraph {
         }
         self.storage.insert(name, bytes);
         Ok(())
+    }
+    /// Permit reuse between non-overlapping, differently sized results.
+    /// Use FeatureResources::storage_binding for these buffers.
+    pub fn storage_slice(&mut self, name: &'static str, bytes: u64) -> Result<(), String> {
+        self.storage(name, bytes)?;
+        self.slices.insert(name);
+        Ok(())
+    }
+    /// Infer one storage-only compute task from its reachable WGSL bindings.
+    /// Map group-zero bindings to storage names in the feature declaration.
+    pub fn prepare_wgsl(
+        &mut self,
+        name: &'static str,
+        source: &str,
+        entry: &str,
+        bindings: &[(u32, &'static str)],
+        weight: u32,
+    ) -> Result<(), String> {
+        use crate::rdg::{Access, BindingKind, ShaderInterface};
+        let shader = ShaderInterface::wgsl(source)?;
+        let ep = shader.entry(entry)?;
+        if ep.stage != wgpu::naga::ShaderStage::Compute {
+            return Err("expected compute entry".into());
+        }
+        let mut reads = Vec::new();
+        let mut writes = Vec::new();
+        for b in &ep.bindings {
+            if b.group != 0 || b.kind != BindingKind::Buffer {
+                return Err("expected group zero buffers".into());
+            }
+            let mut matches = bindings.iter().filter(|(id, _)| *id == b.binding);
+            let &(_, resource) = matches
+                .next()
+                .ok_or_else(|| format!("missing binding {}", b.binding))?;
+            if matches.next().is_some() {
+                return Err("duplicate storage binding".into());
+            }
+            match b.access {
+                Some(Access::StorageRead) => reads.push(resource),
+                Some(Access::StorageWrite) => writes.push(resource),
+                _ => {
+                    return Err(
+                        "feature storage requires immutable inputs and fresh outputs".into(),
+                    );
+                }
+            }
+        }
+        self.prepare(name, &reads, &writes, weight)
     }
     pub fn require(&mut self, features: wgpu::Features) {
         self.required |= features;
@@ -240,13 +289,17 @@ impl RenderFeatureGraph {
                 uses.push(id.all(Access::StorageRead));
             }
             for &name in &task.writes {
-                let id = graph.resource(
-                    name,
-                    Kind::Buffer {
-                        bytes: self.storage[name],
-                    },
-                    false,
-                );
+                let id = if self.slices.contains(name) {
+                    graph.storage_slice(name, self.storage[name])?
+                } else {
+                    graph.resource(
+                        name,
+                        Kind::Buffer {
+                            bytes: self.storage[name],
+                        },
+                        false,
+                    )
+                };
                 handles.insert(name, id);
                 uses.push(id.all(Access::StorageWrite));
             }
@@ -304,6 +357,7 @@ impl RenderFeatureGraph {
             }
         }
         Ok(Layout {
+            slices: self.slices.iter().map(|&k| (k, self.storage[k])).collect(),
             plan,
             shareable,
             order,
@@ -314,7 +368,34 @@ impl RenderFeatureGraph {
     }
 }
 
+#[test]
+fn feature_graph_reflected_slices_hold_only_live_bytes() -> Result<(), String> {
+    let code = r#"
+    @group(0) @binding(0) var<storage,read> input:array<u32>;
+    @group(0) @binding(1) var<storage,read_write> output:array<u32>;
+    @compute @workgroup_size(1) fn run(){output[0]=input[0]+1u;}
+    "#;
+    let mut g = RenderFeatureGraph::default();
+    g.storage_slice("large", 4096)?;
+    g.storage_slice("small", 1024)?;
+    g.storage("middle", 256)?;
+    g.prepare("first", &[], &["large"], 1)?;
+    g.prepare_wgsl("second", code, "run", &[(0, "large"), (1, "middle")], 1)?;
+    g.prepare_wgsl("third", code, "run", &[(0, "middle"), (1, "small")], 1)?;
+    g.color("draw", &["small"], false)?;
+    g.scratch_limit(4352);
+    let layout = g.compile()?;
+    assert_eq!(layout.bindings["large"], layout.bindings["small"]);
+    assert_eq!(layout.bytes, 4352);
+    assert!(
+        g.prepare_wgsl("bad", code, "run", &[(1, "middle")], 1)
+            .is_err()
+    );
+    Ok(())
+}
+
 struct Layout {
+    slices: BTreeMap<&'static str, u64>,
     plan: crate::rdg::Plan,
     shareable: Vec<bool>,
     order: Vec<usize>,
@@ -333,6 +414,26 @@ pub struct FeatureResources<'a> {
 }
 impl FeatureResources<'_> {
     pub fn buffer(&self, name: &str) -> Result<&wgpu::Buffer, String> {
+        if self.layout.slices.contains_key(name) {
+            return Err(format!("use storage_binding for {name}"));
+        }
+        self.backing(name)
+    }
+    pub fn storage_binding(&self, name: &str) -> Result<wgpu::BufferBinding<'_>, String> {
+        let buffer = self.backing(name)?;
+        let size = self
+            .layout
+            .slices
+            .get(name)
+            .copied()
+            .unwrap_or_else(|| buffer.size());
+        Ok(wgpu::BufferBinding {
+            buffer,
+            offset: 0,
+            size: wgpu::BufferSize::new(size),
+        })
+    }
+    fn backing(&self, name: &str) -> Result<&wgpu::Buffer, String> {
         if !self.task.reads.contains(&name) && !self.task.writes.contains(&name) {
             return Err(format!(
                 "undeclared access to {name:?} by {}",
@@ -455,7 +556,9 @@ impl<P: RenderFeaturePlugin> SceneRenderExtension for Plugin<P> {
                 buffers,
             };
             for &output in &task.writes {
-                ctx.encoder.clear_buffer(resources.buffer(output)?, 0, None);
+                let bind = resources.storage_binding(output)?;
+                ctx.encoder
+                    .clear_buffer(bind.buffer, 0, bind.size.map(|n| n.get()));
             }
             crate::feature_profile::record(task.name, "plugin prepare", || {
                 self.plugin.prepare(task.name, &mut ctx, resources)

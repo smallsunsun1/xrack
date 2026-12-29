@@ -1,5 +1,7 @@
 use super::*;
 #[cfg(not(target_family = "wasm"))]
+mod batch;
+#[cfg(not(target_family = "wasm"))]
 mod direct;
 
 #[test]

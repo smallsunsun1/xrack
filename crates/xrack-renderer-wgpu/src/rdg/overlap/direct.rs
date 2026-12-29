@@ -53,7 +53,10 @@ impl OverlapArena {
     /// complete unexported producer and one private Color image (RGBA8/16F).
     /// The executor records this draw on both serial and independent paths.
     pub fn with_storage_draw(mut self, source: &str) -> Result<Self, String> {
-        let output = self.arena.storage_target(self.cut, self.output)?;
+        let [producer] = self.producers.as_slice() else {
+            return Err("direct storage draw requires one producer".into());
+        };
+        let output = self.arena.storage_target(self.cut, producer.output)?;
         let texture = self.arena.texture(output)?;
         let d = &self.lane.device;
         let module = validate(source)?;
@@ -88,14 +91,14 @@ impl OverlapArena {
             layout: &layout,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
-                resource: self.arena.buffer(self.output)?.as_entire_binding(),
+                resource: self.arena.buffer(producer.output)?.as_entire_binding(),
             }],
         });
         #[cfg(all(
             target_arch = "x86_64",
             any(target_os = "windows", target_os = "linux")
         ))]
-        let native = self.slot.as_ref().map(|slot| slot.read_group(d, &layout));
+        let native = self.slots.first().map(|slot| slot.read_group(d, &layout));
         #[cfg(not(all(
             target_arch = "x86_64",
             any(target_os = "windows", target_os = "linux")

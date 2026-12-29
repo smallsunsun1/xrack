@@ -23,38 +23,56 @@ fn radiance(uv: vec2<f32>) -> vec3<f32> {
 }
 
 fn highlight(color: vec3<f32>) -> vec3<f32> {
-    if options.bleed.y != 0.0 {
-        return min(vec3<f32>(options.extract.z),
-            max(color - vec3<f32>(options.extract.x), vec3<f32>(0.0)) * options.extract.w);
+    return highlight_with(color, options);
+}
+
+fn highlight_with(color: vec3f, settings: HighlightOptions) -> vec3f {
+    if settings.bleed.y != 0.0 {
+        return min(vec3<f32>(settings.extract.z),
+            max(color - vec3<f32>(settings.extract.x), vec3<f32>(0.0)) * settings.extract.w);
     }
     let brightness = dot(color, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let threshold = options.extract.x;
-    let knee = max(options.extract.y, 0.0001);
+    let threshold = settings.extract.x;
+    let knee = max(settings.extract.y, 0.0001);
     let soft = clamp(brightness - threshold + knee, 0.0, 2.0 * knee);
     let highlight = max(brightness - threshold, soft * soft / (4.0 * knee));
-    let contribution = min(options.extract.z, mix(highlight, brightness, options.bleed.x) * options.extract.w);
+    let contribution = min(settings.extract.z, mix(highlight, brightness, settings.bleed.x) * settings.extract.w);
     return color * (contribution / max(brightness, 0.0001));
 }
 
-@fragment
-fn extract(vertex: VertexOut) -> @location(0) vec4<f32> {
+struct HighlightSamples {
+    a: vec3f, b: vec3f, c: vec3f, d: vec3f,
+}
+
+fn highlight_samples(position: vec4f, uv: vec2f) -> HighlightSamples {
     // An exact 2:1 reduction samples four texel centers. Interpolated UVs
     // can drift across a center and blend a neighbor before thresholding.
     // Odd extents still need the normalized sampling path below.
     if all((textureDimensions(source) & vec2u(1)) == vec2u(0)) {
-        let p = vec2i(vertex.position.xy) * 2;
-        let color = highlight(textureLoad(source, p, 0).rgb)
-            + highlight(textureLoad(source, p + vec2i(1, 1), 0).rgb)
-            + highlight(textureLoad(source, p + vec2i(1, 0), 0).rgb)
-            + highlight(textureLoad(source, p + vec2i(0, 1), 0).rgb);
-        return vec4<f32>(color * 0.25, 1.0);
+        let p = vec2i(position.xy) * 2;
+        return HighlightSamples(textureLoad(source, p, 0).rgb,
+            textureLoad(source, p + vec2i(1, 1), 0).rgb,
+            textureLoad(source, p + vec2i(1, 0), 0).rgb,
+            textureLoad(source, p + vec2i(0, 1), 0).rgb);
     }
-    let d = 0.5 / vec2<f32>(textureDimensions(source));
-    let uv = vertex.uv;
-    let color = highlight(radiance(uv - d)) + highlight(radiance(uv + d))
-        + highlight(radiance(uv + vec2<f32>(d.x, -d.y)))
-        + highlight(radiance(uv + vec2<f32>(-d.x, d.y)));
-    return vec4<f32>(color * 0.25, 1.0);
+    let d = 0.5 / vec2f(textureDimensions(source));
+    return HighlightSamples(radiance(uv - d), radiance(uv + d),
+        radiance(uv + vec2f(d.x, -d.y)), radiance(uv + vec2f(-d.x, d.y)));
+}
+
+fn highlight_average(s: HighlightSamples, settings: HighlightOptions) -> vec4f {
+    let color = highlight_with(s.a, settings) + highlight_with(s.b, settings)
+        + highlight_with(s.c, settings) + highlight_with(s.d, settings);
+    return vec4f(color * 0.25, 1.0);
+}
+
+fn bloom_color(s: HighlightSamples) -> vec4f {
+    return highlight_average(s, options);
+}
+
+@fragment
+fn extract(vertex: VertexOut) -> @location(0) vec4f {
+    return bloom_color(highlight_samples(vertex.position, vertex.uv));
 }
 
 @fragment
