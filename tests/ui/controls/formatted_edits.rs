@@ -585,7 +585,8 @@ fn paragraph_margins_are_typed_and_move_the_second_caret_by_the_collapsed_gap() 
     let gap = p.aot.component().get_last_box();
     p.assert_property("last-box", Demo::get_last_box, gap);
     assert!((gap.min().y.0 - start.min().y.0 - 12.).abs() < 0.01);
-    select(&mut p, 2, 2);
+    // Compare both rectangles at the same edge, after B.
+    select(&mut p, 3, 3);
     set_gap(&mut p, true, 8.);
     p.assert_property("before-space", Demo::get_before_space, Length(8.));
     p.assert_property("after-space", Demo::get_after_space, Length(0.));
