@@ -154,7 +154,6 @@ pub(crate) mod xrg_frame;
 mod xrg_view;
 #[cfg(xrg_experiment)]
 mod xrs_compile;
-#[cfg(xrg_experiment)]
 mod xrs_profile;
 pub(crate) use viewport_statistics::RenderSampleTarget;
 mod volumetric_fog;

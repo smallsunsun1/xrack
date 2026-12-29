@@ -38,6 +38,26 @@ mod vulkan;
 pub(crate) use compute::request;
 pub use compute::{ComputeLane, Producer};
 
+/// A renderer-local observation. GPU durations are medians from the last
+/// complete comparison, never CPU estimates or missing samples filled with zero.
+#[derive(Clone, Debug)]
+pub struct EffectFeedback {
+    pub workload: u64,
+    pub size: [u32; 2],
+    pub program: &'static str,
+    pub kernel_ns: Option<u64>,
+    pub frame_ns: Option<u64>,
+    pub settled: bool,
+    pub warming: bool,
+    pub deferred: u32,
+    pub restored: bool,
+    pub switches: u32,
+    pub vetoes: u32,
+    pub retests: u32,
+    pub accepted: u32,
+    pub rejected: u32,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Buffer {

@@ -164,6 +164,31 @@ enum Source {
     Private(Buffers, f32),
 }
 
+pub(crate) type FrameSample = (u64, u64);
+pub(super) struct FrameWatch {
+    index: usize,
+    tx: mpsc::SyncSender<Option<FrameSample>>,
+}
+impl FrameWatch {
+    pub(super) fn publish(self, ns: Option<u64>, labels: &[(usize, String)]) {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        // A raster/compute substitution changes its own pass name. Everything
+        // around the candidate, including other viewports and UI, must match.
+        let sample = ns.filter(|_| self.index < labels.len()).map(|duration| {
+            let mut hash = DefaultHasher::new();
+            self.index.hash(&mut hash);
+            for (i, (view, label)) in labels.iter().enumerate() {
+                view.hash(&mut hash);
+                if i != self.index {
+                    label.hash(&mut hash);
+                }
+            }
+            (hash.finish(), duration)
+        });
+        let _ = self.tx.try_send(sample);
+    }
+}
+
 pub(crate) struct Probe {
     source: Source,
     count: usize,
@@ -255,6 +280,19 @@ impl Meter {
 }
 
 impl Probe {
+    pub(crate) fn watch_frame(&self) -> Option<mpsc::Receiver<Option<FrameSample>>> {
+        let Source::Viewport(passes, start) = &self.source else {
+            return None;
+        };
+        let mut passes = passes.borrow_mut();
+        if passes.effect_frame.is_some() || self.count != 1 {
+            return None;
+        }
+        let (tx, rx) = mpsc::sync_channel(1);
+        passes.effect_frame = Some(FrameWatch { index: *start, tx });
+        Some(rx)
+    }
+
     pub fn finish(self, encoder: &mut wgpu::CommandEncoder) {
         let reply = self.reply.clone();
         match &self.source {

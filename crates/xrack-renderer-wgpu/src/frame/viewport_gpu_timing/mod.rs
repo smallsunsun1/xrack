@@ -24,6 +24,7 @@ const QUERY_COUNT: u32 = 2 * MAX_PASSES as u32;
 
 #[derive(Default)]
 pub(crate) struct ViewportGpuTimer {
+    effect_timing: bool,
     trace: Option<FrameTrace>,
     lod: SceneBudgetTiming,
     resolve_after_ui: bool,
@@ -219,6 +220,7 @@ impl Resolve {
 }
 
 struct Passes {
+    effect_frame: Option<profile::FrameWatch>,
     inspected: bool,
     labels: Arc<Mutex<Labels>>,
     spans: Vec<profile::Span>,
@@ -408,6 +410,7 @@ impl ViewportGpuTimer {
     }
 
     pub fn start_frame(&mut self, frame: Option<u64>) {
+        self.effect_timing = false;
         self.trace = None;
         self.recording = None;
         self.resolve_after_ui = false;
@@ -438,8 +441,12 @@ impl ViewportGpuTimer {
         }
     }
 
+    pub(crate) fn measure_effects(&mut self) {
+        self.effect_timing = true;
+    }
     fn include_ui(&self) -> bool {
         self.capture.is_some()
+            || self.effect_timing
             || self.frame_feedback.is_some()
             || self.feedback.as_ref().is_some_and(|f| f.include_ui)
     }
@@ -549,6 +556,7 @@ impl ViewportGpuTimer {
                 slot: index,
                 frame,
                 passes: Rc::new(RefCell::new(Passes {
+                    effect_frame: None,
                     inspected: false,
                     labels: Default::default(),
                     spans: Vec::new(),
@@ -702,6 +710,14 @@ impl ViewportGpuTimer {
                 let bytes = pending.passes.entries.len() as u64 * 2 * u64::from(wgpu::QUERY_SIZE);
                 if let Ok(mapped) = slot.readback.slice(0..bytes).get_mapped_range() {
                     let period = queue.get_timestamp_period();
+                    if let Some(watch) = pending.passes.effect_frame.take() {
+                        let ns = if pending.passes.truncated {
+                            None
+                        } else {
+                            gpu_span(&mapped, period)
+                        };
+                        watch.publish(ns, &pending.passes.entries);
+                    }
                     // Scale against the elapsed span, never the sum of
                     // overlapping vertex, fragment and compute intervals.
                     if let Some(serial) = pending.frame_feedback

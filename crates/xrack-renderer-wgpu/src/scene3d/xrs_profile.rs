@@ -1,4 +1,4 @@
-//! Optional, device-local performance hints. The cache contains no executable
+//! Device-local performance hints. The cache contains no executable
 //! code. Cold reads and atomic replacement run on a serial Tokio blocking pool.
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
@@ -72,8 +72,18 @@ fn submit(f: impl FnOnce() + Send + 'static) -> Option<()> {
     }
 }
 
+// Shared only by renderers on this thread with a matching device profile.
+// Never retain a Device, queue or GPU object here.
+thread_local! {
+    static SESSION: std::cell::RefCell<std::collections::VecDeque<(u64,Record)>> =
+        const {std::cell::RefCell::new(std::collections::VecDeque::new())};
+}
+enum Store {
+    Disk(PathBuf),
+    Session(u64),
+}
 pub(super) struct Cache {
-    path: PathBuf,
+    target: Store,
     loaded: Option<mpsc::Receiver<Vec<Record>>>,
     records: Vec<Record>,
     attempts: u8,
@@ -90,10 +100,24 @@ impl Cache {
         if dir.as_os_str().is_empty() {
             return None;
         }
+        let identity = Self::identity(device, tune, signature);
+        Self::load(dir.join(format!("{domain}-{identity:016x}.json")))
+    }
+
+    pub fn session(device: &wgpu::Device, signature: impl Hash) -> Self {
+        Self {
+            target: Store::Session(Self::identity(device, true, signature)),
+            loaded: None,
+            records: Vec::new(),
+            attempts: 0,
+        }
+    }
+
+    fn identity(device: &wgpu::Device, tune: bool, signature: impl Hash) -> u64 {
         let info = device.adapter_info();
         let limits = device.limits();
         // Increment revision when codegen or the measurement policy changes.
-        let identity = hash((
+        hash((
             "xrs-profile-v1",
             env!("CARGO_PKG_VERSION"),
             info.name,
@@ -108,8 +132,7 @@ impl Cache {
                 limits.max_compute_invocations_per_workgroup,
             ),
             signature,
-        ));
-        Self::load(dir.join(format!("{domain}-{identity:016x}.json")))
+        ))
     }
 
     pub(super) fn load(path: PathBuf) -> Option<Self> {
@@ -119,7 +142,7 @@ impl Cache {
             let _ = tx.try_send(read(&source));
         })?;
         Some(Self {
-            path,
+            target: Store::Disk(path),
             loaded: Some(rx),
             records: vec![],
             attempts: 0,
@@ -145,7 +168,14 @@ impl Cache {
 
     pub fn lookup(&self, key: impl Hash) -> Option<[u64; 4]> {
         let id = hash(key);
-        let row = self.records.iter().find(|r| r[0] == id)?;
+        let row = match &self.target {
+            Store::Session(scope) => SESSION.with_borrow(|rows| {
+                rows.iter()
+                    .find(|(s, r)| s == scope && r[0] == id)
+                    .map(|(_, r)| *r)
+            }),
+            Store::Disk(_) => self.records.iter().find(|r| r[0] == id).copied(),
+        }?;
         if hash(&row[..5]) != row[5]
             || !(1..=1_000_000_000).contains(&row[2])
             || row[4] > 1_000_000_000
@@ -158,10 +188,20 @@ impl Cache {
     pub fn store(&mut self, key: impl Hash, data: [u64; 4]) {
         let mut row = [hash(key), data[0], data[1], data[2], data[3], 0];
         row[5] = hash(&row[..5]);
+        let dest = match &self.target {
+            Store::Session(scope) => {
+                SESSION.with_borrow_mut(|rows| {
+                    rows.retain(|(s, r)| s != scope || r[0] != row[0]);
+                    rows.truncate(63);
+                    rows.push_front((*scope, row));
+                });
+                return;
+            }
+            Store::Disk(dest) => dest.clone(),
+        };
         self.records.retain(|r| r[0] != row[0]);
         self.records.insert(0, row);
         self.records.truncate(LIMIT);
-        let dest = self.path.clone();
         let _ = submit(move || {
             if let Err(error) = save(&dest, row) {
                 tracing::warn!(%error,"cannot save XRS profile");

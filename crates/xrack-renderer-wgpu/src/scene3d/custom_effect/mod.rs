@@ -25,6 +25,7 @@ use crate::render_feature::CompiledRun;
 #[cfg(all(xrg_experiment, xrg_live))]
 mod graph;
 mod inputs;
+mod race;
 mod tune;
 #[cfg(not(target_arch = "wasm32"))]
 mod warm;
@@ -362,6 +363,10 @@ impl Effects {
     pub(in crate::scene3d) fn benchmark_adaptation(&mut self, enabled: bool) {
         self.trials.enabled = enabled;
     }
+    #[cfg(all(test, not(target_family = "wasm")))]
+    pub(in crate::scene3d) fn reference_selection(&mut self) {
+        self.trials.reference = Some(Default::default());
+    }
     // A postprocess source and a scratch image can have consecutive lives.
     // Transfer ownership rather than putting a view on two free lists.
     pub(super) fn take_hdr(
@@ -564,20 +569,57 @@ impl Effects {
                 && run.matches(stages)
             {
                 let previous = last.as_ref().map_or(original, |pass| &pass.view);
-                let mut variants = [Some(run), run.alternate.as_deref()];
-                let (compute, mut measurement) =
-                    self.trials.select(ctx.device, queue, ctx.size, run);
-                if compute {
-                    variants.swap(0, 1);
-                }
-                for (choice, run) in variants.into_iter().flatten().enumerate() {
-                    if choice > 0 {
-                        drop(measurement.take());
+                let variants = run.variants();
+                #[cfg(not(target_arch = "wasm32"))]
+                let compiling = variants
+                    .map(|v| v.is_some_and(|p| self.warming.iter().any(|j| j.contains(&p.wgsl))));
+                #[cfg(target_arch = "wasm32")]
+                let compiling = [false; 3];
+                let choose = |trials: &mut tune::Trials| {
+                    trials.choose(
+                        ctx.device,
+                        ctx.size,
+                        run,
+                        owner,
+                        previous.texture().format(),
+                        compiling,
+                    )
+                };
+                #[cfg(test)]
+                let (decision, mut control) = if self.trials.reference.is_some() {
+                    self.trials.original(ctx.device, queue, ctx.size, run)
+                } else {
+                    (choose(&mut self.trials), None)
+                };
+                #[cfg(not(test))]
+                let decision = choose(&mut self.trials);
+                for (position, index_in_family) in decision.order.into_iter().enumerate() {
+                    let Some(run) = variants[index_in_family] else {
+                        continue;
+                    };
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if position == 0
+                        && index_in_family != decision.incumbent
+                        && self.prepare_challenger(ctx.device, run)
+                    {
+                        self.trials.defer(decision);
+                        continue;
                     }
                     #[cfg(not(target_arch = "wasm32"))]
                     if self.warming.iter().any(|task| task.contains(&run.wgsl)) {
+                        if position == 0 {
+                            self.trials.defer(decision);
+                        }
                         continue;
                     }
+                    let measurement = if position == 0 {
+                        self.trials.begin(ctx.device, queue, decision)
+                    } else {
+                        None
+                    };
+                    #[cfg(test)]
+                    let measurement =
+                        measurement.or_else(|| if position == 0 { control.take() } else { None });
                     let inputs = PassInputs {
                         compiled: Some((run, &stages.passes()[index..index + run.count])),
                         #[cfg(all(xrg_experiment, xrg_live))]
@@ -601,7 +643,7 @@ impl Effects {
                         leases,
                         queue,
                     ) {
-                        if let Some(probe) = measurement.take() {
+                        if let Some(probe) = measurement {
                             probe.finish(ctx.encoder);
                         }
                         stats.route = if run.count != stages.passes().len() {
@@ -615,6 +657,8 @@ impl Effects {
                         passes.nth(run.count - 2);
                         continue 'stage;
                     }
+                    drop(measurement);
+                    self.trials.reject(decision, index_in_family);
                 }
             }
             // The tail owns the destination, the head owns the incoming image.
@@ -974,7 +1018,7 @@ impl Effects {
             || (self.trials.enabled
                 && inputs
                     .compiled
-                    .is_some_and(|(run, _)| run.alternate.is_some())
+                    .is_some_and(|(run, _)| run.alternate.is_some() || run.compact.is_some())
                 && format
                     .guaranteed_format_features(ctx.device.features())
                     .allowed_usages

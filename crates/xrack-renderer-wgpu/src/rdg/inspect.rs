@@ -65,6 +65,7 @@ pub(crate) fn observe(scope: &str, plan: &Plan) {
     });
 }
 pub struct Insights {
+    pub feedback: Vec<EffectFeedback>,
     timeline: Vec<(String, String, u64, u64)>,
     pub graphs: Vec<(String, Plan)>,
     pub timings: crate::FeatureReport,
@@ -93,6 +94,7 @@ pub fn capture<T>(work: impl FnOnce() -> T) -> (T, Insights) {
     (
         value,
         Insights {
+            feedback: Vec::new(),
             timeline: Vec::new(),
             graphs: ACTIVE.take().unwrap_or_default(),
             timings,
@@ -127,6 +129,10 @@ fn escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 impl Insights {
+    /// Attach the most recently observed policies. No GPU waits or cache I/O.
+    pub fn attach_feedback(&mut self, renderer: &crate::Renderer) {
+        self.feedback = renderer.effect_feedback();
+    }
     /// Attach a completed capture with the same caller-supplied frame ID.
     /// Incomplete and truncated readings never become zero-length intervals.
     pub fn attach_gpu(&mut self, samples: &crate::GpuPassCapture, id: u64) -> usize {
@@ -147,7 +153,13 @@ impl Insights {
         })).collect();
         let timeline:Vec<_>=self.timeline.iter().map(|(domain,name,start,end)|
             json!({"domain":domain,"name":name,"start_ns":start,"end_ns":end})).collect();
-        json!({"format":"xrack.rdg.v1","graphs":graphs,"samples":samples,"timeline":timeline})
+        let feedback:Vec<_>=self.feedback.iter().map(|v|json!({
+            "workload":format!("{:016x}",v.workload),"extent":v.size,"program":v.program,
+            "settled":v.settled,"restored":v.restored,"kernel_ns":v.kernel_ns,"frame_ns":v.frame_ns,
+            "warming":v.warming,"deferred":v.deferred,
+            "samples":v.accepted,"rejected":v.rejected,"switches":v.switches,"frame_vetoes":v.vetoes,"retests":v.retests
+        })).collect();
+        json!({"format":"xrack.rdg.v1","graphs":graphs,"samples":samples,"timeline":timeline,"feedback":feedback})
     }
     /// Standalone HTML, including resource lifetimes, physical slots, usage
     /// transitions, queue waits and measured (rather than estimated) timings.
@@ -166,6 +178,35 @@ impl Insights {
                 s.gpu_nanos
                     .map_or("—".into(), |n| format!("{:.2}", n as f64 / 1e3))
             ));
+        }
+        if !self.feedback.is_empty() {
+            out.push_str("</table><h2>GPU specialization</h2><table><tr><th>Extent<th>Program<th>State<th>Kernel μs<th>Frame μs<th>Valid / invalid / deferred<th>Switches / vetoes / retests</tr>");
+            let us =
+                |t: Option<u64>| t.map_or("—".to_owned(), |v| format!("{:.2}", v as f64 / 1000.));
+            for v in &self.feedback {
+                out.push_str(&format!(
+                    "<tr><td>{}×{}<td>{}<td>{}{}<td>{}<td>{}<td>{} / {} / {}<td>{} / {} / {}</tr>",
+                    v.size[0],
+                    v.size[1],
+                    escape(v.program),
+                    if v.warming {
+                        "prewarming"
+                    } else if v.settled {
+                        "stable"
+                    } else {
+                        "sampling"
+                    },
+                    if v.restored { " · restored" } else { "" },
+                    us(v.kernel_ns),
+                    us(v.frame_ns),
+                    v.accepted,
+                    v.rejected,
+                    v.deferred,
+                    v.switches,
+                    v.vetoes,
+                    v.retests
+                ));
+            }
         }
         if let Some(end) = self.timeline.iter().map(|r| r.3).max().filter(|n| *n > 0) {
             out.push_str(&format!("</table><h2>GPU timeline · {:.3} ms</h2><table><tr><th>Scope<th>Pass<th>Duration μs<th>Relative GPU time</tr>",end as f64/1e6));

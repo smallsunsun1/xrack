@@ -920,6 +920,7 @@ impl Renderer {
             programs,
         } = gpu;
         let mut scene3d = scene3d::SceneRenderer::new(&adapter, device.features());
+        scene3d.preload_effect_profile(&device);
         #[cfg(all(xrg_experiment, xrg_live))]
         {
             scene3d.frame_controller = scene3d::xrg_frame::Controller::new(&device);
@@ -2198,12 +2199,17 @@ impl Renderer {
             self.viewport_gpu_timing.measure_geometry(tx);
         }
         #[cfg(all(xrg_experiment, xrg_live))]
-        if let Some(tx) = self
+        let frame_trial = self
             .scene3d
             .frame_controller
             .as_mut()
-            .and_then(|c| c.begin_measurement())
-        {
+            .and_then(|c| c.begin_measurement());
+        #[cfg(all(xrg_experiment, xrg_live))]
+        self.begin_effect_feedback(frame_trial.is_some());
+        #[cfg(not(all(xrg_experiment, xrg_live)))]
+        self.begin_effect_feedback(false);
+        #[cfg(all(xrg_experiment, xrg_live))]
+        if let Some(tx) = frame_trial {
             self.viewport_gpu_timing.measure(tx);
         }
         #[cfg(not(target_arch = "wasm32"))]

@@ -2179,6 +2179,9 @@ fn benchmark_adaptive_scene() -> Result<()> {
             .postprocess
             .effects
             .benchmark_adaptation(i == 1 || baseline.is_some());
+        if i == 0 && baseline.is_some() && std::env::var_os("XRACK_RDG_PREVIOUS").is_some() {
+            engine.scene3d.postprocess.effects.reference_selection();
+        }
     }
     let mut window = scene(2048, false);
     let mut hud = Node::new("Rectangle", None);
@@ -2271,6 +2274,42 @@ fn benchmark_adaptive_scene() -> Result<()> {
                 );
                 drop(image);
             }
+        }
+        for (i, engine) in engines.iter().enumerate() {
+            for entry in engine
+                .effect_feedback()
+                .iter()
+                .filter(|e| e.size == [width, height])
+            {
+                println!(
+                    "feedback,{width},{i},{},{},{},{},{},{},{},{},{},{},{},{}",
+                    entry.program,
+                    entry.settled,
+                    entry.restored,
+                    entry.kernel_ns.unwrap_or_default(),
+                    entry.frame_ns.unwrap_or_default(),
+                    entry.accepted,
+                    entry.rejected,
+                    entry.switches,
+                    entry.vetoes,
+                    entry.retests,
+                    entry.deferred,
+                    entry.warming
+                );
+            }
+        }
+        crate::scene3d::xrs_profile::drain();
+        if width == 3840
+            && let Some(dir) = std::env::var_os("XRACK_FEEDBACK_REPORT")
+        {
+            let (_, mut report) = crate::rdg::capture(|| ());
+            report.attach_feedback(&engines[1]);
+            let path = std::path::PathBuf::from(dir);
+            std::fs::write(
+                path.join("feedback.json"),
+                serde_json::to_vec_pretty(&report.json())?,
+            )?;
+            std::fs::write(path.join("feedback.html"), report.html())?;
         }
         let a = engines[0]
             .snapshot(&windows[0], width, height, 1., &input)?

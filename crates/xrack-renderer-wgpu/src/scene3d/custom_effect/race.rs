@@ -1,0 +1,384 @@
+//! A single incumbent competes with one equivalent program at a time.
+//! Policy inputs are GPU timestamps. Submission latency is not GPU time.
+const PAIRS: usize = 6;
+const SAMPLES: usize = 2 + 2 * PAIRS;
+const PROBE_INTERVAL: u16 = 16;
+const HOLD: u16 = 240;
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Sample {
+    pub kernel: u64,
+    pub frame: u64,
+    pub shape: u64,
+}
+impl Sample {
+    pub fn valid(self) -> bool {
+        (1..=1_000_000_000).contains(&self.kernel)
+            && self.frame <= 1_000_000_000
+            && (self.frame == 0 && self.shape == 0 || self.frame >= self.kernel)
+    }
+    fn same_scene(self, b: Self) -> bool {
+        self.shape == b.shape && (self.frame == 0) == (b.frame == 0)
+    }
+    fn drifted_from(self, old: Self) -> bool {
+        if !self.same_scene(old) {
+            return true;
+        }
+        if (old.kernel * 65..=old.kernel * 135).contains(&(self.kernel * 100)) {
+            return false;
+        }
+        if old.frame == 0 {
+            return true;
+        }
+        // A different GPU clock or competing work can stretch the entire
+        // frame. Require a material change in this kernel's share as well.
+        // Compare ratios by cross multiplication, with room for ns squared.
+        let current = u128::from(self.kernel) * u128::from(old.frame);
+        let reference = u128::from(old.kernel) * u128::from(self.frame);
+        current.abs_diff(reference) * 100 >= reference * 18
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Outcome {
+    Sampling,
+    Changed,
+    Held,
+    FrameVeto,
+    Stable,
+    Invalid,
+    Drift,
+    Backoff,
+}
+pub(super) struct Race {
+    eligible: u8,
+    remaining: u8,
+    challenger: usize,
+    pub incumbent: usize,
+    pub baseline: Option<Sample>,
+    cursor: usize,
+    samples: [[Sample; PAIRS]; 2],
+    hold: u16,
+    stale: u8,
+    failed: u8,
+    pub changes: u32,
+    pub vetoes: u32,
+    pub retests: u32,
+    pub valid: u32,
+    pub invalid: u32,
+}
+impl Race {
+    pub fn new(eligible: u8, seed: usize) -> Self {
+        let mut race = Self {
+            eligible,
+            remaining: 0,
+            challenger: seed,
+            incumbent: seed,
+            baseline: None,
+            cursor: 0,
+            samples: [[Sample::default(); PAIRS]; 2],
+            hold: 0,
+            stale: 0,
+            failed: 0,
+            changes: 0,
+            vetoes: 0,
+            retests: 0,
+            valid: 0,
+            invalid: 0,
+        };
+        race.restart();
+        race
+    }
+    pub fn restore(&mut self, choice: usize, sample: Sample) -> bool {
+        if choice >= 3 || self.eligible & (1 << choice) == 0 || !sample.valid() {
+            return false;
+        }
+        self.incumbent = choice;
+        self.baseline = Some(sample);
+        self.remaining = 0;
+        self.hold = HOLD;
+        self.cursor = 0;
+        true
+    }
+    fn restart(&mut self) {
+        self.remaining = self.eligible & !(1 << self.incumbent);
+        self.stale = 0;
+        self.failed = 0;
+        self.advance();
+    }
+    fn advance(&mut self) {
+        self.cursor = 0;
+        self.challenger = if self.remaining == 0 {
+            self.incumbent
+        } else {
+            self.remaining.trailing_zeros() as usize
+        };
+        self.hold = if self.remaining == 0 { HOLD } else { 0 };
+    }
+    pub fn reject(&mut self, choice: usize) {
+        self.eligible &= !(1 << choice);
+        if self.eligible == 0 {
+            self.remaining = 0;
+            self.hold = HOLD;
+            return;
+        }
+        if self.incumbent == choice {
+            self.incumbent = self.eligible.trailing_zeros() as usize;
+            self.baseline = None;
+        }
+        self.restart();
+    }
+    pub fn settled(&self) -> bool {
+        self.remaining == 0
+    }
+    fn arm(&self) -> usize {
+        if self.cursor < 2 {
+            self.cursor
+        } else {
+            let i = self.cursor - 2;
+            (i ^ (i / 2)) & 1
+        }
+    }
+    /// Called only when the preceding ticket is resolved. One draw per
+    /// 16 checks monitors drift without timing every stable frame.
+    pub fn next(&mut self) -> Option<usize> {
+        if self.eligible.count_ones() < 2 {
+            return None;
+        }
+        if self.settled() {
+            if self.hold == 0 {
+                self.retests += 1;
+                self.restart();
+            } else {
+                self.hold -= 1;
+                // Once a sample departs from the profile, take the next
+                // confirmation promptly instead of waiting another interval.
+                return (self.baseline.is_some()
+                    && (self.stale != 0 || self.hold % PROBE_INTERVAL == PROBE_INTERVAL - 1))
+                    .then_some(self.incumbent);
+            }
+        }
+        Some(if self.arm() == 0 {
+            self.incumbent
+        } else {
+            self.challenger
+        })
+    }
+    pub fn invalid_sample(&mut self) -> Outcome {
+        self.invalid += 1;
+        self.failed += 1;
+        if self.failed >= 4 {
+            self.remaining = 0;
+            self.advance();
+            self.hold = 64;
+            self.failed = 0;
+            return Outcome::Backoff;
+        }
+        Outcome::Invalid
+    }
+    pub fn accept(&mut self, sample: Sample) -> Outcome {
+        if !sample.valid() {
+            return self.invalid_sample();
+        }
+        if self.settled() {
+            self.valid += 1;
+            self.failed = 0;
+            if let Some(old) = self.baseline {
+                if sample.drifted_from(old) {
+                    self.stale += 1;
+                } else {
+                    self.stale = 0;
+                }
+                if self.stale >= 3 {
+                    self.retests += 1;
+                    self.restart();
+                    return Outcome::Drift;
+                }
+            }
+            return Outcome::Stable;
+        }
+        // Discard the first use of each pipeline, then collect interleaved
+        // pairs. Reject a different viewport pass signature mid-experiment.
+        if self.cursor > 2 && !self.samples[0][0].same_scene(sample) {
+            self.cursor = 2;
+            return self.invalid_sample();
+        }
+        self.valid += 1;
+        if self.cursor >= 2 {
+            let arm = self.arm();
+            self.samples[arm][(self.cursor - 2) / 2] = sample;
+        }
+        self.cursor += 1;
+        if self.cursor < SAMPLES {
+            return Outcome::Sampling;
+        }
+        self.failed = 0;
+        let median = |row: [Sample; PAIRS]| {
+            let middle = |mut v: [u64; PAIRS]| {
+                v.sort_unstable();
+                (v[2] + v[3]) / 2
+            };
+            Sample {
+                kernel: middle(row.map(|v| v.kernel)),
+                frame: middle(row.map(|v| v.frame)),
+                shape: row[0].shape,
+            }
+        };
+        let [prior, other] = self.samples.map(median);
+        let wins = self.samples[0]
+            .iter()
+            .zip(&self.samples[1])
+            .filter(|(a, b)| b.kernel < a.kernel)
+            .count();
+        let mut choice = Outcome::Held;
+        let mut winner = prior;
+        let frame_wins = self.samples[0]
+            .iter()
+            .zip(&self.samples[1])
+            .filter(|(a, b)| b.frame < a.frame)
+            .count();
+        // Some programs change GPU overlap. Permit a strong frame win with
+        // a neutral local duration, but never promote a local regression.
+        let frame_better = prior.frame != 0
+            && frame_wins >= 5
+            && other.frame * 100 <= prior.frame * 95
+            && other.kernel <= prior.kernel;
+        if (wins >= 5 && other.kernel * 100 <= prior.kernel * 95) || frame_better {
+            // A local win cannot justify a repeatable whole-frame loss.
+            let slower = self.samples[0]
+                .iter()
+                .zip(&self.samples[1])
+                .filter(|(a, b)| b.frame > a.frame)
+                .count();
+            if prior.frame != 0
+                && slower >= 4
+                && other.frame > prior.frame + 2000.max(prior.frame * 3 / 100)
+            {
+                self.vetoes += 1;
+                choice = Outcome::FrameVeto;
+            } else {
+                self.incumbent = self.challenger;
+                winner = other;
+                self.changes += 1;
+                choice = Outcome::Changed;
+            }
+        }
+        self.baseline = Some(winner);
+        self.remaining &= !(1 << self.challenger);
+        self.advance();
+        choice
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn sample(kernel: u64, frame: u64) -> Sample {
+        Sample {
+            kernel,
+            frame,
+            shape: 77,
+        }
+    }
+    fn round(r: &mut Race, times: [Sample; 3]) -> Outcome {
+        let mut last = Outcome::Invalid;
+        for _ in 0..SAMPLES {
+            let index = r.next().unwrap();
+            last = r.accept(times[index]);
+        }
+        last
+    }
+    #[test]
+    fn render_feature_feedback_frame_regression_vetoes_local_win() {
+        let mut r = Race::new(7, 0);
+        let times = [
+            sample(18000, 90000),
+            sample(12000, 106000),
+            sample(13000, 80000),
+        ];
+        assert_eq!(round(&mut r, times), Outcome::FrameVeto);
+        assert_eq!(r.incumbent, 0);
+        assert_eq!(round(&mut r, times), Outcome::Changed);
+        assert!(r.settled());
+        assert_eq!((r.incumbent, r.vetoes, r.changes), (2, 1, 1));
+    }
+    #[test]
+    fn render_feature_feedback_preference_recovers_after_drift() {
+        let mut r = Race::new(7, 0);
+        assert!(r.restore(2, sample(20000, 100000)));
+        for i in 0..3 {
+            if let Some(k) = r.next() {
+                assert_eq!(k, 2);
+                let decision = r.accept(sample(35000, 115000));
+                if i == 2 {
+                    assert_eq!(decision, Outcome::Drift);
+                }
+            }
+        }
+        assert_eq!(r.retests, 1);
+        let costs = [
+            sample(14000, 90000),
+            sample(23000, 100000),
+            sample(35000, 115000),
+        ];
+        round(&mut r, costs);
+        round(&mut r, costs);
+        assert_eq!(r.incumbent, 0);
+        assert_eq!(r.baseline, Some(costs[0]));
+    }
+    #[test]
+    fn render_feature_feedback_frame_improvement_can_break_a_kernel_tie() {
+        let mut r = Race::new(3, 0);
+        assert_eq!(
+            round(
+                &mut r,
+                [
+                    sample(20000, 99000),
+                    sample(20000, 87000),
+                    Sample::default()
+                ]
+            ),
+            Outcome::Changed
+        );
+        assert_eq!(r.incumbent, 1);
+        // A single scheduling spike is insufficient to reopen the decision.
+        assert_eq!(r.next(), Some(1));
+        r.accept(sample(36000, 116000));
+        assert_eq!(r.next(), Some(1));
+        r.accept(sample(20000, 87000));
+        assert_eq!(r.next(), None);
+        assert_eq!(r.retests, 0);
+    }
+    #[test]
+    fn render_feature_feedback_ignores_common_clock_changes() {
+        let base = sample(360_000, 540_000);
+        assert!(!sample(980_000, 1_350_000).drifted_from(base));
+        assert!(!sample(120_000, 180_000).drifted_from(base));
+        assert!(sample(980_000, 1_050_000).drifted_from(base));
+        assert!(sample(140_000, 500_000).drifted_from(base));
+        assert!(Sample { shape: 13, ..base }.drifted_from(base));
+        assert!(!sample(900_000_000, 1_000_000_000).drifted_from(sample(450_000_000, 500_000_000)));
+    }
+    #[test]
+    fn render_feature_feedback_stale_invalid_and_missing_samples() {
+        let mut r = Race::new(3, 0);
+        assert!(!r.restore(2, sample(8000, 90000)));
+        assert!(!r.restore(1, sample(0, 0)));
+        for _ in 0..3 {
+            r.accept(sample(10000, 40000));
+        }
+        let mismatch = Sample {
+            shape: 79,
+            ..sample(7000, 30000)
+        };
+        assert_eq!(r.accept(mismatch), Outcome::Invalid);
+        assert_eq!(r.cursor, 2);
+        for _ in 0..2 {
+            r.invalid_sample();
+        }
+        assert_eq!(r.invalid_sample(), Outcome::Backoff);
+        assert!(r.baseline.is_none());
+        assert!(r.next().is_none());
+        r.reject(0);
+        assert_eq!(r.incumbent, 1);
+        assert!(r.next().is_none());
+    }
+}

@@ -55,6 +55,48 @@ fn compile(device: &wgpu::Device, requests: &[Request]) -> ResultSet {
 }
 
 impl Effects {
+    fn enqueue_programs(
+        &mut self,
+        device: &wgpu::Device,
+        requests: Vec<Request>,
+    ) -> Result<(), String> {
+        let requests: Arc<[Request]> = requests.into();
+        let work = requests.clone();
+        let device = device.clone();
+        let (tx, result) = mpsc::sync_channel(1);
+        worker()
+            .ok_or("no effect compiler thread")?
+            .try_send(Box::new(move || {
+                let _ = tx.try_send(compile(&device, &work));
+            }))
+            .map_err(|_| "effect prewarm queue busy")?;
+        self.warming.push(Job { requests, result });
+        Ok(())
+    }
+    // Never put a challenger's first pipeline build on the recording thread.
+    // The incumbent can keep drawing while this job is in flight.
+    pub(super) fn prepare_challenger(&mut self, d: &wgpu::Device, run: &CompiledRun) -> bool {
+        let kind = if run.group.is_some() {
+            if self.kernels.iter().any(|p| p.source == run.wgsl) {
+                return false;
+            }
+            Kind::Compute
+        } else {
+            if self
+                .pipelines
+                .iter()
+                .any(|p| matches_draw(p, &run.wgsl, true))
+            {
+                return false;
+            }
+            Kind::Raster
+        };
+        if !self.warming.iter().any(|j| j.contains(&run.wgsl)) {
+            let _ = self.enqueue_programs(d, vec![(run.wgsl.clone(), kind)]);
+        }
+        true
+    }
+
     pub(super) fn collect_warm(&mut self) {
         self.warming.retain(|j| {
             let (draw, compute) = match j.result.try_recv() {
@@ -121,6 +163,7 @@ impl crate::Renderer {
         };
         let fx = &mut self.scene3d.postprocess.effects;
         fx.collect_warm();
+        fx.trials.open(&self.device);
         let mut requests = Vec::new();
         let mut add = |s: &Arc<str>, kind: Kind| {
             let ready = if kind == Kind::Compute {
@@ -143,7 +186,7 @@ impl crate::Renderer {
             && program.metal == (self.device.adapter_info().backend == wgpu::Backend::Metal)
         {
             for run in program.runs.iter().filter(|r| r.matches(chain)) {
-                for variant in std::iter::once(run).chain(run.alternate.as_deref()) {
+                for variant in run.variants().into_iter().flatten() {
                     add(
                         &variant.wgsl,
                         if variant.group.is_some() {
@@ -167,17 +210,7 @@ impl crate::Renderer {
         if count == 0 {
             return Ok(0);
         }
-        let requests: Arc<[Request]> = requests.into();
-        let work = requests.clone();
-        let device = self.device.clone();
-        let (tx, result) = mpsc::sync_channel(1);
-        worker()
-            .ok_or("no effect compiler thread")?
-            .try_send(Box::new(move || {
-                let _ = tx.try_send(compile(&device, &work));
-            }))
-            .map_err(|_| "effect prewarm queue busy")?;
-        fx.warming.push(Job { requests, result });
+        fx.enqueue_programs(&self.device, requests)?;
         Ok(count)
     }
     /// Publish completed work and return the number of batches still in flight.

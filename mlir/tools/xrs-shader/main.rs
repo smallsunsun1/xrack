@@ -160,7 +160,7 @@ fn main() -> Result<(), String> {
                 lanes: args.lanes,
                 bytes: args.shared_bytes,
             };
-            let build = |path| -> Result<_, String> {
+            let build = |path, limits| -> Result<_, String> {
                 let program =
                     naga_ir::compile_neighborhood(parts, limits, path, args.metal, false)?;
                 let name = if path == NeighborhoodPath::Raster {
@@ -174,17 +174,46 @@ fn main() -> Result<(), String> {
                 }))
             };
             match args.engine {
-                Some(Engine::Raster) => build(NeighborhoodPath::Raster),
-                Some(Engine::Compute) => build(NeighborhoodPath::Compute),
+                Some(Engine::Raster) => build(NeighborhoodPath::Raster, limits),
+                Some(Engine::Compute) => build(NeighborhoodPath::Compute, limits),
                 None => {
-                    let raster = build(NeighborhoodPath::Raster);
-                    let tile = build(NeighborhoodPath::Compute);
+                    let raster = build(NeighborhoodPath::Raster, limits);
+                    let tile = build(NeighborhoodPath::Compute, limits);
+                    // A smaller cooperative tile trades extra halo reads for
+                    // lower workgroup storage. Re-run the same XRS proof.
+                    let compact = if limits.lanes > 128 && tile.is_ok() {
+                        build(
+                            NeighborhoodPath::Compute,
+                            TileLimit {
+                                lanes: 128,
+                                ..limits
+                            },
+                        )
+                        .ok()
+                        .filter(|p| {
+                            tile.as_ref().is_ok_and(|v| {
+                                v["wgsl"] != p["wgsl"]
+                                    && v["shared"].as_u64() > p["shared"].as_u64()
+                            })
+                        })
+                    } else {
+                        None
+                    };
                     match (raster, tile) {
                         (Ok(mut draw), Ok(dispatch)) => {
                             draw["alternate"] = dispatch;
+                            if let Some(p) = compact {
+                                draw["compact"] = p;
+                            }
                             Ok(draw)
                         }
-                        (Ok(p), _) | (_, Ok(p)) => Ok(p),
+                        (Ok(p), _) => Ok(p),
+                        (_, Ok(mut p)) => {
+                            if let Some(candidate) = compact {
+                                p["compact"] = candidate;
+                            }
+                            Ok(p)
+                        }
                         (Err(a), Err(b)) => Err(format!("{a} / {b}")),
                     }
                 }

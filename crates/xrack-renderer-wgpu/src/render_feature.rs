@@ -177,6 +177,8 @@ pub(crate) struct CompiledRun {
     pub wgsl: Arc<str>,
     pub group: Option<[u32; 2]>,
     pub alternate: Option<Box<CompiledRun>>,
+    pub compact: Option<Box<CompiledRun>>,
+    pub fingerprint: u64,
     pub shared: u32,
     pub replay: usize,
     unit_strength: bool,
@@ -184,6 +186,14 @@ pub(crate) struct CompiledRun {
 }
 
 impl CompiledRun {
+    pub(crate) fn variants(&self) -> [Option<&Self>; 3] {
+        [
+            Some(self),
+            self.alternate.as_deref(),
+            self.compact.as_deref(),
+        ]
+    }
+
     pub(crate) fn matches(&self, chain: &Chain) -> bool {
         self.guards
             .iter()
@@ -386,9 +396,25 @@ impl RenderFeature {
         {
             return Err("invalid compiled effect entry points".into());
         }
+        let mut shared = 0u32;
         let mut bindings = 0u32;
         let mut used = 0;
         for (id, var) in module.global_variables.iter() {
+            if var.space == wgpu::naga::AddressSpace::WorkGroup {
+                // XRS emits only fixed arrays of vec4<f32> for shared tiles.
+                // Derive the budget from the validated module itself.
+                let TypeInner::Array {
+                    size: wgpu::naga::ArraySize::Constant(n),
+                    stride: 16,
+                    ..
+                } = module.types[var.ty].inner
+                else {
+                    return Err("invalid workgroup storage in offline effect".into());
+                };
+                shared = shared
+                    .checked_add(n.get().checked_mul(16).ok_or("tile size overflow")?)
+                    .ok_or("tile allocation overflow")?;
+            }
             let Some(binding) = &var.binding else {
                 continue;
             };
@@ -453,9 +479,14 @@ impl RenderFeature {
         } else {
             None
         };
+        use std::hash::{Hash, Hasher};
+        let mut digest = std::hash::DefaultHasher::new();
+        source.hash(&mut digest);
         Ok(CompiledRun {
             alternate: None,
-            shared: 0,
+            compact: None,
+            fingerprint: digest.finish(),
+            shared,
             replay: 0,
             guards: Vec::new(),
             unit_strength: false,
@@ -510,25 +541,41 @@ impl RenderFeature {
                         .map(|v| v.as_bool().ok_or("invalid strength guard"))
                         .transpose()?
                         .unwrap_or(false);
-                    if let Some(alt) = run.get("alternate") {
-                        if compute || alt["engine"] != "compute" {
+                    let tile = |alt: &serde_json::Value| -> Result<Box<CompiledRun>, String> {
+                        if alt["engine"] != "compute" {
                             return Err("invalid alternate engine".into());
                         }
-                        let mut tile = Self::compiled_run(
+                        let mut variant = Self::compiled_run(
                             alt["wgsl"].as_str().ok_or("missing compute variant")?,
                             first,
                             count,
                             true,
                         )?;
-                        tile.shared = alt["shared"]
+                        if alt["shared"].as_u64() != Some(u64::from(variant.shared)) {
+                            return Err("inconsistent tile allocation".into());
+                        }
+                        variant.replay = alt["replay"]
                             .as_u64()
-                            .and_then(|v| u32::try_from(v).ok())
-                            .ok_or("invalid tile storage")?;
-                        tile.replay = alt["replay"]
-                            .as_u64()
-                            .and_then(|v| usize::try_from(v).ok())
+                            .and_then(|x| usize::try_from(x).ok())
                             .ok_or("invalid replay estimate")?;
-                        compiled.alternate = Some(Box::new(tile));
+                        Ok(Box::new(variant))
+                    };
+                    if let Some(alt) = run.get("alternate") {
+                        if compute {
+                            return Err("unexpected second primary compute program".into());
+                        }
+                        compiled.alternate = Some(tile(alt)?);
+                    }
+                    if let Some(small) = run.get("compact") {
+                        let small = tile(small)?;
+                        let large = compiled.alternate.as_deref().unwrap_or(&compiled);
+                        if large.group.is_none()
+                            || large.group == small.group
+                            || small.shared >= large.shared
+                        {
+                            return Err("compact kernel must use a smaller shared tile".into());
+                        }
+                        compiled.compact = Some(small);
                     }
                     let guards: Vec<Option<[f32; 2]>> =
                         serde_json::from_value(run["xy"].clone()).map_err(|e| e.to_string())?;
@@ -1112,6 +1159,16 @@ mod tests {
             if name == "dual" {
                 assert_eq!(raw["runs"][0]["alternate"]["engine"], "compute");
                 assert_eq!(raw["runs"][0]["unit_strength"], true);
+                let alt = &raw["runs"][0]["alternate"];
+                let small = &raw["runs"][0]["compact"];
+                assert_eq!(small["engine"], "compute");
+                assert!(small["shared"].as_u64().unwrap() < alt["shared"].as_u64().unwrap());
+                let mut invalid_size = raw.clone();
+                invalid_size["runs"][0]["compact"]["shared"] = 0.into();
+                assert!(
+                    RenderFeature::from_compiled_effects(&invalid_size.to_string(), &parameters)
+                        .is_err()
+                );
                 let run = &candidate.compiled().unwrap().runs[0];
                 let mut altered = candidate.image_chain().unwrap().passes().to_vec();
                 altered[1].strength = 0.5;

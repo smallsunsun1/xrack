@@ -173,7 +173,6 @@ _XRG_DATA = [
 _COMPILER_SRCS = [
     "src/scene3d/bloom/tiles/**",
     "src/scene3d/xrs_compile.rs",
-    "src/scene3d/xrs_profile.rs",
     "src/scene3d/xrg_view.rs",
     "src/scene3d/xrg_frame.rs",
     "src/scene3d/occlusion/windows/**",
