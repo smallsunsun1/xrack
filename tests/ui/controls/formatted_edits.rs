@@ -473,8 +473,7 @@ fn numbers(p: &mut Pair, n: i64) {
 fn structured_lists_are_typed_and_number_selected_paragraphs_without_changing_bytes() {
     use xrack_runtime::ListMarker;
     let mut p = make();
-    let source =
-        StyledText::from_html_with_lists("<ol start='4'><li>Red</li><li>Blue</li></ol>").unwrap();
+    let source = StyledText::from_html("<ol start='4'><li>Red</li><li>Blue</li></ol>").unwrap();
     p.assert_property("ordered", Demo::get_ordered, source.clone());
     p.set("note", source.clone(), |ui| ui.set_note(source.clone()));
     select(&mut p, 4, 8);
@@ -522,7 +521,7 @@ fn structured_lists_are_typed_and_number_selected_paragraphs_without_changing_by
 fn structured_lists_keep_checks_independent_and_reset_new_tasks_on_enter() {
     use xrack_runtime::ListMarker;
     let mut p = make();
-    let source = StyledText::from_markdown_with_lists("- [ ] todo\n- [x] done").unwrap();
+    let source = StyledText::from_markdown("- [ ] todo\n- [x] done").unwrap();
     p.assert_property("tasks", Demo::get_tasks, source.clone());
     let plain = StyledText::from_plain_text(source.text());
     p.set("note", plain.clone(), |ui| ui.set_note(plain.clone()));

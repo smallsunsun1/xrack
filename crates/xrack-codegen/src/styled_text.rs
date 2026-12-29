@@ -58,10 +58,7 @@ pub(crate) fn declaration(name: &Ident, text: &StyledText, shared: &TokenStream)
             ::xrack_runtime::StyledLink { start: #start, end: #end, href: ::std::borrow::Cow::Borrowed(#href) }
         }
     });
-    let init = if text.paragraphs().is_empty() {
-        quote!(::xrack_runtime::StyledText::from_compiled_parts(#plain, &[#(#runs),*], LINKS))
-    } else {
-        let paragraphs=text.paragraphs().iter().map(|p|{
+    let paragraphs=text.paragraphs().iter().map(|p|{
             let start=p.start;
             let end=p.end;
             let alignment=p.style.alignment.map_or_else(||quote!(::core::option::Option::None),|value|{
@@ -102,12 +99,10 @@ pub(crate) fn declaration(name: &Ident, text: &StyledText, shared: &TokenStream)
                 space_after: ::xrack_runtime::ParagraphSpace::from_units(#after)
             }})
         });
-        quote!(::xrack_runtime::StyledText::from_compiled_document(#plain,&[#(#runs),*],LINKS,&[#(#paragraphs),*]))
-    };
     quote! {
         #shared static #name: ::xrack_runtime::StyledText = {
             static LINKS: &[::xrack_runtime::StyledLink] = &[#(#links),*];
-            #init
+            ::xrack_runtime::StyledText::from_compiled(#plain, &[#(#runs),*], LINKS, &[#(#paragraphs),*])
         };
     }
 }

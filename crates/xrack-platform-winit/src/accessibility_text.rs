@@ -929,7 +929,7 @@ mod tests {
 
     #[test]
     fn structured_lists_expose_level_and_task_semantics_without_extra_offsets() {
-        let rich = StyledText::from_html_with_lists(
+        let rich = StyledText::from_html(
             "<ol start='8'><li>one<ul><li class='checked'>two</li></ul></li><li>three</li></ol>",
         )
         .unwrap();

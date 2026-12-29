@@ -192,12 +192,6 @@ pub(super) fn string_function(
         (FromHtml, [Value::String(text)]) => Ok(Value::StyledText(
             xrack_runtime::StyledText::html_or_plain(text),
         )),
-        (FromMarkdownWithLists, [Value::String(text)]) => Ok(Value::StyledText(
-            xrack_runtime::StyledText::markdown_lists_or_plain(text),
-        )),
-        (FromHtmlWithLists, [Value::String(text)]) => Ok(Value::StyledText(
-            xrack_runtime::StyledText::html_lists_or_plain(text),
-        )),
         (PlainText, [Value::StyledText(value)]) => Ok(Value::String(value.text().to_owned())),
         (ToHtml, [Value::StyledText(value)]) => Ok(Value::String(value.to_html())),
         (Trim, [Value::String(text)]) => Ok(Value::String(text.trim().to_owned())),

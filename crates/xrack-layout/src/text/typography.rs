@@ -428,7 +428,7 @@ mod tests {
     #[test]
     fn paragraph_direction_reorders_whole_clusters_links_and_list_gutters() {
         use xrack_runtime::{LayoutDirection::*, Length, ParagraphFormat};
-        let natural = StyledText::from_html_with_lists(
+        let natural = StyledText::from_html(
             r##"<ul><li><a href="#latin">AX</a> 12 <a href="#rtl">شرق</a></li></ul>"##,
         )
         .unwrap();
@@ -562,7 +562,7 @@ mod tests {
     #[test]
     fn structured_lists_markers_have_no_caret_slots_and_repeat_only_on_hard_breaks() {
         use xrack_runtime::{Length, ListMarker};
-        let value = StyledText::from_html_with_lists(
+        let value = StyledText::from_html(
             "<ol start='9'><li>abc def ghi jkl</li><li>ab</li><li>مرحبا</li></ol>",
         )
         .unwrap();

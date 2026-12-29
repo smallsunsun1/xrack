@@ -190,12 +190,6 @@ impl<'a> Generator<'a> {
             StringFunction::FromHtml => {
                 quote!(::xrack_runtime::StyledText::html_or_plain((#a).as_ref()))
             }
-            StringFunction::FromMarkdownWithLists => {
-                quote!(::xrack_runtime::StyledText::markdown_lists_or_plain((#a).as_ref()))
-            }
-            StringFunction::FromHtmlWithLists => {
-                quote!(::xrack_runtime::StyledText::html_lists_or_plain((#a).as_ref()))
-            }
             StringFunction::PlainText => quote!((#a).text().to_owned()),
             StringFunction::ToHtml => quote!((#a).to_html()),
             StringFunction::Trim => quote!((#a).as_ref().trim().to_owned()),

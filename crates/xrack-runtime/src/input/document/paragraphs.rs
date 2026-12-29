@@ -273,19 +273,6 @@ impl StyledText {
         Ok(self.with_paragraphs(entries)?)
     }
 
-    pub(super) fn single_paragraph(&self, style: ParagraphStyle) -> Result<Self, DocumentError> {
-        let paragraphs = if style == ParagraphStyle::default() {
-            Vec::new()
-        } else {
-            vec![StyledParagraph {
-                start: 0,
-                end: self.text().len(),
-                style,
-            }]
-        };
-        Ok(self.with_block_paragraphs(paragraphs)?)
-    }
-
     /// Resolve heading defaults only at layout time. Clearing a heading
     /// recovers the exact explicit sizes and marks from the authored runs.
     #[doc(hidden)]
@@ -449,7 +436,7 @@ impl RichDocument {
                 let style = old.changed(action);
                 action = action.following();
                 if old != style {
-                    *text = text.single_paragraph(style)?;
+                    *text = text.with_block_style(style)?;
                     changed = true;
                 }
             }

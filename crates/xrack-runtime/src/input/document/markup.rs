@@ -4,7 +4,7 @@
 use super::super::styled_text::Markdown;
 use super::{DocumentBlockKind, DocumentError, ImageAsset, RichDocument, StyledText, TextStyle};
 use html5gum::{StartTag, Token, Tokenizer};
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, Parser, Tag, TagEnd};
 use std::collections::HashMap;
 
 const DEPTH: usize = 128;
@@ -20,7 +20,7 @@ impl RichDocument {
         source: &str,
         resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
     ) -> Result<Self> {
-        Import::parse_markdown(source, false, false)?.finish(resolve)
+        Import::parse_markdown(source, false)?.finish(resolve)
     }
     /// Import an HTML document or fragment using the same block model and
     /// resource policy as Markdown. Unsupported markup fails explicitly.
@@ -35,15 +35,12 @@ impl RichDocument {
 }
 
 impl Import {
-    fn parse_markdown(source: &str, structured_lists: bool, inline: bool) -> Result<Self> {
+    fn parse_markdown(source: &str, inline: bool) -> Result<Self> {
         let mut importer = Import {
             inline,
             ..Default::default()
         };
-        importer.text.structured_lists = structured_lists;
-        let mut options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
-        options.set(Options::ENABLE_TASKLISTS, structured_lists);
-        let mut events = Parser::new_ext(source, options);
+        let mut events = Parser::new_ext(source, Markdown::options());
         while let Some(event) = events.next() {
             match event {
                 Event::Start(Tag::Image { dest_url, .. }) => {
@@ -109,7 +106,6 @@ impl StyledText {
             inline: true,
             ..Default::default()
         };
-        importer.text.structured_lists = true;
         importer.html(source)?;
         importer.finish_inline(resolve)
     }
@@ -118,32 +114,8 @@ impl StyledText {
         source: &str,
         resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
     ) -> Result<Self> {
-        Import::parse_markdown(source, true, true)?.finish_inline(resolve)
+        Import::parse_markdown(source, true)?.finish_inline(resolve)
     }
-    /// Preserve list membership and task state. Markers are layout data
-    /// and take up no editable bytes.
-    pub fn from_markdown_with_lists(source: &str) -> Result<Self> {
-        Import::parse_markdown(source, true, false)?
-            .finish(reject_image)?
-            .styled_text()
-    }
-
-    pub fn from_html_with_lists(source: &str) -> Result<Self> {
-        let mut importer = Import::default();
-        importer.text.structured_lists = true;
-        importer.html(source)?;
-        importer.finish(reject_image)?.styled_text()
-    }
-
-    #[doc(hidden)]
-    pub fn html_lists_or_plain(source: &str) -> Self {
-        Self::from_html_with_lists(source).unwrap_or_else(|_| Self::from_plain_text(source))
-    }
-    #[doc(hidden)]
-    pub fn markdown_lists_or_plain(source: &str) -> Self {
-        Self::from_markdown_with_lists(source).unwrap_or_else(|_| Self::from_plain_text(source))
-    }
-
     /// A binding may be evaluated while the user is still typing markup.
     /// Keep the entire input visible on error, with no partial annotations.
     pub fn html_or_plain(source: &str) -> Self {
@@ -251,7 +223,6 @@ impl Import {
             ..Default::default()
         };
         importer.text.paragraph = initial;
-        importer.text.structured_lists = true;
         importer.tokens(html, mode).ok()?;
         // A clipboard is a flat fragment. Avoid splitting a long link into
         // a separate copy of its destination for every line of text.
@@ -588,8 +559,7 @@ impl Import {
         {
             return;
         }
-        if self.text.structured_lists
-            && value.trim().is_empty()
+        if value.trim().is_empty()
             && self
                 .tags
                 .last()
@@ -641,13 +611,9 @@ impl Import {
                     name == "span"
                         || paragraph_element(name)
                         || matches!(name, "table" | "td" | "th")
-                        || self.text.structured_lists && matches!(name, "li" | "ul" | "ol")
+                        || matches!(name, "li" | "ul" | "ol")
                 }
-                "align" => {
-                    paragraph_element(name)
-                        || matches!(name, "td" | "th")
-                        || self.text.structured_lists && name == "li"
-                }
+                "align" => paragraph_element(name) || matches!(name, "td" | "th") || name == "li",
                 "border" | "cellpadding" | "cellspacing" if name == "table" => {
                     attr(&tag, key.as_bytes())?
                         .and_then(|s| s.parse::<u8>().ok())
@@ -775,13 +741,11 @@ impl Import {
                     None
                 };
                 self.text.push_event(Event::Start(Tag::List(start)))?;
-                if self.text.structured_lists {
-                    let list = paragraph_tag(&tag, paragraph)?;
-                    self.text.paragraph.direction = list.style.direction;
-                    self.text.paragraph.alignment = list.style.alignment;
-                    if let Some(depth) = list.list_depth {
-                        self.text.set_list_depth(depth);
-                    }
+                let list = paragraph_tag(&tag, paragraph)?;
+                self.text.paragraph.direction = list.style.direction;
+                self.text.paragraph.alignment = list.style.alignment;
+                if let Some(depth) = list.list_depth {
+                    self.text.set_list_depth(depth);
                 }
             }
             "li" => {
@@ -793,21 +757,19 @@ impl Import {
                     return Err(Markup("list item outside a list"));
                 }
                 self.text.push_event(Event::Start(Tag::Item))?;
-                if self.text.structured_lists {
-                    let inherited = crate::ParagraphStyle {
-                        direction: paragraph.direction,
-                        alignment: paragraph.alignment,
-                        ..self.text.paragraph
-                    };
-                    let block = paragraph_tag(&tag, inherited)?;
-                    preserve_spaces |= block.preserve;
-                    self.text.update_current_paragraph(block.style);
-                    if let Some(class) = attr(&tag, b"class")? {
-                        match class {
-                            "checked" => self.text.set_task(true)?,
-                            "unchecked" => self.text.set_task(false)?,
-                            _ => {}
-                        }
+                let inherited = crate::ParagraphStyle {
+                    direction: paragraph.direction,
+                    alignment: paragraph.alignment,
+                    ..self.text.paragraph
+                };
+                let block = paragraph_tag(&tag, inherited)?;
+                preserve_spaces |= block.preserve;
+                self.text.update_current_paragraph(block.style);
+                if let Some(class) = attr(&tag, b"class")? {
+                    match class {
+                        "checked" => self.text.set_task(true)?,
+                        "unchecked" => self.text.set_task(false)?,
+                        _ => {}
                     }
                 }
             }

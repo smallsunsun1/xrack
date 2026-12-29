@@ -1,7 +1,7 @@
 //! Formatting and splicing an editor's flat styled value. Document blocks
 //! and controls share the same grapheme affinity and range normalization.
 use super::{
-    DocumentError, DocumentMark, ParagraphBuilder, RichDocument, StyledRun, StyledText, TextStyle,
+    DocumentError, DocumentMark, ParagraphBuilder, StyledRun, StyledText, TextStyle,
     typing_attributes,
 };
 use std::ops::Range;
@@ -257,17 +257,5 @@ impl StyledText {
             add(at.max(run.start), run.end, run.style.clone());
         }
         Ok(self.with_edited_runs(result)?)
-    }
-
-    /// Compatibility path for hosts that send only a complete new string.
-    /// Interactive edits use the precise replacement range instead.
-    #[doc(hidden)]
-    pub fn with_plain_update(&self, text: &str) -> Result<Self, DocumentError> {
-        if self.text() == text {
-            return Ok(self.clone());
-        }
-        let mut doc = RichDocument::from_styled_text(self.clone())?;
-        doc.sync_text(text)?;
-        doc.styled_text()
     }
 }

@@ -2790,7 +2790,7 @@ operations!(StringFunction {
     ReplaceAll => "replace-all", Lowercase => "lowercase", Uppercase => "uppercase",
     Split => "split", Join => "join",
     FromMarkdown => "from-markdown", FromHtml => "from-html", PlainText => "plain-text",
-    FromMarkdownWithLists => "from-markdown-with-lists", FromHtmlWithLists=>"from-html-with-lists",
+
     InlineImage => "inline-image", TextWithAlternatives => "text-with-alternatives",
     Table => "table",
     ToHtml => "to-html",
@@ -2820,12 +2820,9 @@ impl StringFunction {
     pub const fn result(self) -> crate::ast::Type {
         use crate::ast::Type;
         match self {
-            Self::FromMarkdown
-            | Self::FromHtml
-            | Self::FromMarkdownWithLists
-            | Self::InlineImage
-            | Self::Table
-            | Self::FromHtmlWithLists => Type::StyledText,
+            Self::FromMarkdown | Self::FromHtml | Self::InlineImage | Self::Table => {
+                Type::StyledText
+            }
             Self::Trim
             | Self::ReplaceAll
             | Self::Lowercase
@@ -8578,18 +8575,6 @@ const STANDARD_FUNCTIONS: &[Function] = &[
         )],
         "string",
         "Replaces each inline image with its description for export. Editor offsets still refer to the original string.",
-    ),
-    string(
-        StringFunction::FromMarkdownWithLists,
-        &[TEXT],
-        "styled-text",
-        "Import Markdown with editable list items and task states. Markers do not occupy text offsets. Invalid input stays literal.",
-    ),
-    string(
-        StringFunction::FromHtmlWithLists,
-        &[TEXT],
-        "styled-text",
-        "Import the HTML subset with list structure and no external resources. Invalid input stays literal.",
     ),
     string(
         StringFunction::FromMarkdown,

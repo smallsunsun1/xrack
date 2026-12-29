@@ -1120,10 +1120,6 @@ impl RoutedEvent<'_> {
         }
         match self {
             Self::EditStyled(value) => Some((*value).clone()),
-            Self::Edit(text) => current
-                .with_plain_update(text)
-                .ok()
-                .filter(|value| value.text() == *text),
             _ => None,
         }
     }
@@ -1198,9 +1194,9 @@ impl RoutedEvent<'_> {
             Self::ResizeSplit(_) | Self::ResizeSplitSizes(_) => scene
                 .interactive_at_path(path)
                 .filter(|node| node.kind == ItemKind::SplitView),
-            Self::Edit(text) => scene
-                .interactive_at_path(path)
-                .filter(|node| node.accepts_editor_update(text)),
+            Self::Edit(text) => scene.interactive_at_path(path).filter(|node| {
+                node.editable_styled_text().is_none() && node.accepts_editor_update(text)
+            }),
             Self::EditStyled(value) => scene.interactive_at_path(path).filter(|node| {
                 !node.text_read_only()
                     && node.editable_styled_text().is_some_and(|old| {

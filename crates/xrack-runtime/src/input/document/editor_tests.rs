@@ -59,7 +59,9 @@ fn markdown_and_html_import_preserve_structure_links_emphasis_and_alt_text() {
     assert_eq!(b.runs()[0].style.color, Some(crate::Color(0x124abcff)));
     assert!(b.runs()[0].style.underline);
     let list = StyledText::from_html("<ol start=4><li>first</li><li>second</li></ol>").unwrap();
-    assert_eq!(list.text(), "4. first\n5. second");
+    assert_eq!(list.text(), "first\nsecond");
+    assert_eq!(list.list_marker_at(0), Some(ListMarker::Numbered(4)));
+    assert_eq!(list.list_marker_at(6), Some(ListMarker::Numbered(5)));
 }
 
 #[test]
@@ -1134,9 +1136,9 @@ fn paragraph_import_and_clipboard_recover_the_initial_block_only() {
 }
 
 #[test]
-fn structured_lists_keep_legacy_text_separate_and_preserve_nested_numbering() {
+fn structured_lists_preserve_nested_numbering_and_partial_copy() {
     let source = r##"<ol start="4"><li><b>Red</b><ul><li>北</li><li>👩‍💻</li></ul></li><li><a href="#go">Blue</a></li></ol>"##;
-    let doc = StyledText::from_html_with_lists(source).unwrap();
+    let doc = StyledText::from_html(source).unwrap();
     assert_eq!(doc.text(), "Red\n北\n👩‍💻\nBlue");
     let blue = doc.text().find("Blue").unwrap();
     assert_eq!(doc.list_marker_at(0), Some(ListMarker::Numbered(4)));
@@ -1145,11 +1147,7 @@ fn structured_lists_keep_legacy_text_separate_and_preserve_nested_numbering() {
     assert_eq!(doc.list_marker_at(blue), Some(ListMarker::Numbered(5)));
     assert_eq!(doc.links()[0].start, blue);
     let html = doc.to_html();
-    assert_eq!(
-        StyledText::from_html_with_lists(&html).unwrap(),
-        doc,
-        "{html}"
-    );
+    assert_eq!(StyledText::from_html(&html).unwrap(), doc, "{html}");
     assert_eq!(
         StyledText::from_clipboard_html(doc.text(), &html),
         Some(doc.clone())
@@ -1157,26 +1155,20 @@ fn structured_lists_keep_legacy_text_separate_and_preserve_nested_numbering() {
     let part = doc.html_fragment(blue..doc.text().len()).unwrap();
     let pasted = StyledText::from_clipboard_html("Blue", &part).unwrap();
     assert_eq!(pasted.list_marker_at(0), Some(ListMarker::Numbered(5)));
-    let old = StyledText::from_html("<ol start='4'><li>Red</li><li>Blue</li></ol>").unwrap();
-    assert_eq!(old.text(), "4. Red\n5. Blue");
-    assert_eq!(
-        StyledText::from_markdown("3. One\n4. Two").unwrap().text(),
-        "3. One\n4. Two"
-    );
+    let numbered = StyledText::from_markdown("3. One\n4. Two").unwrap();
+    assert_eq!(numbered.text(), "One\nTwo");
+    assert_eq!(numbered.list_marker_at(4), Some(ListMarker::Numbered(4)));
 }
 
 #[test]
 fn structured_lists_task_state_and_numbering_follow_splits_splices_and_history() {
-    let task = StyledText::from_markdown_with_lists("- [ ] todo\n- [x] done").unwrap();
+    let task = StyledText::from_markdown("- [ ] todo\n- [x] done").unwrap();
     assert_eq!(task.text(), "todo\ndone");
     assert_eq!(task.list_marker_at(0), Some(ListMarker::Task(false)));
     assert_eq!(task.list_marker_at(5), Some(ListMarker::Task(true)));
     let next = task.with_typed_text(9..9, "\nnew", None).unwrap();
     assert_eq!(next.list_marker_at(10), Some(ListMarker::Task(false)));
-    assert_eq!(
-        StyledText::from_html_with_lists(&next.to_html()).unwrap(),
-        next
-    );
+    assert_eq!(StyledText::from_html(&next.to_html()).unwrap(), next);
     let mut doc = RichDocument::from_styled_text(next.clone()).unwrap();
     doc.select_offsets(8, 5).unwrap();
     doc.format_paragraphs(ParagraphFormat::ToggleTask).unwrap();
@@ -1187,7 +1179,7 @@ fn structured_lists_task_state_and_numbering_follow_splits_splices_and_history()
     assert!(doc.undo());
     assert_eq!(doc.styled_text().unwrap(), next);
     assert_eq!(doc.selection_offsets().unwrap(), (8, 5));
-    let source = StyledText::from_markdown_with_lists("9. one\n10. two\n11. three").unwrap();
+    let source = StyledText::from_markdown("9. one\n10. two\n11. three").unwrap();
     assert_eq!(source.text(), "one\ntwo\nthree");
     let amended = source.with_typed_text(3..3, "\nmore", None).unwrap();
     assert_eq!(amended.list_marker_at(4), Some(ListMarker::Numbered(10)));
@@ -1210,9 +1202,7 @@ fn structured_lists_task_state_and_numbering_follow_splits_splices_and_history()
 
 #[test]
 fn structured_lists_keep_starts_across_clips_prepend_delete_and_restarts() {
-    let value =
-        StyledText::from_html_with_lists("<ol start='9'><li>A</li><li>B</li><li>C</li></ol>")
-            .unwrap();
+    let value = StyledText::from_html("<ol start='9'><li>A</li><li>B</li><li>C</li></ol>").unwrap();
     let part = value.clipped(2..5);
     assert_eq!(part.text(), "B\nC");
     assert_eq!(part.list_marker_at(0), Some(ListMarker::Numbered(10)));
@@ -1248,13 +1238,13 @@ fn structured_lists_keep_starts_across_clips_prepend_delete_and_restarts() {
         assert!(doc.undo());
         assert_eq!(doc.styled_text().unwrap(), value);
     }
-    let tasks = StyledText::from_markdown_with_lists("- [x] done")
+    let tasks = StyledText::from_markdown("- [x] done")
         .unwrap()
         .with_typed_text(0..0, "\n", None)
         .unwrap();
     assert_eq!(tasks.list_marker_at(0), Some(ListMarker::Task(false)));
     assert_eq!(tasks.list_marker_at(1), Some(ListMarker::Task(true)));
-    let reset = StyledText::from_html_with_lists(
+    let reset = StyledText::from_html(
         "<ol start='4'><li>A</li></ol><ol start='7'><li>B</li><li>C</li></ol>",
     )
     .unwrap();
@@ -1278,7 +1268,7 @@ fn structured_lists_import_validates_container_depth_and_external_attributes() {
         "<ol style='background:url(bad)'><li>x</li></ol>",
         "<ul><li onclick='alert(1)'>x</li></ul>",
     ] {
-        assert!(StyledText::from_html_with_lists(body).is_err(), "{body}");
+        assert!(StyledText::from_html(body).is_err(), "{body}");
         assert!(StyledText::from_clipboard_html("x", body).is_none());
     }
     let qt = r#"<html><body><ol start="4" style="margin-top:0px;-qt-list-indent:1;"><li><!--StartFragment-->Red</li>
@@ -1601,16 +1591,12 @@ fn formatted_link_at_the_caret_handles_complete_words_emoji_and_crlf() {
 #[test]
 fn paragraph_direction_uses_block_markup_and_survives_splits_paste_and_clear() {
     use crate::LayoutDirection::*;
-    let doc = StyledText::from_html_with_lists(
-        r#"<ol dir="rtl"><li>A</li><li style="direction:ltr">شرق</li></ol>"#,
-    )
-    .unwrap();
+    let doc =
+        StyledText::from_html(r#"<ol dir="rtl"><li>A</li><li style="direction:ltr">شرق</li></ol>"#)
+            .unwrap();
     assert_eq!(doc.paragraph_direction_at(0, LeftToRight), RightToLeft);
     assert_eq!(doc.paragraph_direction_at(2, RightToLeft), LeftToRight);
-    assert_eq!(
-        StyledText::from_html_with_lists(&doc.to_html()).unwrap(),
-        doc
-    );
+    assert_eq!(StyledText::from_html(&doc.to_html()).unwrap(), doc);
     let split = doc.with_typed_text(1..1, "\nB", None).unwrap();
     assert_eq!(split.paragraph_direction_at(2, LeftToRight), RightToLeft);
     assert_eq!(split.paragraph_direction_at(4, RightToLeft), LeftToRight);
@@ -1699,10 +1685,7 @@ fn rich_table_cells_round_trip_html_clipboard_and_markdown_in_row_order() {
         Some(crate::TextHorizontalAlignment::Right)
     );
     assert_eq!(StyledText::from_html(&table.to_html()).unwrap(), table);
-    assert_eq!(
-        StyledText::from_markdown_with_lists(markdown).unwrap(),
-        table
-    );
+    assert_eq!(StyledText::markdown_or_plain(markdown), table);
     let mut stream = crate::MarkdownStream::default();
     for text in [
         format!("Before\n\n{markdown}"),

@@ -11783,7 +11783,7 @@ fn markdown_literals_are_typed_in_mlir_and_compiled_to_static_style_ranges() {
     assert!(compiled.mlir.contains("\"xr.markdown\""));
     assert!(compiled.mlir.contains("!xr.styledtext"));
     let tokens = compiled.rust.to_string();
-    assert!(tokens.contains("StyledText :: from_compiled_parts (\"bold code\""));
+    assert!(tokens.contains("StyledText :: from_compiled (\"bold code\""));
     assert!(tokens.contains("bold : true"));
     assert!(tokens.contains("monospace : true"));
     let invalid = source.replace("StyledText {", "Label {");
@@ -13501,8 +13501,8 @@ fn text_view_accessible_label_requires_a_stable_text_target() {
 fn rich_table_creation_navigation_and_observation_require_valid_source_and_ir() {
     let source = r#"export component Plan inherits Window {
         in-out property <styled-text> note: @markdown("| A | B |\n|---|---|\n| 1 | 2 |");
-        out property <int> row <- editor.table-row;
-        out property <bool> header <- editor.table-header;
+        out property <int> active-row <- editor.table-row;
+        out property <bool> active-header <- editor.table-header;
         editor := TextArea {styled-content <-> root.note;}
         public function create() {
             editor.insert-formatted-text(Strings.table(3, 2));
@@ -13531,7 +13531,7 @@ fn rich_table_creation_navigation_and_observation_require_valid_source_and_ir() 
         ("table(3, 2)", "table(2)"),
         ("table(3, 2)", "table(2, 36px)"),
         ("insert-table-row()", "insert-table-row(2)"),
-        ("<int> row", "<bool> row"),
+        ("<int> active-row", "<bool> active-row"),
         ("styled-content <->", "styled-content <-"),
     ] {
         assert!(compile(&source.replace(key, replacement), "bad-table.xr").is_err());
@@ -13583,8 +13583,8 @@ fn structured_lists_commands_parsers_and_observations_are_typed_in_source_and_ml
         out property <string> item <- body.list-marker;
         out property <bool> done <- body.task-checked;
         out property <int> depth <- body.list-depth;
-        out property <styled-text> html <- Strings.from-html-with-lists(root.source);
-        out property <styled-text> markdown <- Strings.from-markdown-with-lists(root.source);
+        out property <styled-text> html <- Strings.from-html(root.source);
+        out property <styled-text> markdown <- Strings.from-markdown(root.source);
         public function apply(n:int) {
             body.set-numbered-list(n); body.set-task-list(); body.toggle-task();
             body.set-bulleted-list(); body.indent-list(); body.outdent-list(); body.clear-list();
@@ -13617,14 +13617,8 @@ fn structured_lists_commands_parsers_and_observations_are_typed_in_source_and_ml
             ("clear-list()", "clear-list(true)"),
             ("toggle-task()", "toggle-task(1)"),
             ("<string> item", "<int> item"),
-            (
-                "from-html-with-lists(root.source)",
-                "from-html-with-lists(42)",
-            ),
-            (
-                "from-markdown-with-lists(root.source)",
-                "from-markdown-with-lists()",
-            ),
+            ("from-html(root.source)", "from-html(42)"),
+            ("from-markdown(root.source)", "from-markdown()"),
         ] {
             assert!(
                 compile(&valid.replace(from, to), "invalid-outline.xr").is_err(),

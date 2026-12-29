@@ -563,7 +563,7 @@ export component RichPad inherits Window {
     }
 
     mounted => {
-        root.note = Strings.from-html-with-lists(@tr("pad-source"));
+        root.note = Strings.from-html(@tr("pad-source"));
         body.focus();
     }
 

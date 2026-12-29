@@ -1315,7 +1315,7 @@ fn structured_lists_marker_changes_repaint_a_gutter_outside_the_link_text() {
     let (mut retained, mut reference) = renderers();
     retained.set_retained_styled_text_enabled(true);
     reference.set_retained_styled_text_enabled(false);
-    let source=StyledText::from_html_with_lists(r##"<ul><li class="unchecked"><a href="#note"><span style="color:#d61f24">North</span></a></li></ul>"##).unwrap();
+    let source=StyledText::from_html(r##"<ul><li class="unchecked"><a href="#note"><span style="color:#d61f24">North</span></a></li></ul>"##).unwrap();
     let done = source
         .with_paragraph_format(0..0, ParagraphFormat::ToggleTask)
         .unwrap();

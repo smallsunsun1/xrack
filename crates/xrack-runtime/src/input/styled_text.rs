@@ -126,20 +126,7 @@ pub enum StyledTextError {
 
 impl StyledText {
     #[doc(hidden)]
-    pub const fn from_compiled(text: &'static str, runs: &'static [StyledRun]) -> Self {
-        Self::from_compiled_parts(text, runs, &[])
-    }
-
-    #[doc(hidden)]
-    pub const fn from_compiled_parts(
-        text: &'static str,
-        runs: &'static [StyledRun],
-        links: &'static [StyledLink],
-    ) -> Self {
-        Self::from_compiled_document(text, runs, links, &[])
-    }
-    #[doc(hidden)]
-    pub const fn from_compiled_document(
+    pub const fn from_compiled(
         text: &'static str,
         runs: &'static [StyledRun],
         links: &'static [StyledLink],
@@ -343,15 +330,20 @@ impl StyledText {
 
     /// Construct a paragraph for RichDocument::from_blocks. The complete
     /// grid is validated when the blocks are assembled.
-    #[doc(hidden)]
-    pub fn with_block_paragraphs(
-        &self,
-        paragraphs: Vec<StyledParagraph>,
-    ) -> Result<Self, StyledTextError> {
-        if paragraphs.len() > 1 || self.text().contains(['\r', '\n']) {
+    pub fn with_block_style(&self, style: crate::ParagraphStyle) -> Result<Self, StyledTextError> {
+        if self.text().contains(['\r', '\n']) {
             return Err(StyledTextError::InvalidParagraphRange);
         }
-        self.store_paragraphs(paragraphs)
+        let entries = if style == crate::ParagraphStyle::default() {
+            Vec::new()
+        } else {
+            vec![StyledParagraph {
+                start: 0,
+                end: self.text().len(),
+                style,
+            }]
+        };
+        self.store_paragraphs(entries)
     }
 
     fn store_paragraphs(
@@ -574,10 +566,7 @@ impl StyledText {
 
     pub fn from_markdown(source: &str) -> Result<Self, StyledTextError> {
         let mut builder = Markdown::default();
-        for event in Parser::new_ext(
-            source,
-            Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES,
-        ) {
+        for event in Parser::new_ext(source, Markdown::options()) {
             builder.push_event(event)?;
         }
         Ok(builder.finish())
@@ -640,18 +629,12 @@ impl MarkdownStream {
                 && !source[checkpoint.source_end..].starts_with('\u{feff}')
         });
         let mut offset = checkpoint.map_or(0, |prefix| prefix.source_end);
-        let mut parser = Parser::new_ext(
-            &source[offset..],
-            Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES,
-        );
+        let mut parser = Parser::new_ext(&source[offset..], Markdown::options());
         // Reference definitions can change earlier links, even across blocks.
         if offset != 0 && parser.reference_definitions().iter().next().is_some() {
             checkpoint = None;
             offset = 0;
-            parser = Parser::new_ext(
-                source,
-                Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES,
-            );
+            parser = Parser::new_ext(source, Markdown::options());
         }
         let reference_free = parser.reference_definitions().iter().next().is_none();
         let mut builder = checkpoint.map_or_else(Markdown::default, |prefix| {
@@ -714,7 +697,7 @@ fn sealed_paragraph_end(source: &str, paragraph_end: usize) -> Option<usize> {
 
 impl Default for StyledText {
     fn default() -> Self {
-        Self::from_compiled("", &[])
+        Self::from_compiled("", &[], &[], &[])
     }
 }
 
@@ -776,7 +759,6 @@ pub(super) struct Markdown {
     trusted_runs: usize,
     trusted_links: usize,
     pub(super) paragraph_break: bool,
-    pub(super) structured_lists: bool,
     table: Option<super::document::TableBuilder>,
     after_table: bool,
     lists: Vec<ListState>,
@@ -789,6 +771,10 @@ struct ListState {
 }
 
 impl Markdown {
+    pub(super) fn options() -> Options {
+        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS
+    }
+
     pub(super) fn in_table(&self) -> bool {
         self.table.is_some()
     }
@@ -900,7 +886,7 @@ impl Markdown {
                     Tag::CodeBlock(_) => self.style.monospace = true,
                     Tag::Strikethrough => self.style.strikethrough = true,
                     Tag::List(start) => self.begin_list(start),
-                    Tag::Item => self.begin_item(self.style.clone())?,
+                    Tag::Item => self.begin_item()?,
                     Tag::HtmlBlock => return Err(StyledTextError::Unsupported("HTML")),
                     Tag::Link { dest_url, .. } => self.begin_link(dest_url.into_string()),
                     Tag::Image { .. } => return Err(StyledTextError::Unsupported("images")),
@@ -918,7 +904,7 @@ impl Markdown {
                 if matches!(tag, TagEnd::Heading(_)) {
                     self.paragraph.heading = None;
                 }
-                if self.structured_lists && matches!(tag, TagEnd::Item) {
+                if matches!(tag, TagEnd::Item) {
                     self.paragraph = Default::default();
                 }
                 if tag == TagEnd::Link {
@@ -935,7 +921,7 @@ impl Markdown {
                     self.paragraph_break = true;
                 }
             }
-            Event::TaskListMarker(checked) if self.structured_lists => self.set_task(checked)?,
+            Event::TaskListMarker(checked) => self.set_task(checked)?,
             Event::Text(text) => self.append(&text, self.style.clone()),
             Event::Code(text) => self.append(
                 &text,
@@ -1001,15 +987,15 @@ impl Markdown {
         self.text.len() - crate::INLINE_OBJECT.len()
     }
 
-    fn begin_item(&mut self, style: TextStyle) -> Result<(), StyledTextError> {
-        if self.structured_lists {
-            let Some(list) = self.lists.last_mut() else {
-                return Err(StyledTextError::Unsupported("item outside a list"));
-            };
-            if !(1..=crate::ListItem::MAX_DEPTH).contains(&list.depth) {
-                return Err(StyledTextError::Unsupported("list nesting limit exceeded"));
-            }
-            let kind = match list.next {
+    fn begin_item(&mut self) -> Result<(), StyledTextError> {
+        let Some(list) = self.lists.last_mut() else {
+            return Err(StyledTextError::Unsupported("item outside a list"));
+        };
+        if !(1..=crate::ListItem::MAX_DEPTH).contains(&list.depth) {
+            return Err(StyledTextError::Unsupported("list nesting limit exceeded"));
+        }
+        let kind =
+            match list.next {
                 None => crate::ListKind::Bullet,
                 Some(n) => crate::ListKind::Numbered {
                     start: if list.first {
@@ -1021,34 +1007,18 @@ impl Markdown {
                     },
                 },
             };
-            list.first = false;
-            let item = crate::ListItem {
-                kind,
-                depth: list.depth,
-            };
-            self.compact_paragraph(
-                crate::ParagraphStyle {
-                    list: Some(item),
-                    ..Default::default()
-                },
-                !self.is_empty(),
-            );
-            return Ok(());
-        }
-        let indent = "  ".repeat(self.lists.len().saturating_sub(1));
-        let marker = match self.lists.last_mut().map(|list| &mut list.next) {
-            Some(Some(next)) => {
-                let marker = format!("{next}. ");
-                *next = next.saturating_add(1);
-                marker
-            }
-            Some(None) => "• ".into(),
-            None => return Ok(()),
+        list.first = false;
+        let item = crate::ListItem {
+            kind,
+            depth: list.depth,
         };
-        if !self.paragraph_break && !self.text.is_empty() && !self.text.ends_with('\n') {
-            self.text.push('\n');
-        }
-        self.append(&format!("{indent}{marker}"), style);
+        self.compact_paragraph(
+            crate::ParagraphStyle {
+                list: Some(item),
+                ..Default::default()
+            },
+            !self.is_empty(),
+        );
         Ok(())
     }
 
@@ -1339,8 +1309,20 @@ mod tests {
             "计划\n\n3. **构建**示例\n   - 运行测试\n4. 检查输出\n\n完成后记录结果",
         )
         .unwrap();
-        assert!(text.text().contains("3. 构建示例\n  • 运行测试"));
-        assert!(text.text().contains("4. 检查输出\n\n完成后记录结果"));
+        use crate::ListMarker;
+        assert!(
+            text.text()
+                .contains("构建示例\n运行测试\n检查输出\n\n完成后记录结果")
+        );
+        for (content, marker, depth) in [
+            ("构建示例", ListMarker::Numbered(3), 1),
+            ("运行测试", ListMarker::Bullet, 2),
+            ("检查输出", ListMarker::Numbered(4), 1),
+        ] {
+            let offset = text.text().find(content).unwrap();
+            assert_eq!(text.list_marker_at(offset), Some(marker));
+            assert_eq!(text.paragraph_style_at(offset).list.unwrap().depth, depth);
+        }
         assert!(
             text.runs()
                 .iter()

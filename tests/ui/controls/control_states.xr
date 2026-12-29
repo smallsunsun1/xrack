@@ -289,8 +289,8 @@ export component FormattedEditorDemo inherits Window {
     public function row-header() { field.toggle-table-header(); }
     public function drop-grid() { field.remove-table(); }
     public function add-icon() { field.insert-formatted-text(root.icon); }
-    out property <styled-text> ordered <- Strings.from-html-with-lists("<ol start='4'><li>Red</li><li>Blue</li></ol>");
-    out property <styled-text> tasks <- Strings.from-markdown-with-lists("- [ ] todo\n- [x] done");
+    out property <styled-text> ordered <- Strings.from-html("<ol start='4'><li>Red</li><li>Blue</li></ol>");
+    out property <styled-text> tasks <- Strings.from-markdown("- [ ] todo\n- [x] done");
     out property <styled-text> chapter: @markdown("# First\n\n### Third");
     out property <CheckState> weight <- field.selection-bold;
     out property <CheckState> slant <- field.selection-italic;

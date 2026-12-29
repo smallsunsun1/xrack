@@ -632,7 +632,7 @@ impl ParagraphBuilder {
         let style = self.paragraph.unwrap_or_default();
         Ok(DocumentBlock {
             id,
-            kind: DocumentBlockKind::Paragraph(self.finish()?.single_paragraph(style)?),
+            kind: DocumentBlockKind::Paragraph(self.finish()?.with_block_style(style)?),
         })
     }
 

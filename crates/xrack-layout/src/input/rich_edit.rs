@@ -462,6 +462,24 @@ mod tests {
     }
 
     #[test]
+    fn formatted_owner_requires_a_precise_styled_update() {
+        let note = StyledText::from_markdown("**one** and one").unwrap();
+        let mut ui = Note(note.clone());
+        let scene = ui.render();
+        assert!(
+            RoutedEvent::Edit("one")
+                .styled_update(&scene, &note, 0)
+                .is_none()
+        );
+        assert!(!RoutedEvent::Edit("one").deliver_input(&mut ui, &scene, &[]));
+        assert_eq!(ui.0, note);
+        let remaining = note.with_typed_text(0..8, "", None).unwrap();
+        assert!(RoutedEvent::EditStyled(&remaining).deliver_input(&mut ui, &scene, &[]));
+        assert_eq!(ui.0.text(), "one");
+        assert!(ui.0.runs().is_empty());
+    }
+
+    #[test]
     fn inline_image_history_rebases_neighbors_and_copies_escaped_alternatives() {
         use xrack_runtime::{Image, InlineImage, LoadedImage, TextCommand};
         let picture = |alt: &str| {
@@ -527,7 +545,7 @@ mod tests {
     #[test]
     fn structured_lists_empty_enter_backspace_and_task_edits_have_atomic_history() {
         use xrack_runtime::{ListMarker, ParagraphFormat};
-        let source = StyledText::from_markdown_with_lists("- [x] done").unwrap();
+        let source = StyledText::from_markdown("- [x] done").unwrap();
         let mut ui = Note(source.clone());
         let (mut input, _) = focus(&ui);
         type_word(&mut input, &mut ui, "\n");

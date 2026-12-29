@@ -690,14 +690,6 @@ fn text_view_live_markup_has_typed_signatures_and_diagnostics() {
             "Strings.text-with-alternatives(value: styled-text) -> string",
         ),
         (
-            "from-html-with-lists",
-            "Strings.from-html-with-lists(text: string) -> styled-text",
-        ),
-        (
-            "from-markdown-with-lists",
-            "Strings.from-markdown-with-lists(text: string) -> styled-text",
-        ),
-        (
             "from-html",
             "Strings.from-html(text: string) -> styled-text",
         ),

@@ -1,6 +1,5 @@
-//! Version 1 stores a text-only document. Version 2 stores an ordered list
-//! of paragraphs and self-contained PNG images. Version 3 adds a shared
-//! image table for inline pictures and rectangular cell metadata. All offsets are UTF-8 bytes.
+//! One self-contained document schema for paragraphs, tables and pictures.
+//! Blocks and inline illustrations reference the same PNG asset array.
 //! Decode and validate the complete replacement before touching a live editor.
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use image::{DynamicImage, ImageDecoder, ImageFormat as Codec, ImageReader};
@@ -23,23 +22,12 @@ const MAX_PIXELS: u64 = 16 << 20;
 const MAX_IMAGES: usize = 128;
 const MAX_ALT: usize = 4096;
 
-#[derive(Deserialize)]
-struct Header {
-    version: u32,
-}
-
-#[derive(Serialize, Deserialize)]
-struct TextFile {
-    version: u32,
-    #[serde(flatten)]
-    content: Formatted,
-}
+const DOCUMENT_VERSION: u32 = 3;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BlockFile {
     version: u32,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     assets: Vec<String>,
     blocks: Vec<Block>,
 }
@@ -48,7 +36,7 @@ struct BlockFile {
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
 enum Block {
     Paragraph(Formatted),
-    Image { alt: String, png: String },
+    Image { alt: String, asset: usize },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -57,8 +45,8 @@ struct Formatted {
     text: String,
     runs: Vec<Run>,
     links: Vec<(usize, usize, String)>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    paragraphs: Vec<ParagraphEntry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    style: Option<ParagraphEntry>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     inline_images: Vec<InlineEntry>,
 }
@@ -87,34 +75,28 @@ impl InlineEntry {
 }
 
 #[derive(Default)]
-struct InlineAssets {
-    indices: std::collections::HashMap<(xrack::ImageIdentity, ImageFormat, [u32; 2], usize), usize>,
+struct DocumentAssets {
+    indices: std::collections::HashMap<ImageKey, usize>,
     png: Vec<String>,
     budget: ImageBudget,
 }
 
-impl InlineAssets {
-    fn record(&mut self, item: &xrack::StyledImage) -> io::Result<InlineEntry> {
-        let asset = ImageAsset::from(item.image.source().clone());
-        let pixels = asset
-            .pixels()
-            .ok_or_else(|| io::Error::other("Missing inline image pixels"))?;
-        let key = (
-            pixels.identity,
-            pixels.format,
-            pixels.size,
-            pixels.bytes.len(),
-        );
-        let index = match self.indices.entry(key) {
+impl DocumentAssets {
+    fn index(&mut self, asset: &ImageAsset) -> io::Result<usize> {
+        let index = match self.indices.entry(image_key(asset)?) {
             std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
             std::collections::hash_map::Entry::Vacant(entry) => {
                 self.budget.add(asset.size())?;
                 let index = self.png.len();
-                self.png.push(encode_png(&asset)?);
+                self.png.push(encode_png(asset)?);
                 entry.insert(index);
                 index
             }
         };
+        Ok(index)
+    }
+    fn record(&mut self, item: &xrack::StyledImage) -> io::Result<InlineEntry> {
+        let index = self.index(&ImageAsset::from(item.image.source().clone()))?;
         Ok(InlineEntry {
             start: item.start,
             asset: index,
@@ -128,8 +110,6 @@ impl InlineAssets {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ParagraphEntry {
-    start: usize,
-    end: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     alignment: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -185,7 +165,7 @@ impl ListEntry {
 }
 
 impl ParagraphEntry {
-    fn decode(self) -> io::Result<xrack::StyledParagraph> {
+    fn decode(self) -> io::Result<xrack::ParagraphStyle> {
         use xrack::TextHorizontalAlignment::*;
         let alignment = match self.alignment.as_deref() {
             None => None,
@@ -208,34 +188,30 @@ impl ParagraphEntry {
                 io::Error::other("Paragraph spacing must be 0 to 512 logical pixels")
             })
         };
-        Ok(xrack::StyledParagraph {
-            start: self.start,
-            end: self.end,
-            style: xrack::ParagraphStyle {
-                alignment,
-                direction: match self.direction.as_deref() {
-                    None => None,
-                    Some("ltr") => Some(xrack::LayoutDirection::LeftToRight),
-                    Some("rtl") => Some(xrack::LayoutDirection::RightToLeft),
-                    _ => return Err(io::Error::other("Unknown paragraph direction")),
-                },
-                heading,
-                list: self.list.map(ListEntry::decode),
-                cell: self.cell.map(|c| xrack::TableCell {
-                    row: c.row,
-                    column: c.column,
-                    rows: c.rows,
-                    columns: c.columns,
-                    header: c.header,
-                }),
-                space_before: space(self.space_before)?,
-                space_after: space(self.space_after)?,
+        Ok(xrack::ParagraphStyle {
+            alignment,
+            direction: match self.direction.as_deref() {
+                None => None,
+                Some("ltr") => Some(xrack::LayoutDirection::LeftToRight),
+                Some("rtl") => Some(xrack::LayoutDirection::RightToLeft),
+                _ => return Err(io::Error::other("Unknown paragraph direction")),
             },
+            heading,
+            list: self.list.map(ListEntry::decode),
+            cell: self.cell.map(|c| xrack::TableCell {
+                row: c.row,
+                column: c.column,
+                rows: c.rows,
+                columns: c.columns,
+                header: c.header,
+            }),
+            space_before: space(self.space_before)?,
+            space_after: space(self.space_after)?,
         })
     }
-    fn encode(value: &xrack::StyledParagraph) -> Self {
+    fn encode(value: xrack::ParagraphStyle) -> Self {
         use xrack::TextHorizontalAlignment::*;
-        let alignment = value.style.alignment.map(|v| {
+        let alignment = value.alignment.map(|v| {
             match v {
                 Left => "left",
                 Right => "right",
@@ -246,31 +222,30 @@ impl ParagraphEntry {
             .into()
         });
         Self {
-            start: value.start,
-            end: value.end,
             alignment,
-            direction: value.style.direction.map(|dir| match dir {
+            direction: value.direction.map(|dir| match dir {
                 xrack::LayoutDirection::LeftToRight => "ltr".into(),
                 xrack::LayoutDirection::RightToLeft => "rtl".into(),
             }),
-            heading: value.style.heading.map(|level| level.number()),
-            list: value.style.list.map(ListEntry::encode),
-            cell: value.style.cell.map(|c| CellEntry {
+            heading: value.heading.map(|level| level.number()),
+            list: value.list.map(ListEntry::encode),
+            cell: value.cell.map(|c| CellEntry {
                 row: c.row,
                 column: c.column,
                 rows: c.rows,
                 columns: c.columns,
                 header: c.header,
             }),
-            space_before: (value.style.space_before.pixels() > 0.)
-                .then(|| value.style.space_before.pixels().into()),
-            space_after: (value.style.space_after.pixels() > 0.)
-                .then(|| value.style.space_after.pixels().into()),
+            space_before: (value.space_before.pixels() > 0.)
+                .then(|| value.space_before.pixels().into()),
+            space_after: (value.space_after.pixels() > 0.)
+                .then(|| value.space_after.pixels().into()),
         }
     }
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Run {
     start: usize,
     end: usize,
@@ -291,12 +266,7 @@ struct Run {
 }
 
 impl Formatted {
-    fn decode(self, assets: &[xrack::Image], structured: bool) -> io::Result<StyledText> {
-        if !structured && self.paragraphs.iter().any(|p| p.cell.is_some()) {
-            return Err(io::Error::other(
-                "Document version does not support table cells",
-            ));
-        }
+    fn decode(self, assets: &[xrack::Image]) -> io::Result<StyledText> {
         let images = self
             .inline_images
             .into_iter()
@@ -350,23 +320,17 @@ impl Formatted {
                 href: href.into(),
             })
             .collect();
-        let paragraphs = self
-            .paragraphs
-            .into_iter()
+        let style = self
+            .style
             .map(ParagraphEntry::decode)
-            .collect::<io::Result<_>>()?;
+            .transpose()?
+            .unwrap_or_default();
         StyledText::from_parts(self.text, runs, links)
-            .and_then(|value| {
-                if structured {
-                    value.with_block_paragraphs(paragraphs)
-                } else {
-                    value.with_paragraphs(paragraphs)
-                }
-            })
+            .and_then(|value| value.with_block_style(style))
             .and_then(|value| value.with_inline_images(images))
             .map_err(io::Error::other)
     }
-    fn encode(styled: &StyledText, assets: &mut InlineAssets) -> io::Result<Self> {
+    fn encode(styled: &StyledText, assets: &mut DocumentAssets) -> io::Result<Self> {
         Ok(Self {
             text: styled.text().to_owned(),
             inline_images: styled
@@ -374,11 +338,10 @@ impl Formatted {
                 .iter()
                 .map(|item| assets.record(item))
                 .collect::<io::Result<_>>()?,
-            paragraphs: styled
+            style: styled
                 .paragraphs()
-                .iter()
-                .map(ParagraphEntry::encode)
-                .collect(),
+                .first()
+                .map(|p| ParagraphEntry::encode(p.style)),
             runs: styled
                 .runs()
                 .iter()
@@ -524,6 +487,31 @@ pub fn check_alt(alt: &str) -> io::Result<()> {
     Ok(())
 }
 
+type ImageKey = (xrack::ImageIdentity, ImageFormat, [u32; 2], usize);
+
+fn image_key(asset: &ImageAsset) -> io::Result<ImageKey> {
+    let pixels = asset
+        .pixels()
+        .ok_or_else(|| io::Error::other("Missing image pixels"))?;
+    Ok((
+        pixels.identity,
+        pixels.format,
+        pixels.size,
+        pixels.bytes.len(),
+    ))
+}
+
+fn count_image(
+    asset: &ImageAsset,
+    seen: &mut std::collections::HashSet<ImageKey>,
+    budget: &mut ImageBudget,
+) -> io::Result<()> {
+    if seen.insert(image_key(asset)?) {
+        budget.add(asset.size())?;
+    }
+    Ok(())
+}
+
 /// A FileDialog choice authorizes this one image. Markup references use a
 /// narrower path policy and cannot ask the host to load arbitrary files.
 pub fn picture(path: &Path, current: &RichDocument) -> io::Result<ImageAsset> {
@@ -531,20 +519,14 @@ pub fn picture(path: &Path, current: &RichDocument) -> io::Result<ImageAsset> {
     let mut seen = std::collections::HashSet::new();
     for block in current.blocks() {
         match &block.kind {
-            DocumentBlockKind::Image { source, .. } => budget.add(source.size())?,
+            DocumentBlockKind::Image { source, .. } => count_image(source, &mut seen, &mut budget)?,
             DocumentBlockKind::Paragraph(text) => {
                 for item in text.inline_images() {
-                    let asset = ImageAsset::from(item.image.source().clone());
-                    if let Some(pixels) = asset.pixels()
-                        && seen.insert((
-                            pixels.identity,
-                            pixels.format,
-                            pixels.size,
-                            pixels.bytes.len(),
-                        ))
-                    {
-                        budget.add(pixels.size)?;
-                    }
+                    count_image(
+                        &ImageAsset::from(item.image.source().clone()),
+                        &mut seen,
+                        &mut budget,
+                    )?;
                 }
             }
         }
@@ -586,44 +568,42 @@ fn imported_picture(
 }
 
 fn decode_document(data: &str) -> io::Result<RichDocument> {
-    match serde_json::from_str::<Header>(data)?.version {
-        1 => {
-            let file: TextFile = serde_json::from_str(data)?;
-            RichDocument::from_styled_text(file.content.decode(&[], false)?)
-                .map_err(io::Error::other)
-        }
-        2 | 3 => {
-            let file: BlockFile = serde_json::from_str(data)?;
-            let mut budget = ImageBudget::default();
-            if (file.version == 2 && !file.assets.is_empty()) || file.assets.len() > MAX_IMAGES {
-                return Err(io::Error::other("Invalid inline image table"));
-            }
-            let assets = file
-                .assets
-                .into_iter()
-                .map(|png| {
-                    let bytes = STANDARD.decode(png).map_err(io::Error::other)?;
-                    budget.decode(&bytes, true).map(xrack::Image::from)
-                })
-                .collect::<io::Result<Vec<_>>>()?;
-            let mut blocks = Vec::with_capacity(file.blocks.len());
-            for block in file.blocks {
-                blocks.push(match block {
-                    Block::Paragraph(text) => {
-                        DocumentBlockKind::Paragraph(text.decode(&assets, file.version == 3)?)
-                    }
-                    Block::Image { alt, png } => {
-                        check_alt(&alt)?;
-                        let bytes = STANDARD.decode(png).map_err(io::Error::other)?;
-                        let source = budget.decode(&bytes, true)?;
-                        DocumentBlockKind::Image { alt, source }
-                    }
-                });
-            }
-            RichDocument::from_blocks(blocks).map_err(io::Error::other)
-        }
-        _ => Err(io::Error::other("Unsupported document version")),
+    let file: BlockFile = serde_json::from_str(data)?;
+    if file.version != DOCUMENT_VERSION {
+        return Err(io::Error::other(format!(
+            "Unsupported .xrdoc version {} (expected {DOCUMENT_VERSION})",
+            file.version
+        )));
     }
+    if file.assets.len() > MAX_IMAGES {
+        return Err(io::Error::other("Too many document images"));
+    }
+    let mut budget = ImageBudget::default();
+    let assets = file
+        .assets
+        .into_iter()
+        .map(|png| {
+            let bytes = STANDARD.decode(png).map_err(io::Error::other)?;
+            budget.decode(&bytes, true).map(xrack::Image::from)
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let blocks = file
+        .blocks
+        .into_iter()
+        .map(|block| match block {
+            Block::Paragraph(text) => text.decode(&assets).map(DocumentBlockKind::Paragraph),
+            Block::Image { asset, alt } => {
+                check_alt(&alt)?;
+                let source = assets
+                    .get(asset)
+                    .ok_or_else(|| io::Error::other("Unknown image asset"))?
+                    .clone()
+                    .into();
+                Ok(DocumentBlockKind::Image { source, alt })
+            }
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    RichDocument::from_blocks(blocks).map_err(io::Error::other)
 }
 
 pub fn read(path: &Path) -> io::Result<RichDocument> {
@@ -662,9 +642,7 @@ pub fn read_with_options(path: &Path, inline: bool) -> io::Result<RichDocument> 
         }
         let asset =
             imported_picture(&directory, name, &mut budget).map_err(|e| format!("{name}: {e}"))?;
-        if inline {
-            images.insert(name.to_owned(), asset.clone());
-        }
+        images.insert(name.to_owned(), asset.clone());
         Ok(asset)
     };
     let markdown = matches!(ext.as_str(), "md" | "markdown");
@@ -715,50 +693,30 @@ fn write_document(path: &Path, doc: &RichDocument, overwrite: bool) -> io::Resul
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-    let mut assets = InlineAssets::default();
-    let tables=doc.blocks().iter().any(|b|matches!(&b.kind,DocumentBlockKind::Paragraph(t) if t.paragraph_style_at(0).cell.is_some()));
-    if !tables
-        && doc.blocks().iter().all(
-            |b| matches!(&b.kind, DocumentBlockKind::Paragraph(t) if t.inline_images().is_empty()),
-        )
-    {
-        let value = doc.styled_text().map_err(io::Error::other)?;
-        let file = TextFile {
-            version: 1,
-            content: Formatted::encode(&value, &mut assets)?,
-        };
-        serde_json::to_writer_pretty(temp.as_file_mut(), &file)?;
-    } else {
-        let mut blocks = Vec::with_capacity(doc.blocks().len());
-        for block in doc.blocks() {
-            blocks.push(match &block.kind {
-                DocumentBlockKind::Paragraph(text) => {
-                    Block::Paragraph(Formatted::encode(text, &mut assets)?)
+    let mut assets = DocumentAssets::default();
+    let mut blocks = Vec::with_capacity(doc.blocks().len());
+    for block in doc.blocks() {
+        blocks.push(match &block.kind {
+            DocumentBlockKind::Paragraph(text) => {
+                Block::Paragraph(Formatted::encode(text, &mut assets)?)
+            }
+            DocumentBlockKind::Image { source, alt } => {
+                check_alt(alt)?;
+                Block::Image {
+                    alt: alt.clone(),
+                    asset: assets.index(source)?,
                 }
-                DocumentBlockKind::Image { source, alt } => {
-                    check_alt(alt)?;
-                    assets.budget.add(source.size())?;
-                    Block::Image {
-                        alt: alt.clone(),
-                        png: encode_png(source)?,
-                    }
-                }
-            });
-        }
-        let version = if assets.png.is_empty() && !tables {
-            2
-        } else {
-            3
-        };
-        serde_json::to_writer(
-            temp.as_file_mut(),
-            &BlockFile {
-                version,
-                assets: assets.png,
-                blocks,
-            },
-        )?;
+            }
+        });
     }
+    serde_json::to_writer(
+        temp.as_file_mut(),
+        &BlockFile {
+            version: DOCUMENT_VERSION,
+            assets: assets.png,
+            blocks,
+        },
+    )?;
     if temp.as_file().metadata()?.len() > DOCUMENT_BYTES as u64 {
         return Err(io::Error::other("Document exceeds 64 MiB after encoding"));
     }
@@ -782,6 +740,53 @@ mod tests {
     }
 
     #[test]
+    fn current_schema_uses_one_asset_for_block_and_inline_placements() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.xrdoc");
+        let image = LoadedImage::from_rgba8([1, 1], vec![255, 64, 20, 255]).unwrap();
+        let inline = xrack::InlineImage::new(
+            xrack::Image::Loaded(image.clone()),
+            "In a sentence",
+            16.,
+            12.,
+        )
+        .unwrap();
+        let doc = RichDocument::from_blocks([
+            DocumentBlockKind::Paragraph(StyledText::from_inline_image(inline)),
+            DocumentBlockKind::Image {
+                source: ImageAsset::Loaded(image),
+                alt: "Standalone".into(),
+            },
+        ])
+        .unwrap();
+        save(&path, &doc).unwrap();
+        let data: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(data["version"], DOCUMENT_VERSION);
+        assert_eq!(data["assets"].as_array().unwrap().len(), 1);
+        assert_eq!(data["blocks"][0]["inline_images"][0]["asset"], 0);
+        assert_eq!(data["blocks"][1]["asset"], 0);
+        assert_eq!(data["blocks"][1]["alt"], "Standalone");
+        let restored = read(&path).unwrap();
+        assert_eq!(restored.blocks()[0].kind, doc.blocks()[0].kind);
+        assert_eq!(restored.blocks()[1].kind, doc.blocks()[1].kind);
+        let mut broken = data.clone();
+        broken["blocks"][1]["asset"] = 1.into();
+        assert!(decode_document(&broken.to_string()).is_err());
+        for invalid in [0, 1, 2, 4] {
+            let mut wrong = data.clone();
+            wrong["version"] = invalid.into();
+            assert!(decode_document(&wrong.to_string()).is_err());
+        }
+        save(&path, &RichDocument::from_text("a")).unwrap();
+        let plain: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(plain["version"], DOCUMENT_VERSION);
+        assert!(plain["assets"].as_array().unwrap().is_empty());
+        assert_eq!(plain["blocks"][0]["text"], "a");
+    }
+
+    #[test]
     fn rich_table_file_round_trips_headers_and_rejects_incomplete_rows() {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("grid.xrdoc");
@@ -793,10 +798,10 @@ mod tests {
         let data: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
         assert_eq!(data["version"], 3);
-        assert_eq!(data["blocks"][1]["paragraphs"][0]["cell"]["header"], true);
+        assert_eq!(data["blocks"][1]["style"]["cell"]["header"], true);
         for (key, n) in [("row", 3), ("column", 1), ("columns", 0), ("rows", 32)] {
             let mut broken = data.clone();
-            broken["blocks"][1]["paragraphs"][0]["cell"][key] = n.into();
+            broken["blocks"][1]["style"]["cell"][key] = n.into();
             assert!(decode_document(&broken.to_string()).is_err(), "{key}");
         }
         let mut missing = data.clone();
@@ -877,7 +882,9 @@ mod tests {
         assert_eq!(fs::read_to_string(&dst).unwrap(), serialized);
         assert!(!serialized.contains("kite.png"));
         let mut file: serde_json::Value = serde_json::from_str(&serialized).unwrap();
-        assert_eq!(file["version"], 2);
+        assert_eq!(file["version"], DOCUMENT_VERSION);
+        assert_eq!(file["blocks"][1]["asset"], 0);
+        assert_eq!(file["assets"].as_array().unwrap().len(), 1);
         assert_eq!(file["blocks"][1]["kind"], "image");
         fs::remove_file(&picture).unwrap();
         let loaded = read(&dst).unwrap();
@@ -894,7 +901,7 @@ mod tests {
         );
         assert_eq!(original.blocks()[0].kind, loaded.blocks()[0].kind);
         assert_eq!(original.blocks()[2].kind, loaded.blocks()[2].kind);
-        file["blocks"][1]["png"] = "corrupt".into();
+        file["assets"][0] = "corrupt".into();
         fs::write(&dst, file.to_string()).unwrap();
         assert!(read(&dst).is_err());
     }
@@ -949,7 +956,7 @@ mod tests {
     }
 
     #[test]
-    fn paragraph_formats_round_trip_and_invalid_block_ranges_fail_before_loading() {
+    fn paragraph_formats_round_trip_and_invalid_styles_fail_before_loading() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("paragraph.xrdoc");
         let source = StyledText::from_html(r#"<h2 align="right" dir="rtl" style="margin-bottom:8.5px">北风</h2><p style="margin-top:4px">South</p>"#).unwrap();
@@ -958,11 +965,11 @@ mod tests {
         assert_eq!(read(&path).unwrap().styled_text().unwrap(), source);
         let file: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(file["paragraphs"][0]["heading"], 2);
-        assert_eq!(file["paragraphs"][0]["direction"], "rtl");
-        assert_eq!(file["paragraphs"][0]["space_after"], 8.5);
+        assert_eq!(file["blocks"][0]["style"]["heading"], 2);
+        assert_eq!(file["blocks"][0]["style"]["direction"], "rtl");
+        assert_eq!(file["blocks"][0]["style"]["space_after"], 8.5);
         for (name, value) in [
-            ("end", serde_json::json!(1)),
+            ("unexpected", serde_json::json!(1)),
             ("alignment", serde_json::json!("up")),
             ("direction", serde_json::json!("invalid")),
             ("heading", serde_json::json!(7)),
@@ -970,7 +977,7 @@ mod tests {
             ("space_after", serde_json::json!(530)),
         ] {
             let mut invalid = file.clone();
-            invalid["paragraphs"][0][name] = value;
+            invalid["blocks"][0]["style"][name] = value;
             fs::write(&path, invalid.to_string()).unwrap();
             assert!(read(&path).is_err(), "{name}");
         }
@@ -980,7 +987,7 @@ mod tests {
     fn structured_lists_storage_round_trips_numbers_nested_tasks_and_rejects_invalid_items() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("list.xrdoc");
-        let value = StyledText::from_html_with_lists(
+        let value = StyledText::from_html(
             "<ol start='8'><li>A<ul><li class='checked'>已完成</li></ul></li><li>B</li></ol>",
         )
         .unwrap();
@@ -989,8 +996,8 @@ mod tests {
         assert_eq!(read(&path).unwrap().styled_text().unwrap(), value);
         let file: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(file["paragraphs"][0]["list"]["start"], 8);
-        assert_eq!(file["paragraphs"][1]["list"]["checked"], true);
+        assert_eq!(file["blocks"][0]["style"]["list"]["start"], 8);
+        assert_eq!(file["blocks"][1]["style"]["list"]["checked"], true);
         for entry in [
             serde_json::json!({"kind":"numbered","start":-1,"depth":1}),
             serde_json::json!({"kind":"bullet","depth":0}),
@@ -999,14 +1006,14 @@ mod tests {
             serde_json::json!({"kind":"numbered","depth":1,"unexpected":"discard"}),
         ] {
             let mut invalid = file.clone();
-            invalid["paragraphs"][0]["list"] = entry;
+            invalid["blocks"][0]["style"]["list"] = entry;
             fs::write(&path, invalid.to_string()).unwrap();
             assert!(read(&path).is_err());
         }
     }
 
     #[test]
-    fn typography_storage_keeps_local_font_names_sizes_and_scripts_across_versions() {
+    fn typography_storage_keeps_local_font_names_sizes_and_scripts() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("type.xrdoc");
         let source=StyledText::from_html(r#"<span style="font-family:'Song Ti';font-size:16.5px">H<sub>2</sub>O · m<sup>2</sup></span>"#).unwrap();
@@ -1062,7 +1069,7 @@ mod tests {
         );
         fs::write(
             &path,
-            r#"{"version":1,"text":"北","runs":[],"links":[[0,1,"a"]]}"#,
+            r#"{"version":3,"assets":[],"blocks":[{"kind":"paragraph","text":"北","runs":[],"links":[[0,1,"a"]]}]}"#,
         )
         .unwrap();
         assert!(read(&path).is_err());
