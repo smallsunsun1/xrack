@@ -46,6 +46,7 @@ impl RichDocument {
             });
             id
         };
+        tables::validate_blocks(&loaded)?;
         Ok(Self::untracked(
             loaded,
             DocumentSelection::caret(DocumentPosition { block, byte: 0 }),
@@ -177,7 +178,7 @@ impl RichDocument {
         let mut blocks = self.blocks().to_vec();
         blocks.splice(range, view.state.blocks);
         self.next_id = view.next_id;
-        self.commit(blocks, view.state.selection);
+        self.commit(blocks, view.state.selection)?;
         Ok(true)
     }
 
@@ -203,7 +204,7 @@ impl RichDocument {
             },
         );
         self.next_id = candidate.next_id;
-        self.commit(candidate.state.blocks, candidate.state.selection);
+        self.commit(candidate.state.blocks, candidate.state.selection)?;
         Ok(id)
     }
 
@@ -223,7 +224,7 @@ impl RichDocument {
             return Ok(false);
         }
         *old = alt;
-        self.commit(blocks, self.selection());
+        self.commit(blocks, self.selection())?;
         Ok(true)
     }
 
@@ -302,7 +303,7 @@ impl RichDocument {
         }
         if total != 0 {
             self.next_id = next;
-            self.commit(blocks, selection);
+            self.commit(blocks, selection)?;
         }
         Ok(total)
     }

@@ -382,6 +382,8 @@ bool verification::supportsTextQuery(ItemKind kind, llvm::StringRef name) {
       name == "selection-text-background" ||
       name == "paragraph-alignment" || name == "heading-level" ||
       name == "paragraph-direction" ||
+      name == "table-row" || name == "table-column" || name == "table-rows" ||
+      name == "table-columns" || name == "table-header" ||
       name == "paragraph-space-before" || name == "paragraph-space-after" ||
       name == "list-depth" || name == "list-marker" || name == "task-checked")
     return styled || kind == ItemKind::TextArea || kind == ItemKind::TextEdit;
@@ -411,6 +413,9 @@ LogicalResult TextQueryOp::verify() {
         ((name == "paragraph-space-before" || name == "paragraph-space-after") &&
          isa<LengthType>(type)) ||
         (name == "list-depth" && isa<IntType>(type)) ||
+        ((name == "table-row" || name == "table-column" || name == "table-rows" ||
+          name == "table-columns") && isa<IntType>(type)) ||
+        (name == "table-header" && isa<BoolType>(type)) ||
         (name == "list-marker" && isa<StringType>(type)) ||
         ((name == "selection-link" || name == "selection-font-family") &&
          isa<StringType>(type)) ||

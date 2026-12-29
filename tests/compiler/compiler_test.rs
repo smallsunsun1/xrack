@@ -13498,6 +13498,47 @@ fn text_view_accessible_label_requires_a_stable_text_target() {
 }
 
 #[test]
+fn rich_table_creation_navigation_and_observation_require_valid_source_and_ir() {
+    let source = r#"export component Plan inherits Window {
+        in-out property <styled-text> note: @markdown("| A | B |\n|---|---|\n| 1 | 2 |");
+        out property <int> row <- editor.table-row;
+        out property <bool> header <- editor.table-header;
+        editor := TextArea {styled-content <-> root.note;}
+        public function create() {
+            editor.insert-formatted-text(Strings.table(3, 2));
+            editor.insert-table-row(); editor.insert-table-column();
+            editor.select-next-cell(); editor.select-previous-cell();
+            editor.toggle-table-header(); editor.remove-table-row();
+            editor.remove-table-column(); editor.remove-table();
+        }
+    }"#;
+    compile(source, "plan.xr").unwrap();
+    let raw = lower(source, "plan.xr");
+    for (key, replacement) in [
+        (r#"value = "table""#, r#"value = "to-html""#),
+        (r#"value = "table-row""#, r#"value = "table-header""#),
+        (
+            r#"method = "insert-table-column""#,
+            r#"method = "set-font-size""#,
+        ),
+    ] {
+        let bad = raw.replacen(key, replacement, 1);
+        assert_ne!(bad, raw);
+        assert!(mlir::process(&bad).is_err(), "{key}");
+    }
+    for (key, replacement) in [
+        ("table(3, 2)", "table(false, 2)"),
+        ("table(3, 2)", "table(2)"),
+        ("table(3, 2)", "table(2, 36px)"),
+        ("insert-table-row()", "insert-table-row(2)"),
+        ("<int> row", "<bool> row"),
+        ("styled-content <->", "styled-content <-"),
+    ] {
+        assert!(compile(&source.replace(key, replacement), "bad-table.xr").is_err());
+    }
+}
+
+#[test]
 fn inline_image_values_require_typed_assets_and_dimensions_in_source_and_mlir() {
     let source = r#"export component FieldNote inherits Window {
         in property <image> asset;

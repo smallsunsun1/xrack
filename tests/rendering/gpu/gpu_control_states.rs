@@ -1548,3 +1548,89 @@ fn paragraph_direction_moves_mixed_script_links_and_restores_previous_pixels() {
         assert_same_pixels(&before, &draw(&mut retained, &source).0);
     }
 }
+
+#[test]
+fn rich_table_link_bounds_follow_columns_rows_and_asset_baselines() {
+    use xrack_runtime::{ImageAsset, Length, LoadedImage, Node, StyledText, TableOperation};
+    let (mut retained, mut clean) = renderers();
+    let source=StyledText::from_html_with_inline_images(
+        r##"<table><tr><th><a href="#item">Item</a></th><th><a href="#count">Count</a></th></tr><tr><td><a href="#map"><img src="map" width="48" height="38" alt="Leaf"></a></td><td><a href="#north">北</a></td></tr></table>"##,
+        |_|Ok(ImageAsset::Loaded(LoadedImage::from_rgba8([2,2],[242,17,23,255].repeat(4)).unwrap()))).unwrap();
+    let at = source.text().find("Item").unwrap();
+    let wider = source
+        .edit_table(at, TableOperation::InsertColumn)
+        .unwrap()
+        .document;
+    let taller = source
+        .edit_table(at, TableOperation::InsertRow)
+        .unwrap()
+        .document;
+    for kind in ["StyledText", "TextArea", "TextEdit"] {
+        let mut root = Node::new("Window", None);
+        let mut node = Node::new(kind, Some("schedule"));
+        for (key, n) in [
+            ("width", 420.),
+            ("height", 252.),
+            ("font-size", 19.),
+            ("padding", 0.),
+        ] {
+            node.set_property(key, Length(n).into());
+        }
+        if kind == "StyledText" {
+            node.set_property("selectable", true.into());
+        }
+        root.children.push(node);
+        let input = Interaction::default();
+        let mut draw = |r: &mut Renderer, value: &StyledText| {
+            if kind == "StyledText" {
+                root.children[0].set_property("text", value.clone().into());
+            } else {
+                root.children[0].set_editable_styled_text(value.clone());
+            }
+            let plan = xrack_layout::layout(&root, Size::new(420., 252.), &mut r.text);
+            let links = input
+                .visible_text_links(&root.children[0], &plan.children[0], &[0])
+                .collect::<Vec<_>>();
+            let pos = |i| links.iter().find(|(n, _)| *n == i).unwrap().1;
+            let (item, count, map, north) = (pos(0), pos(1), pos(2), pos(3));
+            assert!(
+                item.x < count.x && map.x < north.x && item.y < map.y,
+                "{kind} {links:?}"
+            );
+            assert!(
+                (item.y - count.y).abs() < 0.1 && (map.y - north.y).abs() < 0.1,
+                "{kind} {links:?}"
+            );
+            assert!(
+                (item.x - map.x).abs() < 0.1 && (count.x - north.x).abs() < 0.1,
+                "{kind} {links:?}"
+            );
+            let frame = r.snapshot(&root, 420, 252, 1., &input).unwrap();
+            let pixels = frame
+                .rgba
+                .chunks_exact(4)
+                .enumerate()
+                .filter(|(_, p)| p[0] > 175 && p[1] < 66 && p[2] < 66 && p[3] > 180)
+                .map(|(i, _)| ((i % 420) as f32, (i / 420) as f32))
+                .collect::<Vec<_>>();
+            assert!(
+                (1600..2000).contains(&pixels.len()),
+                "{kind} {}",
+                pixels.len()
+            );
+            assert!(pixels.iter().all(|&(x, y)| x >= map.x - 1.
+                && x < map.x + map.width + 1.
+                && y >= map.y - 1.
+                && y < map.y + map.height + 1.));
+            (frame, north)
+        };
+        let (normal, north) = draw(&mut retained, &source);
+        let (expanded, right) = draw(&mut retained, &wider);
+        assert!(right.x > north.x + 28.);
+        assert_same_pixels(&expanded, &draw(&mut clean, &wider).0);
+        let (added, below) = draw(&mut retained, &taller);
+        assert!(below.y > north.y + 18.);
+        assert_same_pixels(&added, &draw(&mut clean, &taller).0);
+        assert_same_pixels(&normal, &draw(&mut retained, &source).0);
+    }
+}

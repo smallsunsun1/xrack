@@ -68,6 +68,32 @@ impl TextSystem {
     }
 }
 
+/// The grid is below inline highlights, glyphs and selection. Use the same
+/// theme tint on editable surfaces and labels, including dark themes.
+pub(crate) fn draw_cell(
+    canvas: &mut Canvas<WGPURenderer>,
+    rect: xrack_layout::Rect,
+    header: bool,
+    mut tint: xrack_painter::Color,
+) {
+    let mut path = Path::new();
+    path.rect(
+        rect.x + 0.5,
+        rect.y + 0.5,
+        (rect.width - 1.).max(0.),
+        (rect.height - 1.).max(0.),
+    );
+    if header {
+        let mut background = tint;
+        background.a *= 0.085;
+        canvas.fill_path(&path, &Paint::color(background));
+    }
+    tint.a *= 0.24;
+    let mut paint = Paint::color(tint);
+    paint.set_line_width(1.);
+    canvas.stroke_path(&path, &paint);
+}
+
 const MAX_LAYOUTS: usize = 4096;
 const MAX_CACHE_BYTES: usize = 32 * 1024 * 1024;
 
@@ -1468,6 +1494,14 @@ pub(crate) fn draw(
     };
     // Backgrounds precede all glyphs so the next run's rectangle cannot
     // obscure an italic overhang. Selection remains on top of the highlight.
+    for (mut cell, header) in plan.fragments.table_cells() {
+        if prepared_clip.is_some_and(|(start, end)| cell.y + cell.height < start || cell.y > end) {
+            continue;
+        }
+        cell.x += bounds.x;
+        cell.y += bounds.y;
+        draw_cell(canvas, cell, header, color(tint));
+    }
     if highlighted {
         for (fragment, offset) in positioned() {
             let Some(background) = fragment.style().background else {

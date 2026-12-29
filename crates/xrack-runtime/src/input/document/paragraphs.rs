@@ -77,6 +77,7 @@ pub struct ParagraphStyle {
     pub direction: Option<crate::LayoutDirection>,
     pub heading: Option<HeadingLevel>,
     pub list: Option<super::ListItem>,
+    pub cell: Option<super::TableCell>,
     pub space_before: ParagraphSpace,
     pub space_after: ParagraphSpace,
 }
@@ -132,6 +133,7 @@ impl ParagraphStyle {
 
     pub fn changed(mut self, format: ParagraphFormat) -> Self {
         match format {
+            ParagraphFormat::List(_) | ParagraphFormat::Heading(_) if self.cell.is_some() => {}
             ParagraphFormat::Alignment(value) => self.alignment = value,
             ParagraphFormat::Direction(value) => self.direction = value,
             ParagraphFormat::SpaceBefore(value) => self.space_before = value,
@@ -281,7 +283,7 @@ impl StyledText {
                 style,
             }]
         };
-        Ok(self.with_paragraphs(paragraphs)?)
+        Ok(self.with_block_paragraphs(paragraphs)?)
     }
 
     /// Resolve heading defaults only at layout time. Clearing a heading
@@ -290,11 +292,12 @@ impl StyledText {
     pub fn resolve_headings(&self, body_pixels: f32) -> Self {
         let mut edits = Vec::new();
         for p in self.paragraphs() {
-            let Some(heading) = p.style.heading else {
+            if p.style.heading.is_none() && !p.style.cell.is_some_and(|cell| cell.header) {
                 continue;
-            };
-            let size =
-                InlineFontSize::from_pixels((body_pixels * heading.scale()).clamp(1., 512.).into());
+            }
+            let size = p.style.heading.and_then(|heading| {
+                InlineFontSize::from_pixels((body_pixels * heading.scale()).clamp(1., 512.).into())
+            });
             for (range, mut style, _) in self.spans(p.start..p.end) {
                 style.bold = true;
                 if style.font_size.is_none() {
@@ -322,6 +325,13 @@ impl StyledText {
             .filter_map(|line| {
                 let at = range.start + line.start;
                 let mut style = self.paragraph_style_at(at);
+                if style.cell.is_some()
+                    && !self
+                        .table_range_at(at)
+                        .is_some_and(|table| range.start <= table.start && range.end >= table.end)
+                {
+                    style.cell = None;
+                }
                 if let Some(item) = &mut style.list {
                     let depth = item.depth.clamp(1, super::ListItem::MAX_DEPTH) as usize;
                     numbered[depth..].fill(false);
@@ -362,6 +372,12 @@ impl StyledText {
         }
         let before = self.paragraph_style_at(range.start);
         let after = self.paragraph_style_at(range.end);
+        if (before.cell.is_some() || after.cell.is_some())
+            && (inserted.contains(['\r', '\n'])
+                || self.text()[range.clone()].contains(['\r', '\n']))
+        {
+            return Err(crate::StyledTextError::InvalidTable.into());
+        }
         let at_start = |at| at == 0 || self.text()[..at].ends_with(['\r', '\n']);
         let tail = range.start + inserted.len();
         let fragment = fragment.filter(|f| !f.paragraphs().is_empty());
@@ -388,6 +404,11 @@ impl StyledText {
                     } else {
                         after
                     }
+                } else if before.cell.is_some()
+                    && start == range.start
+                    && !inserted.contains(['\r', '\n'])
+                {
+                    before
                 } else if let Some(fragment) = fragment {
                     fragment.paragraph_style_at(start - range.start)
                 } else if start == range.start && prepend {
@@ -434,7 +455,7 @@ impl RichDocument {
             }
         }
         if changed {
-            self.commit(blocks, selection);
+            self.commit(blocks, selection)?;
         }
         Ok(())
     }

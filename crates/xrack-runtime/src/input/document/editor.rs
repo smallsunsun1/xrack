@@ -48,6 +48,9 @@ impl RichDocument {
     /// Load rich text (including Markdown output) without manufacturing undo entries.
     /// Styles and links that span a newline are split at paragraph boundaries.
     pub fn from_styled_text(source: StyledText) -> Result<Self, DocumentError> {
+        if source.paragraphs().iter().any(|p| p.style.cell.is_some()) {
+            super::tables::validate_paragraphs(source.text(), source.paragraphs())?;
+        }
         let mut blocks = Vec::new();
         let mut next_id = 0;
         let mut start = 0;
@@ -328,7 +331,7 @@ impl RichDocument {
             byte: grapheme_ceiling(paragraph(block)?.text(), byte),
         };
         self.next_id = next_id;
-        self.commit(blocks, DocumentSelection::caret(position));
+        self.commit(blocks, DocumentSelection::caret(position))?;
         Ok(matches.len())
     }
 
@@ -535,7 +538,7 @@ impl RichDocument {
             let text = paragraph(&blocks[index])?;
             blocks[index].kind = DocumentBlockKind::Paragraph(text.with_style_edits(replacements)?);
         }
-        self.commit(blocks, self.selection());
+        self.commit(blocks, self.selection())?;
         Ok(())
     }
 }

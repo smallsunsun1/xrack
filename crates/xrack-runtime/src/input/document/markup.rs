@@ -41,7 +41,7 @@ impl Import {
             ..Default::default()
         };
         importer.text.structured_lists = structured_lists;
-        let mut options = Options::ENABLE_STRIKETHROUGH;
+        let mut options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
         options.set(Options::ENABLE_TASKLISTS, structured_lists);
         let mut events = Parser::new_ext(source, options);
         while let Some(event) = events.next() {
@@ -211,15 +211,16 @@ impl StyledText {
                 }
             }
             None if html.contains("<!--EndFragment-->") => return None,
-            None => (html, Default::default()),
+            None => (qt_table_body(html).unwrap_or(html), Default::default()),
         };
         // Keep spaces inside their original links and marks when the
         // clipboard places white-space rules outside the fragment.
-        let value = Import::fragment(html, HtmlMode::VerbatimClipboard, initial, inline)?;
+        let value = Import::fragment(html, HtmlMode::VerbatimClipboard, initial, inline)?
+            .matched_edges(&plain);
         let value = if value.text.text() == plain {
             value
         } else {
-            Import::fragment(html, HtmlMode::Clipboard, initial, inline)?
+            Import::fragment(html, HtmlMode::Clipboard, initial, inline)?.matched_edges(&plain)
         };
         (value.text.text() == plain
             && value
@@ -279,6 +280,37 @@ struct PendingText {
 }
 
 impl PendingText {
+    // Native clipboards disagree on whether the insertion points just
+    // outside a table count as text. Remove only structural edge breaks
+    // when doing so gives an exact match with the trusted plain flavor.
+    fn matched_edges(mut self, plain: &str) -> Self {
+        let text = self.text.text();
+        if text == plain || text.len() <= plain.len() || text.len() - plain.len() > 2 {
+            return self;
+        }
+        let first =
+            text.starts_with('\n') && self.text.table_range_at(1).is_some_and(|r| r.start == 1);
+        let last = text.ends_with('\n')
+            && self
+                .text
+                .table_range_at(text.len() - 1)
+                .is_some_and(|r| r.end == text.len() - 1);
+        for start in 0..=usize::from(first) {
+            let end = start + plain.len();
+            if end <= text.len()
+                && text.len() - end <= usize::from(last)
+                && text.get(start..end) == Some(plain)
+            {
+                self.text = self.text.clipped(start..end);
+                for image in &mut self.images {
+                    image.at -= start;
+                }
+                break;
+            }
+        }
+        self
+    }
+
     fn resolve(
         self,
         mut resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
@@ -417,6 +449,9 @@ impl Import {
             });
             return Ok(());
         }
+        if self.text.in_table() {
+            return Err(Markup("a table image requires an inline image resolver"));
+        }
         if self.text.active_link.is_some() {
             return Err(Markup("linked images are not supported"));
         }
@@ -514,6 +549,11 @@ impl Import {
                 }
                 Token::StartTag(tag) => self.open(tag)?,
                 Token::EndTag(tag) => self.close(string(&tag.name)?)?,
+                Token::String(value) if self.text.in_table() && !self.text.in_cell() => {
+                    if !string(&value.value)?.trim().is_empty() {
+                        return Err(Markup("text outside a table cell"));
+                    }
+                }
                 Token::String(value) => {
                     self.characters(string(&value.value)?, mode == HtmlMode::VerbatimClipboard)
                 }
@@ -538,6 +578,16 @@ impl Import {
     }
 
     fn characters(&mut self, value: &str, verbatim: bool) {
+        if self.text.in_cell()
+            && value.trim().is_empty()
+            && value.contains(['\r', '\n'])
+            && self
+                .tags
+                .last()
+                .is_some_and(|tag| matches!(tag.name.as_str(), "th" | "td") && !tag.preserve_spaces)
+        {
+            return;
+        }
         if self.text.structured_lists
             && value.trim().is_empty()
             && self
@@ -572,6 +622,15 @@ impl Import {
 
     fn open(&mut self, tag: StartTag<()>) -> Result<()> {
         let name = string(&tag.name)?;
+        let parent = self
+            .tags
+            .last()
+            .map(|f| f.name.as_str())
+            .unwrap_or_default();
+        if !table_element_allowed(parent, name, self.text.in_table(), self.text.in_cell()) {
+            return Err(Markup("invalid or unsupported table structure"));
+        }
+        let header = parent == "thead";
         for key in tag.attributes.keys() {
             let key = string(key)?;
             let allowed = match key {
@@ -581,9 +640,22 @@ impl Import {
                 "style" => {
                     name == "span"
                         || paragraph_element(name)
+                        || matches!(name, "table" | "td" | "th")
                         || self.text.structured_lists && matches!(name, "li" | "ul" | "ol")
                 }
-                "align" => paragraph_element(name) || self.text.structured_lists && name == "li",
+                "align" => {
+                    paragraph_element(name)
+                        || matches!(name, "td" | "th")
+                        || self.text.structured_lists && name == "li"
+                }
+                "border" | "cellpadding" | "cellspacing" if name == "table" => {
+                    attr(&tag, key.as_bytes())?
+                        .and_then(|s| s.parse::<u8>().ok())
+                        .is_some_and(|n| n <= 64)
+                }
+                "colspan" | "rowspan" if matches!(name, "td" | "th") => {
+                    attr(&tag, key.as_bytes())? == Some("1")
+                }
                 "start" => name == "ol",
                 "charset" => name == "meta",
                 _ => false,
@@ -624,7 +696,7 @@ impl Import {
             _ => {}
         }
         self.check_depth()?;
-        if is_paragraph(name) {
+        if is_paragraph(name) && !self.text.in_table() {
             self.pending_space = false;
             self.text.paragraph_break = true;
         } else {
@@ -637,18 +709,38 @@ impl Import {
         if paragraph_element(name) {
             let block = paragraph_tag(&tag, paragraph)?;
             preserve_spaces |= block.preserve;
-            if block.compact {
+            if self.text.in_cell() {
+                self.text.cell_paragraph(block.style)?;
+                self.text.paragraph = block.style;
+            } else if block.compact {
                 self.text
                     .compact_paragraph(block.style, self.compact_block || !self.text.is_empty());
             } else {
                 self.text.paragraph = block.style;
             }
-            self.compact_block = block.compact;
+            if !self.text.in_cell() {
+                self.compact_block = block.compact;
+            }
         }
         match name {
             "html" | "head" | "body" | "title" | "p" | "div" | "article" | "section" | "main"
             | "figure" | "figcaption" | "blockquote" => {}
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {}
+            "table" => {
+                let block = paragraph_tag(&tag, paragraph)?;
+                self.text.begin_table(Vec::new())?;
+                self.text.paragraph = block.style;
+                self.pending_space = false;
+                self.compact_block = false;
+            }
+            "thead" | "tbody" | "tfoot" => {}
+            "tr" => self.text.table_row(header)?,
+            "th" | "td" => {
+                let block = paragraph_tag(&tag, paragraph)?;
+                self.text.table_cell(block.style, name == "th")?;
+                self.text.paragraph = block.style;
+                preserve_spaces |= block.preserve;
+            }
             "b" | "strong" => self.text.style.bold = true,
             "i" | "em" => self.text.style.italic = true,
             "u" | "ins" => self.text.style.underline = true,
@@ -741,13 +833,19 @@ impl Import {
         }
         match name {
             "a" => self.text.end_link(),
+            "th" | "td" => {
+                self.pending_space = false;
+                self.text.end_cell()?;
+            }
+            "tr" => self.text.end_row()?,
+            "table" => self.text.end_table()?,
             "ul" | "ol" => self
                 .text
                 .push_event(Event::End(TagEnd::List(name == "ol")))?,
             "li" => self.text.push_event(Event::End(TagEnd::Item))?,
             _ => {}
         }
-        if is_paragraph(name) {
+        if is_paragraph(name) && !self.text.in_table() {
             self.pending_space = false;
             self.text.paragraph_break = true;
         }
@@ -755,6 +853,47 @@ impl Import {
         self.text.paragraph = frame.paragraph;
         Ok(())
     }
+}
+
+fn table_element_allowed(parent: &str, name: &str, in_table: bool, in_cell: bool) -> bool {
+    match name {
+        "table" => !in_table,
+        "thead" | "tbody" | "tfoot" => parent == "table",
+        "tr" => matches!(parent, "table" | "thead" | "tbody" | "tfoot"),
+        "th" | "td" => parent == "tr",
+        _ if in_table && !in_cell => false,
+        _ if in_cell => matches!(
+            name,
+            "p" | "b"
+                | "strong"
+                | "i"
+                | "em"
+                | "u"
+                | "ins"
+                | "del"
+                | "s"
+                | "strike"
+                | "sub"
+                | "sup"
+                | "code"
+                | "kbd"
+                | "span"
+                | "a"
+                | "img"
+        ),
+        _ => true,
+    }
+}
+
+// Qt can export an entire selected table without CF_HTML fragment markers.
+// Consume only the table body. Stylesheets and metadata stay inert.
+fn qt_table_body(html: &str) -> Option<&str> {
+    let (head, body) = html.trim().split_once("<body>")?;
+    if !head.contains("<meta name=\"qrichtext\" content=\"1\"") {
+        return None;
+    }
+    let body = body.strip_suffix("</body></html>")?.trim();
+    (body.starts_with("<table") && body.ends_with("</table>")).then_some(body)
 }
 
 fn paragraph_element(name: &str) -> bool {
@@ -820,6 +959,7 @@ fn paragraph_tag(tag: &StartTag<()>, inherited: crate::ParagraphStyle) -> Result
         match key.trim().to_ascii_lowercase().as_str() {
             "text-align" => result.style.alignment = Some(parse_alignment(value)?),
             "direction" => result.style.direction = parse_direction(value)?,
+            "border-collapse" if name == "table" && matches!(value, "collapse" | "separate") => {}
             "white-space" if matches!(value, "pre" | "pre-wrap") => result.preserve = true,
             "margin" if matches!(value, "0" | "0px") => {
                 result.compact = true;

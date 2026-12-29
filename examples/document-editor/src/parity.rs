@@ -610,3 +610,66 @@ fn formatted_note_link_tools_retain_the_selection_while_editing_the_address() {
         assert_eq!(b.component().get("note").unwrap(), Value::StyledText(note));
     }
 }
+
+#[test]
+fn rich_table_note_toolbar_operates_in_chinese_and_english_with_a_shared_history() {
+    let _guard = word_meter::register().unwrap();
+    let program = editor_program();
+    for locale in ["zh-CN", "en-US"] {
+        let lang = xrack::LocaleContext::default();
+        lang.set_locale(locale).unwrap();
+        let compiled = RichPad::new();
+        let interpreted = program.create("RichPad").unwrap();
+        xrack::Component::set_locale_context(&compiled, lang.clone());
+        xrack::Component::set_locale_context(&interpreted, lang);
+        let size = Size::new(960., 724.);
+        let mut a = UiDriver::headless(compiled, size);
+        let mut b = UiDriver::headless(interpreted, size);
+        let original = a.component().get_note();
+        for action in ["select", "show-table", "table-insert"] {
+            a.click(action);
+            b.click(action);
+        }
+        let blank = StyledText::table(2, 2).unwrap();
+        assert_eq!(a.component().get_note(), blank);
+        assert_eq!(
+            b.component().get("note").unwrap(),
+            Value::StyledText(blank.clone())
+        );
+        for (action, count) in [
+            ("table-header-tool", 4),
+            ("table-add-row", 6),
+            ("table-add-col", 9),
+            ("table-remove-col", 6),
+            ("table-remove-row", 4),
+            ("table-remove", 0),
+            ("undo", 4),
+            ("table-done", 4),
+        ] {
+            a.click(action);
+            b.click(action);
+            let note = a.component().get_note();
+            assert_eq!(note.paragraphs().len(), count, "{locale} {action}");
+            assert_eq!(
+                b.component().get("note").unwrap(),
+                Value::StyledText(note.clone()),
+                "{locale} {action}"
+            );
+            if count > 0 {
+                assert!(
+                    note.paragraph_style_at(1).cell.unwrap().header,
+                    "{locale} {action}"
+                );
+            }
+        }
+        for _ in 0..6 {
+            a.click("undo");
+            b.click("undo");
+        }
+        assert_eq!(a.component().get_note(), original);
+        assert_eq!(
+            b.component().get("note").unwrap(),
+            Value::StyledText(original)
+        );
+    }
+}

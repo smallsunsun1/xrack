@@ -319,6 +319,113 @@ mod tests {
     }
 
     #[test]
+    fn rich_table_layout_shares_grid_width_hit_regions_and_vertical_movement() {
+        use xrack_runtime::Length;
+        let doc=StyledText::from_html(r##"<table><tr><th>A</th><th>B</th></tr><tr><td>very long name</td><td><a href="#n"><span style="font-size:21px">8</span></a></td></tr></table>"##).unwrap();
+        let value = doc.text();
+        let mut node = Node::new("TextArea", None);
+        node.set_editable_styled_text(doc.clone());
+        node.set_property("padding", Length(0.).into());
+        node.set_property("wrap", TextWrap::WordWrap.into());
+        let measure = |width: f32| {
+            Cells.measure_editor(
+                &node,
+                EditorMeasure {
+                    value,
+                    styles: Some(&doc),
+                    bounds: Rect::new(0., 0., width, 200.),
+                    direction: None,
+                    caret: None,
+                    drag_scroll: None,
+                    completion: None,
+                },
+            )
+        };
+        let plan = measure(280.);
+        assert_eq!(plan.visual_row_count(), 4);
+        assert_eq!(plan.lines.len(), 6);
+        let cells = (1..=4)
+            .map(|i| plan.table_cell_rect(i).unwrap())
+            .collect::<Vec<_>>();
+        assert!(cells[0].1 && cells[1].1 && !cells[2].1 && !cells[3].1);
+        near(cells[0].0.x, cells[2].0.x);
+        near(cells[1].0.x, cells[3].0.x);
+        near(cells[0].0.y, cells[1].0.y);
+        near(cells[0].0.width, cells[2].0.width);
+        near(cells[2].0.height, cells[3].0.height);
+        assert!(cells[3].0.height > cells[0].0.height + 10.);
+        assert!(cells[0].0.width > 70.);
+        for (line, name) in [(1, "A"), (2, "B"), (3, "very long name"), (4, "8")] {
+            let range = plan.lines[line].clone();
+            assert_eq!(&value[range.clone()], name);
+            let point = plan.caret_point(
+                value,
+                TextPosition {
+                    offset: range.start,
+                    trailing: false,
+                },
+                |_| 0.,
+            );
+            let hit = plan.hit(
+                value,
+                Point {
+                    x: point.x + 1.,
+                    y: point.y + 5.,
+                },
+                Point::default(),
+                |_| 0.,
+            );
+            assert_eq!(hit.offset, range.start, "{name}");
+        }
+        let mut edit = TextEdit::default();
+        edit.place_caret(
+            value,
+            TextPosition {
+                offset: plan.lines[2].start,
+                trailing: false,
+            },
+            false,
+        );
+        plan.move_caret(value, &mut edit, TextAreaMotion::Down, false, |_| 0.);
+        assert_eq!(edit.caret(value), plan.lines[4].start);
+        plan.move_caret(value, &mut edit, TextAreaMotion::Up, false, |_| 0.);
+        assert_eq!(edit.caret(value), plan.lines[2].start);
+        let mut label = Node::new("StyledText", None);
+        label.set_property("text", doc.clone().into());
+        label.set_property("wrap", TextWrap::WordWrap.into());
+        let whole = Cells
+            .layout_styled_text(&label, Size::new(280., 200.))
+            .unwrap();
+        assert_eq!(whole.fragments.table_cells().collect::<Vec<_>>(), cells);
+        assert_eq!(whole.metrics.lines, plan.visual_row_count());
+        near(whole.metrics.height, plan.content_height());
+        let narrow = measure(55.);
+        assert!(narrow.max_scroll.x > 45.);
+        near(narrow.content_height(), plan.content_height());
+        let scroll = Point {
+            x: narrow.max_scroll.x,
+            y: 0.,
+        };
+        let hit = narrow.hit(
+            value,
+            Point {
+                x: narrow.line_offset(4) - scroll.x + 1.,
+                y: narrow.line_top(4) + 3.,
+            },
+            scroll,
+            |_| 0.,
+        );
+        assert_eq!(hit.offset, plan.lines[4].start);
+        label.set_property("max-lines", 2_i64.into());
+        let clipped = Cells
+            .layout_styled_text(&label, Size::new(280., 200.))
+            .unwrap();
+        assert!(clipped.metrics.truncated);
+        assert_eq!(clipped.fragments.table_cells().count(), 2);
+        assert_eq!(clipped.metrics.lines, 2);
+    }
+
+    #[test]
     fn paragraph_direction_reorders_whole_clusters_links_and_list_gutters() {
         use xrack_runtime::{LayoutDirection::*, Length, ParagraphFormat};
         let natural = StyledText::from_html_with_lists(

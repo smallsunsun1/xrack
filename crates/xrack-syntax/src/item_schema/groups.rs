@@ -236,6 +236,11 @@ pub(crate) const RICH_TEXT: &[PropertyDecl] = properties! {
     "list-marker": String => ReadOnly,
     "list-depth": Int => ReadOnly,
     "task-checked": Bool => ReadOnly,
+    "table-row": Int => ReadOnly,
+    "table-column": Int => ReadOnly,
+    "table-rows": Int => ReadOnly,
+    "table-columns": Int => ReadOnly,
+    "table-header": Bool => ReadOnly,
 };
 pub(crate) const TEXT_METRICS: &[PropertyDecl] = properties! {
     "content-height": Length => ReadOnly,

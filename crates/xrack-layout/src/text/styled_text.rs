@@ -1799,34 +1799,46 @@ impl StyledTextLayout {
                 piece.style.clone(),
             )
         };
-        let mut heights = Vec::new();
         let base = measure(&TextStyle::default());
-        let plan = LabelPlan::with_run_heights(
-            node,
-            available,
-            font_size,
-            |range, ellipsis| {
-                let gutter = lists.gutter(range.start);
-                if range.is_empty() && !ellipsis {
-                    return gutter;
-                }
-                collect_pieces(
-                    document,
-                    &bidi,
-                    None,
-                    &mut line_bidi,
-                    range,
-                    ellipsis,
-                    &mut pieces,
-                );
-                gutter + pieces.iter().map(&mut width).sum::<f32>()
-            },
-            |range| {
-                let line = crate::InlineLineMetrics::for_range(document, range, base, &mut measure);
-                heights.push(line);
-                line.height()
-            },
-        );
+        let measure_width = |range: Range<usize>, ellipsis: bool| {
+            let gutter = lists.gutter(range.start);
+            if range.is_empty() && !ellipsis {
+                return gutter;
+            }
+            collect_pieces(
+                document,
+                &bidi,
+                None,
+                &mut line_bidi,
+                range,
+                ellipsis,
+                &mut pieces,
+            );
+            gutter + pieces.iter().map(&mut width).sum::<f32>()
+        };
+        let mut measure_line = |range: &Range<usize>| {
+            crate::InlineLineMetrics::for_range(document, range, base, &mut measure)
+        };
+        let (plan, heights, grid) = if document.paragraphs().iter().any(|p| p.style.cell.is_some())
+        {
+            super::table_grid::TableGrid::label(
+                node,
+                document,
+                available,
+                font_size,
+                measure_width,
+                measure_line,
+            )
+        } else {
+            let mut heights = Vec::new();
+            let plan =
+                LabelPlan::with_run_heights(node, available, font_size, measure_width, |range| {
+                    let line = measure_line(range);
+                    heights.push(line);
+                    line.height()
+                });
+            (plan, heights, Default::default())
+        };
         let mut fragments = Vec::new();
         for (line, metrics) in plan.lines.into_iter().zip(heights) {
             let start = line.range.start;
@@ -1877,7 +1889,7 @@ impl StyledTextLayout {
         Self {
             size: plan.size,
             metrics: plan.metrics,
-            fragments: fragments.into(),
+            fragments: StyledFragments::from(fragments).with_grid(grid),
         }
     }
 

@@ -189,8 +189,15 @@ impl Interaction {
             .or_else(|| self.active_dialog(layout))
             .unwrap_or_default();
         let boundary = scope.len();
+        let within = self
+            .focused
+            .as_ref()
+            .is_some_and(|target| target.path.starts_with(scope) && valid(target, scene, layout));
         let targets = focus_targets_with_reveal(scene, layout, scope, true);
         self.key_pressed = None;
+        if within && self.move_text_cell(scene, reverse) {
+            return false;
+        }
         if targets.is_empty() {
             self.set_focus_with_reason(None, xrack_runtime::FocusReason::TabNavigation);
             return false;

@@ -1641,3 +1641,254 @@ fn paragraph_direction_uses_block_markup_and_survives_splits_paste_and_clear() {
     assert!(doc.undo());
     assert_eq!(doc.styled_text().unwrap(), pasted);
 }
+
+#[test]
+fn rich_table_cells_round_trip_html_clipboard_and_markdown_in_row_order() {
+    let markup = r##"<table><thead><tr><th>Name</th><th align="right">Qty</th></tr></thead><tbody><tr><td><a href="#n"><i>北</i></a></td><td>2</td></tr></tbody></table>"##;
+    let doc = StyledText::from_html(markup).unwrap();
+    assert_eq!(doc.text(), "\nName\nQty\n北\n2\n");
+    let cells = doc.table_at(1).unwrap();
+    assert_eq!(cells.len(), 4);
+    for (index, p) in cells.iter().enumerate() {
+        let cell = p.style.cell.unwrap();
+        assert_eq!((cell.rows, cell.columns, cell.header), (2, 2, index < 2));
+        assert_eq!(cell.index(), index);
+        assert_eq!(doc.table_at(p.start).unwrap(), cells);
+        assert_eq!(
+            doc.adjacent_cell(p.start, false),
+            cells.get(index + 1).map(|p| p.start..p.end)
+        );
+        assert_eq!(
+            doc.adjacent_cell(p.end, true),
+            index.checked_sub(1).map(|i| cells[i].start..cells[i].end)
+        );
+    }
+    assert_eq!(
+        cells[1].style.alignment,
+        Some(crate::TextHorizontalAlignment::Right)
+    );
+    assert_eq!(doc.selection_link(cells[2].start..cells[2].end), Some("#n"));
+    assert!(doc.resolve_headings(19.).runs()[0].style.bold);
+    let out = doc.to_html();
+    assert!(
+        out.starts_with("<table ") && out.ends_with("</table>"),
+        "{out}"
+    );
+    assert_eq!(StyledText::from_html(&out).unwrap(), doc);
+    assert_eq!(
+        StyledText::from_clipboard_html(doc.text(), &out).unwrap(),
+        doc
+    );
+    let selection = doc.table_range_at(1).unwrap();
+    let clipboard = doc.html_fragment(selection.clone()).unwrap();
+    let fragment =
+        StyledText::from_clipboard_html(&doc.text()[selection.clone()], &clipboard).unwrap();
+    assert_eq!(fragment, doc.clipped(selection));
+    let single = doc.html_fragment(cells[2].start..cells[2].end).unwrap();
+    assert!(!single.contains("<table"));
+    assert_eq!(StyledText::from_html(&single).unwrap().text(), "北");
+    let markdown = "| Name | Qty |\n| --- | ---: |\n| *[北](#n)* | 2 |";
+    let table = StyledText::from_markdown(markdown).unwrap();
+    assert_eq!(table.text(), doc.text());
+    assert_eq!(
+        table.paragraphs()[1].style.alignment,
+        Some(crate::TextHorizontalAlignment::Right)
+    );
+    assert_eq!(
+        table.paragraphs()[3].style.alignment,
+        Some(crate::TextHorizontalAlignment::Right)
+    );
+    assert_eq!(StyledText::from_html(&table.to_html()).unwrap(), table);
+    assert_eq!(
+        StyledText::from_markdown_with_lists(markdown).unwrap(),
+        table
+    );
+    let mut stream = crate::MarkdownStream::default();
+    for text in [
+        format!("Before\n\n{markdown}"),
+        format!("Before\n\n{markdown}\n\nAfter"),
+    ] {
+        assert_eq!(
+            stream.update(&text).unwrap(),
+            StyledText::from_markdown(&text).unwrap()
+        );
+    }
+}
+
+#[test]
+fn rich_table_rejects_partial_structure_and_rebases_edits_without_mutating_the_grid() {
+    let original = StyledText::table(2, 2).unwrap();
+    assert_eq!(original.text(), "\n\n\n\n\n");
+    assert!(original.table_cell_at(0).is_none());
+    assert_eq!(original.table_at(2).unwrap().len(), 4);
+    let once = original.with_typed_text(1..1, "北", None).unwrap();
+    let data = StyledText::from_html("<b>Blue</b>").unwrap();
+    let twice = once.with_fragment(5..5, &data).unwrap();
+    assert_eq!(twice.text(), "\n北\nBlue\n\n\n");
+    assert_eq!(twice.table_at(6).unwrap()[1].end, 9);
+    assert_eq!(twice.with_typed_text(5..9, "", None).unwrap(), once);
+    assert!(twice.with_typed_text(4..5, "", None).is_err());
+    assert!(twice.with_typed_text(0..1, "", None).is_err());
+    assert!(twice.with_typed_text(7..7, "\n", None).is_err());
+    let mut doc = RichDocument::from_styled_text(original.clone()).unwrap();
+    doc.select_offsets(1, 1).unwrap();
+    doc.replace_selection("北").unwrap();
+    doc.select_offsets(5, 5).unwrap();
+    doc.replace_selection_with_styled_text(&data).unwrap();
+    assert_eq!(doc.styled_text().unwrap(), twice);
+    doc.select_offsets(5, 4).unwrap();
+    assert!(doc.replace_selection("").is_err());
+    assert_eq!(doc.styled_text().unwrap(), twice);
+    assert!(doc.undo());
+    assert_eq!(doc.styled_text().unwrap(), once);
+    assert!(doc.redo());
+    assert_eq!(doc.styled_text().unwrap(), twice);
+    assert_eq!(StyledText::from_html(&twice.to_html()).unwrap(), twice);
+    let removed = twice
+        .with_typed_text(0..twice.text().len(), "", None)
+        .unwrap();
+    assert!(removed.paragraphs().is_empty());
+    for dims in [
+        (0, 1),
+        (1, -1),
+        (2, 65),
+        (4097, 1),
+        (256, 64),
+        (i64::MAX, i64::MAX),
+    ] {
+        assert!(StyledText::table(dims.0, dims.1).is_err());
+    }
+}
+
+#[test]
+fn rich_table_markup_rejects_nested_ragged_or_executable_input_before_resolution() {
+    let source = "<p style='margin:0'>Before</p><table><tr><td><img src='leaf' alt='Leaf' width='9'></td><td>East</td></tr></table><p style='margin:0'>After</p>";
+    let value = StyledText::from_html_with_inline_images(source, |_| Ok(pixel())).unwrap();
+    assert_eq!(
+        value.plain_text_with_alternatives(),
+        "Before\nLeaf\nEast\nAfter"
+    );
+    assert_eq!(value.table_at(7).unwrap().len(), 2);
+    let html = value.to_html();
+    assert_eq!(
+        StyledText::from_html(&html).unwrap().text(),
+        value.plain_text_with_alternatives()
+    );
+    for bad in [
+        "<td>Bad</td>",
+        "<table/>",
+        "<table>Bad</table>",
+        "<table><tr/></table>",
+        "<table><tr><td colspan='2'>X</td></tr></table>",
+        "<table><tr><td>X<br>Y</td></tr></table>",
+        "<table><tr><td>X</td><td>Y</td></tr><tr><td>Z</td></tr></table>",
+        "<table><tr><td><table><tr><td>X</td></tr></table></td></tr></table>",
+        "<table><tr><td onclick='load()'>X</td></tr></table>",
+        "<table style='background:url(bad)'><tr><td>X</td></tr></table>",
+    ] {
+        let mut calls = 0;
+        let markup = format!("{source}{bad}");
+        assert!(
+            StyledText::from_html_with_inline_images(&markup, |_| {
+                calls += 1;
+                Ok(pixel())
+            })
+            .is_err(),
+            "{bad}"
+        );
+        assert_eq!(calls, 0);
+        assert_eq!(StyledText::html_or_plain(bad).text(), bad);
+    }
+}
+
+#[test]
+fn rich_table_actions_move_preserved_annotations_and_keep_other_paragraphs_exact() {
+    use TableOperation::*;
+    let source=StyledText::from_html_with_inline_images(
+        r##"<p align="right" style="margin:0">Before</p><table><tr><th>Item</th><th>Qty</th></tr><tr><td><a href="#leaf"><img src="leaf" alt="Leaf" width="22"></a></td><td><i>北</i></td></tr></table><p align="center" style="margin:0">After</p>"##,
+        |_|Ok(pixel())).unwrap();
+    let start = source.text().find("Item").unwrap();
+    let second = source.text().find(INLINE_OBJECT).unwrap();
+    let rows = source.edit_table(start, InsertRow).unwrap();
+    assert_eq!(rows.document.table_at(start).unwrap().len(), 6);
+    assert_eq!(
+        rows.document.plain_text_with_alternatives(),
+        "Before\nItem\nQty\n\n\nLeaf\n北\nAfter"
+    );
+    assert!(rows.selection.is_empty());
+    let cell = rows
+        .document
+        .paragraph_style_at(rows.selection.start)
+        .cell
+        .unwrap();
+    assert_eq!((cell.row, cell.column, cell.header), (1, 0, false));
+    let restored = rows
+        .document
+        .edit_table(rows.selection.start, RemoveRow)
+        .unwrap();
+    assert_eq!(restored.document, source);
+    let cols = source.edit_table(second, InsertColumn).unwrap();
+    let cells = cols.document.table_at(start).unwrap();
+    assert!(cells[1].style.cell.unwrap().header);
+    assert_eq!(cells[4].start, cols.selection.start);
+    assert!(cols.selection.is_empty());
+    assert_eq!(
+        cols.document.inline_images()[0].image,
+        source.inline_images()[0].image
+    );
+    assert_eq!(
+        cols.document.selection_link(cells[3].start..cells[3].end),
+        Some("#leaf")
+    );
+    assert_eq!(
+        cols.document
+            .edit_table(cells[4].start, RemoveColumn)
+            .unwrap()
+            .document,
+        source
+    );
+    let toggle = source.edit_table(start, ToggleHeader).unwrap();
+    assert_eq!(toggle.document.text(), source.text());
+    assert!(
+        !toggle
+            .document
+            .paragraph_style_at(start)
+            .cell
+            .unwrap()
+            .header
+    );
+    assert_eq!(
+        toggle
+            .document
+            .edit_table(start, ToggleHeader)
+            .unwrap()
+            .document,
+        source
+    );
+    let deleted = source.edit_table(second, Remove).unwrap().document;
+    assert_eq!(deleted.text(), "Before\nAfter");
+    assert!(deleted.links().is_empty() && deleted.inline_images().is_empty());
+    assert_eq!(deleted.paragraph_style_at(0), source.paragraph_style_at(0));
+    assert_eq!(
+        deleted.paragraph_style_at(7),
+        source.paragraph_style_at(source.text().len())
+    );
+    assert!(source.edit_table(0, RemoveRow).is_err());
+    for op in [RemoveRow, RemoveColumn, Remove] {
+        let change = StyledText::table(1, 1).unwrap().edit_table(1, op).unwrap();
+        assert_eq!(change.document, StyledText::default());
+        assert_eq!(change.selection, 0..0);
+    }
+    assert!(
+        StyledText::table(1, 64)
+            .unwrap()
+            .edit_table(1, InsertColumn)
+            .is_err()
+    );
+    assert!(
+        StyledText::table(64, 64)
+            .unwrap()
+            .edit_table(1, InsertRow)
+            .is_err()
+    );
+}

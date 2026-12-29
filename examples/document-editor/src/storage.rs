@@ -1,6 +1,6 @@
 //! Version 1 stores a text-only document. Version 2 stores an ordered list
 //! of paragraphs and self-contained PNG images. Version 3 adds a shared
-//! image table for inline pictures. All offsets are UTF-8 bytes.
+//! image table for inline pictures and rectangular cell metadata. All offsets are UTF-8 bytes.
 //! Decode and validate the complete replacement before touching a live editor.
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use image::{DynamicImage, ImageDecoder, ImageFormat as Codec, ImageReader};
@@ -139,9 +139,21 @@ struct ParagraphEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     list: Option<ListEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    cell: Option<CellEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     space_before: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     space_after: Option<f64>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CellEntry {
+    row: u16,
+    column: u16,
+    rows: u16,
+    columns: u16,
+    header: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -209,6 +221,13 @@ impl ParagraphEntry {
                 },
                 heading,
                 list: self.list.map(ListEntry::decode),
+                cell: self.cell.map(|c| xrack::TableCell {
+                    row: c.row,
+                    column: c.column,
+                    rows: c.rows,
+                    columns: c.columns,
+                    header: c.header,
+                }),
                 space_before: space(self.space_before)?,
                 space_after: space(self.space_after)?,
             },
@@ -236,6 +255,13 @@ impl ParagraphEntry {
             }),
             heading: value.style.heading.map(|level| level.number()),
             list: value.style.list.map(ListEntry::encode),
+            cell: value.style.cell.map(|c| CellEntry {
+                row: c.row,
+                column: c.column,
+                rows: c.rows,
+                columns: c.columns,
+                header: c.header,
+            }),
             space_before: (value.style.space_before.pixels() > 0.)
                 .then(|| value.style.space_before.pixels().into()),
             space_after: (value.style.space_after.pixels() > 0.)
@@ -265,7 +291,12 @@ struct Run {
 }
 
 impl Formatted {
-    fn decode(self, assets: &[xrack::Image]) -> io::Result<StyledText> {
+    fn decode(self, assets: &[xrack::Image], structured: bool) -> io::Result<StyledText> {
+        if !structured && self.paragraphs.iter().any(|p| p.cell.is_some()) {
+            return Err(io::Error::other(
+                "Document version does not support table cells",
+            ));
+        }
         let images = self
             .inline_images
             .into_iter()
@@ -325,7 +356,13 @@ impl Formatted {
             .map(ParagraphEntry::decode)
             .collect::<io::Result<_>>()?;
         StyledText::from_parts(self.text, runs, links)
-            .and_then(|value| value.with_paragraphs(paragraphs))
+            .and_then(|value| {
+                if structured {
+                    value.with_block_paragraphs(paragraphs)
+                } else {
+                    value.with_paragraphs(paragraphs)
+                }
+            })
             .and_then(|value| value.with_inline_images(images))
             .map_err(io::Error::other)
     }
@@ -552,7 +589,8 @@ fn decode_document(data: &str) -> io::Result<RichDocument> {
     match serde_json::from_str::<Header>(data)?.version {
         1 => {
             let file: TextFile = serde_json::from_str(data)?;
-            RichDocument::from_styled_text(file.content.decode(&[])?).map_err(io::Error::other)
+            RichDocument::from_styled_text(file.content.decode(&[], false)?)
+                .map_err(io::Error::other)
         }
         2 | 3 => {
             let file: BlockFile = serde_json::from_str(data)?;
@@ -571,7 +609,9 @@ fn decode_document(data: &str) -> io::Result<RichDocument> {
             let mut blocks = Vec::with_capacity(file.blocks.len());
             for block in file.blocks {
                 blocks.push(match block {
-                    Block::Paragraph(text) => DocumentBlockKind::Paragraph(text.decode(&assets)?),
+                    Block::Paragraph(text) => {
+                        DocumentBlockKind::Paragraph(text.decode(&assets, file.version == 3)?)
+                    }
                     Block::Image { alt, png } => {
                         check_alt(&alt)?;
                         let bytes = STANDARD.decode(png).map_err(io::Error::other)?;
@@ -676,10 +716,11 @@ fn write_document(path: &Path, doc: &RichDocument, overwrite: bool) -> io::Resul
         .unwrap_or(Path::new("."));
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
     let mut assets = InlineAssets::default();
-    if doc
-        .blocks()
-        .iter()
-        .all(|b| matches!(&b.kind, DocumentBlockKind::Paragraph(t) if t.inline_images().is_empty()))
+    let tables=doc.blocks().iter().any(|b|matches!(&b.kind,DocumentBlockKind::Paragraph(t) if t.paragraph_style_at(0).cell.is_some()));
+    if !tables
+        && doc.blocks().iter().all(
+            |b| matches!(&b.kind, DocumentBlockKind::Paragraph(t) if t.inline_images().is_empty()),
+        )
     {
         let value = doc.styled_text().map_err(io::Error::other)?;
         let file = TextFile {
@@ -704,7 +745,11 @@ fn write_document(path: &Path, doc: &RichDocument, overwrite: bool) -> io::Resul
                 }
             });
         }
-        let version = if assets.png.is_empty() { 2 } else { 3 };
+        let version = if assets.png.is_empty() && !tables {
+            2
+        } else {
+            3
+        };
         serde_json::to_writer(
             temp.as_file_mut(),
             &BlockFile {
@@ -734,6 +779,32 @@ mod tests {
     fn sample_picture(path: &Path) {
         let image = image::RgbImage::from_raw(2, 1, vec![255, 0, 0, 0, 80, 255]).unwrap();
         image.save(path).unwrap();
+    }
+
+    #[test]
+    fn rich_table_file_round_trips_headers_and_rejects_incomplete_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("grid.xrdoc");
+        let text =
+            StyledText::from_markdown("| A | B |\n|:---|---:|\n| 一 | [2](#north) |").unwrap();
+        let doc = RichDocument::from_styled_text(text.clone()).unwrap();
+        save(&file, &doc).unwrap();
+        assert_eq!(read(&file).unwrap().styled_text().unwrap(), text);
+        let data: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
+        assert_eq!(data["version"], 3);
+        assert_eq!(data["blocks"][1]["paragraphs"][0]["cell"]["header"], true);
+        for (key, n) in [("row", 3), ("column", 1), ("columns", 0), ("rows", 32)] {
+            let mut broken = data.clone();
+            broken["blocks"][1]["paragraphs"][0]["cell"][key] = n.into();
+            assert!(decode_document(&broken.to_string()).is_err(), "{key}");
+        }
+        let mut missing = data.clone();
+        missing["blocks"].as_array_mut().unwrap().remove(2);
+        assert!(decode_document(&missing.to_string()).is_err());
+        let mut old = data;
+        old["version"] = 2.into();
+        assert!(decode_document(&old.to_string()).is_err());
     }
 
     #[test]

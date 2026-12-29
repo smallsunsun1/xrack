@@ -93,6 +93,11 @@ impl Instance {
                             Value::TextHorizontalAlignment(view.paragraph_alignment())
                         }
                         ("heading-level", []) => Value::Int(view.heading_level()),
+                        ("table-row", []) => Value::Int(view.table_row()),
+                        ("table-column", []) => Value::Int(view.table_column()),
+                        ("table-rows", []) => Value::Int(view.table_rows()),
+                        ("table-columns", []) => Value::Int(view.table_columns()),
+                        ("table-header", []) => Value::Bool(view.table_header()),
                         ("paragraph-direction", []) => {
                             Value::LayoutDirection(view.paragraph_direction())
                         }

@@ -89,9 +89,15 @@ pub(crate) fn declaration(name: &Ident, text: &StyledText, shared: &TokenStream)
                 quote!(::core::option::Option::Some(::xrack_runtime::LayoutDirection::#name))
             });
             let before=p.style.space_before.units();
+            let cell=p.style.cell.map_or_else(||quote!(::core::option::Option::None),|cell|{
+                let xrack_runtime::TableCell{row,column,rows,columns,header}=cell;
+                quote!(::core::option::Option::Some(::xrack_runtime::TableCell{
+                    row:#row,column:#column,rows:#rows,columns:#columns,header:#header
+                }))
+            });
             let after=p.style.space_after.units();
             quote!(::xrack_runtime::StyledParagraph{start:#start,end:#end,style: ::xrack_runtime::ParagraphStyle {
-                alignment:#alignment,direction:#direction,heading:#heading,list:#list,
+                alignment:#alignment,direction:#direction,heading:#heading,list:#list,cell:#cell,
                 space_before: ::xrack_runtime::ParagraphSpace::from_units(#before),
                 space_after: ::xrack_runtime::ParagraphSpace::from_units(#after)
             }})

@@ -463,6 +463,8 @@ pub enum TextCommand {
 #[doc(hidden)]
 #[derive(Clone, Debug)]
 pub enum RichTextCommand {
+    Table(crate::TableOperation),
+    SelectCell { previous: bool },
     Format(crate::RichTextFormat),
     Insert(crate::StyledText),
     DuplicateSelection,
@@ -523,6 +525,14 @@ pub enum FocusCommandMethod {
     ClearList,
     SetLink,
     RemoveLink,
+    InsertTableRow,
+    RemoveTableRow,
+    InsertTableColumn,
+    RemoveTableColumn,
+    ToggleTableHeader,
+    RemoveTable,
+    SelectNextCell,
+    SelectPreviousCell,
     DuplicateSelection,
     ClearFormatting,
     InsertFormattedText,
@@ -581,6 +591,14 @@ impl FocusCommandMethod {
             "outdent-list" => Self::OutdentList,
             "clear-list" => Self::ClearList,
             "set-link" => Self::SetLink,
+            "insert-table-row" => Self::InsertTableRow,
+            "remove-table-row" => Self::RemoveTableRow,
+            "insert-table-column" => Self::InsertTableColumn,
+            "remove-table-column" => Self::RemoveTableColumn,
+            "toggle-table-header" => Self::ToggleTableHeader,
+            "remove-table" => Self::RemoveTable,
+            "select-next-cell" => Self::SelectNextCell,
+            "select-previous-cell" => Self::SelectPreviousCell,
             "remove-link" => Self::RemoveLink,
             "duplicate-selection" => Self::DuplicateSelection,
             "clear-formatting" => Self::ClearFormatting,
@@ -653,6 +671,14 @@ impl FocusCommandMethod {
                 | Self::OutdentList
                 | Self::ClearList
                 | Self::SetLink
+                | Self::InsertTableRow
+                | Self::RemoveTableRow
+                | Self::InsertTableColumn
+                | Self::RemoveTableColumn
+                | Self::ToggleTableHeader
+                | Self::RemoveTable
+                | Self::SelectNextCell
+                | Self::SelectPreviousCell
                 | Self::RemoveLink
                 | Self::DuplicateSelection
                 | Self::ClearFormatting
@@ -662,6 +688,26 @@ impl FocusCommandMethod {
 
     pub fn rich_command(self, operand: Option<crate::Value>) -> Option<RichTextCommand> {
         use crate::{DocumentMark, RichTextFormat, Value};
+        if operand.is_none() {
+            use crate::TableOperation as Op;
+            let action = match self {
+                Self::InsertTableRow => Some(Op::InsertRow),
+                Self::RemoveTableRow => Some(Op::RemoveRow),
+                Self::InsertTableColumn => Some(Op::InsertColumn),
+                Self::RemoveTableColumn => Some(Op::RemoveColumn),
+                Self::ToggleTableHeader => Some(Op::ToggleHeader),
+                Self::RemoveTable => Some(Op::Remove),
+                Self::SelectNextCell | Self::SelectPreviousCell => {
+                    return Some(RichTextCommand::SelectCell {
+                        previous: matches!(self, Self::SelectPreviousCell),
+                    });
+                }
+                _ => None,
+            };
+            if let Some(action) = action {
+                return Some(RichTextCommand::Table(action));
+            }
+        }
         Some(RichTextCommand::Format(match (self, operand) {
             (Self::SetLink, Some(Value::String(href))) => RichTextFormat::Link(Some(href)),
             (Self::RemoveLink, None) => RichTextFormat::Link(None),

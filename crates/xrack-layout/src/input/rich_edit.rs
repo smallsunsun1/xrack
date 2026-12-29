@@ -7,8 +7,14 @@ pub(super) struct EditRequest<'a> {
     pub action: EditAction<'a>,
     pub source: EditSource,
     pub now: Instant,
-    fragment: Option<&'a StyledText>,
-    select_inserted: bool,
+    content: EditContent<'a>,
+}
+
+enum EditContent<'a> {
+    Plain,
+    Fragment(&'a StyledText),
+    Duplicate(&'a StyledText),
+    Table(&'a xrack_runtime::TableUpdate),
 }
 
 impl<'a> EditRequest<'a> {
@@ -17,8 +23,7 @@ impl<'a> EditRequest<'a> {
             action,
             source,
             now,
-            fragment: None,
-            select_inserted: false,
+            content: EditContent::Plain,
         }
     }
 
@@ -29,13 +34,29 @@ impl<'a> EditRequest<'a> {
         editor: &mut TextEdit,
     ) -> Option<StyledText> {
         let range = edit.start..edit.start + edit.removed.len();
-        let updated = if let Some(fragment) = self.fragment {
+        if let EditContent::Table(update) = self.content {
+            if range != update.replaced || update.document.text() != edit.text {
+                return None;
+            }
+            editor.set_selection(
+                &edit.text,
+                update.selection.start,
+                TextPosition {
+                    offset: update.selection.end,
+                    trailing: !update.selection.is_empty(),
+                },
+            );
+            return Some(update.document.clone());
+        }
+        let updated = if let EditContent::Fragment(fragment) | EditContent::Duplicate(fragment) =
+            self.content
+        {
             editor.typing_style = None;
             // Never use style offsets from a string altered by filtering.
             if fragment.text() != edit.inserted {
                 return None;
             }
-            if self.select_inserted {
+            if matches!(self.content, EditContent::Duplicate(_)) {
                 let focus = TextPosition {
                     offset: edit.start + edit.inserted.len(),
                     trailing: true,
@@ -44,6 +65,17 @@ impl<'a> EditRequest<'a> {
                 if editor.selection(&edit.text) != (edit.start..focus.offset) {
                     return None;
                 }
+            } else if fragment.text().bytes().all(|b| b == b'\n')
+                && fragment.table_cell_at(1).is_some()
+            {
+                editor.place_caret(
+                    &edit.text,
+                    TextPosition {
+                        offset: edit.start + 1,
+                        trailing: false,
+                    },
+                    false,
+                );
             }
             document.with_fragment(range, fragment)
         } else if self.source == EditSource::Paste {
@@ -148,6 +180,10 @@ impl Interaction {
         }
         self.sync_editor(scene);
         match command {
+            RichTextCommand::Table(operation) => {
+                self.apply_table_change(component, scene, &target, operation, now)
+            }
+            RichTextCommand::SelectCell { previous } => self.move_text_cell(scene, previous),
             RichTextCommand::DuplicateSelection => {
                 self.duplicate_selection(component, scene, &target, now)
             }
@@ -188,8 +224,7 @@ impl Interaction {
             action: EditAction::Insert(fragment.text()),
             source: EditSource::Atomic,
             now,
-            fragment: Some(&fragment),
-            select_inserted: false,
+            content: EditContent::Fragment(&fragment),
         };
         self.apply_text_edit_at(scene, &target, request, |target, text, document| {
             deliver_edit(component, scene, target, text, document)
@@ -225,8 +260,84 @@ impl Interaction {
             },
             source: EditSource::Atomic,
             now,
-            fragment: Some(&fragment),
-            select_inserted: true,
+            content: EditContent::Duplicate(&fragment),
+        };
+        self.apply_text_edit_at(scene, target, request, |target, text, value| {
+            deliver_edit(component, scene, target, text, value)
+        })
+    }
+
+    pub(super) fn move_text_cell(&mut self, scene: &Node, previous: bool) -> bool {
+        let Some(target) = self.focused.as_ref() else {
+            return false;
+        };
+        let Some(node) = target.node_in(scene) else {
+            return false;
+        };
+        if scene.row_key_at(&target.path) != target.row_key
+            || node.text_document_revision() != target.document_revision
+        {
+            return false;
+        }
+        let value = xrack_runtime::text_input_value(node);
+        let Some(doc) = crate::editor_styles(node, value) else {
+            return false;
+        };
+        let Some(editor) = self.editor.as_mut().filter(|editor| !editor.is_composing()) else {
+            return false;
+        };
+        let selection = editor.selection(value);
+        let Some(cell) = doc
+            .table_cell_at(selection.start)
+            .filter(|p| selection.end <= p.end)
+        else {
+            return false;
+        };
+        let Some(range) = doc.adjacent_cell(cell.start, previous) else {
+            return false;
+        };
+        editor.set_selection(
+            value,
+            range.start,
+            TextPosition {
+                offset: range.end,
+                trailing: !range.is_empty(),
+            },
+        );
+        self.break_text_edit_group();
+        true
+    }
+
+    fn apply_table_change(
+        &mut self,
+        component: &mut impl Component,
+        scene: &Node,
+        target: &Target,
+        operation: xrack_runtime::TableOperation,
+        now: Instant,
+    ) -> bool {
+        let Some(doc) = target
+            .node_in(scene)
+            .filter(|node| !node.text_read_only())
+            .and_then(Node::editable_styled_text)
+        else {
+            return false;
+        };
+        let Some(editor) = &self.editor else {
+            return false;
+        };
+        let Ok(update) = doc.edit_table(editor.caret(doc.text()), operation) else {
+            return false;
+        };
+        let request = EditRequest {
+            action: EditAction::ReplaceRange {
+                start: update.replaced.start as i64,
+                end: update.replaced.end as i64,
+                text: &update.document.text()[update.inserted.clone()],
+            },
+            source: EditSource::Atomic,
+            now,
+            content: EditContent::Table(&update),
         };
         self.apply_text_edit_at(scene, target, request, |target, text, value| {
             deliver_edit(component, scene, target, text, value)

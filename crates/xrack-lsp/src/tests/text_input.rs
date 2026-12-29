@@ -678,6 +678,10 @@ fn text_view_live_markup_has_typed_signatures_and_diagnostics() {
     for (member, signature) in [
         ("to-html", "Strings.to-html(value: styled-text) -> string"),
         (
+            "table",
+            "Strings.table(rows: int, columns: int) -> styled-text",
+        ),
+        (
             "inline-image",
             "Strings.inline-image(source: image, description: string, width: length, height: length) -> styled-text",
         ),
@@ -844,6 +848,14 @@ fn formatted_commands_require_a_writable_styled_owner_and_typed_arguments() {
                 "toggle-subscript",
                 "set-heading-level",
                 "set-link",
+                "insert-table-row",
+                "remove-table-row",
+                "insert-table-column",
+                "remove-table-column",
+                "toggle-table-header",
+                "remove-table",
+                "select-previous-cell",
+                "select-next-cell",
                 "remove-link",
                 "duplicate-selection",
                 "set-paragraph-space-before",

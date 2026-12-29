@@ -36,6 +36,11 @@ pub fn requirements(name: &str) -> Option<Requirements> {
         "selection-link" => FORMATTING | SELECTION_LINK,
         "paragraph-direction" => PARAGRAPH | DIRECTION,
         "paragraph-alignment"
+        | "table-row"
+        | "table-column"
+        | "table-rows"
+        | "table-columns"
+        | "table-header"
         | "heading-level"
         | "list-marker"
         | "list-depth"

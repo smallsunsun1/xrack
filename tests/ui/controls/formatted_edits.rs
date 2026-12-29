@@ -854,3 +854,120 @@ fn paragraph_direction_is_a_typed_per_block_choice_in_both_backends() {
     p.assert_property("reading", Demo::get_reading, LeftToRight);
     p.assert_property("cursor-box", Demo::get_cursor_box, natural);
 }
+
+fn table_at(p: &Pair, row: i64, column: i64, rows: i64, columns: i64) {
+    p.assert_property("grid-row", Demo::get_grid_row, row);
+    p.assert_property("grid-column", Demo::get_grid_column, column);
+    p.assert_property("grid-rows", Demo::get_grid_rows, rows);
+    p.assert_property("grid-columns", Demo::get_grid_columns, columns);
+}
+fn grid(p: &mut Pair, rows: i64, columns: i64) {
+    p.aot.update(|ui| ui.invoke_make_grid(rows, columns));
+    p.interpreter.update(|ui| {
+        ui.invoke("make-grid", &[Value::Int(rows), Value::Int(columns)])
+            .unwrap();
+    });
+}
+
+#[test]
+fn rich_table_creation_cell_selection_tab_and_structure_history_match_both_backends() {
+    let mut p = make();
+    let original = document(&p);
+    select(&mut p, original.text().len() as i64, 0);
+    for (rows, columns) in [(-1, 1), (1, 0), (1, 65), (256, 512)] {
+        grid(&mut p, rows, columns);
+        assert_eq!(document(&p), original);
+    }
+    grid(&mut p, 2, 2);
+    let empty = StyledText::table(2, 2).unwrap();
+    assert_eq!(document(&p), empty);
+    table_at(&p, 0, 0, 2, 2);
+    p.assert_property("grid-lines", Demo::get_grid_lines, 4);
+    let type_cell = |p: &mut Pair, text: &str| {
+        assert!(p.aot.edit_focused(EditAction::Insert(text)));
+        assert!(p.interpreter.edit_focused(EditAction::Insert(text)));
+    };
+    type_cell(&mut p, "North");
+    let left = p.aot.component().get_cursor_box();
+    p.aot.tab();
+    p.interpreter.tab();
+    table_at(&p, 0, 1, 2, 2);
+    let right = p.aot.component().get_cursor_box();
+    p.assert_property("cursor-box", Demo::get_cursor_box, right);
+    assert!(right.min().x.0 > left.min().x.0 && (right.min().y.0 - left.min().y.0).abs() < 0.1);
+    type_cell(&mut p, "首");
+    command(&mut p, "next-cell", |ui| ui.invoke_next_cell());
+    table_at(&p, 1, 0, 2, 2);
+    type_cell(&mut p, "South");
+    p.aot.tab_with_direction(true);
+    p.interpreter.tab_with_direction(true);
+    table_at(&p, 0, 1, 2, 2);
+    p.assert_property("selected", Demo::get_selected, "首".into());
+    command(&mut p, "prev-cell", |ui| ui.invoke_prev_cell());
+    p.assert_property("selected", Demo::get_selected, "North".into());
+    let filled = document(&p);
+    assert_eq!(filled.text(), "\nNorth\n首\nSouth\n\n");
+    command(&mut p, "row-header", |ui| ui.invoke_row_header());
+    let header = document(&p);
+    p.assert_property("grid-header", Demo::get_grid_header, true);
+    assert_eq!(header.text(), filled.text());
+    p.assert_property("edits", Demo::get_edits, 4);
+    command(&mut p, "add-row", |ui| ui.invoke_add_row());
+    let extra_row = document(&p);
+    table_at(&p, 1, 0, 3, 2);
+    command(&mut p, "add-column", |ui| ui.invoke_add_column());
+    let expanded = document(&p);
+    table_at(&p, 1, 1, 3, 3);
+    command(&mut p, "drop-column", |ui| ui.invoke_drop_column());
+    assert_eq!(document(&p), extra_row);
+    command(&mut p, "drop-row", |ui| ui.invoke_drop_row());
+    assert_eq!(document(&p), header);
+    command(&mut p, "drop-grid", |ui| ui.invoke_drop_grid());
+    assert_eq!(document(&p), StyledText::default());
+    table_at(&p, -1, -1, 0, 0);
+    for expected in [&header, &extra_row, &expanded, &extra_row, &header, &filled] {
+        undo(&mut p);
+        assert_eq!(&document(&p), expected);
+    }
+    p.assert_property("selected", Demo::get_selected, "North".into());
+    for _ in 0..4 {
+        undo(&mut p);
+    }
+    assert_eq!(document(&p), original);
+    p.assert_property("caret", Demo::get_caret, 0);
+    p.assert_property("selected", Demo::get_selected, original.text().into());
+    redo(&mut p);
+    assert_eq!(document(&p), empty);
+    table_at(&p, 0, 0, 2, 2);
+}
+
+#[test]
+fn rich_table_markdown_literal_cell_edit_and_rejection_keep_markup_and_revision() {
+    let mut p = make();
+    let source = StyledText::from_markdown("| Item | Count |\n|---|---:|\n| Water | 7 |").unwrap();
+    p.assert_property("markdown-grid", Demo::get_markdown_grid, source.clone());
+    p.set("note", source.clone(), |ui| ui.set_note(source.clone()));
+    select(&mut p, 1, 1);
+    table_at(&p, 0, 0, 2, 2);
+    p.assert_property("grid-header", Demo::get_grid_header, true);
+    for action in [EditAction::Insert("\n"), EditAction::Backspace] {
+        assert!(!p.aot.edit_focused(action));
+        assert!(!p.interpreter.edit_focused(action));
+        assert_eq!(document(&p), source);
+    }
+    assert!(p.aot.begin_composition(91) && p.interpreter.begin_composition(91));
+    command(&mut p, "add-row", |ui| ui.invoke_add_row());
+    assert_eq!(document(&p), source);
+    p.set("revision", 2_i64, |ui| ui.set_revision(2));
+    select(&mut p, 1, 1);
+    command(&mut p, "next-cell", |ui| ui.invoke_next_cell());
+    p.assert_property("selected", Demo::get_selected, "Count".into());
+    command(&mut p, "bold", |ui| ui.invoke_bold());
+    let styled = document(&p);
+    assert_eq!(styled.paragraphs(), source.paragraphs());
+    undo(&mut p);
+    assert_eq!(document(&p), source);
+    p.set("locked", true, |ui| ui.set_locked(true));
+    command(&mut p, "drop-grid", |ui| ui.invoke_drop_grid());
+    assert_eq!(document(&p), source);
+}

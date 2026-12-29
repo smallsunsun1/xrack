@@ -470,11 +470,11 @@ impl PlannedLabelLine {
 #[doc(hidden)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct LabelStyle {
-    horizontal: TextAlignment,
-    vertical: TextVerticalAlignment,
-    wrap: TextWrap,
-    elide: bool,
-    max_lines: usize,
+    pub(super) horizontal: TextAlignment,
+    pub(super) vertical: TextVerticalAlignment,
+    pub(super) wrap: TextWrap,
+    pub(super) elide: bool,
+    pub(super) max_lines: usize,
 }
 
 impl LabelStyle {
@@ -524,6 +524,7 @@ impl std::hash::Hash for LabelStyle {
         (
             self.horizontal.mode as u8,
             self.horizontal.direction.map(|direction| direction as u8),
+            self.horizontal.inherited,
             self.vertical as u8,
             self.wrap as u8,
             self.elide,

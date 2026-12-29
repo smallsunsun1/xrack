@@ -541,9 +541,12 @@ export component RichPad inherits Window {
     private property <string> family: "sans-serif";
     private property <bool> list-tools: false;
     private property <bool> link-tools: false;
+    private property <bool> table-tools: false;
+    private property <bool> in-cell <- body.table-row >= 0;
     private property <string> link-address: "";
     private function edit-link() {
         root.list-tools = false;
+        root.table-tools = false;
         root.link-tools = !root.link-tools;
         root.link-address = body.selection-link;
     }
@@ -649,7 +652,7 @@ export component RichPad inherits Window {
                         caption <- root.list-tools ? @tr("pad-paragraph-tools") : @tr("pad-list-tools");
                         available <- root.ready;
                         mark <- root.list-tools ? CheckState.checked : CheckState.unchecked;
-                        triggered => { root.link-tools = false; root.list-tools = !root.list-tools; }
+                        triggered => { root.link-tools = false; root.table-tools = false; root.list-tools = !root.list-tools; }
                     }
                     show-links := Tool {
                         caption <- @tr("pad-links"); available <- root.ready;
@@ -760,7 +763,44 @@ export component RichPad inherits Window {
                         triggered => { body.focus(); body.duplicate-selection(); }
                     }
                 }
-                if !root.list-tools && !root.link-tools: HorizontalLayout {
+                if root.table-tools: HorizontalLayout {
+                    height: 34px; spacing: 6px;
+                    table-insert := Tool {
+                        caption <- @tr("pad-new-table"); available <- root.ready && !root.in-cell;
+                        triggered => { body.focus(); body.insert-formatted-text(Strings.table(2,2)); }
+                    }
+                    table-add-row := Tool {
+                        caption <- @tr("pad-add-row"); available <- root.ready && root.in-cell;
+                        triggered => { body.focus(); body.insert-table-row(); }
+                    }
+                    table-remove-row := Tool {
+                        caption <- @tr("pad-drop-row"); available <- root.ready && root.in-cell;
+                        triggered => { body.focus(); body.remove-table-row(); }
+                    }
+                    table-add-col := Tool {
+                        caption <- @tr("pad-add-column"); available <- root.ready && root.in-cell;
+                        triggered => { body.focus(); body.insert-table-column(); }
+                    }
+                    table-remove-col := Tool {
+                        caption <- @tr("pad-drop-column"); available <- root.ready && root.in-cell;
+                        triggered => { body.focus(); body.remove-table-column(); }
+                    }
+                    table-header-tool := Tool {
+                        caption <- @tr("pad-header"); available <- root.ready && root.in-cell;
+                        mark <- body.table-header ? CheckState.checked : CheckState.unchecked;
+                        triggered => { body.focus(); body.toggle-table-header(); }
+                    }
+                    table-remove := Tool {
+                        caption <- @tr("pad-drop-table"); available <- root.ready && root.in-cell;
+                        triggered => { body.focus(); body.remove-table(); }
+                    }
+                    Label {
+                        text <- root.in-cell ? @tr("pad-cell", row: body.table-row + 1, col: body.table-column + 1) : @tr("pad-table-hint");
+                        font-size: 14px; horizontal-stretch: 1; vertical-alignment: center; overflow: elide; color: #145c49;
+                    }
+                    table-done := Tool { caption <- @tr("pad-table-done"); triggered => { root.table-tools = false; body.focus(); } }
+                }
+                if !root.list-tools && !root.link-tools && !root.table-tools: HorizontalLayout {
                     height: 34px; spacing: 6px;
                     normal-block := Tool {
                         caption <- @tr("pad-paragraph"); available <- root.ready;
@@ -804,6 +844,10 @@ export component RichPad inherits Window {
                             body.focus();
                             body.set-paragraph-space-after(body.paragraph-space-after > 0px ? 0px : 12px);
                         }
+                    }
+                    show-table := Tool {
+                        caption <- @tr("pad-table"); available <- root.ready;
+                        triggered => { root.table-tools = true; }
                     }
                     Rectangle { width: 10px; }
                     Label {

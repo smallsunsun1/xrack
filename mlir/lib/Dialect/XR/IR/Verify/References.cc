@@ -1449,6 +1449,9 @@ LogicalResult verification::verifyReferences(ComponentOp component,
                   "set-heading-level",
                   "set-bulleted-list", "set-numbered-list", "set-task-list",
                   "toggle-task", "indent-list", "outdent-list", "clear-list",
+                  "insert-table-row", "remove-table-row", "insert-table-column",
+                  "remove-table-column", "toggle-table-header", "remove-table",
+                  "select-previous-cell", "select-next-cell",
                   "set-link", "remove-link", "duplicate-selection",
                   "insert-formatted-text"}, true)
           .Default(false);

@@ -16,6 +16,11 @@ mod model;
 mod paragraphs;
 pub(super) use paragraphs::paragraph_ranges;
 mod sections;
+mod table_edit;
+pub use table_edit::{TableOperation, TableUpdate};
+mod tables;
+pub use tables::TableCell;
+pub(super) use tables::{TableBuilder, validate_paragraphs};
 mod typography;
 pub use editor::{DocumentMark, SelectionAttribute};
 pub use inline::RichTextFormat;
@@ -164,7 +169,7 @@ impl RichDocument {
         self.commit(
             blocks,
             DocumentSelection::caret(DocumentPosition { block: id, byte: 0 }),
-        );
+        )?;
         Ok(())
     }
 
@@ -205,6 +210,12 @@ impl RichDocument {
         let first_block = &self.blocks()[first];
         let first_text = paragraph(first_block)?;
         let last_text = paragraph(&self.blocks()[last])?;
+        if (first_text.paragraph_style_at(0).cell.is_some()
+            || last_text.paragraph_style_at(0).cell.is_some())
+            && (first != last || text.contains('\n'))
+        {
+            return Err(StyledTextError::InvalidTable.into());
+        }
         let (style, link) = typing_attributes(first_text, start, (first == last).then_some(end));
         let mut builder = ParagraphBuilder::default();
         builder.append(first_text, 0..start);
@@ -250,6 +261,8 @@ impl RichDocument {
                 } else {
                     after
                 }
+            } else if before.cell.is_some() && index == 0 && line_count == 1 {
+                before
             } else if let Some(fragment) = formatted {
                 fragment.paragraph_style_at(offset)
             } else if index == 0 && prepend {
@@ -276,7 +289,7 @@ impl RichDocument {
         let mut blocks = self.blocks().to_vec();
         blocks.splice(first..=last, replacement);
         self.next_id = next_id;
-        self.commit(blocks, DocumentSelection::caret(caret));
+        self.commit(blocks, DocumentSelection::caret(caret))?;
         Ok(())
     }
 
@@ -304,7 +317,7 @@ impl RichDocument {
                 },
             },
         );
-        self.commit(blocks, self.selection());
+        self.commit(blocks, self.selection())?;
         Ok(id)
     }
 
@@ -315,7 +328,7 @@ impl RichDocument {
         }
         let mut blocks = self.blocks().to_vec();
         blocks.remove(index);
-        self.commit(blocks, self.selection());
+        self.commit(blocks, self.selection())?;
         Ok(())
     }
 
@@ -363,7 +376,12 @@ impl RichDocument {
         Ok((anchor.min(focus), anchor.max(focus)))
     }
 
-    fn commit(&mut self, blocks: Vec<DocumentBlock>, selection: DocumentSelection) {
+    fn commit(
+        &mut self,
+        blocks: Vec<DocumentBlock>,
+        selection: DocumentSelection,
+    ) -> Result<(), DocumentError> {
+        tables::validate_blocks(&blocks)?;
         self.changes.blocks(&self.state.blocks, &blocks);
         let old = std::mem::replace(&mut self.state, Revision { blocks, selection });
         self.undo.push_back(old);
@@ -371,6 +389,7 @@ impl RichDocument {
             self.undo.pop_front();
         }
         self.redo.clear();
+        Ok(())
     }
 }
 

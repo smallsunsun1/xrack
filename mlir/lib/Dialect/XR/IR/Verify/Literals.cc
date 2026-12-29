@@ -95,6 +95,12 @@ void GeometryFunctionOp::getEffects(
 
 LogicalResult StringFunctionOp::verify() {
   auto operation = getValue();
+  if (operation == "table") {
+    if (!isa<StyledTextType>(getResult().getType()) || getInputs().size() != 2 ||
+        !llvm::all_of(getInputs(), [](Value value) { return isa<IntType>(value.getType()); }))
+      return emitOpError("table expects integer row and column counts");
+    return success();
+  }
   if (operation == "inline-image") {
     auto *ctx = getContext();
     llvm::SmallVector<Type, 4> expected{ImageType::get(ctx), StringType::get(ctx),

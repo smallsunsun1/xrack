@@ -64,8 +64,8 @@ impl EditorMeasure<'_> {
                         .width
                 };
                 let lists = crate::ListLayout::measure(styles, size, width);
-                return TextAreaLayout::shaped_ranges(
-                    self.value,
+                return TextAreaLayout::shaped_document(
+                    styles,
                     area,
                     size * 1.4,
                     node.text_wrap(),
@@ -200,9 +200,10 @@ struct EditorMap {
 
 impl TextPositionMap for EditorMap {
     fn position_at(&self, x: f32, y: f32) -> usize {
-        let line = self
-            .layout
-            .line_at_y(y - self.layout.area.y + self.scroll.y);
+        let line = self.layout.line_at_point(
+            x - self.layout.area.x + self.scroll.x,
+            y - self.layout.area.y + self.scroll.y,
+        );
         let x = x - self.layout.area.x - self.layout.line_offset(line) + self.scroll.x;
         let offset = self.layout.lines[line].start
             + self.layout.visual_line(line).map_or(0, |l| l.hit(x).offset);
@@ -311,7 +312,7 @@ fn editor(
         view.publish_metrics(TextViewMetrics {
             width,
             height: layout.content_height(),
-            lines: layout.lines.len(),
+            lines: layout.visual_row_count(),
             truncated: false,
         });
     }

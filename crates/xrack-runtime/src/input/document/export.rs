@@ -40,10 +40,36 @@ impl StyledText {
         if blocks {
             let mut out = String::new();
             let mut lists = HtmlLists::default();
+            let mut after_table = false;
             for line in super::paragraph_ranges(&self.text()[range.clone()]) {
                 let line = range.start + line.start..range.start + line.end;
                 let style = self.paragraph_style_at(line.start);
-                let tag = if let Some(item) = style.list {
+                let complete = |at| {
+                    self.table_range_at(at)
+                        .is_some_and(|grid| range.start <= grid.start && range.end >= grid.end)
+                };
+                // A full table supplies the empty leading and trailing
+                // insertion points. Emit explicit paragraphs only for
+                // authored text or extra blank lines at those edges.
+                if line.is_empty()
+                    && style == crate::ParagraphStyle::default()
+                    && (after_table && line.end == range.end
+                        || line.start == range.start && complete(line.end.saturating_add(1)))
+                {
+                    continue;
+                }
+                after_table = false;
+                let cell = style.cell.filter(|_| complete(line.start));
+                let tag = if let Some(cell) = cell {
+                    lists.close(&mut out, 0);
+                    if cell.index() == 0 {
+                        out.push_str("<table border=\"1\" cellspacing=\"0\" cellpadding=\"4\" style=\"border-collapse:collapse\">");
+                    }
+                    if cell.column == 0 {
+                        out.push_str("<tr>");
+                    }
+                    if cell.header { "th" } else { "td" }
+                } else if let Some(item) = style.list {
                     lists.item(&mut out, item, self.list_marker_at(line.start));
                     "li"
                 } else {
@@ -101,6 +127,15 @@ impl StyledText {
                 self.write_inline(line, &mut out);
                 if style.list.is_none() {
                     let _ = write!(out, "</{tag}>");
+                }
+                if let Some(cell) = cell {
+                    if cell.column + 1 == cell.columns {
+                        out.push_str("</tr>");
+                    }
+                    if cell.index() + 1 == cell.count() {
+                        out.push_str("</table>");
+                        after_table = true;
+                    }
                 }
             }
             lists.close(&mut out, 0);

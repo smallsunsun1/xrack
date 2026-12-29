@@ -610,6 +610,9 @@ LogicalResult TextCommandOp::verify() {
                   "reset-paragraph-alignment", "reset-paragraph-direction",
                   "set-bulleted-list", "set-task-list", "toggle-task",
                   "indent-list", "outdent-list", "clear-list",
+                  "insert-table-row", "remove-table-row", "insert-table-column",
+                  "remove-table-column", "toggle-table-header", "remove-table",
+                  "select-previous-cell", "select-next-cell",
                   "remove-link", "duplicate-selection", "clear-formatting"}, true)
           .Cases({"select-all", "select-word", "clear-selection", "undo", "redo", "cut", "copy", "paste",
                   "cancel-edit", "clear-text"}, true)

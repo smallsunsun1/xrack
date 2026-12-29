@@ -1537,6 +1537,11 @@ pub(crate) fn draw_area(
         };
         let y = area.y + layout.line_top(index) - scroll.y;
         let height = layout.line_height_at(index);
+        if let Some((mut bounds, header)) = layout.table_cell_rect(index) {
+            bounds.x += origin;
+            bounds.y += area.y - scroll.y;
+            crate::text::styled_text::draw_cell(canvas, bounds, header, color(foreground));
+        }
         if let Some((marker, left)) = layout.list_marker(index) {
             let baseline = layout.line_baseline(index).unwrap_or(size);
             text_system.draw_list_marker(
@@ -1580,7 +1585,7 @@ pub(crate) fn draw_area(
                     .lines
                     .get(index + 1)
                     .is_some_and(|next| next.start > line.end);
-            if newline {
+            if newline && layout.table_cell_rect(index).is_none() {
                 let edge = visual.caret_x(TextPosition {
                     offset: line.len(),
                     trailing: true,

@@ -188,6 +188,7 @@ pub struct TextAreaLayout {
     offsets: Option<Arc<[f32]>>,
     boxes: Option<Arc<[LineBox]>>,
     lists: crate::ListLayout,
+    grid: super::table_grid::TableGrid,
 }
 
 pub(crate) fn grapheme_boundaries(text: &str) -> Vec<usize> {
@@ -267,6 +268,7 @@ impl TextAreaLayout {
             offsets: Some(std::sync::Arc::from([origin - bounds.x])),
             boxes: None,
             lists: Default::default(),
+            grid: Default::default(),
         }
     }
 
@@ -285,6 +287,7 @@ impl TextAreaLayout {
             |range| advance(&text[range]),
             word_break,
             false,
+            None,
         );
         let width = lines
             .iter()
@@ -310,6 +313,7 @@ impl TextAreaLayout {
             |range| advance(&text[range]),
             word_break,
             has_bidi,
+            None,
         );
         let visual: Arc<[_]> = lines
             .iter()
@@ -330,10 +334,42 @@ impl TextAreaLayout {
         advance: impl Fn(Range<usize>) -> f32,
         shape: impl Fn(Range<usize>) -> VisualTextLine,
     ) -> Self {
-        let lines = Self::wrap_lines(text, area.width, wrap, advance, |_| 0, true);
+        let lines = Self::wrap_lines(text, area.width, wrap, advance, |_| 0, true, None);
         let visual: Arc<[_]> = lines.iter().cloned().map(shape).collect();
         let width = visual.iter().map(VisualTextLine::width).fold(0.0, f32::max);
         Self::from_lines(area, line_height, lines, width, Some(visual))
+    }
+
+    #[doc(hidden)]
+    pub fn shaped_document(
+        document: &xrack_runtime::StyledText,
+        area: Rect,
+        line_height: f32,
+        wrap: TextWrap,
+        advance: impl Fn(Range<usize>) -> f32,
+        shape: impl Fn(Range<usize>) -> VisualTextLine,
+    ) -> Self {
+        let lines = Self::wrap_document(document, area.width, wrap, advance);
+        let visual: Arc<[_]> = lines.iter().cloned().map(shape).collect();
+        let width = visual.iter().map(VisualTextLine::width).fold(0., f32::max);
+        Self::from_lines(area, line_height, lines, width, Some(visual))
+    }
+
+    pub(super) fn wrap_document(
+        document: &xrack_runtime::StyledText,
+        width: f32,
+        wrap: TextWrap,
+        advance: impl Fn(Range<usize>) -> f32,
+    ) -> Vec<Range<usize>> {
+        Self::wrap_lines(
+            document.text(),
+            width,
+            wrap,
+            advance,
+            |_| 0,
+            true,
+            Some(document),
+        )
     }
 
     fn wrap_lines(
@@ -343,11 +379,16 @@ impl TextAreaLayout {
         advance: impl Fn(Range<usize>) -> f32,
         word_break: impl Fn(&str) -> usize,
         logical_breaks: bool,
+        document: Option<&xrack_runtime::StyledText>,
     ) -> Vec<Range<usize>> {
         let mut lines = Vec::new();
         let mut paragraph = |range: Range<usize>| {
             let content = &text[range.clone()];
-            if content.is_empty() || wrap == TextWrap::NoWrap || width <= 0.0 {
+            if content.is_empty()
+                || wrap == TextWrap::NoWrap
+                || width <= 0.0
+                || document.is_some_and(|d| d.table_cell_at(range.start).is_some())
+            {
                 lines.push(range);
                 return;
             }
@@ -415,6 +456,7 @@ impl TextAreaLayout {
             offsets: None,
             boxes: None,
             lists: Default::default(),
+            grid: Default::default(),
         }
     }
 
@@ -432,8 +474,23 @@ impl TextAreaLayout {
     }
 
     pub fn content_line_width(&self, i: usize) -> f32 {
+        if let Some(cell) = self.grid.at(i) {
+            return cell.table_width;
+        }
         self.visual_line(i).map_or(0., VisualTextLine::width)
             + self.lists.gutter(self.lines[i].start)
+    }
+
+    pub fn table_cell_rect(&self, i: usize) -> Option<(Rect, bool)> {
+        self.grid.at(i).map(|cell| (cell.rect, cell.meta.header))
+    }
+
+    pub fn visual_row_count(&self) -> usize {
+        self.grid.row_count(self.lines.len())
+    }
+
+    pub fn line_at_point(&self, x: f32, y: f32) -> usize {
+        self.grid.line_at_x(self.line_at_y(y), x)
     }
 
     /// The label and its x coordinate relative to the editable viewport.
@@ -477,6 +534,14 @@ impl TextAreaLayout {
                         || (advance(value), get_base_direction(value) == Direction::Rtl),
                         |line| (line.width(), line.is_rtl()),
                     );
+                    if let Some(cell) = self.grid.at(index) {
+                        let free = (cell.rect.width - 2. * cell.padding - width).max(0.);
+                        return cell.rect.x
+                            + cell.padding
+                            + alignment
+                                .at_paragraph(document, line.start)
+                                .offset(free, rtl);
+                    }
                     let gutter = self.lists.gutter(line.start);
                     self.lists.leading(line.start)
                         + alignment
@@ -499,19 +564,32 @@ impl TextAreaLayout {
         }
         let base = measure(&xrack_runtime::TextStyle::default());
         let mut y = 0.;
-        self.boxes = Some(
-            self.lines
-                .iter()
-                .map(|range| {
-                    let metrics = InlineLineMetrics::for_range(document, range, base, &mut measure);
-                    y += document.paragraph_gap_before(range.start);
-                    let line = LineBox { top: y, metrics };
-                    y = line.bottom();
-                    line
-                })
-                .collect(),
+        let mut boxes: Vec<_> = self
+            .lines
+            .iter()
+            .map(|range| {
+                let metrics = InlineLineMetrics::for_range(document, range, base, &mut measure);
+                y += document.paragraph_gap_before(range.start);
+                let line = LineBox { top: y, metrics };
+                y = line.bottom();
+                line
+            })
+            .collect();
+        self.grid = super::table_grid::TableGrid::place(
+            document,
+            &self.lines,
+            &mut boxes,
+            self.line_height / 1.4,
+            |i| self.visual_line(i).map_or(0., VisualTextLine::width),
         );
-        self.max_scroll.y = (y - self.area.height).max(0.);
+        self.boxes = Some(boxes.into());
+        self.max_scroll.y = (self.content_height() - self.area.height).max(0.);
+        if !self.grid.is_empty() {
+            let width = (0..self.lines.len())
+                .map(|i| self.content_line_width(i))
+                .fold(0., f32::max);
+            self.max_scroll.x = (width + 1. - self.area.width).max(0.);
+        }
         self
     }
 
@@ -690,6 +768,7 @@ impl TextAreaLayout {
         x: f32,
         advance: impl Fn(&str) -> f32,
     ) -> TextPosition {
+        let line = self.grid.line_at_x(line, x);
         let range = &self.lines[line];
         let x = x - self.line_offset(line);
         if let Some(visual) = self.visual_line(line) {
@@ -839,15 +918,18 @@ impl TextAreaLayout {
             }
             _ => {
                 let page = (self.area.height / self.line_height).floor().max(1.0) as usize;
+                let row = self.grid.at(line).map_or(line..line + 1, |cell| cell.row());
+                let above = row.start.saturating_sub(1);
+                let below = row.end.min(self.lines.len() - 1);
                 let next = match motion {
-                    TextAreaMotion::Up => line.saturating_sub(1),
-                    TextAreaMotion::Down => (line + 1).min(self.lines.len() - 1),
+                    TextAreaMotion::Up => above,
+                    TextAreaMotion::Down => below,
                     TextAreaMotion::PageUp if self.boxes.is_some() => self
                         .line_at_y(self.line_top(line) - self.area.height)
-                        .min(line.saturating_sub(1)),
+                        .min(above),
                     TextAreaMotion::PageDown if self.boxes.is_some() => self
                         .line_at_y(self.line_top(line) + self.area.height)
-                        .max((line + 1).min(self.lines.len() - 1)),
+                        .max(below),
                     TextAreaMotion::PageUp => line.saturating_sub(page),
                     TextAreaMotion::PageDown => (line + page).min(self.lines.len() - 1),
                     _ => unreachable!("vertical movement only"),

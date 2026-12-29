@@ -3195,8 +3195,8 @@ impl TextSystem {
                 node,
                 styles,
             };
-            TextAreaLayout::shaped_ranges(
-                text,
+            TextAreaLayout::shaped_document(
+                styles,
                 area,
                 size * 1.4,
                 wrap,

@@ -607,6 +607,14 @@ fn annotate_paragraph(run: &mut AccessibleNode, document: Option<&StyledText>, s
     if let Some(level) = style.heading {
         run.set_level(level.number().into());
     }
+    if let Some(cell) = style.cell {
+        // Keep the text run role and source byte mapping used for selecting
+        // across cells. The parent editor remains one text surface.
+        run.set_row_index(cell.row.into());
+        run.set_column_index(cell.column.into());
+        run.set_row_count(cell.rows.into());
+        run.set_column_count(cell.columns.into());
+    }
     if let Some(item) = style.list {
         use xrack_runtime::ListKind;
         run.set_level(item.depth.into());
@@ -863,6 +871,31 @@ mod tests {
                 NodeId(id)
             },
         )
+    }
+
+    #[test]
+    fn rich_table_accessibility_keeps_coordinates_and_text_offsets_on_cell_runs() {
+        let rich = StyledText::from_markdown("| Name | Qty |\n|---|---|\n| 北 | 12 |").unwrap();
+        let mut area = Node::new("TextArea", Some("notes"));
+        area.set_property("text", rich.text().to_owned().into());
+        area.set_property("styled-content", rich.clone().into());
+        let (_, runs) = runs_for(&area);
+        assert_eq!(
+            runs.iter()
+                .map(|(_, n)| n.value().unwrap())
+                .collect::<String>(),
+            rich.text()
+        );
+        for (label, row, col) in [("Name", 0, 0), ("Qty", 0, 1), ("北", 1, 0), ("12", 1, 1)] {
+            let run = &runs
+                .iter()
+                .find(|(_, n)| n.value().unwrap().contains(label))
+                .unwrap()
+                .1;
+            assert_eq!(run.row_index(), Some(row));
+            assert_eq!(run.column_index(), Some(col));
+            assert_eq!((run.row_count(), run.column_count()), (Some(2), Some(2)));
+        }
     }
 
     #[test]

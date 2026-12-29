@@ -116,6 +116,10 @@ pub enum StyledTextError {
         "inline images must map to ordered, distinct object replacement characters at grapheme boundaries"
     )]
     InvalidImageRange,
+    #[error(
+        "a table requires complete rows, up to 64 columns and 4096 cells, each with one paragraph"
+    )]
+    InvalidTable,
     #[error("unsupported Markdown syntax: {0}")]
     Unsupported(&'static str),
 }
@@ -329,6 +333,29 @@ impl StyledText {
     /// Replace paragraph metadata without changing the string, runs or links.
     pub fn with_paragraphs(
         &self,
+        paragraphs: Vec<StyledParagraph>,
+    ) -> Result<Self, StyledTextError> {
+        if paragraphs.iter().any(|p| p.style.cell.is_some()) {
+            super::document::validate_paragraphs(self.text(), &paragraphs)?;
+        }
+        self.store_paragraphs(paragraphs)
+    }
+
+    /// Construct a paragraph for RichDocument::from_blocks. The complete
+    /// grid is validated when the blocks are assembled.
+    #[doc(hidden)]
+    pub fn with_block_paragraphs(
+        &self,
+        paragraphs: Vec<StyledParagraph>,
+    ) -> Result<Self, StyledTextError> {
+        if paragraphs.len() > 1 || self.text().contains(['\r', '\n']) {
+            return Err(StyledTextError::InvalidParagraphRange);
+        }
+        self.store_paragraphs(paragraphs)
+    }
+
+    fn store_paragraphs(
+        &self,
         mut paragraphs: Vec<StyledParagraph>,
     ) -> Result<Self, StyledTextError> {
         if paragraphs == self.paragraphs() {
@@ -336,6 +363,11 @@ impl StyledText {
         }
         let mut lines = super::document::paragraph_ranges(self.text());
         for p in &paragraphs {
+            if p.style.cell.is_some_and(|cell| {
+                !cell.is_valid() || p.style.heading.is_some() || p.style.list.is_some()
+            }) {
+                return Err(StyledTextError::InvalidTable);
+            }
             if let Some(item) = p.style.list
                 && (!(1..=crate::ListItem::MAX_DEPTH).contains(&item.depth)
                     || p.style.heading.is_some())
@@ -542,7 +574,10 @@ impl StyledText {
 
     pub fn from_markdown(source: &str) -> Result<Self, StyledTextError> {
         let mut builder = Markdown::default();
-        for event in Parser::new_ext(source, Options::ENABLE_STRIKETHROUGH) {
+        for event in Parser::new_ext(
+            source,
+            Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES,
+        ) {
             builder.push_event(event)?;
         }
         Ok(builder.finish())
@@ -605,12 +640,18 @@ impl MarkdownStream {
                 && !source[checkpoint.source_end..].starts_with('\u{feff}')
         });
         let mut offset = checkpoint.map_or(0, |prefix| prefix.source_end);
-        let mut parser = Parser::new_ext(&source[offset..], Options::ENABLE_STRIKETHROUGH);
+        let mut parser = Parser::new_ext(
+            &source[offset..],
+            Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES,
+        );
         // Reference definitions can change earlier links, even across blocks.
         if offset != 0 && parser.reference_definitions().iter().next().is_some() {
             checkpoint = None;
             offset = 0;
-            parser = Parser::new_ext(source, Options::ENABLE_STRIKETHROUGH);
+            parser = Parser::new_ext(
+                source,
+                Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES,
+            );
         }
         let reference_free = parser.reference_definitions().iter().next().is_none();
         let mut builder = checkpoint.map_or_else(Markdown::default, |prefix| {
@@ -736,6 +777,8 @@ pub(super) struct Markdown {
     trusted_links: usize,
     pub(super) paragraph_break: bool,
     pub(super) structured_lists: bool,
+    table: Option<super::document::TableBuilder>,
+    after_table: bool,
     lists: Vec<ListState>,
 }
 
@@ -746,6 +789,77 @@ struct ListState {
 }
 
 impl Markdown {
+    pub(super) fn in_table(&self) -> bool {
+        self.table.is_some()
+    }
+    pub(super) fn in_cell(&self) -> bool {
+        self.table.as_ref().is_some_and(|t| t.in_cell())
+    }
+    pub(super) fn begin_table(
+        &mut self,
+        alignments: Vec<pulldown_cmark::Alignment>,
+    ) -> Result<(), StyledTextError> {
+        if self.in_table()
+            || self.active_link.is_some()
+            || !self.lists.is_empty()
+            || self.paragraph.heading.is_some()
+        {
+            return Err(StyledTextError::InvalidTable);
+        }
+        self.table = Some(super::document::TableBuilder::new(alignments)?);
+        self.paragraph_break = false;
+        Ok(())
+    }
+    pub(super) fn table_row(&mut self, header: bool) -> Result<(), StyledTextError> {
+        self.table
+            .as_mut()
+            .ok_or(StyledTextError::InvalidTable)?
+            .begin_row(header)
+    }
+    pub(super) fn end_row(&mut self) -> Result<(), StyledTextError> {
+        self.table
+            .as_mut()
+            .ok_or(StyledTextError::InvalidTable)?
+            .end_row()
+    }
+    pub(super) fn table_cell(
+        &mut self,
+        style: crate::ParagraphStyle,
+        header: bool,
+    ) -> Result<(), StyledTextError> {
+        self.table
+            .as_mut()
+            .ok_or(StyledTextError::InvalidTable)?
+            .begin_cell(&mut self.text, style, header)
+    }
+    pub(super) fn cell_paragraph(
+        &mut self,
+        style: crate::ParagraphStyle,
+    ) -> Result<(), StyledTextError> {
+        self.table
+            .as_mut()
+            .ok_or(StyledTextError::InvalidTable)?
+            .paragraph(style, self.text.len())
+    }
+    pub(super) fn end_cell(&mut self) -> Result<(), StyledTextError> {
+        self.table
+            .as_mut()
+            .ok_or(StyledTextError::InvalidTable)?
+            .end_cell(&self.text)
+    }
+    pub(super) fn end_table(&mut self) -> Result<(), StyledTextError> {
+        self.paragraphs.extend(
+            self.table
+                .take()
+                .ok_or(StyledTextError::InvalidTable)?
+                .finish()?,
+        );
+        self.text.push('\n');
+        self.paragraph_break = false;
+        self.after_table = true;
+        Ok(())
+    }
+
     fn from_prefix(document: &StyledText, end: usize) -> Self {
         // Appending the next block inserts a paragraph break. The trusted
         // prefix's graphemes and annotations cannot extend into that block.
@@ -774,6 +888,10 @@ impl Markdown {
                 self.stack.push(self.style.clone());
                 match tag {
                     Tag::Paragraph => {}
+                    Tag::Table(alignments) => self.begin_table(alignments)?,
+                    Tag::TableHead => self.table_row(true)?,
+                    Tag::TableRow => self.table_row(false)?,
+                    Tag::TableCell => self.table_cell(Default::default(), false)?,
                     Tag::Strong => self.style.bold = true,
                     Tag::Heading { level, .. } => {
                         self.paragraph.heading = crate::HeadingLevel::new(level as i64)
@@ -791,6 +909,12 @@ impl Markdown {
             }
             Event::End(tag) => {
                 self.style = self.stack.pop().unwrap_or_default();
+                match tag {
+                    TagEnd::TableCell => self.end_cell()?,
+                    TagEnd::TableHead | TagEnd::TableRow => self.end_row()?,
+                    TagEnd::Table => self.end_table()?,
+                    _ => {}
+                }
                 if matches!(tag, TagEnd::Heading(_)) {
                     self.paragraph.heading = None;
                 }
@@ -946,9 +1070,10 @@ impl Markdown {
     /// can carry alignment even if they have no text or style runs.
     pub(super) fn compact_paragraph(&mut self, style: crate::ParagraphStyle, separator: bool) {
         self.paragraph_break = false;
-        if separator {
+        if separator && !self.after_table {
             self.text.push('\n');
         }
+        self.after_table = false;
         self.paragraph = style;
         self.record_paragraph(self.text.len(), self.text.len());
     }
@@ -972,7 +1097,7 @@ impl Markdown {
         if text.is_empty() {
             return;
         }
-        if std::mem::take(&mut self.paragraph_break) && !self.text.is_empty() {
+        if std::mem::take(&mut self.paragraph_break) && !self.text.is_empty() && !self.after_table {
             if !self.text.ends_with('\n') {
                 self.text.push('\n');
             }
@@ -980,9 +1105,10 @@ impl Markdown {
                 self.text.push('\n');
             }
         }
+        self.after_table = false;
         let start = self.text.len();
         self.text.push_str(text);
-        if self.paragraph != crate::ParagraphStyle::default() {
+        if !self.in_table() && self.paragraph != crate::ParagraphStyle::default() {
             for line in super::document::paragraph_ranges(text) {
                 self.record_paragraph(start + line.start, start + line.end);
             }

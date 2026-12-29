@@ -167,6 +167,7 @@ impl<'a> Generator<'a> {
             StringFunction::PlainText
                 | StringFunction::ToHtml
                 | StringFunction::InlineImage
+                | StringFunction::Table
                 | StringFunction::TextWithAlternatives
         ) {
             arg(0)?
@@ -177,6 +178,10 @@ impl<'a> Generator<'a> {
             StringFunction::InlineImage => {
                 let (description, width, height) = (text(1)?, arg(2)?, arg(3)?);
                 quote!(::xrack_runtime::StyledText::image_or_alt(#a,(#description).as_ref(),#width,#height))
+            }
+            StringFunction::Table => {
+                let columns = arg(1)?;
+                quote!(::xrack_runtime::StyledText::table(#a,#columns).unwrap_or_default())
             }
             StringFunction::TextWithAlternatives => quote!((#a).plain_text_with_alternatives()),
             StringFunction::FromMarkdown => {

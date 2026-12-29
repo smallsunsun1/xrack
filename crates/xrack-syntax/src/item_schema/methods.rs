@@ -266,6 +266,54 @@ pub(crate) const RICH_TEXT_EDITING: &[BuiltinSignature] = &[
         "Set 0px through 512px of space after each selected paragraph. Wrapped lines keep their natural height."
     ),
     method!(
+        "insert-table-row",
+        [],
+        None,
+        "Add a row below the current cell and select the new cell in that column."
+    ),
+    method!(
+        "remove-table-row",
+        [],
+        None,
+        "Remove the current row. Removing the final row removes the table."
+    ),
+    method!(
+        "insert-table-column",
+        [],
+        None,
+        "Add a column to the right of the current cell and select the new cell."
+    ),
+    method!(
+        "remove-table-column",
+        [],
+        None,
+        "Remove the current column. Removing the final column removes the table."
+    ),
+    method!(
+        "toggle-table-header",
+        [],
+        None,
+        "Toggle header formatting and semantics on the current row."
+    ),
+    method!(
+        "remove-table",
+        [],
+        None,
+        "Remove the table containing the caret as one undoable edit."
+    ),
+    method!(
+        "select-previous-cell",
+        [],
+        None,
+        "Select the previous cell in row order, staying within the table."
+    ),
+    method!(
+        "select-next-cell",
+        [],
+        None,
+        "Select the next cell in row order, staying within the table."
+    ),
+    method!(
         "set-link",
         ["destination: string"],
         None,

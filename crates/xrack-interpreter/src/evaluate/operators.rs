@@ -164,6 +164,9 @@ pub(super) fn string_function(
 ) -> Result<Value> {
     use xrack_syntax::builtins::StringFunction::*;
     match (kind, inputs) {
+        (Table, [Value::Int(rows), Value::Int(columns)]) => Ok(Value::StyledText(
+            xrack_runtime::StyledText::table(*rows, *columns).unwrap_or_default(),
+        )),
         (
             InlineImage,
             [

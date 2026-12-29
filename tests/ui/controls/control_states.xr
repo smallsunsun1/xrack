@@ -272,6 +272,22 @@ export component FormattedEditorDemo inherits Window {
     in property <length> image-width: 42px;
     out property <styled-text> icon <- Strings.inline-image(root.picture, "Leaf", root.image-width, 56px);
     out property <string> accessible-copy <- Strings.text-with-alternatives(root.note);
+    out property <int> grid-row <- field.table-row;
+    out property <int> grid-column <- field.table-column;
+    out property <int> grid-rows <- field.table-rows;
+    out property <int> grid-columns <- field.table-columns;
+    out property <bool> grid-header <- field.table-header;
+    out property <int> grid-lines <- field.line-count;
+    out property <styled-text> markdown-grid: @markdown("| Item | Count |\n|---|---:|\n| Water | 7 |");
+    public function make-grid(r:int, c:int) { field.insert-formatted-text(Strings.table(r,c)); }
+    public function next-cell() { field.select-next-cell(); }
+    public function prev-cell() { field.select-previous-cell(); }
+    public function add-row() { field.insert-table-row(); }
+    public function add-column() { field.insert-table-column(); }
+    public function drop-row() { field.remove-table-row(); }
+    public function drop-column() { field.remove-table-column(); }
+    public function row-header() { field.toggle-table-header(); }
+    public function drop-grid() { field.remove-table(); }
     public function add-icon() { field.insert-formatted-text(root.icon); }
     out property <styled-text> ordered <- Strings.from-html-with-lists("<ol start='4'><li>Red</li><li>Blue</li></ol>");
     out property <styled-text> tasks <- Strings.from-markdown-with-lists("- [ ] todo\n- [x] done");

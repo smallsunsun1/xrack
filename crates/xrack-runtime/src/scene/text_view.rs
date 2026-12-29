@@ -280,6 +280,36 @@ impl TextView {
             .list
             .map_or(0, |item| i64::from(item.depth))
     }
+    pub fn table_row(&self) -> i64 {
+        self.paragraph
+            .get(Default::default)
+            .cell
+            .map_or(-1, |c| c.row.into())
+    }
+    pub fn table_column(&self) -> i64 {
+        self.paragraph
+            .get(Default::default)
+            .cell
+            .map_or(-1, |c| c.column.into())
+    }
+    pub fn table_rows(&self) -> i64 {
+        self.paragraph
+            .get(Default::default)
+            .cell
+            .map_or(0, |c| c.rows.into())
+    }
+    pub fn table_columns(&self) -> i64 {
+        self.paragraph
+            .get(Default::default)
+            .cell
+            .map_or(0, |c| c.columns.into())
+    }
+    pub fn table_header(&self) -> bool {
+        self.paragraph
+            .get(Default::default)
+            .cell
+            .is_some_and(|c| c.header)
+    }
     pub fn list_marker(&self) -> String {
         self.list_marker
             .get(Default::default)

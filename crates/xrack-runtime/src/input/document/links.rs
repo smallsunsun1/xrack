@@ -163,7 +163,7 @@ impl RichDocument {
             }
         }
         if changed {
-            self.commit(blocks, selection);
+            self.commit(blocks, selection)?;
         }
         Ok(())
     }

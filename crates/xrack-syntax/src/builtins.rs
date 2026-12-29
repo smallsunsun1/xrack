@@ -2792,6 +2792,7 @@ operations!(StringFunction {
     FromMarkdown => "from-markdown", FromHtml => "from-html", PlainText => "plain-text",
     FromMarkdownWithLists => "from-markdown-with-lists", FromHtmlWithLists=>"from-html-with-lists",
     InlineImage => "inline-image", TextWithAlternatives => "text-with-alternatives",
+    Table => "table",
     ToHtml => "to-html",
     IsInt => "is-int", IsFloat => "is-float", ToInt => "to-int", ToFloat => "to-float",
 });
@@ -2823,6 +2824,7 @@ impl StringFunction {
             | Self::FromHtml
             | Self::FromMarkdownWithLists
             | Self::InlineImage
+            | Self::Table
             | Self::FromHtmlWithLists => Type::StyledText,
             Self::Trim
             | Self::ReplaceAll
@@ -8547,6 +8549,15 @@ const STANDARD_FUNCTIONS: &[Function] = &[
         ],
         "string",
         "Concatenates the fields with the separator between them. Bindings update when the fields change.",
+    ),
+    string(
+        StringFunction::Table,
+        &[
+            Parameter::with_type("rows: int", &Type::Int),
+            Parameter::with_type("columns: int", &Type::Int),
+        ],
+        "styled-text",
+        "Create an empty rectangular table with insertion points on either side. Invalid sizes return empty text. Supports up to 64 columns and 4096 cells.",
     ),
     string(
         StringFunction::InlineImage,
