@@ -430,7 +430,29 @@ pub(crate) fn project_text(
                 previous.set_next_on_line(id);
                 run.set_previous_on_line(*previous_id);
             }
-            if let Some(positions) = &positions {
+            if let Some(bounds) = layout
+                .as_ref()
+                .and_then(|plan| plan.floating_image_at(start_byte))
+                && editor.is_none_or(|e| !e.is_composing())
+                && origin.y + bounds.y + bounds.height > viewport.y
+                && origin.y + bounds.y < viewport.y + viewport.height
+            {
+                publish_geometry(
+                    &mut run,
+                    &[CharacterGeometry {
+                        leading: 0.,
+                        trailing: bounds.width,
+                        rtl: false,
+                    }],
+                    Point {
+                        x: origin.x + bounds.x,
+                        y: origin.y + bounds.y,
+                    },
+                    bounds.height,
+                    scale,
+                    transform,
+                );
+            } else if let Some(positions) = &positions {
                 publish_geometry(
                     &mut run,
                     &positions[first..end],

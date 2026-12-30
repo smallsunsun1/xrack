@@ -1186,7 +1186,12 @@ impl LabelPlan {
             if horizontal.is_justified() || horizontal.factor(rtl) != 0.0 {
                 reusable = None;
             }
-            if wrap == TextWrap::NoWrap || content.is_empty() {
+            if wrap == TextWrap::NoWrap
+                || content.is_empty()
+                || heights
+                    .document
+                    .is_some_and(|doc| doc.paragraph_style_at(range.start).no_wrap)
+            {
                 raw.push(RawLine::new(range, rtl));
                 if raw.len() > limit {
                     break;

@@ -12,6 +12,7 @@ pub struct InlineImage(Arc<Picture>);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Picture {
+    float: Option<super::FloatSide>,
     alignment: Option<crate::TextVerticalAlignment>,
     source: Image,
     alt: String,
@@ -51,6 +52,7 @@ impl InlineImage {
             return Err(StyledTextError::InvalidImage);
         }
         Ok(Self(Arc::new(Picture {
+            float: None,
             alignment: None,
             source,
             alt,
@@ -58,6 +60,23 @@ impl InlineImage {
             height: (height * 64.).round() as u32,
         })))
     }
+    /// Floating pictures still occupy a document position. Only their
+    /// visible bounds and the space available for surrounding lines change.
+    pub fn with_float(mut self, side: Option<super::FloatSide>) -> Self {
+        Arc::make_mut(&mut self.0).float = side;
+        self
+    }
+    pub fn float(&self) -> Option<super::FloatSide> {
+        self.0.float
+    }
+    pub fn advance(&self) -> f32 {
+        if self.float().is_some() {
+            0.
+        } else {
+            self.width()
+        }
+    }
+
     /// By default the object rests on the text baseline.
     pub fn with_alignment(mut self, alignment: Option<crate::TextVerticalAlignment>) -> Self {
         Arc::make_mut(&mut self.0).alignment = alignment;

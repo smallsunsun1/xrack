@@ -73,6 +73,22 @@ impl EditorShapeCache {
         mut font_metrics: impl FnMut(&xrack_runtime::TextStyle) -> InlineLineMetrics,
     ) -> TextAreaLayout {
         let measure = |r: Range<usize>| lists.gutter(r.start) + advance(r);
+        if super::float_layout::needed(document) {
+            // Moving an anchor can change the line breaks of several later
+            // paragraphs. Discard the independent-paragraph proof.
+            *self = Self::default();
+            let base = font_metrics(&Default::default());
+            let placed = super::float_layout::compose(
+                document,
+                area.width,
+                line_height / 1.4,
+                wrap,
+                &measure,
+                |range| InlineLineMetrics::for_range(document, range, base, &mut font_metrics),
+            );
+            return TextAreaLayout::from_flow(area, line_height, placed, shape)
+                .with_lists(lists.clone());
+        }
         let grid = TableGrid::measure(document, area.width, line_height / 1.4, wrap, &measure);
         let mut inputs = Vec::with_capacity(self.parts.len());
         TextAreaLayout::hard_lines(
@@ -284,7 +300,7 @@ mod tests {
                     } else {
                         5.
                     },
-                    |image| image.width(),
+                    |image| image.advance(),
                 );
                 glyphs.extend(
                     doc.text()[span.clone()]

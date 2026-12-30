@@ -51,6 +51,7 @@ def inspect_format(document: Any) -> dict[str, Any]:
     tables = []
     borders = []
     grid_metrics = []
+    flow: list[list[Any]] = []
     sides = ["top", "right", "bottom", "left"]
 
     def side_style(cell: Any, side: str) -> list[Any]:
@@ -65,6 +66,18 @@ def inspect_format(document: Any) -> dict[str, Any]:
 
     def visit(parent: Any, depth: int) -> None:
         for child in parent.childFrames():
+            frame = child.frameFormat()
+            placement = frame.position().name
+            breaks = frame.pageBreakPolicy().value
+            if placement != "InFlow" or breaks:
+                flow.append(
+                    [
+                        "table" if isinstance(child, QTextTable) else "image",
+                        child.firstPosition(),
+                        placement,
+                        breaks,
+                    ]
+                )
             if isinstance(child, QTextTable):
                 cells = []
                 lines = []
@@ -127,6 +140,15 @@ def inspect_format(document: Any) -> dict[str, Any]:
 
     while block.isValid():
         fmt = block.blockFormat()
+        if fmt.nonBreakableLines() or fmt.pageBreakPolicy().value:
+            flow.append(
+                [
+                    "block",
+                    block.position(),
+                    fmt.nonBreakableLines(),
+                    fmt.pageBreakPolicy().value,
+                ]
+            )
         listing = block.textList()
         marker = None
         if listing:
@@ -191,6 +213,7 @@ def inspect_format(document: Any) -> dict[str, Any]:
         "tables": tables,
         "borders": borders,
         "grid_metrics": grid_metrics,
+        "flow": flow,
         "fonts": fonts,
         "spacing": spacing,
         "margins": margins,

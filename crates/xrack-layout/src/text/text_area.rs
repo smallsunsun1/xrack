@@ -440,7 +440,11 @@ impl TextAreaLayout {
         lines: &mut Vec<Range<usize>>,
     ) {
         let content = &text[range.clone()];
-        if content.is_empty() || wrap == TextWrap::NoWrap || width <= 0. {
+        if content.is_empty()
+            || wrap == TextWrap::NoWrap
+            || width <= 0.
+            || document.is_some_and(|doc| doc.paragraph_style_at(range.start).no_wrap)
+        {
             lines.push(range);
             return;
         }
@@ -462,38 +466,53 @@ impl TextAreaLayout {
                 let inset = super::paragraph_layout::Insets::at(doc, range.start + breaks[start]);
                 (width - inset.total()).max(0.)
             });
-            let next = match wrap {
-                TextWrap::CharWrap => fitting_prefix(start, breaks.len() - 1, |index| {
-                    advance(range.start + breaks[start]..range.start + breaks[index]) <= width
-                })
-                .max(start + 1),
-                TextWrap::WordWrap => {
-                    let tail = &content[breaks[start]..];
-                    let prefix = if logical_breaks {
-                        let first = range.start + breaks[start];
-                        logical_word_prefix(tail, width, |part| advance(first..first + part.len()))
-                    } else {
-                        word_break(tail)
-                    };
-                    if prefix == 0 && logical_breaks {
-                        fitting_prefix(start, breaks.len() - 1, |index| {
-                            advance(range.start + breaks[start]..range.start + breaks[index])
-                                <= width
-                        })
-                        .max(start + 1)
-                    } else {
-                        let end = breaks[start].saturating_add(prefix);
-                        breaks
-                            .partition_point(|&byte| byte <= end)
-                            .saturating_sub(1)
-                            .max(start + 1)
-                    }
-                }
-                TextWrap::NoWrap => unreachable!(),
-            };
+            let next = next_soft_break(
+                content,
+                range.start,
+                &breaks,
+                start,
+                width,
+                wrap,
+                &mut advance,
+                (!logical_breaks).then_some(&word_break as &dyn Fn(&str) -> usize),
+            );
             lines.push(range.start + breaks[start]..range.start + breaks[next]);
             start = next;
         }
+    }
+
+    pub(super) fn from_flow(
+        area: Rect,
+        line_height: f32,
+        placed: super::float_layout::Placed,
+        shape: impl Fn(Range<usize>) -> VisualTextLine,
+    ) -> Self {
+        let visual: Arc<[_]> = placed.ranges.iter().cloned().map(shape).collect();
+        let mut plan = Self::from_lines(area, line_height, placed.ranges, 0., Some(visual));
+        plan.grid = placed.grid;
+        plan.boxes = Some(placed.boxes.into());
+        let width = (0..plan.lines.len())
+            .map(|i| plan.content_line_width(i))
+            .fold(0., f32::max);
+        plan.max_scroll = Point {
+            x: (width + 1. - area.width).max(0.),
+            y: (plan.content_height() - area.height).max(0.),
+        };
+        plan
+    }
+
+    /// Image offsets and rectangles are in unscrolled content coordinates.
+    /// A tall picture can remain visible after its anchor line has scrolled away.
+    pub fn floating_image_at(&self, offset: usize) -> Option<Rect> {
+        self.grid.picture(offset)
+    }
+
+    /// All floating images in document order, including offscreen anchors.
+    pub fn floating_images(&self) -> impl Iterator<Item = (usize, Rect)> + '_ {
+        self.grid
+            .pictures()
+            .iter()
+            .map(|item| (item.at, item.bounds))
     }
 
     pub(super) fn from_lines(
@@ -539,6 +558,7 @@ impl TextAreaLayout {
             return cell.table_width;
         }
         self.visual_line(i).map_or(0., VisualTextLine::width)
+            + self.grid.band(i).width()
             + self.lists.gutter(self.lines[i].start)
             + self.insets.as_ref().map_or(0., |v| v[i].total())
     }
@@ -581,6 +601,14 @@ impl TextAreaLayout {
     }
 
     pub fn line_at_point(&self, x: f32, y: f32) -> usize {
+        if let Some(pic) = self
+            .grid
+            .pictures()
+            .iter()
+            .find(|item| item.bounds.contains(Point { x, y }))
+        {
+            return pic.line;
+        }
         self.grid
             .line_at(x, y, self.boxes.as_deref().unwrap_or_default())
             .unwrap_or_else(|| self.line_at_y(y))
@@ -639,7 +667,8 @@ impl TextAreaLayout {
                     .at(index)
                     .map_or(self.area.width - 1., |c| c.inner_width());
                 let inset = self.insets.as_ref().map_or(0., |v| v[index].total());
-                let target = space - inset - self.lists.gutter(line.start);
+                let target =
+                    space - self.grid.band(index).width() - inset - self.lists.gutter(line.start);
                 Arc::make_mut(visual)[index].justify(&text[line.clone()], target);
             }
         }
@@ -650,6 +679,7 @@ impl TextAreaLayout {
             self.max_scroll.x = (width + 1. - self.area.width).max(0.);
         }
         self.offsets = (alignment.has_offset()
+            || !self.grid.pictures().is_empty()
             || document.is_some_and(|d| !d.paragraphs().is_empty()))
         .then(|| {
             self.lines
@@ -666,10 +696,13 @@ impl TextAreaLayout {
                         || (advance(value), get_base_direction(value) == Direction::Rtl),
                         |line| (line.width(), line.is_rtl()),
                     );
-                    let inset = self
+                    let mut inset = self
                         .insets
                         .as_ref()
                         .map_or_else(Default::default, |v| v[index]);
+                    let band = self.grid.band(index);
+                    inset.left += band.left;
+                    inset.right += band.right;
                     if let Some(cell) = self.grid.at(index) {
                         let free = (cell.inner_width()
                             - width
@@ -964,10 +997,23 @@ impl TextAreaLayout {
         scroll: Point,
         advance: impl Fn(&str) -> f32,
     ) -> TextPosition {
-        let line = self.line_at_point(
-            point.x - self.area.x + scroll.x,
-            point.y - self.area.y + scroll.y,
-        );
+        let local = Point {
+            x: point.x - self.area.x + scroll.x,
+            y: point.y - self.area.y + scroll.y,
+        };
+        if let Some((at, bounds)) = self.floating_images().find(|(_, r)| r.contains(local)) {
+            let after = local.x >= bounds.x + bounds.width * 0.5;
+            return TextPosition {
+                offset: at
+                    + if after {
+                        xrack_runtime::INLINE_OBJECT.len()
+                    } else {
+                        0
+                    },
+                trailing: after,
+            };
+        }
+        let line = self.line_at_point(local.x, local.y);
         self.position_on_line(
             text,
             line.min(self.lines.len() - 1),
@@ -1155,6 +1201,49 @@ impl TextAreaLayout {
 fn line_offset(mut position: TextPosition, start: usize) -> TextPosition {
     position.offset += start;
     position
+}
+
+/// Shared prefix selection for uniform lines and the variable widths
+/// beside floats. All indices into breaks refer to complete graphemes.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn next_soft_break(
+    content: &str,
+    base: usize,
+    breaks: &[usize],
+    start: usize,
+    width: f32,
+    wrap: TextWrap,
+    mut advance: impl FnMut(Range<usize>) -> f32,
+    word_break: Option<&dyn Fn(&str) -> usize>,
+) -> usize {
+    match wrap {
+        TextWrap::CharWrap => fitting_prefix(start, breaks.len() - 1, |index| {
+            advance(base + breaks[start]..base + breaks[index]) <= width
+        })
+        .max(start + 1),
+        TextWrap::WordWrap => {
+            let tail = &content[breaks[start]..];
+            let prefix = if let Some(word_break) = word_break {
+                word_break(tail)
+            } else {
+                let first = base + breaks[start];
+                logical_word_prefix(tail, width, |part| advance(first..first + part.len()))
+            };
+            if prefix == 0 && word_break.is_none() {
+                fitting_prefix(start, breaks.len() - 1, |index| {
+                    advance(base + breaks[start]..base + breaks[index]) <= width
+                })
+                .max(start + 1)
+            } else {
+                let end = breaks[start].saturating_add(prefix);
+                breaks
+                    .partition_point(|&byte| byte <= end)
+                    .saturating_sub(1)
+                    .max(start + 1)
+            }
+        }
+        TextWrap::NoWrap => breaks.len() - 1,
+    }
 }
 
 fn logical_word_prefix(text: &str, width: f32, mut advance: impl FnMut(&str) -> f32) -> usize {

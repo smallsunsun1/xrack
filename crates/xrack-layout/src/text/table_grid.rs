@@ -1,6 +1,7 @@
 //! Cells stay in document order for editing. A separate row index maps
 //! painted coordinates to anchors so wrapped lines and row spans do not
 //! require sorting or splitting the underlying string.
+use super::float_layout::{Band, Floats, Picture};
 use super::table_borders::{BorderSegment, CellBorders};
 use super::typography::LineBox;
 use crate::Rect;
@@ -15,6 +16,11 @@ struct GridData {
     cells: Vec<Cell>,
     rows: Vec<Row>,
     carets: Vec<TableCaret>,
+    // Only the outer grid owns the final image/line index. Inner groups
+    // may still need to hit-test beside an out-of-flow table.
+    floats: Option<Arc<Floats>>,
+    overlap: bool,
+    extent: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -173,6 +179,12 @@ impl TableGrid {
                 &sizes,
                 &mut data.cells,
             );
+            if available.is_finite()
+                && let Some(cell) = data.cells.get(start)
+                && cell.meta.table.float == Some(xrack_runtime::FloatSide::Right)
+            {
+                x += (available - cell.table_width).max(0.);
+            }
             for cell in &mut data.cells[start..] {
                 cell.rect.x += x;
                 if let Some(outer) = extent {
@@ -194,6 +206,57 @@ impl TableGrid {
         )
     }
 
+    /// Locate a whole grid in its own coordinate system, even inside a
+    /// cell with a different width. The first pass needs only its width.
+    pub(super) fn table_size(&self, at: usize) -> Option<[f32; 2]> {
+        let cells = &self.0.as_ref()?.cells;
+        let i = cells.partition_point(|c| c.bytes.end < at);
+        let first = cells.get(i)?;
+        if first.bytes.start != at {
+            return first.children.table_size(at);
+        }
+        let group = cells.get(i..i + first.meta.count())?;
+        let mut size = [0.0f32; 2];
+        for cell in group {
+            size[0] = size[0].max(cell.rect.x + cell.rect.width - first.rect.x);
+            size[1] = size[1].max(cell.rect.y + cell.rect.height - first.rect.y);
+        }
+        Some(size)
+    }
+
+    pub(super) fn prepare_edges(&mut self, doc: &StyledText, lines: &[Range<usize>]) {
+        self.assign(doc, lines, 0..lines.len());
+    }
+    pub(super) fn band(&self, index: usize) -> Band {
+        self.0
+            .as_ref()
+            .and_then(|data| data.floats.as_ref()?.bands.get(index))
+            .copied()
+            .unwrap_or_default()
+    }
+    pub(super) fn pictures(&self) -> &[Picture] {
+        self.0
+            .as_ref()
+            .and_then(|data| data.floats.as_ref())
+            .map_or(&[], |f| f.pictures.as_slice())
+    }
+    pub(super) fn picture(&self, at: usize) -> Option<Rect> {
+        let items = self.pictures();
+        let i = items.binary_search_by_key(&at, |item| item.at).ok()?;
+        Some(items[i].bounds)
+    }
+    pub(super) fn finish_floats(&mut self, boxes: &[LineBox], mut plan: Floats) {
+        for pic in &mut plan.pictures {
+            let i = pic.line;
+            if let Some(c) = self.at(i) {
+                pic.bounds.x += c.rect.x + c.padding[3];
+            }
+            let line = boxes[i];
+            pic.bounds.y = line.top + (line.metrics.above - plan.bands[i].above).max(0.);
+        }
+        Arc::make_mut(self.0.get_or_insert_with(Default::default)).floats = Some(Arc::new(plan));
+    }
+
     /// Use the same paragraph wrapping and row metrics as a text editor.
     /// Truncation and vertical alignment apply to complete rows, never
     /// to individual cells in the middle of a row.
@@ -208,28 +271,45 @@ impl TableGrid {
         use crate::{LabelPlan, PlannedLabelLine, Point, Size, TextAreaLayout};
         let style = super::label::LabelStyle::for_node(node, node.layout_direction());
         let widths = std::cell::RefCell::new(&mut advance);
-        let (ranges, mut grid) =
-            TextAreaLayout::wrap_document(document, available.width, size, style.wrap, |r| {
-                widths.borrow_mut()(r, false)
-            });
+        let width_of = |r| widths.borrow_mut()(r, false);
+        let (ranges, grid, boxes) = if super::float_layout::needed(document) {
+            let result = super::float_layout::compose(
+                document,
+                available.width,
+                size,
+                style.wrap,
+                &width_of,
+                &mut measure,
+            );
+            (result.ranges, result.grid, result.boxes)
+        } else {
+            let (ranges, mut grid) = TextAreaLayout::wrap_document(
+                document,
+                available.width,
+                size,
+                style.wrap,
+                width_of,
+            );
+            let mut y = 0.;
+            let mut boxes = ranges
+                .iter()
+                .map(|r| {
+                    y += document.paragraph_gap_before(r.start);
+                    let line = LineBox {
+                        top: y,
+                        metrics: measure(r),
+                    };
+                    y = line.bottom();
+                    line
+                })
+                .collect::<Vec<_>>();
+            grid.place(document, &ranges, &mut boxes);
+            (ranges, grid, boxes)
+        };
         let spans = ranges
             .iter()
             .map(|r| advance(r.clone(), false))
             .collect::<Vec<_>>();
-        let mut y = 0.;
-        let mut boxes = ranges
-            .iter()
-            .map(|r| {
-                y += document.paragraph_gap_before(r.start);
-                let entry = LineBox {
-                    top: y,
-                    metrics: measure(r),
-                };
-                y = entry.bottom();
-                entry
-            })
-            .collect::<Vec<_>>();
-        grid.place(document, &ranges, &mut boxes);
         let (count, limit, height) = grid.label_limit(&boxes, style, available);
         let free = if available.height.is_finite() {
             (available.height - height).max(0.)
@@ -255,7 +335,14 @@ impl TableGrid {
                     .map_or((0., available.width, spans[i] + inset), |c| {
                         (c.rect.x + c.padding[3], c.inner_width(), c.table_width)
                     });
-                width = width.max(extent);
+                let band = grid.band(i);
+                let x = x + band.left;
+                let space = (space - band.width()).max(0.);
+                width = width.max(if cell.is_some() {
+                    extent
+                } else {
+                    extent + band.width()
+                });
                 let offset = if space.is_finite() {
                     align.offset((space - spans[i] - inset).max(0.), rtl)
                 } else {
@@ -290,6 +377,25 @@ impl TableGrid {
     }
 
     pub fn place(&mut self, document: &StyledText, lines: &[Range<usize>], boxes: &mut [LineBox]) {
+        self.place_plan(document, lines, boxes, None)
+    }
+    pub(super) fn place_with_floats(
+        &mut self,
+        document: &StyledText,
+        lines: &[Range<usize>],
+        boxes: &mut [LineBox],
+        floats: &Floats,
+    ) {
+        self.0.get_or_insert_with(Default::default);
+        self.place_plan(document, lines, boxes, Some(floats));
+    }
+    fn place_plan(
+        &mut self,
+        document: &StyledText,
+        lines: &[Range<usize>],
+        boxes: &mut [LineBox],
+        floats: Option<&Floats>,
+    ) {
         if self.is_empty() {
             return;
         }
@@ -310,7 +416,7 @@ impl TableGrid {
                 }
             })
             .collect::<Vec<_>>();
-        self.flow(0..boxes.len(), boxes, &gaps, [0.; 2]);
+        self.flow(0..boxes.len(), boxes, &gaps, [0.; 2], floats);
     }
 
     fn assign(
@@ -408,11 +514,15 @@ impl TableGrid {
         boxes: &mut [LineBox],
         gaps: &[f32],
         padding: [f32; 2],
+        floats: Option<&Floats>,
     ) -> f32 {
         let mut data = self.0.as_mut().map(Arc::make_mut);
         if let Some(d) = &mut data {
             d.rows.clear();
+            d.overlap = false;
         }
+        let mut floating_bottom = 0.0f32;
+        let mut last_grid_edge = 0.0f32;
         let mut i = range.start;
         let mut cursor = 0;
         let mut top = 0.;
@@ -431,7 +541,7 @@ impl TableGrid {
                     boxes[i].top = top;
                     before = Some(i);
                 } else if let Some(row) = d.rows.last_mut() {
-                    boxes[i].top = (top - boxes[i].metrics.height()).max(0.);
+                    boxes[i].top = (last_grid_edge - boxes[i].metrics.height()).max(0.);
                     row.lines.end = i + 1;
                     if i + 1 == range.end {
                         top += padding[1];
@@ -450,14 +560,26 @@ impl TableGrid {
                 let limit = cursor + first.meta.count();
                 let end = d.cells[limit - 1].lines.end;
                 let row_start = d.rows.len();
-                top = layout_table(
+                let floating = floats.is_some() && first.meta.table.float.is_some();
+                if let Some(clear) = floats.and_then(|plan| plan.clearance.get(&first.bytes.start))
+                {
+                    top += *clear;
+                }
+                last_grid_edge = layout_table(
                     &mut d.cells[cursor..limit],
                     cursor,
                     top,
                     boxes,
                     gaps,
                     &mut d.rows,
+                    floats,
                 );
+                if floating {
+                    d.overlap = true;
+                    floating_bottom = floating_bottom.max(last_grid_edge);
+                } else {
+                    top = last_grid_edge;
+                }
                 if let Some(start) = before.take()
                     && let Some(row) = d.rows.get_mut(row_start)
                 {
@@ -466,6 +588,14 @@ impl TableGrid {
                 i = end;
                 cursor = limit;
             } else {
+                if let Some(floats) = floats {
+                    let band = floats.bands[i];
+                    top += band.skip;
+                    if band.picture_height > 0. {
+                        let pad = (boxes[i].metrics.above - band.above).max(0.);
+                        floating_bottom = floating_bottom.max(top + pad + band.picture_height);
+                    }
+                }
                 boxes[i].top = top;
                 top = boxes[i].bottom();
                 if let Some(d) = &mut data {
@@ -480,11 +610,22 @@ impl TableGrid {
                 i += 1;
             }
         }
+        if floating_bottom > 0. {
+            top = top.max(floating_bottom + padding[1]);
+        }
+        if let Some(d) = data {
+            d.extent = top;
+        }
         top
     }
 
     fn translate(&mut self, y: f32) {
         if let Some(data) = self.0.as_mut().map(Arc::make_mut) {
+            if let Some(floats) = data.floats.as_mut().map(Arc::make_mut) {
+                for pic in &mut floats.pictures {
+                    pic.bounds.y += y;
+                }
+            }
             for cell in &mut data.cells {
                 cell.rect.y += y;
                 cell.children.translate(y);
@@ -517,19 +658,45 @@ impl TableGrid {
             }
             bounds.height = bounds.height.max(0.);
         }
+        let band = self.band(line);
+        bounds.x += band.left;
+        bounds.width = (bounds.width - band.width()).max(0.);
         bounds
     }
 
     pub fn line_at(&self, x: f32, y: f32, boxes: &[LineBox]) -> Option<usize> {
         let grid = self.0.as_ref()?;
         let rows = &grid.rows;
-        let mut index = rows
-            .partition_point(|row| row.bottom <= y)
-            .min(rows.len().checked_sub(1)?);
-        if index > 0 && y - rows[index - 1].bottom < rows[index].top - y {
-            index -= 1;
-        }
-        let row = &rows[index];
+        let row = if grid.overlap {
+            // Flow rows overlap the table on its free side. Keep source
+            // order for editing and choose the occupied rectangle here.
+            rows.iter().min_by(|a, b| {
+                let distance = |row: &Row| {
+                    let dy = (row.top - y).max(y - row.bottom).max(0.);
+                    let dx = if row.cells.is_empty() {
+                        0.
+                    } else {
+                        row.cells
+                            .iter()
+                            .map(|&i| {
+                                let r = grid.cells[i].rect;
+                                (r.x - x).max(x - r.x - r.width).max(0.)
+                            })
+                            .fold(f32::INFINITY, f32::min)
+                    };
+                    dx * dx + dy * dy
+                };
+                distance(a).total_cmp(&distance(b))
+            })?
+        } else {
+            let mut index = rows
+                .partition_point(|row| row.bottom <= y)
+                .min(rows.len().checked_sub(1)?);
+            if index > 0 && y - rows[index - 1].bottom < rows[index].top - y {
+                index -= 1;
+            }
+            &rows[index]
+        };
         for line in [row.lines.start, row.lines.end.saturating_sub(1)] {
             if let Some(caret) = grid.caret(line)
                 && (x - caret.x).abs() <= 0.5
@@ -557,7 +724,19 @@ impl TableGrid {
     }
 
     pub fn visible(&self, top: f32, bottom: f32) -> Option<Range<usize>> {
-        let rows = &self.0.as_ref()?.rows;
+        let grid = self.0.as_ref()?;
+        let rows = &grid.rows;
+        if grid.overlap {
+            let mut matches = rows
+                .iter()
+                .filter(|row| row.bottom > top && row.top < bottom);
+            let Some(row) = matches.next() else {
+                return Some(0..0);
+            };
+            return Some(matches.fold(row.lines.clone(), |range, row| {
+                range.start.min(row.lines.start)..range.end.max(row.lines.end)
+            }));
+        }
         let i = rows.partition_point(|row| row.bottom <= top);
         let end = rows.partition_point(|row| row.top < bottom);
         if i >= end {
@@ -572,7 +751,10 @@ impl TableGrid {
     }
 
     pub fn bottom(&self) -> Option<f32> {
-        self.0.as_ref()?.rows.last().map(|r| r.bottom)
+        self.0
+            .as_ref()
+            .filter(|g| !g.rows.is_empty())
+            .map(|g| g.extent)
     }
 
     fn label_limit(
@@ -588,12 +770,18 @@ impl TableGrid {
         };
         let mut chosen = (0, 0, 0.);
         if let Some(grid) = &self.0 {
+            let mut bottom = 0.0f32;
+            let mut pictures = self.pictures().iter().peekable();
             for (i, row) in grid.rows.iter().take(style.max_lines).enumerate() {
                 if !fits(row.top, row.bottom) {
                     break;
                 }
+                bottom = bottom.max(row.bottom);
+                while let Some(item) = pictures.next_if(|item| item.line < row.lines.end) {
+                    bottom = bottom.max(item.bounds.y + item.bounds.height);
+                }
                 if row.complete {
-                    chosen = (i + 1, row.lines.end, row.bottom);
+                    chosen = (i + 1, row.lines.end, bottom);
                 }
             }
         } else {
@@ -635,6 +823,10 @@ impl TableGrid {
         if let Some(data) = &mut self.0 {
             let grid = Arc::make_mut(data);
             grid.cells.retain(|cell| cell.lines.end <= limit);
+            if let Some(floats) = grid.floats.as_mut().map(Arc::make_mut) {
+                floats.pictures.retain(|p| p.line < limit);
+                floats.bands.truncate(limit);
+            }
             // Only cell ink is consumed by labels after clipping.
             grid.rows = Vec::new();
         }
@@ -646,7 +838,9 @@ impl TableGrid {
     }
     pub fn allocated_bytes(&self) -> usize {
         self.0.as_ref().map_or(0, |data| {
-            std::mem::size_of_val(&*data.cells)
+            data.floats.as_ref().map_or(0, |f| {
+                std::mem::size_of_val(&*f.pictures) + std::mem::size_of_val(&*f.bands)
+            }) + std::mem::size_of_val(&*data.cells)
                 + data
                     .cells
                     .iter()
@@ -679,6 +873,7 @@ fn layout_table(
     boxes: &mut [LineBox],
     gaps: &[f32],
     rows: &mut Vec<Row>,
+    floats: Option<&Floats>,
 ) -> f32 {
     let first = cells[0].meta;
     let n = usize::from(first.rows);
@@ -718,6 +913,7 @@ fn layout_table(
             boxes,
             gaps,
             [cell.padding[0], cell.padding[2]],
+            floats,
         );
     }
     for merged in [false, true] {

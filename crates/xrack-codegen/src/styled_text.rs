@@ -113,6 +113,11 @@ fn width(w: xrack_runtime::TableWidth) -> TokenStream {
     }
 }
 
+fn page_breaks(policy: xrack_runtime::PageBreaks) -> TokenStream {
+    let xrack_runtime::PageBreaks { before, after } = policy;
+    quote!(::xrack_runtime::PageBreaks{before:#before, after:#after})
+}
+
 fn cell_data(cell: TableCell) -> TokenStream {
     let TableCell {
         depth,
@@ -148,6 +153,11 @@ fn cell_data(cell: TableCell) -> TokenStream {
     };
     let table_edge = border(table.border);
     let collapsed = table.collapsed;
+    let float = optional(table.float, |side| {
+        let side = format_ident!("{side:?}");
+        quote!(::xrack_runtime::FloatSide::#side)
+    });
+    let breaks = page_breaks(table.page_breaks);
     let cell_width = width(format.width);
     let fill = optional(format.background, tint);
     let vertical = format.vertical;
@@ -160,7 +170,7 @@ fn cell_data(cell: TableCell) -> TokenStream {
     quote! {::xrack_runtime::TableCell {
         depth:#depth,row:#row,column:#column,rows:#rows,columns:#columns,header:#header,
         row_span:#row_span,column_span:#column_span,ordinal:#ordinal,anchors:#anchors,
-        table: ::xrack_runtime::TableFormat{width:#table_width,spacing:#spacing,padding:#table_pad,border:#table_edge,collapsed:#collapsed},
+        table: ::xrack_runtime::TableFormat{float:#float,page_breaks:#breaks,width:#table_width,spacing:#spacing,padding:#table_pad,border:#table_edge,collapsed:#collapsed},
         format: ::xrack_runtime::TableCellFormat{vertical: ::xrack_runtime::TextVerticalAlignment::#vertical,background:#fill,width:#cell_width,padding:#pad,borders:[#(#edges),*]},
     }}
 }
@@ -209,6 +219,8 @@ fn paragraph_data(p: &StyledParagraph) -> TokenStream {
     };
     let before = style.space_before.units();
     let after = style.space_after.units();
+    let breaks = page_breaks(style.page_breaks);
+    let no_wrap = style.no_wrap;
     let cell = optional(style.cell, cell_data);
     quote! {
         ::xrack_runtime::StyledParagraph {
@@ -221,7 +233,7 @@ fn paragraph_data(p: &StyledParagraph) -> TokenStream {
                 margin_left: ::xrack_runtime::ParagraphSpace::from_units(#left),
                 margin_right: ::xrack_runtime::ParagraphSpace::from_units(#right),
                 first_line_indent: ::xrack_runtime::TextDistance::from_units(#indent),
-                quote_depth: #quote_depth, rule: #rule, line_height: #line_height, background: #background,
+                no_wrap:#no_wrap, page_breaks:#breaks, quote_depth: #quote_depth, rule: #rule, line_height: #line_height, background: #background,
             },
         }
     }

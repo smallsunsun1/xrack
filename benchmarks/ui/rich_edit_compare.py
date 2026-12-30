@@ -49,6 +49,14 @@ def source(count: int, kind: str) -> str:
                 f" Plan {i * 103 + 315} changed. We will meet at the ticket counter under the red clock."
                 * 2
             )
+        if kind == "float":
+            side = "left" if i % 2 == 0 else "right"
+            body = (
+                f'<img src="{ICON}" width="88" height="48" style="float:{side}" alt="Marker">'
+                + body
+                + " From the boardwalk we followed the old tracks toward the eastern harbor."
+                + " The morning boats were still tied to the far end of the pier." * 2
+            )
         if kind == "picture":
             body += (
                 f' <img src="{ICON}" width="24" height="18" alt="Marker"> Station {i}'
@@ -292,7 +300,7 @@ def measure(
     )
     if sys.platform == "win32":
         env.update(WGPU_BACKEND="dx12", QSG_RHI_BACKEND="d3d12", QT_SCALE_FACTOR="1")
-    if folder.name.startswith("picture-"):
+    if folder.name.startswith(("picture-", "float-")):
         env["XRACK_RICH_ICON"] = ICON
     else:
         env.pop("XRACK_RICH_ICON", None)
@@ -340,7 +348,7 @@ def measure(
             if child.poll() is None:
                 child.terminate()
     result = json.loads((folder / "result.json").read_text(encoding="utf8"))
-    if folder.name.startswith("picture-"):
+    if folder.name.startswith(("picture-", "float-")):
         from PySide6.QtGui import QImage
 
         swatches = {}
@@ -422,6 +430,7 @@ def main() -> None:
                 "wrap",
                 "latin",
                 "picture",
+                "float",
                 "nested",
             }
             or not 1 <= int(amount) <= 100000

@@ -271,7 +271,11 @@ impl StyledText {
                 " class=\"unchecked\""
             });
         }
-        out.push_str(" style=\"margin:0;white-space:pre-wrap");
+        out.push_str(" style=\"margin:0;white-space:pre");
+        if !style.no_wrap {
+            out.push_str("-wrap");
+        }
+        page_policy(out, style.page_breaks);
         if empty {
             out.push_str(";-qt-paragraph-type:empty");
         }
@@ -389,8 +393,17 @@ impl StyledText {
                         }
                         out.push_str(" alt=\"");
                         escape(out, image.alt());
-                        if let Some(align) = image.alignment() {
-                            let _ = write!(out, "\" style=\"vertical-align:{}", vertical(align));
+                        if image.alignment().is_some() || image.float().is_some() {
+                            out.push_str("\" style=\"");
+                            if let Some(align) = image.alignment() {
+                                let _ = write!(out, "vertical-align:{}", vertical(align));
+                                if image.float().is_some() {
+                                    out.push(';');
+                                }
+                            }
+                            if let Some(side) = image.float() {
+                                let _ = write!(out, "float:{}", side.css());
+                            }
                         }
                         out.push_str("\" />");
                     } else {
@@ -524,6 +537,15 @@ fn vertical(v: crate::TextVerticalAlignment) -> &'static str {
     }
 }
 
+fn page_policy(out: &mut String, policy: crate::PageBreaks) {
+    if policy.before {
+        out.push_str(";page-break-before:always");
+    }
+    if policy.after {
+        out.push_str(";page-break-after:always");
+    }
+}
+
 fn write_table(out: &mut String, table: crate::TableFormat) {
     let mode = if table.collapsed {
         "collapse"
@@ -541,6 +563,10 @@ fn write_table(out: &mut String, table: crate::TableFormat) {
         let _ = write!(out, " cellpadding=\"{}\"", pad.pixels());
     }
     let _ = write!(out, " style=\"border-collapse:{mode}");
+    if let Some(side) = table.float {
+        let _ = write!(out, ";float:{}", side.css());
+    }
+    page_policy(out, table.page_breaks);
     border_style(out, "", table.border);
     if table.spacing.pixels() > 0. {
         let _ = write!(out, ";border-spacing:{}px", table.spacing.pixels());

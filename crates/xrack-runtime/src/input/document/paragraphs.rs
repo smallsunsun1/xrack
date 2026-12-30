@@ -144,6 +144,30 @@ impl ParagraphLineHeight {
     }
 }
 
+/// Physical side occupied by an image or table outside the inline flow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FloatSide {
+    Left,
+    Right,
+}
+
+impl FloatSide {
+    pub const fn css(self) -> &'static str {
+        match self {
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
+}
+
+/// Pagination instructions survive interchange. A continuous viewport
+/// does not introduce artificial gaps at a requested page boundary.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PageBreaks {
+    pub before: bool,
+    pub after: bool,
+}
+
 /// None inherits the control's alignment or the ordinary body font.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ParagraphStyle {
@@ -160,6 +184,9 @@ pub struct ParagraphStyle {
     pub margin_right: ParagraphSpace,
     pub first_line_indent: TextDistance,
     pub line_height: ParagraphLineHeight,
+    /// Suppress soft breaks. Hard line separators still start a line.
+    pub no_wrap: bool,
+    pub page_breaks: PageBreaks,
     pub background: Option<crate::Color>,
     pub quote_depth: u8,
     /// Thematic break on an empty paragraph. Typing into it creates body text.
@@ -184,6 +211,8 @@ pub enum ParagraphFormat {
     MarginRight(ParagraphSpace),
     FirstLineIndent(TextDistance),
     LineHeight(ParagraphLineHeight),
+    NoWrap(bool),
+    PageBreaks(PageBreaks),
     Background(Option<crate::Color>),
     QuoteDepth(u8),
     Heading(Option<HeadingLevel>),
@@ -237,6 +266,8 @@ impl ParagraphStyle {
             ParagraphFormat::MarginRight(value) => self.margin_right = value,
             ParagraphFormat::FirstLineIndent(value) => self.first_line_indent = value,
             ParagraphFormat::LineHeight(value) => self.line_height = value,
+            ParagraphFormat::NoWrap(value) => self.no_wrap = value,
+            ParagraphFormat::PageBreaks(value) => self.page_breaks = value,
             ParagraphFormat::Background(value) => self.background = value,
             ParagraphFormat::QuoteDepth(value) => {
                 self.quote_depth = value.min(Self::MAX_QUOTE_DEPTH)
@@ -291,6 +322,7 @@ impl ParagraphStyle {
     pub(super) fn continuation(self) -> Self {
         Self {
             heading: None,
+            page_breaks: PageBreaks::default(),
             rule: false,
             rule_width: Default::default(),
             list: self.list.map(super::ListItem::continuation),

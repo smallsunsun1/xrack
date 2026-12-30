@@ -61,10 +61,16 @@ pub(super) fn measure(
         let col = usize::from(meta.column);
         let space =
             edges[1] + edges[3] + super::paragraph_layout::Insets::at(document, p.start).total();
-        let line_width = cell_lines(document.text(), p.start..p.end)
-            .filter(|r| !r.is_empty())
-            .map(advance)
-            .fold(0., f32::max);
+        let mut unbreakable = 0.0f32;
+        let mut line_width = 0.0f32;
+        for range in cell_lines(document.text(), p.start..p.end).filter(|r| !r.is_empty()) {
+            let start = range.start;
+            let width = advance(range);
+            line_width = line_width.max(width);
+            if document.paragraph_style_at(start).no_wrap {
+                unbreakable = unbreakable.max(width);
+            }
+        }
         let objects = document
             .images_in(p.start..p.end)
             .iter()
@@ -81,7 +87,7 @@ pub(super) fn measure(
         let hard = if wrap == TextWrap::NoWrap {
             line_width
         } else {
-            objects.max(line_width.min(max_face))
+            objects.max(unbreakable).max(line_width.min(max_face))
         };
         let (child_min, child_width) = children.get(&p.start).copied().unwrap_or_default();
         let floor = hard.max(child_min) + space;

@@ -1853,7 +1853,7 @@ impl StyledTextLayout {
             if !piece.range.is_empty()
                 && let Some(image) = document.inline_image_at(piece.range.start)
             {
-                return image.width();
+                return image.advance();
             }
             advance(
                 &piece
@@ -1868,6 +1868,7 @@ impl StyledTextLayout {
         // The ordinary label pipeline can trim a trailing break space.
         // Justified text needs the same selectable gaps as an editor.
         let shared_wrap = document.paragraphs().iter().any(|p| p.style.cell.is_some())
+            || super::float_layout::needed(document)
             || !label_style.elide && document.text().contains('\u{a0}')
             || !label_style.elide
                 && (label_style.horizontal.is_justified()
@@ -1968,14 +1969,17 @@ impl StyledTextLayout {
             if !gaps.is_empty() {
                 split_adjusted_pieces(document, &mut pieces, start, &gaps);
                 let cell = grid.at(index);
-                let space = cell.map_or(available.width, |cell| cell.inner_width());
+                let band = grid.band(index);
+                let space = cell.map_or(available.width, |cell| cell.inner_width()) - band.width();
                 let total = pieces.iter().map(&mut width).sum::<f32>()
                     + inset.total()
                     + lists.gutter(start);
                 extra = (space - total).max(0.) / gaps.len() as f32;
                 if extra > 0. {
                     expanded |= cell.is_none();
-                    origin = cell.map_or(0., |cell| cell.rect.x + cell.padding[3]) + inset.left;
+                    origin = cell.map_or(0., |cell| cell.rect.x + cell.padding[3])
+                        + inset.left
+                        + band.left;
                 }
             }
             let mut x = origin + lists.leading(start);
@@ -1987,9 +1991,11 @@ impl StyledTextLayout {
                         })
                         .is_ok();
                 let span = width(&piece) + if stretch { extra } else { 0. };
-                let bounds = Rect::new(x, line.origin.y, span, metrics.height());
+                let floating = grid.picture(piece.range.start);
+                let bounds =
+                    floating.unwrap_or_else(|| Rect::new(x, line.origin.y, span, metrics.height()));
                 let mut fragment = StyledFragment::from_piece(piece, bounds);
-                fragment.line_baseline = Some(metrics.above);
+                fragment.line_baseline = Some(floating.map_or(metrics.above, |rect| rect.height));
                 fragments.push(fragment);
                 x += span;
             }

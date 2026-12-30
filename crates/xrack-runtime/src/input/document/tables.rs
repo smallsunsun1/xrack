@@ -132,6 +132,8 @@ impl TableBorder {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TableFormat {
+    pub float: Option<super::FloatSide>,
+    pub page_breaks: super::PageBreaks,
     pub width: TableWidth,
     pub spacing: ParagraphSpace,
     pub padding: Option<ParagraphSpace>,

@@ -987,7 +987,7 @@ pub(super) struct Markdown {
     pub(super) paragraph_break: bool,
     tables: Vec<super::document::TableBuilder>,
     after_table: bool,
-    code_start: Option<usize>,
+    code_start: Option<(usize, bool)>,
     lists: Vec<ListState>,
 }
 
@@ -1141,8 +1141,10 @@ impl Markdown {
                         self.paragraph.heading = crate::HeadingLevel::new(level as i64)
                     }
                     Tag::Emphasis => self.style.italic = true,
-                    Tag::CodeBlock(_) => {
-                        self.code_start = Some(self.text.len());
+                    Tag::CodeBlock(kind) => {
+                        self.code_start = Some((self.text.len(), self.paragraph.no_wrap));
+                        self.paragraph.no_wrap |=
+                            matches!(kind, pulldown_cmark::CodeBlockKind::Fenced(_));
                         self.style.markdown_code();
                     }
                     Tag::BlockQuote(_) => self.begin_quote()?,
@@ -1243,10 +1245,11 @@ impl Markdown {
     fn end_code_block(&mut self) {
         // The parser includes the LF before the closing fence. It is a
         // delimiter, unlike any earlier blank lines authored inside the block.
-        if let Some(start) = self.code_start.take()
-            && self.text.len() > start
-            && self.text.ends_with('\n')
-        {
+        let Some((start, no_wrap)) = self.code_start.take() else {
+            return;
+        };
+        self.paragraph.no_wrap = no_wrap;
+        if self.text.len() > start && self.text.ends_with('\n') {
             self.text.pop();
             let end = self.text.len();
             if self.paragraphs.last().is_some_and(|p| p.start > end) {
@@ -1691,6 +1694,11 @@ mod tests {
                     heading: None,
                     list_style: crate::ListStyle::Default,
                     rule_width: crate::TableWidth::Auto,
+                    no_wrap: false,
+                    page_breaks: crate::PageBreaks {
+                        before: false,
+                        after: false,
+                    },
                     cell: None,
                     list: Some(crate::ListItem::new(crate::ListKind::Numbered {
                         start: number,

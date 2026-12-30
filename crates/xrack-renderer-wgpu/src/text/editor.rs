@@ -54,7 +54,7 @@ impl<'a> StyledEditor<'a> {
         self.segments(line)
             .map(|(range, style, _)| {
                 if let Some(image) = self.styles.inline_image_at(range.start) {
-                    return image.width();
+                    return image.advance();
                 }
                 self.system.advance_painted(
                     &style.transform.display(&self.styles.text()[range]),
@@ -70,7 +70,7 @@ impl<'a> StyledEditor<'a> {
         let mut glyphs = Vec::with_capacity(text.len().min(1024));
         let mut measure = |range: Range<usize>, style: TextStyle| {
             if let Some(image) = self.styles.inline_image_at(line.start + range.start) {
-                glyphs.push((range.start, image.width()));
+                glyphs.push((range.start, image.advance()));
                 return;
             }
             let (display, source) = style.transform.shape_text(&text[range.clone()]);
@@ -140,6 +140,9 @@ impl<'a> StyledEditor<'a> {
         let text = &self.styles.text()[line.clone()];
         for part in fragments {
             if let Some(image) = self.styles.inline_image_at(line.start + part.range.start) {
+                if image.float().is_some() {
+                    continue;
+                }
                 let selected = ink
                     .selected
                     .iter()

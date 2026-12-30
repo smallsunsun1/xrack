@@ -98,5 +98,17 @@
   {"id":"html-caps","kind":"html","markup":"<p>Today <span style=\"font-variant:small-caps\">Hills and Water</span> 明天</p>"},
   {"id":"html-kerning","kind":"html","markup":"<p><span style=\"font-kerning:none\">AVATAR</span> <span style=\"font-kerning:normal\">WAVE</span></p>"},
   {"id":"html-case-link","kind":"html","markup":"<a href=\"#index\"><span style=\"text-transform:uppercase\">Straße</span></a> · <small>Hills</small>"},
-  {"id":"html-heading-overline","kind":"html","markup":"<h3 style=\"text-align:right;text-decoration:overline\">Chapter 4</h3><p>Lake 56</p>"}
+  {"id":"html-heading-overline","kind":"html","markup":"<h3 style=\"text-align:right;text-decoration:overline\">Chapter 4</h3><p>Lake 56</p>"},
+  {"id":"flow-image-left","kind":"html","markup":"<p><img src='landscape.png' width='56' height='38' align='left' alt='East'>The morning ferry arrives early.</p>"},
+  {"id":"flow-image-right","kind":"html","markup":"<p>First <img src='landscape.png' width='36' height='24' style='float:right' alt='Hill'> light on the shore</p>"},
+  {"id":"flow-image-link","kind":"html","markup":"<p><a href='#west'><img src='landscape.png' width='48' height='27' style='float:left' alt='Map'></a>A linked picture with text on the right.</p>"},
+  {"id":"flow-image-unlabelled","kind":"html","markup":"<p><img src='landscape.png' width='32' height='24' style='float:right'>Sunrise</p>"},
+  {"id":"flow-opposite-sides","kind":"html","markup":"<p><img src='landscape.png' width='37' height='66' style='float:left' alt='East'><img src='landscape.png' width='42' height='32' style='float:right' alt='West'>Crossing the bay</p>"},
+  {"id":"flow-table-left","kind":"html","markup":"<table width='25%' style='float:left'><tr><td>Port</td></tr><tr><td>A</td></tr></table>Walk along the river bank."},
+  {"id":"flow-table-right","kind":"html","markup":"<table width='115' cellspacing='2' style='float:right'><tr><td>West</td><td>4</td></tr></table>Turn right after the gate."},
+  {"id":"flow-image-in-cell","kind":"html","markup":"<table border='1'><tr><td>North</td><td><img src='landscape.png' width='40' height='29' style='float:right' alt='Photo'>Sunny</td></tr></table>"},
+  {"id":"flow-pre-wrap","kind":"html","markup":"<p style='white-space:pre'>exact   text</p><p style='white-space:pre-wrap'>wrap   here</p>"},
+  {"id":"flow-nowrap","kind":"html","markup":"<p style='white-space:nowrap'>North dock 06:30</p><p style='white-space:normal'>Open gate</p>"},
+  {"id":"flow-page-breaks","kind":"html","markup":"<p style='page-break-after:always'>Before</p><p style='page-break-before:always'>After</p>"},
+  {"id":"flow-table-page","kind":"html","markup":"<table style='page-break-before:always;page-break-after:always'><tr><td>Sheet</td><td>A</td></tr></table>"}
 ]

@@ -961,7 +961,13 @@ fn rich_table_creation_cell_selection_tab_and_structure_history_match_both_backe
 #[test]
 fn markdown_literal_preserves_inner_table_and_independent_cell_styles() {
     let p = make();
-    let source = StyledText::from_markdown("<table style='border-collapse:collapse'><tr><td style='border-left:5px double green'><p>North</p><p><u>Mid</u></p><table><tr><td valign=bottom>East</td></tr></table></td></tr></table>").unwrap();
+    let source = StyledText::from_markdown("<table style='border-collapse:collapse;float:right;page-break-after:always'><tr><td style='border-left:5px double green'><p style='white-space:nowrap;page-break-before:always'>North</p><p><u>Mid</u></p><table><tr><td valign=bottom>East</td></tr></table></td></tr></table>").unwrap();
+    let outer = source.tables().next().unwrap()[0];
+    let table = outer.style.cell.unwrap().table;
+    assert_eq!(table.float, Some(xrack_runtime::FloatSide::Right));
+    assert!(table.page_breaks.after);
+    let first = source.paragraph_style_at(outer.start);
+    assert!(first.no_wrap && first.page_breaks.before);
     let inner = source.tables().nth(1).unwrap();
     let cell = inner[0].style.cell.unwrap();
     assert_eq!(cell.depth, 1);

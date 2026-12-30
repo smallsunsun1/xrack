@@ -37,8 +37,8 @@ pub use editor::{DocumentMark, SelectionAttribute};
 pub use inline::RichTextFormat;
 pub use model::{DocumentChange, DocumentModel, TextDocument};
 pub use paragraphs::{
-    HeadingLevel, LineScale, ParagraphFormat, ParagraphLineHeight, ParagraphSpace, ParagraphStyle,
-    StyledParagraph, TextDistance,
+    FloatSide, HeadingLevel, LineScale, PageBreaks, ParagraphFormat, ParagraphLineHeight,
+    ParagraphSpace, ParagraphStyle, StyledParagraph, TextDistance,
 };
 pub use sections::DocumentSection;
 pub use typography::{FontFamilyName, InlineFontSize, TextBaseline, TextTransform};

@@ -1,6 +1,142 @@
 use super::*;
 
 #[test]
+fn qt_selections_may_use_a_table_in_place_of_either_or_both_fragment_markers() {
+    let table = "<table style='float:left'><tr><td><p>A</p></td></tr></table>";
+    let paste = |body: &str, plain: &str| {
+        StyledText::from_clipboard_html(
+            plain,
+            &format!(
+                "<html><head><meta name=\"qrichtext\" content=\"1\" /></head><body>{body}</body></html>"
+            ),
+        )
+    };
+    for (body, plain, count) in [
+        (
+            format!("{table}<p>East<!--EndFragment--></p>"),
+            "\nA\nEast",
+            1,
+        ),
+        (
+            format!("{table}<p>East<!--EndFragment--></p>"),
+            "\nA\n\nEast",
+            1,
+        ),
+        (
+            format!("<p><!--StartFragment-->West</p>{table}"),
+            "West\nA\n",
+            1,
+        ),
+        (
+            format!("{table}<p>North</p>{table}<p>南<!--EndFragment--></p>"),
+            "\nA\nNorth\nA\n\n南",
+            2,
+        ),
+        (format!("{table}<p>North</p>{table}"), "\nA\nNorth\nA\n", 2),
+    ] {
+        let doc = paste(&body, plain).unwrap_or_else(|| panic!("{body} {plain:?}"));
+        assert_eq!(doc.text(), plain);
+        assert_eq!(doc.tables().count(), count);
+        assert_eq!(
+            doc.tables().next().unwrap()[0]
+                .style
+                .cell
+                .unwrap()
+                .table
+                .float,
+            Some(FloatSide::Left)
+        );
+    }
+    assert!(
+        paste(
+            &format!("{table}<p>East<!--EndFragment--> hidden</p>"),
+            "\nA\nEast"
+        )
+        .is_none()
+    );
+    assert!(
+        paste(
+            &format!("outside<p><!--StartFragment-->East</p>{table}"),
+            "East\nA\n"
+        )
+        .is_none()
+    );
+    assert!(
+        paste(
+            &format!("{table}<p>East<!--EndFragment--></p>"),
+            "\nA\nWest"
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn markdown_code_keeps_physical_lines_without_changing_the_next_paragraph() {
+    let doc = StyledText::from_markdown("Intro\n\n~~~rust\nlet x = 1;\n  two\n~~~\n\nEnd").unwrap();
+    let force = |needle: &str| {
+        doc.paragraph_style_at(doc.text().find(needle).unwrap())
+            .no_wrap
+    };
+    assert!(!force("Intro") && force("let") && force("two") && !force("End"));
+    assert_eq!(StyledText::from_html(&doc.to_html()).unwrap(), doc);
+}
+
+#[test]
+fn flow_and_page_hints_preserve_text_positions_and_survive_portable_markup() {
+    let seed = "<p style='white-space:nowrap;page-break-before:always'>A B</p><p style='white-space:normal;page-break-before:auto'>C</p><pre>D E\nF G</pre><table width='32%' style='float:right;page-break-after:always'><tr><td>Hi</td></tr></table>";
+    let doc = StyledText::from_html(seed).unwrap();
+    let at = |s: &str| doc.paragraph_style_at(doc.text().find(s).unwrap());
+    assert!(doc.text().starts_with("A\u{a0}B\nC\nD E\nF G"));
+    assert!(at("A").no_wrap && at("A").page_breaks.before);
+    assert_eq!(at("C").page_breaks, PageBreaks::default());
+    assert!(!at("C").no_wrap);
+    assert!(at("D").no_wrap && at("F").no_wrap);
+    let table = at("Hi").cell.unwrap().table;
+    assert_eq!(table.float, Some(FloatSide::Right));
+    assert!(table.page_breaks.after && !table.page_breaks.before);
+    assert_eq!(StyledText::from_html(&doc.to_html()).unwrap(), doc);
+    assert_eq!(StyledText::from_markdown(&doc.to_markdown()).unwrap(), doc);
+    for source in [
+        "<p style='page-break-before:left'>a</p>",
+        "<table style='float:middle'><tr><td>x</td></tr></table>",
+        "<p style='white-space:squash'>no</p>",
+    ] {
+        assert!(StyledText::from_html(source).is_err(), "{source}");
+    }
+}
+
+#[test]
+fn inline_images_support_both_html_positioning_forms_with_css_precedence() {
+    let parse = |source: &str| {
+        StyledText::from_html_with_inline_images(source, |_| {
+            Ok(crate::ImageAsset::Loaded(
+                crate::LoadedImage::from_rgba8([1, 1], vec![4, 9, 25, 255]).unwrap(),
+            ))
+        })
+    };
+    let seed = r#"<p><img src="A" align="left" alt="One"><img src="B" align="left" style="float:right;vertical-align:middle" alt="Two"><img src="C" align="right" style="float:none"></p>"#;
+    let doc = parse(seed).unwrap();
+    let images = doc.inline_images();
+    assert_eq!(images[0].image.float(), Some(FloatSide::Left));
+    assert_eq!(images[0].image.advance(), 0.);
+    assert_eq!(images[1].image.float(), Some(FloatSide::Right));
+    assert_eq!(
+        images[1].image.alignment(),
+        Some(crate::TextVerticalAlignment::Center)
+    );
+    assert_eq!(images[2].image.float(), None);
+    let payloads = images
+        .iter()
+        .map(|img| (img.start, "AA==".to_owned()))
+        .collect::<Vec<_>>();
+    let html = doc
+        .html_fragment_with_png(0..doc.text().len(), &payloads)
+        .unwrap();
+    assert_eq!(parse(&html).unwrap(), doc);
+    assert!(parse("<img src='key' style='float:inline'>").is_err());
+}
+
+#[test]
 fn rich_blocks_preserve_one_hard_boundary_and_authored_empty_paragraphs() {
     for (html, plain) in [
         ("<p>第一段</p><p>第二段</p>", "第一段\n第二段"),
@@ -168,11 +304,17 @@ fn links_and_underlines_can_change_independently_and_round_trip() {
 }
 
 #[test]
-fn code_with_normal_kerning_keeps_the_uniform_layout_path() {
-    for content in ["`cargo test`", "```rust\nlet x=0;\n```"] {
+fn normal_kerning_keeps_uniform_glyphs_while_fences_suppress_wrapping() {
+    for (content, fenced) in [
+        ("`cargo test`", false),
+        ("    indented\n    code", false),
+        ("```rust\nlet x=0;\n```", true),
+    ] {
         let doc = StyledText::from_markdown(content).unwrap();
         assert!(doc.runs()[0].style.monospace);
-        assert!(!doc.has_typography());
+        assert!(!doc.runs()[0].style.has_typography());
+        assert_eq!(doc.has_typography(), fenced);
+        assert_eq!(doc.paragraph_style_at(0).no_wrap, fenced);
         assert!(doc.to_html().contains("font-kerning:normal"));
     }
     for value in ["'kern' 0", "'kern' 1, 'liga' 0", "'smcp' 1"] {

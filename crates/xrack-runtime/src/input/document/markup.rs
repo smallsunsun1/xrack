@@ -59,7 +59,7 @@ impl Import {
                             _ => return Err(Markup("unsupported image description")),
                         }
                     }
-                    importer.image(dest_url.into_string(), alt, [None, None], None)?;
+                    importer.image(dest_url.into_string(), alt, [None, None], None, None)?;
                 }
                 Event::Start(Tag::HtmlBlock) => {
                     // One raw tag can span several lines and parser events.
@@ -224,9 +224,13 @@ impl StyledText {
         // include tables between paragraphs. Keep only structural wrappers
         // outside the declared fragment, never extra content or resources.
         if let Some(body) = qt_selection_body(html)
-            && let Some(fragment) =
-                Import::fragment(body, HtmlMode::QtClipboard, Default::default(), inline)
-                    .and_then(|v| v.matched_edges(&plain, alternatives))
+            && let Some(fragment) = Import::fragment(
+                body,
+                HtmlMode::QtClipboard(&plain),
+                Default::default(),
+                inline,
+            )
+            .and_then(|v| v.matched_edges(&plain, alternatives))
             && fragment
                 .text
                 .links()
@@ -268,17 +272,17 @@ impl StyledText {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum HtmlMode {
+enum HtmlMode<'a> {
     Document,
     Clipboard,
     VerbatimClipboard,
-    QtClipboard,
+    QtClipboard(&'a str),
 }
 
 impl Import {
     fn fragment(
         html: &str,
-        mode: HtmlMode,
+        mode: HtmlMode<'_>,
         initial: crate::ParagraphStyle,
         inline: bool,
     ) -> Option<PendingText> {
@@ -409,6 +413,7 @@ impl PendingText {
 }
 
 struct PendingImage {
+    float: Option<crate::FloatSide>,
     alignment: Option<crate::TextVerticalAlignment>,
     at: usize,
     source: String,
@@ -440,7 +445,8 @@ impl PendingImage {
         Ok(crate::StyledImage {
             start: self.at,
             image: crate::InlineImage::new(asset.into(), self.alt, width, height)?
-                .with_alignment(self.alignment),
+                .with_alignment(self.alignment)
+                .with_float(self.float),
         })
     }
 }
@@ -589,6 +595,7 @@ impl Import {
         alt: String,
         size: [Option<f64>; 2],
         alignment: Option<crate::TextVerticalAlignment>,
+        float: Option<crate::FloatSide>,
     ) -> Result<()> {
         if source.trim().is_empty() || source.contains(char::is_control) {
             return Err(Markup("invalid image source"));
@@ -608,6 +615,7 @@ impl Import {
             self.space();
             let at = self.text.append_object();
             self.inline_images.push(PendingImage {
+                float,
                 alignment,
                 at,
                 source,
@@ -686,8 +694,13 @@ impl Import {
         self.tokens(markup, HtmlMode::Document)
     }
 
-    fn tokens(&mut self, markup: &str, mode: HtmlMode) -> Result<()> {
+    fn tokens(&mut self, markup: &str, mode: HtmlMode<'_>) -> Result<()> {
         let mut paragraph_gap = false;
+        let mut qt_edges = if let HtmlMode::QtClipboard(plain) = mode {
+            Some((0usize, plain.chars().peekable()))
+        } else {
+            None
+        };
         let mut declarations: Option<String> = None;
         let mut tokens = Tokenizer::new(markup).peekable();
         while let Some(token) = tokens.next() {
@@ -764,10 +777,29 @@ impl Import {
                 Token::StartTag(tag) => self.open(tag)?,
                 Token::EndTag(tag) => {
                     self.close(string(&tag.name)?)?;
-                    if tag.name == b"table"
-                        && (!self.text.in_table() || mode != HtmlMode::QtClipboard)
-                    {
-                        self.text.keep_table_break();
+                    if tag.name == b"table" {
+                        // Qt exports both a continuation and a new paragraph
+                        // as a p after a table. The paired plain flavor tells
+                        // us whether the closing LF has a second LF after it.
+                        // Visit every character at most once. Full text and
+                        // link validation still follows this structural hint.
+                        let keep = match &mut qt_edges {
+                            None => true,
+                            Some(_) if self.text.in_table() => false,
+                            Some((seen, plain)) => {
+                                let text = self.text.content();
+                                let next =
+                                    text.get(*seen..).ok_or(Markup("invalid table boundary"))?;
+                                for _ in next.chars() {
+                                    plain.next();
+                                }
+                                *seen = text.len();
+                                plain.peek() == Some(&'\n')
+                            }
+                        };
+                        if keep {
+                            self.text.keep_table_break();
+                        }
                     }
                 }
                 Token::String(value) if self.text.in_table() && !self.text.in_cell() => {
@@ -777,7 +809,7 @@ impl Import {
                 }
                 Token::String(value) => {
                     let verbatim = mode == HtmlMode::VerbatimClipboard
-                        || mode == HtmlMode::QtClipboard
+                        || qt_edges.is_some()
                             && self.tags.iter().any(|f| paragraph_element(&f.name));
                     self.characters(string(&value.value)?, verbatim)
                 }
@@ -972,15 +1004,21 @@ impl Import {
                 } else {
                     [None, None]
                 };
-                let mut alignment = attr(&tag, b"align")?
-                    .map(parse_vertical)
-                    .transpose()?
-                    .flatten();
+                let mut alignment = None;
+                let mut float = None;
+                if let Some(value) = attr(&tag, b"align")? {
+                    if matches!(value.trim().to_ascii_lowercase().as_str(), "left" | "right") {
+                        float = parse_float(value)?;
+                    } else {
+                        alignment = parse_vertical(value)?;
+                    }
+                }
                 for (key, value) in css::pairs(&declarations)? {
                     match key {
                         "width" => dimensions[0] = Some(image_dimension(value)?),
                         "height" => dimensions[1] = Some(image_dimension(value)?),
                         "vertical-align" => alignment = parse_vertical(value)?,
+                        "float" => float = parse_float(value)?,
                         _ => return Err(Markup("unsupported image style")),
                     }
                 }
@@ -991,6 +1029,7 @@ impl Import {
                     attr(&tag, b"alt")?.unwrap_or("").to_owned(),
                     dimensions,
                     alignment,
+                    float,
                 );
             }
             _ => {}
@@ -1309,13 +1348,21 @@ fn qt_selection_body(html: &str) -> Option<&str> {
         return None;
     }
     let body = body.strip_suffix("</body></html>")?.trim();
-    let Some((prefix, rest)) = body.split_once("<!--StartFragment-->") else {
-        return (body.starts_with("<table")
-            && body.ends_with("</table>")
-            && !body.contains("<!--EndFragment-->"))
-        .then_some(body);
+    // A table at either edge takes the place of that edge's marker.
+    // All remaining wrappers must still contain no text or resources.
+    let (prefix, rest) = match body.split_once("<!--StartFragment-->") {
+        Some(pair) => pair,
+        None if body.starts_with("<table") => ("", body),
+        None => return None,
     };
-    let (_, suffix) = rest.split_once("<!--EndFragment-->")?;
+    let (selected, suffix) = match rest.split_once("<!--EndFragment-->") {
+        Some(pair) => pair,
+        None if rest.ends_with("</table>") => (rest, ""),
+        None => return None,
+    };
+    if selected.contains("<!--StartFragment-->") {
+        return None;
+    }
     let allowed = |name: &str| {
         paragraph_element(name)
             || matches!(
@@ -1342,6 +1389,15 @@ fn paragraph_element(name: &str) -> bool {
         name,
         "p" | "div" | "center" | "dt" | "dd" | "pre" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
     )
+}
+
+fn parse_float(value: &str) -> Result<Option<crate::FloatSide>> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "none" => Ok(None),
+        "left" => Ok(Some(crate::FloatSide::Left)),
+        "right" => Ok(Some(crate::FloatSide::Right)),
+        _ => Err(Markup("unsupported float position")),
+    }
 }
 
 fn parse_vertical(value: &str) -> Result<Option<crate::TextVerticalAlignment>> {
@@ -1403,6 +1459,10 @@ fn paragraph_tag(
     };
     let grid = name == "table";
     let cell = matches!(name, "td" | "th");
+    result.style.page_breaks = Default::default();
+    if name == "pre" {
+        result.style.no_wrap = true;
+    }
     // Defaults affect paragraph spacing, never the stored string. A
     // declaration on the block can override each side, including with zero.
     if let Some((before, after)) = match name {
@@ -1487,13 +1547,42 @@ fn paragraph_tag(
                 result.style.list_style =
                     crate::ListStyle::parse(value).ok_or(Markup("invalid list style"))?
             }
-            "white-space" if matches!(value, "normal" | "nowrap") => result.preserve = false,
+            "white-space" => {
+                let space = value.to_ascii_lowercase();
+                let space = space.as_str();
+                if !matches!(space, "pre" | "pre-wrap" | "normal" | "nowrap") {
+                    if preview {
+                        continue;
+                    }
+                    return Err(Markup("unsupported white space mode"));
+                }
+                result.preserve = matches!(space, "pre" | "pre-wrap");
+                result.style.no_wrap = matches!(space, "pre" | "nowrap");
+            }
+            "float" if grid => result.grid.float = parse_float(value)?,
+            key @ ("page-break-before" | "page-break-after") => {
+                let always = match value.to_ascii_lowercase().as_str() {
+                    "always" => true,
+                    "auto" => false,
+                    _ if preview => continue,
+                    _ => return Err(Markup("unsupported page break policy")),
+                };
+                let policy = if grid {
+                    &mut result.grid.page_breaks
+                } else {
+                    &mut result.style.page_breaks
+                };
+                if key == "page-break-before" {
+                    policy.before = always;
+                } else {
+                    policy.after = always;
+                }
+            }
             "text-align" => result.style.alignment = Some(parse_alignment(value)?),
             "direction" => result.style.direction = parse_direction(value)?,
             "border-collapse" if grid && matches!(value, "collapse" | "separate") => {
                 result.grid.collapsed = value == "collapse";
             }
-            "white-space" if matches!(value, "pre" | "pre-wrap") => result.preserve = true,
             "margin" => {
                 let [top, right, bottom, left] = css::margins(value)?;
                 result.style.space_before = top;

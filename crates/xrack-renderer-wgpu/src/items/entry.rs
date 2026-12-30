@@ -1656,6 +1656,27 @@ pub(crate) fn draw_area(
             );
         }
     }
+    // Paint floats independently. Their text anchors can be above the
+    // viewport while the lower part of the object is still visible.
+    if let Some(doc) = projected.as_ref() {
+        for (at, rect) in layout.floating_images() {
+            let y = area.y + rect.y - scroll.y;
+            if y >= area.y + area.height || y + rect.height <= area.y {
+                continue;
+            }
+            if let Some(image) = doc.inline_image_at(at) {
+                painter.draw_image(
+                    canvas,
+                    image,
+                    Point {
+                        x: origin + rect.x,
+                        y: y + rect.height,
+                    },
+                    display.selection.contains(&at).then_some(highlight),
+                )?;
+            }
+        }
+    }
     if text.active
         && node.boolean("cursor-visible", true)
         && let Some(position) = display.caret

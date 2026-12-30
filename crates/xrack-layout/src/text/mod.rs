@@ -1,5 +1,6 @@
 pub(crate) mod editor_cache;
 pub(crate) mod editor_links;
+pub(crate) mod float_layout;
 pub(crate) mod font_scale;
 pub(crate) mod label;
 pub(crate) mod list_layout;

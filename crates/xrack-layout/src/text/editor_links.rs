@@ -58,44 +58,72 @@ impl EditorLinks {
         // A merged row can include a tall cell. Its last line may come before
         // the first visible line of an adjacent column in source order.
         let links = self.document.links();
-        self.layout.visible_lines(scroll).flat_map(move |index| {
-            let range = &self.layout.lines[index];
-            let top = self.layout.line_top(index) - scroll.y;
-            let height = self.layout.line_height_at(index);
-            let first = links.partition_point(|link| link.end <= range.start);
-            let end = if top + height <= 0. || top >= area.height || range.is_empty() {
-                first
-            } else {
-                links.partition_point(|link| link.start < range.end)
-            };
-            let visual = self.layout.visual_line(index);
-            (first..end).flat_map(move |i| {
-                let link = &links[i];
-                let overlap =
-                    link.start.saturating_sub(range.start)..link.end.min(range.end) - range.start;
-                let left = area.x + self.layout.line_offset(index) - scroll.x;
-                visual
-                    .into_iter()
-                    .flat_map(move |v| v.selection_spans(overlap.clone()))
-                    .filter_map(move |span| {
-                        let local = Rect::new(
-                            left + span.start,
-                            area.y + top,
-                            span.end - span.start,
-                            height,
-                        )
-                        .intersect(area);
-                        let rect = Rect::new(
-                            item.bounds.x + local.x,
-                            item.bounds.y + local.y,
-                            local.width,
-                            local.height,
-                        );
-                        let visible = item.clip_rect(rect.intersect(item.bounds));
-                        (visible.width > 0. && visible.height > 0.).then_some((i, visible))
-                    })
+        let pictures = self
+            .layout
+            .floating_images()
+            .filter_map(move |(at, bounds)| {
+                let i = links.partition_point(|link| link.end <= at);
+                let link = links.get(i)?;
+                if link.start > at {
+                    return None;
+                }
+                let local = Rect::new(
+                    area.x + bounds.x - scroll.x,
+                    area.y + bounds.y - scroll.y,
+                    bounds.width,
+                    bounds.height,
+                )
+                .intersect(area);
+                let bounds = Rect::new(
+                    item.bounds.x + local.x,
+                    item.bounds.y + local.y,
+                    local.width,
+                    local.height,
+                );
+                let visible = item.clip_rect(bounds.intersect(item.bounds));
+                (visible.width > 0. && visible.height > 0.).then_some((i, visible))
+            });
+        self.layout
+            .visible_lines(scroll)
+            .flat_map(move |index| {
+                let range = &self.layout.lines[index];
+                let top = self.layout.line_top(index) - scroll.y;
+                let height = self.layout.line_height_at(index);
+                let first = links.partition_point(|link| link.end <= range.start);
+                let end = if top + height <= 0. || top >= area.height || range.is_empty() {
+                    first
+                } else {
+                    links.partition_point(|link| link.start < range.end)
+                };
+                let visual = self.layout.visual_line(index);
+                (first..end).flat_map(move |i| {
+                    let link = &links[i];
+                    let overlap = link.start.saturating_sub(range.start)
+                        ..link.end.min(range.end) - range.start;
+                    let left = area.x + self.layout.line_offset(index) - scroll.x;
+                    visual
+                        .into_iter()
+                        .flat_map(move |v| v.selection_spans(overlap.clone()))
+                        .filter_map(move |span| {
+                            let local = Rect::new(
+                                left + span.start,
+                                area.y + top,
+                                span.end - span.start,
+                                height,
+                            )
+                            .intersect(area);
+                            let rect = Rect::new(
+                                item.bounds.x + local.x,
+                                item.bounds.y + local.y,
+                                local.width,
+                                local.height,
+                            );
+                            let visible = item.clip_rect(rect.intersect(item.bounds));
+                            (visible.width > 0. && visible.height > 0.).then_some((i, visible))
+                        })
+                })
             })
-        })
+            .chain(pictures)
     }
 }
 

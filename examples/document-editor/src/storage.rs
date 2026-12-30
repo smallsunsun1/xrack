@@ -56,6 +56,8 @@ struct Formatted {
 struct InlineEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     vertical: Option<Vertical>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    float: Option<Side>,
     start: usize,
     asset: usize,
     width: f64,
@@ -72,8 +74,53 @@ impl InlineEntry {
             start: self.start,
             image: xrack::InlineImage::new(image.clone(), self.alt, self.width, self.height)
                 .map_err(io::Error::other)?
-                .with_alignment(self.vertical.map(Vertical::decode)),
+                .with_alignment(self.vertical.map(Vertical::decode))
+                .with_float(self.float.map(Side::decode)),
         })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Side {
+    Left,
+    Right,
+}
+
+impl Side {
+    fn encode(side: xrack::FloatSide) -> Self {
+        match side {
+            xrack::FloatSide::Left => Self::Left,
+            xrack::FloatSide::Right => Self::Right,
+        }
+    }
+
+    fn decode(self) -> xrack::FloatSide {
+        match self {
+            Self::Left => xrack::FloatSide::Left,
+            Self::Right => xrack::FloatSide::Right,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BreakEntry {
+    before: bool,
+    after: bool,
+}
+
+impl BreakEntry {
+    fn encode(policy: xrack::PageBreaks) -> Option<Self> {
+        let xrack::PageBreaks { before, after } = policy;
+        (before || after).then_some(Self { before, after })
+    }
+
+    fn decode(self) -> xrack::PageBreaks {
+        xrack::PageBreaks {
+            before: self.before,
+            after: self.after,
+        }
     }
 }
 
@@ -131,6 +178,7 @@ impl DocumentAssets {
             height: item.image.height().into(),
             alt: item.image.alt().to_owned(),
             vertical: item.image.alignment().map(Vertical::encode),
+            float: item.image.float().map(Side::encode),
         })
     }
 }
@@ -176,6 +224,10 @@ struct ParagraphEntry {
     line_height_scale: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     quote_depth: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    no_wrap: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page_breaks: Option<BreakEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rule: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -213,6 +265,10 @@ struct CellEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     table_border: Option<BorderEntry>,
     collapsed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    float: Option<Side>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    page_breaks: Option<BreakEntry>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -305,6 +361,8 @@ impl CellEntry {
                     .transpose()?
                     .unwrap_or_default(),
                 collapsed: self.collapsed,
+                float: self.float.map(Side::decode),
+                page_breaks: self.page_breaks.map(BreakEntry::decode).unwrap_or_default(),
             },
             format: xrack::TableCellFormat {
                 vertical: self.vertical.decode(),
@@ -346,6 +404,8 @@ impl CellEntry {
             table_border: (c.table.border != xrack::TableBorder::default())
                 .then(|| BorderEntry::encode(c.table.border)),
             collapsed: c.table.collapsed,
+            float: c.table.float.map(Side::encode),
+            page_breaks: BreakEntry::encode(c.table.page_breaks),
             width: WidthEntry::encode(c.format.width),
             padding: c.format.padding.map(|s| s.map(space)),
             borders: (c.format.borders != [xrack::TableBorder::default(); 4])
@@ -436,6 +496,8 @@ impl ParagraphEntry {
             )
             .ok_or_else(|| io::Error::other("Invalid first line indent"))?,
             quote_depth: self.quote_depth.unwrap_or(0),
+            no_wrap: self.no_wrap.unwrap_or(false),
+            page_breaks: self.page_breaks.map(BreakEntry::decode).unwrap_or_default(),
             background: self.background.map(xrack::Color),
             rule: self.rule.unwrap_or(false),
             line_height: match (self.line_height_px, self.line_height_scale) {
@@ -483,6 +545,8 @@ impl ParagraphEntry {
             first_line_indent: (value.first_line_indent.pixels() != 0.)
                 .then(|| value.first_line_indent.pixels().into()),
             quote_depth: (value.quote_depth > 0).then_some(value.quote_depth),
+            no_wrap: value.no_wrap.then_some(true),
+            page_breaks: BreakEntry::encode(value.page_breaks),
             rule: value.rule.then_some(true),
             background: value.background.map(|c| c.0),
             line_height_px: match value.line_height {
@@ -1182,7 +1246,7 @@ mod tests {
         let picture = root.path().join("leaf.png");
         sample_picture(&picture);
         let source = root.path().join("note.html");
-        fs::write(&source,"<p>A<img src='leaf.png' alt='Trail' width='18' style='vertical-align:middle'><a href='#top'>Top</a></p><table><tr><td>Hi<table><tr><td>内</td></tr></table></td></tr></table>").unwrap();
+        fs::write(&source,"<p style='white-space:nowrap;page-break-before:always'>A<img src='leaf.png' alt='Trail' width='18' style='vertical-align:middle;float:left'><a href='#top'>Top</a></p><table style='float:right;page-break-after:always'><tr><td>Hi<table><tr><td>内</td></tr></table></td></tr></table>").unwrap();
         let doc = read_with_options(&source, true).unwrap();
         let folder = tempfile::tempdir().unwrap();
         drop(root);
@@ -1204,6 +1268,16 @@ mod tests {
                 photo.alignment(),
                 Some(xrack::TextVerticalAlignment::Center)
             );
+            let first = reloaded.paragraph_style_at(0);
+            assert!(first.no_wrap && first.page_breaks.before);
+            let table = reloaded.tables().next().unwrap()[0]
+                .style
+                .cell
+                .unwrap()
+                .table;
+            assert_eq!(table.float, Some(xrack::FloatSide::Right));
+            assert!(table.page_breaks.after);
+            assert_eq!(photo.float(), Some(xrack::FloatSide::Left));
             assert_eq!(photo.alt(), "Trail");
             assert_eq!((photo.width(), photo.height()), (18., 9.));
         }
