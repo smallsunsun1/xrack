@@ -77,6 +77,13 @@ impl InlineImage {
     pub fn source(&self) -> &Image {
         &self.0.source
     }
+    pub(super) fn alt_or<'a>(&'a self, missing: &'a str) -> &'a str {
+        if self.alt().is_empty() {
+            missing
+        } else {
+            self.alt()
+        }
+    }
     pub fn width(&self) -> f32 {
         self.0.width as f32 / 64.
     }
@@ -156,6 +163,16 @@ impl StyledText {
     /// Text for external consumers, distinct from the offset-preserving
     /// editing string. A literal U+FFFC without an image is ordinary text.
     pub fn text_with_alternatives(&self, range: Range<usize>) -> Option<Cow<'_, str>> {
+        self.replace_image_text(range, "")
+    }
+
+    /// The plain part of a clipboard pair needs evidence of each picture.
+    /// An unlabelled object keeps its U+FFFC, even when selected alone.
+    pub fn clipboard_text(&self, range: Range<usize>) -> Option<Cow<'_, str>> {
+        self.replace_image_text(range, INLINE_OBJECT)
+    }
+
+    fn replace_image_text(&self, range: Range<usize>, missing: &str) -> Option<Cow<'_, str>> {
         let plain = self.text().get(range.clone())?;
         let images = self.images_in(range.clone());
         if images.is_empty() {
@@ -165,7 +182,7 @@ impl StyledText {
         let mut from = range.start;
         for item in images {
             result.push_str(&self.text()[from..item.start]);
-            result.push_str(item.image.alt());
+            result.push_str(item.image.alt_or(missing));
             from = item.end();
         }
         result.push_str(&self.text()[from..range.end]);

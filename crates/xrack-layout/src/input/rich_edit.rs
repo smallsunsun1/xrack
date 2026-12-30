@@ -819,6 +819,42 @@ mod tests {
     }
 
     #[test]
+    fn copying_a_picture_without_a_description_does_not_produce_an_empty_selection() {
+        use xrack_runtime::{INLINE_OBJECT, Image, InlineImage, LoadedImage, TextCommand};
+        let source =
+            Image::Loaded(LoadedImage::from_rgba8([1, 1], vec![130, 20, 80, 255]).unwrap());
+        let photo = InlineImage::new(source, "", 21., 13.).unwrap();
+        let owner = Note(StyledText::from_inline_image(photo));
+        let (mut input, _) = focus(&owner);
+        let mut scene = owner.render();
+        scene.set_property("copy-with-formatting", true.into());
+        input.apply_text_selection(&scene, TextCommand::SelectAll);
+        let copy =
+            crate::TextEditContext::for_clipboard(&input, &scene, TextCommand::Copy).unwrap();
+        assert_eq!(copy.clipboard_text(), INLINE_OBJECT);
+        let html = copy.selection_html(&scene).unwrap();
+        assert!(html.contains("data:image/png;base64,"));
+
+        let mut target = Note(StyledText::from_plain_text("old"));
+        let (mut input, _) = focus(&target);
+        let mut scene = target.render();
+        scene.set_property("paste-with-formatting", true.into());
+        input.apply_text_selection(&scene, TextCommand::SelectAll);
+        let paste =
+            crate::TextEditContext::for_clipboard(&input, &scene, TextCommand::Paste).unwrap();
+        assert!(paste.formatted_paste(&scene, "", &html).is_none());
+        let value = paste
+            .formatted_paste(&scene, &copy.clipboard_text(), &html)
+            .unwrap();
+        assert!(input.insert_formatted_text(&mut target, &scene, &value, Instant::now()));
+        assert_eq!(target.0, owner.0);
+        replay(&mut input, &mut target, false);
+        assert_eq!(target.0.text(), "old");
+        replay(&mut input, &mut target, true);
+        assert_eq!(target.0, owner.0);
+    }
+
+    #[test]
     fn inline_image_history_rebases_neighbors_and_copies_escaped_alternatives() {
         use xrack_runtime::{Image, InlineImage, LoadedImage, TextCommand};
         let picture = |alt: &str| {

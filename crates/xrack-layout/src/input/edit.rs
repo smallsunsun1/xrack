@@ -765,7 +765,7 @@ impl TextEditContext {
     pub fn clipboard_text(&self) -> String {
         self.image_source
             .as_ref()
-            .and_then(|doc| doc.text_with_alternatives(self.selection.clone()))
+            .and_then(|doc| doc.clipboard_text(self.selection.clone()))
             .map_or_else(|| self.selection().to_owned(), |v| v.into_owned())
     }
 

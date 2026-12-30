@@ -3,16 +3,22 @@
 use super::{StyledText, TextStyle};
 use std::{fmt::Write, ops::Range};
 
+#[derive(Clone, Copy, Default)]
+struct HtmlImages<'a> {
+    png: &'a [(usize, String)],
+    missing_alt: &'static str,
+}
+
 impl StyledText {
     /// Export the visible text, inline marks, RGB colors and portable links.
     /// File paths and application actions remain ordinary, inert labels.
     pub fn to_html(&self) -> String {
-        self.serialize_html(0..self.text().len(), &[])
+        self.serialize_html(0..self.text().len(), HtmlImages::default())
     }
 
     /// Both endpoints must be committed UTF-8 grapheme boundaries.
     pub fn html_fragment(&self, range: Range<usize>) -> Option<String> {
-        self.html_fragment_with_png(range, &[])
+        self.checked_fragment(range, HtmlImages::default())
     }
 
     /// A host may supply base64 PNG data for selected inline images.
@@ -23,7 +29,18 @@ impl StyledText {
         range: Range<usize>,
         images: &[(usize, String)],
     ) -> Option<String> {
+        self.checked_fragment(
+            range,
+            HtmlImages {
+                png: images,
+                missing_alt: crate::INLINE_OBJECT,
+            },
+        )
+    }
+
+    fn checked_fragment(&self, range: Range<usize>, pictures: HtmlImages<'_>) -> Option<String> {
         self.text().get(range.clone())?;
+        let images = pictures.png;
         if images.windows(2).any(|pair| pair[0].0 >= pair[1].0)
             || images.iter().any(|(at, data)| {
                 !range.contains(at)
@@ -42,10 +59,10 @@ impl StyledText {
         {
             return None;
         }
-        Some(self.serialize_html(range, images))
+        Some(self.serialize_html(range, pictures))
     }
 
-    fn serialize_html(&self, range: Range<usize>, images: &[(usize, String)]) -> String {
+    fn serialize_html(&self, range: Range<usize>, images: HtmlImages<'_>) -> String {
         if range.is_empty() && self.paragraphs().is_empty() {
             return String::new();
         }
@@ -76,7 +93,7 @@ impl StyledText {
         range: Range<usize>,
         depth: u8,
         out: &mut String,
-        images: &[(usize, String)],
+        images: HtmlImages<'_>,
     ) {
         let mut lists = HtmlLists::default();
         let mut after_table = false;
@@ -189,7 +206,7 @@ impl StyledText {
         &self,
         cells: &[crate::StyledParagraph],
         out: &mut String,
-        images: &[(usize, String)],
+        images: HtmlImages<'_>,
     ) {
         let mut current = 0;
         for p in cells {
@@ -329,7 +346,7 @@ impl StyledText {
         out.push_str("\">");
     }
 
-    fn write_inline(&self, range: Range<usize>, out: &mut String, images: &[(usize, String)]) {
+    fn write_inline(&self, range: Range<usize>, out: &mut String, images: HtmlImages<'_>) {
         let mut active = None;
         let mut anchor = false;
         for (part, style, link) in self.spans(range) {
@@ -352,8 +369,15 @@ impl StyledText {
             }
             write_span(out, style, |out| {
                 if let Some(image) = self.inline_image_at(part.start) {
-                    if let Ok(i) = images.binary_search_by_key(&part.start, |entry| entry.0) {
-                        let _ = write!(out, "<img src=\"data:image/png;base64,{}\"", images[i].1);
+                    if let Ok(i) = images
+                        .png
+                        .binary_search_by_key(&part.start, |entry| entry.0)
+                    {
+                        let _ = write!(
+                            out,
+                            "<img src=\"data:image/png;base64,{}\"",
+                            images.png[i].1
+                        );
                         let natural = crate::ImageAsset::from(image.source().clone()).size();
                         if [image.width(), image.height()] != natural.map(|v| v as f32) {
                             let _ = write!(
@@ -370,7 +394,7 @@ impl StyledText {
                         }
                         out.push_str("\" />");
                     } else {
-                        escape(out, image.alt());
+                        escape(out, image.alt_or(images.missing_alt));
                     }
                 } else {
                     escape(out, &self.text()[part]);
