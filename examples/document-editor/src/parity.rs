@@ -694,6 +694,38 @@ fn rich_table_note_toolbar_operates_in_chinese_and_english_with_a_shared_history
             b.component().get("note").unwrap(),
             Value::StyledText(blank.clone())
         );
+        for (action, depth) in [
+            ("table-insert", 2),
+            ("show-cells", 2),
+            ("cell-align", 2),
+            ("undo", 2),
+            ("cells-back", 2),
+            ("undo", 1),
+        ] {
+            a.click(action);
+            b.click(action);
+            let note = a.component().get_note();
+            assert_eq!(a.component().get_grid_depth(), depth, "{action}");
+            assert_eq!(b.component().get("grid-depth").unwrap(), Value::Int(depth));
+            assert_eq!(
+                b.component().get("note").unwrap(),
+                Value::StyledText(note.clone())
+            );
+            if action == "cell-align" {
+                let cell = note.tables().nth(1).unwrap()[0].style.cell.unwrap();
+                assert_eq!(cell.format.vertical, xrack::TextVerticalAlignment::Center);
+                assert_eq!(
+                    note.tables().next().unwrap()[0]
+                        .style
+                        .cell
+                        .unwrap()
+                        .format
+                        .vertical,
+                    xrack::TextVerticalAlignment::Top
+                );
+            }
+        }
+        assert_eq!(a.component().get_note(), blank);
         for (action, count) in [
             ("table-header-tool", 4),
             ("table-add-row", 6),
@@ -779,6 +811,8 @@ fn rich_note_paragraph_font_and_cell_panels_share_focus_and_undo_in_both_locales
         );
         assert_eq!(click("undo"), original);
         click("advanced-type");
+        assert!(click("overline-tool").runs()[0].style.overline);
+        assert_eq!(click("undo"), original);
         assert_eq!(
             click("weight-tool").runs()[0]
                 .style

@@ -9,6 +9,7 @@ pub enum DocumentMark {
     Italic,
     Underline,
     Strikethrough,
+    Overline,
     Monospace,
 }
 
@@ -39,6 +40,7 @@ impl DocumentMark {
             Self::Italic => &mut style.italic,
             Self::Underline => &mut style.underline,
             Self::Strikethrough => &mut style.strikethrough,
+            Self::Overline => &mut style.overline,
             Self::Monospace => &mut style.monospace,
         }
     }

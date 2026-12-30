@@ -759,6 +759,7 @@ impl<'a> Scope<'a> {
                 }
                 "set-font-family" | "set-link" => &[Type::String],
                 "set-paragraph-alignment" => &[Type::TextHorizontalAlignment],
+                "set-cell-vertical-alignment" => &[Type::TextVerticalAlignment],
                 "set-paragraph-direction" => &[Type::LayoutDirection],
                 "set-paragraph-margin-left"
                 | "set-paragraph-margin-right"

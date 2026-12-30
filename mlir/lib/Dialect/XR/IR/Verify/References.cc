@@ -781,7 +781,7 @@ static LogicalResult verifyCheckGroupCycles(ComponentOp component,
 static bool isRichTextEditCommand(llvm::StringRef method) {
   return llvm::StringSwitch<bool>(method)
       .Cases({"toggle-bold", "toggle-italic", "toggle-underline",
-              "toggle-strikethrough", "toggle-monospace", "toggle-superscript",
+              "toggle-strikethrough", "toggle-overline", "toggle-monospace", "toggle-superscript",
               "toggle-subscript", "set-text-color", "reset-text-color",
               "set-text-background", "reset-text-background", "clear-formatting",
               "set-link", "remove-link", "duplicate-selection",
@@ -808,7 +808,8 @@ static bool isRichTextEditCommand(llvm::StringRef method) {
               "set-table-width-percent", "reset-table-width", "set-column-width",
               "set-column-width-percent", "reset-column-width", "set-cell-padding",
               "reset-cell-padding", "set-cell-spacing", "set-table-border-width",
-              "set-table-border-color", "reset-table-border-color"}, true)
+              "set-table-border-color", "reset-table-border-color",
+              "set-cell-vertical-alignment"}, true)
       .Default(false);
 }
 

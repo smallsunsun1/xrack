@@ -76,6 +76,7 @@ impl Instance {
                         ("selection-underline", []) => {
                             Value::CheckState(view.selection_underline())
                         }
+                        ("selection-overline", []) => Value::CheckState(view.selection_overline()),
                         ("selection-strikethrough", []) => {
                             Value::CheckState(view.selection_strikethrough())
                         }
@@ -108,6 +109,10 @@ impl Instance {
                         ("quote-depth", []) => Value::Int(view.quote_depth()),
                         ("paragraph-background", []) => Value::Color(view.paragraph_background()),
                         ("horizontal-rule", []) => Value::Bool(view.horizontal_rule()),
+                        ("table-depth", []) => Value::Int(view.table_depth()),
+                        ("table-cell-vertical-alignment", []) => {
+                            Value::TextVerticalAlignment(view.table_cell_vertical_alignment())
+                        }
                         ("table-row-span", []) => Value::Int(view.table_row_span()),
                         ("table-column-span", []) => Value::Int(view.table_column_span()),
                         ("table-width-percent", []) => Value::Float(view.table_width_percent()),

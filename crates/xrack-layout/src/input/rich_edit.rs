@@ -585,6 +585,11 @@ mod tests {
             !handle.can_redo() && !handle.has_focus() && !handle.can_cut() && !handle.can_copy()
         );
         assert_eq!(handle.selected_text(), "Field");
+        input.clear_focus();
+        observers.sync_text_editor(&input, &scene);
+        assert!(handle.can_undo() && !handle.can_copy() && !handle.can_cut());
+        input.set_focus(Some(target));
+        input.sync_editor(&scene);
         assert!(input.replay_text_edit(&mut note, &scene, false));
         let scene = render(&note);
         input.sync_editor(&scene);

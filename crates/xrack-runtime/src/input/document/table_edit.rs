@@ -23,6 +23,7 @@ pub enum TableOperation {
     Spacing(crate::ParagraphSpace),
     Border(Option<crate::ParagraphSpace>),
     BorderColor(Option<crate::Color>),
+    CellVerticalAlignment(crate::TextVerticalAlignment),
     Remove,
 }
 
@@ -406,6 +407,9 @@ impl StyledText {
                     Spacing(v) => meta.table.spacing = v,
                     Border(v) => meta.table.border = v,
                     BorderColor(v) => meta.table.border_color = v,
+                    CellVerticalAlignment(value) if meta.ordinal == cell.ordinal => {
+                        meta.format.vertical = value
+                    }
                     _ => {}
                 }
             }

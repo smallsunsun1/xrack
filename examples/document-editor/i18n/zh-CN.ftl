@@ -177,3 +177,7 @@ pad-edge = 边框
 pad-span = 跨 { $rows } 行 { $cols } 列
 pad-try-axis = 只有所选字体支持该字重轴时，外观才会改变。
 pad-flow-hint = 按 Enter 在单元格内换行，按 Tab 移到下一格。
+pad-overline = 上划线
+pad-cell-top = 顶端对齐
+pad-cell-middle = 垂直居中
+pad-cell-bottom = 底端对齐

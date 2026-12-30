@@ -546,7 +546,8 @@ export component RichPad inherits Window {
     private property <bool> list-tools <- root.panel == PadPanel::Lists;
     private property <bool> link-tools <- root.panel == PadPanel::Links;
     private property <bool> table-tools <- root.panel == PadPanel::Table;
-    private property <bool> in-cell <- body.table-row >= 0;
+    out property <int> grid-depth <- body.table-depth;
+    private property <bool> in-cell <- root.grid-depth > 0;
     private property <string> link-address: "";
     private function edit-link() {
         root.panel = root.link-tools ? PadPanel::Paragraphs : PadPanel::Links;
@@ -768,7 +769,7 @@ export component RichPad inherits Window {
                 if root.table-tools: HorizontalLayout {
                     height: 34px; spacing: 6px;
                     table-insert := Tool {
-                        caption <- @tr("pad-new-table"); available <- root.ready && !root.in-cell;
+                        caption <- @tr("pad-new-table"); available <- root.ready && root.grid-depth < 8;
                         triggered => { body.focus(); body.insert-formatted-text(Strings.table(2,2)); }
                     }
                     table-add-row := Tool {
@@ -863,6 +864,10 @@ export component RichPad inherits Window {
                 }
                 if root.panel == PadPanel::Typography: HorizontalLayout {
                     height: 34px; spacing: 6px;
+                    overline-tool := Tool {
+                        caption <- @tr("pad-overline"); mark <- body.selection-overline; available <- root.ready;
+                        triggered => { body.focus(); body.toggle-overline(); }
+                    }
                     weight-tool := Tool {
                         caption <- @tr("pad-semi"); mark <- body.selection-font-weight-state; available <- root.ready;
                         triggered => {
@@ -945,6 +950,21 @@ export component RichPad inherits Window {
                     grid-padding := Tool {
                         caption <- @tr("pad-air"); available <- root.ready && root.in-cell;
                         triggered => { body.focus(); body.set-cell-padding(8px); }
+                    }
+                    cell-align := Tool {
+                        caption <- body.table-cell-vertical-alignment == TextVerticalAlignment.top ? @tr("pad-cell-top") :
+                            body.table-cell-vertical-alignment == TextVerticalAlignment.center ? @tr("pad-cell-middle") : @tr("pad-cell-bottom");
+                        available <- root.ready && root.in-cell;
+                        triggered => {
+                            body.focus();
+                            if body.table-cell-vertical-alignment == TextVerticalAlignment.top {
+                                body.set-cell-vertical-alignment(TextVerticalAlignment.center);
+                            } else if body.table-cell-vertical-alignment == TextVerticalAlignment.center {
+                                body.set-cell-vertical-alignment(TextVerticalAlignment.bottom);
+                            } else {
+                                body.set-cell-vertical-alignment(TextVerticalAlignment.top);
+                            }
+                        }
                     }
                     grid-stroke := Tool {
                         caption <- @tr("pad-edge"); available <- root.ready && root.in-cell;

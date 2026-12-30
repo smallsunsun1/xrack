@@ -209,6 +209,7 @@ fn text_view_properties_queries_and_events_agree_in_cli_mcp_and_resources() {
             "selection-italic",
             "selection-underline",
             "selection-strikethrough",
+            "selection-overline",
             "selection-monospace",
             "selection-superscript",
             "selection-subscript",
@@ -216,6 +217,8 @@ fn text_view_properties_queries_and_events_agree_in_cli_mcp_and_resources() {
             assert_eq!(props[name]["type"], "checkstate");
             assert_eq!(props[name]["bindable"], false);
         }
+        assert_eq!(props["table-depth"]["type"], "int");
+        assert_eq!(props["table-depth"]["bindable"], false);
         assert_eq!(props["copy-with-formatting"]["type"], "bool");
         assert_eq!(props["hovered-link"]["type"], "string");
         assert!(
@@ -245,8 +248,16 @@ fn text_view_properties_queries_and_events_agree_in_cli_mcp_and_resources() {
     let props = &expected[0]["properties"];
     assert_eq!(props["styled-content"]["twoWay"], true);
     assert_eq!(props["paste-with-formatting"]["type"], "bool");
+    assert!(
+        expected[0]["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["signature"] == "styled-edited(styled-text)")
+    );
     for signature in [
         "toggle-bold()",
+        "toggle-overline()",
         "set-text-color(color: color)",
         "set-text-background(color: color)",
         "reset-text-background()",
@@ -292,6 +303,7 @@ fn text_view_properties_queries_and_events_agree_in_cli_mcp_and_resources() {
         "set-cell-padding(padding: length)",
         "reset-cell-padding()",
         "set-cell-spacing(spacing: length)",
+        "set-cell-vertical-alignment(alignment: TextVerticalAlignment)",
         "set-table-border-width(width: length)",
         "set-table-border-color(color: color)",
         "reset-table-border-color()",

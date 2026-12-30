@@ -941,6 +941,26 @@ fn rich_table_creation_cell_selection_tab_and_structure_history_match_both_backe
 }
 
 #[test]
+fn markdown_literal_preserves_inner_table_and_independent_cell_styles() {
+    let p = make();
+    let source = StyledText::from_markdown("<table><tr><td><p>North</p><p><u>Mid</u></p><table><tr><td valign=bottom>East</td></tr></table></td></tr></table>").unwrap();
+    let inner = source.tables().nth(1).unwrap();
+    let cell = inner[0].style.cell.unwrap();
+    assert_eq!(cell.depth, 1);
+    assert_eq!(
+        cell.format.vertical,
+        xrack_runtime::TextVerticalAlignment::Bottom
+    );
+    assert!(
+        source
+            .runs()
+            .iter()
+            .any(|run| run.style.underline && &source.text()[run.start..run.end] == "Mid")
+    );
+    p.assert_property("nested-grid", Demo::get_nested_grid, source);
+}
+
+#[test]
 fn rich_table_markdown_literal_cell_edit_and_rejection_keep_markup_and_revision() {
     let mut p = make();
     let source = StyledText::from_markdown("| Item | Count |\n|---|---:|\n| Water | 7 |").unwrap();
@@ -949,11 +969,27 @@ fn rich_table_markdown_literal_cell_edit_and_rejection_keep_markup_and_revision(
     select(&mut p, 1, 1);
     table_at(&p, 0, 0, 2, 2);
     p.assert_property("grid-header", Demo::get_grid_header, true);
-    for action in [EditAction::Insert("\n"), EditAction::Backspace] {
-        assert!(!p.aot.edit_focused(action));
-        assert!(!p.interpreter.edit_focused(action));
-        assert_eq!(document(&p), source);
-    }
+    assert!(!p.aot.edit_focused(EditAction::Backspace));
+    assert!(!p.interpreter.edit_focused(EditAction::Backspace));
+    assert_eq!(document(&p), source);
+    assert!(p.aot.edit_focused(EditAction::Insert("\n")));
+    assert!(p.interpreter.edit_focused(EditAction::Insert("\n")));
+    let split = document(&p);
+    let mut expected = source.text().to_owned();
+    expected.insert(1, '\u{2029}');
+    assert_eq!(split.text(), expected);
+    assert_eq!(
+        split.paragraph_style_at(1).cell,
+        split.paragraph_style_at(4).cell
+    );
+    table_at(&p, 0, 0, 2, 2);
+    undo(&mut p);
+    assert_eq!(document(&p), source);
+    redo(&mut p);
+    assert_eq!(document(&p), split);
+    assert!(p.aot.edit_focused(EditAction::Backspace));
+    assert!(p.interpreter.edit_focused(EditAction::Backspace));
+    assert_eq!(document(&p), source);
     assert!(p.aot.begin_composition(91) && p.interpreter.begin_composition(91));
     command(&mut p, "add-row", |ui| ui.invoke_add_row());
     assert_eq!(document(&p), source);

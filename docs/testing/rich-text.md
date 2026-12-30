@@ -15,13 +15,32 @@ Qt Quick exposes [TextEdit](https://doc.qt.io/qt-6/qml-qtquick-textedit.html), [
 | Font and color | Per-run family, size, numeric weight, feature tags, variation axes, word and letter spacing, baseline, marks, foreground and highlight | Read uniform, mixed and inherited selection states. Move the caret after setting a typing style. |
 | Paragraph formatting | Heading levels 1–6, quotes, dividers, justified lines, base direction, margins, indentation, background and line height | Mix scripts and sizes. Check line heights, bidi order, selection and native input-method anchors together. |
 | Links and duplication | Edit or remove a destination on the selection or the word at the caret. Duplicate the formatted selection immediately after it. | Reverse the selection before duplicating. Undo should restore its direction. Editing a link fragment preserves both outer portions. |
-| Lists | Bullets, numbered and checked items with eight nesting levels | Copy the second item of a list starting at four. Enter continues numbering. Deleting its first item keeps the start. Toggling a task must not shift the text. |
-| Images | One U+FFFC grapheme refers to an application-owned image and description | Measure the object and test activation inside its link. An external copy substitutes the description. Duplicating the range keeps the image. |
-| Tables | Wrapped and merged cells, row and column operations, grid styling and preferred widths | Compare anchors, text, spans and shared first-line baselines, including inline pictures. Tab skips covered slots. Check hit testing on every wrapped line. |
+| Lists | Bullets, circles, squares, decimal, alphabetic and Roman numbering, and tasks with eight nesting levels | Copy the second item of a list starting at four. Enter continues numbering. Deleting its first item keeps the start. Toggling a task must not shift the text. |
+| Images | One U+FFFC grapheme refers to an application-owned image and description | Measure the object and test activation inside its link. A plain copy substitutes the description. An approved rich copy can also carry PNG data. Duplicating the range keeps the image. |
+| Tables | Nested grids, multiple paragraphs per cell, wrapping, merged cells, row and column operations, vertical alignment and preferred widths | Compare anchors, text, spans and shared first-line baselines, including inline pictures. Tab skips covered slots. Check hit testing on every wrapped line. |
 | Preedit | The transient replacement inherits its typing style | Change focus, row or document while composing. No late event may modify the replacement document. |
 | Files | One current Draft schema with a block sequence and a shared PNG array | Remove the source pictures and reopen a copy. Check a malformed row, missing asset index and unsupported version. |
 
-## Reproducing the comparison
+## Running the automated comparison
+
+The [exchange driver](../../benchmarks/ui/rich_text_exchange.py) checks the [authored corpus](../../benchmarks/ui/rich_text_cases.json) against a Qt Quick `TextEdit`. Install PySide6 Essentials and psutil in a separate Python environment. The drivers use the manual benchmark binary. On Windows use the `.exe` suffix.
+
+```sh
+bazel build --config=fast-ui //benchmarks:ui_text_benchmark
+python benchmarks/ui/rich_text_exchange.py \
+  --xrack bazel-bin/benchmarks/ui_text_benchmark \
+  --output .tools/rich-exchange --check
+python benchmarks/ui/rich_edit_compare.py \
+  --xrack bazel-bin/benchmarks/ui_text_benchmark \
+  --cases latin:128 mixed:48 mixed:512 mixed_tail:512 wrap:256 grid:48 \
+  --frames 48 --warmup 16 --runs 3 --output .tools/rich-frames
+```
+
+Choose a fresh output folder each time. A previous executable built with the same frame harness can be supplied with `--before`. The comparison rotates process order across runs. Each process loads a fresh editor and renders to an 800 × 480 texture. The driver verifies that the first key modified the intended position and checks the restored text after a whole number of 16-key cycles. One cycle inserts eight characters and removes eight. The grid case types inside a cell. The tail case scrolls to the last paragraph and edits there.
+
+The timer starts at the editor operation and ends after the GPU fence. Screenshots come from the timed texture outside the interval. The measured costs include the engine's own text layout, drawing, command submission and GPU wait. Phase boundaries differ between engines. Compare wall time and inspect phase breakdowns within each engine. OS event delivery, IME latency, presentation and monitor refresh are outside the measurement. The Qt worker uses Python to invoke QML and the scene graph. Private process memory includes driver and host allocations. Compare changes from the primed editor. Font fallback, line heights and the number of visible rows can differ.
+
+## Inspecting results
 
 Use a private Qt Quick 6.12.1 offscreen platform. Set `QT_QPA_PLATFORM=offscreen` before constructing the application and verify the active platform. Set the QML editor format explicitly to `RichText` or `MarkdownText`. In XRack, use `Strings.from-html` or `Strings.from-markdown`. Supply image assets separately. Whole-document parsing and clipboard import have different trust boundaries.
 
@@ -53,14 +72,14 @@ Run the same input through Qt Quick TextEdit, the Draft file importer with inlin
 
 | Input | Expected observation |
 | --- | --- |
-| Two adjacent nonempty paragraph elements | Two blocks and one LF. Add an explicit empty paragraph and check for a second LF. |
+| Two adjacent nonempty paragraph elements | Two blocks and one LF. Use `<p style="-qt-paragraph-type:empty"><br></p>` for an explicit empty block. An unstyled empty paragraph followed directly by a paragraph collapses. |
 | A Markdown reply with bold, a nested quote, a rule and a link | Both marks and the link survive. A break has an empty editable line. A quoted caret reports its depth. |
 | A paragraph with left and right margins, a negative indent and percentage line height | The first line can use the leading margin. Wrapped lines retain the margins. An RTL paragraph mirrors the indent. |
 | Two cells merged across the first row and a wrapped second row | Tab visits each anchor once. After editing the width, links, selection, keyboard navigation and the IME cursor follow the new line boxes. |
 | A font supporting kerning and a variable weight axis | Disable kerning on AV, change the weight axis, then restore each value. Check advances before and after a cache hit. Put an icon face before the variable font and compare both atlas quads and large outlines against the variable font alone. |
 | A malformed grid or a stylesheet with a URL | Strict import fails without calling an image resolver. A mismatched clipboard payload cannot grant access to an asset. |
 
-The expanded Windows sample used 40 deliberately selected inputs. The file importer and the preloaded clipboard path accepted 39, with one nested table rejected. Text agreed with the Qt readback after normalizing in-cell separators. External HTML substituted descriptions for two pictures. These inputs exercise specific boundaries. The result does not estimate overall format coverage.
+The Windows exchange run with Qt Quick 6.12.1 passed all 90 authored samples for each of five checks. The checks cover strict XRack import, normalized text agreement, accepting the paired Qt clipboard flavors, Qt paste of the XRack HTML, and structural equality after XRack reimports its own HTML. The earlier 40 cases are included, along with the nested grid that previously failed. The runner supplies the same local test pixel for named images and uses an isolated clipboard. It normalizes paragraph and table separators and nonbreaking spaces when comparing the two text models. These results do not establish pixel equality or cover arbitrary HTML.
 
 ## Regression tests
 
@@ -80,6 +99,6 @@ The [control fixture](../../tests/ui/controls/control_states.xr) tests generated
 
 ## Boundaries
 
-- A cell owns one set of paragraph attributes. Internal line and paragraph boundaries and inline runs are preserved. Columns can overflow when their minimum widths exceed the viewport. Nested tables and pagination are outside the model.
-- The HTML and Markdown parsers accept a bounded subset. Image references require application-owned resolution. A clipboard with unresolved images falls back to plain text.
+- Each cell owns its own flow of paragraphs and inner tables. Each grid is limited to 64 columns and 4096 slots. Nesting stops at eight grids. A wide image or minimum column width can cause horizontal overflow. The editor has no page layout engine.
+- The HTML and Markdown parsers accept a bounded subset. The clipboard reads paired plain text and local formatting. It can decode size-limited PNG data. Arbitrary URLs, file names and unrecognized references never initiate an image load.
 - AccessKit exposes text runs, descriptions and row or column indices. Speech, touch handles and IME candidate placement still need real platform, screen reader and keyboard combinations.

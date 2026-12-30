@@ -247,10 +247,10 @@ impl FocusObservers {
             else {
                 continue;
             };
-            let commands = source
+            let mut commands = source
                 .target
                 .node_in(scene)
-                .filter(|node| self.active && source.matches(node))
+                .filter(|node| (self.active || !source.password) && source.matches(node))
                 .map(|node| {
                     input.text_command_availability(
                         scene,
@@ -261,6 +261,13 @@ impl FocusObservers {
                     )
                 })
                 .unwrap_or_default();
+            // UI Automation moves focus to a toolbar button before
+            // invoking it. Losing editor focus must not disable that
+            // action in the middle of the same user gesture.
+            if !self.active {
+                commands.cut = false;
+                commands.copy = false;
+            }
             handle.publish_text_commands(commands);
         }
         let (target, handle) = if let Some(entry) = self.entries.iter().find(|entry| entry.direct) {

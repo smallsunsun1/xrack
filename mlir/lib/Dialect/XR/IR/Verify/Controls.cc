@@ -366,6 +366,7 @@ LogicalResult GameActionReadOp::verify() {
 static bool selectionFormatting(llvm::StringRef name) {
   return name == "selection-bold" || name == "selection-italic" ||
          name == "selection-underline" || name == "selection-strikethrough" ||
+         name == "selection-overline" ||
          name == "selection-monospace" || name == "selection-superscript" ||
          name == "selection-subscript" || name == "selection-font-family-state" ||
          name == "selection-font-size-state" || name == "selection-text-color-state" ||
@@ -392,6 +393,7 @@ bool verification::supportsTextQuery(ItemKind kind, llvm::StringRef name) {
       name == "quote-depth" ||
       name == "paragraph-background" ||
       name == "horizontal-rule" ||
+      name == "table-depth" || name == "table-cell-vertical-alignment" ||
       name == "table-row-span" ||
       name == "table-column-span" ||
       name == "table-width-percent" ||
@@ -441,7 +443,8 @@ LogicalResult TextQueryOp::verify() {
         ((name == "quote-depth") && isa<IntType>(type)) ||
         ((name == "paragraph-background") && isa<ColorType>(type)) ||
         ((name == "horizontal-rule") && isa<BoolType>(type)) ||
-        ((name == "table-row-span" ||
+        (name == "table-cell-vertical-alignment" && isa<TextVerticalAlignmentType>(type)) ||
+        ((name == "table-depth" || name == "table-row-span" ||
           name == "table-column-span") && isa<IntType>(type)) ||
         ((name == "table-width-percent" ||
           name == "table-column-width-percent") && isa<FloatType>(type)) ||
