@@ -14,35 +14,43 @@ pub struct ComputeLane {
     pub(super) direct: Option<super::directx::Lane>,
 }
 
+pub(crate) type DeviceQueues = (wgpu::Device, wgpu::Queue, ComputeLane);
+
 pub(crate) async fn request(
     adapter: &wgpu::Adapter,
-    desc: wgpu::DeviceDescriptor<'_>,
+    desc: &wgpu::DeviceDescriptor<'_>,
     allow: bool,
-) -> Result<(wgpu::Device, wgpu::Queue, Option<ComputeLane>), String> {
+    _extensions: &[&'static std::ffi::CStr],
+) -> Result<DeviceQueues, wgpu::RequestDeviceError> {
     #[cfg(all(
         target_arch = "x86_64",
         any(target_os = "windows", target_os = "linux")
     ))]
-    if allow && let Some((device, queue, lane)) = super::vulkan::open(adapter, &desc) {
-        let compute = ComputeLane {
-            device: device.clone(),
-            queue: queue.clone(),
-            native: Some(lane),
-            #[cfg(target_os = "windows")]
-            direct: None,
-        };
-        return Ok((device, queue, Some(compute)));
+    if allow || !_extensions.is_empty() {
+        let opened = super::vulkan::open(adapter, desc, allow, _extensions).or_else(|| {
+            // Preserve optional extension support on a driver that rejects
+            // a second queue. Never weaken the requested feature chain.
+            if allow && !_extensions.is_empty() {
+                super::vulkan::open(adapter, desc, false, _extensions)
+            } else {
+                None
+            }
+        });
+        if let Some((device, queue, native)) = opened {
+            let compute = ComputeLane {
+                native,
+                ..ComputeLane::serial(&device, &queue)
+            };
+            return Ok((device, queue, compute));
+        }
     }
-    let (device, queue) = crate::scene3d::ray::device(adapter, desc).await?;
-    let compute = allow.then(|| {
-        let lane = ComputeLane::serial(&device, &queue);
-        #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
-        let lane = ComputeLane {
-            direct: super::directx::Lane::open(&device),
-            ..lane
-        };
-        lane
-    });
+    let (device, queue) = adapter.request_device(desc).await?;
+    let compute = ComputeLane::serial(&device, &queue);
+    #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+    let compute = ComputeLane {
+        direct: allow.then(|| super::directx::Lane::open(&device)).flatten(),
+        ..compute
+    };
     Ok((device, queue, compute))
 }
 
@@ -77,6 +85,21 @@ impl Producer {
             #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
             Work::Dx12(job) => job.join(&self.queue),
         }
+    }
+}
+
+impl crate::Renderer {
+    /// Compile a linked graph for this renderer. Managed compute kernels and
+    /// image filters share the device negotiated at renderer creation.
+    /// The staging budget bounds private copies. Zero forces serial recording.
+    pub fn prepare_graph(
+        &self,
+        graph: &FrameGraph,
+        limit: Option<u64>,
+        staging: u64,
+    ) -> Result<OverlapArena, String> {
+        TimedArena::new(&self.device, &self.queue, graph, limit)?
+            .into_automatic(&self.compute, staging)
     }
 }
 

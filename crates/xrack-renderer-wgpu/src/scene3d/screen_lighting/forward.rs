@@ -1,0 +1,547 @@
+//! Materialize the producer order selected by XRG and the frame controller.
+//! The forward pass exports its exact attachments to the lighting graph.
+//! Private implementation details of a producer keep control edges.
+use super::super::shadow::{AtlasWrite, ShadowFrame};
+use super::super::{occlusion::OcclusionFrame, render_world};
+use super::{OpaqueSurfaces, ScreenLighting};
+use crate::rdg::{Access, FrameGraph, Kind, Pipe, Plan, Resource};
+use std::collections::{BTreeMap, VecDeque};
+use xrack_runtime::scene3d::forward_view::{Indirect, Pass, View};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Key {
+    view: View,
+    ao_first: bool,
+    geometry_first: bool,
+    occlusion: Option<(Kind, u64)>,
+    // Binding order is the same as screen lighting, including resolved
+    // radiance for an MSAA surface. No device handles enter the cache.
+    surfaces: Option<[Kind; 5]>,
+}
+
+impl Key {
+    fn matches(self, other: Self) -> bool {
+        // Receiver specialization and sample weights can change without a
+        // change in the resources or the two final placement decisions.
+        let shape = |k: Self| {
+            (
+                k.view.schedule_key(false).0,
+                k.ao_first,
+                k.geometry_first,
+                k.occlusion,
+                k.surfaces,
+            )
+        };
+        shape(self) == shape(other)
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct Atlas {
+    depth: Kind,
+    bytes: u64,
+    writes: Vec<AtlasWrite>,
+}
+
+pub(super) struct Producers {
+    key: Key,
+    atlas: Option<Atlas>,
+    pub graph: FrameGraph,
+    pub plan: Plan,
+    pub attachments: Option<[Resource; 5]>,
+    controls: (bool, bool),
+}
+
+impl Producers {
+    fn build(key: Key, atlas: Option<Atlas>) -> Result<Self, String> {
+        use Pass::*;
+        let mut declarations = Vec::new();
+        let stages = key.view.describe(false, |p, inputs: &[Pass], _| {
+            declarations.push((p, inputs.to_vec()));
+            Ok(p)
+        })?;
+        // Expand the two already selected region moves. Neither a cost
+        // estimate nor an independent host scheduler changes the decision.
+        declarations.sort_by_key(|(p, _)| match p {
+            Classify | Prefix | Emit if key.geometry_first => 0,
+            Depth | Evaluate | Soften if key.ao_first => 1,
+            _ => 2,
+        });
+        let mut graph = FrameGraph::default();
+        let attachments = key.surfaces.map(|kinds| {
+            let names = [
+                "opaque radiance",
+                "opaque depth",
+                "surface",
+                "factors",
+                "probe",
+            ];
+            std::array::from_fn(|i| graph.resource(names[i], kinds[i], true))
+        });
+        let ao = key.occlusion.map(|(depth, bytes)| {
+            (
+                graph.resource("AO depth", depth, true),
+                graph.resource("AO visibility", Kind::Buffer { bytes }, true),
+            )
+        });
+        if (key.view.evaluate || key.view.soften) && ao.is_none() {
+            return Err("missing AO producer resources".into());
+        }
+        let shadow = atlas.as_ref().map(|a| {
+            (
+                graph.resource("shadow depth array", a.depth, true),
+                graph.resource("packed shadow rows", Kind::Buffer { bytes: a.bytes }, true),
+                a.writes.as_slice(),
+            )
+        });
+        let mut results = BTreeMap::<Pass, Resource>::new();
+        for (pass, dependencies) in &declarations {
+            let mut uses = Vec::new();
+            for parent in dependencies {
+                uses.push(
+                    results
+                        .get(parent)
+                        .ok_or("missing forward producer")?
+                        .all(Access::Read),
+                );
+            }
+            if let Some((layers, buffer, writes)) = shadow {
+                if *pass == Shadow {
+                    for write in writes {
+                        uses.push(match write {
+                            AtlasWrite::Depth { layer, partial } => {
+                                let z = u64::from(*layer);
+                                layers.at(
+                                    z..z + 1,
+                                    if *partial {
+                                        Access::DepthLoad
+                                    } else {
+                                        Access::DepthWrite
+                                    },
+                                )
+                            }
+                            AtlasWrite::Packed { bytes, copied } => buffer.at(
+                                bytes.clone(),
+                                if *copied {
+                                    Access::CopyDst
+                                } else {
+                                    Access::StorageWrite
+                                },
+                            ),
+                        });
+                    }
+                } else if *pass == Forward {
+                    uses.push(layers.all(Access::Sample));
+                    uses.push(buffer.all(Access::StorageRead));
+                }
+            }
+            if let Some((depth, visibility)) = ao {
+                match pass {
+                    Depth => uses.push(depth.all(Access::DepthWrite)),
+                    Evaluate => {
+                        uses.push(depth.all(Access::Sample));
+                        // The fused and split kernels share the same external
+                        // contract. The raw intermediate is internal to AO.
+                        if !key.view.soften {
+                            uses.push(visibility.all(Access::StorageWrite));
+                        }
+                    }
+                    Soften => uses.push(visibility.all(Access::StorageWrite)),
+                    Forward => uses.push(visibility.all(Access::StorageRead)),
+                    _ => {}
+                }
+            }
+            if *pass == Forward
+                && let Some(ids) = attachments
+            {
+                for (i, image) in ids.into_iter().enumerate() {
+                    uses.push(image.all(if i == 1 {
+                        Access::DepthLoad
+                    } else {
+                        Access::Color
+                    }));
+                }
+            }
+            let label = format!("{pass:?}");
+            let token = graph.resource(format!("{label} ready"), Kind::Token, false);
+            uses.push(token.all(Access::Write));
+            let pipe = match pass {
+                Evaluate | Soften | Clusters | Classify | Prefix | Emit => Pipe::Compute,
+                _ => Pipe::Graphics,
+            };
+            graph.pass(label, pipe, uses, *pass == Forward);
+            results.insert(*pass, token);
+        }
+        let plan = graph.compile(false)?;
+        let order = plan
+            .passes
+            .iter()
+            .map(|p| declarations[p.index].0)
+            .collect::<Vec<_>>();
+        let controls = stages.execution_order(&order)?;
+        if controls != (key.ao_first, key.geometry_first) || !plan.culled.is_empty() {
+            return Err("inconsistent forward recording order".into());
+        }
+        Ok(Self {
+            key,
+            atlas,
+            graph,
+            plan,
+            attachments,
+            controls,
+        })
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Cache {
+    entries: VecDeque<Producers>,
+    selected: Option<usize>,
+}
+impl Cache {
+    pub fn clear(&mut self) {
+        self.selected = None;
+    }
+    pub fn current(&self) -> Option<&Producers> {
+        self.entries
+            .get(self.selected?)
+            .filter(|p| p.attachments.is_some())
+    }
+    fn select(&mut self, key: Key) -> Result<&Producers, String> {
+        self.clear();
+        let hit = self.entries.iter().position(|p| p.key.matches(key));
+        let i = if let Some(i) = hit {
+            i
+        } else {
+            let program = Producers::build(key, None)?;
+            self.entries.truncate(15);
+            self.entries.push_front(program);
+            0
+        };
+        self.selected = Some(i);
+        crate::rdg::event(|| {
+            serde_json::json!({"type":"forward_plan","cached":hit.is_some(),
+            "ao_first":key.ao_first,"geometry_first":key.geometry_first,"ao":key.occlusion.is_some(),
+            "screen_attachments":key.surfaces.is_some()})
+        });
+        Ok(&self.entries[i])
+    }
+}
+
+impl ScreenLighting {
+    // The shadow cache can reuse, copy or redraw each tile independently.
+    // Bind the actual versions before the forward consumer. This step cannot
+    // change the producer order already chosen for this view.
+    pub(in crate::scene3d) fn bind_shadows(&mut self, frame: &ShadowFrame<'_>) {
+        let cache = &mut self.frames.forward;
+        let Some(i) = cache.selected else {
+            return;
+        };
+        let key = cache.entries[i].key;
+        let texture = frame.atlas.depth.texture();
+        let depth = Kind::Image {
+            size: [texture.width(), texture.height()],
+            format: texture.format(),
+            mips: texture.mip_level_count(),
+            layers: texture.depth_or_array_layers(),
+        };
+        let bytes = frame.atlas.packed.size();
+        let hit = cache.entries.iter().position(|p| {
+            p.key.matches(key)
+                && p.atlas.as_ref().is_some_and(|a| {
+                    a.depth == depth && a.bytes == bytes && a.writes == frame.writes
+                })
+        });
+        let index = if let Some(i) = hit {
+            i
+        } else {
+            let atlas = Atlas {
+                depth,
+                bytes,
+                writes: frame.writes.to_vec(),
+            };
+            let program = match Producers::build(key, Some(atlas)) {
+                Ok(p) => p,
+                Err(error) => {
+                    cache.clear();
+                    tracing::warn!(%error,"failed to bind the shadow atlas to the forward graph");
+                    return;
+                }
+            };
+            cache.entries.truncate(15);
+            cache.entries.push_front(program);
+            0
+        };
+        cache.selected = Some(index);
+        crate::rdg::observe("forward dependencies", &cache.entries[index].plan);
+        crate::rdg::event(|| {
+            serde_json::json!({"type":"shadow_bindings","cached":hit.is_some(),
+            "layers":texture.depth_or_array_layers(),"packed_bytes":bytes,"writes":frame.writes.len()})
+        });
+    }
+
+    pub(in crate::scene3d) fn plan_forward(
+        &mut self,
+        view: Option<View>,
+        mut selected: render_world::Plan,
+        occlusion: Option<&OcclusionFrame>,
+        surfaces: Option<&OpaqueSurfaces>,
+        depth: &wgpu::TextureView,
+    ) -> render_world::Plan {
+        self.frames.forward.clear();
+        let Some(view) = view else {
+            return selected;
+        };
+        let key = Key {
+            // Screen and display passes are supplied by the actual shader
+            // declarations below, never also by the approximate suffix.
+            view: View {
+                indirect: Indirect::Off,
+                resolve: false,
+                ..view
+            },
+            ao_first: selected.ao_first,
+            geometry_first: selected.geometry_first,
+            occlusion: occlusion.map(|a| (Kind::attachment(a.depth.texture()), a.map.size())),
+            surfaces: surfaces.map(|s| {
+                [
+                    Kind::attachment(s.radiance.texture()),
+                    Kind::attachment(depth.texture()),
+                    Kind::attachment(s.data[0].texture()),
+                    Kind::attachment(s.data[1].texture()),
+                    Kind::attachment(s.data[2].texture()),
+                ]
+            }),
+        };
+        match self.frames.forward.select(key) {
+            Ok(prefix) => {
+                if !key.view.shadow {
+                    crate::rdg::observe("forward dependencies", &prefix.plan);
+                }
+                (selected.ao_first, selected.geometry_first) = prefix.controls;
+            }
+            Err(e) => {
+                tracing::warn!(%e,"declared forward resources cannot authorize early recording");
+                selected.ao_first = false;
+                selected.geometry_first = false;
+            }
+        }
+        selected
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn shape() -> Key {
+        let color = Kind::Attachment {
+            size: [1920, 1080],
+            format: wgpu::TextureFormat::Rgba16Float,
+            samples: 1,
+        };
+        let depth = Kind::Attachment {
+            size: [1920, 1080],
+            format: wgpu::TextureFormat::Depth32Float,
+            samples: 1,
+        };
+        Key {
+            view: View {
+                geometry: true,
+                shadow: true,
+                depth: true,
+                evaluate: true,
+                soften: true,
+                lights: 20,
+                ..Default::default()
+            },
+            ao_first: true,
+            geometry_first: true,
+            occlusion: Some((depth, 4096)),
+            surfaces: Some([color, depth, color, color, color]),
+        }
+    }
+
+    #[test]
+    fn rdg_forward_order_uses_selected_geometry_and_ao_before_shared_surfaces() -> Result<(), String>
+    {
+        let mut cache = Cache::default();
+        let key = shape();
+        let early = cache.select(key)?;
+        assert_eq!(early.controls, (true, true));
+        let names = early
+            .plan
+            .passes
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            [
+                "Classify", "Prefix", "Emit", "Depth", "Evaluate", "Soften", "Shadow", "Clusters",
+                "Forward"
+            ]
+        );
+        let ids = early.attachments.ok_or("surface bindings")?;
+        let mut joined = early.graph.clone();
+        joined.pass(
+            "SSR and GI",
+            Pipe::Graphics,
+            [ids[0].all(Access::Sample), ids[1].all(Access::Sample)],
+            true,
+        );
+        let plan = joined.compile(false)?;
+        let forward = early.plan.passes.last().ok_or("missing forward")?;
+        assert!(forward.dependencies.contains(&5) && forward.dependencies.contains(&6));
+        assert_eq!(plan.passes.last().unwrap().dependencies, [forward.index]);
+        assert!(ids.iter().all(|&id| plan.lifetime(id).unwrap().imported));
+        assert_eq!(cache.select(key)?.attachments, Some(ids));
+        let reweighted = Key {
+            view: View {
+                samples: 23,
+                lights: 22,
+                pcf: 12,
+                ..key.view
+            },
+            ..key
+        };
+        assert_eq!(cache.select(reweighted)?.attachments, Some(ids));
+        let blocked = Key {
+            view: View {
+                world: true,
+                ..key.view
+            },
+            ..key
+        };
+        assert!(cache.select(blocked).is_err());
+        assert!(cache.current().is_none());
+        let normal = cache.select(Key {
+            geometry_first: false,
+            ao_first: false,
+            ..blocked
+        })?;
+        assert_eq!(normal.controls, (false, false));
+        assert_eq!(normal.plan.passes[0].name, "Shadow");
+        assert_ne!(normal.attachments, Some(ids));
+        Ok(())
+    }
+
+    #[test]
+    fn rdg_forward_shadow_versions_preserve_cached_layers_and_packed_ranges() -> Result<(), String>
+    {
+        let key = shape();
+        let atlas = |writes| Atlas {
+            depth: Kind::Image {
+                size: [256, 256],
+                format: wgpu::TextureFormat::Depth32Float,
+                mips: 1,
+                layers: 4,
+            },
+            bytes: 8192,
+            writes,
+        };
+        for updates in [
+            vec![],
+            vec![
+                AtlasWrite::Depth {
+                    layer: 1,
+                    partial: true,
+                },
+                AtlasWrite::Depth {
+                    layer: 3,
+                    partial: false,
+                },
+                AtlasWrite::Packed {
+                    bytes: 0..2048,
+                    copied: true,
+                },
+                AtlasWrite::Packed {
+                    bytes: 4096..8192,
+                    copied: false,
+                },
+            ],
+        ] {
+            let active = !updates.is_empty();
+            let prefix = Producers::build(key, Some(atlas(updates)))?;
+            let shadow = prefix
+                .plan
+                .passes
+                .iter()
+                .find(|p| p.name == "Shadow")
+                .ok_or("no shadow pass")?;
+            let forward = prefix.plan.passes.last().ok_or("missing forward")?;
+            let writes = shadow
+                .barriers
+                .iter()
+                .map(|b| (b.to, b.range.clone()))
+                .collect::<Vec<_>>();
+            if active {
+                assert!(writes.contains(&(Access::DepthLoad, 1..2)));
+                assert!(writes.contains(&(Access::DepthWrite, 3..4)));
+                assert!(writes.contains(&(Access::CopyDst, 0..2048)));
+                assert!(writes.contains(&(Access::StorageWrite, 4096..8192)));
+            } else {
+                assert!(writes.is_empty());
+            }
+            assert!(forward.barriers.iter().any(|b| b.to == Access::Sample));
+            assert!(
+                forward
+                    .barriers
+                    .iter()
+                    .any(|b| b.to == Access::StorageRead && b.range.contains(&3000))
+            );
+        }
+        assert!(
+            Producers::build(
+                key,
+                Some(atlas(vec![AtlasWrite::Depth {
+                    layer: 4,
+                    partial: false
+                }]))
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn rdg_forward_clean_ao_map_is_a_read_only_import() -> Result<(), String> {
+        let key = shape();
+        let prefix = Producers::build(
+            Key {
+                view: View::default(),
+                ao_first: false,
+                geometry_first: false,
+                ..key
+            },
+            None,
+        )?;
+        assert_eq!(prefix.plan.passes.len(), 1);
+        let values = prefix
+            .plan
+            .resources
+            .iter()
+            .flatten()
+            .find(|v| v.name == "AO visibility")
+            .ok_or("missing AO import")?;
+        assert!(values.imported && values.slot.is_none());
+        assert_eq!(values.bytes, 4096);
+        assert!(
+            prefix.plan.passes[0]
+                .barriers
+                .iter()
+                .any(|b| b.to == Access::StorageRead)
+        );
+        assert!(
+            Producers::build(
+                Key {
+                    occlusion: None,
+                    ..key
+                },
+                None
+            )
+            .is_err()
+        );
+        Ok(())
+    }
+}

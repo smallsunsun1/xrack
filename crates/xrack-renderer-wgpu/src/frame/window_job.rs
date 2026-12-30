@@ -15,6 +15,7 @@ use xrack_painter::renderer::{CanvasPacket, RenderBackend, timing};
 
 pub(crate) struct WindowJob {
     timing: timing::Snapshot,
+    plan: crate::rdg::PreparedSubmission,
     rounded: Option<CanvasPacket>,
     source: Option<CoverageDraw>,
     opacity: Option<CanvasPacket>,
@@ -52,12 +53,9 @@ impl Renderer {
         let inline = self.canvas.flush_to_output(target);
         debug_assert!(inline.is_none());
         let canvas = self.canvas.renderer_mut().take_window_packet();
-        // Hash the occupied immutable packets on the owner thread. The
-        // worker still picks the checked table row for the buffers that
-        // actually survive encoding. Never read back timing on this thread.
-        #[cfg(xrg_live)]
-        if let Some(controller) = self.scene3d.frame_controller.as_mut() {
-            let stages = [
+        let resolve = self.viewport_gpu_timing.take_ui_resolve();
+        let plan = self.submissions.prepare(
+            &[
                 (Stage::Rounded, rounded.is_some()),
                 (Stage::OpacitySource, source.is_some()),
                 (Stage::Opacity, opacity.is_some()),
@@ -71,13 +69,36 @@ impl Renderer {
                     Stage::Transfer,
                     transfer.is_some() || self.window_transfer.is_some(),
                 ),
-            ];
-            let mask = stages.into_iter().fold(0u16, |mask, (stage, enabled)| {
-                mask | (u16::from(enabled) << stage as usize)
-            });
-            controller.submission(mask, true);
+                (Stage::Readback, resolve.is_some()),
+            ],
+            crate::rdg::Attachments {
+                canvas: Some(crate::rdg::Kind::attachment(target)),
+                transfer: self
+                    .window_transfer
+                    .as_ref()
+                    .and_then(|job| job.output())
+                    .filter(|t| *t != target)
+                    .map(|t| {
+                        (
+                            crate::rdg::Kind::attachment(t),
+                            t.usage().contains(wgpu::TextureUsages::COPY_DST),
+                        )
+                    }),
+                display: display
+                    .as_ref()
+                    .map(|draw| crate::rdg::Kind::attachment(draw.output())),
+                same_target: display.as_ref().is_some_and(|draw| draw.output() == target),
+                opacity: source.as_ref().map(CoverageDraw::atlas),
+                coverage: coverage.as_ref().map(CoverageDraw::atlas),
+            },
+            true,
+        );
+        #[cfg(xrg_live)]
+        if let Some(controller) = self.scene3d.frame_controller.as_mut() {
+            controller.submission(plan.mask, true);
         }
         self.window_commands = Some(Box::new(WindowJob {
+            plan,
             timing: timing::snapshot(),
             rounded,
             source,
@@ -89,7 +110,7 @@ impl Renderer {
             coverage,
             canvas,
             transfer,
-            resolve: self.viewport_gpu_timing.take_ui_resolve(),
+            resolve,
             retire: None,
         }));
     }
@@ -107,7 +128,7 @@ impl WindowJob {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         transfer: Option<super::window_damage::WindowTransfer>,
-        submit: impl FnOnce(Submission) -> T,
+        submit: impl FnOnce(Submission, crate::rdg::PreparedSubmission) -> T,
     ) -> T {
         let _scope = self.timing.enter();
         let coverage = self.coverage.map(|p| {
@@ -116,6 +137,7 @@ impl WindowJob {
                 device,
                 queue,
                 self.scene.is_some() || self.canvas.is_some(),
+                &self.plan,
             )
         });
         let rounded = self.rounded.and_then(|p| backend.encode(p));
@@ -133,7 +155,7 @@ impl WindowJob {
         }
         let scene = scene.map(wgpu::CommandEncoder::finish);
         let canvas = self.canvas.and_then(|p| backend.encode(p));
-        let coverage = coverage.map(|p| p.finish(device, queue));
+        let coverage = coverage.map(|p| p.finish());
         let transfer = transfer.map(|t| t.encode(device, queue)).or(self.transfer);
         let mut resolve = None;
         if let Some(queries) = self.resolve {
@@ -149,7 +171,7 @@ impl WindowJob {
             .set(Stage::Canvas, canvas)
             .set(Stage::Transfer, transfer)
             .set(Stage::Readback, resolve.map(wgpu::CommandEncoder::finish));
-        let result = submit(batch);
+        let result = submit(batch, self.plan);
         if let Some(done) = self.retire {
             queue.on_submitted_work_done(move || done.store(true, Ordering::Release));
         }

@@ -62,6 +62,81 @@ fn shader() -> Option<&'static FusedFragment> {
         .as_ref()
 }
 
+/// Only layout facts belong to the lighting key. Changes to thresholds
+/// update uniforms and do not rebuild the graph.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::scene3d) struct HighlightPair {
+    masks: [u8; 2],
+    high: [bool; 2],
+}
+impl HighlightPair {
+    pub fn new(settings: [HighlightSettings; 2]) -> Self {
+        Self {
+            masks: settings.map(|v| v.mask),
+            high: settings.map(|v| v.quality),
+        }
+    }
+    fn key(self, size: [u32; 2]) -> Key {
+        Key {
+            size,
+            masks: self.masks,
+            high: self.high,
+        }
+    }
+    pub fn prepare(
+        self,
+        size: [u32; 2],
+        retained: bool,
+        graph: &crate::rdg::FrameGraph,
+        plan: &crate::rdg::Plan,
+        output: crate::rdg::Resource,
+    ) -> Option<HighlightPlans> {
+        let key = self.key(size);
+        let depth = key.max_pairs(extra_budget());
+        let module = shader()?;
+        let mut modes = alternatives(depth).to_vec();
+        modes.dedup();
+        #[cfg(test)]
+        {
+            let forced = Mode::paired(super::TEST_PAIRS.get().min(depth));
+            if !modes.contains(&forced) {
+                modes.push(forced);
+            }
+        }
+        // Do not open a timing ticket or compile a GPU pipeline here.
+        // The existing controller selects a prepared alternative at execution.
+        let mut variants = Vec::new();
+        for mode in modes {
+            let Ok(layout) = Layout::build(&module.interface, key, mode) else {
+                continue;
+            };
+            match layout.connect((graph, plan), output, retained) {
+                Ok(link) => variants.push((layout, link)),
+                Err(error) => tracing::debug!(%error,"keeping separate highlight allocations"),
+            }
+        }
+        (!variants.is_empty()).then_some(HighlightPlans { retained, variants })
+    }
+}
+
+pub(in crate::scene3d) struct HighlightPlans {
+    retained: bool,
+    variants: Vec<(Layout, crate::rdg::Handoff)>,
+}
+impl HighlightPlans {
+    pub fn len(&self) -> usize {
+        self.variants.len()
+    }
+    fn find(&self, key: Key, mode: Mode, retained: bool) -> Option<&(Layout, crate::rdg::Handoff)> {
+        if self.retained != retained {
+            return None;
+        }
+        self.variants
+            .iter()
+            .find(|(layout, _)| layout.key == key && layout.mode == mode)
+    }
+}
+
 struct Inputs {
     source: wgpu::TextureView,
     settings: [[[f32; 4]; 2]; 2],
@@ -87,27 +162,19 @@ impl Pool {
     fn prepare(
         &mut self,
         device: &wgpu::Device,
-        layout: &mut Layout,
+        layout: &Layout,
         leases: &DisplayLeases,
-        lighting: Option<&Released<'_>>,
+        linked: Option<(&Released<'_>, &crate::rdg::Handoff)>,
         retained: bool,
     ) -> [u64; 2] {
         let mut allocations = [0; 2];
         // Buffered display frames retain heads; scratch levels can still
         // reuse private storage released by the preceding screen composite.
         let mut shared: [Option<&wgpu::TextureView>; 2 * MAX_LEVELS] = [None; 2 * MAX_LEVELS];
-        #[cfg(test)]
-        let lighting = lighting.filter(|_| !super::TEST_DISJOINT.get());
-        if let Some(previous) = lighting {
-            let n = layout.slots.len();
-            match layout.connect(previous, retained) {
-                Ok(link) => {
-                    crate::rdg::observe("view resources", &link.plan);
-                    for (i, slot) in shared.iter_mut().enumerate().take(n) {
-                        *slot = link.previous_slot(i).and_then(|j| previous.texture(j));
-                    }
-                }
-                Err(error) => tracing::debug!(%error,"keeping separate lighting allocations"),
+        if let Some((previous, link)) = linked {
+            crate::rdg::observe("view resources", &link.plan);
+            for (i, slot) in shared.iter_mut().enumerate().take(layout.slots.len()) {
+                *slot = link.previous_slot(i).and_then(|j| previous.texture(j));
             }
         }
         let mut changed = false;
@@ -319,13 +386,20 @@ impl Program {
 
 fn extra_budget() -> u64 {
     static BUDGET: OnceLock<u64> = OnceLock::new();
-    let extra = *BUDGET.get_or_init(|| {
+    *BUDGET.get_or_init(|| {
         std::env::var("XRACK_RDG_HIGHLIGHT_EXTRA_BYTES")
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(8 << 20)
-    });
-    extra
+    })
+}
+
+fn alternatives(depth: usize) -> [Mode; 3] {
+    match depth {
+        0 => [Mode::paired(0), Mode::SPLIT, Mode::SPLIT],
+        1 => [Mode::paired(1), Mode::paired(0), Mode::paired(0)],
+        _ => [Mode::paired(depth), Mode::paired(0), Mode::paired(1)],
+    }
 }
 
 fn choose(
@@ -346,11 +420,7 @@ fn choose(
             None,
         );
     }
-    let candidates = if depth == 0 {
-        [Mode::paired(0), Mode::SPLIT, Mode::SPLIT]
-    } else {
-        [Mode::paired(depth), Mode::paired(0), Mode::paired(1)]
-    };
+    let candidates = alternatives(depth);
     let name = if depth == 0 { "one MRT" } else { "paired mips" };
     let mut family = Family::new(
         "HDR sample sharing",
@@ -423,11 +493,7 @@ impl Bloom {
             }
         }
         let module = shader()?;
-        let key = Key {
-            size,
-            masks: settings.map(|v| v.mask),
-            high: settings.map(|v| v.quality),
-        };
+        let key = HighlightPair::new(settings).key(size);
         let program = self
             .paired
             .get_or_insert_with(|| Program::new(device, module));
@@ -453,23 +519,29 @@ impl Bloom {
             (Mode::paired(0), None)
         };
         let fused = mode.fused;
-        let idx = if let Some(idx) = program
-            .layouts
-            .iter()
-            .position(|v| v.key == key && v.mode == mode)
+        let (layout, linked) = if let Some(previous) = lighting
+            && let Some((layout, link)) = previous
+                .highlights
+                .and_then(|p| p.find(key, mode, retained))
         {
-            idx
+            (layout, Some((previous, link)))
         } else {
-            let layout = Layout::build(&module.interface, key, mode)
-                .map_err(|error| {
-                    tracing::debug!(%error,"unsupported highlight graph");
-                })
-                .ok()?;
-            program.layouts.truncate(7);
-            program.layouts.push_front(layout);
-            0
+            let idx = if let Some(i) = program
+                .layouts
+                .iter()
+                .position(|v| v.key == key && v.mode == mode)
+            {
+                i
+            } else {
+                let layout = Layout::build(&module.interface, key, mode)
+                    .map_err(|error| tracing::debug!(%error,"unsupported highlight graph"))
+                    .ok()?;
+                program.layouts.truncate(7);
+                program.layouts.push_front(layout);
+                0
+            };
+            (&program.layouts[idx], None)
         };
-        let layout = &mut program.layouts[idx];
         crate::rdg::observe("bloom and flare", &layout.plan);
         crate::rdg::event(|| {
             serde_json::json!({"type":"fusion","name":"HDR highlights","before":key.count(Mode::SPLIT),
@@ -477,7 +549,7 @@ impl Bloom {
         });
         let allocations = program
             .pool
-            .prepare(device, layout, leases, lighting, retained);
+            .prepare(device, layout, leases, linked, retained);
         let images = &mut program.pool.images;
         let targets = layout.heads.map(|i| images[i].view.clone());
         if fused {

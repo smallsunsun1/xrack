@@ -57,16 +57,25 @@ fn prepare(
         layers: 1,
     };
     let input = graph.resource("scene color", kind, true);
+    // In the isolated comparison retain the same forwarded rows in both
+    // arms. An explicit kernel edge pins the reference dispatch boundary.
+    let isolate = std::env::var_os("XRACK_TEST_FILTER_ROWS").is_some();
+    let rows_only = materialize && isolate;
+    let mut producer = None;
     let mut previous = input;
     for (i, (name, body)) in FILTERS.into_iter().enumerate() {
         let mut local = FrameGraph::default();
         let src = local.resource("raw", kind, true);
         let target = local.resource("filtered", kind, false);
-        local.image_filter(name, src.plane(0, 0), target.plane(0, 0), body)?;
+        let shader = local.image_filter(name, src.plane(0, 0), target.plane(0, 0), body)?;
         local.export(target)?;
         let linked = graph.link(name, &local, &[(src, previous)])?;
         previous = linked.resource(target)?;
-        if materialize && i + 1 < FILTERS.len() {
+        if rows_only && let Some(before) = producer {
+            graph.depends_on(linked.pass(shader)?, before)?;
+        }
+        producer = Some(linked.pass(shader)?);
+        if materialize && !rows_only && i + 1 < FILTERS.len() {
             graph.dedicate(previous)?;
         }
     }
@@ -100,17 +109,30 @@ fn prepare(
     a.import_texture(input, source)?;
     a.import_texture(output, &result)?;
     let bytes = 4 * u64::from(size[0]) * u64::from(size[1]);
-    let mut exec = a.into_automatic(lane, if materialize { 0 } else { 2 * bytes })?;
+    let mut exec = a.into_automatic(lane, if materialize || isolate { 0 } else { 2 * bytes })?;
     exec.set_workload(("filter-side-raster-v1", graphics_load));
-    assert_eq!(exec.transfers.len(), if materialize { 6 } else { 2 });
-    if lane.independent() && !materialize {
+    assert_eq!(
+        exec.transfers.len(),
+        if materialize && !rows_only { 6 } else { 2 }
+    );
+    if rows_only {
+        assert_eq!(exec.arena().plan().passes.len(), 9);
+    } else if !materialize {
+        assert_eq!(
+            exec.arena().plan().passes.len(),
+            if cfg!(xrg_live) { 8 } else { 9 }
+        );
+    }
+    if lane.independent() && !materialize && !isolate {
         assert!(exec.independent());
-        assert_eq!(exec.compute_candidates().count(), 3);
+        let expected = if cfg!(xrg_live) { 2 } else { 3 };
+        assert_eq!(exec.compute_candidates().count(), expected);
         assert_eq!(exec.private_bytes(), 2 * bytes);
         assert_eq!(exec.transfer_bytes(), (bytes, 0));
     }
     println!(
-        "filter plan materialize={materialize} passes={} payload={} private={} image_copies={}",
+        "filter plan arm={} passes={} payload={} private={} image_copies={}",
+        u8::from(!materialize),
         exec.arena().plan().passes.len(),
         exec.arena().plan().allocated_bytes,
         exec.private_bytes(),
@@ -288,8 +310,14 @@ fn rdg_benchmark_linked_filter_regions() -> Result<(), Box<dyn std::error::Error
     let mut linked = prepare(&lane, size, &src, false, load)?;
     let automatic = linked.exec.can_compare();
     let separate = linked.exec.independent();
+    let isolate = std::env::var_os("XRACK_TEST_FILTER_ROWS").is_some();
+    if isolate && !cfg!(xrg_live) {
+        return Err("isolating dynamic fusion requires the live MLIR compiler".into());
+    }
+    let reference = if isolate { "rows" } else { "materialized" };
+    let pipeline = if cfg!(xrg_live) { "live" } else { "aot" };
     println!(
-        "filter device={} api={:?} size={w}x{h} load={load} independent={separate} timed={automatic}",
+        "filter device={} api={:?} size={w}x{h} load={load} reference={reference} pipeline={pipeline} independent={separate} timed={automatic}",
         d.adapter_info().name,
         d.adapter_info().backend
     );
@@ -339,11 +367,18 @@ fn rdg_benchmark_linked_filter_regions() -> Result<(), Box<dyn std::error::Error
         .ok()
         .map(|v| v.parse::<usize>())
         .transpose()?;
-    if paired.is_some_and(|n| !automatic || !(150..=10_000).contains(&n)) {
+    if paired.is_some_and(|n| {
+        !(automatic || isolate && linked.exec.timed && base.exec.timed)
+            || !(150..=10_000).contains(&n)
+    }) {
         return Err("paired filters need queue timing and 150 to 10000 rounds".into());
     }
     let rounds = paired.unwrap_or(if height == 180 { 12 } else { 150 });
-    let arms = if separate && paired.is_none() { 6 } else { 2 };
+    let arms = if separate && paired.is_none() && !isolate {
+        6
+    } else {
+        2
+    };
     let rotation = rotation % arms;
     let mut sets = 0;
     for round in 0..rounds {
@@ -354,7 +389,7 @@ fn rdg_benchmark_linked_filter_regions() -> Result<(), Box<dyn std::error::Error
             } else {
                 (round + rotation + visit) % arms
             };
-            let arm = if paired.is_some() && arm == 1 {
+            let arm = if paired.is_some() && arm == 1 && !isolate {
                 selected
             } else {
                 arm
@@ -410,7 +445,7 @@ fn rdg_benchmark_linked_filter_regions() -> Result<(), Box<dyn std::error::Error
         }
     }
     println!("filter complete={sets} rounds={rounds} arms={arms}");
-    if height != 180 && automatic {
+    if height != 180 && (automatic || isolate) {
         assert!(sets >= rounds * 9 / 10);
     }
     Ok(())

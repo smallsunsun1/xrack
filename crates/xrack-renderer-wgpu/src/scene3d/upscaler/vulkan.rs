@@ -102,21 +102,16 @@ fn plugin_file() -> Option<PathBuf> {
 /// wgpu may not request the NVIDIA interoperability extensions itself.
 /// Offer only device-supported names and preserve all wgpu requirements.
 /// The SDK checks the final enabled lists again before initialization.
-pub(super) fn open(
-    adapter: &w::Adapter,
-    desc: &w::DeviceDescriptor<'_>,
-) -> Option<(w::Device, w::Queue)> {
+pub(super) fn extensions(adapter: &w::Adapter) -> Option<Vec<&'static std::ffi::CStr>> {
     let info = adapter.get_info();
     if info.backend != w::Backend::Vulkan || info.vendor != 0x10de {
         return None;
     }
     plugin_file()?;
-    // SAFETY: The HAL device originates from this adapter, with the exact
-    // requested limits and features. The callback only adds supported
-    // extensions, leaving the feature chain and queue configuration alone.
-    unsafe {
-        let hal = adapter.as_hal::<Vulkan>()?;
-        let extra = [
+    // SAFETY: the adapter is only borrowed to query advertised extensions.
+    let hal = unsafe { adapter.as_hal::<Vulkan>()? };
+    Some(
+        [
             c"VK_KHR_push_descriptor",
             c"VK_KHR_get_memory_requirements2",
             c"VK_NVX_binary_import",
@@ -124,23 +119,8 @@ pub(super) fn open(
         ]
         .into_iter()
         .filter(|name| hal.physical_device_capabilities().supports_extension(name))
-        .collect::<Vec<_>>();
-        let open = hal
-            .open_with_callback(
-                desc.required_features,
-                &desc.required_limits,
-                &desc.memory_hints,
-                Some(Box::new(move |args| {
-                    for name in extra {
-                        if !args.extensions.contains(&name) {
-                            args.extensions.push(name);
-                        }
-                    }
-                })),
-            )
-            .ok()?;
-        adapter.create_device_from_hal::<Vulkan>(open, desc).ok()
-    }
+        .collect(),
+    )
 }
 
 impl Bridge {

@@ -378,6 +378,7 @@ fn a_sixteen_texture_device_uses_only_the_current_material_budget()
     let mut renderer = Renderer::with_device(RenderDevice {
         #[cfg(not(target_arch = "wasm32"))]
         programs: crate::compilation::cache(&device),
+        compute: crate::rdg::ComputeLane::serial(&device, &queue),
         instance,
         adapter,
         device,

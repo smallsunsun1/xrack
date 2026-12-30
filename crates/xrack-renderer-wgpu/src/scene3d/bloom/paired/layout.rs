@@ -91,7 +91,6 @@ pub(super) struct Step {
 pub(super) struct Layout {
     graph: FrameGraph,
     hdr: crate::rdg::Resource,
-    linked: VecDeque<(crate::rdg::Resource, bool, crate::rdg::Handoff)>,
     pub key: Key,
     pub mode: Mode,
     pub plan: Plan,
@@ -104,28 +103,17 @@ pub(super) struct Layout {
 
 impl Layout {
     pub fn connect(
-        &mut self,
-        lighting: &Released<'_>,
+        &self,
+        lighting: (&FrameGraph, &Plan),
+        output: crate::rdg::Resource,
         retained: bool,
-    ) -> Result<&crate::rdg::Handoff, String> {
-        let idx = if let Some(i) = self
-            .linked
-            .iter()
-            .position(|(output, pin, _)| *output == lighting.output && *pin == retained)
-        {
-            i
-        } else {
-            let plan = crate::rdg::Handoff::build(
-                (lighting.graph, lighting.plan),
-                (&self.graph, &self.plan),
-                &[(self.hdr, lighting.output)],
-                retained,
-            )?;
-            self.linked.truncate(3);
-            self.linked.push_front((lighting.output, retained, plan));
-            0
-        };
-        Ok(&self.linked[idx].2)
+    ) -> Result<crate::rdg::Handoff, String> {
+        crate::rdg::Handoff::build(
+            lighting,
+            (&self.graph, &self.plan),
+            &[(self.hdr, output)],
+            retained,
+        )
     }
     pub fn build(interface: &ShaderInterface, key: Key, mode: Mode) -> Result<Self, String> {
         let Mode { fused, pairs } = mode;
@@ -293,7 +281,6 @@ impl Layout {
         Ok(Self {
             graph,
             hdr,
-            linked: VecDeque::new(),
             key,
             mode,
             plan,

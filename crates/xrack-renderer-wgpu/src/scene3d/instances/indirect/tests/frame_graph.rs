@@ -1,16 +1,17 @@
 //! Render actual viewport textures into linked filter regions without a CPU copy.
 use super::*;
-use crate::rdg::{Access, FrameGraph, Kind, Pipe, QueuePolicy, TimedArena};
+use crate::rdg::{Access, FrameGraph, ImageCommand, ImageInput, Kind, Pipe, QueuePolicy};
 use std::sync::Arc;
 
 #[test]
 #[ignore = "requires a render device with offscreen readback"]
 fn rdg_offscreen_frame_lease_tracks_a_real_view_and_its_post_chain() -> Result<()> {
-    let (gpu, lane) = pollster::block_on(crate::RenderDevice::request_with_compute(
+    let gpu = pollster::block_on(crate::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
-    let (d, q) = lane.gpu();
+    let lane = gpu.compute_lane().clone();
+    let (d, _) = lane.gpu();
     const WIDTH: u32 = 320;
     const HEIGHT: u32 = 192;
     const BYTES: u64 = (WIDTH * HEIGHT * 4) as u64;
@@ -64,6 +65,26 @@ fn rdg_offscreen_frame_lease_tracks_a_real_view_and_its_post_chain() -> Result<(
         layers: 1,
     };
     let src = graph.resource("offscreen frame", image, true);
+    let mut snapshot = FrameGraph::default();
+    let snapshot_input = snapshot.resource("view", image, true);
+    let snapshot_output = snapshot.resource("readback", Kind::Buffer { bytes: BYTES }, true);
+    snapshot.pass(
+        "snapshot",
+        Pipe::Copy,
+        [
+            snapshot_input.all(Access::CopySrc),
+            snapshot_output.all(Access::CopyDst),
+        ],
+        false,
+    );
+    let mut illegal = FrameGraph::default();
+    let overwrite = illegal.resource("view", image, true);
+    illegal.pass(
+        "bad clear",
+        Pipe::Graphics,
+        [overwrite.all(Access::Color)],
+        false,
+    );
     let mut previous = src;
     for (label, source) in [
         (
@@ -100,9 +121,24 @@ fn rdg_offscreen_frame_lease_tracks_a_real_view_and_its_post_chain() -> Result<(
         [previous.all(Access::CopySrc), dst.all(Access::CopyDst)],
         true,
     );
-    let mut timed = TimedArena::new(d, q, &graph, None)?;
-    timed.import_buffer(dst, &output)?;
-    let mut exec = timed.into_automatic(&lane, 2 * BYTES)?;
+    let (program, preparation) =
+        crate::rdg::capture(|| renderer.prepare_graph(&graph, None, 2 * BYTES));
+    let mut exec = program?;
+    let fused =
+        cfg!(xrg_live) && crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native;
+    assert_eq!(
+        preparation
+            .events
+            .iter()
+            .any(|e| e["name"] == "XRG image filters" && e["before"] == 2 && e["after"] == 1),
+        fused
+    );
+    exec.import_buffer(dst, &output)?;
+    println!(
+        "default renderer compute lane={} scheduled={}",
+        lane.independent(),
+        exec.independent()
+    );
     let copy = |enc: &mut wgpu::CommandEncoder, texture: &wgpu::Texture, out: &wgpu::Buffer| {
         enc.copy_texture_to_buffer(
             texture.as_image_copy(),
@@ -131,9 +167,25 @@ fn rdg_offscreen_frame_lease_tracks_a_real_view_and_its_post_chain() -> Result<(
         let (run, insights) = crate::rdg::capture(|| -> Result<()> {
             let (_, frame) = renderer.draw_offscreen(&scene, &fallback, 1., &input)?;
             let current = frame.texture().clone();
-            let mut snapshot = d.create_command_encoder(&Default::default());
-            copy(&mut snapshot, &current, &reference);
-            q.submit([snapshot.finish()]);
+            assert!(
+                renderer
+                    .submit_image_graph(
+                        &illegal,
+                        &[ImageInput::Frame(overwrite, &frame)],
+                        &[ImageCommand::Clear(wgpu::Color::RED)],
+                        None
+                    )
+                    .is_err()
+            );
+            renderer.submit_image_graph(
+                &snapshot,
+                &[
+                    ImageInput::Frame(snapshot_input, &frame),
+                    ImageInput::Buffer(snapshot_output, &reference),
+                ],
+                &[ImageCommand::Readback],
+                None,
+            )?;
             let before = frame._reader.as_ref().map(Arc::strong_count);
             assert!(exec.import_frame(previous, &frame).is_err());
             exec.import_frame(src, &frame)?;
@@ -186,10 +238,16 @@ fn rdg_offscreen_frame_lease_tracks_a_real_view_and_its_post_chain() -> Result<(
             .iter()
             .find(|(s, _)| s == "frame submissions")
             .ok_or("missing cross-submission graph")?;
+        let reference_read = joined
+            .passes
+            .iter()
+            .find(|p| p.name == "batch 1/snapshot")
+            .ok_or("missing viewport readback")?;
+        assert!(!reference_read.dependencies.is_empty());
         let ingress = joined
             .passes
             .iter()
-            .find(|p| p.name == "batch 1/swap channels/swap channels read image")
+            .find(|p| p.name == "batch 2/swap channels/swap channels read image")
             .ok_or("missing external read")?;
         assert!(
             ingress
@@ -205,7 +263,11 @@ fn rdg_offscreen_frame_lease_tracks_a_real_view_and_its_post_chain() -> Result<(
         );
         assert_eq!(
             joined.passes.iter().filter(|p| p.on_compute).count(),
-            if exec.used_independent() { 2 } else { 0 }
+            if exec.used_independent() {
+                2 - usize::from(fused)
+            } else {
+                0
+            }
         );
         if i == 1
             && let Some(dir) = std::env::var_os("XRACK_RDG_CAPTURE_DIR")

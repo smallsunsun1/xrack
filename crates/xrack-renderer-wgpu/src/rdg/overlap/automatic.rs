@@ -8,14 +8,8 @@ impl FrameGraph {
     /// Enumerate the kernels in declaration order with this graph's pass IDs.
     pub fn kernels(&self) -> impl Iterator<Item = ProducerSpec<'_>> {
         self.tasks.iter().enumerate().filter_map(|(pass, task)| {
-            let Program::Compute { wgsl, groups } = task.program.as_ref()? else {
-                return None;
-            };
-            Some(ProducerSpec {
-                pass,
-                wgsl,
-                groups: *groups,
-            })
+            let (wgsl, groups) = task.kernel()?;
+            Some(ProducerSpec { pass, wgsl, groups })
         })
     }
     /// Register a managed kernel. Group zero contains one private writable
@@ -28,7 +22,20 @@ impl FrameGraph {
         bindings: &[Resource],
         groups: [u32; 3],
     ) -> Result<usize, String> {
-        let shader = ShaderInterface::wgsl(wgsl)?;
+        self.register_kernel(name, wgsl, bindings, groups, None)
+    }
+
+    pub(in crate::rdg) fn register_kernel(
+        &mut self,
+        name: impl Into<String>,
+        wgsl: &str,
+        bindings: &[Resource],
+        groups: [u32; 3],
+        _filter: Option<&str>,
+    ) -> Result<usize, String> {
+        let module =
+            wgpu::naga::front::wgsl::parse_str(wgsl).map_err(|e| e.emit_to_string(wgsl))?;
+        let shader = ShaderInterface::reflect(&module)?;
         let entry = shader.entry("main")?;
         if groups.contains(&0)
             || bindings.is_empty()
@@ -70,6 +77,9 @@ impl FrameGraph {
         self.tasks[pass].program = Some(Program::Compute {
             wgsl: wgsl.into(),
             groups,
+            #[cfg(xrg_live)]
+            filter: _filter
+                .and_then(|source| crate::rdg::filter_fusion::Source::inspect(&module, source)),
         });
         Ok(pass)
     }
@@ -77,7 +87,7 @@ impl FrameGraph {
 
 /// Ignore allocation identities, which change on every graph construction.
 /// Include only live tasks, their resource descriptions and actual placement.
-pub(super) fn identity(
+pub(in crate::rdg) fn identity(
     graph: &FrameGraph,
     plan: &Plan,
     programs: &[ProducerSpec<'_>],
@@ -98,6 +108,7 @@ pub(super) fn identity(
             p.name.as_str(),
             p.pipe as u8,
             p.on_compute,
+            t.async_eligible,
             t.keep,
             &p.dependencies,
             &p.waits,

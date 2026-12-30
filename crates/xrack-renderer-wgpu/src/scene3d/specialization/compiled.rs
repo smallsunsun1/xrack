@@ -17,6 +17,14 @@ impl<T: Copy> Prepared<T> {
     pub fn propose(&self) -> Option<Proposal<T>> {
         self.family.select(self.request)
     }
+
+    /// A pending compiler job is transient. Keep it outside the workload
+    /// identity and let ready families use the current calibration turn.
+    #[cfg(xrg_live)]
+    pub fn while_pending(mut self, pending: impl Fn(T) -> bool) -> Self {
+        self.request.warming = self.family.choices.map(|(_, value)| pending(value));
+        self
+    }
 }
 
 pub(crate) struct Proposal<T: Copy> {
@@ -47,6 +55,14 @@ impl<T: Copy> Family<T> {
     ) -> Option<Proposal<T>> {
         self.select(self.request(size, work, whole))
     }
+    #[cfg(xrg_live)]
+    pub(crate) fn prepare_frame(&self, size: [u32; 2], work: impl Hash) -> Prepared<T> {
+        Prepared {
+            family: *self,
+            request: self.request(size, work, true),
+        }
+    }
+
     pub(crate) fn prepare(&self, size: [u32; 2], work: impl Hash) -> Prepared<T> {
         Prepared {
             family: *self,
@@ -122,6 +138,11 @@ impl<T: Copy> Proposal<T> {
         self.value = self.options[self.decision.order[0]];
         self
     }
+    #[cfg(xrg_live)]
+    pub fn sampling(&self) -> bool {
+        self.decision.sample
+    }
+
     pub fn stable(&self) -> bool {
         self.decision.settled && !self.decision.sample
     }

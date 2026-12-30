@@ -64,8 +64,8 @@ impl Policy {
                     v.sort_unstable();
                     (v[1] + v[2]) / 2
                 };
-                self.parallel = a.iter().zip(b).filter(|(x, y)| **x > *y).count() >= 3
-                    && median(b) * 100 < median(a) * 95;
+                let wins = a.iter().zip(b).filter(|(x, y)| **x > *y).count() as u32;
+                self.parallel = super::policy::prefer_parallel(median(a), median(b), wins);
             }
         }
         self.turn += 1;
@@ -122,11 +122,10 @@ impl Costs {
             } else {
                 // Encoder finalization can dominate the lightweight per-pass
                 // API calls. Use the measured full cost to choose width.
-                (weights
-                    .iter()
-                    .sum::<u64>()
-                    .max(self.serial_ns.load(Ordering::Relaxed))
-                    / 80_000) as usize
+                super::policy::recording_width(
+                    weights.iter().sum(),
+                    self.serial_ns.load(Ordering::Relaxed),
+                ) as usize
             }
         } else {
             workers

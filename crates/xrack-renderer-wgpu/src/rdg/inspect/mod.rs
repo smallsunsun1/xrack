@@ -159,6 +159,16 @@ impl Plan {
             "minimum_storage_proven":self.minimum_storage_proven()})
     }
 }
+impl crate::specialization::Feedback {
+    pub(crate) fn json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "family":self.family,"workload":format!("{:016x}",self.workload),"extent":self.size,"program":self.program,
+            "settled":self.settled,"restored":self.restored,"kernel_ns":self.kernel_ns,"frame_ns":self.frame_ns,
+            "warming":self.warming,"deferred":self.deferred,
+            "samples":self.accepted,"avoided":self.avoided,"rejected":self.rejected,"switches":self.switches,"frame_vetoes":self.vetoes,"retests":self.retests
+        })
+    }
+}
 impl Insights {
     /// Attach the most recently observed policies. No GPU waits or cache I/O.
     pub fn attach_feedback(&mut self, renderer: &crate::Renderer) {
@@ -182,7 +192,20 @@ impl Insights {
                 } else {
                     &[]
                 };
-                json!({"scope":name,"plan":plan.describe(timings)})
+                let phase = match name.as_str() {
+                    "frame attachments" | "frame submissions" | "recorded effect images" => {
+                        "observed"
+                    }
+                    "forward dependencies"
+                    | "view resources"
+                    | "planned submission"
+                    | "lighting and Bloom"
+                    | "lighting and FXAA"
+                    | "screen lighting" => "planned",
+                    "submission" | "native heap" | "queue submission" => "submitted",
+                    _ => "region",
+                };
+                json!({"scope":name,"phase":phase,"plan":plan.describe(timings)})
             })
             .collect();
         let samples:Vec<_>=self.timings.samples.iter().map(|s|json!({
@@ -191,12 +214,7 @@ impl Insights {
         })).collect();
         let timeline:Vec<_>=self.timeline.iter().map(|(domain,name,start,end)|
             json!({"domain":domain,"name":name,"start_ns":start,"end_ns":end})).collect();
-        let feedback:Vec<_>=self.feedback.iter().map(|v|json!({
-            "family":v.family,"workload":format!("{:016x}",v.workload),"extent":v.size,"program":v.program,
-            "settled":v.settled,"restored":v.restored,"kernel_ns":v.kernel_ns,"frame_ns":v.frame_ns,
-            "warming":v.warming,"deferred":v.deferred,
-            "samples":v.accepted,"avoided":v.avoided,"rejected":v.rejected,"switches":v.switches,"frame_vetoes":v.vetoes,"retests":v.retests
-        })).collect();
+        let feedback: Vec<_> = self.feedback.iter().map(|v| v.json()).collect();
         json!({"format":"xrack.rdg.v2","gpu":self.gpu_span().map(GpuSpan::json),"events":self.events,"issues":self.issues,"graphs":graphs,"samples":samples,"timeline":timeline,"feedback":feedback})
     }
     /// Render a single frame with the same controls as the history view.

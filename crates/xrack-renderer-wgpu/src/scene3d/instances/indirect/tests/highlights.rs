@@ -100,6 +100,11 @@ fn shared_highlight_screen_handoff() -> Result<()> {
             saved += bytes;
             if !ms && !retain {
                 assert!(
+                    report.events.iter().any(|e| e["type"] == "highlight_plans"
+                        && e["variants"].as_u64().is_some_and(|n| n > 0)),
+                    "missing early highlight alternatives"
+                );
+                assert!(
                     bytes > 0,
                     "missing shared slots {:?}",
                     report.graphs.iter().map(|r| &r.0).collect::<Vec<_>>()
@@ -446,6 +451,14 @@ fn joint_scene(ao: bool) -> Result<()> {
     crate::scene3d::xrs_profile::drain();
     history.poll(&mut renderer);
     let data = history.json();
+    let fresh = history.latest().ok_or("missing calibration frame")?;
+    let summary = renderer.gpu_report();
+    assert!(
+        summary["feedback"]
+            .as_array()
+            .is_some_and(|v| !v.is_empty())
+    );
+    assert_eq!(summary["feedback"], fresh.json()["feedback"]);
     let mut variants = std::collections::BTreeSet::new();
     for frame in data["frames"].as_array().unwrap() {
         assert!(
@@ -835,6 +848,182 @@ fn shared_highlight_single_pyramid_reuses_only_released_view_slots() -> Result<(
 }
 
 #[test]
+#[ignore = "requires GPU screen lighting, HDR tone mapping and FXAA"]
+fn rdg_display_plan_reuses_full_size_lighting_for_fxaa() -> Result<()> {
+    use crate::scene3d::bloom::TEST_DISJOINT;
+    let _reset = ResetLightingLease;
+    let (width, height) = (641, 361);
+    let (mut pair, mut root) = single_pyramid_fixture(width, height)?;
+    let mut saw_hit = false;
+    let mut histories = [
+        crate::rdg::FrameHistory::new(1),
+        crate::rdg::FrameHistory::new(6),
+    ];
+    for (frame, (bloom, hdr_input, scale, retain)) in [
+        (true, true, 1., false),
+        (true, true, 1., false),
+        (false, true, 1., true),
+        (true, false, 1., false),
+        (true, true, 0.5, false),
+        (true, true, 1., true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        #[cfg(xrg_live)]
+        if frame == 4 {
+            root = super::screen::lit_scene(width, height, true)?;
+            root.children[0].set_properties([
+                ("lights", super::compiler::scene_lights()),
+                ("shadow-map-size", Value::Int(512)),
+                ("ao-softness", Value::Float(10.)),
+                ("ssgi-occlusion", Value::Float(0.)),
+                ("bloom-levels", Value::Int(5)),
+                ("bloom-threshold", Value::Float(0.12)),
+                ("lens-flare", Value::Bool(false)),
+            ]);
+        }
+        camera(&mut root, frame as f64 * 0.5 - 2., true);
+        root.children[0].set_properties([
+            ("ssr-scale", Value::Float(scale)),
+            ("ssgi-scale", Value::Float(scale)),
+            ("bloom", Value::Bool(bloom)),
+            ("fxaa", Value::Bool(true)),
+            ("scene-exposure", Value::Float(1.08)),
+            ("scene-dithering", Value::Bool(hdr_input)),
+            ("cache-rendering", Value::Bool(retain)),
+            ("multisampling", Value::Bool(false)),
+        ]);
+        let mut reference = None;
+        for (index, renderer) in pair.iter_mut().enumerate() {
+            TEST_DISJOINT.set(index == 0);
+            let before = renderer.scene_draw_stats();
+            let history = &mut histories[index];
+            let rgba = history
+                .record(renderer, |r| {
+                    r.snapshot(&root, width, height, 1., &Interaction::default())
+                })?
+                .rgba;
+            history.poll(renderer);
+            let trace = history.latest().ok_or("missing display frame")?;
+            assert!(trace.issues.is_empty(), "{:?}", trace.issues);
+            let stats = renderer.scene_draw_stats();
+            assert_eq!(stats.fxaa_passes - before.fxaa_passes, 1);
+            if index == 0 {
+                assert!(trace.events.iter().all(|e| e["type"] != "display_plan"));
+                reference = Some(rgba);
+                continue;
+            }
+            assert!(
+                reference.as_ref() == Some(&rgba),
+                "FXAA pixels changed at {frame}"
+            );
+            let expected = hdr_input;
+            let scheduled = trace
+                .events
+                .iter()
+                .find(|e| e["type"] == "display_plan")
+                .ok_or("no early plan")?;
+            saw_hit |= scheduled["cached"] == true;
+            let fxaa = trace
+                .events
+                .iter()
+                .find(|e| e["type"] == "handoff" && e["name"] == "FXAA");
+            assert_eq!(fxaa.is_some(), expected, "frame {frame} {scheduled}");
+            let bytes = trace
+                .events
+                .iter()
+                .filter(|e| e["type"] == "handoff")
+                .filter_map(|e| e["bytes"].as_u64())
+                .sum::<u64>();
+            assert_eq!(scheduled["bytes"], bytes);
+            if let Some(event) = fxaa {
+                assert_eq!(event["bytes"], u64::from(width) * u64::from(height) * 8);
+                assert_eq!(event["source"], "opaque radiance");
+                assert_eq!(stats.fxaa_input_allocations, before.fxaa_input_allocations);
+            }
+            let plan = &trace
+                .graphs
+                .iter()
+                .find(|g| g.0 == scheduled["name"])
+                .ok_or("missing display graph")?
+                .1;
+            assert_eq!(plan.passes.last().map(|p| p.name.as_str()), Some("FXAA"));
+            if crate::optimization::setting("XRACK_XRG_VIEW").is_ok_and(|mode| mode != "off") {
+                let forward = plan
+                    .passes
+                    .iter()
+                    .find(|p| p.name == "Forward")
+                    .ok_or("missing forward declaration")?;
+                let trace = plan
+                    .passes
+                    .iter()
+                    .find(|p| {
+                        matches!(p.name.as_str(), "trace_shared" | "trace" | "trace_indirect")
+                    })
+                    .ok_or("missing trace")?;
+                assert!(trace.dependencies.contains(&forward.index));
+                #[cfg(xrg_live)]
+                if frame == 4 {
+                    let dependencies = forward
+                        .dependencies
+                        .iter()
+                        .map(|&i| plan.passes[i].name.as_str())
+                        .collect::<Vec<_>>();
+                    assert!(
+                        dependencies.contains(&"Shadow") && dependencies.contains(&"Soften"),
+                        "{dependencies:?}"
+                    );
+                    assert!(
+                        plan.resources
+                            .iter()
+                            .flatten()
+                            .any(|r| r.name == "AO visibility" && r.last == forward.index)
+                    );
+                    assert!(
+                        plan.resources
+                            .iter()
+                            .flatten()
+                            .any(|r| r.name == "shadow depth array" && r.last == forward.index)
+                    );
+                    assert!(
+                        plan.resources
+                            .iter()
+                            .flatten()
+                            .any(|r| r.name == "packed shadow rows" && r.last == forward.index)
+                    );
+                    assert_eq!(
+                        bytes,
+                        u64::from(width) * u64::from(height) * 8
+                            + u64::from(width.div_ceil(2)) * u64::from(height.div_ceil(2)) * 8
+                    );
+                }
+            }
+            if frame == 4
+                && let Some(dir) = std::env::var_os("XRACK_RDG_CAPTURE_DIR")
+            {
+                let root = std::path::PathBuf::from(dir);
+                std::fs::write(root.join("display.html"), trace.html())?;
+                std::fs::write(root.join("display.json"), trace.json().to_string())?;
+            }
+            assert_eq!(plan.baseline_bytes - plan.allocated_bytes, bytes);
+            println!("display frame={frame} bytes={bytes} fxaa={expected} max_delta=0");
+        }
+    }
+    if let Some(dir) = std::env::var_os("XRACK_RDG_CAPTURE_DIR") {
+        let dir = std::path::PathBuf::from(dir);
+        histories[1].poll(&mut pair[1]);
+        std::fs::write(dir.join("display-history.html"), histories[1].html())?;
+        std::fs::write(
+            dir.join("display-history.json"),
+            histories[1].json().to_string(),
+        )?;
+    }
+    assert!(saw_hit);
+    Ok(())
+}
+
+#[test]
 #[ignore = "requires a physical GPU, automatic graph optimization and timestamp queries"]
 fn rdg_benchmark_single_bloom_handoff() -> Result<()> {
     use crate::scene3d::bloom::TEST_DISJOINT;
@@ -852,9 +1041,13 @@ fn rdg_benchmark_single_bloom_handoff() -> Result<()> {
         .unwrap_or(0)
         % 2;
     let (mut pair, mut root) = single_pyramid_fixture(w, h)?;
+    let fxaa = std::env::var_os("XRACK_TEST_DISPLAY_FXAA").is_some();
+    let scale = if fxaa { 1. } else { 0.5 };
     root.children[0].set_properties([
-        ("ssr-scale", Value::Float(0.5)),
-        ("ssgi-scale", Value::Float(0.5)),
+        ("ssr-scale", Value::Float(scale)),
+        ("ssgi-scale", Value::Float(scale)),
+        ("fxaa", Value::Bool(fxaa)),
+        ("scene-dithering", Value::Bool(fxaa)),
         ("multisampling", Value::Bool(false)),
     ]);
     let input = Interaction::default();
@@ -878,9 +1071,9 @@ fn rdg_benchmark_single_bloom_handoff() -> Result<()> {
         crate::GpuPassCapture::default(),
         crate::GpuPassCapture::default(),
     ];
-    let saved = u64::from(w) * u64::from(h) * 2;
+    let saved = u64::from(w) * u64::from(h) * if fxaa { 8 } else { 2 };
     println!(
-        "bloom device={} api={:?} size={w}x{h} saved={saved} first={rotation}",
+        "bloom device={} api={:?} size={w}x{h} saved={saved} first={rotation} fxaa={fxaa}",
         pair[0].adapter.get_info().name,
         pair[0].device.adapter_info().backend
     );
@@ -892,20 +1085,29 @@ fn rdg_benchmark_single_bloom_handoff() -> Result<()> {
             let mut reference = None;
             for (index, r) in pair.iter_mut().enumerate() {
                 TEST_DISJOINT.set(index == 0);
-                let before = r.scene_draw_stats().bloom_target_allocations;
+                let count = |r: &Renderer| {
+                    let stats = r.scene_draw_stats();
+                    if fxaa {
+                        stats.fxaa_input_allocations
+                    } else {
+                        stats.bloom_target_allocations
+                    }
+                };
+                let before = count(r);
                 let (result, report) = crate::rdg::capture(|| r.snapshot(&root, w, h, 1., &input));
                 let rgba = result?.rgba;
                 assert!(report.issues.is_empty(), "{:?}", report.issues);
-                let allocated = r.scene_draw_stats().bloom_target_allocations - before;
+                let allocated = count(r) - before;
+                let name = if fxaa { "FXAA" } else { "Bloom" };
                 let bytes = report
                     .events
                     .iter()
-                    .find(|e| e["type"] == "handoff" && e["name"] == "Bloom")
+                    .find(|e| e["type"] == "handoff" && e["name"] == name)
                     .and_then(|e| e["bytes"].as_u64())
                     .unwrap_or(0);
                 assert_eq!(bytes, if index == 0 { 0 } else { saved });
                 if round == 0 {
-                    assert_eq!(allocated, [5, 4][index]);
+                    assert_eq!(allocated, if fxaa { [1, 0] } else { [5, 4] }[index]);
                 }
                 if let Some(other) = reference.take() {
                     assert!(rgba == other, "unequal Bloom outputs at frame {round}");

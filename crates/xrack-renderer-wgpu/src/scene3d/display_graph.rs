@@ -1,0 +1,249 @@
+//! Declare the display consumers of a view before recording screen lighting.
+//! A slot is borrowed only from the same encoder's completed lighting prefix.
+//! Retained images and the output supplied by the host stay externally owned.
+use super::{HDR_FORMAT, bloom::MAX_LEVELS, postprocess::DisplayLeases, screen_lighting::Released};
+use crate::rdg::{Access, FrameGraph, Kind, Pipe, Plan, Resource};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Display {
+    pub mask: u8,
+    pub pair: Option<super::bloom::HighlightPair>,
+    pub retained: bool,
+    pub fxaa: Option<wgpu::TextureFormat>,
+    pub target: wgpu::TextureFormat,
+}
+
+pub(super) struct Targets {
+    display: Display,
+    size: [u32; 2],
+    levels: Vec<Resource>,
+    fxaa: Option<Resource>,
+}
+
+/// Slots refer to the combined plan. The normal per-effect caches own the
+/// remaining levels. No handles or previous-frame contents live in this key.
+pub(super) struct Placement {
+    pub display: Display,
+    size: [u32; 2],
+    levels: [Option<usize>; MAX_LEVELS],
+    reuse_radiance: bool,
+    pub saved: u64,
+}
+
+impl Display {
+    pub fn append(
+        self,
+        g: &mut FrameGraph,
+        hdr: Resource,
+        radiance: Resource,
+        size: [u32; 2],
+    ) -> Result<Targets, String> {
+        let mut levels = Vec::new();
+        let mut extent = size;
+        let image = |size, format| Kind::Image {
+            size,
+            format,
+            mips: 1,
+            layers: 1,
+        };
+        let depth = (u8::BITS - self.mask.leading_zeros()) as usize;
+        if depth > MAX_LEVELS || size.contains(&0) {
+            return Err("invalid display pyramid".into());
+        }
+        let mut prior = hdr;
+        for i in 0..depth {
+            if i > 0 && extent == [1, 1] {
+                break;
+            }
+            extent = extent.map(|n| n.div_ceil(2));
+            let next = g.resource(format!("Bloom level {i}"), image(extent, HDR_FORMAT), false);
+            g.pass(
+                if i == 0 {
+                    "Bloom extract"
+                } else {
+                    "Bloom reduce"
+                },
+                Pipe::Graphics,
+                [prior.all(Access::Sample), next.all(Access::Color)],
+                false,
+            );
+            levels.push(next);
+            prior = next;
+        }
+        for i in (1..levels.len()).rev() {
+            let load = self.mask & (1 << (i - 1)) != 0;
+            g.pass(
+                "Bloom expand",
+                Pipe::Graphics,
+                [
+                    levels[i].all(Access::Sample),
+                    levels[i - 1].all(if load {
+                        Access::ColorLoad
+                    } else {
+                        Access::Color
+                    }),
+                ],
+                false,
+            );
+        }
+        let target = g.resource(
+            "display output",
+            Kind::Attachment {
+                size,
+                format: self.target,
+                samples: 1,
+            },
+            true,
+        );
+        // OpaqueSurfaces owns a single-sample HDR input even for an MSAA
+        // view. The lighting pass is its last reader. Writing a new version
+        // here keeps the actual read-to-write barrier in this graph.
+        let fxaa = self.fxaa.map(|format| {
+            if format == HDR_FORMAT {
+                radiance
+            } else {
+                g.resource("FXAA input", image(size, format), false)
+            }
+        });
+        let mut uses = vec![hdr.all(Access::Sample)];
+        if let Some(&head) = levels.first() {
+            if self.retained {
+                g.dedicate(head)?;
+                g.export(head)?;
+            }
+            uses.push(head.all(Access::Sample));
+        }
+        uses.push(fxaa.unwrap_or(target).all(Access::Color));
+        g.pass("display transform", Pipe::Graphics, uses, false);
+        if let Some(input) = fxaa {
+            g.pass(
+                "FXAA",
+                Pipe::Graphics,
+                [input.all(Access::Sample), target.all(Access::Color)],
+                false,
+            );
+        }
+        Ok(Targets {
+            display: self,
+            size,
+            levels,
+            fxaa,
+        })
+    }
+}
+
+impl Targets {
+    pub fn place(self, plan: &Plan, lighting_slots: usize) -> Result<Placement, String> {
+        let mut saved = 0u64;
+        let mut previous = |id| -> Result<Option<usize>, String> {
+            let life = plan.lifetime(id).ok_or("unused display input")?;
+            let slot = life.slot.ok_or("display input without allocation")?;
+            if slot >= lighting_slots {
+                return Ok(None);
+            }
+            saved = saved
+                .checked_add(life.bytes)
+                .ok_or("display allocation overflow")?;
+            Ok(Some(slot))
+        };
+        let mut levels = [None; MAX_LEVELS];
+        for (i, id) in self.levels.into_iter().enumerate() {
+            levels[i] = previous(id)?;
+        }
+        let reuse_radiance = if let Some(input) = self.fxaa.and_then(|id| plan.lifetime(id))
+            && input.imported
+        {
+            saved = saved
+                .checked_add(input.bytes)
+                .ok_or("display allocation overflow")?;
+            true
+        } else {
+            false
+        };
+        Ok(Placement {
+            display: self.display,
+            size: self.size,
+            levels,
+            reuse_radiance,
+            saved,
+        })
+    }
+}
+
+impl Placement {
+    pub fn storage(&self, slot: usize) -> bool {
+        self.levels.iter().take(4).any(|&s| s == Some(slot))
+    }
+}
+
+impl Released<'_> {
+    pub fn levels(
+        &self,
+        size: [u32; 2],
+        mask: u8,
+        retained: bool,
+        leases: &DisplayLeases,
+        storage: u8,
+    ) -> Option<[Option<&wgpu::TextureView>; MAX_LEVELS]> {
+        let layout = self.display?;
+        if layout.size != size || layout.display.mask != mask || layout.display.retained != retained
+        {
+            return None;
+        }
+        let mut shared = [None; MAX_LEVELS];
+        let mut saved = 0u64;
+        for (i, &slot) in layout.levels.iter().enumerate() {
+            let Some(slot) = slot else { continue };
+            let view = self.texture(slot)?;
+            if (i == 0 && retained)
+                || leases.contains(view)
+                || (storage & (1 << i) != 0
+                    && !view
+                        .texture()
+                        .usage()
+                        .contains(wgpu::TextureUsages::STORAGE_BINDING))
+            {
+                return None;
+            }
+            saved += u64::from(view.texture().width()) * u64::from(view.texture().height()) * 8;
+            shared[i] = Some(view);
+        }
+        crate::rdg::event(|| {
+            serde_json::json!({"type":"handoff","name":"Bloom","retained":retained,
+            "bytes":saved,"levels":shared.iter().enumerate().filter_map(|(i,v)|v.map(|_|i)).collect::<Vec<_>>() })
+        });
+        Some(shared)
+    }
+
+    pub fn fxaa(
+        &self,
+        size: [u32; 2],
+        format: wgpu::TextureFormat,
+        target: &wgpu::TextureView,
+        leases: &DisplayLeases,
+    ) -> Option<wgpu::TextureView> {
+        let placement = self.display?;
+        let view = self.radiance?;
+        let image = view.texture();
+        if !placement.reuse_radiance
+            || placement.size != size
+            || placement.display.fxaa != Some(format)
+            || [image.width(), image.height()] != size
+            || image.format() != format
+            || image.sample_count() != 1
+            || image == self.view.texture()
+            || image == target.texture()
+            || !image.usage().contains(
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            )
+            || leases.contains(view)
+        {
+            return None;
+        }
+        crate::rdg::event(|| {
+            serde_json::json!({"type":"handoff","name":"FXAA","source":"opaque radiance",
+            "bytes":u64::from(size[0])*u64::from(size[1])*8})
+        });
+        Some(view.clone())
+    }
+}

@@ -10,6 +10,7 @@ pub(super) struct LightingInputs<'a> {
     pub particles: &'a ParticleBatches,
     pub shadow_cameras: &'a mut shadow_debug::FrozenCameras,
     pub targets: &'a attachments::Targets<'a>,
+    pub screen_lighting: &'a mut ScreenLighting,
     #[cfg(xrg_live)]
     pub controller: Option<&'a mut xrg_frame::Controller>,
     #[cfg(xrg_live)]
@@ -48,6 +49,7 @@ impl<'a> Passes<'_, 'a> {
             particles,
             shadow_cameras,
             targets,
+            screen_lighting,
             #[cfg(xrg_live)]
             controller,
             #[cfg(xrg_live)]
@@ -226,7 +228,7 @@ impl<'a> Passes<'_, 'a> {
             }
         }
         // Only the planner can move geometry or occlusion ahead of shadows.
-        let joint = triangles.schedule(
+        let (joint, forward) = triangles.schedule(
             ctx.device,
             scene
                 .planner
@@ -268,6 +270,13 @@ impl<'a> Passes<'_, 'a> {
             joint
         };
 
+        let joint = screen_lighting.plan_forward(
+            forward,
+            joint,
+            ao_frame.as_ref(),
+            targets.screen.as_ref(),
+            targets.allocated.depth,
+        );
         let mut gpu = MeshEncoder {
             device: ctx.device,
             queue,
@@ -321,6 +330,9 @@ impl<'a> Passes<'_, 'a> {
         );
         if let Some(m) = shadow_marker {
             m.finish("shadow atlas", None, 0);
+        }
+        if has_shadows {
+            screen_lighting.bind_shadows(&shadow);
         }
         for job in late {
             job.encode(ctx.encoder);

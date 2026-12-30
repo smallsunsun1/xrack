@@ -6,7 +6,7 @@ pub(in crate::scene3d) mod triangles;
 use super::shadow::ShadowAtlas;
 use crate::rdg::tables;
 use std::collections::VecDeque;
-use xrack_runtime::scene3d::forward_view::{Pass, View};
+use xrack_runtime::scene3d::forward_view::View;
 use xrack_runtime::scene3d::{SceneLight, ShadowRadius, ShadowSamplePattern};
 pub(super) mod draws;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown", not(feature = "web-3d"))))]
@@ -210,37 +210,11 @@ impl Planner {
     pub fn schedules_geometry(&self, groups: crate::render_feature::NativeGroups) -> bool {
         self.reorder && (groups.geometry_path().is_some() || self.uses_compiler())
     }
-    pub fn plan(&mut self, lights: &[SceneLight], mut view: View) -> Plan {
+    pub fn plan(&mut self, lights: &[SceneLight], view: &mut View) -> Plan {
         view.lights = lights.len().min(128) as u8;
         view.single_shadow = one_sun(lights, |i| lights[i].casts_shadow);
         view.pcf = taps(lights, |i| lights[i].casts_shadow);
-        if crate::rdg::capturing() {
-            use crate::rdg::{Access, FrameGraph, Kind, Pipe, Resource};
-            let mut frame = FrameGraph::default();
-            if let Ok(stages) = view.describe(self.overlap, |p, inputs: &[Resource], _| {
-                let name = format!("{p:?}");
-                let out = frame.resource(&name, Kind::Token, false);
-                let deps = inputs
-                    .iter()
-                    .map(|id| id.all(Access::Read))
-                    .chain([out.all(Access::Write)]);
-                let pipe = if matches!(
-                    p,
-                    Pass::Clusters | Pass::Classify | Pass::Prefix | Pass::Emit
-                ) {
-                    Pipe::Compute
-                } else {
-                    Pipe::Graphics
-                };
-                frame.pass(name, pipe, deps, false);
-                Ok(out)
-            }) && let Ok(plan) = frame
-                .export(stages.output)
-                .and_then(|()| frame.compile(false))
-            {
-                crate::rdg::observe("forward dependencies", &plan);
-            }
-        }
+        let view = *view;
         #[cfg(xrg_live)]
         {
             self.previous = self.uses_compiler().then_some(view);

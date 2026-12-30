@@ -263,20 +263,25 @@ impl Upscaler {
     }
 }
 
-/// Vulkan extension negotiation has to precede device creation. A missing
-/// bridge never changes wgpu's normal device request.
+/// Forward the complete feature request, including native ray queries, to the
+/// same device creation callback that negotiates Vulkan queues and extensions.
 pub(super) async fn request_device(
     adapter: &wgpu::Adapter,
     desc: &wgpu::DeviceDescriptor<'_>,
-) -> Result<(wgpu::Device, wgpu::Queue), wgpu::RequestDeviceError> {
+    compute: bool,
+) -> Result<crate::rdg::DeviceQueues, wgpu::RequestDeviceError> {
     #[cfg(all(
         target_arch = "x86_64",
         any(target_os = "linux", target_os = "windows")
     ))]
-    if matches!(Request::environment(), Request::Auto | Request::Dlss)
-        && let Some(pair) = vulkan::open(adapter, desc)
-    {
-        return Ok(pair);
-    }
-    adapter.request_device(desc).await
+    let extensions = matches!(Request::environment(), Request::Auto | Request::Dlss)
+        .then(|| vulkan::extensions(adapter))
+        .flatten()
+        .unwrap_or_default();
+    #[cfg(not(all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    )))]
+    let extensions = [];
+    crate::rdg::request(adapter, desc, compute, &extensions).await
 }

@@ -166,7 +166,7 @@ impl Trials {
         }
         let slot = Slot::default();
         let device = device.clone();
-        let _ = slot.request(true, || {
+        let _ = slot.material(|| {
             move || {
                 let mut worker = Pipelines::new(&device);
                 let mut result = Vec::with_capacity(jobs.len());
@@ -216,6 +216,13 @@ impl Pipelines {
                 trials.trace = std::env::var_os("XRACK_XRG_TRACE").is_some();
                 xrs_compile::prewarm() && crate::compilation::cache(device).active()
             });
+    }
+
+    pub(in crate::scene3d) fn receiver_pending(&self) -> bool {
+        self.receiver_trials
+            .pending
+            .as_ref()
+            .is_some_and(Slot::pending)
     }
 
     pub(in crate::scene3d) fn prepare_receiver_trials(

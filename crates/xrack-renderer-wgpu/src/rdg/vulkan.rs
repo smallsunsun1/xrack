@@ -16,7 +16,9 @@ pub(crate) struct Lane {
 pub(crate) fn open(
     adapter: &wgpu::Adapter,
     desc: &wgpu::DeviceDescriptor<'_>,
-) -> Option<(wgpu::Device, wgpu::Queue, Lane)> {
+    independent: bool,
+    extensions: &[&'static std::ffi::CStr],
+) -> Option<(wgpu::Device, wgpu::Queue, Option<Lane>)> {
     if adapter.get_info().backend != wgpu::Backend::Vulkan {
         return None;
     }
@@ -28,6 +30,14 @@ pub(crate) fn open(
             .shared_instance()
             .raw_instance()
             .get_physical_device_queue_family_properties(hal.raw_physical_device());
+        if extensions.is_empty()
+            && (!independent
+                || !available
+                    .iter()
+                    .any(|p| p.queue_count >= 2 && p.queue_flags.contains(vk::QueueFlags::COMPUTE)))
+        {
+            return None;
+        }
         let mut family = None;
         let opened = hal
             .open_with_callback(
@@ -35,7 +45,13 @@ pub(crate) fn open(
                 &desc.required_limits,
                 &desc.memory_hints,
                 Some(Box::new(|args| {
-                    if let [q] = args.queue_create_infos.as_mut_slice()
+                    for &name in extensions {
+                        if !args.extensions.contains(&name) {
+                            args.extensions.push(name);
+                        }
+                    }
+                    if independent
+                        && let [q] = args.queue_create_infos.as_mut_slice()
                         && q.queue_count == 1
                         && let Some(properties) = available.get(q.queue_family_index as usize)
                         && properties.queue_count >= 2
@@ -47,14 +63,13 @@ pub(crate) fn open(
                 })),
             )
             .ok()?;
-        let family = family?;
         let props = hal
             .shared_instance()
             .raw_instance()
             .get_physical_device_properties(hal.raw_physical_device());
         // Compare clocks only when both queues expose the full common
         // nanosecond counter and no scaling or wrap reconstruction is needed.
-        let clock = available[family as usize].timestamp_valid_bits == 64
+        let clock = family.is_some_and(|i| available[i as usize].timestamp_valid_bits == 64)
             && props.limits.timestamp_compute_and_graphics != 0
             && props.limits.timestamp_period == 1.0;
         (opened, family, clock)
@@ -62,17 +77,20 @@ pub(crate) fn open(
     // SAFETY: same adapter and descriptor as the HAL open above. Queue 1
     // exists only if the callback requested it and device creation succeeded.
     let (device, queue) = unsafe { adapter.create_device_from_hal::<Vulkan>(open, desc) }.ok()?;
+    let Some(family) = family else {
+        return Some((device, queue, None));
+    };
     let raw = unsafe { device.as_hal::<Vulkan>()? }.raw_device().clone();
     let second = unsafe { raw.get_device_queue(family, 1) };
     Some((
         device,
         queue,
-        Lane {
+        Some(Lane {
             raw,
             clock,
             family,
             queue: Arc::new(Mutex::new(second)),
-        },
+        }),
     ))
 }
 

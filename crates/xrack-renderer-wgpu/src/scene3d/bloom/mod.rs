@@ -9,8 +9,8 @@ use super::{
     postprocess::{DisplayLeases, RETAINED_VIEW_SIZES},
 };
 
-mod handoff;
 mod paired;
+pub(super) use paired::{HighlightPair, HighlightPlans};
 #[cfg(test)]
 thread_local! {pub(super) static TEST_DISJOINT:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
 #[cfg(test)]
@@ -21,7 +21,7 @@ pub(super) use shared::bake_expressions;
 #[cfg(xrg_bindings)]
 mod tiles;
 
-const MAX_LEVELS: usize = 7;
+pub(super) const MAX_LEVELS: usize = 7;
 const DEFAULT_HDR_MAX: f32 = 65_504.0;
 
 #[repr(u8)]
@@ -80,6 +80,10 @@ impl HighlightSettings {
             self.extract,
             [self.bleed, f32::from(u8::from(self.per_channel)), 0.0, 0.0],
         ]
+    }
+
+    pub(super) fn mask(self) -> u8 {
+        self.mask
     }
 
     fn levels(self) -> usize {
@@ -160,7 +164,6 @@ struct Pyramid {
 }
 
 pub(super) struct Bloom {
-    links: handoff::Links,
     paired: Option<paired::Program>,
     shared_plan: Option<shared::Plan>,
     #[cfg(test)]
@@ -197,7 +200,6 @@ impl Bloom {
     pub fn new(device: &wgpu::Device, _queue: &wgpu::Queue) -> Self {
         let (shader, extract, reduce, expand) = Self::filters(device);
         Self {
-            links: Default::default(),
             paired: None,
             shared_plan: None,
             #[cfg(test)]
@@ -299,8 +301,7 @@ impl Bloom {
         let storage = 0u8;
         let shared = lighting
             .and_then(|(released, retained)| {
-                self.links
-                    .levels(released, size, settings.mask, retained, leases, storage)
+                released.levels(size, settings.mask, retained, leases, storage)
             })
             .unwrap_or([None; MAX_LEVELS]);
         let mut allocations = 0;

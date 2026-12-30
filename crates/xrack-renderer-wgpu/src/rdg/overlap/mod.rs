@@ -484,17 +484,7 @@ impl OverlapArena {
         id: Resource,
         frame: &crate::OffscreenFrame,
     ) -> Result<(), String> {
-        if self.arena.plan().lifetime(id).is_none_or(|r| !r.imported)
-            || self
-                .arena
-                .plan()
-                .passes
-                .iter()
-                .flat_map(|p| p.uses.iter())
-                .any(|u| u.resource == id && u.access.writes())
-        {
-            return Err("offscreen frames require a live, read-only image import".into());
-        }
+        self.arena.plan().check_frame_input(id)?;
         self.import_texture(id, frame.texture())?;
         self.frames.insert(id, frame._reader.clone());
         Ok(())

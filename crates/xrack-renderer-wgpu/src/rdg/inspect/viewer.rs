@@ -151,7 +151,9 @@ function graph(f,match){
  for(const id of ["graph","memory","slots","focus","regionInfo","map","path"])$(id).replaceChildren();
  if(!p){$("regionInfo").textContent="No graph recorded for this frame";return}
  const n=p.tasks.length,stats=p.metrics;
- $("regionInfo").textContent=n+" passes · "+p.culled.length+" culled · "+stats.transitions+" transitions · "+stats.waits+" waits · "+stats.aliases+" alias changes";
+ const phase={planned:"Before recording",observed:"Reconstructed from capture",submitted:"Submitted",region:"Region"}[g.phase];
+ const groups=stats.recording_groups==null?"":" · "+stats.recording_groups+" possible recording groups";
+ $("regionInfo").textContent=phase+" · "+n+" passes"+groups+" · "+p.culled.length+" culled · "+stats.transitions+" transitions · "+stats.waits+" waits · "+stats.aliases+" alias changes";
  const resources=new Map(p.resources.map(v=>[v.id,v])),names=new Map(p.tasks.map(t=>[t.id,t.label]));
  const visible=t=>match(t.label)||t.uses.some(u=>match(resources.get(u.resource)?.label||""));
  const mark=dependencyMap(p,inspect,visible);
@@ -221,7 +223,16 @@ function events(f){
     if(v.type==="recording")title="Parallel recording · "+v.ranges.length+" ranges";
     if(v.type==="batch")title="Pass batching · "+v.logical+" → "+v.physical;
     if(v.type==="decision")title=v.family+" · "+v.outcome;
-    if(v.type==="fusion")title=v.name+" · "+v.before+" → "+v.after;
+    if(v.type==="fusion")title=v.name+" · "+v.before+" → "+v.after+(v.row_bytes?" · "+bytes(v.row_bytes)+" intermediate rows removed":"");
+    if(v.type==="submission_plan")title=(v.worker?"Window":"Offscreen")+" submission · "+(v.cached?"Reused":"Compiled")+" · mask "+v.mask;
+    if(v.type==="forward_plan")title="Forward · "+(v.cached?"Reused":"Compiled")+(v.geometry_first?" · geometry first":"")+(v.ao_first?" · early AO":"");
+    if(v.type==="shadow_bindings")title="Shadow atlas · "+v.layers+" layers · "+v.writes+" updated ranges · "+bytes(v.packed_bytes)+" packed";
+    if(v.type==="highlight_plans")title="Bloom and flare · "+v.variants+" prepared layouts";
+    if(v.type==="display_plan")title=v.name+" · "+(v.cached?"Reused":"Compiled")+" · "+bytes(v.bytes)+" planned reuse";
+    if(v.type==="handoff")title=v.name+" · "+bytes(v.bytes)+" reused";
+    if(v.type==="coverage_recording")title=(v.parallel?"Parallel":"Serial")+" atlas recording · "+us(v.total_cpu_ns)+" µs CPU";
+    if(v.type==="schedule_decision")title=(v.reverted?"Restored prior order":"Accepted schedule")+" · median "+v.median_ns.map(us).join(" → ")+" µs · upper sample "+v.upper_ns.map(us).join(" → ")+" µs";
+    if(v.type==="schedule_replay")title="Saved schedule · "+v.phase;
     details(panel,title,v);
  }
 }
@@ -253,7 +264,9 @@ function show(){
  compare(f,b,match);events(f);
  const prior=pick.selectedOptions[0]?.textContent;pick.replaceChildren();
  f.graphs.forEach((g,k)=>el(pick,"option",g.scope).value=k);
- const selected=f.graphs.findIndex(g=>g.scope===prior);pick.selectedIndex=selected>=0?selected:Math.max(0,f.graphs.findIndex(g=>g.scope===(f.events.some(v=>v.type==="heap")?"native heap":"frame attachments")));
+ const selected=f.graphs.findIndex(g=>g.scope===prior);
+ const preferred=f.events.some(v=>v.type==="heap")?"native heap":f.events.find(v=>v.type==="display_plan")?.name??"frame attachments";
+ pick.selectedIndex=selected>=0?selected:Math.max(0,f.graphs.findIndex(g=>g.scope===preferred));
  graph(f,match);
  const fb=table("feedback",["Family","Variant","State","Kernel / frame µs","Accepted / rejected / vetoed / retested"]);
  f.feedback.filter(v=>match(v.family)||match(v.program)).forEach(v=>{const cells=fb([v.family,v.program,v.warming?"Warming up":v.restored?"Restored":v.settled?"Settled":"Measuring",us(v.kernel_ns)+" / "+us(v.frame_ns),[v.samples,v.rejected,v.frame_vetoes,v.retests].join(" / ")]);cells[0].title=v.workload});

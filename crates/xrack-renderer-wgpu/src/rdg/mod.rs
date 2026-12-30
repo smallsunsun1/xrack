@@ -77,9 +77,11 @@ pub(crate) use batch::dispatches;
 pub use batch::{BatchPlan, BatchStats, ColorTarget, Command, DepthTarget, Dispatch, Draw};
 pub(crate) use kernels::{Argument, ComputeChain, Kernel, Launch};
 mod heap;
-pub use heap::{HeapArena, HeapReport, HeapSwitch, ImageCommand, PlacedSlot};
+pub use heap::{HeapArena, HeapReport, HeapSwitch, ImageCommand, ImageInput, PlacedSlot};
 mod execute;
 mod feedback;
+#[cfg(xrg_live)]
+mod filter_fusion;
 pub use feedback::TimedArena;
 mod overlap;
 pub use overlap::{OverlapArena, ProducerSpec, QueuePolicy, QueueSample};
@@ -93,13 +95,13 @@ use xrg_plans::policy;
 #[allow(dead_code)]
 mod policy;
 pub use pixels::ImagePlane;
+pub(crate) use policy::{prefer_specialization, reject_regression};
 #[cfg(test)]
 mod tests;
 pub use execute::{Arena, Bindings};
 mod submit;
 pub(crate) mod tables;
-pub(crate) use submit::order as submission_order_for;
-pub(crate) use submit::submit;
+pub(crate) use submit::{Atlas, Attachments, PreparedSubmission, Submissions};
 #[cfg(not(target_family = "wasm"))]
 mod parallel;
 #[cfg(not(target_family = "wasm"))]
@@ -116,8 +118,8 @@ mod directx;
     any(target_os = "windows", target_os = "linux")
 ))]
 mod vulkan;
-pub(crate) use compute::request;
 pub use compute::{ComputeLane, Producer};
+pub(crate) use compute::{DeviceQueues, request};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
@@ -139,6 +141,13 @@ pub enum Kind {
     Token,
 }
 impl Kind {
+    pub(crate) fn attachment(t: &wgpu::Texture) -> Self {
+        Self::Attachment {
+            size: [t.width(), t.height()],
+            format: t.format(),
+            samples: t.sample_count(),
+        }
+    }
     fn units(self) -> u64 {
         match self {
             Self::Attachment { .. } => 1,
@@ -259,6 +268,8 @@ enum Program {
     Compute {
         wgsl: std::sync::Arc<str>,
         groups: [u32; 3],
+        #[cfg(xrg_live)]
+        filter: Option<std::sync::Arc<filter_fusion::Source>>,
     },
     StorageDraw(std::sync::Arc<str>),
     ReadImage(pixels::Layout),
@@ -276,6 +287,14 @@ struct Task {
     discard: Vec<Resource>,
     resolves: Vec<(Resource, Resource)>,
     dependencies: Vec<usize>,
+}
+impl Task {
+    fn kernel(&self) -> Option<(&str, [u32; 3])> {
+        match self.program.as_ref()? {
+            Program::Compute { wgsl, groups, .. } => Some((wgsl.as_ref(), *groups)),
+            _ => None,
+        }
+    }
 }
 #[derive(Clone, Default)]
 pub struct FrameGraph {
@@ -732,29 +751,52 @@ impl FrameGraph {
         let cap = profile.map_or(u64::MAX, |(_, cap)| cap);
         let floor = self.storage_floor(&best);
         best.lower_bound_bytes = Some(floor);
-        if times.is_none() && best.minimum_storage_proven() {
+        // A proof of minimal storage does not imply a minimum pass count.
+        // Only a single queue can coalesce these command groups.
+        let continuation = if async_compute {
+            None
+        } else {
+            self.continuation_order(&declared, &edges)
+        };
+        let packed = times.is_none() && best.minimum_storage_proven();
+        if packed && continuation.is_none() {
             return Ok(best);
         }
-        // Both paths evaluate the same compiled policy. With no timestamps,
-        // only measured physical allocation sizes can distinguish two orders.
+        let group_cost = continuation.is_some();
         let cost = |plan: &Plan| {
-            times.map_or((0, plan.allocated_bytes, 0), |ns| {
+            let (time, bytes, area) = times.map_or((0, plan.allocated_bytes, 0), |ns| {
                 feedback::cost(plan, ns, async_compute)
-            })
+            });
+            let groups = if group_cost {
+                batch::groups(plan) as u64
+            } else {
+                0
+            };
+            (time, bytes, groups, area)
         };
         let baseline = best.allocated_bytes;
         let mut tested = 1;
         let mut score = cost(&best);
-        for order in self.orders(&declared, &edges, times) {
+        let mut orders = if packed {
+            Vec::new()
+        } else {
+            self.orders(&declared, &edges, times)
+        };
+        if let Some(order) = continuation {
+            orders.retain(|other| *other != order);
+            orders.insert(0, order);
+        }
+        for order in orders {
             let candidate = self.place(async_compute, &keys, &uses, &mut edges.clone(), &order)?;
             tested += 1;
             let proposed = cost(&candidate);
             if policy::prefer_order(
-                score.0, score.1, score.2, proposed.0, proposed.1, proposed.2, cap,
+                score.0, score.1, score.2, score.3, proposed.0, proposed.1, proposed.2, proposed.3,
+                cap,
             ) {
                 best = candidate;
                 score = proposed;
-                if times.is_none() && best.allocated_bytes == floor {
+                if !group_cost && times.is_none() && best.allocated_bytes == floor {
                     break;
                 }
             }

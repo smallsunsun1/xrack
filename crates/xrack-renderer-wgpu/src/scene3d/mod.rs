@@ -75,6 +75,7 @@ mod custom_effect;
 mod deform;
 mod depth;
 mod depth_of_field;
+mod display_graph;
 mod draw;
 pub(super) mod effect_history;
 mod exposure;
@@ -163,7 +164,7 @@ pub(crate) mod xrg_frame;
 mod xrg_view;
 #[cfg(xrg_bindings)]
 mod xrs_compile;
-mod xrs_profile;
+pub(crate) mod xrs_profile;
 pub(crate) use viewport_statistics::RenderSampleTarget;
 mod volumetric_fog;
 mod wireframe;

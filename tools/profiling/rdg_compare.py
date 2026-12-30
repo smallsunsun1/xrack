@@ -25,9 +25,11 @@ class Run:
 
 
 def parse_filters(name: str, log: str) -> Run:
-    """Pair the controller's preselected schedule with the materialized baseline."""
+    """Check the preselected queue policy or an isolated serial fusion trial."""
     header = re.findall(
-        r"^filter device=(.*?) api=(\w+) size=(\d+x\d+) load=(\d+) independent=true timed=true$",
+        r"^filter device=(.*?) api=(\w+) size=(\d+x\d+) load=(\d+) "
+        r"reference=(rows|materialized) pipeline=(live|aot) "
+        r"independent=(true|false) timed=(true|false)$",
         log,
         re.MULTILINE,
     )
@@ -46,23 +48,35 @@ def parse_filters(name: str, log: str) -> Run:
         len(header) == len(decisions) == len(profiles) == len(counts) == 1
         and re.search(r"^test result: ok\. 1 passed; 0 failed;", log, re.MULTILINE)
     ):
-        raise ValueError("expected one completed, timed dual-queue filter comparison")
-    device, api, size, load = header[0]
+        raise ValueError("expected one completed filter comparison")
+    device, api, size, load, reference, pipeline, independent, timed = header[0]
+    isolated = reference == "rows"
     choice, calibration = map(int, decisions[0])
     restored, samples = profiles[0]
-    if (
-        choice not in (1, 2, 3)
+    complete, total, arms = map(int, counts[0])
+    if isolated:
+        if (
+            pipeline != "live"
+            or (independent, timed, restored) != ("false", "false", "false")
+            or (arms, choice, calibration, int(samples)) != (2, 1, 0, 0)
+        ):
+            raise ValueError("expected two fixed serial programs for filter fusion")
+    elif (
+        independent != "true"
+        or timed != "true"
+        or choice not in (1, 2, 3)
         or calibration < 1
         or ((restored == "true") != (int(samples) == 0))
     ):
         raise ValueError("inconsistent filter decision")
     copies = re.findall(
-        r"filter plan materialize=(true|false) passes=(\d+) payload=\d+ private=\d+ image_copies=(\d+)",
+        r"filter plan arm=([01]) passes=(\d+) payload=\d+ private=\d+ image_copies=(\d+)",
         log,
     )
-    if copies != [("true", "13", "6"), ("false", "9", "2")]:
+    before = ("0", "9", "2") if isolated else ("0", "13", "6")
+    after = ("1", "8" if pipeline == "live" else "9", "2")
+    if copies != [before, after]:
         raise ValueError("unexpected filter schedules")
-    complete, total, arms = map(int, counts[0])
     ids = tuple(range(6)) if arms == 6 else (0, choice)
     checks = re.findall(r"^filter-check,(\d+),(\d+),(\d+)$", log, re.MULTILINE)
     required = {(0, i, 0) for i in ids[1:]} | {(total - 1, i, 0) for i in ids}
@@ -108,8 +122,12 @@ def parse_filters(name: str, log: str) -> Run:
     if turn or len(pairs) != total or sum(row is not None for row in pairs) != complete:
         raise ValueError("incomplete filter measurements")
     mode = "restored" if restored == "true" else "learned"
-    if arms == 2:
+    if isolated:
+        mode = "rows-fusion"
+    elif arms == 2:
         mode += "-paired"
+    if pipeline == "aot":
+        mode += "-aot"
     return Run(
         name,
         device,
@@ -125,7 +143,8 @@ def parse_filters(name: str, log: str) -> Run:
 def parse_pyramid(name: str, log: str) -> Run:
     """Check both readbacks and the scratch allocation for the fixed raster schedule."""
     headers = re.findall(
-        r"bloom device=([^\n]+?) api=(\w+) size=(\d+)x(\d+) saved=(\d+) first=([01])$",
+        r"bloom device=([^\n]+?) api=(\w+) size=(\d+)x(\d+) saved=(\d+) "
+        r"first=([01]) fxaa=(true|false)$",
         log,
         re.MULTILINE,
     )
@@ -133,12 +152,12 @@ def parse_pyramid(name: str, log: str) -> Run:
         r"^test result: ok\. 1 passed; 0 failed;", log, re.MULTILINE
     ):
         raise ValueError("expected one successful single Bloom test")
-    device, api, width, height, saved, first = headers[0]
-    if (
-        int(saved) != ((int(width) + 1) // 2) * ((int(height) + 1) // 2) * 8
-        or int(saved) == 0
-    ):
-        raise ValueError("unexpected Bloom texture size")
+    device, api, width, height, saved, first, fxaa = headers[0]
+    w, h = int(width), int(height)
+    if fxaa == "false":
+        w, h = (w + 1) // 2, (h + 1) // 2
+    if int(saved) != w * h * 8 or not int(saved):
+        raise ValueError("unexpected display texture size")
     checks = re.findall(
         r"^bloom check=(\d+) max_delta=(\d+) bytes=(\d+)$", log, re.MULTILINE
     )
@@ -172,7 +191,7 @@ def parse_pyramid(name: str, log: str) -> Run:
         device,
         api,
         f"{width}x{height}",
-        "bloom-handoff",
+        "fxaa-handoff" if fxaa == "true" else "bloom-handoff",
         None,
         pairs,
         reused_bytes=int(saved),
@@ -266,7 +285,7 @@ def summarize(runs: list[Run], start: int = 1, count: int | None = None) -> dict
             raise ValueError(
                 f"window exceeds the {total} captured frame pairs in {batch[0].name}"
             )
-        metrics = METRICS + ("bloom",) if mode == "bloom-handoff" else METRICS
+        metrics = METRICS + ("bloom",) if mode.endswith("-handoff") else METRICS
         pooled = []
         processes = []
         for run in batch:

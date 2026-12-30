@@ -207,10 +207,12 @@ module {
     return %key, %release : i128, i128
   }
 
-  // Strict improvement only. With no GPU measurements, both time and area
-  // are zero, so the first order survives equal physical allocations.
-  func.func @prefer_order(%best_time: i64, %best_bytes: i64, %best_area: i128,
-                          %time: i64, %bytes: i64, %area: i128, %cap: i64) -> i1 {
+  // Prefer a shorter GPU completion time and then a smaller allocation.
+  // Among equally sized plans, prefer fewer verified command groups.
+  // Cumulative live byte-nanoseconds break the final tie.
+  func.func @prefer_order(%best_time: i64, %best_bytes: i64, %best_groups: i64,
+                          %best_area: i128, %time: i64, %bytes: i64,
+                          %groups: i64, %area: i128, %cap: i64) -> i1 {
     %valid = arith.cmpi ule, %bytes, %cap : i64
     %over = arith.cmpi ugt, %best_bytes, %cap : i64
     %faster = arith.cmpi ult, %time, %best_time : i64
@@ -218,12 +220,134 @@ module {
     %smaller = arith.cmpi ult, %bytes, %best_bytes : i64
     %same = arith.cmpi eq, %bytes, %best_bytes : i64
     %lower = arith.cmpi ult, %area, %best_area : i128
-    %pressure = arith.andi %same, %lower : i1
-    %efficient = arith.ori %smaller, %pressure : i1
+    %merged = arith.cmpi ult, %groups, %best_groups : i64
+    %sameGroups = arith.cmpi eq, %groups, %best_groups : i64
+    %pressure = arith.andi %sameGroups, %lower : i1
+    %simpler = arith.ori %merged, %pressure : i1
+    %lighter = arith.andi %same, %simpler : i1
+    %efficient = arith.ori %smaller, %lighter : i1
     %break = arith.andi %tie, %efficient : i1
     %better = arith.ori %faster, %break : i1
     %prefer = arith.ori %over, %better : i1
     %accept = arith.andi %valid, %prefer : i1
+    return %accept : i1
+  }
+
+  // A candidate can win on its own kernel or on a whole-frame measurement.
+  // Inputs are validated ns (at most 1 second) from six interleaved pairs.
+  // A zero frame time means that only kernel timestamps were available.
+  func.func @prefer_specialization(%local: i64, %next: i64,
+                                  %frame: i64, %proposed: i64,
+                                  %wins: i32, %frames: i32,
+                                  %responsive: i1) -> i1 {
+    %zero = arith.constant 0 : i64
+    %two = arith.constant 2 : i64
+    %floor = arith.constant 2000 : i64
+    %five = arith.constant 5 : i32
+    %six = arith.constant 6 : i32
+    %strong = arith.constant 92 : i64
+    %normal = arith.constant 95 : i64
+    %small = arith.constant 98 : i64
+    %scale = arith.constant 100 : i64
+    %bound = arith.constant 110 : i64
+    %cost = arith.muli %next, %scale : i64
+    %normalCost = arith.muli %local, %normal : i64
+    %smallCost = arith.muli %local, %small : i64
+    %fast = arith.cmpi ule, %cost, %normalCost : i64
+    %close = arith.cmpi ult, %cost, %smallCost : i64
+    %consistent = arith.cmpi uge, %wins, %five : i32
+    %unanimous = arith.cmpi eq, %wins, %six : i32
+    %win = arith.andi %consistent, %fast : i1
+    %tight = arith.andi %unanimous, %close : i1
+    %narrow = arith.andi %responsive, %tight : i1
+    %kernel = arith.ori %win, %narrow : i1
+
+    // A local slowdown is allowed only with unanimous and substantial
+    // end-to-end wins that pay at least twice its additional cost.
+    %maximum = arith.muli %local, %bound : i64
+    %bounded = arith.cmpi ule, %cost, %maximum : i64
+    %total = arith.muli %proposed, %scale : i64
+    %full = arith.muli %frame, %strong : i64
+    %substantial = arith.cmpi ule, %total, %full : i64
+    %all = arith.cmpi eq, %frames, %six : i32
+    %extra = arith.maxui %next, %local : i64
+    %delta = arith.subi %extra, %local : i64
+    %twice = arith.muli %delta, %two : i64
+    %margin = arith.maxui %twice, %floor : i64
+    %required = arith.addi %proposed, %margin : i64
+    %paid = arith.cmpi ule, %required, %frame : i64
+    %worth = arith.andi %bounded, %paid : i1
+    %always = arith.andi %all, %substantial : i1
+    %trade = arith.andi %worth, %always : i1
+    %cheaper = arith.cmpi ule, %next, %local : i64
+    %acceptable = arith.ori %cheaper, %trade : i1
+    %nonzero = arith.cmpi ne, %proposed, %zero : i64
+    %enough = arith.cmpi uge, %frames, %five : i32
+    %valid = arith.andi %nonzero, %enough : i1
+    %limit = arith.muli %frame, %normal : i64
+    %quicker = arith.cmpi ule, %total, %limit : i64
+    %gain = arith.andi %quicker, %valid : i1
+    %frameWin = arith.andi %acceptable, %gain : i1
+    %adopt = arith.ori %kernel, %frameWin : i1
+    return %adopt : i1
+  }
+
+  // Both the frame race and the learned physical order use this guard.
+  // Each upper sample is the second largest in its window. A single slow
+  // sample cannot veto a switch. These short windows do not estimate P95.
+  func.func @reject_regression(%base: i64, %trial: i64, %upper: i64,
+                               %trialUpper: i64, %losses: i32, %order: i1) -> i1 {
+    %zero = arith.constant 0 : i64
+    %two = arith.constant 2 : i32
+    %four = arith.constant 4 : i32
+    %framePct = arith.constant 3 : i64
+    %orderPct = arith.constant 5 : i64
+    %percent = arith.constant 100 : i64
+    %eight = arith.constant 8 : i64
+    %floor = arith.constant 2000 : i64
+    %tailFloor = arith.constant 50000 : i64
+    %pct = arith.select %order, %orderPct, %framePct : i64
+    %product = arith.muli %base, %pct : i64
+    %fraction = arith.divui %product, %percent : i64
+    %delta = arith.maxui %fraction, %floor : i64
+    %limit = arith.addi %base, %delta : i64
+    %slow = arith.cmpi ugt, %trial, %limit : i64
+    %often = arith.cmpi uge, %losses, %four : i32
+    %medianBad = arith.andi %slow, %often : i1
+    %tailFrac = arith.divui %upper, %eight : i64
+    %margin = arith.maxui %tailFrac, %tailFloor : i64
+    %ceiling = arith.addi %upper, %margin : i64
+    %spike = arith.cmpi ugt, %trialUpper, %ceiling : i64
+    %repeated = arith.cmpi uge, %losses, %two : i32
+    %tailBad = arith.andi %spike, %repeated : i1
+    %regression = arith.ori %medianBad, %tailBad : i1
+    %measured = arith.cmpi ne, %base, %zero : i64
+    %reject = arith.andi %measured, %regression : i1
+    return %reject : i1
+  }
+
+  // CPU recording has an independent clock. The runtime caps this width
+  // by the ready work and the available worker pool, and times real joins.
+  func.func @recording_width(%work: i64, %serial: i64) -> i64 {
+    %one = arith.constant 1 : i64
+    %eight = arith.constant 8 : i64
+    %grain = arith.constant 80000 : i64
+    %cost = arith.maxui %work, %serial : i64
+    %width = arith.divui %cost, %grain : i64
+    %positive = arith.maxui %one, %width : i64
+    %bounded = arith.minui %positive, %eight : i64
+    return %bounded : i64
+  }
+
+  func.func @prefer_parallel(%serial: i64, %parallel: i64, %wins: i32) -> i1 {
+    %three = arith.constant 3 : i32
+    %threshold = arith.constant 95 : i64
+    %scale = arith.constant 100 : i64
+    %repeated = arith.cmpi uge, %wins, %three : i32
+    %actual = arith.muli %parallel, %scale : i64
+    %limit = arith.muli %serial, %threshold : i64
+    %faster = arith.cmpi ult, %actual, %limit : i64
+    %accept = arith.andi %repeated, %faster : i1
     return %accept : i1
   }
 }

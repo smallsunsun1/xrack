@@ -1,7 +1,6 @@
 //! One ordering contract for direct and worker submission. AOT schedules
 //! include empty nodes because they can carry transitive dependencies.
 use super::*;
-use crate::render_graph::Submission;
 use std::sync::OnceLock;
 
 // Every occupancy mask was scheduled by the XRG pass manager offline.
@@ -22,11 +21,237 @@ fn decode(mask: u16) -> Result<SubmissionOrder, String> {
     SubmissionOrder::checked(sequence)
 }
 
+/// Immutable physical inputs available before encoding. Host-owned atlases
+/// are imports. A token continues to represent unexposed host commands only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Atlas {
+    pub source: Kind,
+    pub target: Kind,
+    pub capacity: u64,
+    pub bytes: u64,
+    pub load: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Attachments {
+    pub canvas: Option<Kind>,
+    /// An exposed final transfer, with a copy or a fullscreen draw.
+    pub transfer: Option<(Kind, bool)>,
+    pub display: Option<Kind>,
+    pub same_target: bool,
+    pub opacity: Option<Atlas>,
+    pub coverage: Option<Atlas>,
+}
+
+impl Attachments {
+    fn declare(self, graph: &mut FrameGraph, mask: u16) -> BTreeMap<Stage, Vec<Use>> {
+        let mut edges = BTreeMap::<Stage, Vec<Use>>::new();
+        let occupied = |stage: Stage| mask & (1 << stage as usize) != 0;
+        let mut add = |stage, access| edges.entry(stage).or_default().push(access);
+        for (draw, consumer, atlas) in [
+            (Stage::OpacitySource, Stage::Opacity, self.opacity),
+            (Stage::Coverage, Stage::Canvas, self.coverage),
+        ] {
+            let Some(atlas) = atlas.filter(|_| occupied(draw)) else {
+                continue;
+            };
+            let source = graph.resource(format!("{draw:?} input"), atlas.source, true);
+            let target = graph.resource(format!("{draw:?} atlas"), atlas.target, true);
+            let vertices = graph.resource(
+                format!("{draw:?} instances"),
+                Kind::Buffer {
+                    bytes: atlas.capacity,
+                },
+                true,
+            );
+            // wgpu stages queue writes before the command buffers.
+            add(Stage::Upload, vertices.at(0..atlas.bytes, Access::CopyDst));
+            add(draw, vertices.at(0..atlas.bytes, Access::Vertex));
+            add(draw, source.all(Access::Sample));
+            add(
+                draw,
+                target.all(if atlas.load {
+                    Access::ColorLoad
+                } else {
+                    Access::Color
+                }),
+            );
+            if occupied(consumer) {
+                add(consumer, target.all(Access::Sample));
+            }
+        }
+        let display = self.display.filter(|_| occupied(Stage::Scene)).map(|kind| {
+            let id = graph.resource("deferred display", kind, true);
+            add(Stage::Scene, id.all(Access::Color));
+            id
+        });
+        if let Some(kind) = self.canvas.filter(|_| occupied(Stage::Canvas)) {
+            let id = display
+                .filter(|_| self.same_target)
+                .unwrap_or_else(|| graph.resource("canvas output", kind, true));
+            add(Stage::Canvas, id.all(Access::ColorLoad));
+            if let Some((kind, copy)) = self.transfer.filter(|_| occupied(Stage::Transfer)) {
+                let dest = graph.resource("presentation target", kind, true);
+                add(
+                    Stage::Transfer,
+                    id.all(if copy {
+                        Access::CopySrc
+                    } else {
+                        Access::Sample
+                    }),
+                );
+                add(
+                    Stage::Transfer,
+                    dest.all(if copy { Access::CopyDst } else { Access::Color }),
+                );
+            }
+        }
+        edges
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Key {
+    mask: u16,
+    attachments: Attachments,
+    worker: bool,
+}
+
+struct Compiled {
+    plan: Plan,
+    order: SubmissionOrder,
+    #[cfg(not(target_family = "wasm"))]
+    recording: Option<std::sync::Arc<workers::Costs>>,
+}
+
+/// Only descriptors and compiled orders are cached. Never retain a view,
+/// a per-frame buffer, a timing ticket or a command encoder here.
+#[derive(Default)]
+pub(crate) struct Submissions(std::collections::VecDeque<(Key, std::sync::Arc<Compiled>)>);
+
+#[derive(Default)]
+pub(crate) struct PreparedSubmission {
+    pub mask: u16,
+    stages: Option<&'static SubmissionOrder>,
+    layout: Option<std::sync::Arc<Compiled>>,
+}
+impl Submissions {
+    pub fn prepare(
+        &mut self,
+        stages: &[(Stage, bool)],
+        attachments: Attachments,
+        worker: bool,
+    ) -> PreparedSubmission {
+        let mask = stages.iter().fold(0u16, |m, &(stage, yes)| {
+            m | (u16::from(yes) << stage as usize)
+        });
+        let mut result = PreparedSubmission {
+            mask,
+            stages: schedule(mask),
+            layout: None,
+        };
+        if attachments.coverage.is_none()
+            && attachments.opacity.is_none()
+            && attachments.display.is_none()
+            && !inspect::active()
+        {
+            // No additional physical dependencies. Keep the precompiled
+            // mask-only path allocation free for ordinary 2D frames.
+            return result;
+        }
+        let key = Key {
+            mask,
+            attachments,
+            worker,
+        };
+        let hit = self.0.iter().position(|(old, _)| *old == key);
+        let layout = if let Some(index) = hit {
+            self.0[index].1.clone()
+        } else {
+            let stages = result
+                .stages
+                .map_or_else(|| submission_order(), SubmissionOrder::stages);
+            let build = || -> Result<Compiled, String> {
+                let plan = materialize(stages, mask, attachments)?;
+                let order = SubmissionOrder::checked(
+                    plan.passes.iter().map(|p| stages[p.index]).collect(),
+                )?;
+                #[cfg(not(target_family = "wasm"))]
+                let recording = if attachments.coverage.is_some() {
+                    let coverage = plan
+                        .passes
+                        .iter()
+                        .find(|p| stages[p.index] == Stage::Coverage);
+                    let ready = coverage.is_some_and(|pass| {
+                        pass.dependencies
+                            .iter()
+                            .all(|&id| stages[id] == Stage::Upload)
+                    });
+                    ready.then(|| std::sync::Arc::new(workers::Costs::new(2)))
+                } else {
+                    None
+                };
+                Ok(Compiled {
+                    plan,
+                    order,
+                    #[cfg(not(target_family = "wasm"))]
+                    recording,
+                })
+            };
+            let layout = match build() {
+                Ok(layout) => std::sync::Arc::new(layout),
+                Err(e) => {
+                    tracing::warn!(%e, "submission resources failed validation");
+                    return result;
+                }
+            };
+            self.0.truncate(15);
+            self.0.push_front((key, layout.clone()));
+            layout
+        };
+        observe("planned submission", &layout.plan);
+        event(|| {
+            serde_json::json!({"type":"submission_plan","cached": hit.is_some(),
+            "mask":mask,"worker":worker,"coverage":attachments.coverage.is_some()})
+        });
+        result.layout = Some(layout);
+        result
+    }
+}
+impl PreparedSubmission {
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn recording(&self) -> Option<std::sync::Arc<workers::Costs>> {
+        self.layout
+            .as_ref()
+            .and_then(|layout| layout.recording.clone())
+    }
+
+    pub fn order(&self, actual: u16) -> Option<&SubmissionOrder> {
+        // A canvas packet may encode to no commands. The actual occupancy
+        // always wins, including empty stages carrying transitive edges.
+        if actual == self.mask
+            && let Some(layout) = &self.layout
+        {
+            observe("submission", &layout.plan);
+            return Some(&layout.order);
+        }
+        if actual == self.mask && !inspect::active() {
+            self.stages
+        } else {
+            order(actual)
+        }
+    }
+}
+
 pub(super) fn frame(order: &[Stage], mask: u16) -> Result<Plan, String> {
+    materialize(order, mask, Attachments::default())
+}
+fn materialize(order: &[Stage], mask: u16, resources: Attachments) -> Result<Plan, String> {
     let mut graph = FrameGraph::default();
+    let mut physical = resources.declare(&mut graph, mask);
     let mut handles = BTreeMap::<Stage, Resource>::new();
     for &stage in order {
-        let mut uses = Vec::new();
+        let mut uses = physical.remove(&stage).unwrap_or_default();
         for parent in stage.inputs() {
             uses.push(
                 handles
@@ -44,6 +269,7 @@ pub(super) fn frame(order: &[Stage], mask: u16) -> Result<Plan, String> {
         let result = graph.resource(format!("{stage:?}"), Kind::Token, false);
         uses.push(result.all(Access::Write));
         let pipe = match stage {
+            Stage::Transfer if resources.transfer.is_some_and(|(_, copy)| !copy) => Pipe::Graphics,
             Stage::Upload | Stage::Transfer | Stage::Readback => Pipe::Copy,
             _ => Pipe::Graphics,
         };
@@ -53,15 +279,18 @@ pub(super) fn frame(order: &[Stage], mask: u16) -> Result<Plan, String> {
     graph.export(*handles.get(&Stage::Readback).ok_or("missing output")?)?;
     graph.compile(false)
 }
-pub(crate) fn order(mask: u16) -> Option<&'static SubmissionOrder> {
+fn schedule(mask: u16) -> Option<&'static SubmissionOrder> {
     static AOT: [OnceLock<Option<SubmissionOrder>>; MASKS] = [const { OnceLock::new() }; MASKS];
-    let plan = if crate::RenderOptimizer::configured() == crate::RenderOptimizer::Native {
+    if crate::RenderOptimizer::configured() == crate::RenderOptimizer::Native {
         None
     } else {
         AOT.get(usize::from(mask))?
             .get_or_init(|| decode(mask).ok())
             .as_ref()
-    };
+    }
+}
+pub(crate) fn order(mask: u16) -> Option<&'static SubmissionOrder> {
+    let plan = schedule(mask);
     if inspect::active()
         && let Ok(graph) = frame(
             plan.map_or_else(|| submission_order(), SubmissionOrder::stages),
@@ -72,9 +301,130 @@ pub(crate) fn order(mask: u16) -> Option<&'static SubmissionOrder> {
     }
     plan
 }
-pub(crate) fn submit(batch: Submission, queue: &wgpu::Queue) -> wgpu::SubmissionIndex {
-    let plan = order(batch.mask());
-    batch.submit_planned(queue, plan)
+
+#[test]
+fn rdg_submission_plans_real_atlas_ranges_before_recording() -> Result<(), String> {
+    let mut cache = Submissions::default();
+    let target = Kind::Attachment {
+        size: [640, 360],
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        samples: 1,
+    };
+    let coverage = Atlas {
+        source: Kind::Image {
+            size: [512, 512],
+            mips: 1,
+            layers: 1,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+        },
+        target,
+        capacity: 10 * 92,
+        bytes: 3 * 92,
+        load: true,
+    };
+    let mut inputs = Attachments {
+        canvas: Some(target),
+        transfer: Some((target, true)),
+        display: Some(target),
+        same_target: true,
+        coverage: Some(coverage),
+        opacity: None,
+    };
+    let stages = [
+        (Stage::Scene, true),
+        (Stage::Coverage, true),
+        (Stage::Canvas, true),
+        (Stage::Transfer, true),
+    ];
+    let packet = cache.prepare(&stages, inputs, true);
+    let layout = packet.layout.as_ref().ok_or("missing layout")?;
+    let pass = |stage| {
+        layout
+            .plan
+            .passes
+            .iter()
+            .find(|p| layout.order.stages()[p.index] == stage)
+            .ok_or("missing stage")
+    };
+    let upload = pass(Stage::Upload)?;
+    let draw = pass(Stage::Coverage)?;
+    let scene = pass(Stage::Scene)?;
+    let canvas = pass(Stage::Canvas)?;
+    assert_eq!(draw.dependencies, [upload.index]);
+    assert!(
+        canvas.dependencies.contains(&draw.index) && canvas.dependencies.contains(&scene.index)
+    );
+    assert!(layout.plan.allocated_bytes == 0);
+    let find = |p: &Scheduled, access| {
+        p.uses
+            .iter()
+            .find(|u| u.access == access)
+            .cloned()
+            .ok_or("missing physical access")
+    };
+    let transfer = pass(Stage::Transfer)?;
+    assert_eq!(
+        find(transfer, Access::CopySrc)?.resource,
+        find(canvas, Access::ColorLoad)?.resource
+    );
+    assert_eq!(transfer.pipe, Pipe::Copy);
+    let blit = cache.prepare(
+        &stages,
+        Attachments {
+            transfer: Some((target, false)),
+            ..inputs
+        },
+        true,
+    );
+    let blit = blit.layout.as_ref().ok_or("missing blit plan")?;
+    let draw_transfer = blit
+        .plan
+        .passes
+        .iter()
+        .find(|p| blit.order.stages()[p.index] == Stage::Transfer)
+        .ok_or("missing final draw")?;
+    assert_eq!(draw_transfer.pipe, Pipe::Graphics);
+    find(draw_transfer, Access::Sample)?;
+    find(draw_transfer, Access::Color)?;
+    let vertices = find(draw, Access::Vertex)?;
+    assert_eq!(vertices.range, 0..276);
+    assert_eq!(vertices.resource, find(upload, Access::CopyDst)?.resource);
+    assert_eq!(
+        find(draw, Access::ColorLoad)?.resource,
+        find(canvas, Access::Sample)?.resource
+    );
+    assert_eq!(
+        find(scene, Access::Color)?.resource,
+        find(canvas, Access::ColorLoad)?.resource
+    );
+    #[cfg(not(target_family = "wasm"))]
+    assert!(packet.recording().is_some());
+    let repeat = cache.prepare(&stages, inputs, true);
+    assert!(std::sync::Arc::ptr_eq(
+        layout,
+        repeat.layout.as_ref().unwrap()
+    ));
+    inputs.coverage.as_mut().unwrap().bytes -= 92;
+    let changed = cache.prepare(&stages, inputs, true);
+    assert!(!std::sync::Arc::ptr_eq(
+        layout,
+        changed.layout.as_ref().unwrap()
+    ));
+    let actual = packet.mask & !(1 << Stage::Canvas as usize);
+    assert_eq!(
+        packet.order(actual).map(SubmissionOrder::stages),
+        schedule(actual).map(SubmissionOrder::stages)
+    );
+    for n in 1..=25 {
+        inputs.coverage.as_mut().unwrap().capacity = 92 * (n + 10);
+        cache.prepare(&stages, inputs, false);
+    }
+    assert_eq!(cache.0.len(), 16);
+    assert!(packet.order(packet.mask).is_some());
+    inputs.coverage.as_mut().unwrap().bytes = u64::from(u32::MAX);
+    let bad = cache.prepare(&stages, inputs, false);
+    assert!(bad.layout.is_none());
+    Ok(())
 }
 
 #[test]

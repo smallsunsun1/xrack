@@ -110,8 +110,27 @@ struct GuideCache {
     lines: Arc<[PhysicsDebugVertex]>,
 }
 
+/// Only writes actually recorded for this view. Unchanged cached planes
+/// remain read-only imports. Packed ranges use bytes, not shader words.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum AtlasWrite {
+    Depth { layer: u32, partial: bool },
+    Packed { bytes: Range<u64>, copied: bool },
+}
+
+impl AtlasWrite {
+    fn packed(tile: CompactTile, copied: bool) -> Self {
+        let start = u64::from(tile.offset) * 4;
+        Self::Packed {
+            bytes: start..start + u64::from(tile.words()) * 4,
+            copied,
+        }
+    }
+}
+
 pub(super) struct ShadowFrame<'a> {
     pub atlas: &'a ShadowAtlas,
+    pub writes: &'a [AtlasWrite],
     pub particle_draws: u64,
     pub fit_bounds: u64,
     pub packed_passes: u64,
@@ -397,6 +416,7 @@ pub(super) struct Shadows {
     packer: Option<DepthPacker>,
     scratch: Option<wgpu::Texture>,
     packed_passes: u64,
+    writes: Vec<AtlasWrite>,
     empty: ShadowAtlas,
     cache: VecDeque<CachedAtlas>,
     pub sampler: wgpu::Sampler,
@@ -673,6 +693,7 @@ impl Shadows {
             receiver_maps: VecDeque::new(),
             scratch: None,
             packed_passes: 0,
+            writes: Vec::new(),
             empty,
             cache: VecDeque::new(),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
@@ -702,6 +723,7 @@ impl Shadows {
         ranges: Option<&[Range<u32>]>,
         extensions: Option<&super::extensions::PreparedExtensions<'_>>,
     ) -> ShadowFrame<'_> {
+        self.writes.clear();
         let worlds = extensions.map_or(&[][..], |e| e.world_casters.as_slice());
         let Some(ShadowRequest {
             tables,
@@ -718,6 +740,7 @@ impl Shadows {
         else {
             return ShadowFrame {
                 atlas: &self.empty,
+                writes: &self.writes,
                 particle_draws: self.particle_draws,
                 fit_bounds: self.fit_bounds,
                 packed_passes: self.packed_passes,
@@ -963,6 +986,7 @@ impl Shadows {
         };
         ShadowFrame {
             atlas: self.current_atlas(),
+            writes: &self.writes,
             particle_draws: self.particle_draws,
             fit_bounds: self.fit_bounds,
             packed_passes: self.packed_passes,
@@ -1077,6 +1101,7 @@ impl Shadows {
                         u64::from(next.offset) * 4,
                         Some(u64::from(next.words()) * 4),
                     );
+                    self.writes.push(AtlasWrite::packed(next, true));
                     layers[index] = Some(contents);
                     continue;
                 }
@@ -1282,12 +1307,22 @@ impl Shadows {
                 }
             }
             drop(pass);
+            if let Address::Native(tile) = address {
+                let write = AtlasWrite::Depth {
+                    layer: tile.layer,
+                    partial,
+                };
+                if !self.writes.contains(&write) {
+                    self.writes.push(write);
+                }
+            }
             if let Address::Packed(tile) = address
                 && let Some(output) = &compact
             {
                 self.packer
                     .get_or_insert_with(|| DepthPacker::new(ctx.device))
                     .encode(ctx.device, ctx.encoder, &view, output, tile);
+                self.writes.push(AtlasWrite::packed(tile, false));
                 self.packed_passes = self.packed_passes.saturating_add(1);
             }
             self.passes = self.passes.saturating_add(1);

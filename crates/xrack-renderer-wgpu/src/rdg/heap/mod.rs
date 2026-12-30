@@ -95,8 +95,68 @@ impl PlacementResult {
     }
 }
 
-/// Native placement is opt-in. A single-queue submission consumes the arena
-/// because no prior layout survives a change of physical owner.
+/// One externally owned binding of a typed image graph. Frame bindings
+/// retain the renderer's read lease until the GPU finishes the submission.
+#[derive(Clone, Copy)]
+pub enum ImageInput<'a> {
+    Buffer(Resource, &'a wgpu::Buffer),
+    Texture(Resource, &'a wgpu::Texture),
+    Frame(Resource, &'a crate::OffscreenFrame),
+}
+
+impl crate::Renderer {
+    /// Submit a linked image graph. Import validation, allocation, draw
+    /// grouping and command recording all precede the first queue submit.
+    /// Commands are indexed by the original declaration, including dead tasks.
+    pub fn submit_image_graph(
+        &self,
+        graph: &FrameGraph,
+        inputs: &[ImageInput<'_>],
+        commands: &[ImageCommand<'_>],
+        budget: Option<u64>,
+    ) -> Result<(wgpu::SubmissionIndex, HeapReport), String> {
+        if commands.len() != graph.tasks.len() {
+            return Err("incomplete image command packet".into());
+        }
+        let optimize = crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native;
+        let mut heap = HeapArena::allocate(&self.device, graph, budget, optimize)?;
+        let mut bound = BTreeSet::new();
+        let mut leases = Vec::new();
+        for &input in inputs {
+            let id = match input {
+                ImageInput::Buffer(id, _)
+                | ImageInput::Texture(id, _)
+                | ImageInput::Frame(id, _) => id,
+            };
+            if !bound.insert(id) {
+                return Err("duplicate image graph input".into());
+            }
+            match input {
+                ImageInput::Buffer(_, b) => heap.import_buffer(id, b)?,
+                ImageInput::Texture(_, t) => heap.import_texture(id, t)?,
+                ImageInput::Frame(_, frame) => {
+                    heap.plan().check_frame_input(id)?;
+                    heap.import_texture(id, frame.texture())?;
+                    leases.extend(frame._reader.iter().cloned());
+                }
+            }
+        }
+        for r in heap.plan().resources.iter().flatten() {
+            if r.imported && r.kind != Kind::Token && !bound.contains(&r.id) {
+                return Err(format!("missing image graph import {}", r.name));
+            }
+        }
+        let report = heap.report().clone();
+        let submission = heap.submit_images(&self.queue, commands)?;
+        if !leases.is_empty() {
+            self.queue.on_submitted_work_done(move || drop(leases));
+        }
+        Ok((submission, report))
+    }
+}
+
+/// A single-queue submission consumes the arena because no prior layout
+/// survives a change of physical owner.
 pub struct HeapArena {
     arena: Arena,
     device: wgpu::Device,
@@ -111,8 +171,21 @@ impl HeapArena {
         graph: &FrameGraph,
         budget: Option<u64>,
     ) -> Result<Self, String> {
-        let plan = graph.compile_packed(false, None)?;
-        let candidates = Image::gather(graph, &plan, device);
+        Self::allocate(device, graph, budget, true)
+    }
+    fn allocate(
+        device: &wgpu::Device,
+        graph: &FrameGraph,
+        budget: Option<u64>,
+        optimize: bool,
+    ) -> Result<Self, String> {
+        let (plan, candidates) = if optimize {
+            let plan = graph.compile_packed(false, None)?;
+            let images = Image::gather(graph, &plan, device);
+            (plan, images)
+        } else {
+            (graph.compile(false)?, Vec::new())
+        };
         let result = if candidates.len() < 2 {
             PlacementResult::ordinary(&plan, budget)?
         } else {
@@ -133,7 +206,11 @@ impl HeapArena {
             report: result.report,
             device: device.clone(),
             markers: result.markers,
-            cuts: BTreeSet::new(),
+            cuts: if optimize {
+                BTreeSet::new()
+            } else {
+                (0..graph.tasks.len()).collect()
+            },
         })
     }
     pub fn plan(&self) -> &Plan {
@@ -192,6 +269,7 @@ impl HeapArena {
         if plan.passes.is_empty() {
             return Err("no live commands".into());
         }
+        let boundary = inspect::frame::begin_submission();
         let cuts = self.epochs();
         let mut pieces = Vec::new();
         let mut start = 0;
@@ -260,6 +338,9 @@ impl HeapArena {
             })
         });
         observe("native heap", plan);
+        if let Some(boundary) = boundary {
+            boundary.finish(&self.arena, plan);
+        }
         let markers = self.markers;
         queue.on_submitted_work_done(move || drop(markers));
         Ok(last)

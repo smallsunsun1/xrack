@@ -143,6 +143,12 @@ mod tests {
     #[test]
     fn exported_policy_respects_limits_and_preserves_exact_ties() {
         use crate::policy::*;
+        assert_eq!(recording_width(1, 159_999), 1);
+        assert_eq!(recording_width(160_000, 1), 2);
+        assert_eq!(recording_width(0, u64::MAX), 8);
+        assert!(prefer_parallel(100_000, 94_999, 3));
+        assert!(!prefer_parallel(100_000, 95_000, 4));
+        assert!(!prefer_parallel(100_000, 51_000, 2));
         assert_eq!(order_search(64, 256, true), (12, false, true));
         assert_eq!(order_search(65, 256, false), (0, true, false));
         assert_eq!(order_search(32, 257, true), (0, true, true));
@@ -150,10 +156,27 @@ mod tests {
         assert!(beam_key(7, u64::MAX, u128::MAX) < beam_key(8, 0, 0));
         assert!(release_key(4, 9) > release_key(9, 4));
         assert!(release_key(7, 9) > release_key(2, 4));
-        assert!(!prefer_order(1, 2, 3, 1, 2, 3, 4));
-        assert!(!prefer_order(5, 2, 3, 1, 4, 3, 3));
-        assert!(prefer_order(1, 4, 1, 9, 2, 3, 3));
-        assert!(prefer_order(1, 2, 4, 1, 2, 3, 2));
+        assert!(!prefer_order(1, 2, 2, 3, 1, 2, 2, 3, 4));
+        assert!(!prefer_order(5, 2, 2, 3, 1, 4, 1, 3, 3));
+        assert!(prefer_order(1, 4, 2, 1, 9, 2, 2, 3, 3));
+        assert!(prefer_order(1, 2, 2, 4, 1, 2, 2, 3, 2));
+        assert!(prefer_order(1, 2, 4, 0, 1, 2, 2, 1, 2));
+        assert!(!prefer_order(1, 2, 2, 0, 1, 3, 1, 0, 3));
+        assert!(!prefer_order(1, 2, 2, 0, 2, 1, 1, 0, 3));
+        assert!(prefer_specialization(60_000, 50_000, 0, 0, 5, 0, false));
+        assert!(!prefer_specialization(60_000, 50_000, 0, 0, 4, 0, false));
+        assert!(reject_regression(
+            100_000, 104_000, 100_000, 105_000, 4, false
+        ));
+        assert!(!reject_regression(
+            100_000, 104_000, 100_000, 105_000, 4, true
+        ));
+        assert!(reject_regression(
+            100_000, 98_000, 100_000, 165_000, 2, true
+        ));
+        assert!(!reject_regression(
+            100_000, 98_000, 100_000, 165_000, 1, false
+        ));
         assert_eq!(frontier_budget(true, true, false), 32);
         assert_eq!(frontier_budget(false, true, true), 48);
         assert!(!prefer_fused(u32::MAX, 0, 1, u32::MAX, 0));

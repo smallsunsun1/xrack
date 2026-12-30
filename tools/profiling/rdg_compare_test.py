@@ -23,11 +23,14 @@ def fixture(first=0):
     return "\n".join(lines)
 
 
-def filter_fixture():
+def filter_fixture() -> str:
     lines = [
-        "filter plan materialize=true passes=13 payload=96 private=0 image_copies=6",
-        "filter plan materialize=false passes=9 payload=48 private=32 image_copies=2",
-        "filter device=GPU api=Dx12 size=1280x720 load=2 independent=true timed=true",
+        "filter plan arm=0 passes=13 payload=96 private=0 image_copies=6",
+        "filter plan arm=1 passes=8 payload=48 private=32 image_copies=2",
+        (
+            "filter device=GPU api=Dx12 size=1280x720 load=2 reference=materialized "
+            "pipeline=live independent=true timed=true"
+        ),
         "filter decision=2 calibration=17",
         "filter profile=deadbeef restored=false samples=16 times=[100,50,40]",
     ]
@@ -82,6 +85,29 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(a.mode, "filters-2-learned-paired")
         self.assertEqual(a.selected, "compute-first")
         self.assertEqual(a.pairs[1][2], 1)
+        rows = (
+            log.replace("reference=materialized", "reference=rows")
+            .replace("independent=true timed=true", "independent=false timed=false")
+            .replace(
+                "passes=13 payload=96 private=0 image_copies=6",
+                "passes=9 payload=48 private=0 image_copies=2",
+            )
+            .replace("decision=2 calibration=17", "decision=1 calibration=0")
+            .replace("samples=16", "samples=0")
+            .replace(",2,70000,", ",1,70000,")
+            .replace(",2,0\n", ",1,0\n")
+        )
+        isolated = rdg_compare.parse("serial", rows)
+        self.assertEqual(isolated.mode, "filters-2-rows-fusion")
+        self.assertEqual(isolated.selected, "serial")
+        for before, after in [
+            ("passes=9", "passes=13"),
+            ("independent=false", "independent=true"),
+            ("pipeline=live", "pipeline=aot"),
+            ("calibration=0", "calibration=3"),
+        ]:
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                rdg_compare.parse("serial", rows.replace(before, after))
         for before, after in [
             ("decision=2", "decision=1"),
             ("filter,2,2,", "filter,2,3,"),
@@ -93,7 +119,7 @@ class CompareTest(unittest.TestCase):
 
     def test_single_bloom_requires_exact_handoff_and_an_unchanged_schedule(self):
         lines = [
-            "test bench ... bloom device=GPU api=Dx12 size=1280x720 saved=1843200 first=1",
+            "test bench ... bloom device=GPU api=Dx12 size=1280x720 saved=1843200 first=1 fxaa=false",
             "bloom check=0 max_delta=0 bytes=1843200",
         ]
         for frame in range(150):
@@ -115,7 +141,13 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(group["metrics"]["bloom"]["reference_us"]["p50"], 2)
         self.assertEqual(group["processes"][0]["reused_bytes"], 1843200)
         self.assertEqual(group["processes"][0]["automatic_first"], 60)
+        hdr = log.replace("fxaa=false", "fxaa=true").replace("1843200", "7372800")
+        fxaa = rdg_compare.parse("fxaa", hdr)
+        self.assertEqual(fxaa.mode, "fxaa-handoff")
+        self.assertEqual(fxaa.reused_bytes, 7372800)
+        self.assertEqual(len(rdg_compare.summarize([run, fxaa])["groups"]), 2)
         for before, after in [
+            ("fxaa=false", "fxaa=true"),
             ("first=1", "first=0"),
             ("max_delta=0", "max_delta=1"),
             ("saved=1843200", "saved=18432"),

@@ -115,7 +115,8 @@ pub(super) fn motion_requested() -> bool {
 pub(crate) async fn device(
     adapter: &w::Adapter,
     standard: w::DeviceDescriptor<'_>,
-) -> Result<(w::Device, w::Queue), String> {
+    compute: bool,
+) -> Result<crate::rdg::DeviceQueues, String> {
     let mode = backend();
     if matches!(mode, Backend::Auto | Backend::Query)
         || (mode == Backend::Default && auto_query(&adapter.get_info()))
@@ -129,7 +130,7 @@ pub(crate) async fn device(
             {
                 request_gi_limits(&mut desc.required_limits, &adapter.limits());
             }
-            match super::upscaler::request_device(adapter, &desc).await {
+            match super::upscaler::request_device(adapter, &desc, compute).await {
                 Ok(pair) => {
                     #[cfg(not(target_family = "wasm"))]
                     if let Err(e) = native::verify(&pair.0, &pair.1) {
@@ -157,7 +158,7 @@ pub(crate) async fn device(
             return Err("Ray Query is not supported by the selected adapter".into());
         }
     }
-    super::upscaler::request_device(adapter, &standard)
+    super::upscaler::request_device(adapter, &standard, compute)
         .await
         .map_err(|e| format!("GPU device creation failed: {e}"))
 }

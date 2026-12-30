@@ -3,7 +3,7 @@ use super::*;
 #[ignore = "requires a native graphics adapter"]
 fn rdg_heap_cross_format_alias_split_and_readback() -> Result<(), Box<dyn std::error::Error>> {
     let renderer = crate::rdg::tests::renderer()?;
-    let (device, queue) = (&renderer.device, &renderer.queue);
+    let device = &renderer.device;
     let mut graph = FrameGraph::default();
     let mut ops = Vec::new();
     const STRIDE: u64 = 256 * 128 * 8;
@@ -63,34 +63,12 @@ fn rdg_heap_cross_format_alias_split_and_readback() -> Result<(), Box<dyn std::e
     assert!(HeapArena::new(device, &graph, Some(1)).is_err());
     let mut readbacks = vec![];
     for round in 0..3 {
-        let mut heap = HeapArena::new(device, &graph, None)?;
-        let report = heap.report();
-        println!(
-            "placed {:?}: {} -> {} bytes, {} aliases, {} split",
-            device.adapter_info().backend,
-            report.unaliased_bytes,
-            report.heap_bytes,
-            report.switches.len(),
-            report.switches.iter().filter(|s| s.split()).count()
-        );
-        if cfg!(target_arch = "x86_64")
-            && matches!(
-                device.adapter_info().backend,
-                wgpu::Backend::Vulkan | wgpu::Backend::Dx12
-            )
-        {
-            assert_eq!(report.switches.len(), 2, "{report:?}");
-            assert_eq!(report.switches.iter().filter(|s| s.split()).count(), 1);
-            assert!(report.heap_bytes < report.unaliased_bytes);
-            assert_eq!(report.total_bytes, report.heap_bytes);
-        }
         let read = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: 3 * STRIDE + 4,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        heap.import_buffer(output, &read)?;
         let colors = [wgpu::Color::RED, wgpu::Color::GREEN, wgpu::Color::BLUE];
         let commands = ops
             .iter()
@@ -104,15 +82,58 @@ fn rdg_heap_cross_format_alias_split_and_readback() -> Result<(), Box<dyn std::e
                 }
             })
             .collect::<Vec<_>>();
-        let (submission, report) = crate::rdg::capture(|| heap.submit_images(queue, &commands));
-        submission?;
-        assert!(report.events.iter().any(|e| e["type"] == "heap"));
+        let imports = [ImageInput::Buffer(output, &read)];
+        if round == 0 {
+            for args in [&[][..], &[imports[0], imports[0]]] {
+                let (result, rejected) = crate::rdg::capture(|| {
+                    renderer.submit_image_graph(&graph, args, &commands, None)
+                });
+                assert!(result.is_err());
+                assert!(!rejected.events.iter().any(|e| e["type"] == "heap"));
+            }
+            assert!(
+                renderer
+                    .submit_image_graph(&graph, &imports, &commands[1..], None)
+                    .is_err()
+            );
+        }
+        let (submission, trace) =
+            crate::rdg::capture(|| renderer.submit_image_graph(&graph, &imports, &commands, None));
+        let (_, report) = submission?;
+        println!(
+            "placed {:?}: {} -> {} bytes, {} aliases, {} split",
+            device.adapter_info().backend,
+            report.unaliased_bytes,
+            report.heap_bytes,
+            report.switches.len(),
+            report.switches.iter().filter(|s| s.split()).count()
+        );
+        if crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native
+            && cfg!(target_arch = "x86_64")
+            && matches!(
+                device.adapter_info().backend,
+                wgpu::Backend::Vulkan | wgpu::Backend::Dx12
+            )
+        {
+            assert_eq!(report.switches.len(), 2, "{report:?}");
+            assert_eq!(report.switches.iter().filter(|s| s.split()).count(), 1);
+            assert!(report.heap_bytes < report.unaliased_bytes);
+            assert_eq!(report.total_bytes, report.heap_bytes);
+        }
+        assert!(trace.issues.is_empty(), "{:?}", trace.issues);
+        assert!(
+            trace
+                .graphs
+                .iter()
+                .any(|(name, p)| name == "frame submissions" && p.passes.len() == commands.len())
+        );
+        assert!(trace.events.iter().any(|e| e["type"] == "heap"));
         if round == 0
             && let Some(dir) = std::env::var_os("XRACK_RDG_CAPTURE_DIR")
         {
             std::fs::write(
                 std::path::PathBuf::from(dir).join("heap.html"),
-                report.html(),
+                trace.html(),
             )?;
         }
         readbacks.push(read);

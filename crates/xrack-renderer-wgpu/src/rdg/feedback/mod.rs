@@ -4,6 +4,7 @@
 use super::*;
 use crate::viewport_gpu_timing::QueryPages;
 use std::sync::mpsc;
+mod profile;
 #[cfg(test)]
 mod tests;
 
@@ -107,10 +108,12 @@ pub struct TimedArena {
     period: f32,
     rows: Vec<Row>,
     history: Option<Vec<u64>>,
+    profile: Option<profile::Profile>,
     prior: Option<(Plan, u64)>,
     stable: bool,
     warm: bool,
     measurements: [Option<u64>; 2],
+    upper: [Option<u64>; 2],
     reverted: bool,
 }
 
@@ -123,10 +126,15 @@ impl TimedArena {
     ) -> Result<Self, String> {
         let mut graph = graph.clone();
         // A verified producer is sufficient even before the first timing sample.
-        if crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native {
-            graph.apply_row_plan()?;
-        }
+        let optimize = crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native;
+        let _forwarded = if optimize { graph.apply_row_plan()? } else { 0 };
         let mut arena_plan = graph.compile(false)?;
+        #[cfg(xrg_live)]
+        if _forwarded != 0
+            && graph.fuse_filters(&arena_plan, u64::from(FusionCost::budget_for(device)))? != 0
+        {
+            arena_plan = graph.compile(false)?;
+        }
         let limit = limit.unwrap_or(arena_plan.allocated_bytes);
         if arena_plan.allocated_bytes > limit {
             arena_plan = graph.compile_packed(false, Some(limit))?;
@@ -154,10 +162,12 @@ impl TimedArena {
             invalid: 0,
             rows: Vec::new(),
             history: None,
+            profile: None,
             prior: None,
             stable: !supported,
             warm: true,
             measurements: [None; 2],
+            upper: [None; 2],
             reverted: false,
         })
     }
@@ -236,6 +246,15 @@ impl TimedArena {
         if self.device != lane.device {
             return Err("compute lane belongs to another device".into());
         }
+        // A fused dispatch keeps the last declaration's pass ID and
+        // bindings. Reusing the old WGSL would silently omit its prefix.
+        for spec in programs {
+            if let Some(kernel) = self.graph.tasks.get(spec.pass).and_then(Task::kernel)
+                && kernel != (spec.wgsl, spec.groups)
+            {
+                return Err("producer does not match compiled kernel".into());
+            }
+        }
         let parallel = if lane.independent() && staging_limit != 0 {
             let plan = self
                 .schedule(true)
@@ -282,6 +301,11 @@ impl TimedArena {
     pub fn medians_ns(&self) -> [Option<u64>; 2] {
         self.measurements
     }
+    /// Second largest GPU span in each five-sample window, before and after
+    /// rescheduling. Absent if no complete comparison was possible.
+    pub fn upper_ns(&self) -> [Option<u64>; 2] {
+        self.upper
+    }
     /// A separate queue-capable backend can request a plan with explicit waits.
     /// The wgpu encoder below always executes on a single queue.
     pub fn schedule(&self, parallel: bool) -> Result<Plan, String> {
@@ -300,6 +324,10 @@ impl TimedArena {
         }
     }
     fn restore(&mut self) -> Result<(), String> {
+        if let Some(old) = self.cancel_replay() {
+            self.arena.replace_plan(&self.graph, old)?;
+            self.reverted = true;
+        }
         if let Some((old, _)) = self.prior.take() {
             self.arena.replace_plan(&self.graph, old)?;
             self.reverted = true;
@@ -310,12 +338,31 @@ impl TimedArena {
     }
 
     fn evaluate(&mut self) -> Result<(), String> {
-        let span = median(std::array::from_fn(|i| self.rows[i].span));
+        let mut spans: [u64; WINDOW] = std::array::from_fn(|i| self.rows[i].span);
+        spans.sort_unstable();
+        let span = spans[WINDOW / 2];
+        let upper = spans[WINDOW - 2];
+        if self.validate_replay(span, upper)? {
+            self.rows.clear();
+            return Ok(());
+        }
+        self.upper[usize::from(self.prior.is_some())] = Some(upper);
         if let Some((_, base)) = &self.prior {
             self.measurements[1] = Some(span);
-            if span > *base + 2000.max(*base / 20)
-                && self.rows.iter().filter(|r| r.span > *base).count() >= 4
-            {
+            let losses = spans.iter().filter(|&&ns| ns > *base).count();
+            let reject = reject_regression(
+                *base,
+                span,
+                self.upper[0].ok_or("missing baseline GPU window")?,
+                upper,
+                losses as u32,
+                true,
+            );
+            event(|| {
+                serde_json::json!({"type":"schedule_decision","median_ns":self.measurements,
+                "upper_ns":self.upper,"losses":losses,"reverted":reject})
+            });
+            if reject {
                 self.restore()?;
             } else {
                 self.prior = None;
@@ -350,6 +397,7 @@ impl TimedArena {
         self.rows.clear();
         if self.stable {
             self.queries = None;
+            self.save_schedule();
         }
         Ok(())
     }
@@ -403,7 +451,7 @@ impl TimedArena {
             &mut wgpu::CommandEncoder,
         ) -> Result<(), String>,
     ) -> Result<(), String> {
-        if self.stable {
+        if self.stable || !self.load_schedule() {
             return self.arena.encode(encoder, record);
         }
         self.poll()?;

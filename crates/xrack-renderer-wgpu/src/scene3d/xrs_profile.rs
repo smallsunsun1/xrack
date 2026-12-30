@@ -18,7 +18,7 @@ fn record(id: u64, [choice, ns, shape, frame]: [u64; 4], [a, b, c]: [u64; 3]) ->
     row
 }
 
-fn hash(value: impl Hash) -> u64 {
+pub(crate) fn hash(value: impl Hash) -> u64 {
     let mut h = DefaultHasher::new();
     value.hash(&mut h);
     h.finish()
@@ -42,15 +42,19 @@ fn read(path: &std::path::Path) -> Vec<Record> {
     data
 }
 
-fn save(path: &std::path::Path, record: Record) -> io::Result<()> {
+fn update(data: &mut Vec<Record>, batch: &[Record]) {
+    data.retain(|old| !batch.iter().any(|new| old[0] == new[0]));
+    data.truncate(LIMIT - batch.len());
+    data.splice(..0, batch.iter().copied());
+}
+
+fn save(path: &std::path::Path, batch: &[Record]) -> io::Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::other("no profile directory"))?;
     std::fs::create_dir_all(dir)?;
     let mut data = read(path);
-    data.retain(|v| v[0] != record[0]);
-    data.insert(0, record);
-    data.truncate(LIMIT);
+    update(&mut data, batch);
     let mut file = tempfile::NamedTempFile::new_in(dir)?;
     serde_json::to_writer(file.as_file_mut(), &data)?;
     file.persist(path)?;
@@ -90,7 +94,7 @@ enum Store {
     Disk(PathBuf),
     Session(u64),
 }
-pub(super) struct Cache {
+pub(crate) struct Cache {
     target: Store,
     loaded: Option<mpsc::Receiver<Vec<Record>>>,
     records: Vec<Record>,
@@ -126,7 +130,7 @@ impl Cache {
         let limits = device.limits();
         // Increment revision when codegen or the measurement policy changes.
         hash((
-            "xrs-profile-v3",
+            "xrs-profile-v4",
             env!("CARGO_PKG_VERSION"),
             info.name,
             info.vendor,
@@ -205,23 +209,76 @@ impl Cache {
     }
 
     pub fn store_race(&mut self, key: impl Hash, data: [u64; 4], medians: [u64; 3]) {
-        let row = record(hash(key), data, medians);
+        self.store_batch(vec![record(hash(key), data, medians)]);
+    }
+
+    // A schedule is an atomic group of standard cache rows. One missing
+    // row, invalid duration or mixed generation invalidates the entire hint.
+    pub fn store_schedule(&mut self, key: u64, order: u64, median: u64, upper: u64, times: &[u64]) {
+        if times.is_empty()
+            || times.len() > (LIMIT - 1) * 6
+            || !(1..=1_000_000_000).contains(&median)
+            || !(median..=1_000_000_000).contains(&upper)
+            || times.iter().any(|t| !(1..=1_000_000_000).contains(t))
+        {
+            return;
+        }
+        let digest = hash((order, median, upper, times));
+        let mut rows = vec![record(
+            hash((key, 0usize)),
+            [order, median, digest, upper],
+            [0; 3],
+        )];
+        for (i, block) in times.chunks(6).enumerate() {
+            let mut ns = [0; 6];
+            ns[..block.len()].copy_from_slice(block);
+            rows.push(record(
+                hash((key, i + 1)),
+                [digest, ns[0], ns[1], ns[2]],
+                [ns[3], ns[4], ns[5]],
+            ));
+        }
+        self.store_batch(rows);
+    }
+
+    pub fn lookup_schedule(&self, key: u64, len: usize) -> Option<(u64, u64, u64, Vec<u64>)> {
+        if len == 0 || len > (LIMIT - 1) * 6 {
+            return None;
+        }
+        let ([order, median, digest, upper], _) = self.lookup_race((key, 0usize))?;
+        if upper < median {
+            return None;
+        }
+        let mut times = Vec::with_capacity(len);
+        for i in 1..=len.div_ceil(6) {
+            let ([id, a, b, c], [d, e, f]) = self.lookup_race((key, i))?;
+            if id != digest {
+                return None;
+            }
+            times.extend([a, b, c, d, e, f].into_iter().take(len - times.len()));
+        }
+        (times.iter().all(|t| (1..=1_000_000_000).contains(t))
+            && digest == hash((order, median, upper, times.as_slice())))
+        .then_some((order, median, upper, times))
+    }
+
+    fn store_batch(&mut self, batch: Vec<Record>) {
         let dest = match &self.target {
             Store::Session(scope) => {
                 SESSION.with_borrow_mut(|rows| {
-                    rows.retain(|(s, r)| s != scope || r[0] != row[0]);
-                    rows.truncate(63);
-                    rows.push_front((*scope, row));
+                    rows.retain(|(s, r)| s != scope || !batch.iter().any(|v| v[0] == r[0]));
+                    rows.truncate(LIMIT - batch.len());
+                    for row in batch.into_iter().rev() {
+                        rows.push_front((*scope, row));
+                    }
                 });
                 return;
             }
             Store::Disk(dest) => dest.clone(),
         };
-        self.records.retain(|r| r[0] != row[0]);
-        self.records.insert(0, row);
-        self.records.truncate(LIMIT);
+        update(&mut self.records, &batch);
         let _ = submit(move || {
-            if let Err(error) = save(&dest, row) {
+            if let Err(error) = save(&dest, &batch) {
                 tracing::warn!(%error,"cannot save XRS profile");
             }
         });
@@ -229,13 +286,47 @@ impl Cache {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-pub(super) fn drain() {
+pub(crate) fn drain() {
     let (send, recv) = mpsc::channel();
     let submitted = submit(move || {
         let _ = send.send(());
     });
     assert!(submitted.is_some(), "profile I/O worker unavailable");
     assert_eq!(recv.recv_timeout(std::time::Duration::from_secs(5)), Ok(()));
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn rdg_schedule_rows_commit_together_and_reject_incomplete_histories() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.json");
+    let mut cache = Cache::load(path.clone()).unwrap();
+    drain();
+    assert!(cache.ready());
+    let durations: Vec<_> = (1..=81).map(|i| i * 1000).collect();
+    cache.store_schedule(7, 11, 40_000, 42_000, &durations);
+    let expected = Some((11, 40_000, 42_000, durations.clone()));
+    assert_eq!(cache.lookup_schedule(7, 81), expected);
+    assert!(cache.lookup_schedule(8, 81).is_none());
+    assert!(cache.lookup_schedule(7, 79).is_none());
+    drain();
+    let mut loaded = Cache::load(path.clone()).unwrap();
+    drain();
+    assert!(loaded.ready());
+    assert_eq!(loaded.lookup_schedule(7, 81), expected);
+    loaded.records.pop();
+    assert!(loaded.lookup_schedule(7, 81).is_none());
+    let previous = cache.records[1];
+    cache.store_schedule(7, 12, 40_000, 42_000, &durations);
+    cache.records[1] = previous;
+    assert!(cache.lookup_schedule(7, 81).is_none());
+    cache.store_schedule(7, 12, 40_000, 42_000, &[1; 6 * (LIMIT - 1)]);
+    cache.store_schedule(7, 13, 40_000, 42_000, &[1; 6 * LIMIT]);
+    cache.store_schedule(7, 14, 40_000, 42_000, &[1, 0]);
+    assert_eq!(cache.records.len(), LIMIT);
+    drain();
+    assert_eq!(read(&path), cache.records);
+    assert_eq!(cache.lookup_schedule(7, 6 * (LIMIT - 1)).unwrap().0, 12);
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

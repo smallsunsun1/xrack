@@ -178,6 +178,7 @@ impl Plan {
             })
             .collect();
         json!({"path":path(self,timeline),"peak_live_bytes":peak,"slots":slots,"aliases":self.passes.iter().flat_map(|p|&p.barriers).filter(|t|t.alias.is_some()).count(),
+            "recording_groups":(!self.passes.iter().any(|p|p.on_compute)).then(|| batch::groups(self)),
             "waits":self.passes.iter().map(|p|p.waits.len()).sum::<usize>(),
             "transitions":self.passes.iter().map(|p|p.barriers.len()).sum::<usize>()})
     }

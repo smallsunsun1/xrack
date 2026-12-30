@@ -552,9 +552,13 @@ impl Controller {
             entry.deferred = entry.deferred.saturating_add(1);
             // A continuously changing projection may never build reusable
             // history. Back off instead of timing every frame indefinitely.
-            if retry && entry.race.invalid_sample() == Outcome::Backoff {
+            if retry {
+                // The missing second arm may rewind a half-pair. Ask
+                // the race for its next arm again before issuing a ticket.
                 entry.requested = None;
-                return;
+                if entry.race.invalid_sample() == Outcome::Backoff {
+                    return;
+                }
             }
         }
         if retry {
@@ -584,14 +588,44 @@ fn specialization_history_retries_once_then_yields_to_other_families() {
     service.enqueue(17);
     service.enqueue(23);
     let warm = Decision::new(Some(17), 1, Some(0));
+    let mut race = Race::new(3, 1);
+    for _ in 0..3 {
+        assert_eq!(
+            race.accept(Sample {
+                kernel: 125,
+                frame: 500,
+                shape: 7
+            }),
+            Outcome::Sampling
+        );
+    }
+    service.entries.push_front(Box::new(Entry {
+        key: 17,
+        family: "history",
+        whole: false,
+        size: [64, 64],
+        labels: ["incremental", "full", ""],
+        requested: race.next(),
+        race,
+        meter: Meter::default(),
+        serial: 0,
+        waiting: None,
+        stable: None,
+        restored: false,
+        warming: false,
+        deferred: 0,
+    }));
     service.start_frame(false);
     service.prime_history(warm);
     assert_eq!(service.active, None);
+    assert_eq!(service.entries[0].requested, Some(0));
     service.start_frame(true);
     assert_eq!(service.active, None);
     service.start_frame(false);
     assert_eq!(service.active, Some(17));
     service.prime_history(warm);
+    assert!(service.entries[0].requested.is_none());
+    assert_eq!(service.entries[0].race.next(), Some(1));
     service.start_frame(false);
     assert_eq!(service.active, Some(23));
     service.start_frame(false);

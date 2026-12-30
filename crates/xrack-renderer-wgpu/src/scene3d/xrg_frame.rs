@@ -309,6 +309,7 @@ impl Controller {
     }
     fn begin_measurement(
         &mut self,
+        receiver_pending: bool,
         mut prepare_generic: impl FnMut() -> Result<bool, String>,
     ) -> Option<mpsc::SyncSender<Option<u64>>> {
         if self.shared {
@@ -344,7 +345,10 @@ impl Controller {
                 }
             }
             let proposal = if self.forward != 0 {
-                let p = family.propose(self.size, key, true)?;
+                let p = family
+                    .prepare_frame(self.size, key)
+                    .while_pending(|strategy| receiver_pending && strategy == Strategy::Original)
+                    .propose()?;
                 if self.forward & 1 != 0 && p.value == Strategy::Original && p.incumbent != p.value
                 {
                     match prepare_generic() {
@@ -362,7 +366,11 @@ impl Controller {
                     }
                 }
                 self.choice = p.value;
-                (!p.stable()).then_some(p)
+                // A blocked generic receiver draws the current incumbent.
+                // Other ready stages can compare that exact configuration.
+                // Joint keys include the receiver and change on a switch.
+                let waiting = receiver_pending && !p.sampling() && p.value == p.incumbent;
+                (!p.stable() && !waiting).then_some(p)
             } else {
                 None
             };
@@ -458,7 +466,11 @@ impl super::SceneRenderer {
         device: &wgpu::Device,
     ) -> Option<mpsc::SyncSender<Option<u64>>> {
         let controller = self.frame_controller.as_mut()?;
-        controller.begin_measurement(|| {
+        let pending = self
+            .scene
+            .as_ref()
+            .is_some_and(|s| s.pipelines.receiver_pending());
+        controller.begin_measurement(pending, || {
             self.scene
                 .as_mut()
                 .map_or(Ok(true), |s| s.pipelines.prepare_receiver_trials(device))

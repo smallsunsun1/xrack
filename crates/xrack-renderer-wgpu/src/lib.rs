@@ -448,6 +448,7 @@ pub struct Renderer {
     pub adapter: wgpu::Adapter,
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
+    compute: rdg::ComputeLane,
     backend: wgpu::Backend,
     canvas: Canvas<WGPURenderer>,
     canvas_font_context: Rc<()>,
@@ -516,6 +517,7 @@ pub struct Renderer {
     allow_offscreen_alias: bool,
     offscreen_alias: Option<OffscreenFrame>,
     queue_underlay: Option<wgpu::Texture>,
+    submissions: rdg::Submissions,
     offscreen_submission: Option<wgpu::SubmissionIndex>,
     geometry_row: Option<xrack_runtime::RowKey>,
     effect_mount: Option<xrack_runtime::RowKey>,
@@ -576,6 +578,7 @@ pub struct RenderDevice {
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    compute: rdg::ComputeLane,
     system_fonts: Arc<OnceLock<text::SystemFonts>>,
 }
 
@@ -600,26 +603,33 @@ impl RenderDevice {
         surface: Option<&wgpu::Surface<'_>>,
         selection: GpuSelection,
     ) -> Result<Self, String> {
-        Self::request_graph_device(instance, surface, selection, false)
-            .await
-            .map(|v| v.0)
+        let compute =
+            rdg::adaptive() && std::env::var_os("XRACK_RDG_ASYNC").is_none_or(|v| v != "0");
+        Self::request_graph_device(instance, surface, selection, compute).await
     }
-    /// Explicitly negotiate a second same-family Vulkan queue for independent
-    /// producers. A single-queue device returns a serial producer lane.
+
+    /// The negotiated compute lane shares all requested graphics features.
+    /// Unsupported devices run managed kernels on the graphics queue.
+    pub fn compute_lane(&self) -> &rdg::ComputeLane {
+        &self.compute
+    }
+
+    /// Explicitly request compute even when automatic scheduling is disabled.
     pub async fn request_with_compute(
         instance: wgpu::Instance,
         surface: Option<&wgpu::Surface<'_>>,
     ) -> Result<(Self, rdg::ComputeLane), String> {
-        let (gpu, lane) =
+        let gpu =
             Self::request_graph_device(instance, surface, GpuSelection::from_env()?, true).await?;
-        Ok((gpu, lane.ok_or("missing compute lane")?))
+        let lane = gpu.compute.clone();
+        Ok((gpu, lane))
     }
     async fn request_graph_device(
         instance: wgpu::Instance,
         surface: Option<&wgpu::Surface<'_>>,
         selection: GpuSelection,
         allow: bool,
-    ) -> Result<(Self, Option<rdg::ComputeLane>), String> {
+    ) -> Result<Self, String> {
         let adapter = selection.select(&instance, surface).await?;
         let supported_limits = adapter.limits();
         let browser_gl = cfg!(all(target_arch = "wasm32", target_os = "unknown"))
@@ -743,7 +753,7 @@ impl RenderDevice {
             required_limits,
             ..Default::default()
         };
-        let (device, queue, lane) = rdg::request(&adapter, standard, allow).await?;
+        let (device, queue, compute) = scene3d::ray::device(&adapter, standard, allow).await?;
         selection.validate_device(&device, &queue)?;
         if std::env::var_os("XRACK_GPU_CAPABILITIES").is_some_and(|value| value == "1") {
             eprintln!(
@@ -758,18 +768,16 @@ impl RenderDevice {
             // Queue initialization is pending. Start it while the first frame is recorded.
             queue.submit([]);
         }
-        Ok((
-            Self {
-                instance,
-                adapter,
-                #[cfg(not(target_arch = "wasm32"))]
-                programs: compilation::cache(&device),
-                device,
-                queue,
-                system_fonts: Arc::new(OnceLock::new()),
-            },
-            lane,
-        ))
+        Ok(Self {
+            instance,
+            adapter,
+            #[cfg(not(target_arch = "wasm32"))]
+            programs: compilation::cache(&device),
+            device,
+            queue,
+            compute,
+            system_fonts: Arc::new(OnceLock::new()),
+        })
     }
 
     pub fn supports_surface(&self, surface: &wgpu::Surface<'_>) -> bool {
@@ -929,6 +937,7 @@ impl Renderer {
             adapter,
             device,
             queue,
+            compute,
             system_fonts,
             #[cfg(not(target_arch = "wasm32"))]
             programs,
@@ -981,6 +990,7 @@ impl Renderer {
             adapter,
             device,
             queue,
+            compute,
             backend,
             #[cfg(not(target_arch = "wasm32"))]
             compilation,
@@ -1050,6 +1060,7 @@ impl Renderer {
             allow_offscreen_alias: false,
             offscreen_alias: None,
             queue_underlay: None,
+            submissions: Default::default(),
             offscreen_submission: None,
             geometry_row: None,
             effect_mount: None,
@@ -1376,10 +1387,10 @@ impl Renderer {
             frame_threads::on_render_worker();
             let started = std::time::Instant::now();
             let before = PipelineActivity::current();
-            let submit = |batch: render_graph::Submission| {
+            let submit = |batch: render_graph::Submission, prepared: rdg::PreparedSubmission| {
                 let (ending, token) = tail();
                 if batch.mask() != 0 || ending.iter().any(Option::is_some) {
-                    let order = rdg::submission_order_for(batch.mask());
+                    let order = prepared.order(batch.mask());
                     batch.submit_planned_with_tail(&queue, order, ending);
                 }
                 token
@@ -1390,6 +1401,7 @@ impl Renderer {
                 let buffer = transfer.map(|t| t.encode(&device, &queue));
                 submit(
                     render_graph::Submission::default().set(render_graph::Stage::Transfer, buffer),
+                    rdg::PreparedSubmission::default(),
                 )
             };
             complete(
@@ -2646,7 +2658,35 @@ impl Renderer {
         let rounded = self.rectangle_batches.take_rounded_commands();
         let opacity = self.take_opacity_atlas_commands();
         let commands = self.finish_scene_encoder();
-        let image_coverage = self.images.encode_coverage(&self.device, &self.queue);
+        let coverage = self.images.prepare_coverage();
+        let target = target.into();
+        let prepared = self.submissions.prepare(
+            &[
+                (Stage::Rounded, rounded.is_some()),
+                (Stage::OpacitySource, opacity[0].is_some()),
+                (Stage::Opacity, opacity[1].is_some()),
+                (Stage::Scene, commands.is_some()),
+                (Stage::Coverage, coverage.is_some()),
+                (Stage::Canvas, true),
+                (Stage::Transfer, transfer.is_some()),
+                (Stage::Readback, readback.is_some()),
+            ],
+            rdg::Attachments {
+                canvas: Some(rdg::Kind::Attachment {
+                    size: [target.width, target.height],
+                    format: target.format,
+                    samples: target.view.texture().sample_count(),
+                }),
+                coverage: coverage.as_ref().map(|p| p.atlas()),
+                ..Default::default()
+            },
+            false,
+        );
+        #[cfg(not(target_family = "wasm"))]
+        let recording =
+            coverage.map(|p| rdg::start_coverage(p, &self.device, &self.queue, true, &prepared));
+        #[cfg(target_family = "wasm")]
+        let image_coverage = coverage.map(|p| p.encode(&self.device, &self.queue));
         // Rounded tiles feed the opacity atlas, and both feed the canvas.
         // The window can read the backing image only after the canvas writes it.
         if transfer.is_some() {
@@ -2654,6 +2694,8 @@ impl Renderer {
         }
         let before = self.subtree_geometry_stats();
         let canvas = self.canvas.flush_to_output(target);
+        #[cfg(not(target_family = "wasm"))]
+        let image_coverage = recording.map(|p| p.finish());
         let after = self.subtree_geometry_stats();
         let bytes = after.geometry_bytes.saturating_sub(before.geometry_bytes)
             + after
@@ -2689,7 +2731,8 @@ impl Renderer {
         if let Some(controller) = self.scene3d.frame_controller.as_mut() {
             controller.submission(batch.mask(), false);
         }
-        self.offscreen_submission = Some(rdg::submit(batch, &self.queue));
+        let order = prepared.order(batch.mask());
+        self.offscreen_submission = Some(batch.submit_planned(&self.queue, order));
     }
 
     fn paint(

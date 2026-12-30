@@ -23,6 +23,11 @@ pub struct Bindings<'a> {
     task: &'a Task,
 }
 impl<'a> Bindings<'a> {
+    /// The actual registered compute program for this scheduled pass.
+    /// A fused pass keeps its tail's ID but has a different shader.
+    pub fn kernel(&self) -> Option<(&'a str, [u32; 3])> {
+        self.task.kernel()
+    }
     pub fn buffer(&self, id: Resource) -> Result<&'a wgpu::Buffer, String> {
         self.check(id)?;
         if self.arena.desc[id.0].sized_binding {
@@ -112,6 +117,22 @@ pub(super) fn texture_use(a: Access) -> (T, TS) {
         _ => (T::TEXTURE_BINDING, TS::RESOURCE),
     }
 }
+impl Plan {
+    pub(super) fn check_frame_input(&self, id: Resource) -> Result<(), String> {
+        if self.lifetime(id).is_none_or(|r| {
+            !r.imported || !matches!(r.kind, Kind::Image { .. } | Kind::Attachment { .. })
+        }) || self
+            .passes
+            .iter()
+            .flat_map(|p| &p.uses)
+            .any(|u| u.resource == id && u.access.writes())
+        {
+            return Err("offscreen frames require a live, read-only image import".into());
+        }
+        Ok(())
+    }
+}
+
 impl Arena {
     pub fn new(device: &wgpu::Device, graph: &FrameGraph) -> Result<Self, String> {
         let plan = graph.compile(false)?;

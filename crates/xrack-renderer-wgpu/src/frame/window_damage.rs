@@ -2539,6 +2539,11 @@ pub(crate) struct WindowTransfer {
 
 #[cfg(not(target_family = "wasm"))]
 impl WindowTransfer {
+    pub(crate) fn output(&self) -> Option<&wgpu::Texture> {
+        // Patch copies and solid fills modify the backing image inside
+        // the packet. Keep that work opaque until split into typed passes.
+        (self.patches.is_empty() && self.updates.is_empty()).then_some(&self.target)
+    }
     pub(crate) fn encode(self, device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::CommandBuffer {
         self.resources
             .lock()

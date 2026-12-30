@@ -1,6 +1,7 @@
 //! Resource versions for opaque lighting. Reflection builds the read set
 //! and the bind group from the same entry point. The compiled plan owns the
 //! pass order and transient slots, including reuse after denoising.
+use super::super::display_graph::{Display, Placement};
 use super::*;
 use crate::rdg::{FrameGraph, Kind, Plan, Resource, ShaderInterface};
 use std::collections::VecDeque;
@@ -29,13 +30,17 @@ struct Draw {
 }
 pub(super) struct Layout {
     key: Key,
-    graph: FrameGraph,
-    output: Resource,
+    forward: Option<Resource>,
+    request: Option<Display>,
+    highlights: Option<super::super::bloom::HighlightPlans>,
     plan: Plan,
     draws: Vec<Draw>,
+    lighting_slots: usize,
+    display: Option<Placement>,
 }
 struct Builder<'a> {
     graph: FrameGraph,
+    start: usize,
     interface: &'a ShaderInterface,
     imports: [Option<Resource>; 12],
     passes: Vec<(&'static str, Vec<(u32, Resource)>, Vec<Resource>)>,
@@ -69,7 +74,7 @@ impl Builder<'_> {
             &colors,
             false,
         )?;
-        assert_eq!(index, self.passes.len());
+        assert_eq!(index, self.start + self.passes.len());
         self.passes.push((entry, reads, targets.to_vec()));
         Ok(())
     }
@@ -89,8 +94,15 @@ fn trace(g: &mut FrameGraph, size: [u32; 2], name: &str) -> [Resource; 2] {
 }
 
 impl Layout {
-    fn build(key: Key, interface: &ShaderInterface) -> Result<Self, String> {
-        let mut graph = FrameGraph::default();
+    fn build(
+        key: Key,
+        interface: &ShaderInterface,
+        display: Option<Display>,
+        prefix: Option<&super::forward::Producers>,
+    ) -> Result<Self, String> {
+        let mut graph = prefix.map(|p| p.graph.clone()).unwrap_or_default();
+        let start = prefix.map_or(0, |p| p.plan.passes.len());
+        let forward = prefix.and_then(|p| p.attachments);
         let size = key.size;
         let samples = key.samples.get();
         let mut imports = [None; 12];
@@ -106,11 +118,17 @@ impl Layout {
             format,
             samples,
         };
-        imports[1] = Some(graph.resource("opaque radiance", image(HDR_FORMAT, 1), true));
-        imports[2] = Some(graph.resource("opaque depth", image(key.depth, samples), true));
-        let formats = surface_formats(samples > 1, key.layout);
-        for (i, name) in ["surface", "factors", "probe"].into_iter().enumerate() {
-            imports[i + 3] = Some(graph.resource(name, image(formats[i + 1], samples), true));
+        if let Some(attachments) = forward {
+            for (slot, id) in imports[1..=5].iter_mut().zip(attachments) {
+                *slot = Some(id);
+            }
+        } else {
+            imports[1] = Some(graph.resource("opaque radiance", image(HDR_FORMAT, 1), true));
+            imports[2] = Some(graph.resource("opaque depth", image(key.depth, samples), true));
+            let formats = surface_formats(samples > 1, key.layout);
+            for (i, name) in ["surface", "factors", "probe"].into_iter().enumerate() {
+                imports[i + 3] = Some(graph.resource(name, image(formats[i + 1], samples), true));
+            }
         }
         if samples > 1 {
             imports[7] = Some(graph.resource(
@@ -122,6 +140,7 @@ impl Layout {
             ));
         }
         let mut b = Builder {
+            start,
             graph,
             interface,
             imports,
@@ -191,18 +210,33 @@ impl Layout {
                 .graph
                 .resource("lighting resolve", image(key.format, 1), true);
             b.graph
-                .resolve_color(b.passes.len() - 1, target, resolved)?;
+                .resolve_color(start + b.passes.len() - 1, target, resolved)?;
             resolved
         } else {
             target
         };
-        let plan = b.graph.compile(false)?;
+        // Declare all consumers while every attachment is still virtual.
+        let request = display;
+        let radiance = b.imports[1].ok_or("missing opaque radiance")?;
+        let targets = display
+            .filter(|d| d.pair.is_none())
+            .map(|d| d.append(&mut b.graph, output, radiance, key.size))
+            .transpose()?;
+        let mut plan = b.graph.compile(false)?;
         let mut draws = Vec::new();
-        for p in &plan.passes {
-            let (entry, reads, targets) = &b.passes[p.index];
+        let mut lighting_slots = 0;
+        for p in plan
+            .passes
+            .iter()
+            .filter(|p| (start..start + b.passes.len()).contains(&p.index))
+        {
+            let (entry, reads, targets) = &b.passes[p.index - start];
             let slot = |id| plan.lifetime(id).and_then(|r| r.slot);
             let inputs = reads.iter().map(|&(n, r)| (n, slot(r))).collect();
-            let outputs = targets.iter().filter_map(|&id| slot(id)).collect();
+            let outputs: Vec<_> = targets.iter().filter_map(|&id| slot(id)).collect();
+            for &index in &outputs {
+                lighting_slots = lighting_slots.max(index + 1);
+            }
             draws.push(Draw {
                 entry,
                 inputs,
@@ -212,10 +246,26 @@ impl Layout {
         if draws.last().is_none_or(|v| v.entry != key.composite) {
             return Err("missing composite".into());
         }
+        let display = targets
+            .map(|targets| targets.place(&plan, lighting_slots))
+            .transpose()?;
+        if let Some(layout) = &display {
+            plan.baseline_bytes = plan
+                .allocated_bytes
+                .checked_add(layout.saved)
+                .ok_or("display allocation overflow")?;
+        }
+        let highlights = request.and_then(|d| {
+            d.pair?
+                .prepare(key.size, d.retained, &b.graph, &plan, output)
+        });
         Ok(Self {
             key,
-            graph: b.graph,
-            output,
+            forward: forward.map(|ids| ids[0]),
+            display,
+            request,
+            lighting_slots,
+            highlights,
             plan,
             draws,
         })
@@ -224,19 +274,21 @@ impl Layout {
 
 #[derive(Default)]
 pub(super) struct Frames {
+    pub(super) forward: super::forward::Cache,
     plans: VecDeque<Layout>,
     textures: Vec<Option<Attachment>>,
-    single_bloom: bool,
+    display: Option<Display>,
     finished: Option<(usize, wgpu::TextureView)>,
 }
 
 /// Only the final consumer in the same view can take these private slots.
-/// Externally owned G-buffer inputs and the lit output are never borrowed.
+/// The renderer owns the opaque radiance view. External attachments and
+/// the lit output are never borrowed.
 pub(in crate::scene3d) struct Released<'a> {
-    pub graph: &'a FrameGraph,
-    pub plan: &'a Plan,
-    pub output: Resource,
+    pub highlights: Option<&'a super::super::bloom::HighlightPlans>,
     pub view: wgpu::TextureView,
+    pub radiance: Option<&'a wgpu::TextureView>,
+    pub display: Option<&'a Placement>,
     slots: &'a [Option<Attachment>],
 }
 
@@ -251,18 +303,20 @@ impl ScreenLighting {
         let (i, view) = self.frames.finished.take()?;
         let layout = &self.frames.plans[i];
         Some(Released {
-            graph: &layout.graph,
-            plan: &layout.plan,
-            output: layout.output,
+            highlights: layout.highlights.as_ref(),
+            radiance: self.radiance.as_ref().map(|a| &a.view),
+            display: layout.display.as_ref(),
             view,
             slots: &self.frames.textures,
         })
     }
-    pub(in crate::scene3d) fn begin_view(&mut self, single_bloom: bool) {
+    pub(in crate::scene3d) fn begin_view(&mut self, display: Option<Display>) {
         self.frames.finished = None;
+        self.frames.forward.clear();
         #[cfg(test)]
-        let single_bloom = single_bloom && !super::super::bloom::TEST_DISJOINT.get();
-        self.frames.single_bloom = single_bloom && crate::rdg::adaptive();
+        let display = display.filter(|_| !super::super::bloom::TEST_DISJOINT.get());
+        self.frames.display = display
+            .filter(|_| crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native);
     }
     pub(in crate::scene3d) fn clear_finished(&mut self) {
         self.frames.finished = None;
@@ -287,21 +341,52 @@ impl Frames {
         stats: &mut crate::rdg::PipelineCoverage,
     ) -> Result<(), String> {
         self.finished = None;
-        let index = if let Some(i) = self.plans.iter().position(|v| v.key == key) {
+        let display = self.display.filter(|desc| {
+            key.format == HDR_FORMAT
+                && (key.samples.get() == 1 || key.resolve)
+                && (desc.pair.is_none()
+                    || (d.limits().max_color_attachments >= 2
+                        && d.limits().max_color_attachment_bytes_per_sample >= 16))
+        });
+        let prefix = self.forward.current();
+        let forward = prefix.and_then(|p| p.attachments).map(|ids| ids[0]);
+        let hit = self
+            .plans
+            .iter()
+            .position(|v| v.key == key && v.request == display && v.forward == forward);
+        let index = if let Some(i) = hit {
             i
         } else {
-            let plan = Layout::build(key, &program.reflected)?;
+            let plan = Layout::build(key, &program.reflected, display, prefix)?;
             self.plans.truncate(15);
             self.plans.push_front(plan);
             0
         };
         let layout = &self.plans[index];
-        crate::rdg::observe("screen lighting", &layout.plan);
-        self.textures.resize_with(layout.plan.slots.len(), || None);
+        if let Some(variants) = &layout.highlights {
+            crate::rdg::event(
+                || serde_json::json!({"type":"highlight_plans","variants":variants.len(),"cached":hit.is_some()}),
+            );
+        }
+        let scope = match display {
+            Some(Display { pair: Some(_), .. }) => "screen lighting",
+            Some(Display { mask: 0, .. }) => "lighting and FXAA",
+            Some(_) => "lighting and Bloom",
+            None => "screen lighting",
+        };
+        crate::rdg::observe(scope, &layout.plan);
+        if let Some(placement) = &layout.display {
+            crate::rdg::event(|| {
+                serde_json::json!({"type":"display_plan","name":scope,
+                "cached":hit.is_some(),"bytes":placement.saved,"lighting_draws":layout.draws.len(),
+                "forward_passes":prefix.map_or(0, |p|p.plan.passes.len()),
+                "display_passes":layout.plan.passes.len() - layout.draws.len() - prefix.map_or(0,|p| p.plan.passes.len())})
+            });
+        }
+        self.textures.resize_with(layout.lighting_slots, || None);
         use wgpu::TextureUsages as T;
         let storage = cfg!(xrg_bindings)
-            && self.single_bloom
-            && key.format == HDR_FORMAT
+            && layout.display.is_some()
             && HDR_FORMAT
                 .guaranteed_format_features(d.features())
                 .allowed_usages
@@ -310,14 +395,8 @@ impl Frames {
             let Kind::Image { size, format, .. } = *kind else {
                 return Err("invalid lighting slot".into());
             };
-            // A single pyramid needs only the first released slot at each
-            // matching extent. Other lighting targets keep their normal usage.
             let mut usage = T::RENDER_ATTACHMENT | T::TEXTURE_BINDING;
-            if storage
-                && format == HDR_FORMAT
-                && !layout.plan.slots[..i].contains(kind)
-                && (1..=4).any(|level| key.size.map(|n| n.div_ceil(1 << level)) == size)
-            {
+            if storage && layout.display.as_ref().is_some_and(|v| v.storage(i)) {
                 usage |= T::STORAGE_BINDING;
             }
             if slot.as_ref().is_none_or(|existing| {

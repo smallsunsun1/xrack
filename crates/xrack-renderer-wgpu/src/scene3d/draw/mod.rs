@@ -471,8 +471,18 @@ impl SceneRenderer {
     ) -> Option<Rc<DisplayFrame>> {
         #[cfg(xrg_live)]
         trace_stages.mark("visibility");
-        self.screen_lighting
-            .begin_view(frame.plan.post.single_bloom());
+        let display = if frame.view.raster_size == ctx.size
+            && frame.source.sample().is_none()
+            && frame.plan.reconstruction.is_none()
+        {
+            frame
+                .plan
+                .post
+                .display_graph(ctx.format, frame.plan.retain_display)
+        } else {
+            None
+        };
+        self.screen_lighting.begin_view(display);
         let scene = self.scene.get_or_insert_with(|| {
             SceneGpu::new(
                 ctx.device,
@@ -676,6 +686,7 @@ impl SceneRenderer {
                 particles,
                 shadow_cameras: &mut self.shadow_cameras,
                 targets: &targets,
+                screen_lighting: &mut self.screen_lighting,
                 #[cfg(xrg_live)]
                 controller: self.frame_controller.as_deref_mut(),
                 #[cfg(xrg_live)]

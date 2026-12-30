@@ -81,9 +81,12 @@ impl TrianglePass<'_> {
         planner: Option<&mut render_world::Planner>,
         draws: Option<&MeshColorDraws<'_>>,
         schedule: Schedule<'_>,
-    ) -> render_world::Plan {
+    ) -> (
+        render_world::Plan,
+        Option<xrack_runtime::scene3d::forward_view::View>,
+    ) {
         let Some(planner) = planner else {
-            return render_world::Plan::default();
+            return (render_world::Plan::default(), None);
         };
         let geometry = planner.schedules_geometry(schedule.groups)
             && self.eligible
@@ -99,7 +102,7 @@ impl TrianglePass<'_> {
                     )
             });
 
-        let view = xrack_runtime::scene3d::forward_view::View {
+        let mut view = xrack_runtime::scene3d::forward_view::View {
             geometry,
             world: schedule.extensions,
             shadow: schedule.shadows,
@@ -111,7 +114,8 @@ impl TrianglePass<'_> {
             resolve: schedule.hdr,
             ..Default::default()
         };
-        planner.plan(schedule.lights.lights(), view)
+        let plan = planner.plan(schedule.lights.lights(), &mut view);
+        (plan, Some(view))
     }
 
     /// Early packets must not depend on the current scene's depth or extensions.

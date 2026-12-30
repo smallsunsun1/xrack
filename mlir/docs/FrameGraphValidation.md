@@ -2,7 +2,123 @@
 
 This is a coverage and measurement record for XRack. [Epic's RDG overview](https://dev.epicgames.com/documentation/en-us/unreal-engine/render-dependency-graph-in-unreal-engine) describes engine-wide dependency analysis, scheduling, allocation and inspection. The timings compare XRack configurations on one machine. The Unreal reference describes capabilities only.
 
-## Default desktop MLIR verification
+## Executable graph verification
+
+The Windows test host used an NVIDIA GeForce RTX 4080. The standard renderer suite passed 396 tests and skipped 73 tagged cases. Explicit selections after the sampling change passed 120 checks on Vulkan and 120 on DX12, including two background compiler tests in each environment. Render Feature passed 36 tests, XRG passed 39 and the precompiled renderer passed 29 targeted cases. Selections overlap.
+
+The [viewport comparison](../../crates/xrack-renderer-wgpu/src/scene3d/instances/indirect/tests/highlights.rs) alternates independent storage and planned reuse. Both Vulkan and DX12 reproduced all six RGBA8 images byte for byte while changing the trace resolution, target format, Bloom, display retention, AO and shadows. The fifth frame exercises 120 objects at 641 × 361.
+
+| Check | Result on both APIs |
+| --- | --- |
+| Forward through display | The 20 logical passes include AO depth, evaluation, filtering, shadows, light clusters, the opaque draw, SSR/GI, Bloom, display and FXAA. The physical capture had 18 timestamp intervals. |
+| Shadow versions | One shadow layer changed on frame five. The following frame reused the atlas and registered zero writes. |
+| Private image reuse | The 641 × 361 HDR input contributed 1,851,208 bytes and a 321 × 181 Bloom level contributed 464,808 bytes. The 2,316,016 byte sum matched the planned saving. |
+| Raster grouping | Two independent targets and two overlays in another region went from four physical render passes to two at the same minimum allocation. Explicit cuts restored all four groups. Both readbacks matched. |
+| Native image submission | Three cross-format owners required 524,288 bytes separately or 262,144 bytes on the shared heap. The run used two ownership changes including one split transition. |
+| Device negotiation | Both default devices exposed an independent queue and scheduled the linked view filters there when requested. Disabling queue negotiation kept the output identical. Native ray-query probes passed. |
+| Filter precision | Five intermediate formats and additional binary16 near-zero and bright HDR inputs produced identical RGBA8 readbacks with separate and fused dispatches. Explicit producers reject stale shaders and mismatched dispatch dimensions. |
+| Specialization feedback | The GPU report and the latest history frame agreed on all feedback entries in the two- and three-feature comparisons. |
+| Schedule hints | New processes restored all four device and workload combinations for four and forty copy branches. Revalidation can restart learning. In the initial run three hints passed immediately and one was remeasured. |
+
+The memory numbers cover only the named allocations or heap requirements. A process-wide peak requires separate driver measurements. Planned passes, reconstructed commands and GPU timestamps have different boundaries. The view history is a correctness fixture with changing work and must not be used as a latency comparison.
+
+The default 384-round mixed-view regression selected all eight AO, lighting and highlight combinations on each backend. After the final sample-pair change the first settled decision appeared at zero-based rounds 193 on Vulkan and 194 on DX12. Before separating the receiver and kernel compilation queues, both backends missed this window under concurrent compilation. A separate loaded run after splitting the queues and before the sample-pair change produced decisions at rounds 190 on Vulkan and 180 on DX12. All six verification frames matched per backend. These observations check progress and correctness. Driver caches and concurrent work can change the number of draws before convergence.
+
+Additional window checks passed 18 GPU integration cases and seven of eight window-damage cases. In `fractional_canvas_replays_its_blends_together_during_window_damage`, the reference snapshot and the incremental draw agreed. The test separately expected red 239 at (14, 13) and observed 238. A control built from the renderer and XRG policy at `a2dfe712` with the same dependencies reproduced the discrepancy. Both 320 × 200 RGBA frames were identical to the current output on Vulkan and DX12. The assertion remains unchanged.
+
+### Controlled 1080p filters and display reuse
+
+These Windows RTX 4080 runs used the live compiler and `--config=fast-ui`. Polling before, during and after each process checked for compilers and other tests. All 24 processes passed the check. A separate run under host load follows below. The tests alternate both arms and discard the first 30 pairs in each process. They check the final pixels and include independent graphics work and the final copy in the GPU interval. Presentation is excluded.
+
+| API and comparison | Passes | GPU P50, µs | P50 reduction | GPU P95, µs | Faster pairs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Vulkan, fusion only | 9 → 8 | 807.936 → 783.360 | 3.04% | 1,003.520 → 876.544 | 3,348 / 3,510 |
+| DX12, fusion only | 9 → 8 | 621.568 → 584.704 | 5.93% | 867.328 → 825.344 | 3,295 / 3,510 |
+| Vulkan, transfers and fusion | 13 → 8 | 1,336.320 → 785.408 | 41.23% | 1,644.544 → 976.896 | 3,510 / 3,510 |
+| DX12, transfers and fusion | 13 → 8 | 661.504 → 585.728 | 11.46% | 949.248 → 877.568 | 3,240 / 3,510 |
+
+Each comparison used three independent processes with 1,200 pairs each. Both arms in the first comparison use forwarded rows and the same primary queue. In the second, the reference materializes each intermediate and the optimized path drops four copies. All six automatic queue decisions selected serial submission. Each of the three processes per API reduced both P50 and P95 for the isolated fusion. The two comparisons overlap, so their savings cannot be added.
+
+The display cases compared separate allocations with a borrowed lighting target for three processes of 150 pairs each. FXAA reused 16,588,800 bytes and half-resolution Bloom reused 4,147,200 bytes. The absolute change in pooled GPU P50 was under 0.4% on both backends. Vulkan FXAA P95 increased from 997.376 to 1,276.928 µs (+28.03%). These placement measurements support a reduction in allocated bytes. They do not establish a frame-time win.
+
+A separate FXAA repeat used 16 fresh processes per API and rotated the first arm. One overlapping process was discarded and replaced in full. This left 1,920 pairs on each backend. Vulkan GPU P50 moved from 987.136 to 986.112 µs and P95 moved from 1,244.160 to 1,245.184 µs (+0.08%). Eight processes had a higher P95 and eight had a lower or equal P95. DX12 GPU P50 moved from 946.176 to 944.128 µs and P95 moved from 1,509.376 to 1,529.856 µs (+1.36%). The large initial Vulkan tail increase did not repeat in the larger sample.
+
+### Ironwood after preserving complete sample pairs
+
+The final Windows Vulkan replay used the [Ironwood benchmark](../../benchmarks/mlir/ironwood.py) with seed 33471, 110 skipped steps, 16 warm-up frames and 192 measured frames. All three policies in the table use one release executable. The baseline selects `XRACK_RENDER_OPTIMIZER=native`. Static MLIR sets `XRACK_RDG_ADAPTIVE=0`. Automatic MLIR uses the default settings without a saved profile. Each run also requested `XRACK_GPU_REPORT=1` and `XRACK_DRAW_TRACE=1` for end-of-run feedback and program build statistics.
+
+The runner rotated through all six orders at each resolution. A fourth process ran the previous automatic build immediately before or after the current automatic build, alternating the order. The load check discarded six complete groups that overlapped compilers or other tests. The 12 accepted groups contained matching per-tick simulation, draw, instance, AO and shadow counts. Each policy and resolution contributed 1,152 timed frames, for 9,216 across both resolutions and all four processes. The 128 RGBA8 captures for ticks 127–142 matched byte for byte. After a separate 192-frame warm-up, all 96 captures from the three current modes at ticks 303–318 matched as well. The late checks ran under load and contributed no timings.
+
+P50 and P95 use individual offscreen frame completion times. Run time is the median of the six 192-frame totals, including simulation, recording, submission and GPU waits. Run saving compares those medians. Paired saving is the median of the six changes against the baseline in the same group. A positive saving means a shorter run. Neither metric includes presentation.
+
+| Resolution | Policy | P50 ms | P95 ms | Run ms | Run saving | Paired saving | Wins |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 720p | Diagnostic baseline | 9.92 | 15.13 | 2,019.37 | — | — | — |
+| 720p | Static MLIR | 9.47 | 13.58 | 1,868.20 | 7.49% | 5.65% | 5 / 6 |
+| 720p | Automatic MLIR | 9.72 | 13.31 | 1,932.81 | 4.29% | 2.56% | 4 / 6 |
+| 4K | Diagnostic baseline | 13.75 | 24.61 | 2,856.18 | — | — | — |
+| 4K | Static MLIR | 13.68 | 24.37 | 2,763.82 | 3.23% | 1.56% | 4 / 6 |
+| 4K | Automatic MLIR | 13.49 | 24.40 | 2,785.91 | 2.46% | 2.05% | 4 / 6 |
+
+The automatic policy finished sooner than the diagnostic baseline in four of six groups at each resolution. The static policy had the shortest median run. Compared with static MLIR, automatic selection took 3.46% longer at 720p and 0.80% longer at 4K and won two of six groups at each resolution. At 720p one baseline run lasted 2,560 ms. The paired result helps show the sensitivity of the comparison to variation between processes.
+
+#### Interrupted trials and the previous build
+
+The [sampling controller](../../crates/xrack-renderer-wgpu/src/scene3d/specialization/race.rs) retains completed pairs for the same scene signature and discards a half-pair at an interruption. Four failures without a completed pair still pause the trial. The [history retry](../../crates/xrack-renderer-wgpu/src/scene3d/specialization/controller.rs) requests a fresh arm after such a reset. The MLIR win and frame-regression thresholds remain unchanged.
+
+Relative to the earlier automatic build, the median within-pair run saving was 1.19% at 720p (six of six) and 0.44% at 4K (four of six). The two builds also span unrelated 2D material changes in the working tree. These measurements cannot isolate the effect of the trial change. The three current policies above share an identical binary.
+
+The median number of settled workloads at the end of a current run was three of 23 at 720p and one of 26 at 4K. Median rejected samples changed from 26 to 25 at 720p and from 28 to 34 at 4K. The 4K result includes more rejected AO and Bloom samples. An incomplete trial cannot supply a cached winner. This replay does not demonstrate a consistent advantage from enabling adaptive sampling over static MLIR.
+
+Both releases ran as `frame_bench.exe`. A preliminary check using a renamed copy with identical bytes recorded 8.62 seconds of cumulative program build time for 108 programs, versus 0.34 seconds at the original location. That experiment was excluded. In the accepted groups the median cumulative program build times for the current and previous automatic builds were 324 and 330 ms at 720p and 327 and 326 ms at 4K. Program statistics include warm-up and may include concurrent work. They must not be added to elapsed frame time.
+
+### Earlier Ironwood replay before preserving complete pairs
+
+The [Ironwood replay](../../benchmarks/mlir/ironwood.py) used `--optimizer --quiet --frames 192 --check 16` and one Vulkan executable. The runner discarded the entire first permutation when another compile overlapped it. All 12 accepted groups passed the load check and had matching scene work. Every mode matched all 16 reference frames at each resolution. The 6,912 measured frames exclude 16 warm-up frames per process.
+
+P50 and P95 use individual offscreen frame completion times. The run column gives the median total of the six 192-frame runs. The paired column compares each total to the corresponding baseline in the same group before taking the median. Positive savings indicate shorter runs.
+
+| Resolution | Policy | P50 ms | P95 ms | Run ms | Run saving | Paired saving | Wins |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 720p | Diagnostic baseline | 9.28 | 13.17 | 1,853.23 | — | — | — |
+| 720p | Static MLIR | 9.01 | 12.81 | 1,783.81 | 3.75% | 2.11% | 6 / 6 |
+| 720p | Automatic MLIR | 9.60 | 13.35 | 1,890.32 | −2.00% | −1.69% | 1 / 6 |
+| 4K | Diagnostic baseline | 13.98 | 24.69 | 2,881.48 | — | — | — |
+| 4K | Static MLIR | 13.62 | 23.90 | 2,777.35 | 3.61% | 3.25% | 5 / 6 |
+| 4K | Automatic MLIR | 13.78 | 24.98 | 2,813.97 | 2.34% | 0.36% | 3 / 6 |
+
+Static MLIR retains graph transformations with `XRACK_RDG_ADAPTIVE=0`. Automatic MLIR uses the default settings in a fresh process with no persistent profile. The diagnostic baseline sets `XRACK_RENDER_OPTIMIZER=native`. Static MLIR had the shortest median run at both resolutions. The automatic policy lost five of six 720p comparisons and had a higher P95 than the baseline at both resolutions. This measures the cost of selecting a policy for this replay, including any calibration that falls inside the measured window. It cannot isolate a single optimization or establish an advantage over another renderer.
+
+### Earlier Ironwood cache replay
+
+A second Vulkan release with GPU feedback reporting compared the static path, automatic selection in a new process, and automatic selection with a saved profile. Each resolution used a separate profile seeded by three launches. Each replay used its own copy of that seed. All 12 three-mode groups passed the quiet check, with six orders per resolution. The 16 verification images for each configuration matched the corresponding static reference byte for byte. Reading the final feedback after the timed loop did not add per-frame capture instrumentation.
+
+The median final feedback at 720p listed 23 workloads with two settled in a fresh process. Starting with the saved profile restored three workloads. At 4K those counts were 26, zero and one. With the static policy as reference, median 192-frame totals for fresh and seeded automatic selection were 1.43% and 1.08% longer at 720p and 1.11% and 2.18% longer at 4K. The cache can restore completed trials, but many short-lived workloads remained unresolved in this window.
+
+### 1080p filters and display reuse with background builds
+
+The release build used the default live compiler and `--config=fast-ui`. The Windows host was also compiling other software. Each invocation checked for competing GPU test processes before, during and after the measurement. Compiler processes were present at the polling points. Treat the results as paired workload measurements under load. The GPU timestamps include the independent raster work and final copy. They do not measure presentation.
+
+Three fresh processes per backend and comparison each ran 1,200 alternating pairs. Removing the first 30 pairs per process left 3,510 pairs per row. The first comparison keeps row forwarding enabled in both arms on the primary queue. The second compares the materialized reference with the complete optimized path. Every controller chose serial submission after calibration. Each readback check was byte-exact.
+
+| API and comparison | Passes | GPU P50, µs | P50 reduction | GPU P95, µs | Faster pairs |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Vulkan, fusion only | 9 → 8 | 808.960 → 784.384 | 3.04% | 910.336 → 961.536 | 3,321 |
+| DX12, fusion only | 9 → 8 | 623.616 → 586.752 | 5.91% | 708.608 → 666.624 | 3,340 |
+| Vulkan, transfers and fusion | 13 → 8 | 1,334.272 → 784.384 | 41.21% | 1,612.800 → 967.680 | 3,510 |
+| DX12, transfers and fusion | 13 → 8 | 662.528 → 585.728 | 11.59% | 674.816 → 592.896 | 3,379 |
+
+The Vulkan fusion-only P95 rose 5.62% in the pooled window even though the median fell in all three processes. The complete comparison also removed four image copies and cannot isolate the cost of a single shader change. The two comparisons must not be added together.
+
+The separate display runs used 150 pairs per process, leaving 360 pairs after warm-up. Borrowing the full-size FXAA input removed one 16,588,800-byte allocation. GPU P50 moved from 991.232 to 988.160 µs on Vulkan and stayed at 944.128 µs on DX12. The half-size Bloom case reused 4,147,200 bytes. Its per-pair median GPU changes were 0.00% and −0.09%. These tests establish a memory saving without a consistent throughput improvement.
+
+### Ironwood with background builds
+
+The [Ironwood replay](../../benchmarks/mlir/ironwood.py) used the default desktop optimizer, static MLIR and the diagnostic baseline in all six orders. Each resolution and mode produced 16 matching verification captures. The timing window included 16 warm-up draws and 192 measured draws per process, giving 6,912 measured frames across both resolutions. Every one of 616 host polling intervals saw a compiler and 17 intervals also saw another test process.
+
+At 720p the same baseline took between 2.24 and 7.08 seconds for 192 frames. Automatic MLIR finished sooner in three of six comparisons at each resolution. The median within-pair change in total time was +13.42% at 720p and −0.21% at 4K. The changing host load prevents attribution to the optimizer. Keep these runs separate from quiet measurements and from GPU timestamps for individual filters.
+
+## Earlier desktop MLIR verification
 
 The December 30, 2026 Windows run used an RTX 4080. The application dependency graph included `xrg_plans`, `xrg_ffi` and `xrg_compiler` with no render flags. With `--config=render-aot` only `xrg_plans` remained in that runtime dependency path. Both builds used [the same scalar policies](../lib/Dialect/XRG/Transforms/Policy.mlir). A one-time comparison with revision `86f50e5c` found matching results on 3,041,280 device and workload combinations, 93,312 shader decisions, 78,125 schedule score comparisons and 108 search selections.
 
@@ -59,20 +175,20 @@ Run the [linked filter comparison](#linked-filter-regions-and-single-bloom) and 
 | Culling | Backward reachability after writes, before resource placement | The managed plugin test removes a dead shader and retains the consumer. |
 | Shader reflection | [Naga](../../crates/xrack-renderer-wgpu/src/rdg/reflection/mod.rs), reachable entries and minimum buffer sizes | Device validation checks format and complete pipeline compatibility. |
 | Subresources | Buffer byte intervals, layer and mip ranges, per-range discard and initialization | The shadow atlas registers array and layer views. Unknown view ranges remain separate. |
-| Transient storage | [HeapArena](../../crates/xrack-renderer-wgpu/src/rdg/heap/mod.rs), aligned offsets, private images, cross-region handoff | Selected color and depth formats, mip chains, arrays and MSAA attachments on Vulkan and DX12. Pinned and externally retained resources stay outside the heap. |
-| Pass merging | [BatchPlan](../../crates/xrack-renderer-wgpu/src/rdg/batch/mod.rs) and [ComputeChain](../../crates/xrack-renderer-wgpu/src/rdg/kernels.rs) | The draw tests cover loaded color and depth, 4× MSAA and a final resolve. The compute paths include AO, visibility, particles, GI, shadow fitting and managed plugins. |
-| Async compute | [Automatic placement](../../crates/xrack-renderer-wgpu/src/rdg/overlap/automatic.rs) with separate first-use waits | Connected private kernels, shared input snapshots, fullscreen storage readers and [pitched image filters](FrameGraph.md#managed-image-filters). Arbitrary sampler graphs and cross-family Vulkan ownership transfers remain outside this executor. |
+| Transient storage | [Renderer::submit_image_graph and HeapArena](../../crates/xrack-renderer-wgpu/src/rdg/heap/mod.rs), aligned offsets, private images, cross-region handoff | Selected color and depth formats, mip chains, arrays and MSAA attachments on Vulkan and DX12. Pinned and externally retained resources stay outside the heap. |
+| Pass merging | [BatchPlan](../../crates/xrack-renderer-wgpu/src/rdg/batch/mod.rs) and [ComputeChain](../../crates/xrack-renderer-wgpu/src/rdg/kernels.rs) | The tests cover non-adjacent overlays in a linked region, loaded color and depth, 4× MSAA and a final resolve. The compute paths include AO, visibility, particles, GI, shadow fitting and managed plugins. |
+| Async compute | [Automatic placement](../../crates/xrack-renderer-wgpu/src/rdg/overlap/automatic.rs) via the default device and a first-use wait per connected component | Connected private kernels, shared input snapshots, fullscreen storage readers and [pitched image filters](FrameGraph.md#managed-image-filters). Arbitrary sampler graphs and cross-family Vulkan ownership transfers remain outside this executor. |
 | Split barriers | Vulkan events and DX12 paired transitions | Applies at eligible native heap ownership changes. Ordinary resources remain under wgpu synchronization. |
 | CPU recording | [Weighted partitioning](../../crates/xrack-renderer-wgpu/src/rdg/workers.rs), preparation and parallel command recording | Recorded commands retain graph order. Opaque host code is never assumed thread-safe. |
-| Frame coverage | Forward bindings, shadow layers, AO, screen lighting, high dynamic range effects, custom effects, world resources and submission | Viewport output can feed GPU postprocessing through a one-submission lease. The [combined graph](FrameGraph.md#inspect-a-frame) correlates handles across submissions. Passes recorded inside the scene renderer still own their own execution. |
+| Frame coverage | [Forward and lighting declarations](../../crates/xrack-renderer-wgpu/src/scene3d/screen_lighting/forward.rs), display, atlas, canvas and final transfers | Offscreen outputs carry a one-submission read lease. The [combined graph](FrameGraph.md#inspect-a-frame) correlates handles across submissions. Opaque callbacks and already recorded world work cannot be rescheduled across the frame. |
 | Inspection | [Frame history](../../crates/xrack-renderer-wgpu/src/rdg/inspect/history.rs), [Perfetto export](FrameGraph.md#inspect-dependencies-in-perfetto), resource lifetimes, queue and heap events | Timed path weights require a complete matching timeline. A fallback path is ranked by number of passes. |
 | Shader fusion | Shared SSR/GI receiver work, MRT Bloom and flare, pure independent filter chains | Guarded by equivalent sample grids, formats, shader effects, output budgets and measured performance. |
-| GPU specialization | Local decisions, 4- and 8-way joint comparisons, queue order, cold start, cached replay and drift | Fresh automatic launches use in-memory learning. A writable profile directory enables cross-process reuse. |
-| Compiler transforms | [MLIR image rewrites](../lib/Dialect/XRG/Transforms/Images.cc) and [plan verification](../bindings/rust/graph/verify.rs) | Non-adjacent fusion cannot cross an impure region, preserved intermediate or storage hazard. |
+| GPU specialization | Local decisions, 4- and 8-way joint comparisons, queue order, cold start, cached replay and drift | Measured policies check repeatable frame regressions. Named TimedArena graphs replay verified per-pass costs. Fresh automatic launches use in-memory learning. A writable profile directory enables cross-process reuse. |
+| Compiler transforms | [MLIR image rewrites](../lib/Dialect/XRG/Transforms/Images.cc) and [plan verification](../bindings/rust/graph/verify.rs) | Live filter fusion requires a single same-coordinate read at each consumer. Non-adjacent fusion cannot cross an impure region, preserved intermediate or storage hazard. |
 
 ## Linked filters and single Bloom
 
-These comparisons use the same Windows host and RTX 4080 described below. Each pair of API and resolution has five independent processes. Each process renders 150 rounds, rotates the order, waits for each submission and discards the first 30 rounds. P50 is the pooled median. P95 uses nearest rank. All times are microseconds. CPU submission ends when work is queued. Completion includes the wait. The GPU interval, submission interval and completion interval overlap and cannot be added.
+The measurements in this section predate live fusion of the final filter dispatch. They document the previous nine-pass schedule. These comparisons use the same Windows host and RTX 4080 described below. Each pair of API and resolution has five independent processes. Each process renders 150 rounds, rotates the order, waits for each submission and discards the first 30 rounds. P50 is the pooled median. P95 uses nearest rank. All times are microseconds. CPU submission ends when work is queued. Completion includes the wait. The GPU interval, submission interval and completion interval overlap and cannot be added.
 
 ### Linked filter regions
 
@@ -244,6 +360,12 @@ For the [filter comparison](../../crates/xrack-renderer-wgpu/src/rdg/overlap/tes
 
 To measure latency without the other four schedules, add `--test_env=XRACK_RDG_FILTER_PAIRS=1200` at 1080p and use rotations 1 through 10. The two arms keep their original IDs. Each process verifies the chosen schedule against the reference in round one and reads both schedules back again in the last round. Pass the ten logs to the comparison tool with `--start 31`. It separates six-arm and paired measurements even at the same frame count.
 
+The live pipeline now lowers the 13-pass reference to eight passes. The precompiled pipeline forwards rows and keeps nine passes. To measure only the additional fusion, add `--test_env=XRACK_TEST_FILTER_ROWS=1` with the live compiler. This pins the reference kernel boundary with a redundant explicit edge. Both arms keep two transfers, use the primary queue and record the same workload. The comparison tool separates this case from the learned queue policy.
+
 For the [single Bloom comparison](../../crates/xrack-renderer-wgpu/src/scene3d/instances/indirect/tests/highlights.rs), replace the filter name with `rdg_benchmark_single_bloom_handoff` and set `--test_env=XRACK_XRG_BLOOM=off` to fix raster reduction on both renderers. Bloom remains enabled. The tool checks the two RGBA8 readbacks, extent, transferred texture size, pass counts and execution order. The GPU measurement spans the first through last measured pass. The `bloom` metric spans only the Bloom passes. Both comparisons time CPU submission and completion separately. Use both backend selectors for DX12, switch the height to 720 for the smaller view, and vary the rotation from 1 through 5. The first 30 rounds in each process are warm-up.
+
+Add `--test_env=XRACK_TEST_DISPLAY_FXAA=1` for the HDR input handoff. Use `rdg_display_plan_reuses_full_size_lighting_for_fxaa` with `XRACK_RDG_CAPTURE_DIR` set to an existing directory for the six-frame interactive report in `display-history.html`. Frame five exercises a 641 × 361 scene, shadows, AO, half-resolution SSR and GI, Bloom, tone mapping and FXAA. The `lighting and Bloom` graph contains declared work. The GPU timeline contains the recorded intervals, including fused dispatches and cached stages.
+
+For schedule replay, run `rdg_gpu_history_rewrites_real_lifetimes` twice with the same new `XRACK_XRG_PROFILE_CACHE` directory. Set `XRACK_TEST_SCHEDULE_PROFILE=cold` on the first invocation and `warm` on the next. Both invocations check the readbacks. The second also requires a matching hint before recording. It may subsequently reject the hint and learn again from live GPU costs.
 
 See [runtime selection](AdaptiveRendering.md) for calibration and replay, and [execution contracts](FrameGraph.md) for binding, lifetime and synchronization requirements.

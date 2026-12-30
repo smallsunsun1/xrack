@@ -133,6 +133,32 @@ fn profile_copy_branches(branches: usize) -> Result<(), Box<dyn std::error::Erro
     assert!(TimedArena::new(d, q, &graph, Some(BLOCK + count * PART - 1)).is_err());
     let mut arena = TimedArena::new(d, q, &graph, None)?;
     let supported = !arena.settled();
+    let path = tempfile::tempdir()?;
+    let cache = || {
+        crate::scene3d::xrs_profile::Cache::open(
+            path.path().into(),
+            d,
+            "schedule-test",
+            true,
+            "copy",
+        )
+        .ok_or("missing schedule cache")
+    };
+    let trial = std::env::var("XRACK_TEST_SCHEDULE_PROFILE").ok();
+    if let Some(mode) = trial.as_deref() {
+        assert!(matches!(mode, "cold" | "warm"));
+        assert!(supported && std::env::var_os("XRACK_XRG_PROFILE_CACHE").is_some());
+        arena.set_workload(("copy branches", branches))?;
+        crate::scene3d::xrs_profile::drain();
+        assert!(arena.load_schedule());
+        assert_eq!(arena.restored(), mode == "warm");
+        println!(
+            "schedule cache mode={mode} branches={branches} restored={}",
+            arena.restored()
+        );
+    } else if supported {
+        arena.attach_cache(branches, cache()?);
+    }
     arena.import_buffer(source, &src)?;
     arena.import_buffer(output, &dst)?;
     let original = arena.arena().plan().allocated_bytes;
@@ -200,6 +226,16 @@ fn profile_copy_branches(branches: usize) -> Result<(), Box<dyn std::error::Erro
         arena.medians_ns(),
         arena.reverted()
     );
+    if trial.is_some() {
+        crate::scene3d::xrs_profile::drain();
+        assert!(arena.settled() && arena.medians_ns().iter().all(Option::is_some));
+        assert!(arena.arena().plan().allocated_bytes <= count * (BLOCK + PART));
+        println!(
+            "schedule validated={} branches={branches}",
+            arena.restored()
+        );
+        return Ok(());
+    }
     if supported {
         assert_eq!(minimum, BLOCK + count * PART);
         assert!(arena.medians_ns().iter().all(Option::is_some));
@@ -209,6 +245,42 @@ fn profile_copy_branches(branches: usize) -> Result<(), Box<dyn std::error::Erro
             arena.arena().plan().allocated_bytes
         );
         assert!(arena.schedule(true)?.allocated_bytes <= original);
+
+        // The first run supplied actual GPU timings. Recreate the graph on
+        // the same device and recover just those costs from disk.
+        crate::scene3d::xrs_profile::drain();
+        let replay = |workload| -> Result<_, Box<dyn std::error::Error>> {
+            let mut next = TimedArena::new(d, q, &graph, None)?;
+            next.attach_cache(workload, cache()?);
+            crate::scene3d::xrs_profile::drain();
+            assert!(next.load_schedule());
+            Ok(next)
+        };
+        let mut loaded = replay(branches)?;
+        assert!(loaded.restored() && !loaded.settled());
+        assert_eq!(loaded.arena().plan().passes, arena.arena().plan().passes);
+        assert_eq!(loaded.history, arena.history);
+        assert!(loaded.set_workload("changed").is_err());
+        assert!(!replay(branches + 1)?.restored());
+        let retained = usize::from(!arena.reverted());
+        let span = arena.medians_ns()[retained].ok_or("missing accepted median")?;
+        // Exercise both revalidation outcomes with deterministic windows.
+        let inject = |next: &mut TimedArena, span| -> Result<(), String> {
+            next.rows = (0..WINDOW)
+                .map(|_| Row {
+                    span,
+                    times: vec![],
+                })
+                .collect();
+            next.evaluate()
+        };
+        inject(&mut loaded, span)?;
+        assert!(loaded.restored() && loaded.settled());
+        let mut slow = replay(branches)?;
+        inject(&mut slow, 1_000_000_000)?;
+        assert!(!slow.restored() && !slow.settled());
+        assert!(slow.history.is_none() && slow.warm);
+        assert_eq!(slow.arena().plan().allocated_bytes, original);
     }
     Ok(())
 }

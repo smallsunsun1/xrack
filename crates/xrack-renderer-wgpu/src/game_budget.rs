@@ -420,6 +420,7 @@ impl Renderer {
         let scene = self.scene_capabilities();
         json!({
             "adapter":profile.json(),
+            "feedback":self.specialization_feedback().iter().map(|v| v.json()).collect::<Vec<_>>(),
             "managed":{"limit":managed.limit,"total":managed.total(),"over_budget":managed.over_budget(),
                 "packed_maps":managed.packed_map_bytes},
             "frame_cache":{"total":caches.total(),"limit":caches.limit,"over_budget":caches.over_budget(),

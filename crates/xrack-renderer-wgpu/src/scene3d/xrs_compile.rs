@@ -10,12 +10,20 @@ impl<T> Default for Slot<T> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn pool() -> Option<&'static tokio::runtime::Runtime> {
-    static WORKER: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
-    WORKER
+fn pool(materials: bool) -> Option<&'static tokio::runtime::Runtime> {
+    // Shader alternatives must make progress even when a large receiver
+    // batch holds its driver thread. Keep one worker per class process-wide.
+    static KERNELS: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
+    static MATERIALS: OnceLock<Option<tokio::runtime::Runtime>> = OnceLock::new();
+    let (worker, name) = if materials {
+        (&MATERIALS, "xrack-receiver-compile")
+    } else {
+        (&KERNELS, "xrack-xrs-compile")
+    };
+    worker
         .get_or_init(|| {
             tokio::runtime::Builder::new_current_thread()
-                .thread_name("xrack-xrs-compile")
+                .thread_name(name)
                 .max_blocking_threads(1)
                 .thread_keep_alive(std::time::Duration::from_secs(60))
                 .build()
@@ -45,7 +53,7 @@ fn allow_background(optional: bool) -> bool {
                     && crate::rdg::adaptive()
             }
         };
-        enabled && pool().is_some()
+        enabled && pool(false).is_some()
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -55,7 +63,7 @@ fn allow_background(optional: bool) -> bool {
 }
 
 impl<T> Slot<T> {
-    #[cfg(test)]
+    #[cfg(any(test, xrg_live))]
     pub fn pending(&self) -> bool {
         self.0.get().is_some_and(|s| s.get().is_none())
     }
@@ -64,6 +72,28 @@ impl<T> Slot<T> {
     }
 
     pub fn request<F>(&self, background: bool, prepare: impl FnOnce() -> F) -> Option<&T>
+    where
+        F: FnOnce() -> Result<T, String> + Send + 'static,
+        T: Send + Sync + 'static,
+    {
+        self.start(background, false, prepare)
+    }
+
+    #[cfg(xrg_live)]
+    pub fn material<F>(&self, prepare: impl FnOnce() -> F) -> Option<&T>
+    where
+        F: FnOnce() -> Result<T, String> + Send + 'static,
+        T: Send + Sync + 'static,
+    {
+        self.start(true, true, prepare)
+    }
+
+    fn start<F>(
+        &self,
+        background: bool,
+        _materials: bool,
+        prepare: impl FnOnce() -> F,
+    ) -> Option<&T>
     where
         F: FnOnce() -> Result<T, String> + Send + 'static,
         T: Send + Sync + 'static,
@@ -78,7 +108,7 @@ impl<T> Slot<T> {
             };
             if background {
                 #[cfg(not(target_arch = "wasm32"))]
-                if let Some(worker) = pool() {
+                if let Some(worker) = pool(_materials) {
                     let weak = Arc::downgrade(&output);
                     drop(worker.spawn_blocking(move || {
                         // Skip queued jobs whose device has already been dropped.
@@ -106,6 +136,37 @@ impl<T> Slot<T> {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    #[cfg(xrg_live)]
+    #[test]
+    fn kernel_can_publish_while_receiver_is_waiting() {
+        use std::sync::mpsc::channel;
+        let receiver = Slot::default();
+        let kernel = Slot::default();
+        let (release, stop) = channel();
+        let (started, start) = channel();
+        let (ready, result) = channel();
+        let timeout = std::time::Duration::from_secs(5);
+        receiver.material(|| {
+            move || {
+                started.send(()).unwrap();
+                stop.recv_timeout(timeout).map_err(|e| e.to_string())?;
+                Ok(7)
+            }
+        });
+        start.recv_timeout(timeout).unwrap();
+        assert!(receiver.pending());
+        kernel.request(true, || {
+            move || {
+                ready.send(()).unwrap();
+                Ok(42)
+            }
+        });
+        result.recv_timeout(timeout).unwrap();
+        assert!(receiver.pending());
+        release.send(()).unwrap();
+        assert_eq!(receiver.0.get().unwrap().wait(), &Some(7));
+        assert_eq!(kernel.0.get().unwrap().wait(), &Some(42));
+    }
     #[test]
     fn outstanding_job_never_blocks_or_compiles_twice() {
         let slot = Slot::default();

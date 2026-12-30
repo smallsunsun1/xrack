@@ -701,6 +701,7 @@ impl Renderer {
                     adapter: self.adapter.clone(),
                     device: self.device.clone(),
                     queue: self.queue.clone(),
+                    compute: self.compute.clone(),
                     #[cfg(not(target_arch = "wasm32"))]
                     programs: self.programs.clone(),
                     system_fonts: self.system_fonts.clone(),

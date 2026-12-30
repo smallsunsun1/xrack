@@ -413,6 +413,23 @@ pub(crate) struct CoverageDraw {
     sampler: wgpu::Sampler,
 }
 impl CoverageDraw {
+    pub(crate) fn atlas(&self) -> crate::rdg::Atlas {
+        let source = &self.source;
+        let target = self.view.texture();
+        crate::rdg::Atlas {
+            source: crate::rdg::Kind::Image {
+                size: [source.width(), source.height()],
+                layers: source.depth_or_array_layers(),
+                mips: source.mip_level_count(),
+                format: source.format(),
+            },
+            target: crate::rdg::Kind::attachment(target),
+            capacity: self.vertices.size(),
+            bytes: self.instances.len() as u64,
+            load: matches!(self.load, wgpu::LoadOp::Load),
+        }
+    }
+
     pub(crate) fn encode(self, device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::CommandBuffer {
         let instances = &self.instances;
         let load = self.load;

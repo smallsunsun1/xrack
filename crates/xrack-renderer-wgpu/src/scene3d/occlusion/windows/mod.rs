@@ -303,6 +303,7 @@ impl Windows {
             prepared
                 .as_ref()?
                 .1
+                .while_pending(|group| variants[group.index()].pending())
                 .propose()
                 .map(|p| p.participate(crate::specialization::joint::Stage::Soften))
         });

@@ -236,6 +236,80 @@ pub(super) fn joined_draws(
     defer
 }
 
+/// Count potential command groups using the encoder's attachment, resolve
+/// and alias rules. A host callback with no typed targets is a hard break.
+pub(super) fn groups(plan: &Plan) -> usize {
+    let mut previous = None;
+    let mut count = 0;
+    for pass in &plan.passes {
+        let step = Step::build(plan, pass, previous.as_ref()).ok();
+        if step.as_ref().is_none_or(|s| !s.may_continue) {
+            count += 1;
+        }
+        previous = step;
+    }
+    count
+}
+
+impl FrameGraph {
+    /// A load identifies a possible continuation even when unrelated work
+    /// separates two producers. Rank the chain by its first writer, then
+    /// rebuild the exact resource layout and verify all attachments. No
+    /// candidate can cross an import write or opaque side effect.
+    pub(super) fn continuation_order(
+        &self,
+        live: &[usize],
+        edges: &[BTreeSet<usize>],
+    ) -> Option<Vec<usize>> {
+        use std::cmp::Reverse;
+        if !live.iter().any(|&i| {
+            let task = &self.tasks[i];
+            task.pipe == Pipe::Graphics
+                && task
+                    .uses
+                    .iter()
+                    .any(|u| matches!(u.access, Access::ColorLoad | Access::DepthLoad))
+        }) {
+            return None;
+        }
+        let mut writers = BTreeMap::new();
+        let mut head = vec![0; self.tasks.len()];
+        let mut separated = false;
+        for (pos, &i) in live.iter().enumerate() {
+            head[i] = pos;
+            let task = &self.tasks[i];
+            if task.pipe != Pipe::Graphics {
+                continue;
+            }
+            let Some(target) = task.uses.iter().find(|u| {
+                matches!(
+                    u.access,
+                    Access::Color | Access::ColorLoad | Access::DepthLoad | Access::DepthWrite
+                ) && !task.resolves.iter().any(|&(_, dst)| dst == u.resource)
+            }) else {
+                continue;
+            };
+            let range = target
+                .range
+                .end
+                .min(self.resources[target.resource.0].kind.units());
+            let key = (target.resource, target.range.start, range);
+            if let Some((first, last)) = writers.get(&key).copied()
+                && matches!(target.access, Access::ColorLoad | Access::DepthLoad)
+            {
+                head[i] = first;
+                separated |= pos > last + 1;
+            }
+            writers.insert(key, (head[i], pos));
+        }
+        if !separated {
+            return None;
+        }
+        self.ready_order(live, edges, |i| Reverse(head[i]))
+            .filter(|order| order != live)
+    }
+}
+
 pub struct BatchPlan {
     steps: Vec<Step>,
     count: usize,

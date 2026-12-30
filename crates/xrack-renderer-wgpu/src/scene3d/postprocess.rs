@@ -186,11 +186,43 @@ impl<'a> PostSettings<'a> {
         self.composite_alpha |= !features.is_empty();
     }
 
-    pub(super) fn single_bloom(&self) -> bool {
-        self.bloom
-            .is_some_and(|b| self.flare.as_ref().is_none_or(|f| b.source == f.source))
-            && self.focus.is_none()
-            && !self.has_effects()
+    fn fxaa_format(&self, target: wgpu::TextureFormat) -> wgpu::TextureFormat {
+        if target != COLOR_FORMAT {
+            target
+        } else if self.finish.dithering {
+            HDR_FORMAT
+        } else {
+            wgpu::TextureFormat::Rgba8Unorm
+        }
+    }
+
+    pub(super) fn display_graph(
+        &self,
+        target: wgpu::TextureFormat,
+        retained: bool,
+    ) -> Option<super::display_graph::Display> {
+        // Focus and image plugins can change both the HDR source and its grid.
+        if self.focus.is_some()
+            || self.has_effects()
+            || self.bloom.is_none() && (self.fxaa.is_none() || self.flare.is_some())
+        {
+            return None;
+        }
+        let pair = self
+            .bloom
+            .zip(self.flare.as_ref())
+            .filter(|(b, f)| b.source != f.source)
+            .map(|(b, f)| super::bloom::HighlightPair::new([b.source, f.source]));
+        if pair.is_some() && !crate::rdg::adaptive() {
+            return None;
+        }
+        Some(super::display_graph::Display {
+            mask: self.bloom.map_or(0, |b| b.source.mask()),
+            pair,
+            retained,
+            fxaa: self.fxaa.as_ref().map(|_| self.fxaa_format(target)),
+            target,
+        })
     }
 
     pub fn has_effects(&self) -> bool {
@@ -678,6 +710,9 @@ impl PostProcess {
         let (source, source_size) = effect_output
             .as_ref()
             .map_or((source, ctx.size), |output| (&output.view, output.size));
+        // Verify the planned HDR edge against the actual view. A replacement source
+        // (e.g. reconstruction) keeps independent allocations.
+        let lighting = lighting.as_ref().filter(|v| v.view == *source);
         let bloom_marker = settings
             .bloom
             .and_then(|_| crate::feature_profile::begin("bloom"));
@@ -692,7 +727,7 @@ impl PostProcess {
                     bloom.source,
                     settings.flare.as_ref().map(|flare| flare.source),
                     &self.leases,
-                    lighting.filter(|v| v.view == *source),
+                    lighting,
                     retain_display,
                 )
         });
@@ -721,7 +756,7 @@ impl PostProcess {
             hdr: settings.hdr,
             composite_alpha: settings.composite_alpha,
         };
-        let mut work = self.render_display(ctx, queue, &frame, settings, owner);
+        let mut work = self.render_display(ctx, queue, &frame, settings, owner, lighting);
         work.bloom_passes = glow.as_ref().map_or(0, |glow| glow.passes);
         work.bloom_tile_savings = glow.as_ref().map_or(0, |glow| glow.tile_savings);
         work.bloom_pixels = glow.as_ref().map_or(0, |glow| glow.pixels);
@@ -830,11 +865,14 @@ impl PostProcess {
                 hdr: frame.hdr,
                 composite_alpha: frame.composite_alpha,
             };
-            let mut work = self.render_display(ctx, queue, &frame, settings, None);
+            let mut work = self.render_display(ctx, queue, &frame, settings, None, None);
             work.flare = flare_work;
             return (work, Some(self.pin(frame)));
         }
-        (self.render_display(ctx, queue, frame, settings, None), None)
+        (
+            self.render_display(ctx, queue, frame, settings, None, None),
+            None,
+        )
     }
 
     pub fn pin_direct(&mut self, color: &wgpu::TextureView) -> Rc<DisplayFrame> {
@@ -854,13 +892,14 @@ impl PostProcess {
         frame
     }
 
-    pub fn render_display(
+    fn render_display(
         &mut self,
         ctx: &mut GpuPaintContext<'_>,
         queue: &wgpu::Queue,
         frame: &DisplayFrame,
         settings: &PostSettings<'_>,
         owner: Option<Owner<'_>>,
+        lighting: Option<&super::screen_lighting::Released<'_>>,
     ) -> PostStats {
         let Some(fxaa) = &settings.fxaa else {
             return self.tone_map(ctx, queue, frame, settings, false, owner);
@@ -879,14 +918,12 @@ impl PostProcess {
                 false,
             )
         } else {
-            let format = if packed && dithering {
-                HDR_FORMAT
-            } else if packed {
-                wgpu::TextureFormat::Rgba8Unorm
-            } else {
-                ctx.format
-            };
-            let (input, allocated) = self.fxaa.input_target(ctx.device, ctx.size, format);
+            let format = settings.fxaa_format(ctx.format);
+            let (input, allocated) =
+                match lighting.and_then(|l| l.fxaa(ctx.size, format, ctx.target, &self.leases)) {
+                    Some(view) => (view, false),
+                    None => self.fxaa.input_target(ctx.device, ctx.size, format),
+                };
             let work = self.tone_map(
                 &mut GpuPaintContext {
                     encoder: &mut *ctx.encoder,
@@ -1491,6 +1528,11 @@ pub(crate) struct DisplayDraw {
 }
 
 impl DisplayDraw {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn output(&self) -> &wgpu::Texture {
+        self.target.texture()
+    }
+
     pub(crate) fn encode(self, encoder: &mut wgpu::CommandEncoder) {
         ToneMap::encode(
             &self.pipeline,

@@ -90,28 +90,52 @@ impl Layout {
         }
     }
 
-    fn kernel(self, dst: Self, source: &str) -> Result<String, String> {
+    // Both materialized transfers and fused programs use these exact bit
+    // conversions. Keeping a vec4f in registers would skip format rounding.
+    fn decode(self, lo: &str, hi: &str) -> Result<String, String> {
         use wgpu::TextureFormat as T;
-        let load = match self.format {
-            T::Rgba8Unorm => "unpack4x8unorm(xrack_input[i])",
-            T::Bgra8Unorm => "unpack4x8unorm(xrack_input[i]).bgra",
-            T::Rgba16Float => {
-                "vec4f(unpack2x16float(xrack_input[i]),unpack2x16float(xrack_input[i+1u]))"
-            }
-            T::Rg16Float => "vec4f(unpack2x16float(xrack_input[i]),0.,1.)",
-            T::R32Float | T::Depth32Float => "vec4f(bitcast<f32>(xrack_input[i]),0.,0.,1.)",
+        Ok(match self.format {
+            T::Rgba8Unorm => format!("unpack4x8unorm({lo})"),
+            T::Bgra8Unorm => format!("unpack4x8unorm({lo}).bgra"),
+            T::Rgba16Float => format!("vec4f(unpack2x16float({lo}),unpack2x16float({hi}))"),
+            T::Rg16Float => format!("vec4f(unpack2x16float({lo}),0.,1.)"),
+            T::R32Float | T::Depth32Float => format!("vec4f(bitcast<f32>({lo}),0.,0.,1.)"),
             _ => return Err("unsupported pixel input".into()),
-        };
-        let store = match dst.format {
-            T::Rgba8Unorm => "xrack_output[i]=pack4x8unorm(value);",
-            T::Bgra8Unorm => "xrack_output[i]=pack4x8unorm(value.bgra);",
-            T::Rgba16Float => {
-                "xrack_output[i]=pack2x16float(value.xy); xrack_output[i+1u]=pack2x16float(value.zw);"
-            }
-            T::Rg16Float => "xrack_output[i]=pack2x16float(value.xy);",
-            T::R32Float => "xrack_output[i]=bitcast<u32>(value.x);",
+        })
+    }
+
+    fn encode(self) -> Result<(&'static str, Option<&'static str>), String> {
+        use wgpu::TextureFormat as T;
+        Ok(match self.format {
+            T::Rgba8Unorm => ("pack4x8unorm(value)", None),
+            T::Bgra8Unorm => ("pack4x8unorm(value.bgra)", None),
+            T::Rgba16Float => ("pack2x16float(value.xy)", Some("pack2x16float(value.zw)")),
+            T::Rg16Float => ("pack2x16float(value.xy)", None),
+            T::R32Float => ("bitcast<u32>(value.x)", None),
             _ => return Err("unsupported pixel output".into()),
-        };
+        })
+    }
+
+    #[cfg(xrg_live)]
+    pub(super) fn round_trip(self) -> Result<String, String> {
+        let (lo, hi) = self.encode()?;
+        match self.format {
+            wgpu::TextureFormat::Rgba16Float => Ok(format!(
+                "vec4f(xrack_half_pair({lo}),xrack_half_pair({}))",
+                hi.ok_or("missing half-precision channels")?
+            )),
+            wgpu::TextureFormat::Rg16Float => Ok(format!("vec4f(xrack_half_pair({lo}),0.,1.)")),
+            _ => self.decode(lo, hi.unwrap_or("")),
+        }
+    }
+
+    pub(super) fn kernel(self, dst: Self, source: &str) -> Result<String, String> {
+        let load = self.decode("xrack_input[i]", "xrack_input[i+1u]")?;
+        let (lo, hi) = dst.encode()?;
+        let mut store = format!("xrack_output[i]={lo};");
+        if let Some(hi) = hi {
+            store.push_str(&format!(" xrack_output[i+1u]={hi};"));
+        }
         let [w, h] = self.size;
         let [x, y] = dst.size;
         Ok(format!(
@@ -251,11 +275,12 @@ impl FrameGraph {
             false,
         );
         self.tasks[upload].program = Some(Program::ReadImage(src));
-        let pass = match self.storage_kernel(
+        let pass = match self.register_kernel(
             name,
             &wgsl,
             &[result, raw],
             [dst.size[0].div_ceil(8), dst.size[1].div_ceil(8), 1],
+            Some(source),
         ) {
             Ok(id) => id,
             Err(error) => {

@@ -269,6 +269,12 @@ impl Race {
         })
     }
     pub fn invalid_sample(&mut self) -> Outcome {
+        // Keep completed pairs in the same workload. Never compare one
+        // arm from before an interruption with the other arm after it.
+        // The warm-up visits at indices zero and one are not timed pairs.
+        if self.cursor > 2 {
+            self.cursor -= self.cursor % 2;
+        }
         self.confirmed = 0;
         self.invalid += 1;
         self.failed += 1;
@@ -333,7 +339,6 @@ impl Race {
         // Discard the first use of each pipeline, then collect interleaved
         // pairs. Reject a different viewport pass signature mid-experiment.
         if self.cursor > 2 && !self.samples[0][0].same_scene(sample) {
-            self.cursor = 2;
             return self.invalid_sample();
         }
         self.valid += 1;
@@ -343,6 +348,11 @@ impl Race {
         }
         self.cursor += 1;
         let pairs = self.cursor.saturating_sub(2) / 2;
+        if pairs > 0 && self.cursor.is_multiple_of(2) {
+            // Only a matched pair counts as progress. Four failures
+            // before the next complete pair still trigger backoff.
+            self.failed = 0;
+        }
         if self.cursor < SAMPLES {
             // Whole-frame challengers require five of six strict wins.
             // Once two pairs have been lost, even winning every remaining
@@ -365,19 +375,27 @@ impl Race {
             }
             self.saved += (SAMPLES - self.cursor) as u32;
         }
-        self.failed = 0;
-        let median = |row: [Sample; PAIRS]| {
-            let middle = |mut v: [u64; PAIRS]| {
-                v[..pairs].sort_unstable();
-                (v[(pairs - 1) / 2] + v[pairs / 2]) / 2
+        let summary = |row: [Sample; PAIRS]| {
+            let stats = |mut values: [u64; PAIRS]| {
+                let window = &mut values[..pairs];
+                window.sort_unstable();
+                (
+                    (window[(pairs - 1) / 2] + window[pairs / 2]) / 2,
+                    window[pairs - 2],
+                )
             };
-            Sample {
-                kernel: middle(row.map(|v| v.kernel)),
-                frame: middle(row.map(|v| v.frame)),
-                shape: row[0].shape,
-            }
+            let (kernel, _) = stats(row.map(|v| v.kernel));
+            let (frame, upper) = stats(row.map(|v| v.frame));
+            (
+                Sample {
+                    kernel,
+                    frame,
+                    shape: row[0].shape,
+                },
+                upper,
+            )
         };
-        let [prior, other] = self.samples.map(median);
+        let [(prior, prior_upper), (other, trial_upper)] = self.samples.map(summary);
         self.medians[self.incumbent] = prior.kernel;
         self.medians[self.challenger] = other.kernel;
         let wins = self.samples[0]
@@ -394,30 +412,31 @@ impl Race {
             .take(pairs)
             .filter(|(a, b)| b.frame < a.frame)
             .count();
-        // Accept a modest local cost only with unanimous frame wins, a
-        // material absolute improvement and a wide margin over that cost.
-        let trade = frame_wins == PAIRS
-            && other.kernel * 100 <= prior.kernel * 110
-            && other.frame * 100 <= prior.frame * 92
-            && prior.frame.saturating_sub(other.frame)
-                >= 2000.max(2 * other.kernel.saturating_sub(prior.kernel));
-        let frame_better = prior.frame != 0
-            && frame_wins >= 5
-            && other.frame * 100 <= prior.frame * 95
-            && (other.kernel <= prior.kernel || trade);
-        let close = rule.responsive && wins == PAIRS && other.kernel * 100 < prior.kernel * 98;
-        if (wins >= 5 && other.kernel * 100 <= prior.kernel * 95) || frame_better || close {
-            // A local win cannot justify a repeatable whole-frame loss.
+        if crate::rdg::prefer_specialization(
+            prior.kernel,
+            other.kernel,
+            prior.frame,
+            other.frame,
+            wins as u32,
+            frame_wins as u32,
+            rule.responsive,
+        ) {
+            // One outlier is tolerated. A repeatable end-to-end regression
+            // can overrule a local win even when the median stays flat.
             let slower = self.samples[0]
                 .iter()
                 .zip(&self.samples[1])
                 .take(pairs)
                 .filter(|(a, b)| b.frame > a.frame)
                 .count();
-            if prior.frame != 0
-                && slower >= 4
-                && other.frame > prior.frame + 2000.max(prior.frame * 3 / 100)
-            {
+            if crate::rdg::reject_regression(
+                prior.frame,
+                other.frame,
+                prior_upper,
+                trial_upper,
+                slower as u32,
+                false,
+            ) {
                 self.vetoes += 1;
                 choice = Outcome::FrameVeto;
             } else {
@@ -571,6 +590,27 @@ mod tests {
         last
     }
     #[test]
+    fn specialization_repeated_slow_frames_veto_a_faster_kernel() {
+        for (spikes, expected) in [(1, Outcome::Changed), (2, Outcome::FrameVeto)] {
+            let mut race = Race::new(3, 0);
+            let mut result = Outcome::Sampling;
+            for tick in 0..SAMPLES {
+                let choice = race.next().unwrap();
+                let frame = if choice == 1 && tick >= 2 && (tick - 2) / 2 < spikes {
+                    1_350_000
+                } else {
+                    1_000_000
+                };
+                result = race.accept(sample(if choice == 0 { 50_000 } else { 35_000 }, frame));
+            }
+            assert_eq!(result, expected);
+            assert_eq!(race.incumbent, usize::from(spikes == 1));
+            assert_eq!(race.vetoes, u32::from(spikes == 2));
+            assert_eq!(race.baseline.unwrap().frame, 1_000_000);
+        }
+    }
+
+    #[test]
     fn render_feature_feedback_frame_regression_vetoes_local_win() {
         let mut r = Race::new(7, 0);
         let times = [
@@ -663,6 +703,67 @@ mod tests {
         assert!(Sample { shape: 13, ..base }.drifted_from(base));
         assert!(!sample(900_000_000, 1_000_000_000).drifted_from(sample(450_000_000, 500_000_000)));
     }
+    #[test]
+    fn specialization_interrupted_pairs_never_mix_scene_shapes() {
+        let mut race = Race::new(3, 0);
+        let times = [sample(40_000, 100_000), sample(22_000, 76_000)];
+        for _ in 0..2 {
+            let arm = race.next().unwrap();
+            assert_eq!(race.accept(times[arm]), Outcome::Sampling);
+        }
+        for pair in 0..PAIRS {
+            let cursor = race.cursor;
+            let first = race.next().unwrap();
+            // This expensive half-pair must not survive the interruption.
+            assert_eq!(race.accept(sample(900_000, 950_000)), Outcome::Sampling);
+            let second = race.next().unwrap();
+            assert_ne!(first, second);
+            let interruption = if pair % 2 == 0 {
+                race.accept(Sample {
+                    shape: 79,
+                    ..times[second]
+                })
+            } else {
+                race.invalid_sample()
+            };
+            assert_eq!(interruption, Outcome::Invalid);
+            assert_eq!(race.cursor, cursor);
+            assert_eq!(race.next(), Some(first));
+            assert_eq!(race.accept(times[first]), Outcome::Sampling);
+            assert_eq!(race.next(), Some(second));
+            let result = race.accept(times[second]);
+            if pair + 1 == PAIRS {
+                assert_eq!(result, Outcome::Changed);
+            } else {
+                assert_eq!(result, Outcome::Sampling);
+                assert!(!race.settled());
+            }
+        }
+        assert_eq!(race.recorded(), [40_000, 22_000, 0]);
+        assert_eq!(race.baseline, Some(times[1]));
+        assert_eq!(race.invalid, PAIRS as u32);
+    }
+
+    #[test]
+    fn specialization_continuous_layout_change_pauses_without_a_winner() {
+        let mut race = Race::new(3, 0);
+        for _ in 0..6 {
+            assert_eq!(race.accept(sample(15_000, 98_000)), Outcome::Sampling);
+        }
+        let other = Sample {
+            shape: 78,
+            ..sample(8_000, 67_000)
+        };
+        for _ in 0..3 {
+            assert_eq!(race.accept(other), Outcome::Invalid);
+            assert_eq!(race.cursor, 6);
+        }
+        assert_eq!(race.accept(other), Outcome::Backoff);
+        assert_eq!(race.incumbent, 0);
+        assert!(race.baseline.is_none());
+        assert!(race.next().is_none());
+    }
+
     #[test]
     fn render_feature_feedback_stale_invalid_and_missing_samples() {
         let mut r = Race::new(3, 0);

@@ -119,7 +119,7 @@ impl Bloom {
         glow: HighlightSettings,
         flare: Option<HighlightSettings>,
         leases: &DisplayLeases,
-        lighting: Option<super::super::screen_lighting::Released<'_>>,
+        lighting: Option<&super::super::screen_lighting::Released<'_>>,
         retained: bool,
     ) -> (Option<BloomOutput>, Option<BloomOutput>) {
         if let Some(f) = flare
@@ -130,7 +130,7 @@ impl Bloom {
                 size,
                 [glow, f],
                 leases,
-                lighting.as_ref(),
+                lighting,
                 retained,
             )
         {
@@ -172,7 +172,6 @@ impl Bloom {
                 (leases, None),
                 None,
                 lighting
-                    .as_ref()
                     .filter(|_| flare.is_none_or(|f| f == glow))
                     .map(|v| (v, retained)),
             )

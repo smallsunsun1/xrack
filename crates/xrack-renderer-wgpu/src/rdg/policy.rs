@@ -211,19 +211,135 @@ pub fn release_key(v0: u128, v1: u128) -> (u128, u128) {
 
 #[rustfmt::skip]
 #[inline]
-pub fn prefer_order(v0: u64, v1: u64, v2: u128, v3: u64, v4: u64, v5: u128, v6: u64) -> bool {
-    let v7: bool = v4 <= v6;
-    let v8: bool = v1 > v6;
-    let v9: bool = v3 < v0;
-    let v10: bool = v3 == v0;
-    let v11: bool = v4 < v1;
-    let v12: bool = v4 == v1;
-    let v13: bool = v5 < v2;
-    let v14: bool = v12 & v13;
-    let v15: bool = v11 | v14;
-    let v16: bool = v10 & v15;
-    let v17: bool = v9 | v16;
-    let v18: bool = v8 | v17;
-    let v19: bool = v7 & v18;
-    v19
+#[allow(clippy::too_many_arguments)]
+pub fn prefer_order(v0: u64, v1: u64, v2: u64, v3: u128, v4: u64, v5: u64, v6: u64, v7: u128, v8: u64) -> bool {
+    let v9: bool = v5 <= v8;
+    let v10: bool = v1 > v8;
+    let v11: bool = v4 < v0;
+    let v12: bool = v4 == v0;
+    let v13: bool = v5 < v1;
+    let v14: bool = v5 == v1;
+    let v15: bool = v7 < v3;
+    let v16: bool = v6 < v2;
+    let v17: bool = v6 == v2;
+    let v18: bool = v17 & v15;
+    let v19: bool = v16 | v18;
+    let v20: bool = v14 & v19;
+    let v21: bool = v13 | v20;
+    let v22: bool = v12 & v21;
+    let v23: bool = v11 | v22;
+    let v24: bool = v10 | v23;
+    let v25: bool = v9 & v24;
+    v25
+}
+
+#[rustfmt::skip]
+#[inline]
+pub fn prefer_specialization(v0: u64, v1: u64, v2: u64, v3: u64, v4: u32, v5: u32, v6: bool) -> bool {
+    let v7: u64 = 0;
+    let v8: u64 = 2;
+    let v9: u64 = 2000;
+    let v10: u32 = 5;
+    let v11: u32 = 6;
+    let v12: u64 = 92;
+    let v13: u64 = 95;
+    let v14: u64 = 98;
+    let v15: u64 = 100;
+    let v16: u64 = 110;
+    let v17: u64 = v1.wrapping_mul(v15);
+    let v18: u64 = v0.wrapping_mul(v13);
+    let v19: u64 = v0.wrapping_mul(v14);
+    let v20: bool = v17 <= v18;
+    let v21: bool = v17 < v19;
+    let v22: bool = v4 >= v10;
+    let v23: bool = v4 == v11;
+    let v24: bool = v22 & v20;
+    let v25: bool = v23 & v21;
+    let v26: bool = v6 & v25;
+    let v27: bool = v24 | v26;
+    let v28: u64 = v0.wrapping_mul(v16);
+    let v29: bool = v17 <= v28;
+    let v30: u64 = v3.wrapping_mul(v15);
+    let v31: u64 = v2.wrapping_mul(v12);
+    let v32: bool = v30 <= v31;
+    let v33: bool = v5 == v11;
+    let v34: u64 = v1.max(v0);
+    let v35: u64 = v34.wrapping_sub(v0);
+    let v36: u64 = v35.wrapping_mul(v8);
+    let v37: u64 = v36.max(v9);
+    let v38: u64 = v3.wrapping_add(v37);
+    let v39: bool = v38 <= v2;
+    let v40: bool = v29 & v39;
+    let v41: bool = v33 & v32;
+    let v42: bool = v40 & v41;
+    let v43: bool = v1 <= v0;
+    let v44: bool = v43 | v42;
+    let v45: bool = v3 != v7;
+    let v46: bool = v5 >= v10;
+    let v47: bool = v45 & v46;
+    let v48: u64 = v2.wrapping_mul(v13);
+    let v49: bool = v30 <= v48;
+    let v50: bool = v49 & v47;
+    let v51: bool = v44 & v50;
+    let v52: bool = v27 | v51;
+    v52
+}
+
+#[rustfmt::skip]
+#[inline]
+pub fn reject_regression(v0: u64, v1: u64, v2: u64, v3: u64, v4: u32, v5: bool) -> bool {
+    let v6: u64 = 0;
+    let v7: u32 = 2;
+    let v8: u32 = 4;
+    let v9: u64 = 3;
+    let v10: u64 = 5;
+    let v11: u64 = 100;
+    let v12: u64 = 8;
+    let v13: u64 = 2000;
+    let v14: u64 = 50000;
+    let v15: u64 = if v5 { v10 } else { v9 };
+    let v16: u64 = v0.wrapping_mul(v15);
+    let v17: u64 = v16 / v11;
+    let v18: u64 = v17.max(v13);
+    let v19: u64 = v0.wrapping_add(v18);
+    let v20: bool = v1 > v19;
+    let v21: bool = v4 >= v8;
+    let v22: bool = v20 & v21;
+    let v23: u64 = v2 / v12;
+    let v24: u64 = v23.max(v14);
+    let v25: u64 = v2.wrapping_add(v24);
+    let v26: bool = v3 > v25;
+    let v27: bool = v4 >= v7;
+    let v28: bool = v26 & v27;
+    let v29: bool = v22 | v28;
+    let v30: bool = v0 != v6;
+    let v31: bool = v30 & v29;
+    v31
+}
+
+#[rustfmt::skip]
+#[inline]
+pub fn recording_width(v0: u64, v1: u64) -> u64 {
+    let v2: u64 = 1;
+    let v3: u64 = 8;
+    let v4: u64 = 80000;
+    let v5: u64 = v0.max(v1);
+    let v6: u64 = v5 / v4;
+    let v7: u64 = v2.max(v6);
+    let v8: u64 = v7.min(v3);
+    v8
+}
+
+#[rustfmt::skip]
+#[inline]
+pub fn prefer_parallel(v0: u64, v1: u64, v2: u32) -> bool {
+    let v3: u32 = 3;
+    let v4: u64 = 95;
+    let v5: u64 = 100;
+    let v6: bool = v2 >= v3;
+    let v7: u64 = v1.wrapping_mul(v5);
+    let v8: u64 = v0.wrapping_mul(v4);
+    let v9: bool = v7 < v8;
+    let v10: bool = v6 & v9;
+    v10
 }
