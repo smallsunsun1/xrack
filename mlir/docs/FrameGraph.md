@@ -132,42 +132,69 @@ The ordinary frame uses a compile-time critical-path schedule for every occupanc
 
 Vulkan on Windows and Linux x86-64 requests a second queue in the graphics family. DX12 on Windows x86-64 creates a compute queue on the same device. Unsupported adapters use the serial path. Build a plan with `g.compile(lane.independent())`. The one-shot `lane.launch` accepts a dependency-free producer with one complete private `StorageWrite` buffer. Its WGSL entry is `main`, with one writable `array<u32>` at group zero, binding zero. Submit independent work and call `job.join()` before consuming its result. The Vulkan one-shot path waits for initial buffer clearing. Prefer reusable programs in hot paths.
 
-Multi-queue planning uses a two-component clock. Queue order advances one component. Dependencies import prior completions from the other queue. A physical slot can be reused only when all accesses to the old owner precede every access to the new owner, including disjoint ranges. The planner never adds a queue wait just to save storage. This applies to plans compiled with the compute lane enabled. The Vulkan producer uses a private buffer and a copy at the join. Scene passes borrowing frame textures and cross-family transfers remain on their existing paths.
+Multi-queue planning uses a two-component clock. Queue order advances one component. Dependencies import prior completions from the other queue. A physical slot can be reused only when all accesses to the old owner precede every access to the new owner, including disjoint ranges. The planner never adds a queue wait just to save storage. This applies to plans compiled with the compute lane enabled. The graph executor owns a separate private compute allocation. It can avoid one or both buffer bridges for eligible managed operations.
 
 ### Automatic placement of compute kernels
 
-Declare supported WGSL entries with `graph.storage_kernel(label, source, &[output, input_a, input_b], groups)?`. Each returned `ProducerSpec` describes a compute program. Pass the entire list to `timed.into_automatic(&lane, &programs, private_budget)?`. The executor owns all live registered dispatches. The callback handles the remaining graphics, copy and unmanaged compute commands. Keep the same imports and output contract as the serial graph.
-
-The [selector](../../crates/xrack-renderer-wgpu/src/rdg/overlap/automatic.rs) removes dead entries, considers individual kernels and batches of independent roots, and recompiles lifted candidates to check resource lifetimes and both memory budgets. It simulates the fork and each first-use wait with median pass durations, or unit costs before measurements arrive. Smaller staging costs break ties. This search proposes a frontier. `QueuePolicy::Auto` checks the complete GPU interval against the serial implementation, including input snapshots and result transfers. `compute_candidates()` and `primary_kernels()` expose the chosen partition. `used_independent()` identifies an actual second-queue dispatch.
-
-The registered interface accepts one private writable runtime array of unsigned 32-bit words, followed by fully bound read-only arrays of the same element type. A zero staging budget, no independent graphics interval or a serial device keeps the registered kernels on the primary queue. Imported outputs, partially bound buffers, duplicate catalogue entries and inconsistent shader declarations fail validation.
-
-### Reusable dual-queue graphs
-
-Use the [overlap executor](../../crates/xrack-renderer-wgpu/src/rdg/overlap/mod.rs) for repeated submissions. A dependency-free producer may be declared after unrelated passes. Lifting it revalidates all lifetimes and the memory limit. The executor can also fork after a primary prefix initializes a private buffer. In that case declare one full-buffer `StorageReadWrite` transform. The executor copies the current version into private storage, signals the secondary queue and preserves any words the transform does not touch. Keep the WGSL and grid fixed while the executor is alive.
-
-A single transform can also read additional full-buffer snapshots. Declare one writable `array<u32>` at group zero binding zero. Bindings one and above are read-only arrays, in the order of their `StorageRead` declarations. `StorageWrite` clears the result before dispatch. `StorageReadWrite` preserves its current contents. Lifting independent producers still requires separate private outputs. The staging limit counts the output and all input snapshots. An imported input may be rebound between submissions. A missing copy-source usage keeps that submission on the primary queue. The lane never borrows an application-owned buffer. The multi-input test covers changing imports, an undersized staging budget and partial writes.
+Use `graph.storage_kernel(label, source, &[output, input_a, input_b], groups)?` for a compute entry named `main`. The return value is a declaration index. The graph owns its WGSL and dispatch grid. `FrameGraph::link` remaps the declarations and bindings together. Enumerate them with `graph.kernels()` when explicit placement is necessary.
 
 ```rust
 let (device, queue) = lane.gpu();
 let timed = rdg::TimedArena::new(device, queue, &graph, Some(graph_budget))?;
-let mut exec = timed.into_overlap(&lane, producer, shader, groups, private_budget)?;
+let mut exec = timed.into_automatic(&lane, private_budget)?;
+exec.import_buffer(input, &current_input)?;
 exec.import_buffer(output, &readback)?;
+exec.set_workload(("lighting v3", light_count, cascade_count));
 let index = exec.submit(rdg::QueuePolicy::Auto, |pass, bindings, encoder| {
-    record_consumer_or_graphics(pass, bindings, encoder)
+    record_unmanaged_work(pass, bindings, encoder)
 })?;
 ```
 
-Conversion freezes the plan and carries imports over. The staging budget covers private slots in addition to the graph payload. Recording and validation complete before submission. Vulkan uses binary semaphores. DX12 uses queue fences and Naga-generated HLSL. Timestamp conversion uses queue clock calibration on DX12. The executor retires each private slot after both queues have finished. A busy slot, insufficient budget or unavailable native backend selects serial execution. Malformed declarations and WGSL interfaces are rejected before the first submission.
+The [selector](../../crates/xrack-renderer-wgpu/src/rdg/overlap/automatic.rs) checks a complete region, individual kernels, independent roots and connected predecessors. It examines at most 128 distinct sets at registration. The combined plan is considered first. It simulates the overlap window using available GPU durations or unit weights, then breaks ties by transfer bytes, private storage and primary allocation. Every candidate goes back through resource placement. Only the selected kernels run on the compute lane. `Scheduled::pipe` describes the type of work and `on_compute` gives the lane assignment. Inspect `compute_candidates()`, `primary_kernels()` and the actual `used_independent()` after submission.
 
-`QueuePolicy::Auto` compares GPU spans including the join on devices with comparable clocks. It uses paired warm-up, hysteresis and drift checks. `Serial`, `Overlap` and `GraphicsFirst` request single-queue, compute-first and graphics-first submission for diagnostics. Check `used_independent()` for actual execution, `private_bytes()` for extra storage, and `poll()` for a completed sample. The intersection of the graphics and compute timestamps includes stalls, so a positive intersection alone does not imply improved throughput. The [GPU test](../../crates/xrack-renderer-wgpu/src/rdg/overlap/tests/mod.rs) checks the simulation result, the unwritten tail, a rendered scanline and the serial fallback. Set `XRACK_TEST_QUEUE_SCALE=8` to increase the shader loop counts.
+Each kernel requires one writable `array<u32>` at group zero binding zero. Subsequent bindings are complete read-only arrays in binding order. A fresh writer clears the destination before dispatch. An in-place writer preserves existing contents. Shared inputs are snapshotted once. A private result can feed the next dispatch or another region without visiting the primary queue. The allocator can reuse storage after the final read, subject to shape, lifetime and synchronization checks. It retains published outputs through the primary handoff. A missing copy-source usage on an imported buffer prevents offloading that submission.
 
-### Direct storage draw
+Use `TimedArena::into_overlap` for a single explicit kernel, or `into_producers` with `ProducerSpec` entries for a specific region. All other compute tasks stay on the primary queue. The automatic entry owns all registered kernels, including those it leaves on the primary queue. It also owns registered image transfers and fullscreen draws. The callback handles only remaining live commands.
 
-For a single read-only consumer, call `with_storage_draw` on a prepared [overlap arena](../../crates/xrack-renderer-wgpu/src/rdg/overlap/direct.rs). The graph must declare the first dependent pass as a graphics pass with exactly one full `StorageRead` of the unexported result and one full `Color` write to an internal, single-layer, single-mip RGBA8Unorm or RGBA16Float image. Later passes may read the image. No other pass may read or overwrite the producer result. Ineligible requests are rejected.
+The [scheduler](../../crates/xrack-renderer-wgpu/src/rdg/overlap/schedule.rs) forms one contiguous compute region between the input fork and independent graphics work. It groups dependent jobs by the first primary task that needs their results. At each such boundary one native submission signals the primary queue. Work with a later first use retains its own synchronization. A component can only recycle its buffers after the consuming commands retire. Vulkan uses same-family binary semaphores and explicit memory dependencies between kernels. DX12 uses queue fences, bounded descriptors and explicit resource transitions.
+
+`QueuePolicy::Auto` compares the complete GPU interval including input snapshots, work on both queues and all joins. A busy slot, insufficient staging budget or unavailable native backend selects serial execution. `Serial`, `Overlap` and `GraphicsFirst` request diagnostic schedules. `private_bytes()` counts additional compute storage. `transfer_bytes()` returns input snapshot bytes and ordinary buffer copies back to the primary queue. An image still requires a texture transfer even when there is no intermediate buffer copy. `poll()` returns a completed timing sample. Timestamp overlap includes stalls and does not establish a speedup.
+
+### Queue decisions across frames and processes
+
+For fully managed graphs the execution plan identifies the workload. When callbacks record work, call `set_workload` with a stable key that includes their revision and relevant cost drivers. Without a key, the executor learns locally and avoids reusing guesses about opaque code. The signature also includes live resource descriptors, binding ranges, WGSL, dispatch sizes, dependencies and queue placement. A key change retires outstanding measurements from the previous workload.
+
+`feedback()` uses the renderer's specialization record. `medians_ns()` lists serial, compute-first and graphics-first in that order. Missing measurements stay absent. Use `XRACK_XRG_PROFILE_CACHE` for cross-process reuse and `XRACK_XRG_PROFILE_TAG` to isolate experiments. Without a directory, reuse is limited to the thread's device profile. A complete matching record can skip initial trials. Periodic probes still retest sustained drift. The [queue tests](../../crates/xrack-renderer-wgpu/src/scene3d/specialization/queue.rs) cover invalid choices, missing candidates, inconsistent timings and drift.
+
+### Managed image filters
+
+Use `Resource::plane(mip, layer)` to select a 2D subresource. A [filter](../../crates/xrack-renderer-wgpu/src/rdg/pixels.rs) supplies `fn filter_pixel(p: vec2u) -> vec4f`. The generated entry provides `input_size`, `output_size` and `load_pixel(vec2i)`. Integer coordinates outside the selected plane yield zero. Each invocation writes a single output pixel.
 
 ```rust
-let mut exec = exec.with_storage_draw(r#"
+graph.image_filter("red and blue", source.plane(0, 0), intermediate.plane(0, 0), r#"
+    fn filter_pixel(p: vec2u) -> vec4f {
+        return load_pixel(vec2i(p)).bgra;
+    }
+"#)?;
+graph.image_filter("grade", intermediate.plane(0, 0), result.plane(0, 0), r#"
+    fn filter_pixel(p: vec2u) -> vec4f {
+        let c = load_pixel(vec2i(p));
+        return vec4f(1. - c.r, c.gba);
+    }
+"#)?;
+graph.export(result)?;
+```
+
+The [linked image tests](../../crates/xrack-renderer-wgpu/src/rdg/overlap/tests/pixels.rs) cover RGBA8Unorm, BGRA8Unorm, RG16Float, RGBA16Float and R32Float. Depth32Float is input-only. Its GPU test clears mip 1 of array layer 1 to a different depth on each frame, reads the 35 × 17 plane and validates the shifted R32Float output, including its zero border. The filter uses pitched GPU storage with zeroed row padding. A timed arena forwards a private encoded result into a later compatible filter before culling dead transfers. The original format conversion still takes place. Pinned, imported and exported images keep their materialized storage. An intervening write invalidates only the affected ranges.
+
+`import_frame(id, &frame)` binds an output of `Renderer::draw_offscreen` for one successful submission. The import must be live and read-only. The executor retains an aliased viewport's reader through GPU retirement and clears the binding on success. Keep a caller-owned fallback texture unchanged until the graph is queued. The [camera regression](../../crates/xrack-renderer-wgpu/src/scene3d/instances/indirect/tests/frame_graph.rs) renders another view after dropping the source frame and checks every filtered pixel.
+
+### Direct storage draws
+
+Declare a fullscreen consumer before compilation. Its input can be linked from an upstream subgraph.
+
+```rust
+graph.storage_draw("display", state, color, r#"
     fn shade(pixel: vec2u) -> vec4f {
         let value = state[pixel.x % arrayLength(&state)];
         return vec4f(f32(value & 255u) / 255.0, 0., 0., 1.);
@@ -175,13 +202,11 @@ let mut exec = exec.with_storage_draw(r#"
 "#)?;
 ```
 
-The executor owns both the producer and this fullscreen draw. The callback records the other passes. On an independent submission the draw reads the private storage buffer after the semaphore wait. Its encoder is sealed before the callback resumes. On a serial submission it uses the ordinary arena buffer. Check `used_direct()` after submission. The private slot still counts toward the staging budget and is reused only after retirement. Exported images, consumer readback and synchronization still have their usual costs. The general callback path retains the copy at the join.
-
-### Multiple producers
-
-`TimedArena::into_producers` accepts multiple private compute roots. Each root writes a distinct full storage buffer. The scheduler orders roots by their first consumer, then coalesces waits only when they share that consumer. Inspect `fork_after()` and `join_points()` for the submission boundaries. The direct storage draw and input-dependent transform currently accept one producer. Texture inputs and cross-family ownership transfers are outside this executor.
+A private buffer can feed multiple registered draws or image stores directly. Exporting it, adding an opaque reader or overwriting it retains the ordinary bridge for that buffer alone. The executor seals encoders touching private queue storage before invoking a callback. `used_direct()` reports whether any result took this path. See the [linked producer and draw tests](../../crates/xrack-renderer-wgpu/src/rdg/overlap/tests/chain.rs) for mutable imports, budget limits, multiple readers and simultaneous direct and copied outputs. Cross-family ownership transfers and arbitrary sampled-texture shaders remain outside this executor.
 
 ## Inspect a frame
+
+The `frame submissions` graph joins observed renderer commands and completed graph submissions by their actual imported and exported handles. It inherits the chosen lanes and replaces partial recording inside a batch with the validated command list. Private storage remains local to each batch. The graph has no artificial per-command GPU durations.
 
 The `frame attachments` graph follows concrete image and buffer handles through the instrumented commands. It captures color, depth, final resolves, vertex and index buffers, indirect arguments, AO, shadow and forward bindings, plus declared postprocessing reads. Opaque callbacks and bind groups without registrations stay opaque. Resources observed after allocation are imports. Their sizes must not be added to the per-feature scratch estimates. Directional shadow atlas layers share the full-array identity with forward sampling. Known transient views retain the same parent ID and the selected mip and layer ranges across color, depth and sampling operations. Packed shadows use their exact buffer ranges. Separate views with unknown layer or mip coverage remain distinct. Inspect `issues` if a frame graph is missing.
 

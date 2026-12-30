@@ -365,6 +365,16 @@ impl Arena {
     pub fn import_texture(&mut self, id: Resource, t: &wgpu::Texture) -> Result<(), String> {
         self.bind(id, Physical::Texture(t.clone()))
     }
+    pub(super) fn release_image(&mut self, id: Resource) {
+        if self
+            .desc
+            .get(id.0)
+            .is_some_and(|d| d.id == id && d.imported)
+            && matches!(self.handles.get(id.0), Some(Some(Physical::Texture(_))))
+        {
+            self.handles[id.0] = None;
+        }
+    }
     pub(super) fn buffer(&self, id: Resource) -> Result<&wgpu::Buffer, String> {
         match self.handles.get(id.0) {
             Some(Some(Physical::Buffer(b))) => Ok(b),
@@ -392,53 +402,6 @@ impl Arena {
             .exported
             .then(|| self.texture(id).ok())
             .flatten()
-    }
-    pub(super) fn storage_target(&self, cut: usize, source: Resource) -> Result<Resource, String> {
-        let pass = &self.plan.passes[cut];
-        let task = &self.tasks[pass.index];
-        if pass.pipe != Pipe::Graphics
-            || task.uses.len() != 2
-            || self.desc[source.0].exported
-            || self.plan.passes[cut + 1..].iter().any(|p| {
-                self.tasks[p.index]
-                    .uses
-                    .iter()
-                    .any(|u| u.resource == source)
-            })
-        {
-            return Err("direct draw requires the sole reader of a private producer".into());
-        }
-        let whole = |u: &Use| {
-            u.range.start == 0
-                && (u.range.end == u64::MAX || u.range.end == self.desc[u.resource.0].kind.units())
-        };
-        if !task
-            .uses
-            .iter()
-            .any(|u| u.resource == source && u.access == Access::StorageRead && whole(u))
-        {
-            return Err("expected a full read-only storage input".into());
-        }
-        let dst = task
-            .uses
-            .iter()
-            .find(|u| u.access == Access::Color && whole(u))
-            .ok_or("expected a single color output")?
-            .resource;
-        if self.desc[dst.0].imported
-            || !matches!(
-                self.desc[dst.0].kind,
-                Kind::Image {
-                    mips: 1,
-                    layers: 1,
-                    format: wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba16Float,
-                    ..
-                }
-            )
-        {
-            return Err("expected an internal 2D RGBA8 or RGBA16F color target".into());
-        }
-        Ok(dst)
     }
     fn transitions(&self, p: &Scheduled, encoder: &mut wgpu::CommandEncoder) -> Result<(), String> {
         let mut buffers = Vec::new();

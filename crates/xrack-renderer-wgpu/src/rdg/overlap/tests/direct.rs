@@ -42,12 +42,7 @@ fn rdg_direct_storage_draw_matches_copy_and_serial() -> Result<(), Box<dyn std::
         false,
     );
     g.pass("graphics", Pipe::Graphics, [other.all(Access::Color)], true);
-    g.pass(
-        "consume",
-        Pipe::Graphics,
-        [buf.all(Access::StorageRead), target.all(Access::Color)],
-        false,
-    );
+    g.storage_draw("consume", buf, target, SHADE)?;
     g.pass(
         "read",
         Pipe::Copy,
@@ -63,8 +58,7 @@ fn rdg_direct_storage_draw_matches_copy_and_serial() -> Result<(), Box<dyn std::
     let create = |g: &FrameGraph| -> Result<OverlapArena, String> {
         let mut a = TimedArena::new(d, q, g, None)?;
         a.import_buffer(output, &stage)?;
-        a.into_overlap(&lane, root, &source, [(SIZE / 256) as u32, 1, 1], SIZE)?
-            .with_storage_draw(SHADE)
+        a.into_overlap(&lane, root, &source, [(SIZE / 256) as u32, 1, 1], SIZE)
     };
     let mut extra = g.clone();
     extra.pass(
@@ -73,10 +67,10 @@ fn rdg_direct_storage_draw_matches_copy_and_serial() -> Result<(), Box<dyn std::
         [buf.all(Access::CopySrc)],
         true,
     );
-    assert!(create(&extra).is_err());
+    assert!(create(&extra)?.region.direct.is_empty());
     let mut export = g.clone();
     export.export(buf)?;
-    assert!(create(&export).is_err());
+    assert!(create(&export)?.region.direct.is_empty());
     let mut a = create(&g)?;
     let pipeline = graphics(d, scale);
     d.poll(wgpu::PollType::wait_indefinitely())?;

@@ -1,4 +1,5 @@
 use super::*;
+use xrack_runtime::scene_effect::Pass;
 use xrg_plans::graph::naga_ir::{PointEffect, fuse_effects};
 
 const GAIN: &str = include_str!("../../../../../../../../mlir/examples/effects/gain.wgsl");

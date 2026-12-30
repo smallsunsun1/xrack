@@ -14,7 +14,7 @@ pub(super) fn cost(plan: &Plan, times: &[u64], parallel: bool) -> (u64, u64, u12
     let mut queues = [0u64; 2];
     let mut spans = Vec::with_capacity(plan.passes.len());
     for p in &plan.passes {
-        let lane = usize::from(parallel && p.pipe == Pipe::Compute);
+        let lane = usize::from(parallel && p.on_compute);
         let start = p
             .dependencies
             .iter()
@@ -121,6 +121,10 @@ impl TimedArena {
         graph: &FrameGraph,
         limit: Option<u64>,
     ) -> Result<Self, String> {
+        let mut graph = graph.clone();
+        if adaptive() {
+            graph.forward_pixels();
+        }
         let mut arena_plan = graph.compile(false)?;
         let limit = limit.unwrap_or(arena_plan.allocated_bytes);
         if arena_plan.allocated_bytes > limit {
@@ -136,10 +140,10 @@ impl TimedArena {
                 .len()
                 .checked_mul(16)
                 .is_some_and(|bytes| bytes as u64 <= device.limits().max_buffer_size);
-        let arena = Arena::allocate(device, graph, arena_plan)?;
+        let arena = Arena::allocate(device, &graph, arena_plan)?;
         Ok(Self {
             arena,
-            graph: graph.clone(),
+            graph,
             device: device.clone(),
             limit,
             period: queue.get_timestamp_period(),
@@ -179,29 +183,32 @@ impl TimedArena {
             staging_limit,
         )
     }
-    /// Take ownership of every live storage kernel in a catalogue. Select
+    /// Take ownership of every live registered storage kernel, including linked regions. Select
     /// one legal compute fork under both budgets and record the remaining
     /// kernels on the primary queue, including when no fork is profitable.
     /// The callback is only responsible for unrelated tasks.
     pub fn into_automatic(
         self,
         lane: &ComputeLane,
-        kernels: &[ProducerSpec<'_>],
         staging_limit: u64,
     ) -> Result<OverlapArena, String> {
         if self.device != lane.device {
             return Err("compute lane belongs to another device".into());
         }
         let parallel = if staging_limit != 0 && lane.independent() {
-            self.schedule(true).ok()
+            Some(
+                self.schedule(true)
+                    .unwrap_or_else(|_| self.arena.plan().clone()),
+            )
         } else {
             None
         };
+        let kernels = self.graph.kernels().collect::<Vec<_>>();
         let selection = super::overlap::automatic::choose(
             &self.graph,
             self.arena.plan(),
             parallel.as_ref(),
-            kernels,
+            &kernels,
             self.history.as_deref(),
             self.limit,
             staging_limit,
@@ -209,7 +216,7 @@ impl TimedArena {
         OverlapArena::prepare(
             lane.clone(),
             self.arena,
-            self.graph,
+            &self.graph,
             selection.plan,
             !selection.async_kernels.is_empty(),
             &selection.async_kernels,
@@ -217,8 +224,8 @@ impl TimedArena {
             staging_limit,
         )
     }
-    /// Freeze a batch of independent compute roots. Each producer writes a
-    /// separate buffer. The first user of each buffer triggers its wait.
+    /// Freeze a validated compute region. Each connected component waits
+    /// once at its first primary consumer.
     pub fn into_producers(
         self,
         lane: &ComputeLane,
@@ -229,17 +236,10 @@ impl TimedArena {
             return Err("compute lane belongs to another device".into());
         }
         let parallel = if lane.independent() && staging_limit != 0 {
-            self.schedule(true)
-                .ok()
-                .and_then(|plan| {
-                    super::overlap::schedule::lift(&self.graph, &plan, programs, true, self.limit)
-                        .ok()
-                })
-                .filter(|plan| {
-                    programs
-                        .iter()
-                        .all(|spec| plan.passes.iter().any(|p| p.waits.contains(&spec.pass)))
-                })
+            let plan = self
+                .schedule(true)
+                .unwrap_or_else(|_| self.arena.plan().clone());
+            super::overlap::schedule::lift(&self.graph, &plan, programs, true, self.limit).ok()
         } else {
             None
         };
@@ -257,7 +257,7 @@ impl TimedArena {
         OverlapArena::prepare(
             lane.clone(),
             self.arena,
-            self.graph,
+            &self.graph,
             schedule,
             native,
             programs,

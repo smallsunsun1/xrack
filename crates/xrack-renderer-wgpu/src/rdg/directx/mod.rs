@@ -122,8 +122,9 @@ impl Flight {
                 .raw_resource()
                 .clone()
         };
-        // SAFETY: the input snapshots are private too. Each is fully overwritten
-        // before the graphics queue signals this frame's compute fork.
+        // SAFETY: all inputs are private. The queue orders the preceding
+        // writer or waits for the primary snapshot. Repeated descriptors
+        // still require just one transition per underlying buffer.
         let reads = inputs
             .iter()
             .map(|b| {
@@ -224,7 +225,10 @@ impl Flight {
                 D3D12_RESOURCE_STATE_COMMON,
                 D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
             );
-            for (src, _) in &reads {
+            for (i, (src, _)) in reads.iter().enumerate() {
+                if inputs[..i].contains(&inputs[i]) {
+                    continue;
+                }
                 transition(
                     &list,
                     src,
@@ -242,7 +246,10 @@ impl Flight {
             }
             stamp(1);
             list.Dispatch(grid[0], grid[1], grid[2]);
-            for (src, _) in &reads {
+            for (i, (src, _)) in reads.iter().enumerate() {
+                if inputs[..i].contains(&inputs[i]) {
+                    continue;
+                }
                 transition(
                     &list,
                     src,
@@ -278,13 +285,14 @@ impl Flight {
     }
 
     fn start(&mut self) -> Result<(), String> {
+        self.start_batch(&[Some(self.commands.clone())])
+    }
+    fn start_batch(&mut self, commands: &[Option<ID3D12CommandList>]) -> Result<(), String> {
         let next = self.value.checked_add(1).ok_or("compute fence exhausted")?;
         // SAFETY: the slot is idle and exclusively owned here. The command
         // allocator is immutable and is never reset between submissions.
         unsafe {
-            self.lane
-                .queue
-                .ExecuteCommandLists(&[Some(self.commands.clone())]);
+            self.lane.queue.ExecuteCommandLists(commands);
             self.lane.queue.Signal(&self.fence, next).map_err(error)?;
         }
         self.value = next;
@@ -340,23 +348,11 @@ impl Flight {
 }
 
 pub(super) struct Slot {
-    pub(in crate::rdg) inputs: Arc<[wgpu::Buffer]>,
     buffer: wgpu::Buffer,
     idle: Arc<Mutex<Option<Flight>>>,
     pub timed: bool,
 }
 impl Slot {
-    pub(in crate::rdg) fn seed(
-        &self,
-        enc: &mut wgpu::CommandEncoder,
-        src: &wgpu::Buffer,
-    ) -> Result<(), String> {
-        if !self.available() || src.size() != self.buffer.size() {
-            return Err("busy or mismatched compute input".into());
-        }
-        enc.copy_buffer_to_buffer(src, 0, &self.buffer, 0, src.size());
-        Ok(())
-    }
     pub fn new(
         lane: Lane,
         d: &wgpu::Device,
@@ -368,16 +364,7 @@ impl Slot {
         seeded: bool,
         inputs: Arc<[wgpu::Buffer]>,
     ) -> Result<Self, String> {
-        let job = Flight::prepare(
-            lane,
-            d,
-            buffer.clone(),
-            source,
-            grid,
-            timed,
-            seeded,
-            inputs.clone(),
-        )?;
+        let job = Flight::prepare(lane, d, buffer.clone(), source, grid, timed, seeded, inputs)?;
         let timed = job.stamps.is_some();
         let idle = Arc::new(Mutex::new(None));
         let output = idle.clone();
@@ -391,7 +378,6 @@ impl Slot {
         });
         Ok(Self {
             buffer,
-            inputs,
             idle,
             timed,
         })
@@ -428,58 +414,60 @@ impl Slot {
         stamp: Option<mpsc::SyncSender<Option<[u64; 3]>>>,
         graphics_first: bool,
     ) -> Result<wgpu::SubmissionIndex, String> {
-        let seeded = !prelude.is_empty();
-        if seeded {
+        let mut batches = super::overlap::NativeBatch::claim(&joins, |i| slots[i].idle.clone())?;
+        if !prelude.is_empty() {
+            let leader = &mut batches
+                .first_mut()
+                .and_then(|group| group.first_mut())
+                .ok_or("no compute batch")?
+                .leader;
+            let next = leader.value.checked_add(1).ok_or("DX12 fence exhausted")?;
             q.submit(prelude);
-        }
-        let mut jobs = Vec::new();
-        for slot in slots {
-            let mut job = slot
-                .idle
-                .lock()
-                .map_err(|_| "DX12 slot poisoned")?
-                .take()
-                .ok_or("DX12 slot busy")?;
-            if seeded {
-                let next = job.value.checked_add(1).ok_or("DX12 fence exhausted")?;
-                // SAFETY: the private staging copy precedes this signal.
-                // The compute queue cannot access the buffer until it retires.
-                unsafe {
-                    job.lane.graphics.Signal(&job.fence, next).map_err(error)?;
-                    job.lane.queue.Wait(&job.fence, next).map_err(error)?;
-                }
-                job.value = next;
+            // SAFETY: the single compute queue waits once for ALL primary
+            // snapshots. Later lists share that queue's ordered prefix.
+            unsafe {
+                leader
+                    .lane
+                    .graphics
+                    .Signal(&leader.fence, next)
+                    .map_err(error)?;
+                leader.lane.queue.Wait(&leader.fence, next).map_err(error)?;
             }
-            jobs.push((slot.idle.clone(), job));
+            leader.value = next;
         }
         let mut prefix = Some(first);
         if graphics_first {
             q.submit(prefix.take());
         }
-        for (_, job) in &mut jobs {
-            job.start()?;
+        for batch in batches.iter_mut().flatten() {
+            // The lists end with explicit transitions back to COMMON.
+            // No implicit resource decay between command lists is assumed.
+            let commands = batch
+                .flights()
+                .map(|flight| Some(flight.commands.clone()))
+                .collect::<Vec<_>>();
+            batch.leader.start_batch(&commands)?;
         }
         let mut end = prefix.map(|v| q.submit([v]));
-        for join in joins {
-            for i in join.slots {
-                jobs[i].1.wait(q)?;
+        for (join, group) in joins.into_iter().zip(&batches) {
+            for batch in group {
+                batch.leader.wait(q)?;
             }
             end = Some(q.submit(join.buffers));
         }
         q.on_submitted_work_done(move || {
             if let Some(tx) = stamp {
-                let result =
-                    jobs.iter()
-                        .try_fold([u64::MAX, u64::MAX, 0], |[a, b, c], (_, job)| {
-                            let [x, y, z] = job.stamps.as_ref()?.times(&job.lane)?;
-                            Some([a.min(x), b.min(y), c.max(z)])
-                        });
+                let result = batches.iter().flatten().flat_map(|b| b.flights()).try_fold(
+                    [u64::MAX, u64::MAX, 0],
+                    |[a, b, c], job| {
+                        let [x, y, z] = job.stamps.as_ref()?.times(&job.lane)?;
+                        Some([a.min(x), b.min(y), c.max(z)])
+                    },
+                );
                 let _ = tx.try_send(result);
             }
-            for (idle, job) in jobs {
-                if let Ok(mut slot) = idle.lock() {
-                    *slot = Some(job);
-                }
+            for batch in batches.into_iter().flatten() {
+                batch.release();
             }
         });
         end.ok_or_else(|| "missing consuming submission".into())

@@ -2,7 +2,13 @@ use super::*;
 #[cfg(not(target_family = "wasm"))]
 mod batch;
 #[cfg(not(target_family = "wasm"))]
+mod chain;
+#[cfg(not(target_family = "wasm"))]
 mod direct;
+#[cfg(not(target_family = "wasm"))]
+mod filters;
+#[cfg(not(target_family = "wasm"))]
+mod pixels;
 
 #[test]
 fn rdg_intervals_count_only_the_intersection() {
@@ -34,6 +40,11 @@ fn rdg_intervals_count_only_the_intersection() {
     assert!(sample(&[10, 9, 30, 100, 150, 200], Some([10, 20, 80]), 1.).is_none());
     assert!(sample(&[30, 100, 150, 200], Some([10, 120, 80]), 1.).is_none());
     assert!(sample(&[30, 100, 150], None, 1.).is_none());
+    let primary = sample(&[10, 20], None, 2.).unwrap();
+    assert_eq!(primary.graphics_range, [0, 20]);
+    assert_eq!(primary.compute_ns, 0);
+    assert!(sample(&[10, 10], None, 2.).is_none());
+    assert!(sample(&[10, 20], Some([1, 2, 3]), 2.).is_none());
 }
 
 #[cfg(not(target_family = "wasm"))]

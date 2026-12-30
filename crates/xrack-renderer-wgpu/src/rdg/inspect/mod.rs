@@ -141,7 +141,7 @@ impl Plan {
                 let units=self.lifetime(u.resource).map_or(0,|v|v.kind.units());
                 json!({"resource":u.resource.0,"access":format!("{:?}",u.access),"start":u.range.start,"end":u.range.end.min(units)})
             }).collect();
-            json!({"id":p.index,"gpu_ns":time,"uses":uses,"resolves":p.resolves.iter().map(|(a,b)|[a.0,b.0]).collect::<Vec<_>>(),"discard":p.discard.iter().map(|v|v.0).collect::<Vec<_>>(),"label":p.name,"pipe":format!("{:?}",p.pipe),"wave":p.wave,
+            json!({"id":p.index,"gpu_ns":time,"uses":uses,"resolves":p.resolves.iter().map(|(a,b)|[a.0,b.0]).collect::<Vec<_>>(),"discard":p.discard.iter().map(|v|v.0).collect::<Vec<_>>(),"label":p.name,"pipe":format!("{:?}",p.pipe),"queue":if p.on_compute{"Compute"}else{"Primary"},"wave":p.wave,
                    "dependencies":p.dependencies,"waits":p.waits,"transitions":transitions})
         }).collect();
         let resources:Vec<_>=self.resources.iter().enumerate().filter_map(|(i,r)|{

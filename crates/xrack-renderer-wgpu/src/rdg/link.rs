@@ -198,6 +198,8 @@ impl FrameGraph {
                     .map(|u| ids[u.resource.0].1.at(u.range.clone(), u.access)),
                 task.keep,
             );
+            self.tasks[index].program = task.program.clone();
+            self.tasks[index].async_eligible = task.async_eligible;
             self.tasks[index].resolves = task
                 .resolves
                 .iter()

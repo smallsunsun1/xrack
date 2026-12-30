@@ -95,7 +95,7 @@ impl Bloom {
                 size,
                 [glow, f],
                 leases,
-                lighting,
+                lighting.as_ref(),
                 retained,
             )
         {
@@ -118,6 +118,7 @@ impl Bloom {
                 long,
                 (leases, None),
                 Some(short.levels()),
+                None,
             ) else {
                 return (None, None);
             };
@@ -127,7 +128,20 @@ impl Bloom {
             return (Some(a), b);
         }
         (
-            self.render(device, encoder, source, size, glow, (leases, None)),
+            self.pyramid(
+                device,
+                encoder,
+                source,
+                size,
+                glow,
+                (leases, None),
+                None,
+                lighting
+                    .as_ref()
+                    .filter(|_| flare.is_none_or(|f| f == glow))
+                    .map(|v| (v, retained)),
+            )
+            .map(|pair| pair.0),
             None,
         )
     }

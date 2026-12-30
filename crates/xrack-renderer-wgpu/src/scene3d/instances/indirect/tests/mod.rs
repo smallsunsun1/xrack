@@ -4,6 +4,8 @@ mod compiler;
 #[cfg(not(target_family = "wasm"))]
 mod dispatch;
 #[cfg(not(target_family = "wasm"))]
+mod frame_graph;
+#[cfg(not(target_family = "wasm"))]
 mod highlights;
 #[cfg(all(xrg_experiment, xrg_live, not(target_family = "wasm")))]
 mod mixed;

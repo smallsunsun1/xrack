@@ -1419,7 +1419,14 @@ mod tests {
         );
         let expected = draw(&mut renderer, &authored)?;
         let before = renderer.scene_draw_stats().custom_effect_passes;
-        assert_eq!(draw(&mut renderer, &root)?, expected);
+        // The local Rust scheduler also shares equivalent branch outputs.
+        // Capture the actual producer edge so a missing stage cannot satisfy
+        // the physical pass count without feeding the join.
+        #[cfg(not(all(xrg_experiment, xrg_live)))]
+        let (pixels, graph) = crate::rdg::capture(|| draw(&mut renderer, &root));
+        #[cfg(all(xrg_experiment, xrg_live))]
+        let pixels = draw(&mut renderer, &root);
+        assert_eq!(pixels?, expected);
         let passes = renderer.scene_draw_stats().custom_effect_passes - before;
         println!("render feature joined graph plus swap and authored gain, passes={passes}");
         #[cfg(all(xrg_experiment, xrg_live))]
@@ -1432,7 +1439,32 @@ mod tests {
             );
         }
         #[cfg(not(all(xrg_experiment, xrg_live)))]
-        assert_eq!(passes, 5);
+        {
+            assert!(graph.issues.is_empty(), "{:?}", graph.issues);
+            let local = graph
+                .graphs
+                .iter()
+                .find(|(name, _)| name == "local scene effects");
+            if crate::rdg::adaptive() {
+                assert_eq!(passes, 4, "identical inputs must share one gain");
+                let (_, plan) = local.ok_or("missing local branch schedule")?;
+                let producers: Vec<_> = plan
+                    .passes
+                    .iter()
+                    .filter(|p| matches!(p.name.as_str(), "effect 0" | "effect 1"))
+                    .collect();
+                assert_eq!(producers.len(), 1);
+                let join = plan
+                    .passes
+                    .iter()
+                    .find(|p| p.name == "effect 2")
+                    .ok_or("missing branch join")?;
+                assert_eq!(join.dependencies, [producers[0].index]);
+            } else {
+                assert_eq!(passes, 5, "sequential path must run both gains");
+                assert!(local.is_none());
+            }
+        }
 
         // Two independent registrations with identical local output names.
         let _a = register_render_feature("grade/a", RenderFeature::new("out", [gain("out")])?)?;

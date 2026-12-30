@@ -471,7 +471,8 @@ impl SceneRenderer {
     ) -> Option<Rc<DisplayFrame>> {
         #[cfg(all(xrg_experiment, xrg_live))]
         trace_stages.mark("visibility");
-        self.screen_lighting.clear_finished();
+        self.screen_lighting
+            .begin_view(frame.plan.post.single_bloom());
         let scene = self.scene.get_or_insert_with(|| {
             SceneGpu::new(
                 ctx.device,

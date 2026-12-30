@@ -110,7 +110,7 @@ function dependencyMap(p,choose,match){
     const pt=points.get(t.id);
     pt.x=(pt.level+.5)*space;pt.y=33+54*(pt.order+.5);
     const btn=el(field,"button",t.id,"pass "+t.pipe.toLowerCase()+(route.has(t.id)?" route":""));
-    btn.style.left=pt.x+"px";btn.style.top=pt.y+"px";btn.title=t.id+" · "+t.pipe+" · "+t.label;
+    btn.style.left=pt.x+"px";btn.style.top=pt.y+"px";btn.title=t.id+" · "+t.pipe+" on "+t.queue+" · "+t.label;
     if(hot.work_ns!=null)btn.title+=" · "+us(t.gpu_ns)+" µs";
     btn.setAttribute("aria-label",btn.title);
     if(!match(t))btn.style.opacity=".38";
@@ -167,9 +167,9 @@ function graph(f,match){
     item.uses.forEach(v=>{const r=resources.get(v.resource);use([r?.label,v.access,v.start,v.end,r?.slot??"External",item.discard.includes(v.resource)?"Yes":""])});
     details(panel,"Transitions",item.transitions);
  }
- const pass=table("graph",["Pass","Pipeline","Wave","GPU µs","Dependencies","Waits","Uses","Transitions"]);
+ const pass=table("graph",["Pass","Pipeline","Queue","Wave","GPU µs","Dependencies","Waits","Uses","Transitions"]);
  p.tasks.filter(visible).forEach(t=>{
-    const cells=pass(["",t.pipe,t.wave,us(t.gpu_ns),t.dependencies.join(", "),t.waits.join(", "),t.uses.length,t.transitions.length]);link(cells[0],t.id)
+    const cells=pass(["",t.pipe,t.queue,t.wave,us(t.gpu_ns),t.dependencies.join(", "),t.waits.join(", "),t.uses.length,t.transitions.length]);link(cells[0],t.id)
  });
  if(p.culled.length)details($("graph"),"Culled "+p.culled.length+" passes",p.culled);
  const mem=table("memory",["Resource","Slot","Payload","Lifetime"]);
@@ -211,6 +211,12 @@ function events(f){
           const change=table(lanes,["Previous slot","Next slot","Last use","Release after","Acquire before","Barrier"],true);
           for(const edge of v.switches)change([edge.from,edge.to,edge.last_use,edge.release,edge.acquire,edge.split?"Split":"Immediate"]);
        }
+    }
+    if(v.type==="queue_plan"){
+       title=v.policy+" · "+v.compute_candidates.length+" compute candidates · "+bytes(v.staging_bytes)+" private";
+       const panel=el(lanes,"div");el(panel,"h2",title);
+       const row=table(panel,["Primary → compute","Compute → primary","Read directly","Internal reads","Join points"],true);
+       row([bytes(v.input_bytes),bytes(v.return_bytes),bytes(v.direct_bytes),v.internal_reads,v.independent?v.joins.map(item=>item[0]+" ("+item[1]+")").join(", ")||"—":"—"]);
     }
     if(v.type==="recording")title="Parallel recording · "+v.ranges.length+" ranges";
     if(v.type==="batch")title="Pass batching · "+v.logical+" → "+v.physical;

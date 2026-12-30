@@ -12,6 +12,8 @@ mod controller;
 pub(crate) mod joint;
 #[cfg(all(xrg_experiment, xrg_live))]
 pub(crate) use compiled::FrameCheck;
+mod queue;
+pub(crate) use queue::QueueTrial;
 mod race;
 
 #[derive(Clone, Copy)]
@@ -368,34 +370,5 @@ impl crate::viewport_gpu_timing::profile::Pair {
             );
         }
         self.choose(device, period, counts)
-    }
-}
-
-/// One standalone queue comparison uses the same checks as a frame family.
-/// There is no local kernel objective: the interval includes the join.
-pub(crate) struct QueueTrial(race::Race);
-impl QueueTrial {
-    pub fn new() -> Self {
-        Self(race::Race::new(7, 0))
-    }
-    pub fn winner(&self) -> usize {
-        self.0.incumbent
-    }
-    pub fn next(&mut self) -> Option<usize> {
-        self.0.next()
-    }
-    pub fn settled(&self) -> bool {
-        self.0.settled() && self.0.baseline.is_some()
-    }
-    pub fn complete(&mut self, elapsed: Option<u64>) {
-        if let Some(ns) = elapsed {
-            self.0.accept_frame(race::Sample {
-                kernel: ns,
-                frame: ns,
-                shape: 0,
-            });
-        } else {
-            self.0.invalid_sample();
-        }
     }
 }

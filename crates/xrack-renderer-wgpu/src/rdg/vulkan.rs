@@ -120,6 +120,13 @@ impl Drop for Flight {
 fn error(e: vk::Result) -> String {
     format!("XRG Vulkan compute: {e:?}")
 }
+#[derive(Default, Clone, Copy)]
+pub(super) struct Synchronization {
+    pub preserve: bool,
+    pub wait_for_graphics: bool,
+    pub after_compute: bool,
+}
+
 impl Flight {
     pub(super) fn launch(
         lane: Lane,
@@ -128,7 +135,16 @@ impl Flight {
         words: &[u32],
         groups: [u32; 3],
     ) -> Result<Self, String> {
-        let mut job = Self::prepare(lane, d, buffer, words, groups, false, false, Arc::from([]))?;
+        let mut job = Self::prepare(
+            lane,
+            d,
+            buffer,
+            words,
+            groups,
+            false,
+            Synchronization::default(),
+            Arc::from([]),
+        )?;
         job.start()?;
         Ok(job)
     }
@@ -139,7 +155,7 @@ impl Flight {
         words: &[u32],
         groups: [u32; 3],
         timed: bool,
-        seeded: bool,
+        sync: Synchronization,
         inputs: Arc<[wgpu::Buffer]>,
     ) -> Result<Self, String> {
         let raw = lane.raw.clone();
@@ -162,7 +178,7 @@ impl Flight {
             submitted: false,
         };
         // SAFETY: all descriptors reference private storage kept alive by
-        // Flight. The primary queue snapshots every input before signaling.
+        // Flight. Reads come from primary snapshots or earlier private jobs.
         // Only binding zero can be written by the validated entry. The
         // command pool belongs to the requested queue family.
         unsafe {
@@ -293,12 +309,33 @@ impl Flight {
                 raw.cmd_reset_query_pool(command, job.times, 0, 3);
                 raw.cmd_write_timestamp(command, vk::PipelineStageFlags::TOP_OF_PIPE, job.times, 0);
             }
-            if seeded || !job.inputs.is_empty() {
+            if sync.wait_for_graphics {
                 job.input = raw
                     .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
                     .map_err(error)?;
             }
-            if !seeded {
+            if sync.after_compute {
+                // Synchronize previous dispatches on this same queue, including
+                // WAW and read-before-overwrite edges. A fill is a transfer.
+                let stages =
+                    vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER;
+                let access = vk::AccessFlags::SHADER_WRITE
+                    | vk::AccessFlags::SHADER_READ
+                    | vk::AccessFlags::TRANSFER_WRITE;
+                let memory = vk::MemoryBarrier::default()
+                    .src_access_mask(access)
+                    .dst_access_mask(access);
+                raw.cmd_pipeline_barrier(
+                    command,
+                    stages,
+                    stages,
+                    vk::DependencyFlags::empty(),
+                    &[memory],
+                    &[],
+                    &[],
+                );
+            }
+            if !sync.preserve {
                 raw.cmd_fill_buffer(command, handle, 0, job.buffer.size(), 0);
                 let barrier = vk::MemoryBarrier::default()
                     .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
@@ -351,15 +388,17 @@ impl Flight {
     }
 
     fn start(&mut self) -> Result<(), String> {
+        self.start_batch(&[self.command])
+    }
+    fn start_batch(&mut self, commands: &[vk::CommandBuffer]) -> Result<(), String> {
         // SAFETY: a slot is returned only after the primary wait and copy
         // retire. The prior signal was consumed and the command is idle.
         unsafe {
             let raw = &self.lane.raw;
             raw.reset_fences(&[self.fence]).map_err(error)?;
             let signal = [self.ready];
-            let commands = [self.command];
             let submit = vk::SubmitInfo::default()
-                .command_buffers(&commands)
+                .command_buffers(commands)
                 .signal_semaphores(&signal);
             let inputs = [self.input];
             let stages = [vk::PipelineStageFlags::ALL_COMMANDS];
@@ -407,24 +446,12 @@ impl Flight {
 // A single reusable slot per graph bounds transient storage. If it is in
 // flight the caller records the ordinary serial graph, without a fence wait.
 pub(super) struct Slot {
-    pub(in crate::rdg) inputs: Arc<[wgpu::Buffer]>,
     buffer: wgpu::Buffer,
     idle: Arc<Mutex<Option<Flight>>>,
     pub(super) timed: bool,
 }
 
 impl Slot {
-    pub(in crate::rdg) fn seed(
-        &self,
-        enc: &mut wgpu::CommandEncoder,
-        src: &wgpu::Buffer,
-    ) -> Result<(), String> {
-        if !self.available() || src.size() != self.buffer.size() {
-            return Err("busy or mismatched compute input".into());
-        }
-        enc.copy_buffer_to_buffer(src, 0, &self.buffer, 0, src.size());
-        Ok(())
-    }
     pub(super) fn new(
         lane: Lane,
         d: &wgpu::Device,
@@ -433,20 +460,11 @@ impl Slot {
         words: &[u32],
         groups: [u32; 3],
         timed: bool,
-        seeded: bool,
+        sync: Synchronization,
         inputs: Arc<[wgpu::Buffer]>,
     ) -> Result<Self, String> {
         let timed = timed && lane.clock;
-        let job = Flight::prepare(
-            lane,
-            d,
-            buffer.clone(),
-            words,
-            groups,
-            timed,
-            seeded,
-            inputs.clone(),
-        )?;
+        let job = Flight::prepare(lane, d, buffer.clone(), words, groups, timed, sync, inputs)?;
         let idle = Arc::new(Mutex::new(None));
         let output = idle.clone();
         // Publish the buffer only once the wgpu initialization clear retires.
@@ -463,7 +481,6 @@ impl Slot {
             idle,
             timed,
             buffer,
-            inputs,
         })
     }
     // Only the sealed executor may bind the private native buffer. A public
@@ -514,50 +531,53 @@ impl Slot {
         if slots.is_empty() {
             return Err("empty native batch".into());
         }
-        let mut jobs = Vec::with_capacity(slots.len());
-        for slot in slots {
-            let job = slot
-                .idle
-                .lock()
-                .map_err(|_| "compute slot poisoned")?
-                .take()
-                .ok_or("compute slot busy")?;
-            jobs.push((slot.idle.clone(), job));
+        let mut batches = super::overlap::NativeBatch::claim(&joins, |i| slots[i].idle.clone())?;
+        if batches
+            .iter()
+            .flatten()
+            .any(|batch| (batch.leader.input == vk::Semaphore::null()) != prelude.is_empty())
+        {
+            return Err("invalid seeded submission".into());
         }
         if !prelude.is_empty() {
-            if jobs.len() != 1 || jobs[0].1.input == vk::Semaphore::null() {
-                return Err("invalid seeded submission".into());
-            }
             queue.submit(prelude);
             // Publish the signal AFTER the input copy was enqueued. Even if
             // another primary submission intervenes, it cannot signal early.
-            unsafe { queue.as_hal::<Vulkan>() }
-                .ok_or("expected Vulkan queue")?
-                .add_signal_semaphore(jobs[0].1.input, None);
+            {
+                // Each binary semaphore has one writer and one compute waiter.
+                let hal = unsafe { queue.as_hal::<Vulkan>() }.ok_or("expected Vulkan queue")?;
+                for batch in batches.iter().flatten() {
+                    hal.add_signal_semaphore(batch.leader.input, None);
+                }
+            }
             queue.submit([]);
         }
         let mut prefix = Some(first);
         if graphics_first {
             queue.submit(prefix.take());
         }
-        for (_, job) in &mut jobs {
-            if let Err(error) = job.start() {
-                queue.on_submitted_work_done(move || drop(jobs));
+        for batch in batches.iter_mut().flatten() {
+            let commands = batch
+                .flights()
+                .map(|flight| flight.command)
+                .collect::<Vec<_>>();
+            if let Err(error) = batch.leader.start_batch(&commands) {
+                queue.on_submitted_work_done(move || drop(batches));
                 return Err(error);
             }
         }
         let mut index = prefix.map(|buffer| queue.submit([buffer]));
-        // Each private dispatch signals one distinct binary semaphore.
-        // Consume it exactly once at the first use of that output.
-        for join in joins {
+        // Each batch signals once. Earlier primary work can still run
+        // before the first consumer of a later batch.
+        for (join, group) in joins.into_iter().zip(&batches) {
             {
                 // SAFETY: jobs belong to this lane's device and are retained
                 // through the final primary submission. A competing submit
                 // can only bring the dependency earlier on the primary queue.
                 let hal = unsafe { queue.as_hal::<Vulkan>() }.ok_or("expected Vulkan queue")?;
-                for i in join.slots {
+                for batch in group {
                     hal.add_wait_semaphore(
-                        jobs[i].1.ready,
+                        batch.leader.ready,
                         None,
                         vk::PipelineStageFlags::ALL_COMMANDS,
                     );
@@ -569,9 +589,9 @@ impl Slot {
             if let Some(tx) = stamp {
                 // The native interval is the envelope of the batch. A single
                 // missing timestamp invalidates the entire observation.
-                let times = jobs.iter().try_fold(
+                let times = batches.iter().flatten().flat_map(|b| b.flights()).try_fold(
                     [u64::MAX, u64::MAX, 0],
-                    |[first, start, end], (_, job)| {
+                    |[first, start, end], job| {
                         if job.times == vk::QueryPool::null() {
                             return None;
                         }
@@ -597,10 +617,8 @@ impl Slot {
                 );
                 let _ = tx.try_send(times);
             }
-            for (idle, job) in jobs {
-                if let Ok(mut s) = idle.lock() {
-                    *s = Some(job);
-                }
+            for batch in batches.into_iter().flatten() {
+                batch.release();
             }
         });
         index.ok_or_else(|| "missing consuming submission".into())

@@ -25,6 +25,9 @@ use crate::render_feature::CompiledRun;
 #[cfg(all(xrg_experiment, xrg_live))]
 mod graph;
 mod inputs;
+mod local;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod test_support;
 mod tune;
 #[cfg(not(target_arch = "wasm32"))]
 mod warm;
@@ -283,6 +286,7 @@ pub(super) struct Effects {
     #[cfg(not(target_arch = "wasm32"))]
     warming: Vec<warm::Job>,
     inputs: inputs::Inputs,
+    local: local::Planner,
     pub formats: OutputFormats,
     pipelines: VecDeque<Pipeline>,
     kernels: VecDeque<OfflineKernel>,
@@ -559,7 +563,24 @@ impl Effects {
                 })
             })
             .chain(declared.take(if planned.is_some() { 0 } else { usize::MAX }));
-        let mut passes = declared.peekable();
+        #[cfg(all(xrg_experiment, xrg_live))]
+        let can_schedule = planned.is_none() && self.graph.allow_local();
+        #[cfg(not(all(xrg_experiment, xrg_live)))]
+        let can_schedule = true;
+        let local = if can_schedule && final_target.is_none() {
+            self.local_frame(ctx, chain, original, leases, pipeline_capacity, &mut stats)
+        } else {
+            None
+        };
+        let local_order = local.iter().zip(chain.chain).flat_map(|(frame, effects)| {
+            frame
+                .order()
+                .iter()
+                .map(move |&i| (i, EffectSettings::from_pass(&effects.passes()[i])))
+        });
+        let mut passes = local_order
+            .chain(declared.take(if local.is_some() { 0 } else { usize::MAX }))
+            .peekable();
         'stage: while let Some((index, settings)) = passes.next() {
             // The fallback chain only reads the preceding output. Advance
             // over a compiled range once its draw or dispatch was recorded.
@@ -681,6 +702,12 @@ impl Effects {
                 .map_or(if input_index == 0 { original } else { previous }, |a| {
                     &a.view
                 });
+            let previous = local.as_ref().map_or(previous, |frame| {
+                input_index
+                    .checked_sub(1)
+                    .and_then(|index| frame.image(index))
+                    .map_or(original, |a| &a.view)
+            });
             let route = chain.chain.and_then(|chain| chain.route(input_index));
             let lookup = |producer| retained.get(&producer).map(|(_, target)| &target.view);
             #[cfg(all(xrg_experiment, xrg_live))]
@@ -688,6 +715,13 @@ impl Effects {
                 planned
                     .as_ref()
                     .and_then(|p| p.image(producer))
+                    .map(|a| &a.view)
+                    .or_else(|| lookup(producer))
+            };
+            let lookup = |producer| {
+                local
+                    .as_ref()
+                    .and_then(|frame| frame.image(producer))
                     .map(|a| &a.view)
                     .or_else(|| lookup(producer))
             };
@@ -836,6 +870,7 @@ impl Effects {
             });
             #[cfg(all(xrg_experiment, xrg_live))]
             let destination = destination.or_else(|| planned.as_ref()?.image(index).cloned());
+            let destination = destination.or_else(|| local.as_ref()?.image(index).cloned());
             let inputs = PassInputs {
                 compiled: None,
                 #[cfg(all(xrg_experiment, xrg_live))]
@@ -870,7 +905,9 @@ impl Effects {
                 }
                 #[cfg(all(xrg_experiment, xrg_live))]
                 let route = route.filter(|_| planned.is_none());
-                if let Some(route) = route.filter(|route| route.last_read > index) {
+                if let Some(route) =
+                    route.filter(|route| local.is_none() && route.last_read > index)
+                {
                     retained.insert(
                         index,
                         (
@@ -904,6 +941,16 @@ impl Effects {
                 .max(plan.textures.len())
                 .max(self.graph.calibration_slots());
             for texture in plan.textures {
+                self.outputs.push_front(texture);
+            }
+        }
+        if let Some(frame) = local {
+            last = chain
+                .chain
+                .and_then(|c| frame.image(c.passes().len() - 1))
+                .cloned();
+            target_capacity = target_capacity.max(frame.textures.len());
+            for texture in frame.textures {
                 self.outputs.push_front(texture);
             }
         }

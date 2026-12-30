@@ -689,3 +689,278 @@ fn shared_ao_filter() -> Result<()> {
     }
     Ok(())
 }
+
+struct ResetLightingLease;
+impl Drop for ResetLightingLease {
+    fn drop(&mut self) {
+        crate::scene3d::bloom::TEST_DISJOINT.set(false);
+    }
+}
+
+fn single_pyramid_fixture(width: u32, height: u32) -> Result<([Renderer; 2], Node)> {
+    let gpu = pollster::block_on(crate::RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut pair = [
+        Renderer::with_device(gpu.clone())?,
+        Renderer::with_device(gpu)?,
+    ];
+    for r in &mut pair {
+        r.set_render_quality(crate::RenderQuality::Native);
+        r.scene3d.screen_lighting.force_shared_trace = Some(true);
+    }
+    let mut root = super::screen::reflective_scene(width, height)?;
+    root.children[0].set_properties([
+        ("ambient-occlusion", Value::Bool(false)),
+        ("bloom", Value::Bool(true)),
+        ("lens-flare", Value::Bool(false)),
+        ("bloom-threshold", Value::Float(0.12)),
+        ("bloom-levels", Value::Int(5)),
+        ("bloom-high-quality", Value::Bool(true)),
+    ]);
+    Ok((pair, root))
+}
+
+#[test]
+#[ignore = "requires real screen lighting and Bloom readback"]
+fn shared_highlight_single_pyramid_reuses_only_released_view_slots() -> Result<()> {
+    use crate::scene3d::bloom::TEST_DISJOINT;
+    let _reset = ResetLightingLease;
+    let (mut pair, mut root) = single_pyramid_fixture(640, 360)?;
+    for (i, (scale, retain, ms, enabled, mask)) in [
+        (0.5, false, false, true, 31),
+        (0.5, false, false, true, 31),
+        (0.5, true, false, true, 31),
+        (0.25, true, false, true, 31),
+        (0.25, false, false, true, 21),
+        (0.5, false, false, false, 31),
+        (0.5, false, true, true, 31),
+        (0.5, false, false, true, 31),
+        (0.5, true, false, true, 31),
+        (0.25, false, false, true, 31),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        camera(&mut root, i as f64 * 1.3 - 5., true);
+        // Retaining the final viewport alone does not require the HDR head.
+        // An independently editable exposure does require that lease.
+        if i >= 2 {
+            root.children[0].set_property("scene-exposure", Value::Float(1.05));
+        }
+        root.children[0].set_properties([
+            ("ssr-scale", Value::Float(scale)),
+            ("ssgi-scale", Value::Float(scale)),
+            ("screen-space-reflections", Value::Bool(enabled)),
+            ("screen-space-global-illumination", Value::Bool(enabled)),
+            ("multisampling", Value::Bool(ms)),
+            ("cache-rendering", Value::Bool(retain || i == 1)),
+            ("bloom-level-mask", Value::Int(mask)),
+        ]);
+        let mut reference = None;
+        let mut allocations = [0; 2];
+        for (index, r) in pair.iter_mut().enumerate() {
+            TEST_DISJOINT.set(index == 0);
+            let before = r.scene_draw_stats();
+            let (result, insight) =
+                crate::rdg::capture(|| r.snapshot(&root, 640, 360, 1., &Interaction::default()));
+            let pixels = result?.rgba;
+            allocations[index] =
+                r.scene_draw_stats().bloom_target_allocations - before.bloom_target_allocations;
+            assert!(insight.issues.is_empty(), "{:?}", insight.issues);
+            if index == 0 {
+                reference = Some(pixels);
+                continue;
+            }
+            let before = reference.as_ref().ok_or("no reference")?;
+            assert_eq!(pixels.len(), before.len());
+            let delta = pixels
+                .iter()
+                .zip(before)
+                .map(|(a, b)| a.abs_diff(*b))
+                .max()
+                .unwrap_or(0);
+            assert_eq!(delta, 0, "Bloom pixel mismatch on frame {i}");
+            let plan = insight
+                .graphs
+                .iter()
+                .find(|g| g.0 == "lighting and Bloom")
+                .map(|g| &g.1);
+            let saved = plan.map_or(0, |p| p.baseline_bytes - p.allocated_bytes);
+            let actual = insight
+                .events
+                .iter()
+                .find(|e| e["type"] == "handoff" && e["name"] == "Bloom")
+                .and_then(|e| e["bytes"].as_u64())
+                .unwrap_or(0);
+            assert_eq!(saved, actual, "realized handoff differs from plan");
+            println!(
+                "single Bloom frame={i} scale={scale} cache={retain} msaa={ms} enabled={enabled} allocations={allocations:?} saved={saved} difference={delta}"
+            );
+            if crate::rdg::adaptive() && !ms {
+                if enabled {
+                    let held = insight
+                        .events
+                        .iter()
+                        .find(|e| e["type"] == "handoff" && e["name"] == "Bloom")
+                        .and_then(|e| e["retained"].as_bool());
+                    assert_eq!(held, Some(retain), "frame {i} retention");
+                }
+                let expected = if !enabled || retain && scale == 0.5 {
+                    0
+                } else if scale == 0.5 {
+                    320 * 180 * 8
+                } else {
+                    160 * 90 * 8
+                };
+                assert_eq!(saved, expected, "frame {i}");
+                if i == 0 {
+                    assert_eq!(allocations, [5, 4]);
+                }
+                if i == 1 {
+                    assert_eq!(allocations, [0, 0]);
+                }
+            }
+            if i == 0
+                && let Some(dir) = std::env::var_os("XRACK_RDG_CAPTURE_DIR")
+            {
+                let dir = std::path::PathBuf::from(dir);
+                std::fs::write(dir.join("single-bloom.html"), insight.html())?;
+                std::fs::write(dir.join("single-bloom.json"), insight.json().to_string())?;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a physical GPU, automatic graph optimization and timestamp queries"]
+fn rdg_benchmark_single_bloom_handoff() -> Result<()> {
+    use crate::scene3d::bloom::TEST_DISJOINT;
+    let _reset = ResetLightingLease;
+    let (w, h) = match std::env::var("XRACK_RDG_FILTER_HEIGHT").as_deref() {
+        Ok("1080") => (1920, 1080),
+        Ok("720") => (1280, 720),
+        Ok("360") | Err(_) => (640, 360),
+        _ => return Err("unsupported Bloom benchmark extent".into()),
+    };
+    let rotation = std::env::var("XRACK_EFFECT_ROUND")
+        .ok()
+        .map(|v| v.parse::<usize>())
+        .transpose()?
+        .unwrap_or(0)
+        % 2;
+    let (mut pair, mut root) = single_pyramid_fixture(w, h)?;
+    root.children[0].set_properties([
+        ("ssr-scale", Value::Float(0.5)),
+        ("ssgi-scale", Value::Float(0.5)),
+        ("multisampling", Value::Bool(false)),
+    ]);
+    let input = Interaction::default();
+    let target = pair[0].device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Single Bloom handoff"),
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let captures = [
+        crate::GpuPassCapture::default(),
+        crate::GpuPassCapture::default(),
+    ];
+    let saved = u64::from(w) * u64::from(h) * 2;
+    println!(
+        "bloom device={} api={:?} size={w}x{h} saved={saved} first={rotation}",
+        pair[0].adapter.get_info().name,
+        pair[0].device.adapter_info().backend
+    );
+    // Readback and graph diagnostics bracket the timed pairs.
+    for round in 0..=150 {
+        camera(&mut root, (round % 48) as f64 * 0.17 - 4., true);
+        let first = (round + rotation) % 2;
+        if round == 0 || round == 150 {
+            let mut reference = None;
+            for (index, r) in pair.iter_mut().enumerate() {
+                TEST_DISJOINT.set(index == 0);
+                let before = r.scene_draw_stats().bloom_target_allocations;
+                let (result, report) = crate::rdg::capture(|| r.snapshot(&root, w, h, 1., &input));
+                let rgba = result?.rgba;
+                assert!(report.issues.is_empty(), "{:?}", report.issues);
+                let allocated = r.scene_draw_stats().bloom_target_allocations - before;
+                let bytes = report
+                    .events
+                    .iter()
+                    .find(|e| e["type"] == "handoff" && e["name"] == "Bloom")
+                    .and_then(|e| e["bytes"].as_u64())
+                    .unwrap_or(0);
+                assert_eq!(bytes, if index == 0 { 0 } else { saved });
+                if round == 0 {
+                    assert_eq!(allocated, [5, 4][index]);
+                }
+                if let Some(other) = reference.take() {
+                    assert!(rgba == other, "unequal Bloom outputs at frame {round}");
+                    assert!(rgba.chunks_exact(4).any(|c| c != &rgba[..4]));
+                    println!("bloom check={round} max_delta=0 bytes={bytes}");
+                } else {
+                    reference = Some(rgba);
+                }
+            }
+            if round == 150 {
+                break;
+            }
+        }
+        for i in [first, 1 - first] {
+            TEST_DISJOINT.set(i == 0);
+            let r = &mut pair[i];
+            let id = round as u64 + 1;
+            captures[i].sample(r, id, 1);
+            let begin = Instant::now();
+            let (_, frame) = r.draw_offscreen(&root, &target, 1., &input)?;
+            let queued = Instant::now();
+            r.device.poll(wgpu::PollType::wait_indefinitely())?;
+            let done = Instant::now();
+            r.poll_viewport_gpu_timing();
+            let rows = captures[i].intervals(id);
+            let start = rows
+                .iter()
+                .map(|row| row.2)
+                .min()
+                .ok_or("missing frame timing")?;
+            let end = rows
+                .iter()
+                .map(|row| row.3)
+                .max()
+                .ok_or("missing frame end")?;
+            let bloom = rows
+                .iter()
+                .filter(|row| row.1.to_ascii_lowercase().contains("bloom"))
+                .collect::<Vec<_>>();
+            assert_eq!(
+                bloom.len(),
+                9,
+                "expected a fixed five-level raster pyramid {rows:?}"
+            );
+            let duration =
+                bloom.iter().map(|r| r.3).max().unwrap() - bloom.iter().map(|r| r.2).min().unwrap();
+            println!(
+                "pyramid,{round},{i},{},{},{},{duration},{}",
+                (queued - begin).as_nanos(),
+                (done - begin).as_nanos(),
+                end - start,
+                rows.len()
+            );
+            drop(frame);
+        }
+    }
+    Ok(())
+}

@@ -186,6 +186,13 @@ impl<'a> PostSettings<'a> {
         self.composite_alpha |= !features.is_empty();
     }
 
+    pub(super) fn single_bloom(&self) -> bool {
+        self.bloom
+            .is_some_and(|b| self.flare.as_ref().is_none_or(|f| b.source == f.source))
+            && self.focus.is_none()
+            && !self.has_effects()
+    }
+
     pub fn has_effects(&self) -> bool {
         !self.features.is_empty() || !self.effects.is_empty()
     }

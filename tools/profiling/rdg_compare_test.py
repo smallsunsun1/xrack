@@ -23,7 +23,137 @@ def fixture(first=0):
     return "\n".join(lines)
 
 
+def filter_fixture():
+    lines = [
+        "filter plan materialize=true passes=13 payload=96 private=0 image_copies=6",
+        "filter plan materialize=false passes=9 payload=48 private=32 image_copies=2",
+        "filter device=GPU api=Dx12 size=1280x720 load=2 independent=true timed=true",
+        "filter decision=2 calibration=17",
+        "filter profile=deadbeef restored=false samples=16 times=[100,50,40]",
+    ]
+    for frame in range(3):
+        for offset in range(6):
+            arm = (frame + offset) % 6
+            if frame == 1 and arm == 4:
+                lines.append("filter-missing,1,4")
+            else:
+                cost = [100000, 75000, 60000, 40000, 80000, 90000][arm]
+                lines.append(f"filter,{frame},{arm},{cost},10000,20000,0,8000,140000")
+            if (frame == 0 and arm) or frame == 2:
+                lines.append(f"filter-check,{frame},{arm},0")
+    lines.extend(
+        ["filter complete=2 rounds=3 arms=6", "test result: ok. 1 passed; 0 failed;"]
+    )
+    return "\n".join(lines)
+
+
 class CompareTest(unittest.TestCase):
+    def test_two_arm_log_keeps_the_calibrated_policy_and_its_own_group(self):
+        lines = [
+            line
+            for line in filter_fixture().splitlines()
+            if not line.startswith(
+                (
+                    "filter,",
+                    "filter-check,",
+                    "filter-missing,",
+                    "filter complete=",
+                    "test result:",
+                )
+            )
+        ]
+        for frame in range(3):
+            for offset in range(2):
+                arm = (0, 2)[(frame + offset) % 2]
+                lines.append(f"filter,{frame},{arm},70000,10000,20000,0,8000,140000")
+                if (frame == 0 and arm) or frame == 2:
+                    lines.append(f"filter-check,{frame},{arm},0")
+        lines.extend(
+            [
+                "filter complete=3 rounds=3 arms=2",
+                "test result: ok. 1 passed; 0 failed;",
+            ]
+        )
+        log = "\n".join(lines)
+        a = rdg_compare.parse("pair", log)
+        b = rdg_compare.parse("six", filter_fixture())
+        result = rdg_compare.summarize([a, b])
+        self.assertEqual(len(result["groups"]), 2)
+        self.assertEqual(a.mode, "filters-2-learned-paired")
+        self.assertEqual(a.selected, "compute-first")
+        self.assertEqual(a.pairs[1][2], 1)
+        for before, after in [
+            ("decision=2", "decision=1"),
+            ("filter,2,2,", "filter,2,3,"),
+            ("filter-check,2,2,0", ""),
+            ("arms=2", "arms=6"),
+        ]:
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                rdg_compare.parse("pair", log.replace(before, after, 1))
+
+    def test_single_bloom_requires_exact_handoff_and_an_unchanged_schedule(self):
+        lines = [
+            "test bench ... bloom device=GPU api=Dx12 size=1280x720 saved=1843200 first=1",
+            "bloom check=0 max_delta=0 bytes=1843200",
+        ]
+        for frame in range(150):
+            for step in range(2):
+                arm = (1 + frame + step) % 2
+                lines.append(
+                    f"pyramid,{frame},{arm},500,9200,{8100 - arm * 100},2000,21"
+                )
+        lines.extend(
+            [
+                "bloom check=150 max_delta=0 bytes=1843200",
+                "test result: ok. 1 passed; 0 failed;",
+            ]
+        )
+        log = "\n".join(lines)
+        run = rdg_compare.parse("single", log)
+        group = rdg_compare.summarize([run], 31)["groups"][0]
+        self.assertEqual(group["metrics"]["gpu"]["automatic_us"]["p50"], 8)
+        self.assertEqual(group["metrics"]["bloom"]["reference_us"]["p50"], 2)
+        self.assertEqual(group["processes"][0]["reused_bytes"], 1843200)
+        self.assertEqual(group["processes"][0]["automatic_first"], 60)
+        for before, after in [
+            ("first=1", "first=0"),
+            ("max_delta=0", "max_delta=1"),
+            ("saved=1843200", "saved=18432"),
+            ("bytes=1843200", "bytes=0"),
+            ("pyramid,2,1", "pyramid,2,0"),
+            ("8000,2000", "8000,9000"),
+            ("2000,21", "2000,22"),
+            ("pyramid,149,1", "missing"),
+        ]:
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                rdg_compare.parse("single", log.replace(before, after, 1))
+
+    def test_filter_pairs_follow_calibration_without_picking_a_faster_arm_afterward(
+        self,
+    ):
+        run = rdg_compare.parse("filters", filter_fixture())
+        group = rdg_compare.summarize([run])["groups"][0]
+        self.assertEqual(group["mode"], "filters-2-learned")
+        self.assertEqual(group["pairs"], 2)
+        self.assertEqual(group["processes"][0]["missing_groups"], 1)
+        self.assertEqual(group["processes"][0]["selected"], "compute-first")
+        self.assertEqual(group["metrics"]["gpu"]["automatic_us"]["p50"], 60)
+        self.assertEqual(group["metrics"]["gpu"]["median_reduction_pct"], 40)
+        with self.assertRaises(ValueError):
+            rdg_compare.summarize([run], 2, 1)
+
+    def test_filter_comparison_rejects_invalid_schedule_order_or_missing_samples(self):
+        for before, after in [
+            ("decision=2", "decision=5"),
+            ("restored=false", "restored=true"),
+            ("image_copies=6", "image_copies=5"),
+            ("filter,1,1,", "filter,1,3,"),
+            ("filter-check,2,5,0", "filter-check,2,5,1"),
+            ("complete=2", "complete=3"),
+        ]:
+            with self.subTest(before=before), self.assertRaises(ValueError):
+                rdg_compare.parse("filters", filter_fixture().replace(before, after))
+
     def test_alternating_arms_and_paired_statistics(self):
         runs = [rdg_compare.parse(f"run{i}", fixture(i)) for i in range(2)]
         group = rdg_compare.summarize(runs, start=2, count=3)["groups"][0]

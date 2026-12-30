@@ -146,7 +146,7 @@ impl FrameGraph {
             self.resources.len()
         ];
         for pass in passes {
-            let lane = usize::from(pass.pipe == Pipe::Compute);
+            let lane = usize::from(pass.on_compute);
             let mut before = queues[lane];
             for &i in &pass.dependencies {
                 for k in 0..2 {

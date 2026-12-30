@@ -9,6 +9,7 @@ use super::{
     postprocess::{DisplayLeases, RETAINED_VIEW_SIZES},
 };
 
+mod handoff;
 mod paired;
 #[cfg(test)]
 thread_local! {pub(super) static TEST_DISJOINT:std::cell::Cell<bool>=const{std::cell::Cell::new(false)};}
@@ -138,6 +139,7 @@ pub(super) struct BloomOutput {
 }
 
 struct Level {
+    borrowed: bool,
     size: [u32; 2],
     view: wgpu::TextureView,
     reduce_input: wgpu::BindGroup,
@@ -156,6 +158,7 @@ struct Pyramid {
 }
 
 pub(super) struct Bloom {
+    links: handoff::Links,
     paired: Option<paired::Program>,
     shared_plan: Option<shared::Plan>,
     #[cfg(test)]
@@ -192,6 +195,7 @@ impl Bloom {
     pub fn new(device: &wgpu::Device, _queue: &wgpu::Queue) -> Self {
         let (shader, extract, reduce, expand) = Self::filters(device);
         Self {
+            links: Default::default(),
             paired: None,
             shared_plan: None,
             #[cfg(test)]
@@ -231,6 +235,7 @@ impl Bloom {
             settings,
             (leases, protected),
             None,
+            None,
         )
         .map(|x| x.0)
     }
@@ -244,6 +249,7 @@ impl Bloom {
         settings: HighlightSettings,
         (leases, protected): (&DisplayLeases, Option<&wgpu::TextureView>),
         branch: Option<usize>,
+        lighting: Option<(&super::screen_lighting::Released<'_>, bool)>,
     ) -> Option<(BloomOutput, Option<BloomOutput>)> {
         let index = self.pyramids.iter().position(|entry| {
             entry.size == size
@@ -274,40 +280,73 @@ impl Bloom {
         self.pyramids.truncate(RETAINED_VIEW_SIZES - 1);
         self.pyramids.push_front(cached);
         let pyramid = self.pyramids.front_mut()?;
-        let original_levels = pyramid.levels.len();
         let requested_levels = settings.levels();
-        while pyramid.levels.len() < requested_levels {
-            let previous = pyramid.levels.last().map_or(size, |level| level.size);
-            if !pyramid.levels.is_empty() && previous == [1, 1] {
-                break;
-            }
-            let size = previous.map(|side| side.div_ceil(2));
-            let usage =
-                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
-            let usage = if branch.is_some() {
-                usage | wgpu::TextureUsages::COPY_SRC
-            } else {
-                usage
-            };
-            #[cfg(xrg_experiment)]
-            let usage = if self
+        #[cfg(xrg_experiment)]
+        let storage = (0..requested_levels).fold(0u8, |mask, i| {
+            if self
                 .tiles
                 .as_ref()
-                .is_some_and(|t| t.needs_storage(pyramid.size, pyramid.levels.len()))
+                .is_some_and(|t| t.needs_storage(size, i))
             {
-                usage | wgpu::TextureUsages::STORAGE_BINDING
+                mask | (1 << i)
             } else {
-                usage
+                mask
+            }
+        });
+        #[cfg(not(xrg_experiment))]
+        let storage = 0u8;
+        let shared = lighting
+            .and_then(|(released, retained)| {
+                self.links
+                    .levels(released, size, settings.mask, retained, leases, storage)
+            })
+            .unwrap_or([None; MAX_LEVELS]);
+        let mut allocations = 0;
+        let mut next = size;
+        for (i, &loan) in shared.iter().enumerate().take(requested_levels) {
+            if i != 0 && next == [1, 1] {
+                break;
+            }
+            next = next.map(|n| n.div_ceil(2));
+            let mut usage =
+                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+            if branch.is_some() {
+                usage |= wgpu::TextureUsages::COPY_SRC;
+            }
+            if storage & (1 << i) != 0 {
+                usage |= wgpu::TextureUsages::STORAGE_BINDING;
+            }
+            if pyramid.levels.get(i).is_some_and(|old| match loan {
+                Some(view) => old.view == *view,
+                None => !old.borrowed && old.view.texture().usage().contains(usage),
+            }) {
+                continue;
+            }
+            let view = if let Some(v) = loan {
+                v.clone()
+            } else {
+                allocations += 1;
+                attachment_view(device, next, HDR_FORMAT, 1, usage, "XRack 3D bloom level")
             };
-            let view = attachment_view(device, size, HDR_FORMAT, 1, usage, "XRack 3D bloom level");
-            pyramid.levels.push(Level {
-                size,
+            let level = Level {
+                size: next,
+                borrowed: loan.is_some(),
                 reduce_input: self.reduce.bind(device, &view, &self.sampler, None),
                 expand_input: self.expand.bind(device, &view, &self.sampler, None),
                 high_reduce_input: None,
                 replace_input: None,
                 view,
-            });
+            };
+            if let Some(old) = pyramid.levels.get_mut(i) {
+                *old = level;
+            } else {
+                pyramid.levels.push(level);
+            }
+            // The workgroup bind groups contain the destination handles.
+            #[cfg(xrg_experiment)]
+            {
+                pyramid.tile_bindings = [None, None];
+            }
         }
         #[cfg(xrg_experiment)]
         let prefix = self.tiles.as_mut().and_then(|tiles| {
@@ -353,7 +392,6 @@ impl Bloom {
             self.extract
                 .draw(encoder, &pyramid.levels.first()?.view, inputs);
         }
-        let allocations = (pyramid.levels.len() - original_levels) as u64;
         let active_levels = pyramid.levels.len().min(requested_levels);
         let active = &mut pyramid.levels[..active_levels];
         let high = (settings.quality && start < active.len()).then(|| {

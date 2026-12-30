@@ -1,4 +1,4 @@
-"""Collect paired XRack mixed-scene benchmark results from test logs."""
+"""Collect paired XRack scene, Bloom handoff or linked filter results from test logs."""
 
 import argparse
 import json
@@ -18,12 +18,173 @@ class Run:
     backend: str
     size: str
     mode: str
-    decision: int
+    decision: int | None
     pairs: list
+    selected: str | None = None
+    reused_bytes: int | None = None
+
+
+def parse_filters(name: str, log: str) -> Run:
+    """Pair the controller's preselected schedule with the materialized baseline."""
+    header = re.findall(
+        r"^filter device=(.*?) api=(\w+) size=(\d+x\d+) load=(\d+) independent=true timed=true$",
+        log,
+        re.MULTILINE,
+    )
+    decisions = re.findall(
+        r"^filter decision=(\d+) calibration=(\d+)$", log, re.MULTILINE
+    )
+    profiles = re.findall(
+        r"^filter profile=\w+ restored=(true|false) samples=(\d+) times=",
+        log,
+        re.MULTILINE,
+    )
+    counts = re.findall(
+        r"^filter complete=(\d+) rounds=(\d+) arms=(2|6)$", log, re.MULTILINE
+    )
+    if not (
+        len(header) == len(decisions) == len(profiles) == len(counts) == 1
+        and re.search(r"^test result: ok\. 1 passed; 0 failed;", log, re.MULTILINE)
+    ):
+        raise ValueError("expected one completed, timed dual-queue filter comparison")
+    device, api, size, load = header[0]
+    choice, calibration = map(int, decisions[0])
+    restored, samples = profiles[0]
+    if (
+        choice not in (1, 2, 3)
+        or calibration < 1
+        or ((restored == "true") != (int(samples) == 0))
+    ):
+        raise ValueError("inconsistent filter decision")
+    copies = re.findall(
+        r"filter plan materialize=(true|false) passes=(\d+) payload=\d+ private=\d+ image_copies=(\d+)",
+        log,
+    )
+    if copies != [("true", "13", "6"), ("false", "9", "2")]:
+        raise ValueError("unexpected filter schedules")
+    complete, total, arms = map(int, counts[0])
+    ids = tuple(range(6)) if arms == 6 else (0, choice)
+    checks = re.findall(r"^filter-check,(\d+),(\d+),(\d+)$", log, re.MULTILINE)
+    required = {(0, i, 0) for i in ids[1:]} | {(total - 1, i, 0) for i in ids}
+    if (
+        total < 2
+        or len(checks) != len(required)
+        or {tuple(map(int, check)) for check in checks} != required
+    ):
+        raise ValueError("missing or mismatched filter readbacks")
+    pairs = []
+    turn = {}
+    rotation = None
+    for line in log.splitlines():
+        if not line.startswith(("filter,", "filter-missing,")):
+            continue
+        kind, frame_id, arm_id, *fields = line.split(",")
+        frame, arm = int(frame_id), int(arm_id)
+        if frame == 1 and rotation is None:
+            rotation = (ids.index(arm) - 1) % arms
+        expected = ids[(frame + (rotation or 0) + len(turn)) % arms]
+        if frame != len(pairs) or arm != expected or arm in turn:
+            raise ValueError("incorrect filter run order")
+        if kind == "filter":
+            gpu, compute, graphics, overlap, submit, wall = map(int, fields)
+            if not (
+                gpu > 0
+                and 0 <= overlap <= min(compute, graphics)
+                and 0 < submit <= wall
+            ):
+                raise ValueError("invalid filter measurement")
+            turn[arm] = (submit, wall, gpu)
+        elif fields:
+            raise ValueError("unexpected missing-sample payload")
+        else:
+            turn[arm] = None
+        if len(turn) == arms:
+            order = list(turn)
+            selected_first = int(order.index(choice) < order.index(0))
+            pairs.append(
+                (turn[0], turn[choice], selected_first) if all(turn.values()) else None
+            )
+            turn = {}
+    if turn or len(pairs) != total or sum(row is not None for row in pairs) != complete:
+        raise ValueError("incomplete filter measurements")
+    mode = "restored" if restored == "true" else "learned"
+    if arms == 2:
+        mode += "-paired"
+    return Run(
+        name,
+        device,
+        api,
+        size,
+        f"filters-{load}-{mode}",
+        calibration,
+        pairs,
+        ("serial", "compute-first", "graphics-first")[choice - 1],
+    )
+
+
+def parse_pyramid(name: str, log: str) -> Run:
+    """Check both readbacks and the scratch allocation for the fixed raster schedule."""
+    headers = re.findall(
+        r"bloom device=([^\n]+?) api=(\w+) size=(\d+)x(\d+) saved=(\d+) first=([01])$",
+        log,
+        re.MULTILINE,
+    )
+    if len(headers) != 1 or not re.search(
+        r"^test result: ok\. 1 passed; 0 failed;", log, re.MULTILINE
+    ):
+        raise ValueError("expected one successful single Bloom test")
+    device, api, width, height, saved, first = headers[0]
+    if (
+        int(saved) != ((int(width) + 1) // 2) * ((int(height) + 1) // 2) * 8
+        or int(saved) == 0
+    ):
+        raise ValueError("unexpected Bloom texture size")
+    checks = re.findall(
+        r"^bloom check=(\d+) max_delta=(\d+) bytes=(\d+)$", log, re.MULTILINE
+    )
+    if checks != [("0", "0", saved), ("150", "0", saved)]:
+        raise ValueError("missing Bloom readback or handoff")
+    pairs = []
+    pending = None
+    for line in log.splitlines():
+        if not line.startswith("pyramid,"):
+            continue
+        frame, arm, submit, wall, gpu, bloom, passes = map(int, line.split(",")[1:])
+        expected = (len(pairs) + int(first) + int(pending is not None)) % 2
+        if frame != len(pairs) or arm != expected:
+            raise ValueError("incorrect Bloom frame order")
+        if not (0 < submit <= wall and 0 < bloom <= gpu and passes >= 9):
+            raise ValueError("invalid Bloom timing")
+        row = (submit, wall, gpu, bloom)
+        if pending is None:
+            pending = row, passes
+        else:
+            previous, count = pending
+            if count != passes:
+                raise ValueError("different pass counts within a Bloom pair")
+            a, b = (previous, row) if arm else (row, previous)
+            pairs.append((a, b, 1 - arm))
+            pending = None
+    if pending is not None or len(pairs) != 150:
+        raise ValueError("missing Bloom frame pairs")
+    return Run(
+        name,
+        device,
+        api,
+        f"{width}x{height}",
+        "bloom-handoff",
+        None,
+        pairs,
+        reused_bytes=int(saved),
+    )
 
 
 def parse(name: str, log: str) -> Run:
     """Accept one completed measurement, keeping the original paired order."""
+    if "bloom device=" in log:
+        return parse_pyramid(name, log)
+    if re.search(r"^filter device=", log, re.MULTILINE):
+        return parse_filters(name, log)
     headers = re.findall(
         r"device=([^\n]+?) backend=(\w+) size=(\d+x\d+)$", log, re.MULTILINE
     )
@@ -105,18 +266,32 @@ def summarize(runs: list[Run], start: int = 1, count: int | None = None) -> dict
             raise ValueError(
                 f"window exceeds the {total} captured frame pairs in {batch[0].name}"
             )
+        metrics = METRICS + ("bloom",) if mode == "bloom-handoff" else METRICS
         pooled = []
         processes = []
         for run in batch:
-            sample = run.pairs[start - 1 : end]
+            window = run.pairs[start - 1 : end]
+            sample = [pair for pair in window if pair is not None]
+            if not sample:
+                raise ValueError(f"no complete pairs in {run.name}")
             pooled.extend(sample)
             processes.append(
                 {
                     "source": run.name,
-                    "decision_frame": run.decision,
+                    **(
+                        {
+                            "selected": run.selected,
+                            "calibration_frames": run.decision,
+                            "missing_groups": len(window) - len(sample),
+                        }
+                        if run.selected
+                        else {"reused_bytes": run.reused_bytes}
+                        if run.reused_bytes is not None
+                        else {"decision_frame": run.decision}
+                    ),
                     "automatic_first": sum(pair[2] for pair in sample),
                     "metrics": {
-                        m: statistics_for(sample, i) for i, m in enumerate(METRICS)
+                        m: statistics_for(sample, i) for i, m in enumerate(metrics)
                     },
                 }
             )
@@ -132,7 +307,7 @@ def summarize(runs: list[Run], start: int = 1, count: int | None = None) -> dict
                 "pairs": len(pooled),
                 "processes": processes,
                 "metrics": {
-                    m: statistics_for(pooled, i) for i, m in enumerate(METRICS)
+                    m: statistics_for(pooled, i) for i, m in enumerate(metrics)
                 },
             }
         )

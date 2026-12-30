@@ -226,6 +226,7 @@ impl Layout {
 pub(super) struct Frames {
     plans: VecDeque<Layout>,
     textures: Vec<Option<Attachment>>,
+    single_bloom: bool,
     finished: Option<(usize, wgpu::TextureView)>,
 }
 
@@ -256,6 +257,12 @@ impl ScreenLighting {
             view,
             slots: &self.frames.textures,
         })
+    }
+    pub(in crate::scene3d) fn begin_view(&mut self, single_bloom: bool) {
+        self.frames.finished = None;
+        #[cfg(test)]
+        let single_bloom = single_bloom && !super::super::bloom::TEST_DISJOINT.get();
+        self.frames.single_bloom = single_bloom && crate::rdg::adaptive();
     }
     pub(in crate::scene3d) fn clear_finished(&mut self) {
         self.frames.finished = None;
@@ -291,11 +298,44 @@ impl Frames {
         let layout = &self.plans[index];
         crate::rdg::observe("screen lighting", &layout.plan);
         self.textures.resize_with(layout.plan.slots.len(), || None);
-        for (slot, kind) in self.textures.iter_mut().zip(&layout.plan.slots) {
+        use wgpu::TextureUsages as T;
+        let storage = cfg!(xrg_experiment)
+            && self.single_bloom
+            && key.format == HDR_FORMAT
+            && HDR_FORMAT
+                .guaranteed_format_features(d.features())
+                .allowed_usages
+                .contains(T::STORAGE_BINDING);
+        for (i, (slot, kind)) in self.textures.iter_mut().zip(&layout.plan.slots).enumerate() {
             let Kind::Image { size, format, .. } = *kind else {
                 return Err("invalid lighting slot".into());
             };
-            Attachment::get(slot, d, size, format, 1, true);
+            // A single pyramid needs only the first released slot at each
+            // matching extent. Other lighting targets keep their normal usage.
+            let mut usage = T::RENDER_ATTACHMENT | T::TEXTURE_BINDING;
+            if storage
+                && format == HDR_FORMAT
+                && !layout.plan.slots[..i].contains(kind)
+                && (1..=4).any(|level| key.size.map(|n| n.div_ceil(1 << level)) == size)
+            {
+                usage |= T::STORAGE_BINDING;
+            }
+            if slot.as_ref().is_none_or(|existing| {
+                let t = existing.view.texture();
+                existing.size != size || t.format() != format || !t.usage().contains(usage)
+            }) {
+                *slot = Some(Attachment {
+                    size,
+                    view: super::super::attachment_view(
+                        d,
+                        size,
+                        format,
+                        1,
+                        usage,
+                        "XRack screen lighting scratch",
+                    ),
+                });
+            }
         }
         let view = |i: usize| {
             self.textures

@@ -136,7 +136,6 @@ impl ComputeLane {
             .ok_or("producer is not live")?;
         if stage.pipe != Pipe::Compute
             || (in_place && stage.dependencies.is_empty())
-            || (offload && !in_place && inputs.is_empty() && !stage.dependencies.is_empty())
             || stage.uses.len() != 1 + inputs.len()
         {
             return Err("expected one storage version at the requested queue boundary".into());
@@ -185,7 +184,7 @@ impl ComputeLane {
         let m = naga::front::wgsl::parse_str(source).map_err(|e| e.emit_to_string(source))?;
         let info = naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::empty(),
+            naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32,
         )
         .validate(&m)
         .map_err(|e| e.emit_to_string(source))?;
@@ -230,10 +229,7 @@ impl ComputeLane {
             target_arch = "x86_64",
             any(target_os = "windows", target_os = "linux")
         ))]
-        if offload
-            && self.native.is_some()
-            && plan.passes.iter().any(|p| p.waits.contains(&producer))
-        {
+        if offload && self.native.is_some() {
             use naga::{back::spv, proc::BoundsCheckPolicy};
             let mut options = spv::Options::default();
             options.bounds_check_policies.index = BoundsCheckPolicy::ReadZeroSkipWrite;
@@ -263,6 +259,13 @@ impl ComputeLane {
         source: &str,
         groups: [u32; 3],
     ) -> Result<Producer, String> {
+        if plan
+            .passes
+            .iter()
+            .any(|p| p.index == producer && !p.dependencies.is_empty())
+        {
+            return Err("standalone dispatch cannot depend on another pass".into());
+        }
         let (size, _words) = self.compile(plan, producer, source, groups, false, &[], true)?;
         let d = &self.device;
         let buffer = d.create_buffer(&wgpu::BufferDescriptor {

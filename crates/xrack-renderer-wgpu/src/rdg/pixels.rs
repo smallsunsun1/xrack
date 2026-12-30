@@ -1,0 +1,331 @@
+//! GPU pixel transfers for managed compute filters. The row pitch is part
+//! of both the shader ABI and the copy, including subresources smaller than
+//! one copy-alignment block. No host map is needed during rendering.
+use super::*;
+
+/// One mip of one layer in a 2D image.
+#[derive(Debug, Clone, Copy)]
+pub struct ImagePlane {
+    image: Resource,
+    mip: u32,
+    layer: u32,
+}
+impl Resource {
+    pub fn plane(self, mip: u32, layer: u32) -> ImagePlane {
+        ImagePlane {
+            image: self,
+            mip,
+            layer,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) struct Layout {
+    pub size: [u32; 2],
+    pub format: wgpu::TextureFormat,
+    row: u32,
+    mip: u32,
+    layer: u32,
+}
+impl Layout {
+    fn from(graph: &FrameGraph, plane: ImagePlane, output: bool) -> Result<(Self, u64), String> {
+        use wgpu::TextureFormat as T;
+        let desc = graph
+            .resources
+            .get(plane.image.0)
+            .filter(|v| v.id == plane.image)
+            .ok_or("foreign filter image")?;
+        let Kind::Image {
+            size,
+            format,
+            mips,
+            layers,
+        } = desc.kind
+        else {
+            return Err("expected single-sample image".into());
+        };
+        if plane.mip >= mips
+            || plane.layer >= layers
+            || plane.mip >= 32
+            || size.contains(&0)
+            || mips > 32 - size[0].max(size[1]).leading_zeros()
+        {
+            return Err("filter mip or layer is out of range".into());
+        }
+        if !(matches!(
+            format,
+            T::Rgba8Unorm | T::Bgra8Unorm | T::Rgba16Float | T::Rg16Float | T::R32Float
+        ) || (!output && format == T::Depth32Float))
+        {
+            return Err(format!("unsupported filter image format {format:?}"));
+        }
+        let size = size.map(|v| (v >> plane.mip).max(1));
+        let row = size[0]
+            .checked_mul(if format == T::Rgba16Float { 8 } else { 4 })
+            .and_then(|v| v.checked_next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT))
+            .ok_or("filter row pitch overflow")?;
+        row.checked_mul(size[1])
+            .ok_or("image exceeds shader addressing limit")?;
+        let unit = u64::from(plane.layer) * u64::from(mips) + u64::from(plane.mip);
+        Ok((
+            Self {
+                size,
+                format,
+                row,
+                mip: plane.mip,
+                layer: plane.layer,
+            },
+            unit,
+        ))
+    }
+    pub fn bytes(self) -> u64 {
+        u64::from(self.row) * u64::from(self.size[1])
+    }
+    fn words(self) -> u32 {
+        if self.format == wgpu::TextureFormat::Rgba16Float {
+            2
+        } else {
+            1
+        }
+    }
+
+    fn kernel(self, dst: Self, source: &str) -> Result<String, String> {
+        use wgpu::TextureFormat as T;
+        let load = match self.format {
+            T::Rgba8Unorm => "unpack4x8unorm(xrack_input[i])",
+            T::Bgra8Unorm => "unpack4x8unorm(xrack_input[i]).bgra",
+            T::Rgba16Float => {
+                "vec4f(unpack2x16float(xrack_input[i]),unpack2x16float(xrack_input[i+1u]))"
+            }
+            T::Rg16Float => "vec4f(unpack2x16float(xrack_input[i]),0.,1.)",
+            T::R32Float | T::Depth32Float => "vec4f(bitcast<f32>(xrack_input[i]),0.,0.,1.)",
+            _ => return Err("unsupported pixel input".into()),
+        };
+        let store = match dst.format {
+            T::Rgba8Unorm => "xrack_output[i]=pack4x8unorm(value);",
+            T::Bgra8Unorm => "xrack_output[i]=pack4x8unorm(value.bgra);",
+            T::Rgba16Float => {
+                "xrack_output[i]=pack2x16float(value.xy); xrack_output[i+1u]=pack2x16float(value.zw);"
+            }
+            T::Rg16Float => "xrack_output[i]=pack2x16float(value.xy);",
+            T::R32Float => "xrack_output[i]=bitcast<u32>(value.x);",
+            _ => return Err("unsupported pixel output".into()),
+        };
+        let [w, h] = self.size;
+        let [x, y] = dst.size;
+        Ok(format!(
+            r#"
+@group(0) @binding(0) var<storage,read_write> xrack_output:array<u32>;
+@group(0) @binding(1) var<storage,read> xrack_input:array<u32>;
+const input_size=vec2u({w}u,{h}u);
+const output_size=vec2u({x}u,{y}u);
+fn load_pixel(p:vec2i)->vec4f{{
+    if any(p<vec2i(0)) || any(vec2u(p)>=input_size){{return vec4f(0.);}}
+    let i=u32(p.y)*{}u+u32(p.x)*{}u;
+    return {load};
+}}
+{source}
+@compute @workgroup_size(8,8)
+fn main(@builtin(global_invocation_id) id:vec3u){{
+    if any(id.xy>=output_size) {{return;}}
+    let i=id.y*{}u+id.x*{}u;
+    let value:vec4f=filter_pixel(id.xy);
+    {store}
+}}
+"#,
+            self.row / 4,
+            self.words(),
+            dst.row / 4,
+            dst.words()
+        ))
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Copy {
+    pub buffer: Resource,
+    pub texture: Resource,
+    pub layout: Layout,
+    pub to_image: bool,
+}
+impl Copy {
+    pub fn from(pass: &Scheduled, task: &Task) -> Option<Self> {
+        let (layout, to_image) = match task.program.as_ref()? {
+            Program::ReadImage(layout) => (*layout, false),
+            Program::WriteImage(layout) => (*layout, true),
+            _ => return None,
+        };
+        let (texture, buffer) = if to_image { (1, 0) } else { (0, 1) };
+        Some(Self {
+            buffer: pass.uses[buffer].resource,
+            texture: pass.uses[texture].resource,
+            layout,
+            to_image,
+        })
+    }
+    pub fn record(
+        &self,
+        arena: &Arena,
+        enc: &mut wgpu::CommandEncoder,
+        private: Option<&wgpu::Buffer>,
+    ) -> Result<(), String> {
+        let texture = arena.texture(self.texture)?;
+        let buffer = match private {
+            Some(b) => b,
+            None => arena.buffer(self.buffer)?,
+        };
+        if buffer.size() != self.layout.bytes() {
+            return Err("incorrect pixel transfer size".into());
+        }
+        let mut image = texture.as_image_copy();
+        image.mip_level = self.layout.mip;
+        image.origin.z = self.layout.layer;
+        if self.layout.format == wgpu::TextureFormat::Depth32Float {
+            image.aspect = wgpu::TextureAspect::DepthOnly;
+        }
+        let data = wgpu::TexelCopyBufferInfo {
+            buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(self.layout.row),
+                rows_per_image: Some(self.layout.size[1]),
+            },
+        };
+        let size = wgpu::Extent3d {
+            width: self.layout.size[0],
+            height: self.layout.size[1],
+            depth_or_array_layers: 1,
+        };
+        if self.to_image {
+            enc.copy_buffer_to_texture(data, image, size);
+        } else {
+            // The native queue cannot see wgpu's pending initialization
+            // tracker. Never expose uninitialized padding to a storage read.
+            if size.width * self.layout.words() * 4 != self.layout.row {
+                enc.clear_buffer(buffer, 0, None);
+            }
+            enc.copy_texture_to_buffer(image, data, size);
+        }
+        Ok(())
+    }
+}
+
+impl FrameGraph {
+    /// Register a pixel transform and its two GPU transfers. Supply WGSL
+    /// defining `fn filter_pixel(p:vec2u)->vec4f` using `load_pixel(vec2i)`,
+    /// `input_size` and `output_size`. Out-of-bounds reads yield zero.
+    /// Returns the kernel declaration ID. Compilation removes redundant
+    /// transfers between compatible privately linked stages.
+    pub fn image_filter(
+        &mut self,
+        name: &str,
+        input: ImagePlane,
+        output: ImagePlane,
+        source: &str,
+    ) -> Result<usize, String> {
+        if name.trim().is_empty() {
+            return Err("missing image filter name".into());
+        }
+        let (src, from) = Layout::from(self, input, false)?;
+        let (dst, to) = Layout::from(self, output, true)?;
+        let wgsl = src.kernel(dst, source)?;
+        let prior = (self.resources.len(), self.tasks.len());
+        let raw = self.resource(
+            format!("{name} input rows"),
+            Kind::Buffer { bytes: src.bytes() },
+            false,
+        );
+        let result = self.resource(
+            format!("{name} output rows"),
+            Kind::Buffer { bytes: dst.bytes() },
+            false,
+        );
+        let upload = self.pass(
+            format!("{name} read image"),
+            Pipe::Copy,
+            [
+                input.image.at(from..from + 1, Access::CopySrc),
+                raw.all(Access::CopyDst),
+            ],
+            false,
+        );
+        self.tasks[upload].program = Some(Program::ReadImage(src));
+        let pass = match self.storage_kernel(
+            name,
+            &wgsl,
+            &[result, raw],
+            [dst.size[0].div_ceil(8), dst.size[1].div_ceil(8), 1],
+        ) {
+            Ok(id) => id,
+            Err(error) => {
+                self.resources.truncate(prior.0);
+                self.tasks.truncate(prior.1);
+                return Err(error);
+            }
+        };
+        let publish = self.pass(
+            format!("{name} write image"),
+            Pipe::Copy,
+            [
+                result.all(Access::CopySrc),
+                output.image.at(to..to + 1, Access::CopyDst),
+            ],
+            false,
+        );
+        self.tasks[publish].program = Some(Program::WriteImage(dst));
+        Ok(pass)
+    }
+
+    // Replace a private image round trip with a direct storage edge before
+    // liveness. Leave the transfer declarations intact so an explicit consumer
+    // or export can keep the materialized version alive.
+    pub(super) fn forward_pixels(&mut self) -> usize {
+        if !self
+            .tasks
+            .iter()
+            .any(|p| matches!(p.program, Some(Program::ReadImage(_))))
+        {
+            return 0;
+        }
+        let mut current = BTreeMap::<(Resource, u64), (Resource, Layout)>::new();
+        let mut count = 0;
+        for i in 0..self.tasks.len() {
+            let (before, after) = self.tasks.split_at_mut(i + 1);
+            let task = &before[i];
+            if let Some(Program::ReadImage(layout)) = &task.program
+                && let [source, rows] = task.uses.as_slice()
+                && let Some(&(previous, shape)) =
+                    current.get(&(source.resource, source.range.start))
+                && shape == *layout
+                && task.dependencies.is_empty()
+                && !task.keep
+                && let Some(kernel) = after.first_mut()
+                && matches!(kernel.program, Some(Program::Compute { .. }))
+                && let Some(binding) = kernel
+                    .uses
+                    .iter_mut()
+                    .find(|u| u.access == Access::StorageRead && u.resource == rows.resource)
+            {
+                binding.resource = previous;
+                count += 1;
+            }
+            for u in task.uses.iter().filter(|u| u.access.writes()) {
+                if matches!(self.resources[u.resource.0].kind, Kind::Image { .. }) {
+                    current.retain(|&(id, k), _| id != u.resource || !u.range.contains(&k));
+                }
+            }
+            if let Some(Program::WriteImage(layout)) = &task.program
+                && let [rows, target] = task.uses.as_slice()
+                && task.dependencies.is_empty()
+                && !task.keep
+            {
+                let r = &self.resources[target.resource.0];
+                if !r.imported && !r.exported && !r.dedicated {
+                    current.insert((r.id, target.range.start), (rows.resource, *layout));
+                }
+            }
+        }
+        count
+    }
+}

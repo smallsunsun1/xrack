@@ -21,6 +21,7 @@ enum Image {
 pub(super) struct Trace {
     id: usize,
     graph: FrameGraph,
+    batches: Vec<Batch>,
     images: HashMap<Image, Resource>,
     buffers: HashMap<wgpu::Buffer, Resource>,
     inputs: Vec<Use>,
@@ -55,6 +56,12 @@ pub(super) fn finish() -> Trace {
             .issues
             .push("declared frame inputs without a consuming pass".into());
     }
+    if !trace.batches.is_empty() {
+        match trace.combined() {
+            Ok(plan) => observe("frame submissions", &plan),
+            Err(error) => trace.issues.push(error),
+        }
+    }
     if !trace.graph.tasks.is_empty() {
         match trace.graph.compile(false) {
             Ok(plan) => observe("frame attachments", &plan),
@@ -62,6 +69,163 @@ pub(super) fn finish() -> Trace {
         }
     }
     trace
+}
+
+/// Cursor into the observed renderer commands. There is no wall-clock
+/// correspondence between a queue batch and its individual logical tasks.
+pub(in crate::rdg) struct Submission {
+    scope: usize,
+    start: usize,
+    prior: usize,
+}
+struct Batch {
+    range: Range<usize>,
+    tasks: Vec<Task>,
+}
+
+pub(in crate::rdg) fn begin_submission() -> Option<Submission> {
+    TRACE.with_borrow(|t| {
+        t.as_ref().map(|t| Submission {
+            scope: t.id,
+            start: t.graph.tasks.len(),
+            prior: t.batches.len(),
+        })
+    })
+}
+
+impl Submission {
+    pub(in crate::rdg) fn finish(self, arena: &Arena, plan: &Plan) {
+        TRACE.with_borrow_mut(|trace| {
+            let Some(t) = trace.as_mut().filter(|t| t.id == self.scope) else {
+                return;
+            };
+            if self.prior != t.batches.len() || self.start > t.graph.tasks.len() {
+                t.issues.push("overlapping graph submission capture".into());
+                return;
+            }
+            match t.remap(arena, plan) {
+                Ok(tasks) => t.batches.push(Batch {
+                    range: self.start..t.graph.tasks.len(),
+                    tasks,
+                }),
+                Err(e) => t.issues.push(e),
+            }
+        });
+    }
+}
+
+impl Trace {
+    fn tracked_image(&mut self, t: &wgpu::Texture, kind: Kind) -> Resource {
+        let n = self.images.len();
+        *self
+            .images
+            .entry(Image::Whole(t.clone()))
+            .or_insert_with(|| {
+                self.graph.resource(
+                    format!("image {n} {}x{} {:?}", t.width(), t.height(), t.format()),
+                    kind,
+                    true,
+                )
+            })
+    }
+
+    fn remap(&mut self, arena: &Arena, plan: &Plan) -> Result<Vec<Task>, String> {
+        let mut ids = BTreeMap::new();
+        let batch = self.batches.len() + 1;
+        for life in plan.resources.iter().flatten() {
+            // Imports and leased outputs are the only identities that can
+            // cross the execution boundary. Private slots remain local even
+            // if the backing allocation happens to be reused in a later graph.
+            let outer = if (life.imported || life.exported) && life.kind != Kind::Token {
+                match life.kind {
+                    Kind::Buffer { .. } => self.buffer_id(arena.buffer(life.id)?),
+                    _ => self.tracked_image(arena.texture(life.id)?, life.kind),
+                }
+            } else {
+                self.graph
+                    .resource(format!("batch {batch}/{}", life.name), life.kind, true)
+            };
+            ids.insert(life.id, outer);
+        }
+        let map = |r: &Resource| ids.get(r).copied().ok_or("unknown submitted resource");
+        let mut positions = BTreeMap::new();
+        let mut tasks = Vec::with_capacity(plan.passes.len());
+        for p in &plan.passes {
+            let uses = p
+                .uses
+                .iter()
+                .map(|u| Ok(map(&u.resource)?.at(u.range.clone(), u.access)))
+                .collect::<Result<Vec<_>, &str>>()?;
+            let dependencies = p
+                .dependencies
+                .iter()
+                .map(|index| {
+                    positions
+                        .get(index)
+                        .copied()
+                        .ok_or("invalid submitted dependency")
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let discard = p.discard.iter().map(map).collect::<Result<Vec<_>, _>>()?;
+            let resolves = p
+                .resolves
+                .iter()
+                .map(|(a, b)| Ok((map(a)?, map(b)?)))
+                .collect::<Result<Vec<_>, &str>>()?;
+            positions.insert(p.index, tasks.len());
+            tasks.push(Task {
+                name: format!("batch {batch}/{}", p.name),
+                program: None,
+                async_eligible: p.on_compute,
+                pipe: p.pipe,
+                uses,
+                keep: true,
+                discard,
+                resolves,
+                dependencies,
+            });
+        }
+        Ok(tasks)
+    }
+
+    fn combined(&self) -> Result<Plan, String> {
+        let mut frame = FrameGraph {
+            resources: self.graph.resources.clone(),
+            tasks: Vec::new(),
+        };
+        let mut cursor = 0;
+        // Replace the observed subset inside each batch with the exact
+        // scheduled commands. Keep the physical timing graph unchanged.
+        for batch in &self.batches {
+            let gap = self
+                .graph
+                .tasks
+                .get(cursor..batch.range.start)
+                .ok_or("inconsistent capture cursor")?;
+            Self::append_primary(&mut frame, gap)?;
+            let offset = frame.tasks.len();
+            for mut task in batch.tasks.iter().cloned() {
+                for dep in &mut task.dependencies {
+                    *dep += offset;
+                }
+                frame.tasks.push(task);
+            }
+            cursor = batch.range.end;
+        }
+        Self::append_primary(&mut frame, &self.graph.tasks[cursor..])?;
+        frame.compile(true)
+    }
+
+    fn append_primary(frame: &mut FrameGraph, commands: &[Task]) -> Result<(), String> {
+        for mut p in commands.iter().cloned() {
+            if !p.dependencies.is_empty() {
+                return Err("unexpected explicit edge on observed command".into());
+            }
+            p.async_eligible = false;
+            frame.tasks.push(p);
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn event(value: impl FnOnce() -> serde_json::Value) {

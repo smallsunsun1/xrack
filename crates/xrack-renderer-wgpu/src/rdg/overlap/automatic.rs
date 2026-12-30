@@ -5,16 +5,29 @@ use super::*;
 use std::cmp::Reverse;
 
 impl FrameGraph {
+    /// Enumerate the kernels in declaration order with this graph's pass IDs.
+    pub fn kernels(&self) -> impl Iterator<Item = ProducerSpec<'_>> {
+        self.tasks.iter().enumerate().filter_map(|(pass, task)| {
+            let Program::Compute { wgsl, groups } = task.program.as_ref()? else {
+                return None;
+            };
+            Some(ProducerSpec {
+                pass,
+                wgsl,
+                groups: *groups,
+            })
+        })
+    }
     /// Register a managed kernel. Group zero contains one private writable
     /// storage array at binding zero and optional immutable storage inputs.
     /// Bindings are given in numeric order. Input/output access comes from WGSL.
-    pub fn storage_kernel<'a>(
+    pub fn storage_kernel(
         &mut self,
         name: impl Into<String>,
-        wgsl: &'a str,
+        wgsl: &str,
         bindings: &[Resource],
         groups: [u32; 3],
-    ) -> Result<ProducerSpec<'a>, String> {
+    ) -> Result<usize, String> {
         let shader = ShaderInterface::wgsl(wgsl)?;
         let entry = shader.entry("main")?;
         if groups.contains(&0)
@@ -54,8 +67,77 @@ impl FrameGraph {
             &[],
             false,
         )?;
-        Ok(ProducerSpec { pass, wgsl, groups })
+        self.tasks[pass].program = Some(Program::Compute {
+            wgsl: wgsl.into(),
+            groups,
+        });
+        Ok(pass)
     }
+}
+
+/// Ignore allocation identities, which change on every graph construction.
+/// Include only live tasks, their resource descriptions and actual placement.
+pub(super) fn identity(
+    graph: &FrameGraph,
+    plan: &Plan,
+    programs: &[ProducerSpec<'_>],
+    primary: &[ProducerSpec<'_>],
+) -> (u64, bool) {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let manual = programs
+        .iter()
+        .chain(primary)
+        .map(|spec| (spec.pass, spec))
+        .collect::<BTreeMap<_, _>>();
+    let mut key = DefaultHasher::new();
+    let mut complete = true;
+    for p in &plan.passes {
+        let t = &graph.tasks[p.index];
+        (
+            p.index,
+            p.name.as_str(),
+            p.pipe as u8,
+            p.on_compute,
+            t.keep,
+            &p.dependencies,
+            &p.waits,
+        )
+            .hash(&mut key);
+        if let Some(kernel) = manual.get(&p.index) {
+            (kernel.wgsl, kernel.groups).hash(&mut key);
+        } else {
+            complete &= t.program.is_some();
+            t.program.hash(&mut key);
+        }
+        for binding in &p.uses {
+            let r = &graph.resources[binding.resource.0];
+            (
+                r.id.0,
+                r.kind,
+                r.imported,
+                r.exported,
+                r.dedicated,
+                r.sized_binding,
+                &binding.range,
+                binding.access as u8,
+            )
+                .hash(&mut key);
+        }
+        p.discard
+            .iter()
+            .map(|r| r.0)
+            .collect::<Vec<_>>()
+            .hash(&mut key);
+        p.resolves
+            .iter()
+            .map(|(a, b)| (a.0, b.0))
+            .collect::<Vec<_>>()
+            .hash(&mut key);
+    }
+    for life in plan.resources.iter().flatten() {
+        (life.id.0, life.slot, life.first, life.last).hash(&mut key);
+    }
+    (key.finish(), complete)
 }
 
 /// A legal frontier can overlap graphics from its fork until the earliest
@@ -128,9 +210,13 @@ pub(in crate::rdg) fn choose<'a>(
     limit: u64,
     staging: u64,
 ) -> Result<Selection<'a>, String> {
-    let mut seen = BTreeSet::new();
     let mut live = Vec::new();
-    let mut options = Vec::new();
+    let mut seen = BTreeSet::new();
+    let positions = serial
+        .passes
+        .iter()
+        .map(|p| p.index)
+        .collect::<BTreeSet<_>>();
     for &program in programs {
         let p = graph
             .tasks
@@ -139,71 +225,119 @@ pub(in crate::rdg) fn choose<'a>(
         if p.pipe != Pipe::Compute || !seen.insert(program.pass) {
             return Err("invalid managed pass catalogue".into());
         }
-        if !serial.passes.iter().any(|t| t.index == program.pass) {
-            continue;
+        if positions.contains(&program.pass) {
+            live.push(program);
         }
-        live.push(program);
-        let Some(plan) = parallel else { continue };
-        if !plan.passes.iter().any(|t| t.waits.contains(&program.pass)) {
-            continue;
-        }
-        let bytes = p
-            .uses
-            .iter()
-            .try_fold(0u64, |sum, u| {
-                sum.checked_add(graph.resources[u.resource.0].kind.bytes())
-            })
-            .ok_or("compute staging size overflow")?;
-        if bytes > staging {
-            continue;
-        }
-        let cost = times
-            .and_then(|t| t.get(program.pass))
-            .copied()
-            .unwrap_or(1);
-        options.push((Reverse(cost), bytes, program));
     }
-    options.sort_by_key(|&(cost, bytes, p)| (cost, bytes, p.pass));
     let mut best = None;
     let mut selected = BTreeSet::new();
     let mut chosen = Vec::new();
     let mut best_plan = serial.clone();
     if let Some(plan) = parallel {
-        let mut roots = Vec::new();
-        let mut capacity = staging;
-        let mut consider = |items: &[ProducerSpec<'a>], bytes: u64| {
-            let Ok(proposed) = super::schedule::lift(graph, plan, items, true, limit) else {
+        let stages = plan
+            .passes
+            .iter()
+            .map(|p| (p.index, p))
+            .collect::<BTreeMap<_, _>>();
+        let registry = live
+            .iter()
+            .map(|&p| (p.pass, p))
+            .collect::<BTreeMap<_, _>>();
+        let mut evaluate = |ids: BTreeSet<usize>| {
+            let items = ids
+                .iter()
+                .filter_map(|i| registry.get(i).copied())
+                .collect::<Vec<_>>();
+            let Ok(proposed) = super::schedule::lift(graph, plan, &items, true, limit) else {
                 return;
             };
-            let ids = items.iter().map(|p| p.pass).collect::<BTreeSet<_>>();
-            if !ids
-                .iter()
-                .all(|id| proposed.passes.iter().any(|p| p.waits.contains(id)))
-            {
+            let Ok(region) = super::schedule::Fork::inspect(graph, &proposed, &items) else {
+                return;
+            };
+            if region.bytes > staging {
                 return;
             }
             let Some(saving) = benefit(&proposed, &ids, times) else {
                 return;
             };
-            let score = (saving, Reverse(bytes), Reverse(proposed.allocated_bytes));
+            let transfers = region
+                .upload_bytes
+                .saturating_add(region.return_bytes - region.direct_bytes);
+            let score = (
+                saving,
+                Reverse(transfers),
+                Reverse(region.bytes),
+                Reverse(proposed.allocated_bytes),
+            );
             if best.is_none_or(|old| score > old) {
                 best = Some(score);
                 selected = ids;
-                chosen = items.to_vec();
+                chosen = items;
                 best_plan = proposed;
             }
         };
-        for (_, bytes, spec) in options {
-            consider(&[spec], bytes);
-            let task = &graph.tasks[spec.pass];
+        // Stop building ancestor closures once the trial budget is exhausted.
+        // The first trial still considers the entire linked region, regardless of size.
+        let mut candidates = BTreeSet::new();
+        let mut consider = |ids: BTreeSet<usize>| {
+            if !ids.is_empty() && candidates.insert(ids.clone()) {
+                evaluate(ids);
+            }
+            candidates.len() >= 128
+        };
+        consider(registry.keys().copied().collect());
+        let mut options = Vec::new();
+        for &program in &live {
+            let task = &graph.tasks[program.pass];
+            let bytes = task
+                .uses
+                .iter()
+                .map(|u| u.resource)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .try_fold(0u64, |n, id| {
+                    n.checked_add(graph.resources[id.0].kind.bytes())
+                })
+                .ok_or("compute staging size overflow")?;
+            if bytes > staging || !stages.contains_key(&program.pass) {
+                continue;
+            }
+            let cost = times
+                .and_then(|t| t.get(program.pass))
+                .copied()
+                .unwrap_or(1);
+            options.push((Reverse(cost), bytes, program.pass));
+        }
+        options.sort_unstable();
+        let mut roots = BTreeSet::new();
+        let mut capacity = staging;
+        for (_, bytes, id) in options {
+            if consider(BTreeSet::from([id])) {
+                break;
+            }
+            let task = &graph.tasks[id];
             if matches!(task.uses.as_slice(),[u] if u.access==Access::StorageWrite)
                 && task.dependencies.is_empty()
                 && bytes <= capacity
             {
-                roots.push(spec);
                 capacity -= bytes;
-                if roots.len() > 1 {
-                    consider(&roots, staging - capacity);
+                roots.insert(id);
+                if roots.len() > 1 && consider(roots.clone()) {
+                    break;
+                }
+            } else {
+                let mut closure = BTreeSet::new();
+                let mut queue = vec![id];
+                while let Some(next) = queue.pop() {
+                    if !registry.contains_key(&next) || !closure.insert(next) {
+                        continue;
+                    }
+                    if let Some(p) = stages.get(&next) {
+                        queue.extend(p.dependencies.iter().copied());
+                    }
+                }
+                if closure.len() > 1 && consider(closure) {
+                    break;
                 }
             }
         }
@@ -221,8 +355,8 @@ fn rdg_auto_fork_uses_measured_costs_and_fits_staging() -> Result<(), String> {
     let a = g.resource("a", Kind::Buffer { bytes: 256 }, false);
     let b = g.resource("b", Kind::Buffer { bytes: 512 }, false);
     let shader = "@group(0) @binding(0) var<storage,read_write> v:array<u32>; @compute @workgroup_size(1) fn main(){v[0]=2u;}";
-    let x = g.storage_kernel("a", shader, &[a], [1; 3])?;
-    let y = g.storage_kernel("b", shader, &[b], [1; 3])?;
+    g.storage_kernel("a", shader, &[a], [1; 3])?;
+    g.storage_kernel("b", shader, &[b], [1; 3])?;
     g.pass("independent", Pipe::Graphics, [], true);
     g.pass(
         "join",
@@ -230,6 +364,9 @@ fn rdg_auto_fork_uses_measured_costs_and_fits_staging() -> Result<(), String> {
         [a.all(Access::StorageRead), b.all(Access::StorageRead)],
         true,
     );
+    let [x, y] = g.kernels().collect::<Vec<_>>()[..] else {
+        return Err("missing test kernels".into());
+    };
     let s = g.compile(false)?;
     let p = g.compile(true)?;
     let select = |budget, times: &[u64]| -> Result<Vec<usize>, String> {
@@ -251,13 +388,14 @@ fn rdg_auto_fork_uses_measured_costs_and_fits_staging() -> Result<(), String> {
     assert!(choose(&g, &s, None, &[y, y], None, u64::MAX, 0).is_err());
     let mut no_window = FrameGraph::default();
     let out = no_window.resource("one", Kind::Buffer { bytes: 256 }, false);
-    let source = no_window.storage_kernel("one", shader, &[out], [1; 3])?;
+    no_window.storage_kernel("one", shader, &[out], [1; 3])?;
     no_window.pass(
         "immediate",
         Pipe::Graphics,
         [out.all(Access::StorageRead)],
         true,
     );
+    let source = no_window.kernels().next().ok_or("missing kernel")?;
     let plan = no_window.compile(true)?;
     let decision = choose(
         &no_window,

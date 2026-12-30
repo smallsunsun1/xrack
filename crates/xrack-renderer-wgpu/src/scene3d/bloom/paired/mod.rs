@@ -84,7 +84,7 @@ impl Pool {
         device: &wgpu::Device,
         layout: &mut Layout,
         leases: &DisplayLeases,
-        lighting: Option<Released<'_>>,
+        lighting: Option<&Released<'_>>,
         retained: bool,
     ) -> [u64; 2] {
         let mut allocations = [0; 2];
@@ -93,7 +93,7 @@ impl Pool {
         let mut shared: [Option<&wgpu::TextureView>; 2 * MAX_LEVELS] = [None; 2 * MAX_LEVELS];
         #[cfg(test)]
         let lighting = lighting.filter(|_| !super::TEST_DISJOINT.get());
-        if let Some(previous) = &lighting {
+        if let Some(previous) = lighting {
             let n = layout.slots.len();
             match layout.connect(previous, retained) {
                 Ok(link) => {
@@ -384,7 +384,7 @@ impl Bloom {
         size: [u32; 2],
         settings: [HighlightSettings; 2],
         leases: &DisplayLeases,
-        lighting: Option<Released<'_>>,
+        lighting: Option<&Released<'_>>,
         retained: bool,
     ) -> Option<[BloomOutput; 2]> {
         #[cfg(test)]

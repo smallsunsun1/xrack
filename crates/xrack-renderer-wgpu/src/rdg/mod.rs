@@ -55,6 +55,8 @@ pub use feedback::TimedArena;
 mod overlap;
 pub use overlap::{OverlapArena, ProducerSpec, QueuePolicy, QueueSample};
 mod packing;
+mod pixels;
+pub use pixels::ImagePlane;
 #[cfg(test)]
 mod tests;
 pub use execute::{Arena, Bindings};
@@ -217,9 +219,22 @@ struct Declaration {
     imported: bool,
     exported: bool,
 }
+#[derive(Debug, Clone, Hash)]
+enum Program {
+    Compute {
+        wgsl: std::sync::Arc<str>,
+        groups: [u32; 3],
+    },
+    StorageDraw(std::sync::Arc<str>),
+    ReadImage(pixels::Layout),
+    WriteImage(pixels::Layout),
+}
+
 #[derive(Debug, Clone)]
 struct Task {
     name: String,
+    program: Option<Program>,
+    async_eligible: bool,
     pipe: Pipe,
     uses: Vec<Use>,
     keep: bool,
@@ -255,6 +270,8 @@ pub struct Scheduled {
     pub index: usize,
     pub name: String,
     pub pipe: Pipe,
+    /// True only for work assigned to the independent compute queue.
+    pub on_compute: bool,
     pub dependencies: Vec<usize>,
     pub waits: Vec<usize>,
     pub barriers: Vec<Transition>,
@@ -350,6 +367,8 @@ impl FrameGraph {
         let id = self.tasks.len();
         self.tasks.push(Task {
             name: name.into(),
+            program: None,
+            async_eligible: pipe == Pipe::Compute,
             pipe,
             uses: uses.into_iter().collect(),
             keep,
@@ -744,7 +763,7 @@ impl FrameGraph {
         let mut passes = Vec::new();
         let mut waves = vec![0; self.tasks.len()];
         let mut resources = vec![None::<Lifetime>; self.resources.len()];
-        let lane = |i: usize| async_compute && self.tasks[i].pipe == Pipe::Compute;
+        let lane = |i: usize| async_compute && self.tasks[i].async_eligible;
         for &i in order {
             let p = &self.tasks[i];
             let mut barriers = vec![];
@@ -815,6 +834,7 @@ impl FrameGraph {
                 index: i,
                 name: p.name.clone(),
                 pipe: p.pipe,
+                on_compute: lane(i),
                 dependencies: deps.iter().copied().collect(),
                 waits: deps
                     .iter()

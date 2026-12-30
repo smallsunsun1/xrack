@@ -22,8 +22,9 @@ fn rdg_two_private_producers_share_a_join() -> Result<(), Box<dyn std::error::Er
         },
         false,
     );
-    let x=g.storage_kernel("first","@group(0) @binding(0) var<storage,read_write> v:array<u32>; @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) i:vec3u){v[i.x]=i.x+7u;}",&[a],[16,1,1])?;
-    let y=g.storage_kernel("second","@group(0) @binding(0) var<storage,read_write> v:array<u32>; @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) i:vec3u){v[i.x]=i.x*3u+11u;}",&[b],[32,1,1])?;
+    let first_shader = "@group(0) @binding(0) var<storage,read_write> v:array<u32>; @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) i:vec3u){v[i.x]=i.x+7u;}";
+    g.storage_kernel("first", first_shader, &[a], [16, 1, 1])?;
+    g.storage_kernel("second","@group(0) @binding(0) var<storage,read_write> v:array<u32>; @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) i:vec3u){v[i.x]=i.x*3u+11u;}",&[b],[32,1,1])?;
     g.pass("prefix", Pipe::Graphics, [color.all(Access::Color)], true);
     g.pass(
         "join",
@@ -36,7 +37,10 @@ fn rdg_two_private_producers_share_a_join() -> Result<(), Box<dyn std::error::Er
         true,
     );
     let scratch = g.resource("unused", buf(4096), false);
-    let dead = g.storage_kernel("dead", x.wgsl, &[scratch], x.groups)?;
+    g.storage_kernel("dead", first_shader, &[scratch], [16, 1, 1])?;
+    let [x, y, _] = g.kernels().collect::<Vec<_>>()[..] else {
+        return Err("expected three registered kernels".into());
+    };
     let specs = [y, x];
     let output = d.create_buffer(&wgpu::BufferDescriptor {
         label: None,
@@ -57,7 +61,7 @@ fn rdg_two_private_producers_share_a_join() -> Result<(), Box<dyn std::error::Er
     let automatic = |budget| {
         let mut scheduled = TimedArena::new(d, q, &g, None)?;
         scheduled.import_buffer(dst, &output)?;
-        scheduled.into_automatic(&lane, &[dead, x, y], budget)
+        scheduled.into_automatic(&lane, budget)
     };
     let mut partial = automatic(4096)?;
     let mut serial = automatic(0)?;

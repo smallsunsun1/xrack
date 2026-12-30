@@ -5,8 +5,24 @@ use std::{
 };
 use xrack_interpreter::Program;
 use xrack_layout::{Interaction, Rect};
-use xrack_renderer_wgpu::{Geometry, Renderer, Snapshot, register_geometry, register_gpu};
+use xrack_renderer_wgpu::{
+    Geometry, RenderDevice, Renderer, Snapshot, register_geometry, register_gpu,
+};
 use xrack_runtime::{Color, Component};
+
+// Keep one offscreen device for these rendering tests. Every case still
+// owns its renderers, registered extensions, scene data and target textures.
+// Device selection and shutdown have their own lifecycle tests.
+fn test_device() -> Result<RenderDevice, String> {
+    static GPU: std::sync::OnceLock<Result<RenderDevice, String>> = std::sync::OnceLock::new();
+    GPU.get_or_init(|| {
+        pollster::block_on(RenderDevice::request(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))
+    })
+    .clone()
+}
 
 fn color_pipelines(
     device: &wgpu::Device,
@@ -66,10 +82,7 @@ fn retained_visual_group_reuses_translated_image_and_text_and_repaints_edits()
     use custom_render_ui::RetainedSceneProbe;
     use xrack_runtime::{Image, ImageFormat, Length, LoadedImage, Value};
 
-    let gpu = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut retained = Renderer::with_device(gpu.clone())?;
     let mut direct = Renderer::with_device(gpu)?;
     retained.set_opaque_layer_caching_enabled(true);
@@ -110,10 +123,7 @@ fn custom_pass_and_shader_effect_share_the_aot_and_interpreter_frame()
 -> Result<(), Box<dyn std::error::Error>> {
     use xrack_renderer_wgpu::{register_gpu_pass, register_shader_effect};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let mut renderer = Renderer::with_device(test_device()?)?;
     let input = Interaction::default();
     let aot = CustomRenderProbe::new();
     let preview = xrack_compiler::prepare_preview(
@@ -186,8 +196,7 @@ fn native_scene_extensions_share_depth_order_and_retention_in_both_backends()
     use custom_render_ui::SceneExtensionProbe;
     use std::cell::RefCell;
     use xrack_renderer_wgpu::{
-        RenderDevice, SceneExtensionPrepare, SceneExtensionRender, SceneRenderExtension,
-        register_scene_extension,
+        SceneExtensionPrepare, SceneExtensionRender, SceneRenderExtension, register_scene_extension,
     };
     use xrack_runtime::Value;
 
@@ -298,10 +307,7 @@ fn native_scene_extensions_share_depth_order_and_retention_in_both_backends()
         }
     }
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut generated_renderer = Renderer::with_device(gpu.clone())?;
     let mut interpreted_renderer = Renderer::with_device(gpu)?;
     generated_renderer.set_viewport_statistics_enabled(true);
@@ -440,8 +446,8 @@ fn pre_color_extensions_share_native_depth_and_samples_with_builtin_geometry()
     use custom_render_ui::SceneExtensionProbe;
     use std::cell::RefCell;
     use xrack_renderer_wgpu::{
-        RenderDevice, SceneExtensionPreColor, SceneExtensionPrepare, SceneExtensionRender,
-        SceneExtensionStage, SceneRenderExtension, register_scene_extension,
+        SceneExtensionPreColor, SceneExtensionPrepare, SceneExtensionRender, SceneExtensionStage,
+        SceneRenderExtension, register_scene_extension,
     };
     use xrack_runtime::Value;
 
@@ -568,10 +574,7 @@ fn pre_color_extensions_share_native_depth_and_samples_with_builtin_geometry()
         }
     }
 
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = test_device()?;
     let mut aot = Renderer::with_device(device.clone())?;
     let mut interpreted = Renderer::with_device(device)?;
     let mut app = SceneExtensionProbe::new();
@@ -677,8 +680,8 @@ fn native_extension_redraws_continue_only_the_requesting_viewports()
     use std::cell::RefCell;
     use xrack_layout::{Size, StackTransitions};
     use xrack_renderer_wgpu::{
-        RenderDevice, SceneExtensionPrepare, SceneExtensionRender, SceneRenderExtension,
-        WindowDamage, register_scene_extension,
+        SceneExtensionPrepare, SceneExtensionRender, SceneRenderExtension, WindowDamage,
+        register_scene_extension,
     };
     use xrack_runtime::Value;
 
@@ -737,10 +740,7 @@ fn native_extension_redraws_continue_only_the_requesting_viewports()
             views: views.clone(),
         },
     )?;
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = test_device()?;
     let mut aot = Renderer::with_device(device.clone())?;
     let mut interpreted = Renderer::with_device(device.clone())?;
     aot.set_opaque_layer_caching_enabled(true);
@@ -868,8 +868,7 @@ fn invalidating_one_extension_wakes_its_consumer_and_keeps_other_views_cached()
     use std::sync::mpsc;
     use xrack_layout::{Size, StackTransitions};
     use xrack_renderer_wgpu::{
-        RenderDevice, SceneExtensionRender, SceneRenderExtension, WindowDamage,
-        register_scene_extension,
+        SceneExtensionRender, SceneRenderExtension, WindowDamage, register_scene_extension,
     };
     use xrack_runtime::{EventLoopError, EventLoopRegistration, Value};
 
@@ -932,10 +931,7 @@ fn invalidating_one_extension_wakes_its_consumer_and_keeps_other_views_cached()
         Ok(())
     };
 
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = test_device()?;
     let mut aot = Renderer::with_device(device.clone())?;
     let mut interpreted = Renderer::with_device(device.clone())?;
     let mut other_window = Renderer::with_device(device)?;
@@ -1057,8 +1053,8 @@ fn native_texture_providers_feed_two_dimensional_and_scene_consumers_on_demand()
 -> Result<(), Box<dyn std::error::Error>> {
     use custom_render_ui::NativeTextureProbe;
     use xrack_renderer_wgpu::{
-        RenderDevice, SceneTextureContext, SceneTextureDescriptor, SceneTextureFormat,
-        SceneTextureProvider, register_scene_texture,
+        SceneTextureContext, SceneTextureDescriptor, SceneTextureFormat, SceneTextureProvider,
+        register_scene_texture,
     };
     use xrack_runtime::Value;
 
@@ -1155,10 +1151,7 @@ fn native_texture_providers_feed_two_dimensional_and_scene_consumers_on_demand()
     let registration = register_scene_texture("custom-render-test/feed", feed.clone())?;
     let _unused = register_scene_texture("custom-render-test/unused", feed.clone())?;
     assert!(register_scene_texture("custom-render-test/feed", feed.clone()).is_err());
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut generated = Renderer::with_device(gpu.clone())?;
     let mut interpreted = Renderer::with_device(gpu)?;
     let mut app = NativeTextureProbe::new();
@@ -1241,13 +1234,9 @@ fn native_texture_providers_feed_two_dimensional_and_scene_consumers_on_demand()
 fn published_capture_attachments_share_a_pass_and_keep_the_source_camera()
 -> Result<(), Box<dyn std::error::Error>> {
     use published_capture_ui::PublishedCaptureProbe;
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::Value;
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut aot = Renderer::with_device(gpu.clone())?;
     let mut interpreted = Renderer::with_device(gpu)?;
     const SOURCE: &str = "tests/scene3d/published_capture.xr";
@@ -1337,13 +1326,9 @@ fn published_capture_attachments_share_a_pass_and_keep_the_source_camera()
 fn shared_capture_depth_occludes_separate_and_combined_attachments()
 -> Result<(), Box<dyn std::error::Error>> {
     use published_capture_ui::CaptureDepthChainProbe;
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::Value;
 
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = test_device()?;
     let mut aot = Renderer::with_device(device.clone())?;
     let mut interpreted = Renderer::with_device(device)?;
     const SOURCE: &str = "tests/scene3d/published_capture.xr";
@@ -1462,13 +1447,9 @@ fn shared_capture_depth_occludes_separate_and_combined_attachments()
 fn published_color_and_depth_seed_a_viewport_and_a_forward_capture()
 -> Result<(), Box<dyn std::error::Error>> {
     use published_capture_ui::CrossViewCompositeProbe;
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::Value;
 
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = test_device()?;
     let mut aot = Renderer::with_device(device.clone())?;
     let mut interpreted = Renderer::with_device(device)?;
     const SOURCE: &str = "tests/scene3d/published_capture.xr";
@@ -1580,13 +1561,9 @@ fn published_color_and_depth_seed_a_viewport_and_a_forward_capture()
 fn named_depth_stencil_routes_local_and_published_inputs() -> Result<(), Box<dyn std::error::Error>>
 {
     use published_capture_ui::NamedDepthStencilProbe;
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::Value;
 
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = test_device()?;
     let mut aot = Renderer::with_device(device.clone())?;
     let mut interpreted = Renderer::with_device(device)?;
     const SOURCE: &str = "tests/scene3d/published_capture.xr";
@@ -1671,13 +1648,9 @@ fn named_depth_stencil_routes_local_and_published_inputs() -> Result<(), Box<dyn
 fn published_stencil_is_reused_for_reads_and_copied_for_writes()
 -> Result<(), Box<dyn std::error::Error>> {
     use published_capture_ui::CrossViewStencilProbe;
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::Value;
 
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = test_device()?;
     let mut aot = Renderer::with_device(device.clone())?;
     let mut interpreted = Renderer::with_device(device)?;
     const SOURCE: &str = "tests/scene3d/published_capture.xr";
@@ -1779,13 +1752,9 @@ fn published_stencil_is_reused_for_reads_and_copied_for_writes()
 fn named_capture_effects_chain_dependencies_and_write_the_terminal_target()
 -> Result<(), Box<dyn std::error::Error>> {
     use published_capture_ui::NamedCaptureEffectsProbe;
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::Value;
 
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = test_device()?;
     let mut aot = Renderer::with_device(device.clone())?;
     let mut interpreted = Renderer::with_device(device)?;
     const SOURCE: &str = "tests/scene3d/published_capture.xr";
@@ -1874,8 +1843,8 @@ fn named_color_captures_run_native_stages_before_effects_and_keep_independent_ca
     use published_capture_ui::NativeCaptureExtensionProbe;
     use std::cell::RefCell;
     use xrack_renderer_wgpu::{
-        RenderDevice, SceneExtensionPreColor, SceneExtensionRender, SceneExtensionStage,
-        SceneRenderExtension, register_scene_extension,
+        SceneExtensionPreColor, SceneExtensionRender, SceneExtensionStage, SceneRenderExtension,
+        register_scene_extension,
     };
     use xrack_runtime::Value;
 
@@ -1985,10 +1954,7 @@ fn named_color_captures_run_native_stages_before_effects_and_keep_independent_ca
             calls: calls.clone(),
         },
     )?;
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = test_device()?;
     let mut aot = Renderer::with_device(device.clone())?;
     let mut interpreted = Renderer::with_device(device)?;
     let mut app = NativeCaptureExtensionProbe::new();
@@ -2060,7 +2026,7 @@ fn native_extensions_sample_named_attachments_with_transitive_invalidation()
     use published_capture_ui::NativeCaptureInputProbe;
     use xrack_layout::{Size, StackTransitions};
     use xrack_renderer_wgpu::{
-        RenderDevice, SceneExtensionAttachment as Attachment, SceneExtensionCaptureInput as Input,
+        SceneExtensionAttachment as Attachment, SceneExtensionCaptureInput as Input,
         SceneExtensionPrepare, SceneExtensionRender, SceneRenderExtension,
         register_scene_extension,
     };
@@ -2247,10 +2213,7 @@ fn native_extensions_sample_named_attachments_with_transitive_invalidation()
     let (program, _) = Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
     let instance = program.create("NativeCaptureInputProbe")?;
     let mut app = NativeCaptureInputProbe::new();
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = test_device()?;
     let mut aot = Renderer::with_device(device.clone())?;
     let mut interpreted = Renderer::with_device(device)?;
     aot.set_window_damage_forced(true);
@@ -2314,7 +2277,7 @@ fn native_model_takeover_commits_with_compatible_captures_and_restores_on_failur
 -> Result<(), Box<dyn std::error::Error>> {
     use capture_model_outline_ui::ViewportModelRoutingDemo;
     use xrack_renderer_wgpu::{
-        RenderDevice, SceneExtensionAttachment as Attachment, SceneExtensionCaptureInput as Input,
+        SceneExtensionAttachment as Attachment, SceneExtensionCaptureInput as Input,
         SceneExtensionPrepare, SceneRenderExtension, register_scene_extension,
     };
     use xrack_runtime::Value;
@@ -2373,10 +2336,7 @@ fn native_model_takeover_commits_with_compatible_captures_and_restores_on_failur
     app.set_show_replacement(true);
     instance.set("native-routing", Value::Bool(true))?;
     instance.set("show-replacement", Value::Bool(true))?;
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = test_device()?;
     let mut aot = Renderer::with_device(device.clone())?;
     let mut interpreted = Renderer::with_device(device)?;
     let input = Interaction::default();
@@ -2474,7 +2434,7 @@ fn native_mesh_redraw_shares_geometry_and_depth_without_a_capture()
 -> Result<(), Box<dyn std::error::Error>> {
     use capture_model_outline_ui::ViewportModelRoutingDemo;
     use xrack_renderer_wgpu::{
-        RenderDevice, SceneExtensionPrepare, SceneRenderExtension, register_scene_extension,
+        SceneExtensionPrepare, SceneRenderExtension, register_scene_extension,
     };
     use xrack_runtime::{Value, scene_effect::CapturePipelineState};
 
@@ -2507,10 +2467,7 @@ fn native_mesh_redraw_shares_geometry_and_depth_without_a_capture()
     let mut app = ViewportModelRoutingDemo::new();
     app.set_native_routing(true);
     instance.set("native-routing", Value::Bool(true))?;
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = test_device()?;
     let mut aot = Renderer::with_device(device.clone())?;
     let mut interpreted = Renderer::with_device(device)?;
     let input = Interaction::default();
@@ -2573,7 +2530,7 @@ fn native_material_redraw_rebinds_shading_without_rebuilding_geometry()
     use capture_model_outline_ui::ViewportModelRoutingDemo;
     use std::sync::Arc;
     use xrack_renderer_wgpu::{
-        RenderDevice, SceneExtensionAttachment as Attachment, SceneExtensionCaptureInput as Input,
+        SceneExtensionAttachment as Attachment, SceneExtensionCaptureInput as Input,
         SceneExtensionMaterial, SceneExtensionPrepare, SceneRenderExtension,
         register_scene_extension,
     };
@@ -2626,10 +2583,7 @@ fn native_material_redraw_rebinds_shading_without_rebuilding_geometry()
     let mut app = ViewportModelRoutingDemo::new();
     app.set_native_routing(true);
     instance.set("native-routing", Value::Bool(true))?;
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = test_device()?;
     let mut aot = Renderer::with_device(device.clone())?;
     let mut interpreted = Renderer::with_device(device)?;
     let input = Interaction::default();
@@ -2739,8 +2693,8 @@ fn native_capture_draws_share_geometry_and_alternate_camera_across_outputs()
     use native_capture_replay_ui::NativeCaptureReplayDemo;
     use std::sync::Arc;
     use xrack_renderer_wgpu::{
-        RenderDevice, SceneExtensionMaterial, SceneExtensionPrepare, SceneExtensionRender,
-        SceneRenderExtension, register_scene_extension,
+        SceneExtensionMaterial, SceneExtensionPrepare, SceneExtensionRender, SceneRenderExtension,
+        register_scene_extension,
     };
     use xrack_runtime::{Value, scene_effect::CapturePipelineState, scene3d::SceneMaterial};
 
@@ -2796,10 +2750,7 @@ fn native_capture_draws_share_geometry_and_alternate_camera_across_outputs()
     let (program, _) = Program::from_module_with_file_resources(&preview.module, SOURCE, None)?;
     let instance = program.create("NativeCaptureReplayDemo")?;
     let mut app = NativeCaptureReplayDemo::new();
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = test_device()?;
     let mut aot = Renderer::with_device(device.clone())?;
     let mut interpreted = Renderer::with_device(device)?;
     let input = Interaction::default();
@@ -2994,13 +2945,9 @@ fn native_capture_draws_share_geometry_and_alternate_camera_across_outputs()
 fn live_texture_alpha_updates_only_the_shadow_tiles_that_sample_it()
 -> Result<(), Box<dyn std::error::Error>> {
     use published_capture_ui::IndependentDepthInputsProbe;
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::Value;
 
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = test_device()?;
     let mut aot = Renderer::with_device(device.clone())?;
     let mut interpreted = Renderer::with_device(device.clone())?;
     const SOURCE: &str = "tests/scene3d/published_capture.xr";
@@ -3080,13 +3027,9 @@ fn live_texture_alpha_updates_only_the_shadow_tiles_that_sample_it()
 fn changing_one_texture_keeps_unrelated_viewports_and_named_material_passes_cached()
 -> Result<(), Box<dyn std::error::Error>> {
     use published_capture_ui::IndependentCaptureInputsProbe;
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::Value;
 
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = test_device()?;
     let mut aot = Renderer::with_device(device.clone())?;
     let mut interpreted = Renderer::with_device(device)?;
     const SOURCE: &str = "tests/scene3d/published_capture.xr";
@@ -3163,13 +3106,10 @@ fn named_capture_history_advances_once_per_frame_and_only_on_demand()
 -> Result<(), Box<dyn std::error::Error>> {
     use published_capture_ui::CaptureFeedbackProbe;
     use xrack_layout::{Size, StackTransitions};
-    use xrack_renderer_wgpu::{RenderDevice, WindowDamage};
+    use xrack_renderer_wgpu::WindowDamage;
     use xrack_runtime::Value;
 
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = test_device()?;
     let mut aot = Renderer::with_device(device.clone())?;
     let mut interpreted = Renderer::with_device(device)?;
     const SOURCE: &str = "tests/scene3d/published_capture.xr";
@@ -3468,10 +3408,7 @@ fn custom_geometry_and_gpu_follow_scene_clipping_and_paint_order()
     })?;
 
     let input = Interaction::default();
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let mut renderer = Renderer::with_device(test_device()?)?;
     let preview = xrack_compiler::prepare_preview(
         include_str!("custom_render.xr"),
         "custom_render.xr",
@@ -3549,10 +3486,7 @@ fn display_list_batches_images_and_glyphs_with_pixel_parity()
     aot.set_loaded_fonts(Some(fonts.clone()));
     interpreted.set_loaded_fonts(Some(fonts));
 
-    let gpu = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut optimized = Renderer::with_device(gpu.clone())?;
     let mut direct = Renderer::with_device(gpu)?;
     direct.set_display_batching_enabled(false);
@@ -3698,10 +3632,7 @@ fn opaque_geometry_reuses_its_gpu_buffer_after_translation()
     use xrack_runtime::Length;
 
     let mut component = RetainedGeometryProbe::new();
-    let gpu = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut retained = Renderer::with_device(gpu.clone())?;
     let mut direct = Renderer::with_device(gpu)?;
     direct.set_subtree_geometry_enabled(false);
@@ -3756,12 +3687,9 @@ fn opaque_geometry_reuses_its_gpu_buffer_after_translation()
 #[test]
 fn world_gpu_feedback_radiance_and_indirect_crowd() -> Result<(), Box<dyn std::error::Error>> {
     use custom_render_ui::SceneExtensionProbe;
-    use xrack_renderer_wgpu::{RenderDevice, gpu_world::*};
+    use xrack_renderer_wgpu::gpu_world::*;
     use xrack_runtime::Value;
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = test_device()?;
     let mut aot = Renderer::with_device(device.clone())?;
     let mut dynamic = Renderer::with_device(device)?;
     let mut app = SceneExtensionProbe::new();
@@ -4009,10 +3937,7 @@ fn world_gpu_raw_gltf_tracks_and_parent_chain() -> Result<(), Box<dyn std::error
     )?;
     let key = "test/raw-gltf-animation";
     let gpu = GpuWorld::register(key, batch, |_| None)?;
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let mut renderer = Renderer::with_device(test_device()?)?;
     let mut app = SceneExtensionProbe::new();
     app.set_extensions(vec![key.into()]);
     app.set_actor(false);
@@ -4069,10 +3994,7 @@ fn world_gpu_feedback_keeps_four_filtered_neighbors_on_large_page_tables()
 -> Result<(), Box<dyn std::error::Error>> {
     use custom_render_ui::SceneExtensionProbe;
     use xrack_renderer_wgpu::gpu_world::*;
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let mut renderer = Renderer::with_device(test_device()?)?;
     let batch = Batch {
         vertices: [
             [-1., -1.],
@@ -4200,10 +4122,7 @@ fn world_gpu_disk_tiles_evict_recover_and_never_sample_missing_pages()
     };
     let name = "test/gpu-page-eviction";
     let gpu = GpuWorld::register_stream(name, batch, move |tile| source.request(tile))?;
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let mut renderer = Renderer::with_device(test_device()?)?;
     let mut app = SceneExtensionProbe::new();
     app.set_actor(false);
     app.set_extensions(vec![name.into()]);
@@ -4251,12 +4170,9 @@ fn world_gpu_disk_tiles_evict_recover_and_never_sample_missing_pages()
 #[test]
 fn world_scene_lod_voxels_particles_and_sparse_updates() -> Result<(), Box<dyn std::error::Error>> {
     use custom_render_ui::SceneExtensionProbe;
-    use xrack_renderer_wgpu::{RenderDevice, gpu_world::*};
+    use xrack_renderer_wgpu::gpu_world::*;
     use xrack_runtime::Value;
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = test_device()?;
     let mut renderer = Renderer::with_device(device.clone())?;
     let mut interpreter = Renderer::with_device(device)?;
     let mut app = SceneExtensionProbe::new();
@@ -4612,10 +4528,7 @@ fn world_shadow_follows_offscreen_skin_and_view_geometry() -> Result<(), Box<dyn
     let live = Program::from_module(&module.module)?.create("SceneExtensionProbe")?;
     live.set("actor", Value::Bool(false))?;
     live.set("extensions", Value::StringList(vec![key.to_string()]))?;
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let mut renderer = Renderer::with_device(test_device()?)?;
     let vertices = [
         [-1., -1.],
         [1., -1.],
@@ -4749,12 +4662,9 @@ fn world_shadow_follows_offscreen_skin_and_view_geometry() -> Result<(), Box<dyn
 fn world_meshlets_use_same_frame_depth_and_reveal_immediately()
 -> Result<(), Box<dyn std::error::Error>> {
     use custom_render_ui::SceneExtensionProbe;
-    use xrack_renderer_wgpu::{RenderDevice, gpu_world::*};
+    use xrack_renderer_wgpu::gpu_world::*;
     use xrack_runtime::Value;
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = test_device()?;
     let mut r = Renderer::with_device(device.clone())?;
     let mut other = Renderer::with_device(device)?;
     let make = |x: f32, y: f32| Vertex {
@@ -5054,10 +4964,7 @@ fn world_light_grids_reuse_unmoved_levels_and_light_distant_receivers()
         ..Default::default()
     }];
     world.submit_scene(frame.clone(), bindings.clone())?;
-    let mut r = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let mut r = Renderer::with_device(test_device()?)?;
     let mut draw = || r.snapshot(&app.render_shared(), 96, 80, 1., &Interaction::default());
     draw()?;
     assert_eq!(world.statistics().level_updates, [1, 1, 1, 0]);
@@ -5118,11 +5025,8 @@ fn common_graph_orders_frame_dependencies_and_rejects_back_edges() {
 fn world_texture_budget_is_shared_clamps_uploads_and_releases_ownership()
 -> Result<(), Box<dyn std::error::Error>> {
     use custom_render_ui::SceneExtensionProbe;
-    use xrack_renderer_wgpu::{RenderDevice, gpu_world::*};
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    use xrack_renderer_wgpu::gpu_world::*;
+    let device = test_device()?;
     let mut a = Renderer::with_device(device.clone())?;
     let b = Renderer::with_device(device)?;
     a.set_world_texture_limits(TextureLimits {
@@ -5216,11 +5120,8 @@ fn world_texture_budget_is_shared_clamps_uploads_and_releases_ownership()
 #[test]
 fn world_partial_probe_update_matches_full_relighting() -> Result<(), Box<dyn std::error::Error>> {
     use custom_render_ui::SceneExtensionProbe;
-    use xrack_renderer_wgpu::{RenderDevice, gpu_world::*};
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    use xrack_renderer_wgpu::gpu_world::*;
+    let device = test_device()?;
     let mut renderer = Renderer::with_device(device)?;
     let mut app = SceneExtensionProbe::new();
     let key = "probe/partial";
@@ -5309,10 +5210,7 @@ fn world_material_ranges_survive_meshlets_lod_and_sparse_edits()
     use custom_render_ui::SceneExtensionProbe;
     use xrack_renderer_wgpu::gpu_world::*;
     use xrack_runtime::Value;
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let mut renderer = Renderer::with_device(test_device()?)?;
     let verts = [
         [-1., -1.],
         [1., -1.],
@@ -5527,10 +5425,7 @@ fn world_moving_voxel_repair_matches_rebuild_for_overlapping_actors()
 -> Result<(), Box<dyn std::error::Error>> {
     use custom_render_ui::SceneExtensionProbe;
     use xrack_renderer_wgpu::gpu_world::*;
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let mut renderer = Renderer::with_device(test_device()?)?;
     let key = "test/voxel-bricks";
     let mut app = SceneExtensionProbe::new();
     app.set_extensions(vec![key.into()]);

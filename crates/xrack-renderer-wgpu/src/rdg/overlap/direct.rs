@@ -3,9 +3,11 @@
 use super::*;
 
 pub(super) struct Draw {
-    target: wgpu::TextureView,
+    source: Resource,
+    output: Resource,
+    view: Option<wgpu::TextureView>,
     pipeline: wgpu::RenderPipeline,
-    ordinary: wgpu::BindGroup,
+    ordinary: Option<wgpu::BindGroup>,
     native: Option<wgpu::BindGroup>,
 }
 
@@ -26,7 +28,7 @@ fn validate(source: &str) -> Result<String, String> {
     let module = naga::front::wgsl::parse_str(&src).map_err(|e| e.emit_to_string(&src))?;
     let info = naga::valid::Validator::new(
         naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::empty(),
+        naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32,
     )
     .validate(&module)
     .map_err(|e| e.to_string())?;
@@ -46,20 +48,81 @@ fn validate(source: &str) -> Result<String, String> {
     Ok(src)
 }
 
-impl OverlapArena {
-    /// Install a fullscreen consumer at the first dependency. Pass WGSL
-    /// defining `fn shade(pixel:vec2u)->vec4f`, reading the supplied
-    /// `state:array<u32>`. The graph must declare one StorageRead of the
-    /// complete unexported producer and one private Color image (RGBA8/16F).
-    /// The executor records this draw on both serial and independent paths.
-    pub fn with_storage_draw(mut self, source: &str) -> Result<Self, String> {
-        let [producer] = self.producers.as_slice() else {
-            return Err("direct storage draw requires one producer".into());
+impl FrameGraph {
+    /// Declare a managed fullscreen draw. The WGSL defines
+    /// `fn shade(pixel:vec2u)->vec4f` and reads `state:array<u32>`. The
+    /// executor can keep an unexported input on the private queue when all
+    /// consumers use this interface. Linked inputs are rebound at execution.
+    pub fn storage_draw(
+        &mut self,
+        name: impl Into<String>,
+        source: Resource,
+        target: Resource,
+        wgsl: &str,
+    ) -> Result<usize, String> {
+        let get = |id: Resource| {
+            self.resources
+                .get(id.0)
+                .filter(|r| r.id == id)
+                .ok_or("foreign storage draw binding")
         };
-        let output = self.arena.storage_target(self.cut, producer.output)?;
-        let texture = self.arena.texture(output)?;
-        let d = &self.lane.device;
-        let module = validate(source)?;
+        let src = get(source)?;
+        let dst = get(target)?;
+        if src.sized_binding
+            || !matches!(src.kind,Kind::Buffer{bytes} if bytes>=4 && bytes.is_multiple_of(4))
+        {
+            return Err("expected a whole storage buffer".into());
+        }
+        if !matches!(
+            dst.kind,
+            Kind::Image {
+                mips: 1,
+                layers: 1,
+                format: wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Rgba16Float,
+                ..
+            }
+        ) {
+            return Err("expected a single 2D RGBA8 or RGBA16F color target".into());
+        }
+        let module = validate(wgsl)?;
+        let pass = self.pass(
+            name,
+            Pipe::Graphics,
+            [source.all(Access::StorageRead), target.all(Access::Color)],
+            false,
+        );
+        self.tasks[pass].program = Some(Program::StorageDraw(module.into()));
+        Ok(pass)
+    }
+}
+
+impl Draw {
+    pub(super) fn prepare(
+        executor: &OverlapArena,
+        graph: &FrameGraph,
+        position: usize,
+        module: &str,
+    ) -> Result<Self, String> {
+        let pass = &executor.arena.plan().passes[position];
+        let [input, target] = pass.uses.as_slice() else {
+            return Err("unexpected storage draw layout".into());
+        };
+        if input.access != Access::StorageRead
+            || target.access != Access::Color
+            || !pass.resolves.is_empty()
+            || !pass.discard.is_empty()
+        {
+            return Err("storage draw requires a stored color attachment".into());
+        }
+        let Kind::Image { format, .. } = graph.resources[target.resource.0].kind else {
+            return Err("storage draw requires an image".into());
+        };
+        let d = &executor.lane.device;
+        if graph.resources[input.resource.0].kind.bytes()
+            > d.limits().max_storage_buffer_binding_size
+        {
+            return Err("storage draw exceeds the device binding limit".into());
+        }
         let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("RDG storage reader"),
             source: wgpu::ShaderSource::Wgsl(module.into()),
@@ -77,7 +140,7 @@ impl OverlapArena {
                 module: &shader,
                 entry_point: Some("rdg_fragment"),
                 compilation_options: Default::default(),
-                targets: &[Some(texture.format().into())],
+                targets: &[Some(format.into())],
             }),
             primitive: Default::default(),
             depth_stencil: None,
@@ -85,42 +148,69 @@ impl OverlapArena {
             multiview_mask: None,
             cache: None,
         });
-        let layout = pipeline.get_bind_group_layout(0);
-        let ordinary = d.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("RDG serial read"),
-            layout: &layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: self.arena.buffer(producer.output)?.as_entire_binding(),
-            }],
-        });
+
         #[cfg(all(
             target_arch = "x86_64",
             any(target_os = "windows", target_os = "linux")
         ))]
-        let native = self.slots.read_group(d, &layout);
+        let native = if position >= executor.region.end
+            && executor.independent()
+            && let Some(&slot) = executor.region.direct.get(&input.resource)
+        {
+            Some(
+                executor
+                    .slots
+                    .read_group(slot, d, &pipeline.get_bind_group_layout(0))
+                    .ok_or("missing private storage group")?,
+            )
+        } else {
+            None
+        };
         #[cfg(not(all(
             target_arch = "x86_64",
             any(target_os = "windows", target_os = "linux")
         )))]
         let native = None;
-        self.draw = Some(Draw {
+        Ok(Self {
+            source: input.resource,
+            output: target.resource,
             pipeline,
-            target: texture.create_view(&Default::default()),
-            ordinary,
+            view: None,
+            ordinary: None,
             native,
-        });
-        self.trial = crate::specialization::QueueTrial::new();
-        self.pending = None;
-        self.queries = None;
-        self.last = None;
-        self.used = false;
-        self.direct = false;
-        Ok(self)
+        })
     }
-}
 
-impl Draw {
+    pub(super) fn invalidate(&mut self, id: Resource) {
+        if id == self.source {
+            self.ordinary = None;
+        }
+        if id == self.output {
+            self.view = None;
+        }
+    }
+
+    pub(super) fn bind(&mut self, d: &wgpu::Device, arena: &Arena) -> Result<(), String> {
+        if self.view.is_none() {
+            self.view = Some(arena.texture(self.output)?.create_view(&Default::default()));
+        }
+        if self.ordinary.is_none() {
+            self.ordinary = Some(d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("RDG primary storage draw"),
+                layout: &self.pipeline.get_bind_group_layout(0),
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: arena.buffer(self.source)?.as_entire_binding(),
+                }],
+            }));
+        }
+        Ok(())
+    }
+
+    pub(super) fn reads_private(&self) -> bool {
+        self.native.is_some()
+    }
+
     pub(super) fn record(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -131,12 +221,14 @@ impl Draw {
                 .as_ref()
                 .ok_or("missing private storage binding")?
         } else {
-            &self.ordinary
+            self.ordinary
+                .as_ref()
+                .ok_or("missing primary storage binding")?
         };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("RDG storage draw"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &self.target,
+                view: self.view.as_ref().ok_or("missing storage draw target")?,
                 resolve_target: None,
                 depth_slice: None,
                 ops: wgpu::Operations {
