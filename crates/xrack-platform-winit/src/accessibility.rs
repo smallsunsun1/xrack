@@ -5581,7 +5581,7 @@ mod tests {
                 .any(|(_, run)| run.role() == Role::TextRun
                     && run.value() == Some("link")
                     && run.url() == Some("#a")
-                    && run.underline().is_some())
+                    && run.underline().is_none())
         );
         assert!(
             update

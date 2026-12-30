@@ -1045,7 +1045,6 @@ mod tests {
             bold: true,
             italic: true,
             monospace: true,
-            underline: true,
             strikethrough: true,
             color: Some(xrack_runtime::Color(0x2468acff)),
             background: Some(xrack_runtime::Color(0xffd690ff)),
@@ -1055,11 +1054,21 @@ mod tests {
         };
         let rich = StyledText::from_parts(
             value,
-            vec![StyledRun {
-                start: bold_start,
-                end: bold_end,
-                style,
-            }],
+            vec![
+                StyledRun {
+                    start: bold_start,
+                    end: link_start,
+                    style: style.clone(),
+                },
+                StyledRun {
+                    start: link_start,
+                    end: bold_end,
+                    style: TextStyle {
+                        underline: true,
+                        ..style
+                    },
+                },
+            ],
             vec![StyledLink {
                 start: link_start,
                 end: value.len(),

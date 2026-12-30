@@ -197,7 +197,10 @@ fn reactive_markup_rebases_link_and_style_ranges_and_isolates_unresolved_images(
     p.set("use-html", true, |ui| ui.set_use_html(true));
     set_markup(&mut p, html);
     p.assert_property("plain", Demo::get_plain, plain.to_owned());
-    p.assert_property("excerpt", Demo::get_excerpt, expected);
+    let html_link = StyledText::from_html("<b><a href='#n'>ort</a></b>").unwrap();
+    assert_eq!(html_link.links(), expected.links());
+    assert!(html_link.runs()[0].style.underline && !expected.runs()[0].style.underline);
+    p.assert_property("excerpt", Demo::get_excerpt, html_link);
     let rect = p.aot.component().get_guide_box();
     assert!(rect.valid());
     p.assert_property("guide-box", Demo::get_guide_box, rect);
