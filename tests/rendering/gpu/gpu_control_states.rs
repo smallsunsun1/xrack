@@ -1719,7 +1719,7 @@ fn label_justification_stretches_soft_breaks_only_and_repositions_cached_runs() 
             }
             r.snapshot(&scene, width, 160, 1., &input).unwrap()
         };
-        let fixed = "AB CD\nAB CD";
+        let fixed = "AB CD  \nAB CD ";
         assert_same_pixels(
             &draw(&mut retained, fixed, Align::Left, 115),
             &draw(&mut retained, fixed, Align::Justify, 115),

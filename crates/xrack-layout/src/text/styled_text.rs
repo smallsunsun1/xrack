@@ -1940,7 +1940,7 @@ impl StyledTextLayout {
                 && horizontal
                     .at_paragraph(Some(document), start)
                     .is_justified()
-                && super::paragraph_layout::soft_end(document.text(), end)
+                && super::paragraph_layout::soft_end(document.text(), start..end)
             {
                 super::paragraph_layout::gaps(&document.text()[start..end])
             } else {

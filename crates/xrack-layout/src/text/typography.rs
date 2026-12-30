@@ -226,6 +226,14 @@ mod tests {
             );
             node.set_property("wrap", TextWrap::CharWrap.into());
             let style = LabelStyle::for_node(&node, None);
+            let hard = "aa bb  \r\naa bb\t";
+            let mut fixed =
+                LabelPlan::measured_text(hard, Size::new(60., 120.), 10., style, None, |s| {
+                    s.len() as f32 * 5.
+                });
+            fixed.justify_for_paint(hard, 60., |_| panic!("hard break was stretched"));
+            near(fixed.metrics.width, 25.);
+            assert_eq!(fixed.lines.len(), 2);
             for source in [
                 "aa bb cc dd\nend",
                 "中文排版测试文段\nend",
@@ -267,6 +275,36 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn justified_cells_keep_natural_width_before_line_and_paragraph_separators() {
+        let (doc, editor, label) = formatted_plan(
+            "<table width='100%'><tr><td align='justify'><p>aa bb<br>cc dd</p><p>ee ff</p></td></tr></table>",
+            120.,
+            TextWrap::WordWrap,
+        );
+        assert!(doc.text().contains("aa bb\u{2028}cc dd\u{2029}ee ff"));
+        assert_eq!(
+            doc.paragraph_style_at(1).alignment,
+            Some(xrack_runtime::TextHorizontalAlignment::Justify)
+        );
+        for part in ["aa bb", "cc dd", "ee ff"] {
+            let start = doc.text().find(part).unwrap();
+            let index = editor.lines.iter().position(|r| r.start == start).unwrap();
+            near(editor.visual_line(index).unwrap().width(), 25.);
+            let width = label
+                .fragments
+                .iter()
+                .filter(|f| {
+                    f.source_span()
+                        .0
+                        .is_some_and(|r| r.start >= start && r.start < start + part.len())
+                })
+                .map(|f| f.bounds.width)
+                .sum();
+            near(width, 25.);
         }
     }
 

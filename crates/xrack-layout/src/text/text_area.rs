@@ -584,7 +584,7 @@ impl TextAreaLayout {
         if let Some(visual) = &mut self.visual {
             for (index, line) in self.lines.iter().enumerate() {
                 if !alignment.at_paragraph(document, line.start).is_justified()
-                    || !super::paragraph_layout::soft_end(text, line.end)
+                    || !super::paragraph_layout::soft_end(text, line.clone())
                     || self
                         .lines
                         .get(index + 1)

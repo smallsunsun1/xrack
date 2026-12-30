@@ -1695,7 +1695,7 @@ impl LabelPlan {
                         && !ellipsis
                         && available.width.is_finite()
                         && span < available.width
-                        && super::paragraph_layout::soft_end(text, range.end)
+                        && super::paragraph_layout::soft_end(text, range.clone())
                         && !super::paragraph_layout::gaps(&text[range.clone()]).is_empty()
                     {
                         span = available.width;

@@ -119,9 +119,15 @@ impl ParagraphBand {
     }
 }
 
-pub(super) fn soft_end(text: &str, end: usize) -> bool {
-    text.get(end..)
-        .is_some_and(|suffix| !suffix.is_empty() && !suffix.starts_with(['\r', '\n', '\u{2028}']))
+pub(super) fn soft_end(text: &str, line: Range<usize>) -> bool {
+    // Labels trim trailing whitespace, whereas an editor keeps it editable.
+    // Look for actual content before the next hard break. Skip blank lines
+    // first so a long run of spaces wrapping into many rows stays linear.
+    !text[line.clone()].trim_start().is_empty()
+        && text[line.end..]
+            .chars()
+            .take_while(|&c| !matches!(c, '\r' | '\n' | '\u{2028}' | '\u{2029}'))
+            .any(|c| !c.is_whitespace())
 }
 
 impl LabelPlan {
@@ -139,7 +145,7 @@ impl LabelPlan {
         }
         let mut runs = Vec::with_capacity(self.lines.len());
         for line in self.lines.drain(..) {
-            if !line.ellipsis && soft_end(text, line.range.end) {
+            if !line.ellipsis && soft_end(text, line.range.clone()) {
                 let part = &text[line.range.clone()];
                 let mut visual = shape(part);
                 if visual.justify(part, target) {
