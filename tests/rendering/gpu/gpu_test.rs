@@ -1656,6 +1656,48 @@ fn preview_native_close_guard_waits_for_the_current_dialog_result() {
     assert!(preview.window_closed() && !ui.get_dirty());
 }
 
+// Pickers declare Cancel before Accept, but Tab follows the footer's
+// platform reading order. Always exercise actual key navigation, including
+// the intermediate button when the target comes second.
+#[track_caller]
+fn tab_to_picker_button(
+    preview: &mut xrack_renderer_wgpu::preview::PreviewScene,
+    renderer: &mut Renderer,
+    popup: &str,
+    role: DialogRole,
+) {
+    use xrack_runtime::KeyEvent;
+    let (scene, _, _) = preview.inspect_frame().unwrap();
+    let footer = scene.find(popup).unwrap().child_at(1).unwrap();
+    assert_eq!(footer.kind, ItemKind::DialogButtonBox);
+    let order: Vec<_> = xrack_layout::child_reading_order(footer)
+        .filter(|&index| footer.children[index].boolean("enabled", true))
+        .collect();
+    let tab = KeyEvent {
+        key: "Tab".into(),
+        ..Default::default()
+    };
+    for index in order {
+        assert!(preview.keyboard(renderer, &tab, true));
+        preview.keyboard(renderer, &tab, false);
+        preview.render_animated(renderer).unwrap();
+        let (scene, layout, focused) = preview.inspect_frame().unwrap();
+        let path = focused.expect("Tab must keep focus in the picker");
+        let button = scene.at_path(path).unwrap();
+        let footer = scene.find(popup).unwrap().child_at(1).unwrap();
+        assert!(
+            std::ptr::eq(button, &footer.children[index]),
+            "{popup}: {path:?}"
+        );
+        assert!(layout.at_path(path).unwrap().enabled);
+        assert_eq!(button.kind, ItemKind::DialogButton);
+        if button.dialog_role() == role {
+            return;
+        }
+    }
+    panic!("no enabled {role:?} button in {popup}");
+}
+
 #[test]
 fn preview_calendar_keyboard_commits_only_the_accepted_popup_draft() {
     use xrack_renderer_wgpu::preview::PreviewScene;
@@ -1689,11 +1731,21 @@ fn preview_calendar_keyboard_commits_only_the_accepted_popup_draft() {
     ui.set_picker_open(true);
     preview.render_animated(&mut renderer).unwrap();
     send(&mut preview, &mut renderer, "ArrowRight", true);
-    send(&mut preview, &mut renderer, "Tab", true);
-    send(&mut preview, &mut renderer, "Tab", true);
+    tab_to_picker_button(&mut preview, &mut renderer, "picker", DialogRole::Accept);
     send(&mut preview, &mut renderer, "Enter", true);
     assert_eq!(ui.get_accepts(), 0);
     send(&mut preview, &mut renderer, "Enter", false);
+    assert_eq!(ui.get_accepts(), 1);
+    assert_eq!(ui.get_selected(), Date::new(2024, 2, 29).unwrap());
+
+    ui.set_picker_open(true);
+    preview.render_animated(&mut renderer).unwrap();
+    send(&mut preview, &mut renderer, "ArrowRight", true);
+    tab_to_picker_button(&mut preview, &mut renderer, "picker", DialogRole::Reject);
+    send(&mut preview, &mut renderer, "Enter", true);
+    assert_eq!(ui.get_cancels(), 1);
+    send(&mut preview, &mut renderer, "Enter", false);
+    assert_eq!(ui.get_cancels(), 2);
     assert_eq!(ui.get_accepts(), 1);
     assert_eq!(ui.get_selected(), Date::new(2024, 2, 29).unwrap());
 }
@@ -2125,13 +2177,18 @@ fn date_exclusions_guard_live_calendar_and_picker_routes_in_both_backends() {
         let grid =
             CalendarGeometry::for_layout(&picker.children[0], layout.at_path(&[3, 0]).unwrap());
         assert_eq!(grid.cursor(), Some(date(6)));
+        // The invalid draft disables Accept. Tab must skip it in both orders.
+        tab_to_picker_button(&mut preview, renderer, "picker", DialogRole::Reject);
+        press(&mut preview, renderer, "Tab", true);
+        let (scene, _, focus) = preview.inspect_frame().unwrap();
+        assert_eq!(focus, Some(&[3, 0][..]));
+        assert_eq!(scene.at_path(&[3, 0]).unwrap().date("date"), Some(date(5)));
         press(&mut preview, renderer, "ArrowRight", true);
         let (scene, layout, _) = preview.inspect_frame().unwrap();
         assert_eq!(scene.at_path(&[3, 0]).unwrap().date("date"), Some(date(6)));
         assert_eq!(scene.find("calendar").unwrap().date("date"), Some(date(5)));
         assert!(layout.at_path(&[3, 1, 1]).unwrap().enabled);
-        press(&mut preview, renderer, "Tab", true);
-        press(&mut preview, renderer, "Tab", true);
+        tab_to_picker_button(&mut preview, renderer, "picker", DialogRole::Accept);
         press(&mut preview, renderer, "Enter", true);
         press(&mut preview, renderer, "Enter", false);
         let scene = preview.inspect_frame().unwrap().0;
@@ -5554,9 +5611,14 @@ fn time_field_preserves_hidden_seconds_and_rechecks_the_open_popup_range() {
         assert!(!accept_enabled(&preview));
         key(&mut preview, renderer, "ArrowUp");
         assert!(accept_enabled(&preview));
-        for _ in 0..5 {
+        for name in ["Minute", "Second", "AM/PM"] {
             key(&mut preview, renderer, "Tab");
+            let (scene, _, focus) = preview.inspect_frame().unwrap();
+            let wheel = scene.at_path(focus.unwrap()).unwrap();
+            assert_eq!(wheel.kind, ItemKind::Tumbler);
+            assert_eq!(wheel.text("accessible-name"), Some(name));
         }
+        tab_to_picker_button(&mut preview, renderer, "time-picker", DialogRole::Accept);
         key(&mut preview, renderer, "Enter");
         assert_eq!(label(&preview, 3), "Submitted · 14:30:05");
         assert_eq!(label(&preview, 2), "Ready to submit");
@@ -5669,9 +5731,9 @@ fn date_field_keeps_drafts_separate_and_shares_keyboard_and_picker_rules() {
         preview.click(calendar);
         preview.render_animated(renderer).unwrap();
         key(&mut preview, renderer, "ArrowRight");
-        key(&mut preview, renderer, "Tab");
-        key(&mut preview, renderer, "Tab");
+        tab_to_picker_button(&mut preview, renderer, "date-picker", DialogRole::Accept);
         key(&mut preview, renderer, "Enter");
+        assert!(!visible(&preview, "date-picker"));
         assert_eq!(display(&preview), "Submitted · 2024-03-04");
         assert_eq!(validation(&preview), "Ready to submit");
         paste(&mut preview, renderer, "20240230");
