@@ -186,7 +186,7 @@ pub struct TextAreaLayout {
     pub max_scroll: Point,
     visual: Option<Arc<[VisualTextLine]>>,
     offsets: Option<Arc<[f32]>>,
-    boxes: Option<Arc<[LineBox]>>,
+    pub(super) boxes: Option<Arc<[LineBox]>>,
     lists: crate::ListLayout,
     pub(super) grid: super::table_grid::TableGrid,
     insets: Option<Arc<[super::paragraph_layout::Insets]>>,
@@ -485,9 +485,8 @@ impl TextAreaLayout {
         area: Rect,
         line_height: f32,
         placed: super::float_layout::Placed,
-        shape: impl Fn(Range<usize>) -> VisualTextLine,
+        visual: Arc<[VisualTextLine]>,
     ) -> Self {
-        let visual: Arc<[_]> = placed.ranges.iter().cloned().map(shape).collect();
         let mut plan = Self::from_lines(area, line_height, placed.ranges, 0., Some(visual));
         plan.grid = placed.grid;
         plan.boxes = Some(placed.boxes.into());

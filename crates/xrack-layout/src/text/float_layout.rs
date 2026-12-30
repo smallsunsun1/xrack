@@ -4,7 +4,7 @@
 use super::table_grid::TableGrid;
 use super::text_area::{grapheme_boundaries, next_soft_break};
 use super::typography::LineBox;
-use crate::{InlineLineMetrics, Rect, TextAreaLayout};
+use crate::{InlineLineMetrics, ListLayout, Rect, TextAreaLayout, VisualTextLine};
 use std::{collections::BTreeMap, ops::Range};
 use xrack_runtime::{FloatSide, StyledText, TableCell, TextWrap};
 
@@ -136,7 +136,36 @@ struct Lines<'a, A, M> {
     floats: Floats,
 }
 
-impl<A: Fn(Range<usize>) -> f32, M: FnMut(&Range<usize>) -> InlineLineMetrics> Lines<'_, A, M> {
+impl<'a, A: Fn(Range<usize>) -> f32, M: FnMut(&Range<usize>) -> InlineLineMetrics> Lines<'a, A, M> {
+    fn new(
+        doc: &'a StyledText,
+        wrap: TextWrap,
+        advance: &'a A,
+        measure: &'a mut M,
+        capacity: usize,
+    ) -> Self {
+        Self {
+            doc,
+            wrap,
+            advance,
+            measure,
+            ranges: Vec::with_capacity(capacity),
+            boxes: Vec::with_capacity(capacity),
+            floats: Floats::default(),
+            y: 0.,
+        }
+    }
+
+    fn append(&mut self, range: Range<usize>, metrics: InlineLineMetrics, band: Band) {
+        self.y += self.doc.paragraph_gap_before(range.start);
+        self.boxes.push(LineBox {
+            top: self.y,
+            metrics,
+        });
+        self.y += metrics.height();
+        self.ranges.push(range);
+        self.floats.bands.push(band);
+    }
     fn push(
         &mut self,
         cursor: &mut Cursor,
@@ -146,20 +175,17 @@ impl<A: Fn(Range<usize>) -> f32, M: FnMut(&Range<usize>) -> InlineLineMetrics> L
         edge: bool,
     ) {
         let metrics = (self.measure)(&range);
-        self.y += self.doc.paragraph_gap_before(range.start);
-        self.boxes.push(LineBox {
-            top: self.y,
+        self.append(
+            range,
             metrics,
-        });
-        self.y += metrics.height();
-        self.ranges.push(range);
-        self.floats.bands.push(Band {
-            left: cursor.left.width(),
-            right: cursor.right.width(),
-            skip,
-            picture_height,
-            above: metrics.above,
-        });
+            Band {
+                left: cursor.left.width(),
+                right: cursor.right.width(),
+                skip,
+                picture_height,
+                above: metrics.above,
+            },
+        );
         if !edge {
             cursor.advance(metrics.height());
         }
@@ -253,6 +279,117 @@ impl<A: Fn(Range<usize>) -> f32, M: FnMut(&Range<usize>) -> InlineLineMetrics> L
     }
 }
 
+// Cache only a paragraph that starts and ends with both sides clear.
+// For a picture taller than its paragraph the adjacent text must be
+// wrapped against its current physical height, even if the text is equal.
+struct Independent {
+    bytes: Range<usize>,
+    lines: Range<usize>,
+    pictures: Range<usize>,
+    gutter: f32,
+}
+
+pub(super) struct Reuse {
+    document: StyledText,
+    wrap: TextWrap,
+    blocks: Vec<Option<Independent>>,
+    layout: TextAreaLayout,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn editor(
+    previous: &mut Option<Box<Reuse>>,
+    doc: &StyledText,
+    area: Rect,
+    line_height: f32,
+    wrap: TextWrap,
+    lists: &ListLayout,
+    advance: &impl Fn(Range<usize>) -> f32,
+    shape: impl Fn(Range<usize>) -> VisualTextLine,
+    mut measure: impl FnMut(&Range<usize>) -> InlineLineMetrics,
+) -> TextAreaLayout {
+    if doc.tables().next().is_some() || !area.width.is_finite() {
+        *previous = None;
+        let placed = compose(doc, area.width, line_height / 1.4, wrap, advance, measure);
+        let visual = placed.ranges.iter().cloned().map(shape).collect();
+        return TextAreaLayout::from_flow(area, line_height, placed, visual)
+            .with_lists(lists.clone());
+    }
+    let old = previous.as_deref().filter(|old| {
+        old.wrap == wrap
+            && old.layout.line_height == line_height
+            && old.layout.area.width == area.width
+    });
+    let capacity = old.map_or(0, |last| last.blocks.len());
+    let mut blocks = Vec::with_capacity(capacity);
+    let mut plan = Lines::new(doc, wrap, advance, &mut measure, capacity);
+    let mut cursor = Cursor::default();
+    let mut visual = Vec::with_capacity(capacity);
+    for (i, bytes) in super::text_area::paragraphs(doc.text()).enumerate() {
+        let free = cursor.occupied() == 0.;
+        let start = plan.ranges.len();
+        let pictures = plan.floats.pictures.len();
+        let gutter = lists.gutter(bytes.start);
+        if free
+            && let Some(old) = old
+            && let Some(Some(block)) = old.blocks.get(i)
+            && block.gutter == gutter
+            && let Some(boxes) = old.layout.boxes.as_deref()
+            && super::editor_cache::same_contents(
+                &old.document,
+                block.bytes.clone(),
+                doc,
+                bytes.clone(),
+            )
+        {
+            for line in block.lines.clone() {
+                let range = &old.layout.lines[line];
+                let from = bytes.start + (range.start - block.bytes.start);
+                let range = from..from + range.len();
+                let shaped = old
+                    .layout
+                    .visual_line(line)
+                    .cloned()
+                    .unwrap_or_else(|| shape(range.clone()));
+                visual.push(shaped);
+                plan.append(range, boxes[line].metrics, old.layout.grid.band(line));
+            }
+            for source in &old.layout.grid.pictures()[block.pictures.clone()] {
+                let mut picture = *source;
+                picture.line = start + (source.line - block.lines.start);
+                picture.at = bytes.start + (source.at - block.bytes.start);
+                plan.floats.pictures.push(picture);
+            }
+        } else {
+            plan.paragraph(&mut cursor, bytes.clone(), area.width, false);
+            visual.extend(plan.ranges[start..].iter().cloned().map(&shape));
+        }
+        blocks.push((free && cursor.occupied() == 0.).then_some(Independent {
+            bytes,
+            gutter,
+            lines: start..plan.ranges.len(),
+            pictures: pictures..plan.floats.pictures.len(),
+        }));
+    }
+    let mut grid = TableGrid::default();
+    grid.place_with_floats(doc, &plan.ranges, &mut plan.boxes, &plan.floats);
+    grid.finish_floats(&plan.boxes, plan.floats);
+    let placed = Placed {
+        ranges: plan.ranges,
+        boxes: plan.boxes,
+        grid,
+    };
+    let layout = TextAreaLayout::from_flow(area, line_height, placed, visual.into())
+        .with_lists(lists.clone());
+    *previous = Some(Box::new(Reuse {
+        document: doc.clone(),
+        wrap,
+        blocks,
+        layout: layout.clone(),
+    }));
+    layout
+}
+
 /// A floating table can itself contain a floating table. A measurement
 /// pass resolves the innermost heights first. A parent's text is affected
 /// only by its children, so the maximum number of passes is depth plus one.
@@ -305,16 +442,7 @@ pub(super) fn compose(
     loop {
         let mut cursors: [Cursor; TableCell::MAX_DEPTH as usize + 1] =
             std::array::from_fn(|_| Cursor::default());
-        let mut plan = Lines {
-            doc,
-            wrap,
-            advance,
-            measure: &mut measure,
-            ranges: Vec::with_capacity(ranges.len()),
-            boxes: Vec::with_capacity(ranges.len()),
-            floats: Floats::default(),
-            y: 0.,
-        };
+        let mut plan = Lines::new(doc, wrap, advance, &mut measure, ranges.len());
         for (i, range) in ranges.iter().enumerate() {
             let mut level = 0;
             if let Some(p) = doc.table_cell_at(range.start)

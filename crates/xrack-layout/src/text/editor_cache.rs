@@ -19,6 +19,7 @@ pub struct EditorShapeCache {
     // Intrinsic metrics only. Table padding, alignment and paragraph gaps
     // are applied after reuse, and may depend on neighboring rows.
     metrics: Vec<InlineLineMetrics>,
+    floats: Option<Box<super::float_layout::Reuse>>,
 }
 
 struct Part {
@@ -32,7 +33,12 @@ struct Part {
     alternates: Vec<(Range<usize>, VisualTextLine)>,
 }
 
-fn same_contents(left: &StyledText, a: Range<usize>, right: &StyledText, b: Range<usize>) -> bool {
+pub(super) fn same_contents(
+    left: &StyledText,
+    a: Range<usize>,
+    right: &StyledText,
+    b: Range<usize>,
+) -> bool {
     if left.text()[a.clone()] != right.text()[b.clone()]
         || left.paragraph_style_at(a.start) != right.paragraph_style_at(b.start)
         || super::paragraph_layout::Insets::at(left, a.start)
@@ -74,21 +80,23 @@ impl EditorShapeCache {
     ) -> TextAreaLayout {
         let measure = |r: Range<usize>| lists.gutter(r.start) + advance(r);
         if super::float_layout::needed(document) {
-            // Moving an anchor can change the line breaks of several later
-            // paragraphs. Discard the independent-paragraph proof.
-            *self = Self::default();
+            if self.geometry.is_some() {
+                *self = Self::default();
+            }
             let base = font_metrics(&Default::default());
-            let placed = super::float_layout::compose(
+            return super::float_layout::editor(
+                &mut self.floats,
                 document,
-                area.width,
-                line_height / 1.4,
+                area,
+                line_height,
                 wrap,
+                lists,
                 &measure,
+                shape,
                 |range| InlineLineMetrics::for_range(document, range, base, &mut font_metrics),
             );
-            return TextAreaLayout::from_flow(area, line_height, placed, shape)
-                .with_lists(lists.clone());
         }
+        self.floats = None;
         let grid = TableGrid::measure(document, area.width, line_height / 1.4, wrap, &measure);
         let mut inputs = Vec::with_capacity(self.parts.len());
         TextAreaLayout::hard_lines(
@@ -334,22 +342,75 @@ mod tests {
             },
             font,
         );
-        let rebuilt = TextAreaLayout::shaped_document(
-            doc,
-            area,
-            14.,
-            wrap,
-            |r| lists.gutter(r.start) + measure(r),
-            shape,
-        )
-        .with_lists(lists)
-        .with_run_metrics(doc, font);
+        let rebuilt = if super::super::float_layout::needed(doc) {
+            let base = font(&Default::default());
+            let placed = super::super::float_layout::compose(
+                doc,
+                width,
+                10.,
+                wrap,
+                &|r| lists.gutter(r.start) + measure(r),
+                |r| InlineLineMetrics::for_range(doc, r, base, &mut |s| font(s)),
+            );
+            let visual = placed.ranges.iter().cloned().map(shape).collect();
+            TextAreaLayout::from_flow(area, 14., placed, visual).with_lists(lists)
+        } else {
+            TextAreaLayout::shaped_document(
+                doc,
+                area,
+                14.,
+                wrap,
+                |r| lists.gutter(r.start) + measure(r),
+                shape,
+            )
+            .with_lists(lists)
+            .with_run_metrics(doc, font)
+        };
         assert!(
             cached == rebuilt,
             "stale lines at {width} {wrap:?} {:?}",
             doc.text()
         );
         count.get()
+    }
+
+    #[test]
+    fn floating_paragraphs_use_only_verified_clear_edges_after_edit_and_resize() {
+        let mut cache = EditorShapeCache::default();
+        let asset =
+            ImageAsset::Loaded(LoadedImage::from_rgba8([1, 1], vec![40, 170, 115, 255]).unwrap());
+        let load =
+            |s: &str| StyledText::from_html_with_inline_images(s, |_| Ok(asset.clone())).unwrap();
+        let html="<p style='margin:0'><img src='a' width=28 height=25 style='float:right'>walk along the western shore and wave to the boat</p>".repeat(8);
+        let first = load(&html);
+        let shaped = checked(&mut cache, &first, 120., TextWrap::WordWrap);
+        assert!(shaped >= 16);
+        let next = first.with_typed_text(3..3, "北👩‍💻 ", None).unwrap();
+        let changed = checked(&mut cache, &next, 120., TextWrap::WordWrap);
+        assert!((1..=6).contains(&changed), "{changed} shaped lines");
+        assert_eq!(checked(&mut cache, &next, 120., TextWrap::WordWrap), 0);
+        assert!(checked(&mut cache, &next, 95., TextWrap::WordWrap) > changed);
+        let high = load(&html.replacen("height=25", "height=127", 1));
+        let left = load(&html.replacen("float:right", "float:left", 1));
+        for doc in [&first, &high, &left, &next, &first] {
+            checked(&mut cache, doc, 120., TextWrap::CharWrap);
+        }
+        let tall = load(
+            "<p style='margin:0'><img src='a' width='50' height='112' align='left'>One</p><p style='margin:0'>Second flow with words on multiple lines</p><p>Third</p>",
+        );
+        let small = load(
+            "<p style='margin:0'><img src='a' width='50' height='8' align='left'>One</p><p style='margin:0'>Second flow with words on multiple lines</p><p>Third</p>",
+        );
+        checked(&mut cache, &small, 95., TextWrap::WordWrap);
+        assert!(checked(&mut cache, &tall, 95., TextWrap::WordWrap) > 1);
+        checked(&mut cache, &small, 95., TextWrap::WordWrap);
+        checked(
+            &mut cache,
+            &StyledText::from_plain_text("ordinary"),
+            95.,
+            TextWrap::WordWrap,
+        );
+        checked(&mut cache, &tall, 95., TextWrap::WordWrap);
     }
 
     #[test]
