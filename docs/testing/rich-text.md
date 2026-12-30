@@ -149,13 +149,37 @@ Width probes and bidi ordering share the painter's word shaper. The editor can r
 
 Each unindented paragraph can retain up to eight intervals of viewport widths that made the same wrapping decisions. Equality belongs to the fitting side of a boundary. A cached alternate line can keep its glyph advances and byte offsets without reserving a caret map. An edit that changes the source, style or font context invalidates the corresponding entries.
 
+For word wrapping, the painter can also retain glyph advances across widths even when a paragraph has never had that set of breaks. It shapes the paragraph once and sums the advances per Unicode word and per style span in the original floating-point order. Eligible breaks are at span edges or word boundaries next to a space. A break inside a word still requires a separate measurement.
+
+This optimization applies to a single left-to-right line of source text with 128 to 4,096 UTF-8 bytes and one glyph per scalar. Explicit right-to-left text, controls, images, case transforms and nonsequential glyph clusters use the regular path. Cached words share a 6 MiB budget with saved alternate lines and break intervals. The editor and graphics driver have other allocations in addition to this budget.
+
 A floating picture can shorten lines in subsequent paragraphs. Independently cached paragraphs must start and end with no active exclusions. A taller picture, a new placement or a different available width causes reflow. Table cells have separate exclusion ranges. Tests exercise oversize pictures, both physical sides, mixed paragraphs, scrolling an anchor offscreen, clickable links and nested tables.
 
 ### Render and input checks
 
-A rendering check compared the builds before and after the horizontal advance change (`93f4914b` and `31abdee6`). Each of the 112 exchange samples was rendered with the same short editable prefix. All 448 pairs of readbacks matched byte for byte across load, edit, scroll and resize. Both versions also returned identical text before and after the first input. This compares two XRack builds. The two engines use different font metrics, and the Qt comparison does not assert pixel equality.
+The Windows readback check compared `93f4914b` with `b3192863`. Each of the 112 exchange samples was rendered with the same short editable prefix. All 448 pairs of readbacks matched byte for byte across load, edit, scroll and resize. Both versions also returned identical text before and after the first input. A separate comparison with `31abdee6` covered all 15 workloads twice, including the long wrapping paragraphs. It matched 120 pairs of images and 60 pairs of text files. These comparisons check for regressions between XRack builds. The Qt comparison uses each engine's font metrics.
+
+A CPU comparison used Segoe UI regular, bold and italic with fractional metrics. The word cache and a fresh layout produced the same geometry for 2,814 layouts across 21 document versions, including edits inside a paragraph and changes to earlier offsets. Automated tests also check positions one representable width above and below a line break.
+
+The Windows renderer keeps a wgpu device handle alive until the native DX12 compute queue, command lists and fences have been released. A teardown test deliberately drops the public render device before its independent compute lane. Retaining a separate instance would mask this failure. The lifetime and nested-layer checks passed on DX12 and Vulkan.
 
 Windows UI Automation and Linux AT-SPI checks passed in English and Simplified Chinese. The Windows input test used two hidden windows and supplied 27 marked-text positions to the native IME. The test read the composition and candidate forms back at 100% display scale. The Linux check used Fcitx5 Pinyin on an isolated X11 display in Ubuntu under WSL. It exercised composition while changing focus, windows and table rows. See [the input test instructions](document-input.md) for the platform-specific checks that remain manual.
+
+### Under sustained GPU load
+
+On December 31, 2026 (UTC+8), another application was using the RTX 4080. A separate run compared XRack `b3192863` with Qt Quick 6.12.1 under that load. The GPU utilization median was 98% across 219 readings. Of those, 208 were at least 90%. CPU utilization had a median of 18% and a peak of 54%. These are whole-machine readings and include the benchmark itself.
+
+All 15 workloads ran four times in alternating engine order. Each operation used 16 warm-up and 48 measured frames. All 17,280 measured frames were retained. Each cell shows median / P95 wall time in milliseconds. The engines ran in different time windows, so differences between sessions also reflect changes in background activity.
+
+| Document | Operation | XRack | Qt Quick |
+| --- | --- | ---: | ---: |
+| Mixed scripts, 512 paragraphs | Input | 1.35 / 1.85 | 1.67 / 2.13 |
+| Mixed scripts, caret near the end of 2,048 paragraphs | Input | 1.98 / 2.64 | 1.73 / 2.42 |
+| Styled text, 1,536 paragraphs | Input | 2.23 / 2.87 | 1.76 / 2.43 |
+| Table with 48 rows | Scroll | 1.26 / 1.56 | 1.16 / 1.42 |
+| 512 long wrapping paragraphs | Resize | 2.51 / 9.24 | 28.58 / 29.42 |
+
+XRack had the lower median input time for 13 of the 15 workloads. The table includes both cases where Qt Quick had lower input latency. For scrolling, the largest median disadvantage for XRack was 0.10 ms. All 2,880 XRack input frames and all 2,880 scroll frames finished within 16.67 ms. Eight XRack resize frames exceeded that budget.
 
 ## Regression tests
 
@@ -167,6 +191,8 @@ bazel test --config=fast-ui //tests:gpu_test --test_arg=formatted_ --test_arg=ty
   --test_arg=paragraph_ --test_arg=structured_lists_ --test_arg=inline_image_ --test_arg=floating_images_ --test_arg=rich_table_ --test_arg=opentype_ \
   --test_arg=label_justification --test_arg=clipped_long_styled_text
 bazel test --config=fast-ui //crates/xrack-painter:painter_test
+bazel test --config=fast-ui //crates/xrack-renderer-wgpu:texture_budget_test --test_arg=word_cache_matches_editor_shaping_with_real_fonts
+bazel test --config=fast-ui //tests:gpu_test --test_arg=compute_lane_outlives --test_arg=cached_layers_flatten
 ```
 
 On Windows the painter tests also use Segoe UI Variable and Segoe MDL2 Assets when present. Other hosts run the platform-independent shaping cache checks.
