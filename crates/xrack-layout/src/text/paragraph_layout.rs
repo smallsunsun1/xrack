@@ -1,7 +1,8 @@
 //! Inline content insets, paragraph ornaments and break opportunities.
 //! Byte offsets remain offsets into the committed text. Nothing is inserted
 //! in front of an indented line or between stretched words.
-use crate::Rect;
+use super::label::{LabelPlan, PlannedLabelLine};
+use crate::{Point, Rect, VisualTextLine};
 use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 use xrack_runtime::{Color, LayoutDirection, StyledText};
@@ -121,6 +122,44 @@ impl ParagraphBand {
 pub(super) fn soft_end(text: &str, end: usize) -> bool {
     text.get(end..)
         .is_some_and(|suffix| !suffix.is_empty() && !suffix.starts_with(['\r', '\n', '\u{2028}']))
+}
+
+impl LabelPlan {
+    /// Split only for painting. Observers count source lines, not the runs
+    /// used to place their glyphs. A hard break or ellipsis ends the line.
+    #[doc(hidden)]
+    pub fn justify_for_paint(
+        &mut self,
+        text: &str,
+        target: f32,
+        mut shape: impl FnMut(&str) -> VisualTextLine,
+    ) {
+        if !target.is_finite() || target <= 0. {
+            return;
+        }
+        let mut runs = Vec::with_capacity(self.lines.len());
+        for line in self.lines.drain(..) {
+            if !line.ellipsis && soft_end(text, line.range.end) {
+                let part = &text[line.range.clone()];
+                let mut visual = shape(part);
+                if visual.justify(part, target) {
+                    for (bytes, span) in visual.paint_runs(0..part.len()) {
+                        runs.push(PlannedLabelLine {
+                            range: line.range.start + bytes.start..line.range.start + bytes.end,
+                            ellipsis: false,
+                            origin: Point {
+                                x: span.start,
+                                y: line.origin.y,
+                            },
+                        });
+                    }
+                    continue;
+                }
+            }
+            runs.push(line);
+        }
+        self.lines = runs;
+    }
 }
 
 /// Prefer inter-word adjustment. Without spaces, expand only between

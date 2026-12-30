@@ -485,6 +485,10 @@ impl Cache {
         if node.kind != ItemKind::StyledText
             || width <= 0.0
             || width.is_nan()
+            || node.properties.get("horizontal-alignment")
+                == Some(&Value::TextHorizontalAlignment(
+                    TextHorizontalAlignment::Justify,
+                ))
             || node.int("max-lines").is_some_and(|count| count > 0)
             || node.properties.get("overflow") == Some(&Value::TextOverflow(TextOverflow::Elide))
             || node

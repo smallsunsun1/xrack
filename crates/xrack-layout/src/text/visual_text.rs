@@ -292,14 +292,14 @@ impl VisualTextLine {
 
     /// Apply extra advances in visual order. All hit testing, selection
     /// shapes and IME rectangles observe these same adjusted cluster edges.
-    pub(super) fn justify(&mut self, text: &str, target: f32) {
+    pub(super) fn justify(&mut self, text: &str, target: f32) -> bool {
         let spare = target - self.width();
         if !spare.is_finite() || spare < 0.01 {
-            return;
+            return false;
         }
         let gaps = super::paragraph_layout::gaps(text);
         if gaps.is_empty() {
-            return;
+            return false;
         }
         let mut ready = self.geometry().clone();
         let advance = spare / gaps.len() as f32;
@@ -317,10 +317,42 @@ impl VisualTextLine {
         ready.width += shift;
         ready.expanded = gaps;
         self.0 = VisualLineStorage::Ready(ready);
+        true
     }
 
+    /// A shaped substring can be painted in one call until an expanded
+    /// advance or a bidi boundary breaks its visual continuity.
     #[doc(hidden)]
-    pub fn expanded_at(&self, offset: usize) -> bool {
+    pub fn paint_runs(
+        &self,
+        range: Range<usize>,
+    ) -> impl Iterator<Item = (Range<usize>, Range<f32>)> + '_ {
+        let cells = self.graphemes();
+        let mut i = cells.partition_point(|g| g.bytes.end <= range.start);
+        let end = cells.partition_point(|g| g.bytes.start < range.end);
+        std::iter::from_fn(move || {
+            if i >= end {
+                return None;
+            }
+            let first = &cells[i];
+            i += 1;
+            while i < end
+                && !self.expanded_at(cells[i].bytes.start)
+                && !self.expanded_at(cells[i - 1].bytes.start)
+                && cells[i].rtl == cells[i - 1].rtl
+                && (cells[i].leading - cells[i - 1].trailing).abs() < 0.01
+            {
+                i += 1;
+            }
+            let last = &cells[i - 1];
+            Some((
+                first.bytes.start..last.bytes.end,
+                first.leading.min(last.trailing)..first.leading.max(last.trailing),
+            ))
+        })
+    }
+
+    fn expanded_at(&self, offset: usize) -> bool {
         self.geometry()
             .expanded
             .binary_search_by_key(&offset, |r| r.start)

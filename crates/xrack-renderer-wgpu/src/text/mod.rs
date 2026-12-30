@@ -3371,7 +3371,7 @@ impl TextSystem {
                 .is_some_and(|advances| advances.retain_word_advances(text, measurements.is_some()))
                 .then_some(text);
             let ascii_metrics = OnceCell::new();
-            let layout =
+            let mut layout =
                 LabelPlan::measured_text(text, available, size, style, measurements, |value| {
                     let measure = |word: &str| {
                         if indexed_source.is_some()
@@ -3423,6 +3423,11 @@ impl TextSystem {
                         measure(value)
                     }
                 });
+            if style.is_justified() && style.reflows() {
+                layout.justify_for_paint(text, available.width, |line| {
+                    self.shape_visual_line(line, &paint, false)
+                });
+            }
             if let Some(advances) = retained
                 && advances.unretained >= LabelAdvances::CACHE_PRESSURE
                 && let Some(measurements) = measurements
@@ -3581,7 +3586,7 @@ impl TextMeasurer for TextSystem {
         let Some(document) = node.styled_text("text") else {
             return false;
         };
-        if document.has_typography() {
+        if document.has_typography() || LabelStyle::for_node(node, None).is_justified() {
             return false;
         }
         let attributes = self.font_attributes(Some(node));

@@ -1697,6 +1697,53 @@ fn rich_table_wrapped_links_merged_background_and_quote_follow_live_layout() {
 }
 
 #[test]
+fn label_justification_stretches_soft_breaks_only_and_repositions_cached_runs() {
+    use xrack_runtime::{Length, Node, StyledText, TextHorizontalAlignment as Align, TextWrap};
+    let (mut retained, mut fresh) = renderers();
+    let input = Interaction::default();
+    for kind in ["Text", "Label", "StyledText"] {
+        let mut scene = Node::new("Window", None);
+        let mut label = Node::new(kind, None);
+        label.set_property("font-size", Length(20.).into());
+        label.set_property("height", Length(160.).into());
+        label.set_property("wrap", TextWrap::WordWrap.into());
+        scene.children.push(label);
+        let mut draw = |r: &mut Renderer, content: &str, alignment: Align, width: u32| {
+            let item = &mut scene.children[0];
+            item.set_property("width", Length(width.into()).into());
+            item.set_property("horizontal-alignment", alignment.into());
+            if kind == "StyledText" {
+                item.set_property("text", StyledText::from_plain_text(content).into());
+            } else {
+                item.set_property("text", content.to_owned().into());
+            }
+            r.snapshot(&scene, width, 160, 1., &input).unwrap()
+        };
+        let fixed = "AB CD\nAB CD";
+        assert_same_pixels(
+            &draw(&mut retained, fixed, Align::Left, 115),
+            &draw(&mut retained, fixed, Align::Justify, 115),
+        );
+        let soft = "AB CD MMMMMMMMMMMM";
+        let natural = draw(&mut retained, soft, Align::Left, 115);
+        let wide = draw(&mut retained, soft, Align::Justify, 115);
+        let right_changed = (0..28).any(|y| {
+            let edge = y * 115 * 4 + 90 * 4..(y + 1) * 115 * 4;
+            natural.rgba[edge.clone()] != wide.rgba[edge]
+        });
+        assert!(
+            right_changed,
+            "last word stayed at its natural position in {kind}"
+        );
+        assert_same_pixels(
+            &draw(&mut retained, soft, Align::Justify, 96),
+            &draw(&mut fresh, soft, Align::Justify, 96),
+        );
+        assert_same_pixels(&wide, &draw(&mut retained, soft, Align::Justify, 115));
+    }
+}
+
+#[test]
 fn opentype_spacing_moves_following_link_and_invalidates_retained_ink() {
     use xrack_runtime::{Length, Node, StyledText};
     let (mut retained, mut fresh) = renderers();

@@ -1445,6 +1445,29 @@ fn warm_native_masks<'a>(
 
 pub(crate) fn draw(
     canvas: &mut Canvas<WGPURenderer>,
+    painter: super::inline_images::InlinePainter<'_>,
+    node: &Node,
+    layout: &LayoutNode,
+    frame: PaintFrame<'_>,
+    focused: Option<usize>,
+    selection: Range<usize>,
+) -> Result<(), String> {
+    // Rotated, reflected or anisotropic glyphs are painted as paths. Give
+    // them paged coverage masks: exhausting a page halfway down the viewport
+    // must not switch the remaining glyphs to a different antialiaser when
+    // offscreen paragraphs are culled. Keep the normal glyph atlas path cheap.
+    let axes = crate::canvas_transform(canvas).axis_scales();
+    let outlines = !matches!(axes, Some([x, y]) if x > 0. && x == y);
+    let saved = outlines.then(|| canvas.set_device_pixel_coverage(true));
+    let result = draw_document(canvas, painter, node, layout, frame, focused, selection);
+    if let Some(previous) = saved {
+        canvas.set_device_pixel_coverage(previous);
+    }
+    result
+}
+
+fn draw_document(
+    canvas: &mut Canvas<WGPURenderer>,
     mut painter: super::inline_images::InlinePainter<'_>,
     node: &Node,
     layout: &LayoutNode,

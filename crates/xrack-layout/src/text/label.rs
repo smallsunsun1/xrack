@@ -499,6 +499,11 @@ impl LabelStyle {
         self.wrap != TextWrap::NoWrap
     }
 
+    #[doc(hidden)]
+    pub fn is_justified(self) -> bool {
+        self.horizontal.is_justified()
+    }
+
     pub fn for_node(node: &Node, direction: Option<LayoutDirection>) -> Self {
         let default = if matches!(node.kind, ItemKind::Label | ItemKind::StyledText) {
             TextHorizontalAlignment::Start
@@ -1170,12 +1175,15 @@ impl LabelPlan {
         'paragraphs: for (paragraph_index, (range, paragraph)) in sources.enumerate() {
             let content = &text[range.clone()];
             let rtl = horizontal.direction.is_none()
-                && matches!(horizontal.mode, Horizontal::Start | Horizontal::End)
+                && matches!(
+                    horizontal.mode,
+                    Horizontal::Start | Horizontal::End | Horizontal::Justify
+                )
                 && paragraph.map_or_else(
                     || get_base_direction(content) == Direction::Rtl,
                     |paragraph| paragraph.rtl,
                 );
-            if horizontal.factor(rtl) != 0.0 {
+            if horizontal.is_justified() || horizontal.factor(rtl) != 0.0 {
                 reusable = None;
             }
             if wrap == TextWrap::NoWrap || content.is_empty() {
@@ -1681,6 +1689,16 @@ impl LabelPlan {
                         shortened = true;
                         (range, ellipsis) = elided(text, range, available.width, &mut advance);
                         span = advance(range.clone(), ellipsis);
+                    }
+                    if horizontal.is_justified()
+                        && heights.document.is_none()
+                        && !ellipsis
+                        && available.width.is_finite()
+                        && span < available.width
+                        && super::paragraph_layout::soft_end(text, range.end)
+                        && !super::paragraph_layout::gaps(&text[range.clone()]).is_empty()
+                    {
+                        span = available.width;
                     }
                     width = width.max(span);
                     if let Some(lines) = measurements.as_deref_mut() {

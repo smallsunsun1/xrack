@@ -86,27 +86,14 @@ impl StyledEditor<'_> {
 
     /// One logical run may occupy disjoint visual intervals in a bidi line.
     pub(crate) fn fragments(&self, line: &Range<usize>, visual: &VisualTextLine) -> Vec<Fragment> {
-        let cells = visual.graphemes();
         let mut result = Vec::new();
         for (range, style, link) in self.segments(line.clone()) {
-            let mut i = cells.partition_point(|g| g.bytes.end <= range.start - line.start);
-            let end = cells.partition_point(|g| g.bytes.start < range.end - line.start);
-            while i < end {
-                let first = i;
-                i += 1;
-                while i < end
-                    && !visual.expanded_at(cells[i].bytes.start)
-                    && !visual.expanded_at(cells[i - 1].bytes.start)
-                    && cells[i].rtl == cells[i - 1].rtl
-                    && (cells[i].leading - cells[i - 1].trailing).abs() < 0.01
-                {
-                    i += 1;
-                }
-                let last = &cells[i - 1];
+            let local = range.start - line.start..range.end - line.start;
+            for (range, visual) in visual.paint_runs(local) {
                 result.push(Fragment {
-                    range: cells[first].bytes.start..last.bytes.end,
-                    x: cells[first].leading.min(last.trailing),
-                    width: (cells[first].leading - last.trailing).abs(),
+                    range,
+                    x: visual.start,
+                    width: visual.end - visual.start,
                     style: style.clone(),
                     link,
                 });

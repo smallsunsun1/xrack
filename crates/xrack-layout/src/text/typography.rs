@@ -215,6 +215,62 @@ mod tests {
     }
 
     #[test]
+    fn justified_plain_labels_reflow_at_exact_widths_without_changing_observed_lines() {
+        use crate::{LabelPlan, LabelStyle, VisualTextLine};
+        use xrack_runtime::TextHorizontalAlignment;
+        for kind in ["Text", "Label"] {
+            let mut node = Node::new(kind, None);
+            node.set_property(
+                "horizontal-alignment",
+                TextHorizontalAlignment::Justify.into(),
+            );
+            node.set_property("wrap", TextWrap::CharWrap.into());
+            let style = LabelStyle::for_node(&node, None);
+            for source in [
+                "aa bb cc dd\nend",
+                "中文排版测试文段\nend",
+                "אא בב גג דד\nend",
+            ] {
+                for width in [32., 34., 32.] {
+                    let mut plan = LabelPlan::measured_text(
+                        source,
+                        Size::new(width, 120.),
+                        10.,
+                        style,
+                        None,
+                        |s| s.chars().count() as f32 * 5.,
+                    );
+                    let count = plan.lines.len();
+                    assert_eq!(count, 3);
+                    near(plan.size.width, width);
+                    let visible = plan.lines[0].range.clone();
+                    let second = plan.lines[1].clone();
+                    let last = plan.lines[2].clone();
+                    plan.justify_for_paint(source, width, |s| {
+                        VisualTextLine::new(s, s.char_indices().map(|(i, _)| (i, 5.)))
+                    });
+                    assert_eq!(plan.metrics.lines, count);
+                    assert!(plan.lines.len() > count);
+                    let n = plan.lines.len() - 2;
+                    assert_eq!(plan.lines[n], second);
+                    assert_eq!(plan.lines[n + 1], last);
+                    let first = &plan.lines[..n];
+                    let content: String = first.iter().map(|l| &source[l.range.clone()]).collect();
+                    assert_eq!(content, &source[visible]);
+                    let right = first
+                        .iter()
+                        .map(|l| l.origin.x + source[l.range.clone()].chars().count() as f32 * 5.)
+                        .fold(0., f32::max);
+                    near(right, width);
+                    if source.starts_with('א') {
+                        near(second.origin.x, width - 25.);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn paragraph_justification_keeps_hit_selection_and_final_line_in_sync() {
         for text in ["aa bb cc dd", "中文排版测试文段"] {
             let html = format!("<p align='justify'>{text}</p>");

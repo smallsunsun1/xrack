@@ -199,7 +199,7 @@ Run `bazel run //examples/slots:slots` to try content slots, buttons with counts
 
 ## Text and input
 
-`StyledText` accepts a `styled-text` value. The compiler turns ``@markdown("**Bold**, *italic* and `xrackc`")`` into text and style ranges. This literal form supports paragraphs, headings, quotations, thematic breaks, bold, italic, strikethrough, code, links, lists and rectangular pipe tables. It diagnoses images and HTML at compile time. For changing strings, use `Strings.from-markdown(source)` or `Strings.from-html(source)`. Both preserve list membership and task checks as paragraph data. They ignore unsupported decorations during preview and use image descriptions without fetching any content. For independent blocks, the preview can display an invalid block as literal text while preserving its neighbors. The file importer still validates the entire document. Rust hosts can supply custom ranges with `StyledText::from_parts`.
+`StyledText` accepts a `styled-text` value. The compiler turns ``@markdown("**Bold**, *italic* and `xrackc`")`` into text and style ranges. This literal form supports paragraphs, headings, quotations, thematic breaks, bold, italic, strikethrough, code, links, lists and rectangular pipe tables. It diagnoses images and HTML at compile time. For changing strings, use `Strings.from-markdown(source)` or `Strings.from-html(source)`. Both preserve list membership and task checks as paragraph data. They ignore unsupported decorations during preview and show image descriptions without fetching any content. When an image has no readable description, the preview keeps the source visible. For independent blocks, the preview can display an invalid block as literal text while preserving its neighbors. The file importer still validates the entire document. Rust hosts can supply custom ranges with `StyledText::from_parts`.
 
 The following preview renders provisional IME text without changing the document during composition. To wait for commits, bind the preview to `root.source` instead.
 
@@ -360,7 +360,7 @@ OpenType tags use four ASCII letters or digits. A run accepts at most 32 feature
 
 ### Paragraphs, lists and inline content
 
-Adjacent paragraphs use a single LF. An empty paragraph is an authored position. An HTML `br` or Markdown hard break creates an explicit line break. `TextHorizontalAlignment.justify` expands spaces on soft-wrapped lines and uses gaps between adjacent CJK graphemes when there are no word spaces. The final line follows the paragraph direction. Backspace at the start of a quote or Enter on an empty quoted paragraph removes one level.
+Adjacent paragraphs use a single LF. An empty paragraph is an authored position. An HTML `br` or Markdown hard break creates an explicit line break. On `Text`, `Label`, `StyledText` and multiline editors, `TextHorizontalAlignment.justify` expands spaces on soft-wrapped lines and uses gaps between adjacent CJK graphemes when there are no word spaces. Set `wrap` on a `Label` to enable wrapping. The final line follows the paragraph direction. Backspace at the start of a quote or Enter on an empty quoted paragraph removes one level.
 
 Select any part of a paragraph to format it. A selection ending exactly at the start of the following paragraph leaves that paragraph alone. An empty selection affects the paragraph at the caret.
 
