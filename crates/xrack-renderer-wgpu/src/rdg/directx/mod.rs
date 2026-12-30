@@ -21,6 +21,9 @@ pub(super) struct Lane {
     graphics: ID3D12CommandQueue,
     queue: ID3D12CommandQueue,
     device: ID3D12Device,
+    // Drop the native queues and device before releasing wgpu's backend library.
+    // A lane can be the last surviving handle after RenderDevice is gone.
+    owner: wgpu::Device,
 }
 impl Lane {
     pub fn open(d: &wgpu::Device) -> Option<Self> {
@@ -41,6 +44,7 @@ impl Lane {
             device,
             graphics,
             queue,
+            owner: d.clone(),
         })
     }
 }
@@ -72,8 +76,6 @@ fn transition(
 }
 
 pub(super) struct Flight {
-    lane: Lane,
-    device: wgpu::Device,
     buffer: wgpu::Buffer,
     _inputs: Arc<[wgpu::Buffer]>,
     commands: ID3D12CommandList,
@@ -84,6 +86,8 @@ pub(super) struct Flight {
     _pipeline: ID3D12PipelineState,
     _root: ID3D12RootSignature,
     _descriptors: [ID3D12DescriptorHeap; 2],
+    // The command list, fence and descriptor heaps also require a live backend.
+    lane: Lane,
 }
 impl Drop for Flight {
     fn drop(&mut self) {
@@ -101,7 +105,6 @@ impl Drop for Flight {
 impl Flight {
     fn prepare(
         lane: Lane,
-        d: &wgpu::Device,
         buffer: wgpu::Buffer,
         wgsl: &str,
         grid: [u32; 3],
@@ -270,7 +273,6 @@ impl Flight {
         let fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.map_err(error)?;
         Ok(Self {
             lane,
-            device: d.clone(),
             buffer,
             _inputs: inputs,
             commands,
@@ -306,7 +308,7 @@ impl Flight {
         wgsl: &str,
         grid: [u32; 3],
     ) -> Result<Self, String> {
-        let mut job = Self::prepare(lane, d, buffer, wgsl, grid, false, false, Arc::from([]))?;
+        let mut job = Self::prepare(lane, buffer, wgsl, grid, false, false, Arc::from([]))?;
         let mut init = d.create_command_encoder(&Default::default());
         init.clear_buffer(&job.buffer, 0, None);
         q.submit([init.finish()]);
@@ -329,7 +331,7 @@ impl Flight {
         Ok(())
     }
     pub fn join(self, q: &wgpu::Queue) -> Result<wgpu::Buffer, String> {
-        let output = self.device.create_buffer(&wgpu::BufferDescriptor {
+        let output = self.lane.owner.create_buffer(&wgpu::BufferDescriptor {
             label: Some("DX12 joined output"),
             size: self.buffer.size(),
             mapped_at_creation: false,
@@ -337,7 +339,7 @@ impl Flight {
                 | wgpu::BufferUsages::COPY_SRC
                 | wgpu::BufferUsages::COPY_DST,
         });
-        let mut enc = self.device.create_command_encoder(&Default::default());
+        let mut enc = self.lane.owner.create_command_encoder(&Default::default());
         enc.copy_buffer_to_buffer(&self.buffer, 0, &output, 0, self.buffer.size());
         let cmd = enc.finish();
         self.wait(q)?;
@@ -364,7 +366,7 @@ impl Slot {
         seeded: bool,
         inputs: Arc<[wgpu::Buffer]>,
     ) -> Result<Self, String> {
-        let job = Flight::prepare(lane, d, buffer.clone(), source, grid, timed, seeded, inputs)?;
+        let job = Flight::prepare(lane, buffer.clone(), source, grid, timed, seeded, inputs)?;
         let timed = job.stamps.is_some();
         let idle = Arc::new(Mutex::new(None));
         let output = idle.clone();

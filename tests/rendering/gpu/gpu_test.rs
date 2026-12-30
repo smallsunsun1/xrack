@@ -10562,6 +10562,29 @@ fn stack_slide_rebases_on_the_presented_frame_and_preserves_keyboard_navigation(
 
 #[test]
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn compute_lane_outlives_the_render_device() -> Result<(), Box<dyn std::error::Error>> {
+    use xrack_renderer_wgpu::RenderDevice;
+
+    // Do not retain a separate instance. On DX12 that would mask a backend
+    // unload while the last native compute queue is still being released.
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let (gpu, lane) = pollster::block_on(RenderDevice::request_with_compute(instance, None))?;
+    let backend = gpu.adapter_info().backend;
+    drop(gpu);
+    let (device, queue) = lane.gpu();
+    assert_eq!(device.adapter_info().backend, backend);
+    let index = queue.submit([]);
+    device.poll(wgpu::PollType::Wait {
+        submission_index: Some(index),
+        timeout: Some(std::time::Duration::from_secs(30)),
+    })?;
+    drop(lane);
+    Ok(())
+}
+
+#[test]
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn renderers_share_live_pipelines_only_within_one_device() -> Result<(), Box<dyn std::error::Error>>
 {
     use xrack_renderer_wgpu::RenderDevice;
