@@ -60,7 +60,7 @@ struct Part {
     width: f32,
     gutter: f32,
     lines: Range<usize>,
-    measures: Vec<((usize, usize), f32)>,
+    measures: Vec<((u32, u32), f32)>,
     // When a resize crosses a wrap point, going back should not shape
     // the entire paragraph again. These ranges are relative to bytes.start.
     alternates: Vec<(Range<usize>, SavedLine)>,
@@ -221,7 +221,14 @@ impl EditorShapeCache {
                     width,
                     wrap,
                     |r| {
-                        let key = (r.start - bytes.start, r.end - bytes.start);
+                        let (Ok(a), Ok(b)) = (
+                            u32::try_from(r.start - bytes.start),
+                            u32::try_from(r.end - bytes.start),
+                        ) else {
+                            widths.end = 0.;
+                            return measure(r);
+                        };
+                        let key = (a, b);
                         let result = match measures.binary_search_by_key(&key, |&(key, _)| key) {
                             Ok(i) => measures[i].1,
                             Err(i) => {

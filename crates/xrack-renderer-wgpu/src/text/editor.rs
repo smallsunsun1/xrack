@@ -56,9 +56,10 @@ impl<'a> StyledEditor<'a> {
                 if let Some(image) = self.styles.inline_image_at(range.start) {
                     return image.advance();
                 }
-                self.system.advance_painted(
+                self.system.context().horizontal_advance(
                     &style.transform.display(&self.styles.text()[range]),
                     &self.paint(style, Color::white()),
+                    None,
                 )
             })
             .sum()
@@ -75,17 +76,12 @@ impl<'a> StyledEditor<'a> {
             }
             let (display, source) = style.transform.shape_text(&text[range.clone()]);
             let paint = self.paint(style, Color::white());
-            if let Ok(metrics) = self.system.context().measure_text(0., 0., &display, &paint) {
-                glyphs.extend(metrics.glyphs.into_iter().map(|glyph| {
-                    (
-                        range.start
-                            + source
-                                .get(glyph.byte_index)
-                                .copied()
-                                .unwrap_or(glyph.byte_index),
-                        glyph.advance_x,
-                    )
-                }));
+            let first = glyphs.len();
+            self.system
+                .context()
+                .horizontal_advance(&display, &paint, Some(&mut glyphs));
+            for (at, _) in &mut glyphs[first..] {
+                *at = range.start + source.get(*at).copied().unwrap_or(*at);
             }
         };
         if direction != Some(xrack_runtime::LayoutDirection::RightToLeft)
@@ -99,10 +95,13 @@ impl<'a> StyledEditor<'a> {
             return VisualTextLine::deferred(text, glyphs);
         }
         let base = self.system.paint_node(self.node, Color::white(), false);
-        let order = self
-            .system
-            .shape_visual_line(text, &base, false)
-            .with_base_direction(text, direction);
+        // Bidi needs the unstyled visual order before we shape each
+        // styled fragment. Avoid retaining positioned copies of both.
+        let mut order_glyphs = Vec::with_capacity(text.len().min(1024));
+        self.system
+            .context()
+            .horizontal_advance(text, &base, Some(&mut order_glyphs));
+        let order = VisualTextLine::new(text, order_glyphs).with_base_direction(text, direction);
         let mut fragments = self.fragments(&line, &order);
         fragments.sort_by(|a, b| a.x.total_cmp(&b.x));
         for fragment in fragments {

@@ -1,5 +1,5 @@
 load("@crates//:defs.bzl", "aliases", "all_crate_deps")
-load("@rules_rust//rust:defs.bzl", "rust_library")
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
 load("//bazel:vscode.bzl", "preview_sdk_sources")
 
 preview_sdk_sources()
@@ -15,4 +15,10 @@ rust_library(
     version = "0.16.0",
     visibility = ["//visibility:public"],
     deps = all_crate_deps(normal = True),
+)
+
+rust_test(
+    name = "painter_test",
+    size = "small",
+    crate = ":xrack_painter",
 )

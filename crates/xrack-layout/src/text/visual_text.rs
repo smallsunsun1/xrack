@@ -45,7 +45,7 @@ enum VisualLineStorage {
 #[derive(Debug)]
 struct DeferredVisualLine {
     text: Box<str>,
-    glyphs: Box<[(usize, f32)]>,
+    glyphs: Advances,
     width: f32,
     geometry: OnceLock<VisualLineGeometry>,
 }
@@ -77,7 +77,7 @@ impl PartialEq for VisualTextLine {
 /// caret and bidi geometry only if this break becomes active again.
 pub(super) enum SavedLine {
     Complete(VisualTextLine),
-    Advances(Box<[(u32, f32)]>),
+    Advances(Advances, f32),
 }
 
 impl SavedLine {
@@ -85,44 +85,76 @@ impl SavedLine {
         let room = budget.checked_sub(std::mem::size_of::<Self>())?;
         if let VisualLineStorage::Deferred(d) = &line.0
             && d.text.as_ref() == text
-            && u32::try_from(d.text.len()).is_ok()
         {
-            let size = d
-                .glyphs
-                .len()
-                .checked_mul(std::mem::size_of::<(u32, f32)>())?;
-            if size > room {
-                return None;
-            }
-            let advances = d
-                .glyphs
-                .iter()
-                .filter(|(offset, value)| *offset < d.text.len() && value.is_finite())
-                .map(|&(offset, value)| (offset as u32, value))
-                .collect();
-            Some(Self::Advances(advances))
+            (d.glyphs.bytes() <= room).then(|| Self::Advances(d.glyphs.clone(), d.width))
         } else {
             (line.allocated_bytes() <= room).then(|| Self::Complete(line.clone()))
         }
     }
-
     pub fn allocated_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + match self {
                 Self::Complete(line) => line.allocated_bytes(),
-                Self::Advances(glyphs) => std::mem::size_of_val(glyphs.as_ref()),
+                Self::Advances(glyphs, _) => glyphs.bytes(),
             }
     }
-
     pub fn restore(self, text: &str) -> VisualTextLine {
         match self {
             Self::Complete(line) => line,
-            Self::Advances(glyphs) => VisualTextLine::deferred(
-                text,
+            Self::Advances(glyphs, width) => VisualTextLine::from_advances(text, glyphs, width),
+        }
+    }
+}
+
+/// One glyph per scalar in logical order needs no byte indices. Ligatures,
+/// combining marks and reordered glyphs keep their precise source mapping.
+/// The allocation can move between active layout and cached wraps intact.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Advances {
+    Sequential(Arc<[f32]>),
+    Indexed(Arc<[(u32, f32)]>),
+    Wide(Arc<[(usize, f32)]>),
+}
+
+impl Advances {
+    fn new(text: &str, glyphs: Vec<(usize, f32)>) -> Self {
+        if glyphs
+            .iter()
+            .map(|g| g.0)
+            .eq(text.char_indices().map(|(i, _)| i))
+        {
+            return Self::Sequential(glyphs.into_iter().map(|g| g.1).collect());
+        }
+        if u32::try_from(text.len()).is_ok() {
+            // An invalid byte stays out of bounds when narrowed.
+            Self::Indexed(
                 glyphs
-                    .iter()
-                    .map(|&(offset, value)| (offset as usize, value)),
+                    .into_iter()
+                    .map(|(i, a)| (u32::try_from(i).unwrap_or(u32::MAX), a))
+                    .collect(),
+            )
+        } else {
+            Self::Wide(glyphs.into())
+        }
+    }
+    fn bytes(&self) -> usize {
+        std::mem::size_of::<[usize; 2]>()
+            + match self {
+                Self::Sequential(a) => std::mem::size_of_val(a.as_ref()),
+                Self::Indexed(a) => std::mem::size_of_val(a.as_ref()),
+                Self::Wide(a) => std::mem::size_of_val(a.as_ref()),
+            }
+    }
+    fn geometry(&self, text: &str) -> VisualLineGeometry {
+        match self {
+            Self::Sequential(a) => VisualTextLine::build_geometry(
+                text,
+                text.char_indices().map(|(i, _)| i).zip(a.iter().copied()),
             ),
+            Self::Indexed(a) => {
+                VisualTextLine::build_geometry(text, a.iter().map(|&(i, v)| (i as usize, v)))
+            }
+            Self::Wide(a) => VisualTextLine::build_geometry(text, a.iter().copied()),
         }
     }
 }
@@ -193,7 +225,7 @@ impl VisualTextLine {
     /// Retain shaped advances and build the caret geometry when it is used.
     #[doc(hidden)]
     pub fn deferred(text: &str, glyphs: impl IntoIterator<Item = (usize, f32)>) -> Self {
-        let glyphs: Box<[_]> = glyphs.into_iter().collect();
+        let glyphs: Vec<_> = glyphs.into_iter().collect();
         let width = glyphs
             .iter()
             .filter_map(|&(byte, advance)| {
@@ -201,6 +233,10 @@ impl VisualTextLine {
             })
             .sum::<f32>()
             .max(0.);
+        Self::from_advances(text, Advances::new(text, glyphs), width)
+    }
+
+    fn from_advances(text: &str, glyphs: Advances, width: f32) -> Self {
         Self(VisualLineStorage::Deferred(Arc::new(DeferredVisualLine {
             text: text.into(),
             glyphs,
@@ -214,7 +250,7 @@ impl VisualTextLine {
             VisualLineStorage::Ready(geometry) => geometry,
             VisualLineStorage::Deferred(line) => line
                 .geometry
-                .get_or_init(|| Self::build_geometry(&line.text, line.glyphs.iter().copied())),
+                .get_or_init(|| line.glyphs.geometry(&line.text)),
         }
     }
 
@@ -235,7 +271,7 @@ impl VisualTextLine {
                 );
                 std::mem::size_of::<DeferredVisualLine>()
                     .saturating_add(geometry)
-                    .saturating_add(std::mem::size_of_val(line.glyphs.as_ref()))
+                    .saturating_add(line.glyphs.bytes())
             }
         };
         std::mem::size_of::<Self>().saturating_add(bytes)
@@ -584,6 +620,40 @@ impl VisualTextLine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compact_advances_prove_every_source_offset_before_omitting_indices() {
+        for text in ["", "plain", "a\u{301}b", "🌊北岸 👩‍💻", "12 שלום"] {
+            let sequential = text
+                .char_indices()
+                .map(|(i, _)| (i, 2.25))
+                .collect::<Vec<_>>();
+            let mut duplicate = sequential.clone();
+            duplicate.insert(0, (0, 0.5));
+            let mut reordered = sequential.clone();
+            reordered.reverse();
+            for glyphs in [sequential.clone(), duplicate, reordered] {
+                let line = VisualTextLine::deferred(text, glyphs.clone());
+                let VisualLineStorage::Deferred(d) = &line.0 else {
+                    panic!()
+                };
+                assert_eq!(
+                    matches!(d.glyphs, Advances::Sequential(_)),
+                    glyphs == sequential
+                );
+                assert!(d.geometry.get().is_none());
+                let stored = SavedLine::from_line(&line, text, 4096).unwrap();
+                assert!(d.geometry.get().is_none());
+                let reactivated = stored.restore(text);
+                let ready = VisualTextLine::new(text, glyphs);
+                assert_eq!(reactivated, ready);
+                assert_eq!(reactivated.width(), line.width());
+                for i in 0..25 {
+                    assert_eq!(reactivated.hit(i as f32), ready.hit(i as f32));
+                }
+            }
+        }
+    }
 
     #[test]
     fn inactive_advances_rebuild_exact_carets_without_retaining_a_geometry_table() {

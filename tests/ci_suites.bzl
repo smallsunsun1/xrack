@@ -26,6 +26,7 @@ def xrack_test_suites():
             "//mlir/bindings/rust:plan_test",
             "//crates/xrack-interpreter:interpreter_test",
             "//crates/xrack-layout:layout_test",
+            "//crates/xrack-painter:painter_test",
             "//crates/xrack-lsp:xrack_lsp_test",
             "//crates/xrack-macros:macro_test",
             "//crates/xrack-parser:parser_test",

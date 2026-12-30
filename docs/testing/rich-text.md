@@ -139,7 +139,7 @@ Table scrolling took 0.60 ms in XRack and 0.11 ms in Qt Quick at the median. Wit
 
 ### What the cache reuses
 
-Typing within one paragraph can shift later UTF-8 offsets without changing their glyphs. A weak reference identifies the immediately preceding document. Structural edits, normalization outside the edit and unrelated documents fall back to exact comparisons. Unchanged lines can reuse shaped advances and intrinsic font metrics. Current paragraph gaps, table insets and vertical alignment are still applied to the new positions. The editor defers detailed caret geometry and only visits visible link ranges when preparing a frame. Each unindented paragraph can retain up to eight intervals of viewport widths that made the same wrapping decisions. Equality belongs to the fitting side of a boundary. A cached alternate line can keep its glyph advances and byte offsets without reserving a caret map. An edit that changes the source, style or font context invalidates the corresponding entries.
+Typing within one paragraph can shift later UTF-8 offsets without changing their glyphs. A weak reference identifies the immediately preceding document. Structural edits, normalization outside the edit and unrelated documents fall back to exact comparisons. Unchanged lines can reuse shaped advances and intrinsic font metrics. Current paragraph gaps, table insets and vertical alignment are still applied to the new positions. The editor defers detailed caret geometry and only visits visible link ranges when preparing a frame. Width probes and bidi ordering share the painter's word shaper. The editor can request horizontal advances without generating positioned ink rectangles. The scalar width cache follows the run cache's size and font invalidation. If advancing glyph offsets exactly match every Unicode scalar boundary, the cached line can omit the individual indices. A ligature, a combining cluster or a different visual ordering retains an explicit mapping. Each unindented paragraph can retain up to eight intervals of viewport widths that made the same wrapping decisions. Equality belongs to the fitting side of a boundary. A cached alternate line can keep its glyph advances and byte offsets without reserving a caret map. An edit that changes the source, style or font context invalidates the corresponding entries.
 
 A floating picture can shorten lines in subsequent paragraphs. Independently cached paragraphs must start and end with no active exclusions. A taller picture, a new placement or a different available width causes reflow. Table cells have separate exclusion ranges. Tests exercise oversize pictures, both physical sides, mixed paragraphs, scrolling an anchor offscreen, clickable links and nested tables.
 
@@ -152,7 +152,7 @@ bazel test --config=fast-ui //crates/xrack-runtime:property_test //crates/xrack-
 bazel test --config=fast-ui //tests:gpu_test --test_arg=formatted_ --test_arg=typography_ \
   --test_arg=paragraph_ --test_arg=structured_lists_ --test_arg=inline_image_ --test_arg=floating_images_ --test_arg=rich_table_ --test_arg=opentype_ \
   --test_arg=label_justification --test_arg=clipped_long_styled_text
-cargo test --locked -p xrack-painter --lib -- opentype_
+bazel test --config=fast-ui //crates/xrack-painter:painter_test
 ```
 
 On Windows the painter tests also use Segoe UI Variable and Segoe MDL2 Assets when present. Other hosts run the platform-independent shaping cache checks.
