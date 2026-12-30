@@ -15,7 +15,8 @@ use document_editor_ui::{EditCommand, Editor, PageSection, RichPad, TextPreview}
 
 #[cfg(test)]
 mod derive_example;
-#[cfg(all(test, xrack_bazel))]
+#[cfg(test)]
+#[cfg(xrack_bazel)]
 mod parity;
 
 const SAMPLE: &str = "# A field guide to small things\n\nSelect text in **more than one paragraph**, then choose Bold or Italic. The caret follows the new letter widths.\n\nA red kite turns above the river. A second kite appears over the trees. See the [bird index](#birds).\n\nTry searching for *kite*, replacing all matches and undoing the change. Click the word counter to switch units.";

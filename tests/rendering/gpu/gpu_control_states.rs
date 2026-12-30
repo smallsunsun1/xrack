@@ -1460,7 +1460,7 @@ fn floating_images_paint_and_hit_their_own_rectangle_after_scrolling_and_reflow(
                     &clean.snapshot(&root, 248, 126, 1., &input).unwrap(),
                 );
                 let mut count = 0;
-                for (index, pixel) in image.rgba.chunks_exact(4).enumerate() {
+                for (index, pixel) in image.rgba.as_chunks::<4>().0.iter().enumerate() {
                     if pixel[0] > 170 && pixel[1] < 75 && pixel[2] < 65 {
                         let x = (index % 248) as f32;
                         let y = (index / 248) as f32;
@@ -1789,7 +1789,9 @@ fn rich_table_nested_cell_link_bounds_and_transformed_runs_survive_reuse() {
                 assert!(
                     frame
                         .rgba
-                        .chunks_exact(4)
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
                         .filter(|p| p[..3].iter().zip(tint).all(|(a, b)| a.abs_diff(b) < 4))
                         .count()
                         > 80,
@@ -1808,7 +1810,9 @@ fn rich_table_nested_cell_link_bounds_and_transformed_runs_survive_reuse() {
             assert!(
                 edges
                     .rgba
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .filter(|p| p[..3].iter().zip(ink).all(|(a, b)| a.abs_diff(b) < 6))
                     .count()
                     > 8,

@@ -283,7 +283,7 @@ fn links_and_underlines_can_change_independently_and_round_trip() {
         doc.spans(0..end)
             .map(|(range, style, link)| {
                 assert!(link.is_some());
-                (&doc.text()[range]).to_owned() + if style.underline { "+" } else { "-" }
+                doc.text()[range].to_owned() + if style.underline { "+" } else { "-" }
             })
             .collect::<Vec<_>>()
     };

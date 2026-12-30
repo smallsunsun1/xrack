@@ -602,7 +602,8 @@ mod tests {
     fn floating_object_height_survives_the_last_line_and_narrow_widths() {
         let (doc, plan, label) =
             flow_pair("<img src='p' width=60 height=88 align=right alt=Map>", 96.);
-        assert_eq!(plan.lines.as_ref(), &[0..doc.text().len()]);
+        assert_eq!(plan.lines.len(), 1);
+        assert_eq!(plan.lines[0], 0..doc.text().len());
         near(plan.content_height(), 88.);
         near(label.metrics.height, 88.);
         let (_, plan, _) = flow_pair("<img src='p' width=64 height=50 align=left>abc", 50.);

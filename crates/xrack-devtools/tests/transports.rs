@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 //! Exercise both executables using pipes. No GPU, editor or network access required.
 use serde_json::{Value, json};
 use std::{
@@ -190,7 +192,7 @@ fn text_view_properties_queries_and_events_agree_in_cli_mcp_and_resources() {
     }
     let replies = exchange(root.path(), &input);
     assert_eq!(replies.len(), 5);
-    for (spec, messages) in expected.iter().zip(replies[1..].chunks_exact(2)) {
+    for (spec, messages) in expected.iter().zip(replies[1..].as_chunks::<2>().0) {
         let tool = &messages[0]["result"]["structuredContent"]["data"];
         let resource: Value = serde_json::from_str(
             messages[1]["result"]["contents"][0]["text"]

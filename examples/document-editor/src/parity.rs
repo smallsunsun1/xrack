@@ -255,10 +255,7 @@ fn identical_document_replacement_cancels_a_pending_composition_in_both_engines(
     assert!(a.finish_composition(8, "中") && b.finish_composition(8, "中"));
     let actual = a.component().get_draft();
     assert_eq!(actual, format!("{original}中"));
-    assert_eq!(
-        b.component().get("draft").unwrap(),
-        Value::String(actual.into())
-    );
+    assert_eq!(b.component().get("draft").unwrap(), Value::String(actual));
 }
 
 #[test]

@@ -571,8 +571,13 @@ fn rich_editor_exchange() -> Result<(), Box<dyn std::error::Error>> {
                 .ok()
                 .map(|doc| *value == doc)
         });
-        results.push(serde_json::json!({"id":get("id")?,"source":source.as_ref().ok().map(&describe),
-            "error":source.err().map(|e|e.to_string()),"paste":pasted.as_ref().map(&describe),"exact":own}));
+        results.push(serde_json::json!({
+            "id": get("id")?,
+            "source": source.as_ref().ok().map(describe),
+            "error": source.err().map(|e| e.to_string()),
+            "paste": pasted.as_ref().map(describe),
+            "exact": own
+        }));
     }
     fs::write(dir.join("exchange.json"), serde_json::to_vec(&results)?)?;
     Ok(())
