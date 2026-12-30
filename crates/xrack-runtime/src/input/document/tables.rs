@@ -399,6 +399,20 @@ impl TableBuilder {
         Ok(())
     }
 
+    pub fn style_at_mut(&mut self, offset: usize) -> Option<&mut ParagraphStyle> {
+        if let Some((_, style, _)) = self
+            .current
+            .as_mut()
+            .filter(|(start, _, _)| *start == offset)
+        {
+            return Some(style);
+        }
+        self.cells
+            .binary_search_by_key(&offset, |p| p.start)
+            .ok()
+            .map(|i| &mut self.cells[i].style)
+    }
+
     pub fn update(&mut self, style: ParagraphStyle) {
         if let Some((_, current, _)) = self.current.as_mut() {
             *current = style;

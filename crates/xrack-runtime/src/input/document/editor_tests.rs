@@ -952,17 +952,22 @@ fn paragraph_formats_round_trip_headings_empty_lines_and_links_without_changing_
     let html = r##"<h2 align="right">北<span style="font-size:18px">风</span></h2><p style="-qt-paragraph-type:empty"></p><p style="text-align:center"><a href="#map">South</a></p>"##;
     let value = StyledText::from_html(html).unwrap();
     assert_eq!(value.text(), "北风\n\nSouth");
-    assert_eq!(value.paragraphs().len(), 2);
+    assert_eq!(value.paragraphs().len(), 3);
+    let paragraph = ParagraphStyle {
+        space_before: ParagraphSpace::from_pixels(12.).unwrap(),
+        space_after: ParagraphSpace::from_pixels(12.).unwrap(),
+        ..Default::default()
+    };
     assert_eq!(
         value.paragraph_style_at(0),
         ParagraphStyle {
-            list: None,
             alignment: Some(Right),
             heading: Some(HeadingLevel::H2),
-            ..Default::default()
+            space_before: ParagraphSpace::from_pixels(16.).unwrap(),
+            ..paragraph
         }
     );
-    assert_eq!(value.paragraph_style_at(7), ParagraphStyle::default());
+    assert_eq!(value.paragraph_style_at(7), paragraph);
     assert_eq!(value.paragraph_style_at(8).alignment, Some(Center));
     let shown = value.resolve_headings(16.);
     assert_eq!(shown.text(), value.text());
@@ -1719,7 +1724,16 @@ fn paragraph_direction_uses_block_markup_and_survives_splits_paste_and_clear() {
     doc.select_offsets(3, 0).unwrap();
     doc.format_paragraphs(ParagraphFormat::Direction(None))
         .unwrap();
-    assert!(doc.styled_text().unwrap().paragraphs().is_empty());
+    let cleared = doc.styled_text().unwrap();
+    for at in [0, 2] {
+        assert_eq!(
+            cleared.paragraph_style_at(at),
+            ParagraphStyle {
+                direction: None,
+                ..pasted.paragraph_style_at(at)
+            }
+        );
+    }
     assert!(doc.undo());
     assert_eq!(doc.styled_text().unwrap(), pasted);
 }

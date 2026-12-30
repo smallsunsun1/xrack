@@ -445,8 +445,66 @@ impl PendingImage {
     }
 }
 
+/// CSS margins on a list enclose the whole group. Only direct items at
+/// the edges inherit them. A nested list must not claim the final margin.
+struct BlockEdges {
+    before: crate::ParagraphSpace,
+    after: crate::ParagraphSpace,
+    first: Option<usize>,
+    last: Option<usize>,
+}
+
+impl BlockEdges {
+    fn new(style: crate::ParagraphStyle) -> Self {
+        Self {
+            before: style.space_before,
+            after: style.space_after,
+            first: None,
+            last: None,
+        }
+    }
+
+    fn item(&mut self, offset: usize, declarations: &str) {
+        let mut top = false;
+        let mut bottom = false;
+        for key in declarations
+            .split(';')
+            .filter_map(|s| s.split_once(':').map(|v| v.0.trim()))
+        {
+            top |= key.eq_ignore_ascii_case("margin") || key.eq_ignore_ascii_case("margin-top");
+            bottom |=
+                key.eq_ignore_ascii_case("margin") || key.eq_ignore_ascii_case("margin-bottom");
+        }
+        if self.first.is_none() {
+            self.first = Some(offset);
+            if top {
+                self.before = Default::default();
+            }
+        }
+        self.last = (!bottom).then_some(offset);
+    }
+
+    fn finish(self, text: &mut Markdown, pre: bool) {
+        if let Some(at) = self.first {
+            text.outer_margin(at, true, self.before);
+        }
+        if let Some(at) = self.last {
+            let end = if pre {
+                text.content()
+                    .get(at..)
+                    .and_then(|s| s.rfind(['\n', '\r']))
+                    .map_or(at, |p| at + p + 1)
+            } else {
+                at
+            };
+            text.outer_margin(end, false, self.after);
+        }
+    }
+}
+
 struct Frame {
     name: String,
+    edges: Option<BlockEdges>,
     tag: StartTag<()>,
     nowrap: bool,
     style: TextStyle,
@@ -780,7 +838,12 @@ impl Import {
             return;
         }
         if verbatim || self.tags.last().is_some_and(|f| f.preserve_spaces) {
-            self.text.append(value, self.text.style.clone());
+            if self.tags.iter().any(|f| f.name == "pre") {
+                self.text
+                    .append_preformatted(value, self.text.style.clone());
+            } else {
+                self.text.append(value, self.text.style.clone());
+            }
             return;
         }
         for word in value.split_inclusive([' ', '\r', '\n', '\t', '\u{c}']) {
@@ -949,27 +1012,35 @@ impl Import {
                 nowrap = value.trim().eq_ignore_ascii_case("nowrap");
             }
         }
+        let mut edges = None;
         let previous = self.text.style.clone();
         let mut explicit_empty = false;
         let paragraph = self.text.paragraph;
         let mut preserve_spaces =
             name == "pre" || self.tags.last().is_some_and(|f| f.preserve_spaces);
-        if paragraph_element(name) || name == "blockquote" || name == "pre" {
-            let block = paragraph_tag(&tag, paragraph, &declarations, self.preview)?;
+        if paragraph_element(name) || matches!(name, "blockquote" | "dl") {
+            let mut block = paragraph_tag(&tag, paragraph, &declarations, self.preview)?;
+            if matches!(name, "pre" | "dl") {
+                edges = Some(BlockEdges::new(block.style));
+                block.style.space_before = Default::default();
+                block.style.space_after = Default::default();
+            }
             preserve_spaces |= block.preserve;
             explicit_empty = block.empty;
             if self.text.in_cell() {
                 self.text.cell_paragraph(block.style)?;
                 self.text.paragraph = block.style;
-            } else if !matches!(name, "div" | "blockquote") || (name == "div" && block.compact) {
+            } else if !matches!(name, "div" | "blockquote" | "dl")
+                || (name == "div" && block.compact)
+            {
                 self.text
                     .compact_paragraph(block.style, self.compact_block || !self.text.is_empty());
             } else {
                 self.text.paragraph = block.style;
             }
             if !self.text.in_cell() {
-                self.compact_block =
-                    !matches!(name, "div" | "blockquote") || (name == "div" && block.compact);
+                self.compact_block = !matches!(name, "div" | "blockquote" | "dl")
+                    || (name == "div" && block.compact);
             }
         }
         match name {
@@ -1057,6 +1128,13 @@ impl Import {
                 };
                 self.text.push_event(Event::Start(Tag::List(start)))?;
                 let list = paragraph_tag(&tag, paragraph, &declarations, self.preview)?;
+                if !self
+                    .tags
+                    .iter()
+                    .any(|f| matches!(f.name.as_str(), "ul" | "ol"))
+                {
+                    edges = Some(BlockEdges::new(list.style));
+                }
                 self.text.paragraph.direction = list.style.direction;
                 self.text.paragraph.alignment = list.style.alignment;
                 self.text.paragraph.list_style = list.style.list_style;
@@ -1110,9 +1188,20 @@ impl Import {
                 self.preview,
             )?;
         }
+        if name == "pre"
+            && let Some(group) = &mut edges
+        {
+            group.item(self.text.content().len(), "");
+        }
+        if matches!(name, "li" | "dd" | "dt")
+            && let Some(group) = self.tags.last_mut().and_then(|p| p.edges.as_mut())
+        {
+            group.item(self.text.content().len(), &declarations);
+        }
         let closing = tag.self_closing.then(|| name.to_owned());
         self.tags.push(Frame {
             name: name.to_owned(),
+            edges,
             tag,
             nowrap,
             style: previous,
@@ -1131,6 +1220,9 @@ impl Import {
         let frame = self.tags.pop().ok_or(Markup("unexpected closing tag"))?;
         if frame.name != name || frame.depth != self.text.stack.len() {
             return Err(Markup("mismatched closing tag"));
+        }
+        if let Some(edges) = frame.edges {
+            edges.finish(&mut self.text, name == "pre");
         }
         match name {
             "a" => self.text.end_link(),
@@ -1311,6 +1403,21 @@ fn paragraph_tag(
     };
     let grid = name == "table";
     let cell = matches!(name, "td" | "th");
+    // Defaults affect paragraph spacing, never the stored string. A
+    // declaration on the block can override each side, including with zero.
+    if let Some((before, after)) = match name {
+        "h1" => Some((18., 12.)),
+        "h2" => Some((16., 12.)),
+        "h3" => Some((14., 12.)),
+        "p" | "h4" | "pre" | "ul" | "ol" => Some((12., 12.)),
+        "dl" => Some((8., 8.)),
+        "h5" => Some((12., 4.)),
+        "h6" => Some((0., 0.)),
+        _ => None,
+    } {
+        result.style.space_before = crate::ParagraphSpace::from_pixels(before).unwrap_or_default();
+        result.style.space_after = crate::ParagraphSpace::from_pixels(after).unwrap_or_default();
+    }
     if name == "center" {
         result.style.alignment = Some(crate::TextHorizontalAlignment::Center);
     }
@@ -1587,14 +1694,15 @@ fn inline_style(
             }
             // Qt exports the heading's default size as an equivalent keyword.
             ("font-size", v)
-                if heading.is_some_and(|level| match level {
-                    crate::HeadingLevel::H1 => v == "xx-large",
-                    crate::HeadingLevel::H2 => v == "x-large",
-                    crate::HeadingLevel::H3 => v == "large",
-                    crate::HeadingLevel::H4 => v == "medium",
-                    crate::HeadingLevel::H5 => v == "small",
-                    crate::HeadingLevel::H6 => v == "x-small",
-                }) => {}
+                if block
+                    && heading.is_some_and(|level| match level {
+                        crate::HeadingLevel::H1 => v == "xx-large",
+                        crate::HeadingLevel::H2 => v == "x-large",
+                        crate::HeadingLevel::H3 => v == "large",
+                        crate::HeadingLevel::H4 => v == "medium",
+                        crate::HeadingLevel::H5 => v == "small",
+                        crate::HeadingLevel::H6 => v == "x-small",
+                    }) => {}
             ("font-size", v) => super::font_css::size(style, v)?,
             ("vertical-align", "sub") => style.baseline = crate::TextBaseline::Subscript,
             ("vertical-align", "super") => style.baseline = crate::TextBaseline::Superscript,

@@ -168,6 +168,23 @@ fn links_and_underlines_can_change_independently_and_round_trip() {
 }
 
 #[test]
+fn code_with_normal_kerning_keeps_the_uniform_layout_path() {
+    for content in ["`cargo test`", "```rust\nlet x=0;\n```"] {
+        let doc = StyledText::from_markdown(content).unwrap();
+        assert!(doc.runs()[0].style.monospace);
+        assert!(!doc.has_typography());
+        assert!(doc.to_html().contains("font-kerning:normal"));
+    }
+    for value in ["'kern' 0", "'kern' 1, 'liga' 0", "'smcp' 1"] {
+        let doc = StyledText::from_html(&format!(
+            "<span style=\"font-feature-settings:{value}\">AV</span>"
+        ))
+        .unwrap();
+        assert!(doc.has_typography(), "{value}");
+    }
+}
+
+#[test]
 fn kerning_and_small_caps_preserve_other_features_and_mixed_case_storage() {
     let html = r#"<p style="font-kerning:none;font-variant:small-caps">AVenues <span style="font-variant:normal;font-kerning:normal">Alt</span></p><p style="font:italic small-caps 18px Serif">Trail</p>"#;
     let styled = StyledText::from_html(html).unwrap();
@@ -718,6 +735,61 @@ fn inner_table_empty_carriers_and_depth_limit_are_checked_before_images() {
     assert!(
         StyledText::from_html_with_inline_images(&invalid, |_| panic!("unexpected read")).is_err()
     );
+}
+
+#[test]
+fn outer_margins_apply_only_to_direct_items_and_first_and_last_code_lines() {
+    let cases = [
+        (
+            "<pre>foo\n  mid\nlast</pre>",
+            vec![(12., 0.), (0., 0.), (0., 12.)],
+        ),
+        (
+            "<ul><li>one</li><li>two<ul><li>nested</li></ul></li></ul>",
+            vec![(12., 0.), (0., 12.), (0., 0.)],
+        ),
+        (
+            "<ol style='margin:5px 0 7px'><li>one</li><li>two</li></ol>",
+            vec![(5., 0.), (0., 7.)],
+        ),
+        ("<ul><li style='margin:0'>one</li></ul>", vec![(0., 0.)]),
+        (
+            "<dl><dt>Term</dt><dd>Value</dd></dl>",
+            vec![(8., 0.), (0., 8.)],
+        ),
+        (
+            "<p style='margin:0'>First</p><p>Second</p>",
+            vec![(0., 0.), (12., 12.)],
+        ),
+    ];
+    for (html, want) in cases {
+        let doc = StyledText::from_html(html).unwrap();
+        let got = paragraph_ranges(doc.text())
+            .map(|r| {
+                let style = doc.paragraph_style_at(r.start);
+                (style.space_before.pixels(), style.space_after.pixels())
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(got, want, "{html}");
+        assert_eq!(
+            StyledText::from_html(&doc.to_html()).unwrap(),
+            doc,
+            "{html}"
+        );
+    }
+    let table = StyledText::from_html(
+        "<table><tr><td><ul><li>first</li><li>end</li></ul></td></tr></table>",
+    )
+    .unwrap();
+    assert_eq!(table.paragraph_style_at(1).space_before.pixels(), 12.);
+    assert_eq!(
+        table
+            .paragraph_style_at(table.text().find("end").unwrap())
+            .space_after
+            .pixels(),
+        12.
+    );
+    assert_eq!(StyledText::from_html(&table.to_html()).unwrap(), table);
 }
 
 #[test]

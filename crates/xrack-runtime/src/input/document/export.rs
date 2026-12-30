@@ -136,8 +136,12 @@ impl StyledText {
                 for _ in style.quote_depth..quotes {
                     out.push_str("</blockquote>");
                 }
-                for _ in quotes..style.quote_depth {
-                    out.push_str("<blockquote>");
+                for depth in quotes..style.quote_depth {
+                    out.push_str(if depth == 0 {
+                        "<blockquote style=\"margin-top:0px;margin-bottom:0px\">"
+                    } else {
+                        "<blockquote style=\"margin-top:0px;margin-bottom:0px;margin-right:0px\">"
+                    });
                 }
                 quotes = style.quote_depth;
             }
@@ -225,6 +229,7 @@ impl StyledText {
     ) {
         let _ = write!(out, "<{tag}");
         if let Some(meta) = cell {
+            table_width(out, meta.format.width);
             if meta.column_span > 1 {
                 let _ = write!(out, " colspan=\"{}\"", meta.column_span);
             }
@@ -258,7 +263,6 @@ impl StyledText {
             if f.vertical != crate::TextVerticalAlignment::Top {
                 let _ = write!(out, ";vertical-align:{}", vertical(f.vertical));
             }
-            table_width(out, f.width);
             if f.borders.iter().all(|edge| *edge == f.borders[0]) {
                 border_style(out, "", f.borders[0]);
             } else {
@@ -467,10 +471,10 @@ fn table_width(out: &mut String, width: crate::TableWidth) {
     match width {
         crate::TableWidth::Auto => {}
         crate::TableWidth::Pixels(px) => {
-            let _ = write!(out, ";width:{px}px");
+            let _ = write!(out, " width=\"{px}\"");
         }
         crate::TableWidth::Percent(v) => {
-            let _ = write!(out, ";width:{}%", f64::from(v) / 100.);
+            let _ = write!(out, " width=\"{}%\"", f64::from(v) / 100.);
         }
     }
 }
@@ -502,8 +506,17 @@ fn write_table(out: &mut String, table: crate::TableFormat) {
     } else {
         "separate"
     };
-    let _ = write!(out, "<table style=\"border-collapse:{mode}");
+    out.push_str("<table");
+    // Rich text consumers read table dimensions from the HTML attributes.
+    // The CSS alone is not sufficient, including for percentage widths.
     table_width(out, table.width);
+    if table.spacing.pixels() > 0. || table.collapsed {
+        let _ = write!(out, " cellspacing=\"{}\"", table.spacing.pixels());
+    }
+    if let Some(pad) = table.padding {
+        let _ = write!(out, " cellpadding=\"{}\"", pad.pixels());
+    }
+    let _ = write!(out, " style=\"border-collapse:{mode}");
     border_style(out, "", table.border);
     if table.spacing.pixels() > 0. {
         let _ = write!(out, ";border-spacing:{}px", table.spacing.pixels());
@@ -610,7 +623,17 @@ fn write_span(out: &mut String, style: TextStyle, content: impl FnOnce(&mut Stri
             write_css("text-transform", style.transform.css().into());
         }
         if let Some(v) = style.font_scale {
-            write_css("font-size", format!("{}%", f64::from(v.units()) / 10.));
+            // Preserve the relative size in consumers that understand named
+            // steps but ignore a percentage font size.
+            let size = match v.units() {
+                833 => "small".into(),
+                1000 => "medium".into(),
+                1200 => "large".into(),
+                1500 => "x-large".into(),
+                2000 => "xx-large".into(),
+                _ => format!("{}%", f64::from(v.units()) / 10.),
+            };
+            write_css("font-size", size);
         }
         if let Some(v) = style.font_weight {
             write_css("font-weight", v.value().to_string());

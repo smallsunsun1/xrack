@@ -724,7 +724,7 @@ impl RunTypography {
                 weight: style.font_weight,
                 word_spacing: style.word_spacing,
                 letter_spacing: style.letter_spacing,
-                features: style.font_features.clone(),
+                features: style.shaping_features().cloned(),
                 variations: style.font_variations.clone(),
             })
         })

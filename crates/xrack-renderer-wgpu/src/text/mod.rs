@@ -3007,7 +3007,7 @@ impl TextSystem {
             self.system_bold_text || style.bold,
         );
         paint.set_text_baseline(Baseline::Alphabetic);
-        if let Some(features) = &style.font_features {
+        if let Some(features) = style.shaping_features() {
             paint.set_font_features(features.settings());
         }
         if let Some(axes) = &style.font_variations {

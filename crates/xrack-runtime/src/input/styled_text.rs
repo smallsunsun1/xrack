@@ -72,6 +72,16 @@ impl TextStyle {
         }
     }
 
+    /// Kerning already defaults to on. Retain the author's setting in the
+    /// document and HTML, but do not disable the uniform text layout cache
+    /// or create a second shaping key for the default feature set.
+    #[doc(hidden)]
+    pub fn shaping_features(&self) -> Option<&crate::OpenTypeFeatures> {
+        self.font_features.as_ref().filter(|features| {
+            !features.settings().is_empty() && features.settings() != [(*b"kern", 1)]
+        })
+    }
+
     #[doc(hidden)]
     pub fn has_typography(&self) -> bool {
         self.font_size.is_some()
@@ -81,7 +91,7 @@ impl TextStyle {
             || self.font_weight.is_some()
             || self.word_spacing.is_some()
             || self.letter_spacing.is_some()
-            || self.font_features.is_some()
+            || self.shaping_features().is_some()
             || self.font_variations.is_some()
             || self.font_family.is_some()
             || self.baseline != crate::TextBaseline::Normal
@@ -1229,6 +1239,51 @@ impl Markdown {
         self.text.is_empty() && self.paragraphs.is_empty()
     }
 
+    pub(super) fn content(&self) -> &str {
+        &self.text
+    }
+
+    /// Complete an outer list or preformatted block without changing the
+    /// text or assigning margins to every line of a long block.
+    pub(super) fn outer_margin(&mut self, at: usize, before: bool, amount: crate::ParagraphSpace) {
+        if amount == crate::ParagraphSpace::default() {
+            return;
+        }
+        let style = if let Some(table) = self.tables.last_mut() {
+            let Some(style) = table.style_at_mut(at) else {
+                return;
+            };
+            style
+        } else {
+            let Some(rest) = self.text.get(at..) else {
+                return;
+            };
+            match self.paragraphs.binary_search_by_key(&at, |p| p.start) {
+                Ok(i) => &mut self.paragraphs[i].style,
+                Err(i) => {
+                    if rest.is_empty() || (at > 0 && !self.text[..at].ends_with(['\r', '\n'])) {
+                        return;
+                    }
+                    let end = at + rest.find(['\r', '\n']).unwrap_or(rest.len());
+                    self.paragraphs.insert(
+                        i,
+                        StyledParagraph {
+                            start: at,
+                            end,
+                            style: Default::default(),
+                        },
+                    );
+                    &mut self.paragraphs[i].style
+                }
+            }
+        };
+        if before {
+            style.space_before = style.space_before.max(amount);
+        } else {
+            style.space_after = style.space_after.max(amount);
+        }
+    }
+
     pub(super) fn append_object(&mut self) -> usize {
         self.append(crate::INLINE_OBJECT, self.style.clone());
         self.text.len() - crate::INLINE_OBJECT.len()
@@ -1316,6 +1371,14 @@ impl Markdown {
     }
 
     pub(super) fn append(&mut self, text: &str, style: TextStyle) {
+        self.append_inner(text, style, self.code_start.is_some());
+    }
+
+    pub(super) fn append_preformatted(&mut self, text: &str, style: TextStyle) {
+        self.append_inner(text, style, true);
+    }
+
+    fn append_inner(&mut self, text: &str, style: TextStyle, separate_lines: bool) {
         if text.is_empty() {
             return;
         }
@@ -1342,7 +1405,7 @@ impl Markdown {
             }
             link.end = self.text.len();
         }
-        if self.code_start.is_some() && text.contains(['\r', '\n']) {
+        if separate_lines && text.contains(['\r', '\n']) {
             // Match the block editor: marks belong to the code on each
             // line, never to the delimiters separating editable paragraphs.
             for range in super::document::paragraph_ranges(text) {
