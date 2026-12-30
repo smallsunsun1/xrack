@@ -45,17 +45,73 @@ def inspect_format(document: Any) -> dict[str, Any]:
     """Observe actual rich properties independently of the plain-text check."""
     from PySide6.QtGui import QTextTable
 
+    def color(brush: Any) -> int | None:
+        return None if brush.style().name == "NoBrush" else brush.color().rgba()
+
     tables = []
+    borders = []
+    grid_metrics = []
+    sides = ["top", "right", "bottom", "left"]
+
+    def side_style(cell: Any, side: str) -> list[Any]:
+        width = getattr(cell, side + "Border")()
+        if not width:
+            return []
+        return [
+            width,
+            getattr(cell, side + "BorderStyle")().name,
+            color(getattr(cell, side + "BorderBrush")()),
+        ]
 
     def visit(parent: Any, depth: int) -> None:
         for child in parent.childFrames():
             if isinstance(child, QTextTable):
                 cells = []
+                lines = []
+                cells_geometry = []
+                grid = child.format()
                 for row in range(child.rows()):
                     for column in range(child.columns()):
                         c = child.cellAt(row, column)
                         if c.row() == row and c.column() == column:
                             cells.append([row, column, c.rowSpan(), c.columnSpan()])
+                            fmt = c.format().toTableCellFormat()
+                            lines.append([side_style(fmt, side) for side in sides])
+                            cells_geometry.append(
+                                [
+                                    fmt.verticalAlignment().name,
+                                    color(fmt.background()),
+                                    [
+                                        getattr(fmt, side + "Padding")()
+                                        for side in sides
+                                    ],
+                                ]
+                            )
+                grid_metrics.append(
+                    [
+                        grid.cellPadding(),
+                        0 if grid.borderCollapse() else grid.cellSpacing(),
+                        [grid.width().type().name, grid.width().rawValue()],
+                        [
+                            [column.type().name, column.rawValue()]
+                            for column in grid.columnWidthConstraints()
+                        ],
+                        cells_geometry,
+                    ]
+                )
+                borders.append(
+                    [
+                        grid.borderCollapse(),
+                        [
+                            grid.border(),
+                            grid.borderStyle().name,
+                            color(grid.borderBrush()),
+                        ]
+                        if grid.border()
+                        else [],
+                        lines,
+                    ]
+                )
                 tables.append([depth, child.rows(), child.columns(), cells])
             visit(child, depth + 1)
 
@@ -64,10 +120,10 @@ def inspect_format(document: Any) -> dict[str, Any]:
     links = []
     pictures = []
     formats = []
+    fonts = []
+    spacing = []
+    margins = []
     block = document.begin()
-
-    def color(brush: Any) -> int | None:
-        return None if brush.style().name == "NoBrush" else brush.color().rgba()
 
     while block.isValid():
         fmt = block.blockFormat()
@@ -93,6 +149,28 @@ def inspect_format(document: Any) -> dict[str, Any]:
                 # Compare each character independent of adjacent run splits.
                 links.append(style.anchorHref())
                 blocks.append([fmt.headingLevel(), fmt.alignment().value & 15, marker])
+                font = style.font()
+                fonts.append(
+                    [
+                        font.families(),
+                        font.pointSizeF(),
+                        font.pixelSize(),
+                        font.letterSpacing(),
+                        font.letterSpacingType().name,
+                        font.wordSpacing(),
+                    ]
+                )
+                spacing.append(
+                    [fmt.textIndent(), fmt.lineHeight(), fmt.lineHeightType()]
+                )
+                margins.append(
+                    [
+                        fmt.topMargin(),
+                        fmt.rightMargin(),
+                        fmt.bottomMargin(),
+                        fmt.leftMargin(),
+                    ]
+                )
                 formats.append(
                     [
                         style.fontWeight(),
@@ -104,12 +182,18 @@ def inspect_format(document: Any) -> dict[str, Any]:
                         color(style.foreground()),
                         color(style.background()),
                         style.fontCapitalization().name,
+                        style.fontKerning(),
                     ]
                 )
             iterator += 1
         block = block.next()
     return {
         "tables": tables,
+        "borders": borders,
+        "grid_metrics": grid_metrics,
+        "fonts": fonts,
+        "spacing": spacing,
+        "margins": margins,
         "links": links,
         "pictures": pictures,
         "blocks": blocks,
@@ -121,7 +205,16 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--xrack", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
-    parser.add_argument("--check", action="store_true")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Require all five content and clipboard checks.",
+    )
+    parser.add_argument(
+        "--check-properties",
+        action="store_true",
+        help="Additionally reject new Qt readback differences outside the annotated fields.",
+    )
     args = parser.parse_args()
     binary = args.xrack.resolve(strict=True)
     folder = args.output.resolve()
@@ -154,6 +247,8 @@ def main() -> None:
     cases = json.loads(
         Path(__file__).with_name("rich_text_cases.json").read_text(encoding="utf8")
     )
+    if not cases or len({item["id"] for item in cases}) != len(cases):
+        raise ValueError("Expected nonempty cases with unique identifiers")
     peer = []
     for case in cases:
         clipboard.clear()
@@ -224,7 +319,13 @@ def main() -> None:
                 "returned": returned,
                 "attributes": attributes,
                 "different": differences,
+                "unexpected": [
+                    name
+                    for name in differences
+                    if name not in case.get("qt_differences", {})
+                ],
                 "qt_self_text": own_text,
+                "qt_self_attributes": own_attributes,
                 "qt_self_different": self_differences,
             }
         )
@@ -234,7 +335,7 @@ def main() -> None:
         failures = [row["id"] for row in rows if not row[check]]
         summary[check] = {"passed": len(rows) - len(failures), "failed": failures}
         print(check, len(rows) - len(failures), "/", len(rows), ", ".join(failures))
-    for field in ["tables", "links", "pictures", "blocks", "formats"]:
+    for field in peer[0]["attributes"]:
         other = [row["id"] for row in rows if field in row["different"]]
         own = [row["id"] for row in rows if field in row["qt_self_different"]]
         print(
@@ -243,7 +344,16 @@ def main() -> None:
     write_json(
         folder / "comparison.json", {"qt": qVersion(), "summary": summary, "rows": rows}
     )
-    if args.check and any(v["failed"] for v in summary.values()):
+    unexpected = {row["id"]: row["unexpected"] for row in rows if row["unexpected"]}
+    exact = sum(not row["different"] for row in rows)
+    print(f"All observed properties match in {exact} / {len(rows)} samples")
+    if unexpected:
+        print("New differences", json.dumps(unexpected, ensure_ascii=False))
+    if (args.check or args.check_properties) and any(
+        v["failed"] for v in summary.values()
+    ):
+        raise SystemExit(1)
+    if args.check_properties and unexpected:
         raise SystemExit(1)
 
 

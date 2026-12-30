@@ -7,6 +7,7 @@ Only this driver needs the peer SDK. Timed work ends with a GPU fence.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -63,6 +64,7 @@ def qt_run() -> None:
         QGuiApplication,
         QImage,
         QKeyEvent,
+        QRhi,
         QRhiColorAttachment,
         QRhiReadbackDescription,
         QRhiReadbackResult,
@@ -178,8 +180,12 @@ def qt_run() -> None:
             ctl.render()
             ctl.endFrame()
             submitted = time.perf_counter_ns()
-            rhi.finish()
+            status = rhi.finish()
             done = time.perf_counter_ns()
+            if status != QRhi.FrameOpResult.FrameOpSuccess:
+                raise RuntimeError(
+                    f"Qt GPU completion failed in {op} at frame {tick}: {status}"
+                )
             if op == "load":
                 text = view.plain()
                 marker, offset = ("R0000", 2) if "R0000" in text else ("Log ", 4)
@@ -217,7 +223,8 @@ def qt_run() -> None:
                 update.readBackTexture(QRhiReadbackDescription(tex), rb)
                 ctl.commandBuffer().resourceUpdate(update)
                 ctl.endFrame()
-                rhi.finish()
+                if rhi.finish() != QRhi.FrameOpResult.FrameOpSuccess:
+                    raise RuntimeError("Qt GPU readback did not complete")
                 image = QImage(rb.data, *SIZE, QImage.Format.Format_RGBA8888)
                 if not image.save(str(folder / (op + ".png"))):
                     raise RuntimeError("Qt texture readback failed")
@@ -342,6 +349,14 @@ def main() -> None:
     engines = {"qt": None, "xrack": args.xrack.resolve(strict=True)}
     if args.before:
         engines["before"] = args.before.resolve(strict=True)
+    digests = {}
+    for name, binary in engines.items():
+        if binary:
+            with binary.open("rb") as stream:
+                digests[name] = hashlib.file_digest(stream, "sha256").hexdigest()
+    if len(set(digests.values())) != len(digests):
+        parser.error("The old and new executable have identical contents.")
+    device = None
     all_results: list[dict[str, Any]] = []
     args.output.mkdir(parents=True, exist_ok=True)
     for case in args.cases:
@@ -362,6 +377,16 @@ def main() -> None:
                 result = measure(
                     engines[name], folder, content, args.frames, args.warmup
                 )
+                if sys.platform == "win32":
+                    if result["api"].lower() not in {"dx12", "d3d12"}:
+                        raise RuntimeError(f"Expected Direct3D 12 in {folder}")
+                    if device is not None and device != result["gpu"]:
+                        raise RuntimeError(f"Different graphics adapters in {folder}")
+                    device = result["gpu"]
+                result["binary_sha256"] = digests.get(name)
+                result["source_sha256"] = hashlib.sha256(
+                    content.encode("utf8")
+                ).hexdigest()
                 original = (folder / "text.txt").read_text(encoding="utf8")
                 normalized = original.translate(
                     str.maketrans({c: "\n" for c in "\u2028\u2029\ufdd0\ufdd1"})
@@ -381,11 +406,13 @@ def main() -> None:
                     raise ValueError(
                         f"Keystroke did not edit the requested position in {folder}"
                     )
-                if (args.frames + args.warmup) % 16 == 0 and result.pop(
-                    "textEnd"
-                ) != original:
-                    raise ValueError(f"Edit did not restore {folder}")
-                result.pop("textEnd", None)
+                partial = (args.frames + args.warmup) % 16
+                remaining = min(partial, 16 - partial)
+                if (
+                    result.pop("textEnd")
+                    != original[:at] + "x" * remaining + original[at:]
+                ):
+                    raise ValueError(f"Final text differs after edits in {folder}")
                 result.update(name=name, case=case, run=run)
                 print(
                     case,
