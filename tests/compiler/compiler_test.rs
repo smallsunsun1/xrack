@@ -13693,6 +13693,18 @@ fn typography_commands_and_selection_properties_remain_typed_in_raw_mlir() {
                 r#"value = "selection-subscript""#,
                 r#"value = "text-length""#,
             ),
+            (
+                r#"method = "set-paragraph-line-height-factor""#,
+                r#"method = "set-paragraph-line-height""#,
+            ),
+            (
+                r#"method = "set-table-width-percent""#,
+                r#"method = "set-column-width""#,
+            ),
+            (
+                r#"value = "paragraph-line-height-factor""#,
+                r#"value = "paragraph-line-height""#,
+            ),
         ] {
             let bad = raw.replacen(from, to, 1);
             assert_ne!(raw, bad, "{from}");
