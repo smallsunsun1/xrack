@@ -24,6 +24,9 @@ struct Part {
     gutter: f32,
     lines: Range<usize>,
     measures: Vec<((usize, usize), f32)>,
+    // When a resize crosses a wrap point, going back should not shape
+    // the entire paragraph again. These ranges are relative to bytes.start.
+    alternates: Vec<(Range<usize>, VisualTextLine)>,
 }
 
 fn same_contents(left: &StyledText, a: Range<usize>, right: &StyledText, b: Range<usize>) -> bool {
@@ -85,6 +88,7 @@ impl EditorShapeCache {
         // Keep a bounded set of exact range measurements across interactive
         // resizes. Neither previous revisions nor prior layouts form a chain.
         let mut budget = 65536usize;
+        let mut retained = 6 * 1024 * 1024usize;
         for (index, (bytes, width)) in inputs.into_iter().enumerate() {
             let gutter = lists.gutter(bytes.start);
             let matches = |old: &Part| {
@@ -104,9 +108,14 @@ impl EditorShapeCache {
             } else {
                 suffix.filter(|&i| i != index && self.parts.get(i).is_some_and(matches))
             };
-            let old = prior.map(|i| &mut self.parts[i]);
-            let mut measures = old
-                .map(|part| std::mem::take(&mut part.measures))
+            let (mut measures, mut alternates) = prior
+                .map(|i| {
+                    let part = &mut self.parts[i];
+                    (
+                        std::mem::take(&mut part.measures),
+                        std::mem::take(&mut part.alternates),
+                    )
+                })
                 .unwrap_or_default();
             let previous = prior.map(|i| &self.parts[i]);
             let start = lines.len();
@@ -156,11 +165,42 @@ impl EditorShapeCache {
                     let i = p.lines.start + at;
                     (line.len() == self.lines[i].len()).then(|| self.visual[i].clone())
                 });
-                let shaped = cached.unwrap_or_else(|| shape(line.clone()));
+                let relative = line.start - bytes.start..line.end - bytes.start;
+                let shaped = cached
+                    .or_else(|| {
+                        let i = alternates.iter().position(|(r, _)| *r == relative)?;
+                        Some(alternates.swap_remove(i).1)
+                    })
+                    .unwrap_or_else(|| shape(line.clone()));
                 widest = widest.max(shaped.width());
                 visual.push(shaped);
             }
+            if let Some(p) =
+                previous.filter(|p| p.width != width && p.lines.len() <= 6 && retained > 0)
+            {
+                for i in p.lines.clone() {
+                    let relative =
+                        self.lines[i].start - p.bytes.start..self.lines[i].end - p.bytes.start;
+                    if !lines[start..].iter().any(|r| {
+                        r.start - bytes.start == relative.start && r.len() == relative.len()
+                    }) {
+                        if alternates.len() >= 6 {
+                            alternates.remove(0);
+                        }
+                        alternates.push((relative, self.visual[i].clone()));
+                    }
+                }
+            }
+            alternates.retain(|(_, line)| {
+                if let Some(left) = retained.checked_sub(line.allocated_bytes()) {
+                    retained = left;
+                    true
+                } else {
+                    false
+                }
+            });
             parts.push(Part {
+                alternates,
                 bytes,
                 width,
                 gutter,
@@ -265,6 +305,18 @@ mod tests {
             );
             assert_eq!(checked(&mut cache, &pic, 120., TextWrap::NoWrap), 1);
         }
+    }
+
+    #[test]
+    fn returning_across_a_wrap_point_reuses_both_shapes() {
+        let mut cache = EditorShapeCache::default();
+        let doc = StyledText::from_html("<p><b>Wide</b> paragraph</p>").unwrap();
+        assert_eq!(checked(&mut cache, &doc, 200., TextWrap::WordWrap), 1);
+        assert!(checked(&mut cache, &doc, 50., TextWrap::WordWrap) > 1);
+        assert_eq!(checked(&mut cache, &doc, 180., TextWrap::WordWrap), 0);
+        assert_eq!(checked(&mut cache, &doc, 50., TextWrap::WordWrap), 0);
+        let changed = doc.with_typed_text(2..2, "x", None).unwrap();
+        assert_eq!(checked(&mut cache, &changed, 180., TextWrap::WordWrap), 1);
     }
 
     #[test]

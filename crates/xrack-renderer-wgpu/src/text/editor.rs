@@ -50,38 +50,48 @@ impl StyledEditor<'_> {
 
     pub(super) fn shape(&self, line: Range<usize>) -> VisualTextLine {
         let text = &self.styles.text()[line.clone()];
-        let base = self.system.paint_node(self.node, Color::white(), false);
         let direction = self.styles.paragraph_style_at(line.start).direction;
+        let mut glyphs = Vec::with_capacity(text.len().min(1024));
+        let mut measure = |range: Range<usize>, style: TextStyle| {
+            if let Some(image) = self.styles.inline_image_at(line.start + range.start) {
+                glyphs.push((range.start, image.width()));
+                return;
+            }
+            let paint = self.paint(style, Color::white());
+            if let Ok(metrics) =
+                self.system
+                    .context()
+                    .measure_text(0., 0., &text[range.clone()], &paint)
+            {
+                glyphs.extend(
+                    metrics
+                        .glyphs
+                        .into_iter()
+                        .map(|glyph| (range.start + glyph.byte_index, glyph.advance_x)),
+                );
+            }
+        };
+        if direction != Some(xrack_runtime::LayoutDirection::RightToLeft)
+            && VisualTextLine::is_simple_ltr(text)
+        {
+            // There are no reordered fragments. Shape each styled run once
+            // and leave grapheme geometry until this line is actually used.
+            for (r, style, _) in self.segments(line.clone()) {
+                measure(r.start - line.start..r.end - line.start, style);
+            }
+            return VisualTextLine::deferred(text, glyphs);
+        }
+        let base = self.system.paint_node(self.node, Color::white(), false);
         let order = self
             .system
             .shape_visual_line(text, &base, false)
             .with_base_direction(text, direction);
-        let mut glyphs = Vec::new();
         let mut fragments = self.fragments(&line, &order);
         fragments.sort_by(|a, b| a.x.total_cmp(&b.x));
         for fragment in fragments {
-            if let Some(image) = self
-                .styles
-                .inline_image_at(line.start + fragment.range.start)
-            {
-                glyphs.push((fragment.range.start, image.width()));
-                continue;
-            }
-            let part = &text[fragment.range.clone()];
-            let paint = self.paint(fragment.style, Color::white());
-            let metrics = self
-                .system
-                .context()
-                .measure_text(0., 0., part, &paint)
-                .unwrap_or_default();
-            glyphs.extend(
-                metrics
-                    .glyphs
-                    .into_iter()
-                    .map(|glyph| (fragment.range.start + glyph.byte_index, glyph.advance_x)),
-            );
+            measure(fragment.range, fragment.style);
         }
-        VisualTextLine::new(text, glyphs).with_base_direction(text, direction)
+        VisualTextLine::deferred(text, glyphs).with_base_direction(text, direction)
     }
 
     /// One logical run may occupy disjoint visual intervals in a bidi line.

@@ -46,6 +46,7 @@ enum VisualLineStorage {
 struct DeferredVisualLine {
     text: Box<str>,
     glyphs: Box<[(usize, f32)]>,
+    width: f32,
     geometry: OnceLock<VisualLineGeometry>,
 }
 
@@ -137,9 +138,18 @@ impl VisualTextLine {
     /// Retain shaped advances and build the caret geometry when it is used.
     #[doc(hidden)]
     pub fn deferred(text: &str, glyphs: impl IntoIterator<Item = (usize, f32)>) -> Self {
+        let glyphs: Box<[_]> = glyphs.into_iter().collect();
+        let width = glyphs
+            .iter()
+            .filter_map(|&(byte, advance)| {
+                (byte < text.len() && advance.is_finite()).then_some(advance)
+            })
+            .sum::<f32>()
+            .max(0.);
         Self(VisualLineStorage::Deferred(Arc::new(DeferredVisualLine {
             text: text.into(),
-            glyphs: glyphs.into_iter().collect(),
+            glyphs,
+            width,
             geometry: OnceLock::new(),
         })))
     }
@@ -183,21 +193,27 @@ impl VisualTextLine {
         ))))
     }
 
-    fn build_geometry(
-        text: &str,
-        glyphs: impl IntoIterator<Item = (usize, f32)>,
-    ) -> VisualLineGeometry {
+    /// True when implicit direction preserves logical order in every run.
+    #[doc(hidden)]
+    pub fn is_simple_ltr(text: &str) -> bool {
         use BidiClass::{B, BN, CS, EN, ES, ET, L, NSM, ON, S, WS};
         // These classes stay at level zero in an implicit LTR paragraph.
         // Resolve the full bidi levels for any other class or directional control.
-        let ltr = text.is_ascii()
+        text.is_ascii()
             || text.chars().all(|ch| {
                 ch.is_ascii()
                     || matches!(
                         bidi_class(ch),
                         L | EN | ES | ET | CS | NSM | ON | WS | S | B | BN
                     )
-            });
+            })
+    }
+
+    fn build_geometry(
+        text: &str,
+        glyphs: impl IntoIterator<Item = (usize, f32)>,
+    ) -> VisualLineGeometry {
+        let ltr = Self::is_simple_ltr(text);
         let bidi = (!ltr).then(|| BidiInfo::new(text, None));
         let paragraph = bidi.as_ref().and_then(|bidi| bidi.paragraphs.first());
         let rtl = paragraph.is_some_and(|paragraph| paragraph.level.is_rtl());
@@ -363,7 +379,10 @@ impl VisualTextLine {
     }
 
     pub fn width(&self) -> f32 {
-        self.geometry().width
+        match &self.0 {
+            VisualLineStorage::Ready(geometry) => geometry.width,
+            VisualLineStorage::Deferred(line) => line.width,
+        }
     }
     pub fn is_rtl(&self) -> bool {
         self.geometry().rtl
@@ -520,6 +539,7 @@ mod tests {
             panic!("expected deferred geometry");
         };
         assert_eq!(deferred, same);
+        assert_eq!(deferred.width(), 40.);
         assert!(deferred.allocated_bytes() > std::mem::size_of::<VisualTextLine>());
         assert!(line.geometry.get().is_none());
         let eager = VisualTextLine::new("aאבb", glyphs);
