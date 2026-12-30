@@ -33,13 +33,13 @@ python benchmarks/ui/rich_text_exchange.py \
 python benchmarks/ui/rich_edit_compare.py \
   --xrack bazel-bin/benchmarks/ui_text_benchmark \
   --cases latin:128 mixed:48 mixed:512 mixed_tail:512 styled:512 picture:256 grid:48 wrap:256 \
-  --current-only nested:24 \
+  --current-only nested:24 float:32 \
   --frames 48 --warmup 16 --runs 3 --output .tools/rich-frames
 ```
 
 Choose a fresh output folder each time. A previous executable built with the same frame harness can be supplied with `--before`. Keep the two build directories independent and finish linking each binary before using it. The driver rejects identical binaries, records input and binary SHA-256 values, and checks for a common Direct3D 12 adapter on Windows. The comparison rotates process order across runs. To replay an interrupted round in a fresh folder, set `--first-run` to its zero-based index and `--runs 1`. This preserves the engine order. Keep the entire paired round, including all non-warm-up frames, when evaluating a replay. Each process loads a fresh editor and renders to an 800 × 480 texture. The driver verifies that the first key modified the intended position and checks the restored text after a whole number of 16-key cycles. One cycle inserts eight characters and removes eight. The grid case types inside a cell. The tail case scrolls to the last paragraph and edits there. The nested case edits the first inner grid. Use `--current-only` for workloads that the prior binary cannot read.
 
-The picture sample reuses a known 1 × 1 RGBA pixel at a 24 × 18 display size. XRack pre-registers its pixels. Qt resolves a data URL with the corresponding PNG. The benchmark counts the image color in each of the four readbacks and fails if an image is missing. The initial load times include different resource lookup paths and cannot measure the relative speed of PNG decoding.
+The picture sample reuses a known 1 × 1 RGBA pixel at a 24 × 18 display size. The float sample uses the same pixel at 88 × 48 and alternates sides in successive paragraphs. XRack pre-registers its pixels. Qt resolves a data URL with the corresponding PNG. The benchmark counts the image color in each of the four readbacks and fails if an image is missing. The initial load times include different resource lookup paths and cannot measure the relative speed of PNG decoding.
 
 The timer starts at the editor operation and ends after the GPU fence. Screenshots come from the timed texture outside the interval. The measured costs include the engine's own text layout, drawing, command submission and GPU wait. Phase boundaries differ between engines. Compare wall time and inspect phase breakdowns within each engine. OS event delivery, IME latency, presentation and monitor refresh are outside the measurement. The Qt worker uses Python to invoke QML and the scene graph. Private process memory includes driver and host allocations. Compare changes from the primed editor. Font fallback, line heights and the number of visible rows can differ.
 
@@ -84,22 +84,23 @@ Run the same input through Qt Quick TextEdit, the Draft file importer with inlin
 
 ### Windows exchange results with Qt Quick 6.12.1
 
-The expanded run uses 100 authored inputs, including the 40 original examples. Each of five checks passed 100 times. They cover strict XRack import, normalized plain text, paired Qt clipboard input, Qt paste of XRack HTML and structural equality after an XRack HTML round trip. The driver supplies one known local pixel for named images. It normalizes table and paragraph separators and nonbreaking spaces for the text comparison.
+The expanded run uses 112 authored inputs, including the 40 original examples. Each of five checks passed 112 times. They cover strict XRack import, normalized plain text, paired Qt clipboard input, Qt paste of XRack HTML and structural equality after an XRack HTML round trip. The driver supplies one known local pixel for named images. It normalizes table and paragraph separators and nonbreaking spaces for the text comparison.
 
 Attribute checks use the actual Qt document before and after paste. Compare the saved `peer.json`, `comparison.json` and `exchange.json` for the original property arrays, the two paste paths and the emitted HTML. The driver records per-character properties separately from block and grid data. The default `--check` tests the five content checks. Adding `--check-properties` fails if any additional sample or field differs from the documented observations in the corpus.
 
 | Readback property | Matches | Observation |
 | --- | ---: | --- |
-| Table positions, spans and borders | 22 / 22 | Includes nested tables, shared edges and per-side styles. |
-| Table dimensions and cell properties | 20 / 22 | The two Markdown grids have no column width entries. After HTML paste both paths have one automatic width per column. |
-| Font family, size, letter and word spacing | 100 / 100 | Relative size keywords are retained when available. |
-| Indentation, line height and paragraph margins | 100 / 100 | Includes explicit zero spacing, lists, code and nested quotes. |
-| Paragraph alignment, heading and list data | 99 / 100 | XRack retains an explicit right alignment in a Markdown delimiter row. |
-| Character marks, color, baseline, case and kerning | 99 / 100 | XRack recognizes the `strike` element. Qt did not apply it on this input. |
-| Destinations on linked text | 10 / 11 | A single-quoted URL with an ampersand entity produced a literal entity in Qt. XRack decodes it. |
-| Declared image size and vertical alignment | 2 / 3 | XRack exports explicit CSS dimensions as image attributes. Qt did not read the dimensions from the original CSS. |
+| Table positions, spans and borders | 26 / 26 | Includes nested tables, shared edges and per-side styles. |
+| Table dimensions and cell properties | 24 / 26 | The two Markdown grids have no column width entries. After HTML paste both paths have one automatic width per column. |
+| Floating frames, nonbreaking blocks and page break hints | 16 / 16 | Frame position and side, nonbreaking lines and page break flags. Qt's self-paste differed on seven inputs. |
+| Font family, size, letter and word spacing | 112 / 112 | Relative size keywords are retained when available. |
+| Indentation, line height and paragraph margins | 112 / 112 | Includes explicit zero spacing, lists, code and nested quotes. |
+| Paragraph alignment, heading and list data | 111 / 112 | XRack retains an explicit right alignment in a Markdown delimiter row. |
+| Character marks, color, baseline, case and kerning | 111 / 112 | XRack recognizes the `strike` element. Qt did not apply it on this input. |
+| Destinations on linked text | 11 / 12 | A single-quoted URL with an ampersand entity produced a literal entity in Qt. XRack decodes it. |
+| Declared image size and vertical alignment | 8 / 9 | XRack exports explicit CSS dimensions as image attributes. Qt did not read the dimensions from the original CSS. |
 
-All ten attribute groups matched on 95 of the 100 inputs. A sample can differ in more than one group. The two automatic-width observations are also present when Qt pastes its own HTML. This comparison excludes arbitrary HTML, font rasterization, screen-reader speech and native clipboard policies.
+All eleven attribute groups matched on 107 of the 112 inputs. A sample can differ in more than one group. The two automatic-width observations are also present when Qt pastes its own HTML. This comparison excludes arbitrary HTML, font rasterization, screen-reader speech and native clipboard policies.
 
 ## Windows frame results
 
@@ -134,7 +135,9 @@ In the nine-workload set, all 2,592 XRack edit frames completed within 16.67 ms.
 
 ### What the cache reuses
 
-Typing within one paragraph can shift later UTF-8 offsets without changing their glyphs. A weak reference identifies the immediately preceding document. Structural edits, normalization outside the edit and unrelated documents fall back to exact comparisons. Unchanged lines can reuse shaped advances and intrinsic font metrics. Current paragraph gaps, table insets and vertical alignment are still applied to the new positions. The editor defers detailed caret geometry and only visits visible link ranges when preparing a frame. Width changes reuse bounded measurements and recent line shapes, with font changes invalidating the cache.
+Typing within one paragraph can shift later UTF-8 offsets without changing their glyphs. A weak reference identifies the immediately preceding document. Structural edits, normalization outside the edit and unrelated documents fall back to exact comparisons. Unchanged lines can reuse shaped advances and intrinsic font metrics. Current paragraph gaps, table insets and vertical alignment are still applied to the new positions. The editor defers detailed caret geometry and only visits visible link ranges when preparing a frame. Each unindented paragraph can retain up to eight intervals of viewport widths that made the same wrapping decisions. Equality belongs to the fitting side of a boundary. A cached alternate line can keep its glyph advances and byte offsets without reserving a caret map. An edit that changes the source, style or font context invalidates the corresponding entries.
+
+A floating picture can shorten lines in subsequent paragraphs. Independently cached paragraphs must start and end with no active exclusions. A taller picture, a new placement or a different available width causes reflow. Table cells have separate exclusion ranges. Tests exercise oversize pictures, both physical sides, mixed paragraphs, scrolling an anchor offscreen, clickable links and nested tables.
 
 ## Regression tests
 
@@ -143,7 +146,7 @@ bazel test --config=fast-ui //crates/xrack-runtime:property_test //crates/xrack-
   //tests:control_states_test //crates/xrack-platform-winit:async_test \
   //tests:compiler_test //crates/xrack-lsp:xrack_lsp_test //examples/document-editor:editor_test
 bazel test --config=fast-ui //tests:gpu_test --test_arg=formatted_ --test_arg=typography_ \
-  --test_arg=paragraph_ --test_arg=structured_lists_ --test_arg=inline_image_ --test_arg=rich_table_ --test_arg=opentype_ \
+  --test_arg=paragraph_ --test_arg=structured_lists_ --test_arg=inline_image_ --test_arg=floating_images_ --test_arg=rich_table_ --test_arg=opentype_ \
   --test_arg=label_justification --test_arg=clipped_long_styled_text
 cargo test --locked -p xrack-painter --lib -- opentype_
 ```
@@ -154,7 +157,8 @@ The [control fixture](../../tests/ui/controls/control_states.xr) tests generated
 
 ## Boundaries
 
-- CSS uses local element, class, ID and attribute rules with descendant, child and sibling combinators. Selector chains have at most eight terms. Pseudo-classes, external resources, floating frames and paginated printing are outside this editor.
+- CSS uses local element, class, ID and attribute rules with descendant, child and sibling combinators. Selector chains have at most eight terms. Pictures and tables can float to either side. Each table begins below earlier floats in that text frame. The viewport has no page boundaries. Page break metadata survives export.
+- Pseudo-classes, automatic external resource loads, CSS background pictures and paginated printing are outside this editor. A separate Qt Quick 6.12.1 D3D12 test on this host counted 5,400 target-color pixels for a 90 × 60 image, but none for a paragraph, table cell or body background using the same PNG. Both local files and data URLs were tried. This observation is specific to that rendering path.
 - Each cell owns its own flow of paragraphs and inner tables. Each grid is limited to 64 columns and 4096 slots. Nesting stops at eight grids. A wide image or minimum column width can cause horizontal overflow. The editor has no page layout engine.
 - The HTML and Markdown parsers accept a bounded subset. The clipboard reads paired plain text and local formatting. It can decode size-limited PNG data. Arbitrary URLs, file names and unrecognized references never initiate an image load.
 - AccessKit exposes text runs, descriptions and row or column indices. Speech, touch handles and IME candidate placement still need real platform, screen reader and keyboard combinations.

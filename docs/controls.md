@@ -201,6 +201,10 @@ Run `bazel run //examples/slots:slots` to try content slots, buttons with counts
 
 `StyledText` accepts a `styled-text` value. The compiler turns ``@markdown("**Bold**, *italic* and `xrackc`")`` into text and style ranges. This literal form supports paragraphs, headings, quotations, thematic breaks, bold, italic, strikethrough, code, links, lists and rectangular pipe tables. It also accepts the supported HTML subset, including nested tables. Unsafe markup and unresolved images produce a compile-time diagnostic. For changing strings, use `Strings.from-markdown(source)` or `Strings.from-html(source)`. Both preserve list membership and task checks as paragraph data. They ignore unsupported decorations during preview and show image descriptions without fetching any content. When an image has no readable description, the preview keeps the source visible. For independent blocks, the preview can display an invalid block as literal text while preserving its neighbors. The file importer still validates the entire document. Rust hosts can supply custom ranges with `StyledText::from_parts`.
 
+A `table` or an inline `img` can use `float: left` or `float: right`. The text uses the free side until it reaches the lower edge of the object. Cell contents have their own available width. Each floating picture keeps one U+FFFC position in the editing string. Clicking either half selects the corresponding caret edge, and a link on the picture follows its painted rectangle as it scrolls. Use a host image resolver for pictures. The string preview still uses descriptions.
+
+An HTML `pre` element, a paragraph with `white-space:pre` or `white-space:nowrap`, and a fenced Markdown code block suppress soft wrapping. Explicit breaks still start new lines. Use `white-space:pre-wrap` to preserve spaces while allowing wraps. Page break hints are retained for export. The editor uses a continuous viewport.
+
 The following preview renders provisional IME text without changing the document during composition. To wait for commits, bind the preview to `root.source` instead.
 
 ```xr
