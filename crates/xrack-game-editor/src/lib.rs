@@ -1,5 +1,7 @@
 //! Headless authoring runtime shared by Studio and independent game players.
 //! No window, editor model or application-specific types are required.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod atelier;
 #[cfg(feature = "desktop")]
 pub mod desktop;
 #[cfg(not(target_arch = "wasm32"))]

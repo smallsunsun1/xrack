@@ -29,6 +29,134 @@ pub struct PhysicsShape3D {
 pub struct PhysicsCollider3D(Vec<PhysicsShape3D>);
 
 impl PhysicsShape3D {
+    /// Decompose one watertight concave surface in local space. The caller
+    /// keeps triangle provenance, material assignment and its volume policy.
+    pub fn decompose_surface(
+        vertices: &[[f32; 3]],
+        triangles: &[[u32; 3]],
+        resolution: u32,
+        max_parts: u32,
+        concavity: f32,
+    ) -> Result<Vec<Vec<[[f32; 3]; 3]>>, String> {
+        use rapier3d::parry::transformation::vhacd::{VHACD, VHACDParameters};
+        if !(4..=65536).contains(&vertices.len())
+            || !(4..=65536).contains(&triangles.len())
+            || !(8..=128).contains(&resolution)
+            || !(1..=128).contains(&max_parts)
+            || !(0.00001..=0.25).contains(&concavity)
+            || triangles
+                .iter()
+                .flatten()
+                .any(|&v| v as usize >= vertices.len())
+            || vertices
+                .iter()
+                .flatten()
+                .any(|v| !v.is_finite() || v.abs() > 1e7)
+        {
+            return Err("Invalid convex decomposition input".into());
+        }
+        let points: Vec<_> = vertices
+            .iter()
+            .map(|p| Vector::new(p[0], p[1], p[2]))
+            .collect();
+        let mut paired = std::collections::BTreeMap::new();
+        for &[a, b, c] in triangles {
+            let p = points[a as usize];
+            if (points[b as usize] - p)
+                .cross(points[c as usize] - p)
+                .length_squared()
+                <= 1e-20
+            {
+                return Err("Collapsed decomposition triangle".into());
+            }
+            for (i, j) in [(a, b), (b, c), (c, a)] {
+                *paired.entry((i.min(j), i.max(j))).or_insert(0u32) += 1;
+            }
+        }
+        if paired.values().any(|v| *v != 2) {
+            return Err("Open decomposition surface".into());
+        }
+        // V-HACD subdivides whole levels, so the number of output parts can
+        // exceed its work budget. Refit with a smaller budget rather than
+        // truncating the result and silently losing a side of the source.
+        let mut budget = max_parts;
+        loop {
+            let options = VHACDParameters {
+                resolution,
+                max_convex_hulls: budget,
+                concavity,
+                ..Default::default()
+            };
+            let groups = VHACD::decompose(&options, &points, triangles, true);
+            let mut result = vec![];
+            for (hull, faces) in groups.compute_exact_convex_hulls(&points, triangles) {
+                if faces.len() > 16384 {
+                    return Err("Excessive convex part detail".into());
+                }
+                // Parts reduced to a plane by projection have no physical mass.
+                if faces.len() < 4 {
+                    continue;
+                }
+                let mut part = Vec::with_capacity(faces.len());
+                let mut total = 0f64;
+                let mut largest = 0f32;
+                let origin = hull[0];
+                for face in faces {
+                    let [a, b, c] = face.map(|k| hull[k as usize]);
+                    let [x, y, z] = [a - origin, b - origin, c - origin];
+                    total += f64::from(x.dot(y.cross(z)));
+                    largest = largest.max(x.length()).max(y.length()).max(z.length());
+                    part.push([a, b, c].map(|v| [v.x, v.y, v.z]));
+                }
+                if total.abs() > f64::from(largest).powi(3) * 1e-6 {
+                    result.push(part);
+                }
+            }
+            if result.is_empty() {
+                return Err("No volumetric parts were produced".into());
+            }
+            if result.len() <= max_parts as usize {
+                return Ok(result);
+            }
+            if budget <= 1 {
+                return Err("Convex hull budget exceeded".into());
+            }
+            budget = (budget / 2).max(1);
+        }
+    }
+
+    /// Cook a local convex part from procedural geometry without registering a
+    /// scene mesh. Reject coplanar or degenerate input before hull construction.
+    pub fn convex_hull(vertices: &[Point3D]) -> Option<Self> {
+        if !(4..=65536).contains(&vertices.len()) {
+            return None;
+        }
+        let points = vertices
+            .iter()
+            .map(|v| vector([v.x, v.y, v.z]))
+            .collect::<Option<Vec<_>>>()?;
+        let a = points[0];
+        let b = points
+            .iter()
+            .map(|&v| v - a)
+            .max_by(|x, y| x.length_squared().total_cmp(&y.length_squared()))?;
+        let normal = points
+            .iter()
+            .map(|&v| b.cross(v - a))
+            .max_by(|x, y| x.length_squared().total_cmp(&y.length_squared()))?;
+        let d = points
+            .iter()
+            .map(|&v| normal.dot(v - a).abs())
+            .fold(0f32, f32::max);
+        if !d.is_finite() || d <= 1e-16 {
+            return None;
+        }
+        Some(Self {
+            shape: SharedShape::convex_hull(&points)?,
+            local: Pose::IDENTITY,
+            kind: PartKind::Convex,
+        })
+    }
     /// A fixed height field centered on the XZ origin. Width and depth
     /// span the entire grid. Samples are signed heights in world units.
     pub fn height_grid(

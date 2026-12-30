@@ -419,8 +419,16 @@ impl Resources {
                 + occupancy_bytes * (1 + u64::from(catalog.light_group.is_some())),
         )?;
         let fixed = WorldReservation::calculate(b, catalog).buffer_bytes;
-        #[cfg(not(xrg_bindings))]
-        let fixed = fixed - 3 * probes;
+        // Linked worlds resolve occupancy at the viewport barrier and
+        // run the full vec4 kernels there. A compact per-world XRG layout
+        // may omit a ping-pong slot or use three floats per cell. Neither
+        // layout can back the linked passes. Charge shared scratch once.
+        let shared_probes = !cfg!(xrg_bindings) || catalog.light_group.is_some();
+        let fixed = if shared_probes {
+            fixed - 3 * probes
+        } else {
+            fixed
+        };
         // The immutable vertex stream is charged once per device after
         // packing. Visibility, poses, materials and history remain private.
         let arena = catalog
@@ -719,9 +727,13 @@ impl Resources {
         #[cfg(not(xrg_bindings))]
         let [injection, ping, pong] = lease.scratch(d, probes)?;
         #[cfg(xrg_bindings)]
-        let injection = alloc("Probe injection", probes, storage);
-        #[cfg(xrg_bindings)]
-        let [ping, pong] = xrg::scratch(d, b.volume.bounces, &injection)?;
+        let [injection, ping, pong] = if shared_probes {
+            lease.scratch(d, probes)?
+        } else {
+            let injection = alloc("Probe injection", probes, storage);
+            let [ping, pong] = xrg::scratch(d, b.volume.bounces, &injection)?;
+            [injection, ping, pong]
+        };
         #[cfg(not(xrg_bindings))]
         let history_usage = storage;
         #[cfg(xrg_bindings)]
@@ -955,21 +967,25 @@ impl Resources {
             &[&[(0, &uniforms), (3, &injection), (4, last), (6, &history)]],
         );
         #[cfg(xrg_bindings)]
-        let xrg_kernels = xrg::Kernels::new(
-            d,
-            b.volume.bounces,
-            xrg::Bindings {
-                uniforms: &uniforms,
-                lights: &lights,
-                solids: &solids,
-                injection: &injection,
-                ping: &ping,
-                pong: &pong,
-                actors: &actors,
-                voxels: occupancy,
-                history: &history,
-            },
-        )?;
+        let xrg_kernels = if linked.is_some() {
+            xrg::Kernels::default()
+        } else {
+            xrg::Kernels::new(
+                d,
+                b.volume.bounces,
+                xrg::Bindings {
+                    uniforms: &uniforms,
+                    lights: &lights,
+                    solids: &solids,
+                    injection: &injection,
+                    ping: &ping,
+                    pong: &pong,
+                    actors: &actors,
+                    voxels: occupancy,
+                    history: &history,
+                },
+            )?
+        };
         let vt = &b.texture;
         let atlas = d.create_texture(&wgpu::TextureDescriptor {
             label: Some("World virtual page cache"),

@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<link rel="icon" href="data:,">
+<title>Tidelight</title>
+<style>
+html, body { margin:0; overflow:hidden; background:#071826; color:#fff0ce; }
+body { height:100dvh; padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+       box-sizing:border-box; display:grid; place-items:center; grid-template: minmax(0,1fr) / minmax(0,1fr); font:16px system-ui; }
+canvas { display:block; width:100%; height:100%; touch-action:none; outline:0; }
+#load { position:absolute; max-width:80%; line-height:1.7; text-align:center; overflow-wrap:anywhere; }
+#load strong {display:block; font:600 14px system-ui; letter-spacing:.28em; margin-bottom:14px; color:#ffd68b; }
+progress { accent-color:#44dcd0; display:block; width:240px; max-width:100%; margin:16px auto; height:6px; }
+</style>
+<canvas id="game" width="1280" height="720" tabindex="0" aria-label="Tidelight"></canvas>
+<div id="load" role="status"><strong>TIDELIGHT</strong><span>Lighting the pier…</span><progress></progress></div>
+<script type="module">
+const canvas = document.querySelector("canvas");
+const panel = document.querySelector("#load"), text = panel.querySelector("span");
+const progress = panel.querySelector("progress");
+const bytes = async file => {
+    const response = await fetch(file);
+    if (!response.ok) throw Error(file + " (" + response.status + ")");
+    return new Uint8Array(await response.arrayBuffer());
+};
+const context = globalThis.AudioContext ? new AudioContext() : null;
+const unlock = () => {
+    if (context?.state === "suspended") context.resume().catch(()=>{});
+};
+canvas.addEventListener("pointerdown", unlock);
+window.addEventListener("keydown", unlock);
+const names = ["leap", "slash", "surge", "chime", "crack", "ouch", "splash", "pulse", "seal"];
+const volume = [.31,.34,.31,.27,.38,.38,.35,.32,.38];
+const sounds = new Map();
+function playSound(index) {
+    const track = sounds.get(names[index - 1]);
+    if (!track || context?.state !== "running") return;
+    const clip = context.createBufferSource(), gain = context.createGain();
+    clip.buffer = track;
+    gain.gain.value = volume[index - 1];
+    clip.connect(gain).connect(context.destination);
+    clip.start();
+}
+try {
+    if (!navigator.gpu) throw Error("Open this site on localhost or HTTPS in a WebGPU browser.");
+    const {default:init, Pages} = await import("./tidelight.js");
+    const [{pages, language:defaultLanguage}, font] = await Promise.all([
+        fetch("catalog.json", {cache:"no-cache"}).then(r=>r.json()), bytes("ui.ttf"), init()
+    ]);
+    const requested = new URLSearchParams(location.search).get("lang");
+    const language = requested === "en-US" ? requested : defaultLanguage;
+    if (language === "zh-CN") {
+        document.documentElement.lang=language;
+        document.title="潮灯行者";
+        canvas.setAttribute("aria-label", document.title);
+        text.textContent="正在点亮栈桥…";
+    }
+    const archive = new Pages();
+    progress.max = pages.length;
+    progress.value = 0;
+    for (let i=0; i<pages.length; i+=6) {
+        await Promise.all(pages.slice(i,i+6).map(async name => {
+            if (!/^[a-z0-9_-]+\.[a-z0-9]+$/i.test(name)) throw Error("Invalid content name");
+            const data = await bytes("content/" + name);
+            if (name.endsWith(".wav")) {
+                if (context) sounds.set(name.slice(0,-4), await context.decodeAudioData(data.buffer));
+            } else {
+                archive.insert(name, data);
+            }
+            progress.value++;
+        }));
+    }
+    globalThis.tidelight = await archive.play(canvas, language, font, playSound);
+    panel.remove();
+    canvas.focus();
+} catch (error) {
+    progress.remove();
+    panel.dataset.error = "true";
+    text.textContent = String(error);
+    console.error(error);
+}
+</script>
+</html>

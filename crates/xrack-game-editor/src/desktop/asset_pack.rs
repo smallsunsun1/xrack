@@ -45,8 +45,10 @@ pub fn export_asset_pack(root: &Path, keys: &[String], output: &Path) -> io::Res
     if names.is_empty() || !keys.is_empty() && keys.len() != names.len() {
         return Err(invalid("Choose distinct existing logical asset keys"));
     }
+    let mut docs = BTreeMap::new();
+    crate::atelier::dependencies::include(root, &mut selected, &mut docs)?;
     verify(&selected, root)?;
-    let docs = BTreeMap::from([(CATALOG.into(), selected.manifest()?)]);
+    docs.insert(CATALOG.into(), selected.manifest()?);
     selected.register(MANIFEST_KEY, CATALOG.into(), BTreeSet::new())?;
     let files = CookIndex::publish_snapshot(&selected, root, PROFILE, &docs, None, output)?;
     Ok(PackReport {

@@ -101,3 +101,536 @@ mix-stereo-hint = 立体声保留双声道。选择空间声可在 40 米范围�
 mix-listen = 试听
 mix-stop = 停止
 mix-repeat = 循环
+
+fx-title = XRack 创作台
+fx-fx = 特效
+fx-rig = 骨骼与形变
+fx-map = 地图
+fx-open = 打开
+fx-output = 导出
+fx-group = 子图
+fx-views = 预览
+fx-preview = 视口
+fx-live = 画布
+fx-world = 三维
+fx-nodes = 特效图
+fx-stats = 模拟
+fx-entities = 发射器
+fx-layers = 图层
+fx-data = 属性
+fx-node = 节点
+fx-debug = 追踪
+fx-timeline = 时间轴
+fx-marks = 撞击暂停
+fx-slot = 粒子
+fx-brush = 画笔
+fx-shape = 形变
+fx-weights = 权重
+fx-mesh = 网格
+fx-reload = 重新导入
+fx-paint = 绘制
+fx-erase = 擦除
+fx-break = 破碎
+fx-reveal = 烘焙光照
+fx-light = 光照
+fx-bake = 序列图
+fx-cache = 缓存
+fx-routing = 事件连接
+fx-listen = 输入
+fx-screen = 场景
+fx-sheet = 图集
+fx-lifetime = 生命周期
+fx-previous = 上一帧
+fx-following = 下一帧
+fx-tools = 工具
+fx-add = 插入
+fx-remove = 移除
+fx-source = 源文件
+fx-parameter = 参数
+fx-solo = 独显
+fx-switch = 切换示例
+fx-exported = 已导出
+fx-choose = 选择文件
+fx-flow = 流场
+fx-image = 精灵图集
+fx-example = 示例
+fx-start = 重新播放
+fx-focus = 聚焦
+fx-enter = 修改数值并按回车确认。
+fx-titlegraph = 节点图
+fx-fxfilter = 创作资源 (*.xrvfx *.psd *.psb *.aseprite *.ase *.png *.tmj *.tmx *.xreffect *.xrsprite *.xrworld *.xrwater)
+
+fx-reset-brush = 重置画笔
+
+fx-gi = 实时间接光
+
+fx-sheetfilter = 特效序列图 (*.xratlas)
+
+fx-other-language = English
+
+fx-outfit = 换装
+
+fx-tool-caption = { $code ->
+    [liquid-planar] 二维水箱
+    [liquid-space] 三维水池
+    [liquid-shore] 浅水岸线
+    [liquid-inject] 激起水花
+    [liquid-mark] 显示泡沫
+    [liquid-clear] 移除扰动
+    [op-lookup] 采样 { $name }
+    [op-formula] { $name }
+    [skin-material] 材质
+    [map-bake-region] 烘焙当前分区
+    [obj-move] 选择对象
+    [obj-box] 矩形区域
+    [obj-line] 巡逻路径
+    [obj-trigger] 多边形区域
+    [obj-tile] 图块对象
+    [obj-save] 完成路径
+    [obj-delete] 删除对象
+    [auto-match] 地形规则
+    [skin-pose] 姿态帧
+    [skin-child] 绘制子骨骼
+    [skin-root] 绘制根骨骼
+    [skin-smooth] 平滑权重
+    [skin-bind-area] 局部重新绑定
+    [skin-mirror] 镜像分支
+    [skin-remove] 移除末端骨骼
+    [skin-goal] IK 目标
+    [skin-spring] 弹簧
+    [skin-states] 动作状态图
+    [skin-cues] 事件轨道
+    [map-lamp] 布置灯光
+    [map-unlight] 删除灯光
+    [map-copy] 截取笔刷
+    [map-paste] 绘制图案
+    [map-discard] 删除笔刷
+    [skin-paint] 增加权重
+    [skin-subtract] 擦除权重
+    [skin-sculpt] 雕刻形态
+    [skin-pivot] 设置锚点
+    [skin-grid] 网格绑定
+    [skin-alpha] 按轮廓绑定
+    [skin-motion] 动作预览
+    [skin-solo] 独显图层
+    [skin-lock] 锁定关节
+    [skin-wear] 切换装扮
+    [skin-fit] 绑定配饰
+    [map-stamp] 绘制
+    [map-erase] 擦除
+    [map-split] 破碎
+    [map-fill] 填充
+    [map-pan] 平移
+    [map-rotate] 旋转
+    [map-mirror] 镜像
+    [map-new] 新建样条
+    [map-apply] 应用条带
+    [map-close] 闭合并填充
+    [map-remove] 删除控制点
+    [map-cancel] 取消样条
+    [map-delete] 删除样条
+    [op-curve] 曲线
+    [op-value] 常量
+    [op-add] 加法
+    [op-multiply] 乘法
+    [op-mix] 插值
+    [op-subtract] 减法
+    [op-sin] 正弦
+    [op-cos] 余弦
+    [op-saturate] 限制范围
+    [op-curl] 旋度噪声
+    [op-normalize] 归一化
+    [op-greater] 比较
+    [op-select] 选择
+    [op-swizzle] 分量重排
+    [op-min] 最小值
+    [op-max] 最大值
+    [op-dot] 点积
+    [op-cross] 叉积
+    [op-abs] 绝对值
+    [op-kill] 销毁粒子
+    [op-store] 写入 { $name }
+    [op-signal] 发送 { $name }
+    [op-field] 采样 { $name }
+    [op-call] { $name }
+   *[other] { $name }
+    }
+fx-tool-explain = { $code ->
+    [liquid-planar] 平面粒子与网格求解
+    [liquid-space] 三维自由液面
+    [liquid-shore] 变水深与波浪传播
+    [liquid-inject] 在画布点击加入扰动
+    [liquid-mark] 查看水滴和泡沫
+    [liquid-clear] 保留水体初始状态
+    [op-lookup] 数据表或矩阵
+    [op-formula] 自定义表达式
+    [skin-material] 设置贴图和动态阴影
+    [map-bake-region] 保留其他区域的光照页
+    [obj-move] 拖动标记或形状
+    [obj-box] 拖出矩形触发区
+    [obj-line] 按顺序放置路径点
+    [obj-trigger] 点击设置各顶点
+    [obj-tile] 放置当前图块
+    [obj-save] 保存对象形状
+    [obj-delete] 或放弃绘制中的路径
+    [auto-match] 按邻居匹配所选笔刷
+    [skin-pose] 拖动关节设置关键帧
+    [skin-child] 从根部拖到末端
+    [skin-root] 拖动建立独立分支
+    [skin-smooth] 保留锁定关节的权重
+    [skin-bind-area] 重算笔刷内的权重
+    [skin-mirror] 对称复制关节和动画
+    [skin-remove] 将权重转给父关节
+    [skin-goal] 拖动设置末端目标
+    [skin-spring] 启用或移除次级运动
+    [skin-states] 创建并预览状态过渡
+    [skin-cues] 编辑当前帧的事件
+    [map-lamp] 点击放置或拖动灯光
+    [map-unlight] 移除选中的灯光
+    [map-copy] 拖选图块区域
+    [map-paste] 使用已选的笔刷
+    [map-discard] 移除选中的图案
+    [skin-paint] 涂抹当前关节的权重
+    [skin-subtract] 将权重分给其他关节
+    [skin-sculpt] 拖动网格变形
+    [skin-pivot] 选择旋转和缩放中心
+    [skin-grid] 自动生成骨骼链和权重
+    [skin-alpha] 沿不透明区域生成网格
+    [skin-motion] 开关骨骼动画
+    [skin-solo] 只显示当前图层
+    [skin-lock] 保护已绘制的权重
+    [skin-wear] 换到下一个装扮
+    [skin-fit] 将其他图层绑定到插槽
+    [map-stamp] 绘制选中的图块
+    [map-erase] 清除图块
+    [map-split] 打碎为独立刚体
+    [map-fill] 填充可见的连通区域
+    [map-pan] 拖动视图
+    [map-rotate] 将笔刷转一个角度
+    [map-mirror] 翻转笔刷
+    [map-new] 拖动控制切线
+    [map-apply] 生成开放路径
+    [map-close] 生成封闭地形
+    [map-remove] 删除选中的点
+    [map-cancel] 放弃当前草稿
+    [map-delete] 移除选中地形
+   *[other] { $count } 个输入接口
+    }
+fx-property = { $code ->
+    [light-ambient] 环境光颜色
+    [light-position] 灯光位置
+    [light-color] 线性 RGB
+    [light-power] 强度
+    [light-radius] 照射范围
+    [light-height] 高度
+    [light-softness] 阴影软度
+    [light-shadow] 投射阴影
+    [light-mask] 灯光通道
+    [light-blend] 混合方式
+    [light-shape] 灯光形状
+    [stamp-name] 笔刷名称
+    [stamp-holes] 复制空白格
+    [view-scale] 视图缩放
+    [view-pan] 视图偏移  /  像素
+    [chain-count] 关节数量
+    [chain-solver] 求解器  /  Limb、Fabrik、Ccd
+    [chain-at] 目标位置
+    [chain-pole] 弯曲参考点
+    [chain-weight] IK 权重
+    [chain-goals] 所有 IK 约束
+    [chain-springs] 弹簧参数
+    [chain-transfer] 复用动作，输入 .xrsprite 路径
+    [states-name] 当前状态名
+    [states-start] 初始状态
+    [states-key] 混合参数
+    [states-line] 动作和阈值
+    [states-route] 触发后切换到
+    [states-links] 状态过渡条件
+    [states-data] 完整状态图
+    [states-parameters] 预览参数
+    [cue-sound] 播放声音
+    [cue-effect] 触发特效
+    [cue-hit] 攻击判定
+    [cue-foot] 脚步接触
+    [cue-signal] 发送信号
+    [cue-all] 动作事件列表
+    [object-id] 对象编号
+    [object-name] 名称
+    [object-class] 对象类
+    [object-visible] 可见
+    [object-at] 坐标
+    [object-size] 尺寸
+    [object-rotation] 旋转角度
+    [object-shape] 几何形状
+    [object-data] 自定义属性
+    [tile-group] 相连地形组
+    [tile-rules] 地形规则
+    [path-details] 沿线装饰与转角
+    [live-weight] 实时间接光权重
+    [mat-asset] 共享材质  /  .xrm2d
+    [mat-normal] 法线贴图
+    [mat-orm] 遮蔽、粗糙度、金属、高度
+    [mat-emission] 自发光贴图
+    [mat-opacity] 透明度贴图
+    [mat-tint] 线性颜色
+    [mat-radiance] 自发光强度
+    [mat-depth] 视差偏移  /  像素
+    [mat-metal] 金属度
+    [mat-roughness] 粗糙度
+    [mat-receive] 接收光照通道
+    [mat-cast] 投影通道
+    [mat-shadow] 阴影不透明度
+    [mat-cutoff] 透明度阈值
+    [annotation] 节点注释
+    [node-group] 节点分组
+    [preview-scale] 每单位像素数
+    [imports] 共享模块
+    [instantiate] 发射器  /  路径=名称
+    [preset] 应用参数预设
+    [types] 参数类型
+    [kernels] 计算表达式
+    [tables] 矩阵、纹理和缓冲区
+    [passes] 模拟阶段
+    [first-row] 起始粒子槽
+    [attribute-column] 属性列
+    [particle-surface] 粒子材质操作
+    [layer-soft_depth] 深度交界羽化
+    [liquid-radius] 扰动半径  /  米
+    [liquid-spray] 扰动强度
+    [liquid-ior] 折射率
+    [liquid-tint] 水体颜色
+    [liquid-rough] 粗糙度
+    [liquid-light] 透射率
+    [liquid-level] 液面密度阈值
+    [liquid-cues] 定时扰动
+    [liquid-flip] FLIP 权重
+    [liquid-solve] 压力迭代次数
+    [liquid-body] 障碍物
+    [liquid-fill] 初始注水区
+    [liquid-pool] 水箱参数
+    [liquid-gravity] 重力加速度
+    [liquid-drag] 水底摩擦
+    [motion-name] 动作名称
+    [motion-angle] 旋转角度  /  度
+    [motion-offset] 关节偏移  /  像素
+    [motion-scale] 缩放
+    [motion-ease] 插值  /  Linear、Smooth 或 Hold
+    [motion-shape] 变形权重，留空删除关键帧
+    [motion-duration] 时长  /  毫秒
+    [motion-loop] 循环
+    [motion-clip] 选择已有动作
+    [radius] 笔刷半径  /  像素
+    [strength] 强度
+    [name] 变形目标
+    [weight] 变形权重
+    [joint-name] 关节名称
+    [joint-rest] 绑定偏移
+    [parent] 父关节编号或 null
+    [tip] 末端坐标
+    [pivot] 锚点或 null
+    [sockets] 插槽坐标
+    [outfit] 当前装扮
+    [wardrobe] 配饰插槽与装扮
+    [atlas] 图集边长  /  像素
+    [collision] 自动提取透明度轮廓
+    [brush] 图块编号
+    [zoom] 缩放
+    [center] 视图中心
+    [hp] 耐久度
+    [solid] 阻挡移动
+    [occlude] 投射阴影
+    [action] 破坏事件
+    [sound] 破碎音效
+    [path-at] 位置
+    [path-in] 入切线
+    [path-out] 出切线
+    [path-period] 贴图重复距离
+    [path-tolerance] 曲线容差
+    [path-solid] 实体边界
+    [path-shadow] 投射阴影
+    [brush-radius] 流场笔刷半径  /  像素
+    [brush-force] 加速度
+    [graph-channels] 命名通道
+    [graph-payloads] 消息字段类型
+    [graph-links] 事件连线
+    [graph-parameters] 参数默认值
+    [graph-attributes] 自定义属性
+    [graph-frequency] 模拟频率  /  Hz
+    [graph-seed] 随机种子
+    [graph-event_capacity] 事件容量
+    [graph-colliders] 碰撞形状
+    [node-kind] 节点定义
+    [layer-rate] 每秒发射数
+    [layer-burst] 初始爆发数
+    [layer-lifetime] 生命周期  /  秒
+    [layer-capacity] 粒子容量
+    [layer-name] 发射器名称
+    [layer-enabled] 启用
+    [layer-delay] 延迟步数
+    [layer-duration] 持续步数
+    [layer-priority] 优先级
+    [layer-minimum_quality] 最低画质
+    [layer-near] 近端距离
+    [layer-far] 远端距离
+    [layer-position] 初始位置
+    [layer-velocity] 初速度
+    [layer-spread] 速度随机范围
+    [layer-gravity] 重力加速度
+    [layer-color] 颜色
+    [layer-size] 直径
+    [layer-collision] 碰撞响应
+    [layer-outputs] 渲染输出
+    [link-count] 每次事件生成粒子数
+    [link-velocity] 继承速度
+    [link-normal_speed] 法向速度
+    [link-tint] 继承颜色
+    [link-inherit] 继承属性
+    [input-value] 输入 { $index }
+    [input-binding] 输入 { $index } 绑定
+    [key-time] 关键帧 { $index }  ·  时间
+    [key-value] 关键帧 { $index }  ·  向量值
+    [key-incoming] 关键帧 { $index }  ·  入斜率
+    [key-outgoing] 关键帧 { $index }  ·  出斜率
+    [key-hold] 关键帧 { $index }  ·  保持
+    [graph-medium-grid] 流体网格
+    [graph-medium-jets] 喷射源
+    [graph-medium-emitters] 粒子耦合
+    [graph-medium-iterations] 压力迭代次数
+    [graph-medium-wind] 风速
+    [graph-medium-buoyancy] 浮力
+    [graph-medium-dissipation] 耗散率
+    [graph-medium-cooling] 冷却率
+    [graph-medium-drag] 阻尼
+    [graph-medium-ignition] 点火温度
+    [graph-medium-reaction] 反应速率
+    [graph-medium-heat_yield] 放热量
+    [graph-medium-soot_yield] 烟尘产量
+    [graph-medium-speed_limit] 速度上限
+    [graph-medium-confinement] 涡量约束
+    [graph-medium-turbulence] 湍流强度
+    [graph-medium-wave_number] 空间波数
+    [graph-medium-optics] 光学参数
+   *[other] { $label }
+    }
+fx-guide-rig = 选择关节，在网格上涂抹权重。关闭动作预览即可检查绑定姿势。
+fx-guide-map = 选择“破碎”后点击木箱。使用绘制或撤销可以恢复地形。
+fx-guide-fx = 选择节点开始编辑。拖动输出连线，点击已连接的输入可断开。
+fx-guide-marks = 已选择输出 #{ $pin }，点击输入进行连接。
+fx-guide-events = 将输出拖到事件接口，在属性面板中设置触发信号和发射数量。
+fx-guide-node = 拖动标题可以移动节点。选择左侧工具后，点击“插入”添加节点。
+fx-guide-weight = 选择关节以绘制权重，或拖动网格编辑变形。每次撤销还原一笔。
+fx-guide-fill = 选中下方图块，在视图中绘制。破碎会触发粒子特效并产生刚体碎片。
+fx-rig-document = { $file }   /   蒙皮
+fx-rig-scope = 骨骼   /   绑定姿势
+fx-map-scope = 图块   /   { $count }°
+fx-rig-subject = 关节 { $number }   ·   { $name }
+fx-map-subject = 图块 #{ $number }   ·   { $name }
+fx-skin-kind = 蒙皮
+fx-raster-kind = 像素层
+
+fx-motion-toggle = 动作帧
+fx-motion-prep = 选择关节，在画布里拖动旋转，或在右侧输入数值。金色标记表示关节关键帧。
+fx-motion-key = 加帧
+fx-motion-drop = 删帧
+fx-motion-new = 新建动作
+fx-motion-delete = 删除动作
+fx-motion-scope = 动作   /   { $clip }
+fx-motion-keys = 关节 { $index }   /   { $count } 帧
+
+fx-onion = 洋葱皮
+fx-motion-note = { $clip }   ·   第 { $tick } 步   /   { $zoom }%
+
+fx-copy-region = 截取笔刷
+fx-stamp-guide = 拖选地图区域创建笔刷，起点即为锚点。点击下方笔刷卡片即可复用。
+
+fx-metric = { $kind ->
+    [reload-art] 已重载贴图 { $a }   ·   网格 { $b }
+    [pool] 存活 { $a } / { $b }   ·   发射器 { $c }
+    [traffic] 生成 { $a }   ·   撞击 { $b }   ·   事件 { $c }
+    [fluid] { $a } × { $b } × { $c }   /   烟雾
+    [memory] { $a } MiB   /   拖尾采样 { $b }
+    [drag] 拖动绘制流场，点击可擦除。
+    [inject] 点击注入燃料和热量
+    [trigger] 点击触发爆发   ·   实时粒子
+    [timeline] 画布与三维视图使用同一时钟
+    [holes] 丢失 { $a }   ·   拒绝 { $b }   ·   无效 { $c }
+    [joints] 关节 { $a }   ·   顶点 { $b }
+    [skin] 变形目标 { $a }   ·   三角形 { $b }
+    [layers] 图层 { $a }   ·   图像 { $b }
+    [bind] 选择网格绑定后绘制权重
+    [frame] 第 { $a } 帧   /   共 { $b } 帧
+    [brush] 笔刷   ·   { $a } 像素   /   { $b }%   ·   { $c }
+    [water-stats] 扰动 { $a }  ·  时长 { $b } 帧
+    [water-click] 在画布点击可激起水花
+    [water-pick] 点击水面或河床可添加扰动
+    [water-volume] 水量   { $a } m³
+    [water-load] 样本 { $a }   ·   子步 { $b }
+    [water-speed] 波速 { $a } m/s
+    [water-div] 投影后散度 { $a }
+    [warnings] 导入警告 { $a }
+    [world] 图块 { $a }   /   分块 { $b }
+    [stamp] { $a }   ·   笔刷 { $b }   /   { $c }×
+    [pieces] 碎片 { $a }   ·   接触 { $b }
+    [lamps] 光源 { $a }   ·   边界 { $b }
+    [sheet] 烘焙预览   ·   点击图集回到实时模拟
+    [atlas] 帧数 { $a }   /   纹理页 { $b }
+    [tick] 源时间步 { $a }
+    [fracture] 切面材质   ·   刚体碎片   ·   撞击事件
+    [save] 已保存 { $a }
+    [export] 已导出 { $a }
+    [cache] 已记录 { $a }
+    [breakpoint] 在第 { $a } 步断点暂停
+    [play] 播放中 { $a }
+    [direct] 直接光照
+    [diffuse] 实时间接光和环境光遮蔽
+    [dynamic] 仅显示动态灯光
+    [baked] 已按当前姿势烘焙六次漫反射及环境光遮蔽
+    [reload] 保留 { $a } 项修改   ·   缩放 { $b }   ·   移除 { $c }
+   *[other] { $a }
+    }
+
+fx-place-lamp = 布置灯光
+fx-place-note = 单击画布放置灯光，拖动中心移动光源。右侧可以设置形状和阴影。
+fx-unbake = 移除烘焙
+
+fx-lamp-collection = 场景灯光
+fx-lamp-subject = { $shape ->
+    [point] 点光源 { $number }
+    [spot] 聚光灯 { $number }
+    [freeform] 自由形状光 { $number }
+    [sprite] 投影光 { $number }
+    [sun] 平行光 { $number }
+   *[other] 环境光
+    }
+
+fx-refresh-art = 重载素材
+
+fx-search = 搜索节点
+fx-multi = 多选
+fx-related = 选择整组
+fx-duplicate = 复制
+fx-library = 模块库
+fx-attach-module = 引用模块
+fx-export-module = 导出模块
+
+fx-table = 粒子属性表
+fx-single = 单粒子追踪
+fx-pin-frame = 以当前帧为对照
+
+water-title = 水体
+water-start = 回到开头
+water-solvers = 求解器
+
+water-order = 每个子步都按上图顺序求解。拖动时间轴可以回放扰动。
+water-workspace = 点击预览区添加扰动，调整压力或水面材质后可以导出水体场景。
+water-step = { $code ->
+    [particles] 粒子传输
+    [grid] MAC 交错网格
+    [pressure] 压力投影
+    [surface] 液面重建
+    [bed] 河床地形
+    [flux] 界面通量
+    [gravity] 重力与摩擦
+    [wave] 波面重建
+   *[other] { $code }
+}

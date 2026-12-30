@@ -32,6 +32,8 @@ Open the repository root and install the recommended Rust Analyzer and CodeLLDB 
 ```sh
 CARGO_BAZEL_ISOLATED=false bazel run //:rust_project -- //... //tests:gpu_test //tests:scene3d_test \
     //tests:engine_test //tests:custom_render_test \
+    //crates/xrack:effects_gpu_test //examples/beacon-relay:effects_probe_gpu_test //examples/tidelight:tidelight_gpu_test \
+    //examples/beacon-relay:particles_2d_render_test \
     //benchmarks:world_gpu_bench //benchmarks:city_gpu_bench \
     //crates/xrack-game:room_bench //crates/xrack-game:room_load_test \
     //crates/xrack-game:room_server //crates/xrack-game:secure_test \
@@ -507,6 +509,297 @@ Run **XRack: Create 2D/3D Game Project…**. Choose **Lane Shift** for a standal
 Open `ui/dock.xrstage` or `ui/ridge.xrstage` with **XRack: Open Stage Grid** to edit the levels. Open `switchyard.xrtest` and choose **XRack: Run UI Test** to replay the full two-level scenario. The editor shows JSON completions for test steps, including `key_event`, `pointer_event`, `gamepad` and `advance_frames`. Run `cargo run` in the new project to build the same `.xr` game as a native app and play with a keyboard, gamepad or the on-screen buttons. [Switchyard template](../templates/switchyard) · [Declarative UI tests](testing/README.md#declarative-ui-tests)
 
 The two Switchyard stages link to the actual game. A valid edit keeps the rover's location, move count and collected pickups. A wall on the rover or a pickup reachable only through the locked exit rejects the draft. Undo the edit in the `.xrstage` editor to resume testing with the previous terrain.
+
+The docked and floating asset workbenches follow the selected viewport ray
+setting. During FK and IK editing, the pose preview uses fixed multisample
+raster lighting so a saved key can be compared pixel for pixel with the drag.
+Leaving pose editing restores the selected lighting. This does not change
+the main scene viewport, Play or an exported game.
+
+### Edit 2D art and effects in XRack Atelier
+
+[Build and run Breakwater](game-art-effects.md) to see an exported rig,
+terrain and graph working together in a native game. For a full side-scrolling
+example, [play Tidelight](../examples/tidelight/README.md) on desktop
+or WebGPU. Its graph imports a sibling module through the same resolver.
+
+Choose **2D & VFX Atelier** in the Studio project center or its Resources
+tab. It opens a separate window using Studio's current display language.
+The Resources tab can also create an effect graph, layered sprite or tile
+world. **Open resource** accepts layered image sources and Tiled maps.
+
+Run the domain editor directly, or use the same commands after
+`xrack-studio atelier`. The first launch opens a procedural ribbon effect.
+The examples are ordinary editable documents. The application generates
+their initial art locally.
+
+```sh
+bazel run //crates/xrack-game-editor:xrack-atelier
+bazel run //crates/xrack-game-editor:xrack-studio -- atelier --sample skin
+bazel run //crates/xrack-game-editor:xrack-atelier -- --sample map
+```
+
+Use **Open** for a graph, a layered image, a sprite project, a Tiled map or
+a water recipe. The Studio `asset` command also accepts `.xrvfx`,
+`.xrsprite`, `.xrworld` and `.xrwater`.
+Use `--locale zh-CN` on the Atelier command to select simplified Chinese at
+startup, or switch the interface language in the top bar.
+**Save** writes editable work. **Export** writes the runtime index and its
+referenced files. Always ship the index and its pages or chunks together.
+Use absolute paths for command-line inputs and outputs with `bazel run`.
+
+#### Graph and particle inspection
+
+Choose an emitter stage on the left. Use **Find a node** to filter the
+palette before **Insert**. Drag a title to move a node or drag its outlet
+onto an input.
+You can also click the outlet and then the destination. Click a connected
+input with no armed output to release the wire. The compiler prevents cycles,
+invalid attribute writes and references to missing nodes. A failed transaction
+leaves the last usable program intact.
+
+* Use **Event links** to connect an emitter or game input to another emitter.
+  Select the signal, number of children, inherited lanes, tint and velocity.
+  The next fixed step consumes the previous step's events.
+* Use **Subgraph** on an expression to extract private dependencies and expose
+  incoming sockets. Reusable value graphs can have up to three named inputs.
+  Effect groups can also write particle state. The compiler inlines both.
+* Select a curve to drag its keys. X, Y, Z and W choose one component of the
+  four-channel curve. Edit slopes per unit of key time, or enable hold for a
+  stepped segment. A missing slope follows the line between neighboring keys.
+* Choose **Flow field** on an emitter to insert a force sampler or edit its
+  existing grid. Drag in the view to set a vector. Click to erase. Adjust
+  radius and acceleration in the inspector. The graph stores the field.
+* Use **Inspect** and enter a particle slot. The read-only rows show the
+  committed renderer tick, state, custom attributes and event count.
+  CPU reference values and node traces follow. A numerical difference
+  appears only when both recorded ticks match. **Break on impact** pauses
+  after a collision. Scrub backward to compare the particle state.
+* **Canvas** and **World** share one simulation. The host advances a single
+  playhead even when several views draw the same registration.
+
+
+Use **Multi** to collect a selection and **Duplicate** to copy it.
+Assign a group and a note in the inspector. **Select set** restores a
+group selection. Use **Save module** to publish `.xrvfxlib`. Save the
+consumer graph first, then use **Link asset** to reference the module
+relative to the graph. **Library** opens the imports, presets, template
+instances, expression signatures and data tables. An instance entry
+takes the form `module/emitter=name`. A failed link or type check leaves
+the last valid graph available.
+
+A named simulation pass runs after its selected stage and can specify
+dependencies and an iteration count. Keep dependencies within one stage.
+Formula arguments use `a`, `b` and `c` in declared order. The compiler
+checks each postfix expression before lowering it.
+In **Library**, set **Preview pixels per unit** to frame the emitter.
+Canvas effects start at one logical pixel per unit and point down in Y.
+World effects use a Y-up plane. The flow brush, click position and baked
+image share this projection. The scale only changes the preview and bake. See the
+[effect module tests](../crates/xrack-game-editor/src/atelier/tests.rs)
+and [shader parity tests](../crates/xrack/effects_gpu_test.rs).
+
+Choose **Inspect**, then **Particle table**. Choose the start slot and
+attribute column. **Compare with this frame** pins the CPU reference row
+set so later edits and simulation steps show changed slots. Use
+**Single slot** for the GPU observation, comparison and node trace.
+Read the committed tick beside the GPU values when comparing frames.
+
+`.xrvfx` stores the domain graph. Its `.layout` sidecar holds node positions,
+groups and annotations separately. Reorganizing the graph preserves the
+simulation and bake identities.
+Open an `.xreffect` to convert its emitter layers to an editable graph. Choose
+a new `.xrvfx` filename when saving. Textures and mesh references resolve
+relative to the graph directory. **Reload art** replaces resolved textures
+and meshes without changing the playhead or discarding graph edits. A failed
+import keeps the last valid preview. Live flipbook installation checks the
+graph, image pixels and mesh attributes, including changes at the same path.
+
+#### Layered sprites and terrain
+
+Select **Rig & shape**. Use **Bind grid** for a regular deformable mesh or
+**Bind alpha** to follow visible texels. Select a joint below the view, lock
+influences to protect them, then paint or erase weights. **Sculpt** changes
+the selected morph. Turn off motion to edit the rest pose. A drag is one
+undo operation. Use **Reimport** after changing the source image. Native
+layer IDs take precedence over hierarchical names and sibling order.
+Resizing rescales bind geometry, sockets and morph offsets while preserving
+weights. A renamed layer without a persistent ID may need reassignment.
+
+Select **Pose keys** and pick a joint card under the viewport. Drag
+around the joint to rotate it or edit the angle in degrees, local offset
+in pixels and scale. The editor commits one key for the full drag.
+Use **Add key** to hold the current pose at a tick. **Remove key** deletes
+the selected joint key. Gold diamonds mark joint keys and violet diamonds
+mark morph keys. Click a diamond to seek. **Onion skin** shows neighboring
+poses without adding them to the exported sprite. Zoom and pan adjust the
+view independently of the bind pose.
+
+Use **New clip** to add an action, edit the name and switch clips through
+**Select clip**. Change the duration in milliseconds to retime keys.
+Choose `Linear`, `Smooth` or `Hold` for the segment following a key. Select
+a sculpted morph and type a weight at the playhead to animate it. Clear
+the value to remove its key. With the same skeleton, switching between
+grid and alpha meshes projects existing weights and morphs onto the new
+surface. Newly exposed areas receive automatic weights.
+
+Select the body layer and use **Fit accessories** to create a wardrobe
+from the other layers. Choose **Next outfit** or edit **Outfit** to
+switch looks. The named slot binds the accessory socket to the selected
+joint. Save the recipe to retain the editable variants and export
+`.xratlas` to use them with `Mounted::play`.
+
+Use **Draw root** or **Draw child** to add a joint by dragging from
+base to tip. **Mirror branch** copies the branch and its tracks.
+**Remove tip** transfers weights to its parent. **Local rebind** updates
+influences in the brush area. **Smooth weights** respects locked joints.
+Select a child and drag **IK target** to place a goal. Set the solver
+to `Limb`, `Fabrik` or `Ccd`, then adjust chain length, weight and pole.
+**Spring** adds secondary motion. Load compatible joint tracks from
+another sprite project with **Load motion from .xrsprite**.
+
+Choose **State graph** to create states from clips. Edit the entry,
+parameters, blend points and transition gates in the inspector. Choose
+**Event track** to add a sound, effect, hit window, foot contact or
+game signal at the playhead. Keep cue names consistent with the game.
+
+Use **Material** to set normal, opacity, emissive and packed surface PNGs
+for the selected cel. For packed images the red, green, blue and alpha
+channels store occlusion, roughness, metalness and height respectively.
+Set the parallax shift in source pixels. Use **Shared .xrm2d** to reference
+a saved surface. Editing a referenced setting makes a local copy for this
+layer. Export the edited surface with `--material` to reuse it elsewhere.
+
+The importer accepts PNG, RGB or grayscale 8/16-bit PSD and PSB raster
+layers, and RGBA, grayscale or indexed Aseprite image cels. Aseprite frame
+times, linked cels, tags and slice pivots are retained. The importer
+rasterizes embedded Aseprite tilemaps with empty cells, X/Y flips and
+square-tile transposition. Embed linked tilesets. Supported artistic blend
+modes survive cooking. Check import warnings for rasterization needs and
+differences in editable Photoshop effects, clipping or group opacity. Save the recipe as
+`.xrsprite` and keep its source image beside the recipe.
+
+Select **Tile world**. Open JSON or TMX with inline or external tilesets.
+Supported layouts include orthogonal, isometric, staggered and hexagonal
+maps. Use **Pan** to move the view. Stamp or clear cells, fill a connected
+region and use **Fracture** on a tile with positive hit points. The
+preview rebuilds blocking edges and collision distances, breaks the tile
+into rigid pieces and emits a burst. **Save** produces a reopenable
+`.xrworld`. It stores a catalog of independently loadable signed regions,
+each 32 by 32 cells. The runtime can load a window with
+`WorldIndex::window` and `WorldMap::stream`. The editor keeps a working
+window of regions. Panning to another window preserves cold edits and
+unchanged external pages. Save As publishes them with the active window.
+
+**Object select** moves an existing marker or shape. Use **Region** for a
+trigger rectangle, **Route** or **Polygon** for points, then **Finish path**.
+**Tile object** places the selected sprite. Edit the object's visibility,
+class, rotation, shape or custom data independently of tile occupancy.
+The importer preserves Tiled templates and resolves references from their
+own source directories. **Terrain rule** shares atlas neighborhood masks
+with the game. Add spacing-based decorations to a strip from its inspector.
+
+Choose **Copy brush** and drag over a region. The first cell is the pivot
+for rotations and mirrors. Enable **Copy empty cells** before selection
+to include holes that erase destination tiles. Name the new pattern in the
+inspector and choose its palette card to use it again. A stroke interpolates
+adjacent cells in the current grid, including across negative chunk seams.
+Saving writes a `.xrworld.brushes` sidecar. Exporting a game map leaves
+the authoring palette behind.
+
+Choose **New spline** to draw a tile-backed strip. Drag from a new control
+point to set its handles. Drag an existing point to move it. Choose a tile
+for the border, then **Apply strip** or **Close and fill**. Choose an
+existing spline in the palette to edit its points, texture period and
+blocking options. A committed spline participates in visibility and physics.
+
+Use **Place light** to select a light, drag its center or add one on
+empty space. Adjust position, intensity, linear color, range, elevation,
+shadow softness, channel mask and blend. Shapes accept `Point` or a
+serialized setting such as
+`{"Spot":{"direction":[1,0],"inner":0.22,"outer":0.8}}`.
+Angles here are radians. Freeform regions, suns and projected atlas pages
+use the same light inspector. Save or export the world to keep the lights.
+
+**Live GI** renders current material values, emissive surfaces and channel
+masks into a world-space grid, then propagates diffuse energy and computes
+ambient occlusion. **Light bake** freezes indirect light from the selected
+pose. Turn it off to resume dynamic lighting. A baked map exported with terrain
+is stored in its own `.xrlight` file. The bake covers the current view.
+Moving a light or changing the geometry invalidates it. Sprite bakes are
+preview-only because instance transforms and animation belong to the game.
+
+Choose **Bake region** for one part of a streamed world. Use the inspector's
+live weight to blend in the current indirect field. Editing a region
+invalidates the affected light pages. Keep every referenced `.xrlight`
+with the world when moving a published map.
+
+#### Water, fracture and captured simulations
+
+Open **Water** and choose **2D tank**, **3D reservoir** or **Shore**.
+The lower diagram shows the solver sequence. Click the canvas or the
+visible water or bed in the world view to add a timed impulse. Edit the
+radius and strength, rewind, then play again. The 3D tank uses the middle
+depth slice in its 2D view. **Show spray** marks fast-moving or foaming
+particles there. A saved `.xrwater` stores the starting state, obstacles,
+impulses and material. The editor reconstructs a selected tick on demand.
+
+Use `--profile desktop`, `--profile mobile-compute` or
+`--profile mobile-cpu` when authoring for a device layout. A recording
+contains its profile. Supply the same layout on replay or omit the flag
+to read it from the recording. Preserve the matching graph, `.xrspec`
+and `.xrstate` files together. A recording with stale inputs is rejected.
+
+#### Offline exports and deployment
+
+```sh
+xrack-atelier --sample aurora --save-as aurora.xrvfx
+xrack-atelier --sample comet --inspect-slot 0 --tick 56 --snapshot trace.png
+xrack-atelier --source aurora.xrvfx --tick 96 --frames 48 --stride 2 --export aurora.xratlas
+xrack-atelier --source aurora.xrvfx --sheet aurora.xratlas --tick 120 --snapshot baked.png
+xrack-atelier --source aurora.xrvfx --set layer/rate=42 --save-as breeze.xrvfx
+xrack-atelier --source aurora.xrvfx --cache aurora.xrsim
+xrack-atelier --source aurora.xrvfx --replay aurora.xrsim --tick 120 --snapshot replay.png
+xrack-atelier --source art/hero.aseprite --export hero.xratlas
+xrack-atelier --source maps/shore.tmj --root . --export shore.xrworld
+xrack-atelier --sample map --set light-power=1.2 --bake-light --export lit.xrworld
+xrack-atelier --sample skin --tick 18 --set motion-angle=6 --save-as swim.xrsprite
+xrack-atelier --sample skin --set mat-roughness=0.38 --material Pearl.xrm2d --save-as Koi.xrsprite
+xrack-atelier --sample map --bake-section --save-as Floodplain.xrworld
+xrack-atelier --sample tank --tick 78 --save-as Tank.xrwater
+xrack-atelier --sample reservoir --tick 62 --world --snapshot pool.png
+xrack-atelier --sample tide --tick 42 --world --snapshot island.png
+xrack-atelier --sample cascade --tick 92 --save-as Span.xrvfx --cache Span.xrsim
+xrack-atelier --sample cascade --source Span.xrvfx --replay Span.xrsim --tick 92 --snapshot bridge.png
+xrack-atelier --sample comet --profile mobile-compute --tick 56 --save-as Comet.xrvfx --cache Comet.xrsim
+```
+
+`--check` validates a source and prints its summary. `--snapshot` captures
+the actual editor at the requested tick. Add `--world` to switch the
+projection. Headless operations exit unless `--edit` is supplied. The
+`comet` and `fire` samples demonstrate event routing and combustion.
+`--sample fracture --world --tick 60` shows physical shards and impact
+particles. A graph export contains the effect, while the example host owns
+the breakable object. Pass `--sample cascade` when reopening the bridge's
+effect to include its supports, detached clusters and floor. **Sheet**
+plays the baked billboard in the viewport.
+Return to live mode before triggering new input or inspecting particle state.
+
+Game Cook and selected Studio asset packs expand the runtime manifest into
+its referenced files. They check page, chunk and restart-point identities
+before publishing. Keep referenced assets inside the project. The runtime
+can load a packed flipbook with `Flipbook::load`, a sprite atlas with
+`Artwork::library` and a streamed world with `WorldIndex::mount`. The loader
+callback receives one asset-relative filename at a time.
+
+The flipbook baker takes one exposure every `--stride` simulation steps
+starting at `--tick`. It converts linear half-float output to straight-alpha
+sRGB pages with a stored radiance range. A flipbook replays a single view.
+Use live simulation for changing parameters, collision feedback and variable
+camera angles. The cache instead stores sparse restart points in external
+`.xrstate` files. The `.xrsim` index also carries input commands between
+checkpoints. Restore a matching graph and pool layout. Changes to graph
+data or compiled capacities invalidate incompatible snapshots.
 
 ### Step through .xr code
 

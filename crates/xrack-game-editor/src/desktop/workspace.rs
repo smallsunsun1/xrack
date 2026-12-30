@@ -192,7 +192,9 @@ impl Editor {
             if *old != Self::read_draft(&locked)? {
                 return Err(invalid("Recovery file changed in another window"));
             }
-            tmp.persist(path).map_err(|e| e.error)?;
+            // Hold the verified draft lock across replacement. Windows needs
+            // the same open-destination handling as project manifests.
+            crate::game_content::replace_locked_manifest(tmp, &path)?;
         } else {
             tmp.persist_noclobber(path).map_err(|e| e.error)?;
         }

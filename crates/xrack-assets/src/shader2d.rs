@@ -134,13 +134,31 @@ pub fn validate_mesh_module(source: &str) -> Result<(), String> {
 /// Assemble and validate the WGSL module before passing it to a GPU device.
 /// The renderer can specialize the layout to its number of input slots.
 pub fn validated_source(source: &str, textures: usize) -> Result<ShaderSource, String> {
+    assemble(source, textures, false)
+}
+/// Built-in layered lighting appends a non-filterable float data texture.
+/// User effects keep the regular resource interface and validation rules.
+pub fn validated_layer_source(source: &str, textures: usize) -> Result<ShaderSource, String> {
+    if textures >= xrack_runtime::SHADER_EFFECT_TEXTURE_LIMIT {
+        return Err("No texture slot left for the light table".into());
+    }
+    assemble(source, textures, true)
+}
+fn assemble(source: &str, textures: usize, layer: bool) -> Result<ShaderSource, String> {
     if source.len() > MAX_SOURCE_BYTES {
         return Err("2D shader effect exceeds 64 KiB".into());
     }
     if !(1..=xrack_runtime::SHADER_EFFECT_TEXTURE_LIMIT).contains(&textures) {
         return Err("invalid 2D shader texture slot count".into());
     }
-    let input = texture_interface(textures);
+    let mut input = texture_interface(textures);
+    if layer {
+        let binding = uniform_binding(textures) + 1;
+        let _ = writeln!(
+            input,
+            "@group(0) @binding({binding}) var xrack_light_table: texture_2d<f32>;"
+        );
+    }
     let inspection = format!("{FRAME_INTERFACE}\n{input}\n{source}");
     let module = naga::front::wgsl::parse_str(&inspection).or_else(|error| {
         let stub = format!(
@@ -154,7 +172,7 @@ pub fn validated_source(source: &str, textures: usize) -> Result<ShaderSource, S
             .iter()
             .filter(|(_, global)| global.binding.is_some())
             .count()
-            != textures + 2
+            != textures + 2 + usize::from(layer)
     {
         return Err(
             "2D shader effect must use the supplied entry points and resource bindings".into(),

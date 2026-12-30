@@ -1147,19 +1147,11 @@ pub(crate) fn surface_mesh(
         vertices, texture, true,
     )?)))
 }
-fn surface_geometry(
-    vertices: Vec<MeshVertex>,
+pub(crate) fn surface_material(
     texture: Option<xrack_runtime::scene3d::MeshTexture>,
     vertex_colors: bool,
-) -> io::Result<Mesh3D> {
-    let part = MeshPart {
-        lighting: Default::default(),
-        topology: MeshTopology::Triangles,
-        vertices: 0..vertices.len(),
-        material: 0,
-        volume_inverse: None,
-    };
-    let material = MeshMaterial {
+) -> MeshMaterial {
+    MeshMaterial {
         point_size: 1.,
         line_width: 1.,
         opacity: 1.,
@@ -1177,7 +1169,21 @@ fn surface_geometry(
         base_texture: texture,
         base_item: None,
         pbr: None,
+    }
+}
+fn surface_geometry(
+    vertices: Vec<MeshVertex>,
+    texture: Option<xrack_runtime::scene3d::MeshTexture>,
+    vertex_colors: bool,
+) -> io::Result<Mesh3D> {
+    let part = MeshPart {
+        lighting: Default::default(),
+        topology: MeshTopology::Triangles,
+        vertices: 0..vertices.len(),
+        material: 0,
+        volume_inverse: None,
     };
+    let material = surface_material(texture, vertex_colors);
     Mesh3D::imported(vertices, Vec::new(), vec![part], vec![material]).map_err(invalid)
 }
 

@@ -44,6 +44,14 @@ _STUDIO_SOURCES = glob(["ui/studio/*.xr"])
     ]
 ]
 
+xr_ui_library(
+    name = "atelier_ui",
+    src = "ui/assets/atelier.xr",
+    component = "AtelierDesk",
+    sources = ["//crates/xrack:ui/effects.xr"],
+    assets = glob(["ui/assets/i18n/*"]),
+)
+
 filegroup(
     name = "studio_sources",
     srcs = _STUDIO_SOURCES,
@@ -446,7 +454,7 @@ rust_test(
         crate_name = "studio_app",
         crate_features = ["studio_live"] if suffix == "_live" else [],
         version = "0.16.0",
-        srcs = ["app/lib.rs", "app/state.rs", "app/verify.rs"] + glob(["app/connected/*.rs", "app/resources/*.rs", "app/snapshot/*.rs", "app/cargo_project/*.rs"]),
+        srcs = ["app/lib.rs", "app/state.rs", "app/verify.rs"] + glob(["app/connected/*.rs", "app/resources/*.rs", "app/snapshot/*.rs", "app/cargo_project/*.rs", "app/atelier/**/*.rs"]),
         compile_data = [
             "//templates:cargo_game_scaffold",
             "//bindings/c:host_headers",
@@ -455,6 +463,8 @@ rust_test(
         crate_root = "app/lib.rs",
         edition = "2024",
         deps = [
+            ":atelier_ui",
+            "//crates/xrack:xrack_with_game",
             ":cargo_ui",
             ":projects_ui",
             ":connected_ui",
@@ -487,6 +497,46 @@ rust_test(
     )
     for suffix in ["", "_live", "_local"]
 ]
+
+_ATELIER_DEPS = [
+    ":atelier_ui",
+    ":xrack_game_editor",
+    "//crates/xrack:xrack_with_game",
+    "//crates/xrack-assets:xrack_assets",
+    "//crates/xrack-game:xrack_game",
+    "//crates/xrack-platform-winit:xrack_platform_winit",
+    "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+    "//crates/xrack-runtime:xrack_runtime",
+    "@crates//:clap",
+    "@crates//:pollster",
+    "@crates//:serde",
+    "@crates//:serde_json",
+    "@crates//:wgpu",
+]
+
+rust_binary(
+    name = "xrack-atelier",
+    srcs = ["app/atelier_main.rs"] + glob(["app/atelier/**/*.rs"]),
+    crate_root = "app/atelier_main.rs",
+    edition = "2024",
+    deps = _ATELIER_DEPS,
+)
+
+rust_test(
+    name = "atelier_test",
+    crate_features = ["atelier_tests"],
+    srcs = ["app/atelier_main.rs"] + glob(["app/atelier/**/*.rs"]),
+    crate_root = "app/atelier_main.rs",
+    edition = "2024",
+    data = ["ui/assets/atelier.xr", "//crates/xrack:ui/effects.xr"] + glob(["ui/assets/i18n/*"]),
+    size = "medium",
+    deps = _ATELIER_DEPS + [
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-testing:xrack_testing",
+        "@crates//:tempfile",
+    ],
+)
 
 # Exercise offline rendering without requiring a separate game host.
 rust_test(

@@ -113,7 +113,7 @@ fn lights_preserve_indices_and_report_ill_formed_cones_and_overflow() -> TestRes
         (0, 1, true),
         (5, 0, true),
         (6, 2, true),
-        (8, 8, false),
+        (8, 9, true),
         (9, 1, false),
         (12, 1, true),
         (13, 0, true),
@@ -127,6 +127,9 @@ fn lights_preserve_indices_and_report_ill_formed_cones_and_overflow() -> TestRes
         (21, 2, true),
         (24, 1, false),
         (25, 1, true),
+        (28, 9, true),
+        (29, 9, true),
+        (30, 12, true),
         (0, 1, true),
     ] {
         a.set_mode(mode);
@@ -134,7 +137,7 @@ fn lights_preserve_indices_and_report_ill_formed_cones_and_overflow() -> TestRes
         check(&a, &b)?;
         assert_eq!(a.get_light_count(), count);
         assert_eq!(a.get_layer_valid(), valid);
-        assert_eq!(a.get_overflow(), mode == 8);
+        assert!(!a.get_overflow());
     }
     Ok(())
 }
@@ -522,4 +525,102 @@ fn a_stopped_trail_drains_once_and_resumes_without_a_bridge() -> TestResult {
     assert_eq!(m.sweep(116., 32., 0.25)?, [[116., 32.]]);
     assert_eq!(m.native.get_drained(), 1);
     Ok(())
+}
+
+#[test]
+fn shared_effect_clock_and_artwork_coordinates_match_on_both_backends() -> TestResult {
+    use effects_probe_ui::StageProbe;
+    const FILE: &str = "examples/beacon-relay/effects-probe.xr";
+    let source = xrack_compiler::prepare_preview(
+        include_str!("effects-probe.xr"),
+        FILE,
+        Default::default(),
+    )?;
+    let (program, _) = Program::from_module_with_file_resources(&source.module, FILE, None)?;
+    let mut a = StageProbe::new();
+    let b = program.create("StageProbe")?;
+    let check = |a: &StageProbe| -> TestResult {
+        for (key, value) in [
+            ("current", Value::Int(a.get_current())),
+            ("backlog", a.get_backlog().into()),
+            ("published", a.get_published().into()),
+            ("delta", a.get_delta().into()),
+            ("changes", a.get_changes().into()),
+            ("available", a.get_available().into()),
+            ("mapped", a.get_mapped().into()),
+            ("restored", a.get_restored().into()),
+            ("names", a.get_names().into()),
+        ] {
+            assert_eq!(b.get(key)?, value, "{key}");
+        }
+        assert_eq!(b.take_error(), None);
+        Ok(())
+    };
+    assert_eq!(a.get_names(), 1);
+    assert!(a.get_available());
+    assert_eq!(a.get_mapped().x.0, 160.);
+    assert_eq!(a.get_mapped().y.0, 88.);
+    assert!((a.get_restored().x.0 - 14.).abs() < 1e-6);
+    assert!((a.get_restored().y.0 - 20.).abs() < 1e-6);
+    check(&a)?;
+    for (elapsed, now, pending) in [(0.2, 4, 8), (0., 8, 4), (0., 12, 0), (-1., 12, 0)] {
+        a.invoke_advance(elapsed);
+        b.invoke("advance", &[Value::Float(elapsed)])?;
+        check(&a)?;
+        assert_eq!(
+            (a.get_current(), a.get_published(), a.get_backlog()),
+            (now, now, pending)
+        );
+    }
+    a.set_running(false);
+    b.set("running", false.into())?;
+    a.invoke_advance(1.);
+    b.invoke("advance", &[1f64.into()])?;
+    check(&a)?;
+    assert_eq!(a.get_changes(), 3);
+    a.invoke_offset(-1);
+    b.invoke("offset", &[Value::Int(-1)])?;
+    check(&a)?;
+    assert_eq!(a.get_current(), 11);
+    assert_eq!(a.get_delta(), -1);
+    a.invoke_jump(-1);
+    b.invoke("jump", &[Value::Int(-1)])?;
+    check(&a)?;
+    assert_eq!(a.get_changes(), 4);
+    a.set_zoom(0.);
+    b.set("zoom", 0f64.into())?;
+    assert!(!a.get_available());
+    check(&a)?;
+    a.set_source("".into());
+    b.set("source", Value::String(String::new()))?;
+    assert_eq!(a.get_names(), 0);
+    check(&a)
+}
+
+#[test]
+fn emitter_accepts_large_bursts_trims_and_exposes_the_current_capacity() -> TestResult {
+    let (mut native, live) = pair()?;
+    for (request, actual, amount, count) in [
+        (777, 777, 1024, 777),
+        (96, 96, 40, 96),
+        (65000, 16384, 640, 736),
+        (-3, 0, 0, 0),
+    ] {
+        native.set_capacity(request);
+        live.set("capacity", Value::Int(request))?;
+        assert_eq!(native.get_admitted(), actual);
+        assert_eq!(native.get_capped(), actual != request);
+        assert_eq!(live.get("capped")?, Value::Bool(request != actual));
+        assert_eq!(live.get("admitted")?, Value::Int(actual));
+        native.invoke_many(amount);
+        live.invoke("many", &[Value::Int(amount)])?;
+        native.invoke_step(0.001);
+        live.invoke("step", &[Value::Float(0.001)])?;
+        assert_eq!(native.get_live(), count);
+        check(&native, &live)?;
+    }
+    native.invoke_step(10.);
+    live.invoke("step", &[Value::Float(10.)])?;
+    assert_eq!(native.get_live(), 0);
+    check(&native, &live)
 }

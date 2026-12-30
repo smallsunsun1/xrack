@@ -1,4 +1,6 @@
+use super::light_table as table;
 use super::primitive::register_shader_source;
+pub(super) const LAYER_LIGHTING: &str = include_str!("layer_lighting.wgsl");
 use crate::PaintRegistration;
 use std::{borrow::Cow, collections::VecDeque, sync::Arc};
 use wgpu::util::DeviceExt;
@@ -66,6 +68,7 @@ impl ShaderEffects {
 }
 
 pub(super) struct ShaderProgram {
+    lighting: bool,
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
     empty: wgpu::TextureView,
@@ -95,8 +98,12 @@ impl ShaderProgram {
         source: &str,
         textures: usize,
     ) -> Result<CompiledEffect, String> {
-        let shader2d::ShaderSource { wgsl, uniforms } =
-            shader2d::validated_source(source, textures)?;
+        let lighting = source == LAYER_LIGHTING;
+        let shader2d::ShaderSource { wgsl, uniforms } = if lighting {
+            shader2d::validated_layer_source(source, textures)?
+        } else {
+            shader2d::validated_source(source, textures)?
+        };
         #[cfg(not(target_arch = "wasm32"))]
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
@@ -128,6 +135,18 @@ impl ShaderProgram {
                 uniform_binding(textures),
                 (slots * 16) as u64,
             ));
+        }
+        if lighting {
+            entries.push(wgpu::BindGroupLayoutEntry {
+                binding: uniform_binding(textures) + 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                count: None,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+            });
         }
         let layout = device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("XRack 2D shader bindings"),
@@ -202,6 +221,7 @@ impl ShaderProgram {
             ..Default::default()
         });
         Ok(Self {
+            lighting: source == LAYER_LIGHTING,
             layout,
             pipeline,
             empty,
@@ -221,7 +241,12 @@ impl ShaderProgram {
         uniform_color: fn(Color) -> [f32; 4],
     ) -> Result<ShaderDraw, String> {
         let words = pack_uniforms(&self.uniforms, uniforms, uniform_color, true)?;
+        let lights = self
+            .lighting
+            .then(|| table::Table::build(uniforms, params, uniform_color))
+            .transpose()?;
         Ok(ShaderDraw {
+            lights,
             program: self.clone(),
             target,
             params,
@@ -232,6 +257,7 @@ impl ShaderProgram {
 }
 
 pub(crate) struct ShaderDraw {
+    lights: Option<table::Table>,
     program: Arc<ShaderProgram>,
     target: wgpu::TextureView,
     params: [f32; 4],
@@ -296,6 +322,13 @@ impl ShaderDraw {
             entries.push(wgpu::BindGroupEntry {
                 binding: uniform_binding(program.textures),
                 resource: uniform_buffer.as_entire_binding(),
+            });
+        }
+        let lights = self.lights.map(|table| table.upload(device, encoder));
+        if let Some(view) = &lights {
+            entries.push(wgpu::BindGroupEntry {
+                binding: uniform_binding(program.textures) + 1,
+                resource: wgpu::BindingResource::TextureView(view),
             });
         }
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {

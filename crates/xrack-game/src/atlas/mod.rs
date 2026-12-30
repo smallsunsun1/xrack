@@ -161,6 +161,48 @@ impl Tile {
             self.connections.contains_key(&mask)
         }
     }
+
+    /// One ordered match and variation rule for finite and signed maps.
+    pub fn resolve_at(&self, mask: u8, peers: &[Option<Surface>; 8], cell: [i32; 2]) -> Strip {
+        self.patterns
+            .iter()
+            .find(|p| p.matches(mask, peers))
+            .map_or_else(
+                || self.strip(mask),
+                |p| p.choose(cell[0] as u32 as usize, cell[1] as u32 as usize),
+            )
+    }
+    pub fn validate_rules(&self, count: u32) -> io::Result<()> {
+        if !(1..=65536).contains(&count) || self.patterns.len() > 256 {
+            return Err(invalid("Invalid terrain frame or pattern count"));
+        }
+        let grid = Grid {
+            columns: 256,
+            rows: 256,
+            ..Default::default()
+        };
+        for p in &self.patterns {
+            p.validate(grid)?;
+        }
+        if self.corners.keys().any(|k| *k < 16) || self.connections.keys().any(|k| *k > 15) {
+            return Err(invalid("Use the diagonal table for corner rules"));
+        }
+        for s in std::iter::once(&self.fallback)
+            .chain(self.corners.values())
+            .chain(self.connections.values())
+            .chain(
+                self.patterns
+                    .iter()
+                    .flat_map(|p| p.variants.iter().map(|v| &v.strip)),
+            )
+        {
+            s.validate(grid)?;
+            if u32::from(s.first) + u32::from(s.frames) > count {
+                return Err(invalid("Terrain variation exceeds its palette"));
+            }
+        }
+        Ok(())
+    }
     pub fn strip(&self, mask: u8) -> Strip {
         self.corners
             .get(&mask)
@@ -220,26 +262,9 @@ impl TileSet {
         {
             return Err(invalid("Expected a logical atlas image key"));
         }
+        let count = self.grid.count()?;
         for rule in &self.tiles {
-            rule.fallback.validate(self.grid)?;
-            if rule.patterns.len() > 256 {
-                return Err(invalid("Too many terrain patterns"));
-            }
-            for pattern in &rule.patterns {
-                pattern.validate(self.grid)?;
-            }
-            for (&mask, strip) in &rule.corners {
-                if mask < 16 {
-                    return Err(invalid("Corner rule needs a diagonal"));
-                }
-                strip.validate(self.grid)?;
-            }
-            for (&mask, strip) in &rule.connections {
-                if mask > 15 {
-                    return Err(invalid("Invalid tile connection mask"));
-                }
-                strip.validate(self.grid)?;
-            }
+            rule.validate_rules(count)?;
         }
         Ok(())
     }
@@ -313,11 +338,7 @@ impl TileSet {
                 surface,
                 !rule.patterns.is_empty(),
             );
-            let strip = rule
-                .patterns
-                .iter()
-                .find(|p| p.matches(mask, &peers))
-                .map_or_else(|| rule.strip(mask), |p| p.choose(i % width, i / width));
+            let strip = rule.resolve_at(mask, &peers, [(i % width) as i32, (i / width) as i32]);
             frames.push(i64::from(strip.first));
             if strip.frames > 1 {
                 let group = *strips.entry(strip).or_insert_with(|| {

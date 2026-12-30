@@ -3025,7 +3025,8 @@ fn factor(value: Option<f64>, default: f32, min: f64, max: f64) -> f32 {
 }
 
 impl MeshPbr {
-    pub(crate) fn principled() -> Self {
+    /// Default metallic-roughness response for lit procedural surfaces.
+    pub fn principled() -> Self {
         Self {
             workflow: MeshWorkflow::MetallicRoughness,
             scattering: None,

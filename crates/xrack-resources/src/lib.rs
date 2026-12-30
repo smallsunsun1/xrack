@@ -5,6 +5,7 @@ mod assets;
 mod environment;
 pub mod field;
 mod imports;
+pub mod layered;
 pub use imports::{ImportCache, MeshPlan};
 mod instance_table;
 pub mod lightmap_bake;
@@ -19,6 +20,8 @@ mod particle_shape;
 mod scene_effect;
 mod scene_plan;
 mod tile_atlas;
+mod tile_data;
+pub use tile_data::decode_tiled_layer;
 mod tiled_xml;
 pub mod visual;
 

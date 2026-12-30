@@ -58,7 +58,24 @@ rust_library(
 )
 
 rust_library(
+    name = "xrack_player",
+    compile_data = glob(["src/effects/**/*.wgsl"]),
+    srcs = glob(["src/**/*.rs"], exclude = ["src/engine/frames/**/*.rs"]),
+    crate_root = "src/lib.rs",
+    crate_features = ["ecs", "game"] + _MEDIA_FEATURES,
+    crate_name = "xrack",
+    edition = "2024",
+    version = "0.16.0",
+    visibility = ["//visibility:public"],
+    deps = _RUNTIME_DEPS + [
+        "//crates/xrack-ecs:xrack_ecs",
+        "//crates/xrack-game:xrack_game_runtime",
+    ],
+)
+
+rust_library(
     name = "xrack_with_game",
+    compile_data = glob(["src/effects/**/*.wgsl"]),
     srcs = glob(["src/**/*.rs"]),
     crate_root = "src/lib.rs",
     crate_features = ["ecs", "game", "studio"] + _MEDIA_FEATURES,
@@ -83,4 +100,15 @@ rust_test(
     size = "small",
     crate = ":xrack_with_game",
     crate_features = ["ecs", "game"],
+)
+
+rust_test(
+    name = "effects_gpu_test",
+    srcs = ["effects_gpu_test.rs"],
+    edition = "2024",
+    tags = ["manual"],
+    deps = [
+        ":xrack_with_game",
+        "@crates//:pollster",
+    ],
 )

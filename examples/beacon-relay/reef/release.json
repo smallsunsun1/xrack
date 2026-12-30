@@ -1,0 +1,19 @@
+{
+  "target": "windows-x86_64",
+  "build": "breakwater-02",
+  "entry": "Breakwater.exe",
+  "required": [
+    "reef-content/current.xrvfx",
+    "reef-content/koi.xratlas",
+    "reef-content/island.xrworld"
+  ],
+  "chunks": {
+    "core": [
+      "Breakwater.exe",
+      {
+        "tree": "reef-content",
+        "extensions": [".png", ".xratlas", ".xrchunk", ".xrlight", ".xrvfx", ".xrworld"]
+      }
+    ]
+  }
+}

@@ -13,6 +13,7 @@ use crate::scene3d::{
 /// producer can replace coverage or shading without changing either one.
 #[derive(Default, PartialEq)]
 pub(in crate::scene3d) struct MaterialInputs {
+    pub(super) world: bool,
     items: ItemTextureVersions,
     extensions: ExtensionVersions,
     revision: i64,
@@ -41,6 +42,7 @@ impl MaterialInputs {
         Self {
             items,
             extensions: extensions.versions(),
+            world: extensions.has_world(),
             revision,
             reads,
         }

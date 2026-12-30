@@ -530,7 +530,7 @@ impl Renderer {
                         scale: effective,
                         ..context
                     },
-                    include_str!("layer_lighting.wgsl"),
+                    super::shader_effect::LAYER_LIGHTING,
                     linear_rgba,
                 );
             }

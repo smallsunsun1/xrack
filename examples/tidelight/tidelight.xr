@@ -1,0 +1,397 @@
+translations "i18n/catalog.toml";
+import { GameViewport2D } from "../../crates/xrack/ui/game_viewport2d.xr";
+import { ArtLayer2D, EffectLayer2D } from "../../crates/xrack/ui/effects.xr";
+
+struct Binding { action:string, key:string }
+
+component ActionKey inherits Rectangle {
+    in property <string> label;
+    in property <string> hotkey;
+    in property <bool> selected;
+    in property <bool> usable:true;
+    in property <bool> immediate;
+    out property <bool> held <- press.pressed && root.usable;
+    signal use();
+    in property <length> span:98px; in property <length> depth:46px;
+    width <- root.span;height <- root.depth;border-radius:8px;
+    background <- root.held?#e8ba6e:root.selected?#1a6b72ec:press.has-hover?#174759ee:#07192ae8;
+    border-width:1px;border-color <- root.selected?#b4f6ea:#d6e3ed47;
+    Rectangle {x:9px;y <- (root.depth - 23px)/2;width:23px;height:23px;border-radius:5px;visible <- root.hotkey!="";
+        background:#bce8ee1c;border-color:#eff5f653;border-width:1px;
+        Text {width:100%;height:100%;text <- root.hotkey;font-size:12px;font-weight:700;
+            vertical-alignment:center;horizontal-alignment:center;color <- root.held?#132532:#bce4e7;}}
+    Text {x <- root.hotkey==""?0px:32px;width <- root.span - (root.hotkey=="" ? 0px : 32px);height:100%;font-size:14px;
+        text <- root.label;color <- !root.usable?#74949c:root.held?#132532:#f7f0d9;
+        font-weight:700;vertical-alignment:center;horizontal-alignment:center;max-lines:1;overflow <- elide;}
+    press := TouchArea {width:100%;height:100%;cursor-shape:pointer;multi-touch:true;
+        accessible-name <- root.label;enabled <- root.usable;
+        pointer-event(e)=>{
+            if root.immediate ? e.kind==PointerEventKind.down : e.kind==PointerEventKind.up && e.inside {root.use.emit();}
+        }
+    }
+}
+component Primary inherits Button {
+    in property <string> label;
+    signal use();
+    width:280px;height:54px;padding:0px;
+    text <- root.label;accessible-name <- root.label;border-radius:7px;background:#ffcf7b;
+    ButtonContent {
+        Text {x:24px;height:100%;width:210px;vertical-alignment:center;text <- root.label;font-size:19px;
+            font-weight:700;color:#162831;max-lines:1;overflow <- elide;}
+        Path {x:241px;y:17px;width:19px;height:20px;viewbox-width:20;viewbox-height:20;fill:#142535;
+            commands:"M1 1 L17 10 L1 19 L6 10 Z";}
+    }
+    clicked=>{root.use.emit();}
+}
+component Life inherits Rectangle {
+    in property <bool> lit;
+    width:29px;height:27px;background:#00000000;
+    Path {width:29px;height:27px;viewbox-width:30;viewbox-height:28;
+        commands:"M15 25 L4 14 C-4 4 8 -2 15 6 C22 -2 34 4 26 14 Z";
+        fill <- root.lit?#ff6350:#24384a;stroke <- root.lit?#ffd280:#718b91;stroke-width:1.5px;}
+    Path {x:5px;y:4px;width:8px;height:6px;viewbox-width:8;viewbox-height:6;visible <- root.lit;
+        fill:#fff0c0;commands:"M0 5 Q0 -1 7 1 Q2 2 1 6 Z";}
+}
+component Compass inherits Rectangle {
+    width:50px;height:50px;background:#0e3540;border-radius:25px;border-width:2px;border-color:#f2ba68;
+    Path {x:3px;y:3px;width:44px;height:44px;viewbox-width:44;viewbox-height:44;
+        fill:#fce6a8;commands:"M22 0 L27 16 L42 22 L27 27 L22 44 L17 27 L2 22 L17 16 Z";}
+    Rectangle {x:18px;y:18px;width:14px;height:14px;border-radius:7px;background:#2de4cd;border-color:#123b46;border-width:2px;}
+}
+
+export component Tidelight inherits Window {
+    title <- @tr("title");
+    background:#071929;width:1280px;height:720px;
+    in property <string> canvas;
+    in property <string> sparks;
+    in property <string> sounds;
+    in-out property <bool> realtime:true;
+    in property <int> mode;
+    in property <int> chapter;
+    in property <int> health:5;
+    in property <int> level-gold;
+    in property <int> lifetime-gold;
+    in property <int> quota:7;
+    in property <int> available;
+    in property <int> medals;
+    in property <int> points;
+    in property <int> enemy-health;
+    in property <float> elapsed;
+    in property <float> progress;
+    in property <float> dash;
+    in property <float> mana;
+    in property <bool> checked-in;
+    in property <bool> unlocked;
+    in property <bool> near-gate;
+    in property <bool> jade;
+    in property <bool> sound-off;
+    in property <bool> gi;
+    in property <bool> demo;
+    in property <bool> diagnostic;
+    in property <bool> pinned;
+    in property <int> serial;
+    in property <string> backend;
+    in property <int> committed;
+    in property <string> fx-count;
+    in property <string> readback;
+    in property <int> received;
+    in property <int> sent;
+    in property <int> skipped;
+    in property <int> feedback;
+    in property <int> draws;
+    in property <int> batches;
+    in property <int> joints;
+    in property <int> signal-count;
+    in property <string> water;
+    in property <int> breaks;
+    in property <string> error-text;
+    in property <int> event-no;
+    in property <int> generation;
+    private property <bool> play <- root.mode==1;
+    private property <bool> intro <- root.mode==0;
+    private property <string> heading <- root.chapter==0?@tr("quay"):root.chapter==1?@tr("bay"):@tr("tower");
+    private property <bool> stacked <- root.content-width>=304px && root.content-height>=root.content-width*0.5625 + 384px;
+    private property <length> scene-y <- root.stacked ? 72px + (root.content-height - 720px*fit.zoom - 384px)/2 : fit.origin.y;
+    private property <length> deck-width <- Math.min(480px,root.content-width - 24px);
+    private property <string> summary <- root.mode==2?@tr("pause-hint"):root.mode==5?@tr("epilogue"):root.mode==3?@tr("retry-hint"):root.demo?@tr("proceed"):@tr("next-hint");
+    private property <string> cta <- root.mode==2?@tr("resume"):root.mode==3?@tr("retry"):root.mode==4?@tr("next"):@tr("again");
+    private property <string> outcome <- root.mode==2?@tr("paused"):root.mode==3?@tr("lost"):root.mode==4?@tr("clear"):@tr("won");
+    private property <string> advice <- root.demo?@tr("watching"):root.unlocked?@tr("ready"):root.chapter==2&&root.level-gold>=root.quota?@tr("defeat"):root.chapter==1?@tr("warning"):@tr("objective",n:root.quota);
+    private property <int> j0;
+    private property <int> j1;
+    private property <int> j2;
+    private property <int> j3;
+    private property <int> j4;
+    private property <int> j5;
+    private property <int> j6;
+    private property <int> j7;
+    private property <int> j8;
+    private property <int> j9;
+    signal tick(x:float,held:bool,strike:bool,down:bool);
+    signal intent(op:string);
+    signal cue(index:int);
+    public function command(op:string){keys.focus();root.intent.emit(op);}
+    mounted=>{keys.focus();}
+    leap-sound := SoundEffect {source <- root.sounds+"leap.wav";volume:0.31;muted <- root.sound-off;}
+    sword-sound := SoundEffect {source <- root.sounds+"slash.wav";volume:0.34;muted <- root.sound-off;}
+    dash-sound := SoundEffect {source <- root.sounds+"surge.wav";volume:0.31;muted <- root.sound-off;}
+    drop-sound := SoundEffect {source <- root.sounds+"chime.wav";volume:0.27;muted <- root.sound-off;}
+    hit-sound := SoundEffect {source <- root.sounds+"crack.wav";volume:0.38;muted <- root.sound-off;}
+    hurt-sound := SoundEffect {source <- root.sounds+"ouch.wav";volume:0.38;muted <- root.sound-off;}
+    water-sound := SoundEffect {source <- root.sounds+"splash.wav";volume:0.35;muted <- root.sound-off;}
+    spell-sound := SoundEffect {source <- root.sounds+"pulse.wav";volume:0.32;muted <- root.sound-off;}
+    gate-sound := SoundEffect {source <- root.sounds+"seal.wav";volume:0.38;muted <- root.sound-off;}
+    function play-sound(){
+        if root.realtime && !root.sound-off && !root.demo && root.event-no>0 && root.sounds=="" {
+            root.cue.emit(root.event-no);
+        }
+        if root.realtime && !root.sound-off && !root.demo && root.sounds!="" {
+            if root.event-no==1 {leap-sound.play();}
+            if root.event-no==2 {sword-sound.play();}
+            if root.event-no==3 {dash-sound.play();}
+            if root.event-no==4 {drop-sound.play();}
+            if root.event-no==5 {hit-sound.play();}
+            if root.event-no==6 {hurt-sound.play();}
+            if root.event-no==7 {water-sound.play();}
+            if root.event-no==8 {spell-sound.play();}
+            if root.event-no==9 {gate-sound.play();}
+        }
+    }
+    public function update(){
+        let jump=keys.action-press-count("jump");
+        let sword=keys.action-press-count("attack");
+        let rush=keys.action-press-count("rush");
+        let spell=keys.action-press-count("wave");
+        let skin=keys.action-press-count("outfit");
+        let pause=keys.action-press-count("pause");
+        let reset=keys.action-press-count("reset");
+        let diagnostics=keys.action-press-count("stats");
+        let volume=keys.action-press-count("quiet");
+        let lighting=keys.action-press-count("light");
+        let active=root.play;
+        if (root.intro||(root.demo&&root.mode==4))&&root.realtime{root.intent.emit("idle");}
+        if root.j5!=pause {root.j5=pause;root.command("pause");}
+        if root.j6!=reset {root.j6=reset;root.command("reset");}
+        if root.j4!=skin {root.j4=skin;root.command("outfit");}
+        if root.j7!=diagnostics {root.j7=diagnostics;root.command("stats");}
+        if root.j8!=volume {root.j8=volume;root.command("quiet");}
+        if root.j9!=lighting {root.j9=lighting;root.command("gi");}
+        if root.j0!=jump {root.j0=jump;root.command(active?"jump":"accept");}
+        if root.j1!=sword {root.j1=sword;if active{root.command("attack");}}
+        if root.j2!=rush {root.j2=rush;if active{root.command("rush");}}
+        if root.j3!=spell {root.j3=spell;if active{root.command("wave");}}
+        if root.play {
+            let walk=keys.action-axis("left","right");
+            let pad=root.stacked ? (palm-east.held?1:0)-(palm-west.held?1:0) :
+                (east.held?1:0)-(west.held?1:0);
+            if root.demo && (pad!=0||walk!=0||keys.action-pressed("attack")) {root.command("manual");}
+            root.tick.emit(pad!=0?pad:walk,keys.action-pressed("jump")||(root.stacked?palm-leap.held:leap.held),
+                keys.action-pressed("attack")||(root.stacked?palm-cut.held:slash.held),
+                keys.action-pressed("down")||(root.stacked&&palm-drop.held));
+            root.play-sound();
+        }
+    }
+    clock := GameClock {running <- root.realtime;steps-per-second:60;step(dt,time,index)=>{root.update();}}
+    fit := GameViewport2D {
+        viewport-width <- root.content-width;viewport-height <- root.content-height;
+        design-width:1280px;design-height:720px;
+    }
+    if root.stacked:Rectangle {width <- root.content-width;height <- root.content-height;
+        background:@linear-gradient(150deg,#0b3348 0%,#061728 50%,#0b263c 100%);}
+    keys := FocusScope {
+        x <- fit.origin.x;y <- root.scene-y;width:1280px;height:720px;
+        transform-origin-x:0px;transform-origin-y:0px;transform-scale <- fit.zoom;
+        game-enabled:true;game-key-capture:true;focus-on-click:true;
+        game-actions:[
+            Binding{action:"left",key:"a"},Binding{action:"right",key:"d"},
+            Binding{action:"left",key:"ArrowLeft"},Binding{action:"right",key:"ArrowRight"},
+            Binding{action:"jump",key:"w"},Binding{action:"jump",key:"Space"},
+            Binding{action:"jump",key:"ArrowUp"},Binding{action:"down",key:"s"},Binding{action:"down",key:"ArrowDown"},
+            Binding{action:"rush",key:"k"},Binding{action:"attack",key:"j"},Binding{action:"wave",key:"l"},
+            Binding{action:"outfit",key:"e"},Binding{action:"pause",key:"p"},Binding{action:"pause",key:"Escape"},
+            Binding{action:"reset",key:"r"},Binding{action:"stats",key:"f"},Binding{action:"quiet",key:"m"},
+            Binding{action:"light",key:"g"}
+        ];
+        ArtLayer2D {source <- root.canvas;frame <- root.generation;view-width:1280px;view-height:720px;}
+        EffectLayer2D {source <- root.sparks;frame <- root.generation;width:1280px;height:720px;}
+        Rectangle {visible <- root.play;x:26px;y:24px;width:273px;height:76px;border-radius:13px;
+            background:#071829eb;border-width:1px;border-color:#e5c88399;
+            Compass {x:14px;y:13px;}
+            for i in [0,1,2,3,4]:Life{x <- 80px+i*35px;y:12px;lit <- i<root.health;}
+            Rectangle {x:82px;y:51px;width:167px;height:9px;border-radius:4px;background:#294354;
+                Rectangle {width <- 167px * Math.clamp(root.mana,0,1);height:9px;border-radius:4px;
+                    background:@linear-gradient(90deg,#009abb,#7af4da);}}
+        }
+        Rectangle {visible <- root.play;x:315px;y:24px;width:156px;height:47px;border-radius:10px;background:#08182adf;border-width:1px;border-color:#e5c88355;
+            Rectangle {x:21px;y:15px;width:18px;height:18px;border-radius:4px;transform-rotation:45;
+                background:#ffb02e;border-width:2px;border-color:#ffeaab;
+                Rectangle {x:5px;y:5px;width:7px;height:7px;border-radius:1px;background:#fff1a4;}}
+            Text {x:56px;y:0px;width:97px;height:47px;font-size:19px;max-lines:1;font-weight:700;color <- root.level-gold>=root.quota?#8bffce:#ffeac1;
+                vertical-alignment:center;text <- ""+root.level-gold+" / "+root.available;}
+        }
+        Rectangle {visible <- root.play;x:908px;y:24px;width:254px;height:61px;border-radius:11px;background:#08182adb;
+            Text {x:14px;y:10px;height:26px;width:226px;vertical-alignment:center;
+                text <- @tr("chapter",part:root.chapter+1,place:root.heading);
+                font-size:16px;font-weight:700;color:#fff5dc;max-lines:1;overflow <- elide;}
+            Rectangle {x:16px;y:44px;height:4px;width:220px;border-radius:2px;background:#426176;
+                Rectangle {height:4px;width <- root.progress*220px;border-radius:2px;background:#ffcd77;}}
+        }
+        suspend := ActionKey {visible <- root.play&&!root.stacked;x:1172px;y:24px;span:83px;depth:61px;
+            label <- @tr("pause");hotkey:"P";use=>{root.command("pause");}}
+        if root.play && root.enemy-health>0:Rectangle{x:486px;y:24px;width:407px;height:61px;background:#10111de8;border-radius:10px;
+            Text {x:15px;y:9px;width:375px;height:25px;vertical-alignment:center;color:#ffdbb4;font-weight:700;
+                font-size:16px;text <- @tr("sentinel");}
+            Rectangle {x:15px;y:41px;width:376px;height:8px;background:#3e2e37;border-radius:4px;
+                Rectangle {height:8px;width <- root.enemy-health/18.0*376px;background:#fb6445;border-radius:4px;}}
+        }
+        if root.play && (root.near-gate||root.checked-in):Rectangle{
+            x:411px;y:113px;width:458px;height:39px;border-radius:18px;background:#071c2deb;
+            Text {width:100%;height:100%;font-size:16px;font-weight:700;color:#fff1b4;vertical-alignment:center;horizontal-alignment:center;
+                text <- root.checked-in?@tr("saved"):root.enemy-health>0?@tr("defeat"):root.unlocked?@tr("open"):@tr("need",n:root.quota - root.level-gold);}
+        }
+        west := ActionKey {x:28px;y:640px;span:67px;depth:54px;visible <- root.play&&!root.stacked;immediate:true;
+            label:"◀";use=>{keys.focus();}}
+        east := ActionKey {x:102px;y:640px;span:67px;depth:54px;visible <- root.play&&!root.stacked;immediate:true;
+            label:"▶";use=>{keys.focus();}}
+        change-gear := ActionKey {x:184px;y:644px;span:101px;visible <- root.play&&!root.stacked;hotkey:"E";label <- @tr("gear");
+            selected <- root.jade;use=>{root.command("outfit");}}
+        restore := ActionKey {x:292px;y:644px;span:112px;visible <- root.play&&!root.stacked;hotkey:"R";label <- @tr("reset");
+            use=>{root.command("reset");}}
+        if root.play&&!root.stacked:Rectangle {x:416px;y:633px;width:450px;height:69px;background:#071727a5;border-radius:10px;
+            Text {width:100%;y:8px;height:26px;horizontal-alignment:center;font-size:16px;color:#fff0c9;font-weight:700;
+                text <- root.advice;}
+            Text {width:100%;y:36px;height:22px;horizontal-alignment:center;font-size:13px;font-weight:500;color:#bce0e6;
+                text <- @tr("stats",score:root.points,seconds:Math.floor(root.elapsed));}
+        }
+        slash := ActionKey {x:883px;y:644px;span:84px;visible <- root.play&&!root.stacked;hotkey:"J";label <- @tr("slash");immediate:true;
+            use=>{root.command("attack");}}
+        quick := ActionKey {x:974px;y:644px;span:86px;visible <- root.play&&!root.stacked;hotkey:"K";label <- @tr("dash");immediate:true;
+            usable <- root.dash>=1.0;use=>{root.command("rush");}}
+        cast := ActionKey {x:1067px;y:644px;span:84px;visible <- root.play&&!root.stacked;hotkey:"L";label <- @tr("wave");immediate:true;
+            usable <- root.mana>=0.45;selected <- root.mana>=0.45;use=>{root.command("wave");}}
+        leap := ActionKey {x:1158px;y:638px;span:96px;depth:57px;visible <- root.play&&!root.stacked;hotkey:"W";immediate:true;
+            label <- @tr("jump");use=>{root.command("jump");}}
+        Rectangle {visible <- root.play&&!root.stacked;x:978px;y:693px;width <- root.dash*78px;height:3px;background:#95ffde;}
+        if root.play && root.diagnostic:Rectangle {x:27px;y:116px;width:427px;height:189px;background:#06101af0;border-radius:10px;
+            Text {x:15px;y:11px;width:395px;height:24px;font-size:15px;font-weight:700;color:#ffe3a2;
+                text <- @tr("fx-clock",n:root.serial,backend:root.backend,t:root.committed);}
+            Text {x:15px;y:37px;width:395px;height:22px;font-size:14px;font-weight:500;color:#81ffe1;
+                text <- @tr("fx-slots",n:root.fx-count,t:root.readback,events:root.feedback);}
+            Text {x:15px;y:61px;width:397px;height:22px;font-size:14px;font-weight:500;color:#81ffe1;
+                text <- @tr("fx-delivery",a:root.sent,b:root.received,c:root.skipped);}
+            Text {x:15px;y:87px;width:397px;height:21px;font-size:13px;font-weight:500;color:#c8dcf6;
+                text <- @tr("fx-art",a:root.draws,b:root.batches,c:root.joints);}
+            Text {x:15px;y:110px;width:397px;height:21px;font-size:13px;font-weight:500;color:#c8dcf6;
+                text <- @tr("fx-water",a:root.breaks,b:root.signal-count,c:root.water);}
+            fx-prev := ActionKey{x:15px;y:137px;span:118px;depth:40px;label <- @tr("fx-prev");use=>{root.command("meter-back");}}
+            fx-freeze := ActionKey{x:141px;y:137px;span:143px;depth:40px;selected <- root.pinned;
+                label <- root.pinned?@tr("fx-live"):@tr("fx-hold");
+                use=>{root.command(root.pinned?"meter-live":"meter-hold");}}
+            fx-next := ActionKey{x:292px;y:137px;span:119px;depth:40px;label <- @tr("fx-next");use=>{root.command("meter-forward");}}
+        }
+        Rectangle {visible <- root.intro&&!root.stacked;width:875px;height:720px;background:@linear-gradient(90deg,#041728f4 0%,#092338d0 40%,#0b233500 100%);}
+        if root.intro&&!root.stacked:Rectangle {width:1280px;height:720px;background:#00000000;
+            Compass {x:69px;y:82px;}
+            Text {x:138px;y:86px;width:367px;height:44px;vertical-alignment:center;
+                text:"T I D E L I G H T     /     0 1";font-size:16px;font-weight:700;color:#f4cc85;}
+            Text {x:67px;y:161px;width:605px;height:112px;font-size:81px;font-weight:800;color:#07162ac0;text <- @tr("title");}
+            Text {x:65px;y:157px;width:605px;height:112px;font-size:81px;font-weight:800;color:#fff5db;text <- @tr("title");}
+            Rectangle {x:72px;y:286px;width:60px;height:3px;background:#ffcf7b;}
+            Text {x:72px;y:310px;width:447px;height:76px;font-size:20px;font-weight:500;color:#dcf4f2;
+                wrap:word-wrap;text <- @tr("story");}
+            depart := Primary {x:72px;y:397px;label <- @tr("start");use=>{root.command("accept");}}
+            watch := ActionKey {x:72px;y:463px;span:133px;depth:42px;label <- @tr("demo");use=>{root.command("guide");}}
+            costume := ActionKey {x:214px;y:463px;span:138px;depth:42px;hotkey:"E";label <- @tr("gear");selected <- root.jade;use=>{root.command("outfit");}}
+            Text {x:73px;y:543px;width:478px;height:65px;font-size:15px;font-weight:500;wrap:word-wrap;color:#c1dee6;text <- @tr("bindings");}
+            Text {x:73px;y:648px;width:538px;height:23px;color:#87c5c2;font-size:13px;font-weight:700;text:"X R A C K     /     2 D    +    V F X";}
+        }
+        if !root.intro && !root.play:Rectangle {width:1280px;height:720px;background:#051423ba;
+            Rectangle {x:338px;y:110px;width:604px;height:489px;border-radius:20px;background:#081e30f4;
+                border-width:1px;border-color:#d2ac6b;
+                Compass{x:277px;y:33px;}
+                Text {y:99px;width:100%;height:65px;font-size:41px;font-weight:700;color:#fff0c9;horizontal-alignment:center;
+                    text <- root.outcome;}
+                Text {x:35px;y:169px;width:534px;height:42px;font-size:18px;color:#bae5e4;horizontal-alignment:center;wrap:word-wrap;
+                    text <- root.summary;}
+                Text {y:234px;width:100%;height:24px;font-size:15px;font-weight:700;color:#ffcc79;horizontal-alignment:center;
+                    text <- @tr("totals",gold:root.lifetime-gold,seals:root.medals,score:root.points);}
+                resume := Primary{x:161px;y:289px;label <- root.cta;
+                    use=>{root.command("accept");}}
+                retry-level := ActionKey{x:161px;y:356px;span:134px;label <- @tr("restart-level");use=>{root.command("chapter");}}
+                back-home := ActionKey{x:307px;y:356px;span:134px;label <- @tr("menu");use=>{root.command("menu");}}
+                Text {y:431px;width:100%;height:32px;horizontal-alignment:center;vertical-alignment:center;
+                    text <- @tr("bindings");font-size:13px;color:#a6c3d8;max-lines:1;overflow <- elide;}
+            }
+        }
+        mute := ActionKey {visible <- !root.play&&!root.stacked;x:991px;y:25px;span:116px;hotkey:"M";selected <- !root.sound-off;
+            label <- root.sound-off?@tr("muted"):@tr("audio");use=>{root.command("quiet");}}
+        bounce-light := ActionKey{visible <- !root.play&&!root.stacked;x:1117px;y:25px;span:137px;hotkey:"G";selected <- root.gi;
+            label <- @tr("indirect");use=>{root.command("gi");}}
+        if root.error-text!="":Rectangle {x:12px;y:610px;width:1256px;height:90px;border-radius:10px;background:#4e1627;
+            Text{x:14px;y:9px;width:1220px;height:68px;wrap:word-wrap;color:#ffdf99;text <- root.error-text;}}
+    }
+    // A tall phone keeps the full horizontal field of view. The controls
+    // below it use logical screen pixels and keep their own touch contacts.
+    Rectangle {
+        visible <- root.stacked;
+        x <- (root.content-width - root.deck-width)/2;
+        y <- root.scene-y - 66px;
+        width <- root.deck-width;height:56px;background:#00000000;
+        Compass {x:0px;y:1px;}
+        Text {x:65px;y:0px;width <- root.deck-width - 157px;height:30px;
+            text <- @tr("title");color:#fff1d3;font-size:22px;font-weight:700;vertical-alignment:center;}
+        Text {x:65px;y:29px;width <- root.deck-width - 154px;height:19px;color:#72d9c8;font-size:12px;font-weight:500;
+            text <- @tr("chapter",part:root.chapter+1,place:root.heading);max-lines:1;overflow <- elide;}
+        palm-audio := ActionKey {x <- root.deck-width - 83px;y:2px;span:83px;depth:46px;
+            label <- root.sound-off?@tr("muted"):@tr("audio");selected <- !root.sound-off;
+            use=>{root.command("quiet");}}
+    }
+    deck := Rectangle {
+        visible <- root.stacked;
+        x <- (root.content-width - root.deck-width)/2;
+        y <- root.scene-y + 720px*fit.zoom + 17px;
+        width <- root.deck-width;height:284px;background:#00000000;
+        private property <length> cell <- (root.deck-width - 24px)/4;
+        private property <length> half <- (root.deck-width - 8px)/2;
+        Text {width <- root.deck-width;height:32px;vertical-alignment:center;
+            text <- root.play?root.advice:root.intro?@tr("promise"):root.outcome;
+            color:#ffda93;font-size <- root.play?15px:21px;font-weight:700;max-lines:1;overflow <- elide;}
+        Text {y:38px;width:100%;height:50px;wrap:word-wrap;color:#cee4eb;font-size:14px;font-weight:500;
+            text <- root.play?@tr("stats",score:root.points,seconds:Math.floor(root.elapsed)):
+                root.intro?@tr("story"):root.summary;}
+        Rectangle {visible <- root.play;y:72px;width:100%;height:5px;background:#254055;border-radius:3px;
+            Rectangle {width <- root.progress*root.deck-width;height:5px;background:#efbf72;border-radius:3px;}}
+        Rectangle {visible <- root.play;y:95px;width:100%;height:188px;background:#00000000;
+            palm-west := ActionKey {span <- deck.cell;depth:63px;label:"◀";immediate:true;use=>{keys.focus();}}
+            palm-east := ActionKey {x <- deck.cell + 8px;span <- deck.cell;depth:63px;label:"▶";immediate:true;use=>{keys.focus();}}
+            palm-cut := ActionKey {x <- (deck.cell + 8px)*2;span <- deck.cell;depth:63px;
+                label <- @tr("slash");immediate:true;use=>{root.command("attack");}}
+            palm-leap := ActionKey {x <- (deck.cell + 8px)*3;span <- deck.cell;depth:63px;selected:true;
+                label <- @tr("jump");immediate:true;use=>{root.command("jump");}}
+            palm-drop := ActionKey {y:71px;span <- deck.cell;depth:58px;label <- @tr("drop");immediate:true;use=>{keys.focus();}}
+            palm-suit := ActionKey {x <- deck.cell + 8px;y:71px;span <- deck.cell;depth:58px;
+                label <- @tr("gear");selected <- root.jade;use=>{root.command("outfit");}}
+            palm-bolt := ActionKey {x <- (deck.cell + 8px)*2;y:71px;span <- deck.cell;depth:58px;usable <- root.mana>=0.45;
+                label <- @tr("wave");immediate:true;use=>{root.command("wave");}}
+            palm-dash := ActionKey {x <- (deck.cell + 8px)*3;y:71px;span <- deck.cell;depth:58px;usable <- root.dash>=1.0;
+                label <- @tr("dash");immediate:true;use=>{root.command("rush");}}
+            Rectangle {x <- (deck.cell + 8px)*3;y:124px;height:3px;width <- root.dash*deck.cell;background:#8ef7d1;}
+            palm-restore := ActionKey {y:139px;span <- deck.half;label <- @tr("reset");use=>{root.command("reset");}}
+            palm-rest := ActionKey {x <- deck.half + 8px;y:139px;span <- deck.half;label <- @tr("pause");use=>{root.command("pause");}}
+        }
+        Rectangle {visible <- !root.play;y:91px;width:100%;height:184px;background:#00000000;
+            palm-start := Primary {x <- (root.deck-width - 280px)/2;
+                label <- root.intro?@tr("start"):root.cta;use=>{root.command("accept");}}
+            palm-watch := ActionKey {visible <- root.intro;y:68px;span <- deck.half;depth:52px;
+                label <- @tr("demo");use=>{root.command("guide");}}
+            palm-change := ActionKey {visible <- root.intro;x <- deck.half + 8px;y:68px;span <- deck.half;depth:52px;
+                label <- @tr("gear");selected <- root.jade;use=>{root.command("outfit");}}
+            palm-retry := ActionKey {visible <- !root.intro;y:68px;span <- deck.half;depth:52px;
+                label <- @tr("restart-level");use=>{root.command("chapter");}}
+            palm-menu := ActionKey {visible <- !root.intro;x <- deck.half + 8px;y:68px;span <- deck.half;depth:52px;
+                label <- @tr("menu");use=>{root.command("menu");}}
+            palm-light := ActionKey {y:132px;span <- root.deck-width;depth:48px;label <- @tr("indirect");selected <- root.gi;
+                use=>{root.command("gi");}}
+        }
+    }
+}

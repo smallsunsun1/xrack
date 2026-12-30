@@ -4,6 +4,7 @@ import { ModelStudy, ReviewItem, ReviewOption, BenchRow } from "rows.xr";
 import { BlendGraphCard, BoneOverlay, AssetDocument, FxNode } from "panels.xr";
 
 export component Workbench inherits Rectangle {
+    in property <bool> preview-rays;
     in property <int> dock-mode;
     in property <bool> narrow;
     private property <length> panel-w <- root.narrow ? 780px : 1050px;
@@ -154,6 +155,9 @@ export component Workbench inherits Rectangle {
         Text {x:559px;y:86px;width:469px;horizontal-alignment:right;color:#99bce4;font-size:12px;text <- root.data.stats;}
         Rectangle {visible <- root.mode!=3;x:286px;y:124px;width:450px;height:300px;background:#121821;border-radius:6px;
             stage := SceneView3D {particle-emitters <- root.data.emitters;particle-time <- root.seconds;x:2px;y:2px;width:446px;height:296px;visible <- root.mode!=3 && root.mode>0 && !root.code; camera:"stage-eye";scene-background:#0e151f;multisampling:true;ambient-intensity:0.53;
+                // FK and IK compare a dragged pose with its saved keys. Lighting
+                // must be stable across repeated draws of this frozen sample.
+                ray-tracing <- root.preview-rays && !root.posing;
                 stage-eye := Camera3D {position <- Point3D.new(Math.sin(root.yaw)*5,1.9,Math.cos(root.yaw)*5);look-at-point:Point3D.new(0,0,0);
                     orthographic-height <- root.mode==6 ? Math.max(3.6,root.collider-scale*1.6) : 3.5;}
                 Light3D {kind:"directional";orientation:Quaternion3D.from-euler(Vector3D.new(-38,-35,0));intensity <- root.light;}

@@ -1621,12 +1621,13 @@ export component ParticleEmitter2D inherits Rectangle {
     private property <ParticleBirth2D> missing;
     private property <float> time: 0;
     private property <ParticleChange> empty-change;
-    private property <int> limit <- Math.clamp(root.capacity, 0, 512);
-    private property <float> emission-rate <- root.emitting && root.limit > 0
+    out property <int> effective-capacity <- Math.clamp(root.capacity, 0, 16384);
+    out property <bool> capacity-clamped <- root.effective-capacity != root.capacity;
+    private property <float> emission-rate <- root.emitting && root.effective-capacity > 0
         && root.valid-effect(root.origin, root.continuous-style) && Math.is-finite(root.rate)
-        ? Math.clamp(root.rate, 0, 4096) : 0;
+        ? Math.clamp(root.rate, 0, 65536) : 0;
     out property <int> particle-count <- Model.count(root.particles);
-    private property <bool> distance-active <- root.emitting && root.limit > 0
+    private property <bool> distance-active <- root.emitting && root.effective-capacity > 0
         && root.distance-step > 0px && Math.is-finite(root.distance-step / 1px)
         && root.valid-effect(root.origin,root.continuous-style);
     out property <bool> active <- root.particle-count > 0 || root.emission-rate > 0 || root.distance-active;
@@ -1657,7 +1658,7 @@ export component ParticleEmitter2D inherits Rectangle {
 
     public function emit-window(at: point2d, style: ParticleStyle2D, count: int, rate: float, tail: float) {
         root.update(ParticleWindow { at: at, style: style, count: count, rate: rate, tail: tail,
-            seed: root.seed, limit: root.limit }, 0, false);
+            seed: root.seed, limit: root.effective-capacity }, 0, false);
     }
 
     public function burst(at: point2d, style: ParticleStyle2D) {
@@ -1674,7 +1675,7 @@ export component ParticleEmitter2D inherits Rectangle {
             && Math.is-finite(at.y / 1px) {
             let before = root.particle-count;
             let window = ParticleWindow { at: at, style: root.continuous-style, count: 0,
-                rate: root.emitting ? root.rate : 0, tail: 0, seed: root.seed, limit: root.limit };
+                rate: root.emitting ? root.rate : 0, tail: 0, seed: root.seed, limit: root.effective-capacity };
             if root.emitting {
                 root.publish(Native.trace-particles(
                     ParticleCommand { advance: true, seconds: seconds, window: window },
@@ -1695,7 +1696,7 @@ export component ParticleEmitter2D inherits Rectangle {
         } else if seconds > 0 && Math.is-finite(root.time + seconds) && root.active {
             let before = root.particle-count;
             root.update(ParticleWindow { at: root.origin, style: root.continuous-style, count: 0,
-                rate: root.emission-rate, tail: 0, seed: root.seed, limit: root.limit }, seconds, true);
+                rate: root.emission-rate, tail: 0, seed: root.seed, limit: root.effective-capacity }, seconds, true);
             if before > 0 && !root.active { root.drained.emit(); }
         }
     }

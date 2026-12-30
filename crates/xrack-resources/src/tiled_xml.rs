@@ -4,8 +4,8 @@ use roxmltree::{Document, Node, ParsingOptions};
 use serde_json::{Map, Number, Value, json};
 use std::path::Path;
 
-const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
-const MAX_CELLS: usize = 4096;
+const MAX_FILE_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CELLS: usize = 4 * 1024 * 1024;
 
 pub fn normalize_tiled_xml(path: &Path) -> Result<String, String> {
     let bytes = xrack_assets::files::read_asset(path, "Tiled XML")?;
@@ -26,8 +26,18 @@ pub fn normalize_tiled_xml(path: &Path) -> Result<String, String> {
         map(root)?
     } else if root.has_tag_name("tileset") {
         tileset(root)?
+    } else if root.has_tag_name("template") {
+        let mut result = Fields::new();
+        if let Some(set) = children(root, "tileset").next() {
+            result.insert("tileset".into(), Value::Object(tileset(set)?));
+        }
+        let o = children(root, "object")
+            .next()
+            .ok_or("Missing Tiled template object")?;
+        result.insert("object".into(), Value::Object(marker(o)?));
+        result
     } else {
-        return Err("Expected a Tiled <map> or <tileset> document".into());
+        return Err("Expected a Tiled map, tileset or template".into());
     };
     Ok(Value::Object(data).to_string())
 }
@@ -94,18 +104,34 @@ fn attach_properties(node: Node<'_, '_>, data: &mut Fields) -> Result<(), String
     let mut properties = Vec::new();
     for group in children(node, "properties") {
         for property in children(group, "property") {
-            let Some(name @ ("xr_role" | "xr_plane" | "xr_mode" | "xr_collision" | "tag")) =
-                property.attribute("name")
-            else {
+            let Some(name) = property.attribute("name") else {
                 continue;
             };
-            if property.attribute("type").unwrap_or("string") != "string" {
+            let kind = property.attribute("type").unwrap_or("string");
+            if matches!(
+                name,
+                "xr_role" | "xr_plane" | "xr_mode" | "xr_collision" | "tag"
+            ) && kind != "string"
+            {
                 return Err(format!("Tiled property {name:?} must be a string"));
             }
-            let value = property
+            let text = property
                 .attribute("value")
                 .map_or_else(|| text(property), str::to_owned);
-            properties.push(json!({ "name": name, "value": value }));
+            let error = || format!("Invalid {kind} property {name}");
+            let value = match kind {
+                "float" => Number::from_f64(text.parse().map_err(|_| error())?)
+                    .map(Value::Number)
+                    .ok_or_else(error)?,
+                "int" | "object" => json!(text.parse::<i64>().map_err(|_| error())?),
+                "bool" => match text.as_str() {
+                    "true" | "1" => json!(true),
+                    "false" | "0" => json!(false),
+                    _ => return Err(error()),
+                },
+                _ => Value::String(text),
+            };
+            properties.push(json!({"name":name,"type":kind,"value":value}));
         }
     }
     if !properties.is_empty() {
@@ -117,8 +143,14 @@ fn attach_properties(node: Node<'_, '_>, data: &mut Fields) -> Result<(), String
 fn map(root: Node<'_, '_>) -> Result<Fields, String> {
     let mut data = fields(
         root,
-        &["orientation"],
-        &["width", "height", "tilewidth", "tileheight"],
+        &["orientation", "staggeraxis", "staggerindex", "renderorder"],
+        &[
+            "width",
+            "height",
+            "tilewidth",
+            "tileheight",
+            "hexsidelength",
+        ],
         &[],
         &["infinite"],
     )?;
@@ -142,7 +174,7 @@ fn map(root: Node<'_, '_>) -> Result<Fields, String> {
 fn tileset(node: Node<'_, '_>) -> Result<Fields, String> {
     let mut data = fields(
         node,
-        &["source"],
+        &["source", "name", "objectalignment"],
         &[
             "firstgid",
             "tilewidth",
@@ -174,13 +206,22 @@ fn tileset(node: Node<'_, '_>) -> Result<Fields, String> {
     for tile in children(node, "tile") {
         let mut entry = fields(tile, &[], &["id"], &[], &[])?;
         attach_properties(tile, &mut entry)?;
-        if children(tile, "animation")
-            .any(|animation| children(animation, "frame").next().is_some())
-        {
-            // The stage importer only needs to know which source tiles are animated.
-            entry.insert("animation".into(), json!([{}]));
+        if let Some(animation) = children(tile, "animation").next() {
+            let frames = children(animation, "frame")
+                .map(|f| fields(f, &[], &["duration", "tileid"], &[], &[]))
+                .collect::<Result<Vec<_>, _>>()?;
+            entry.insert("animation".into(), json!(frames));
         }
-        if entry.contains_key("animation") || entry.contains_key("properties") {
+        if let Some(objects) = children(tile, "objectgroup").next() {
+            entry.insert("objectgroup".into(), Value::Object(layer(objects)?));
+        }
+        if let Some(image) = children(tile, "image")
+            .next()
+            .and_then(|n| n.attribute("source"))
+        {
+            entry.insert("image".into(), json!(image));
+        }
+        if entry.len() > 1 {
             tiles.push(Value::Object(entry));
         }
     }
@@ -191,11 +232,14 @@ fn tileset(node: Node<'_, '_>) -> Result<Fields, String> {
 }
 
 fn layer(node: Node<'_, '_>) -> Result<Fields, String> {
+    if node.ancestors().take(65).count() > 64 {
+        return Err("Too many nested Tiled layers".into());
+    }
     let tag = node.tag_name().name();
     let mut data = fields(
         node,
         &["tintcolor", "mode"],
-        &["width", "height", "x", "y"],
+        &["id", "width", "height", "x", "y"],
         &["offsetx", "offsety", "opacity", "parallaxx", "parallaxy"],
         &["visible"],
     )?;
@@ -203,7 +247,19 @@ fn layer(node: Node<'_, '_>) -> Result<Fields, String> {
     data.insert("type".into(), json!(kind));
     data.insert("name".into(), json!(node.attribute("name").unwrap_or("")));
     attach_properties(node, &mut data)?;
-    if tag == "objectgroup" {
+    if tag == "group" {
+        let items = node
+            .children()
+            .filter(|v| {
+                matches!(
+                    v.tag_name().name(),
+                    "group" | "tilelayer" | "objectgroup" | "layer" | "imagelayer"
+                )
+            })
+            .map(layer)
+            .collect::<Result<Vec<_>, _>>()?;
+        data.insert("layers".into(), json!(items));
+    } else if tag == "objectgroup" {
         let objects = children(node, "object")
             .map(|object| marker(object).map(Value::Object))
             .collect::<Result<Vec<_>, _>>()?;
@@ -215,9 +271,16 @@ fn layer(node: Node<'_, '_>) -> Result<Fields, String> {
             return Err("Tiled tile layer has more than one <data> element".into());
         }
         if children(source, "chunk").next().is_some() {
-            data.insert("chunks".into(), json!(true));
+            data.extend(fields(source, &["encoding", "compression"], &[], &[], &[])?);
+            let mut chunks = Vec::new();
+            for c in children(source, "chunk") {
+                let mut chunk = fields(c, &[], &["x", "y", "width", "height"], &[], &[])?;
+                chunk.extend(layer_data(source, c)?);
+                chunks.push(chunk);
+            }
+            data.insert("chunks".into(), json!(chunks));
         } else {
-            data.extend(layer_data(source)?);
+            data.extend(layer_data(source, source)?);
         }
     }
     Ok(data)
@@ -229,35 +292,52 @@ fn marker(node: Node<'_, '_>) -> Result<Fields, String> {
         &["name", "class", "type", "template"],
         &["id", "gid"],
         &["x", "y", "width", "height", "rotation"],
-        &[],
+        &["visible"],
     )?;
-    data.insert(
-        "point".into(),
-        json!(children(node, "point").next().is_some()),
-    );
+    if children(node, "point").next().is_some() {
+        data.insert("point".into(), json!(true));
+    }
     for shape in ["ellipse", "polygon", "polyline", "text"] {
-        if children(node, shape).next().is_some() {
-            data.insert(shape.into(), json!(true));
+        if let Some(child) = children(node, shape).next() {
+            if shape == "text" {
+                let mut style = Fields::new();
+                for a in child.attributes() {
+                    style.insert(a.name().to_owned(), json!(a.value()));
+                }
+                style.insert("text".into(), json!(text(child)));
+                data.insert("text".into(), Value::Object(style));
+                continue;
+            }
+            if let Some(raw) = child.attribute("points") {
+                let mut points = Vec::new();
+                for part in raw.split_whitespace() {
+                    let (x, y) = part.split_once(',').ok_or("Bad polygon coordinate")?;
+                    points.push(json!({"x":x.parse::<f32>().map_err(|_|"Invalid Tiled X coordinate")?,"y":y.parse::<f32>().map_err(|_|"Invalid Tiled Y coordinate")?}));
+                }
+                data.insert(shape.into(), json!(points));
+            } else {
+                data.insert(shape.into(), json!(true));
+            }
         }
     }
     attach_properties(node, &mut data)?;
     Ok(data)
 }
 
-fn layer_data(node: Node<'_, '_>) -> Result<Fields, String> {
+fn layer_data(node: Node<'_, '_>, payload: Node<'_, '_>) -> Result<Fields, String> {
     let mut data = Fields::new();
     let value = match node.attribute("encoding") {
         Some("base64") => {
             data = fields(node, &["encoding", "compression"], &[], &[], &[])?;
-            Value::String(text(node))
+            Value::String(text(payload))
         }
         Some("csv") if node.attribute("compression").is_none() => {
-            let source = text(node);
+            let source = text(payload);
             let source = source.trim();
             gids(source.strip_suffix(',').unwrap_or(source).split(','))?
         }
         None if node.attribute("compression").is_none() => {
-            gids(children(node, "tile").map(|tile| tile.attribute("gid").unwrap_or("0")))?
+            gids(children(payload, "tile").map(|tile| tile.attribute("gid").unwrap_or("0")))?
         }
         _ => return Err("Use XML tiles, CSV, or base64 for Tiled layer data".into()),
     };
@@ -269,7 +349,7 @@ fn gids<'a>(values: impl Iterator<Item = &'a str>) -> Result<Value, String> {
     let mut result = Vec::new();
     for value in values {
         if result.len() == MAX_CELLS {
-            return Err("Tiled tile layers support at most 4096 cells".into());
+            return Err("Tiled tile layer exceeds the 4M cell import limit".into());
         }
         let id = value
             .trim()

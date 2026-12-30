@@ -1,0 +1,80 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+load("//bazel:game_bundle.bzl", "xr_game_bundle")
+load("//bazel:xrack.bzl", "xr_ui_library")
+
+package(default_visibility = ["//visibility:public"])
+
+_CONTROLS = [
+    "//crates/xrack:ui/effects.xr",
+    "//crates/xrack:ui/game_viewport2d.xr",
+]
+
+_LOCALES = glob(["i18n/*"])
+
+xr_ui_library(
+    name = "reef_ui",
+    src = "reef.xr",
+    assets = _LOCALES,
+    component = "Breakwater",
+    sources = _CONTROLS,
+)
+
+_ART = glob(["content/*"])
+
+_ENV = {"XRACK_REEF_ROOT": "$(rlocationpath content/island.xrworld)"}
+
+_DEPS = [
+    ":reef_ui",
+    "//crates/xrack:xrack_player",
+    "//crates/xrack-platform-winit:xrack_platform_winit",
+    "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+    "//crates/xrack-runtime:xrack_runtime",
+    "@crates//:clap",
+    "@crates//:pollster",
+    "@crates//:wgpu",
+    "@rules_rust//rust/runfiles",
+]
+
+rust_binary(
+    name = "breakwater",
+    srcs = glob(["*.rs"], exclude = ["tests.rs"]),
+    crate_root = "main.rs",
+    data = _ART,
+    edition = "2024",
+    rustc_env = _ENV,
+    deps = _DEPS,
+)
+
+rust_test(
+    name = "breakwater_test",
+    size = "small",
+    srcs = glob(["*.rs"]),
+    crate_root = "main.rs",
+    data = _ART + _CONTROLS + _LOCALES + ["reef.xr"],
+    edition = "2024",
+    rustc_env = _ENV,
+    deps = _DEPS + [
+        "//crates/xrack-compiler:xrack_compiler",
+        "//crates/xrack-interpreter:xrack_interpreter",
+        "//crates/xrack-testing:xrack_testing",
+    ],
+)
+
+filegroup(
+    name = "reef_content",
+    srcs = _ART,
+)
+
+xr_game_bundle(
+    name = "windows_release",
+    recipe = "release.json",
+    mapped = {
+        ":breakwater": "Breakwater.exe",
+        ":reef_content": "reef-content/",
+    },
+    content_defined = True,
+    parallel_compression = True,
+    compression_level = 3,
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:windows", "@platforms//cpu:x86_64"],
+)

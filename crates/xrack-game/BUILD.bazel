@@ -2,6 +2,30 @@ load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 
 exports_files(["src/studio/plugin_api.rs"], visibility = ["//crates/xrack-game-editor:__pkg__"])
 
+_GAME_DEPS = [
+    "//crates/xrack-ecs:xrack_ecs",
+    "//crates/xrack-runtime:xrack_runtime",
+    "@crates//:serde",
+    "@crates//:serde_json",
+    "@crates//:sha2",
+    "@crates//:tokio",
+] + select({
+    "@platforms//cpu:wasm32": [],
+    "//conditions:default": ["@crates//:tokio-rustls"],
+})
+
+# A shipped player never exchanges editor frames or loads Studio plugins.
+rust_library(
+    name = "xrack_game_runtime",
+    srcs = glob(["src/**/*.rs"], exclude = ["src/studio/**/*.rs"]),
+    crate_root = "src/lib.rs",
+    crate_name = "xrack_game",
+    edition = "2024",
+    version = "0.16.0",
+    visibility = ["//visibility:public"],
+    deps = _GAME_DEPS,
+)
+
 rust_library(
     name = "xrack_game",
     srcs = glob(["src/**/*.rs"]),
@@ -10,16 +34,7 @@ rust_library(
     edition = "2024",
     version = "0.16.0",
     visibility = ["//visibility:public"],
-    deps = [
-        "//crates/xrack-ecs:xrack_ecs",
-        "//crates/xrack-runtime:xrack_runtime",
-        "@crates//:serde",
-        "@crates//:serde_json",
-        "@crates//:tokio",
-    ] + select({
-        "@platforms//cpu:wasm32": [],
-        "//conditions:default": ["@crates//:sha2", "@crates//:tokio-rustls"],
-    }),
+    deps = _GAME_DEPS,
 )
 
 rust_test(

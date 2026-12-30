@@ -82,6 +82,49 @@ impl SceneObject {
         })
     }
 
+    /// World-space surface triangles in material order. Bake all posed
+    /// vertex attributes before cutting an object into independent pieces.
+    pub fn surface_triangles(
+        &self,
+    ) -> impl Iterator<Item = ([MeshVertex; 3], Option<&crate::scene3d::MeshMaterial>)> + '_ {
+        let linear = self.world_linear();
+        let normal = linear.try_inverse().map(|v| v.transpose());
+        self.mesh
+            .triangle_sections()
+            .flat_map(move |(range, material)| {
+                let deformation = self.vertex_deformation();
+                range.step_by(3).map(move |vertex| {
+                    let mut triangle =
+                        deformation.deform::<true>(vertex, *self.mesh.triangle_at(vertex));
+                    for point in &mut triangle {
+                        point.position =
+                            (self.transform.origin + linear * Vector3::from(point.position)).into();
+                        if let Some(matrix) = normal {
+                            let v = matrix * Vector3::from(point.normal);
+                            if let Some(n) = v.try_normalize(1e-9) {
+                                point.normal = n.into();
+                            }
+                        }
+                    }
+                    if self.is_reflected() {
+                        triangle.swap(1, 2);
+                    }
+                    (triangle, material)
+                })
+            })
+    }
+    /// Solid collision geometry in world coordinates, deformed by the
+    /// same skin, morph and instance transform as picking.
+    pub fn collision_triangles(&self) -> impl Iterator<Item = [[f32; 3]; 3]> + '_ {
+        self.posed_triangles().take(if self.collision_enabled() {
+            usize::MAX
+        } else {
+            0
+        })
+    }
+    pub fn collision_enabled(&self) -> bool {
+        self.collidable && !self.trigger
+    }
     pub(crate) fn posed_triangles(&self) -> impl Iterator<Item = [[f32; 3]; 3]> + '_ {
         let deformation = self.vertex_deformation();
         self.mesh

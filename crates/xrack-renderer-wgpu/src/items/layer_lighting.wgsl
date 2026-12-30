@@ -12,24 +12,12 @@ struct EffectUniforms {
     use_emission: bool,
     green_up: bool,
     sun: vec3<f32>, sun_color: vec4<f32>, sun_intensity: f32, shadow_radius: f32,
-    grid_origin: vec2<f32>, grid_pitch: vec2<f32>, grid_size: vec2<f32>, grid_lamps: i32,
+    grid_origin: vec2<f32>, grid_pitch: vec2<f32>, grid_size: vec2<f32>,
     edge_count: i32,
-    edge0_a: vec2<f32>, edge0_b: vec2<f32>,
-    edge1_a: vec2<f32>, edge1_b: vec2<f32>,
-    edge2_a: vec2<f32>, edge2_b: vec2<f32>,
-    edge3_a: vec2<f32>, edge3_b: vec2<f32>,
-    edge4_a: vec2<f32>, edge4_b: vec2<f32>,
-    edge5_a: vec2<f32>, edge5_b: vec2<f32>,
-    edge6_a: vec2<f32>, edge6_b: vec2<f32>,
-    edge7_a: vec2<f32>, edge7_b: vec2<f32>,
-    pose0: vec3<f32>, limits0: vec3<f32>, cone0: vec3<f32>, tint0: vec4<f32>, mask0: f32, region0: vec3<f32>,
-    pose1: vec3<f32>, limits1: vec3<f32>, cone1: vec3<f32>, tint1: vec4<f32>, mask1: f32, region1: vec3<f32>,
-    pose2: vec3<f32>, limits2: vec3<f32>, cone2: vec3<f32>, tint2: vec4<f32>, mask2: f32, region2: vec3<f32>,
-    pose3: vec3<f32>, limits3: vec3<f32>, cone3: vec3<f32>, tint3: vec4<f32>, mask3: f32, region3: vec3<f32>,
-    pose4: vec3<f32>, limits4: vec3<f32>, cone4: vec3<f32>, tint4: vec4<f32>, mask4: f32, region4: vec3<f32>,
-    pose5: vec3<f32>, limits5: vec3<f32>, cone5: vec3<f32>, tint5: vec4<f32>, mask5: f32, region5: vec3<f32>,
-    pose6: vec3<f32>, limits6: vec3<f32>, cone6: vec3<f32>, tint6: vec4<f32>, mask6: f32, region6: vec3<f32>,
-    pose7: vec3<f32>, limits7: vec3<f32>, cone7: vec3<f32>, tint7: vec4<f32>, mask7: f32, region7: vec3<f32>,
+}
+
+fn light_row(i:u32)->vec4f {
+    return textureLoad(xrack_light_table,vec2i(vec2u(i%256u,i/256u)),0);
 }
 
 fn linear_rgb(c: vec3f) -> vec3f {
@@ -93,10 +81,9 @@ struct ShadowGrid {
     origin: vec2f,
     pitch: vec2f,
     size: vec2f,
-    lamps: u32,
+    edge_start: u32,
     pixel: f32,
     count: u32,
-    edges: array<vec4f,8>,
 }
 
 // Occupancy, not a screen-space mask. Sampling a cell center also
@@ -166,7 +153,7 @@ fn cross2(a:vec2f,b:vec2f)->f32 {
 fn trace_edges(light:vec2f,point:vec2f,grid:ShadowGrid)->f32 {
     let ray=point-light;
     for(var i=0u;i<grid.count;i++) {
-        let edge=grid.edges[i];
+        let edge=light_row(grid.edge_start+i);
         let side=edge.zw-edge.xy;
         let start=edge.xy-light;
         let determinant=cross2(ray,side);
@@ -211,7 +198,7 @@ fn evaluate(s: Surface, light: vec3f, limits: vec3f, cone: vec3f,
         }
     }
     var alpha=1.;
-    if (grid.lamps & (1u << (slot - 4u))) != 0u {
+    if slot==12u && visibility>0. {
         alpha=grid_visibility(grid,light.xy,s.xy,penumbra.z);
     } else if visibility > 0.0 {
         var mask_uv = uv;
@@ -260,40 +247,20 @@ fn shade(uv: vec2f, frame: vec4f) -> vec4f {
     if cfg.sun_intensity > 0.0 {
         result += incident(surface,cfg.sun,cfg.sun_color,cfg.sun_color.a * cfg.sun_intensity);
     }
-    let grid = ShadowGrid(cfg.grid_origin,cfg.grid_pitch,cfg.grid_size,u32(cfg.grid_lamps),1.0 / frame.z,
-        u32(clamp(cfg.edge_count,0,8)),array<vec4f,8>(
-        vec4f(cfg.edge0_a,cfg.edge0_b),
-        vec4f(cfg.edge1_a,cfg.edge1_b),
-        vec4f(cfg.edge2_a,cfg.edge2_b),
-        vec4f(cfg.edge3_a,cfg.edge3_b),
-        vec4f(cfg.edge4_a,cfg.edge4_b),
-        vec4f(cfg.edge5_a,cfg.edge5_b),
-        vec4f(cfg.edge6_a,cfg.edge6_b),
-        vec4f(cfg.edge7_a,cfg.edge7_b)));
+    let header=vec4u(light_row(0u));
+    let grid = ShadowGrid(cfg.grid_origin,cfg.grid_pitch,cfg.grid_size,header.w,1.0 / frame.z,u32(cfg.edge_count));
     let penumbra = vec3f(cfg.shadow_radius * frame.z / frame.xy, cfg.shadow_radius);
-    if cfg.lamp_count > 0 {
-        result += evaluate(surface, cfg.pose0, cfg.limits0, cfg.cone0, cfg.tint0, cfg.mask0, cfg.region0, 4u, uv, penumbra, grid);
-    }
-    if cfg.lamp_count > 1 {
-        result += evaluate(surface, cfg.pose1, cfg.limits1, cfg.cone1, cfg.tint1, cfg.mask1, cfg.region1, 5u, uv, penumbra, grid);
-    }
-    if cfg.lamp_count > 2 {
-        result += evaluate(surface, cfg.pose2, cfg.limits2, cfg.cone2, cfg.tint2, cfg.mask2, cfg.region2, 6u, uv, penumbra, grid);
-    }
-    if cfg.lamp_count > 3 {
-        result += evaluate(surface, cfg.pose3, cfg.limits3, cfg.cone3, cfg.tint3, cfg.mask3, cfg.region3, 7u, uv, penumbra, grid);
-    }
-    if cfg.lamp_count > 4 {
-        result += evaluate(surface, cfg.pose4, cfg.limits4, cfg.cone4, cfg.tint4, cfg.mask4, cfg.region4, 8u, uv, penumbra, grid);
-    }
-    if cfg.lamp_count > 5 {
-        result += evaluate(surface, cfg.pose5, cfg.limits5, cfg.cone5, cfg.tint5, cfg.mask5, cfg.region5, 9u, uv, penumbra, grid);
-    }
-    if cfg.lamp_count > 6 {
-        result += evaluate(surface, cfg.pose6, cfg.limits6, cfg.cone6, cfg.tint6, cfg.mask6, cfg.region6, 10u, uv, penumbra, grid);
-    }
-    if cfg.lamp_count > 7 {
-        result += evaluate(surface, cfg.pose7, cfg.limits7, cfg.cone7, cfg.tint7, cfg.mask7, cfg.region7, 11u, uv, penumbra, grid);
+    let cell=min(vec2u(uv*vec2f(header.xy)),header.xy-vec2u(1));
+    let span=vec2u(light_row(1u+cell.y*header.x+cell.x).xy);
+    for(var n=0u;n<span.y;n++){
+        var id=n;
+        if span.x!=0u{id=u32(light_row(span.x+n/4u)[n%4u]);}
+        if id>=u32(cfg.lamp_count){continue;}
+        let first=header.z+5u*id;
+        let pose=light_row(first);
+        let limits=light_row(first+1u);
+        result+=evaluate(surface,pose.xyz,limits.xyz,light_row(first+2u).xyz,light_row(first+3u),
+            pose.w,light_row(first+4u).xyz,u32(limits.w),uv,penumbra,grid);
     }
     return vec4f(display_rgb(result * cfg.exposure),albedo.a);
 }

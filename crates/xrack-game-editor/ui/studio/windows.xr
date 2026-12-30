@@ -88,6 +88,7 @@ export component PinnedAsset inherits Window {
 }
 
 export component AssetWindow inherits Window {
+    in property <bool> preview-rays;
     title <- (@tr("xrack-asset-editor") + "   ")+root.data.title;
     width:1090px;height:703px;background:#111721;
     in property <int> mode;
@@ -109,6 +110,7 @@ export component AssetWindow inherits Window {
     Rectangle {width:1090px;height:703px;background:#111721;
         transform <- Transform2D.compose(Transform2D.scale(root.fit,root.fit),Transform2D.translation((root.content-width - 1090px*root.fit)/2,(root.content-height - 703px*root.fit)/2));
         asset-editor := Workbench {w:1090px;h:703px;dock-mode:3;
+            preview-rays <- root.preview-rays;
             bones <- root.bones;documents <- root.documents;yaw <-> root.yaw;mode <- root.mode;data <- root.data;rows <- root.rows;links <- root.links;
             status <- root.status;failed <- root.failed;isolated <- root.isolated;
             query <-> root.query;edit-text <-> root.edit-text;seconds <-> root.seconds;

@@ -1593,6 +1593,7 @@ rust_test(
 )
 
 _EFFECTS_2D_SOURCES = _GAME2D_SOURCES + [
+    "//crates/xrack:ui/effects.xr",
     "//crates/xrack:ui/game_viewport2d.xr",
     "//crates/xrack:ui/animation_action.xr",
     "//crates/xrack:ui/canvas.xr",

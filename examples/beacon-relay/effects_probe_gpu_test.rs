@@ -57,6 +57,15 @@ fn sprite_lighting_uses_linear_color_independent_masks_and_straight_alpha() -> T
         Ok(image.rgba.to_vec())
     };
     let base = frame(0, -1.)?;
+    let ninth = frame(28, -1.)?;
+    let fence = frame(29, -1.)?;
+    let shared_mask = frame(30, -1.)?;
+    assert_eq!(at(&ninth, 128, 48), at(&base, 128, 48));
+    assert!(at(&ninth, 128, 48)[0] > 80);
+    assert_eq!(at(&fence, 128, 48), [0; 3]);
+    assert_eq!(at(&fence, 64, 48), at(&base, 64, 48));
+    assert_eq!(at(&shared_mask, 128, 48), [0; 3]);
+    assert!(at(&shared_mask, 64, 48)[0] > at(&base, 64, 48)[0]);
     let shadow = frame(1, -1.)?;
     let beam = frame(2, -1.)?;
     let normal = frame(3, -1.)?;

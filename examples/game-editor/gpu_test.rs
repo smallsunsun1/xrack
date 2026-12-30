@@ -1371,6 +1371,8 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
         .ok_or("no tip")?
         .node;
     view.invoke_send("wb-bone".into(), tip as f64, 0., 0., 0.);
+    let prior_quality = view.get_preview_quality();
+    view.set_preview_quality(4);
     view.invoke_send("wb-rig-mode".into(), 2., 0., 0., 0.);
     view.set_work_seconds(0.25);
     let before = xrack_assets::decode_png(scene.render(&mut renderer)?)?;
@@ -1391,6 +1393,10 @@ fn workbench_renders_real_assets_curves_links_and_preview_colliders()
     assert!(!view.get_failed(), "{}", view.get_notice());
     let baked = scene.render(&mut renderer)?.to_vec();
     assert_eq!(changed(&preview, &xrack_assets::decode_png(&baked)?), 0);
+    let again = xrack_assets::decode_png(scene.render(&mut renderer)?)?;
+    assert_eq!(changed(&preview, &again), 0);
+    assert_eq!(view.get_preview_quality(), 4);
+    view.set_preview_quality(prior_quality);
     frames.push(("rig", baked));
     view.invoke_action("wb-control-foot".into());
     let right = view
@@ -2240,7 +2246,9 @@ fn capture_remote_sessions(
         .enable_all()
         .build()?;
     let local = tokio::task::LocalSet::new();
-    let (client, _connection) = local.block_on(&rt, async {
+    // The local futures own complete Studio sessions across await points.
+    // Keep them pinned on the heap while the renderer remains on this thread.
+    let players = Box::pin(async {
         let server = studio::PlayServer::bind(dir, "127.0.0.1:0".parse()?, None).await?;
         let addr = server.address()?;
         let task = tokio::task::spawn_local(server.run());
@@ -2270,10 +2278,11 @@ fn capture_remote_sessions(
         );
         task.abort();
         Ok::<_, Box<dyn std::error::Error>>((client, scope))
-    })?;
+    });
+    let (client, _connection) = local.block_on(&rt, players)?;
     let mut remote = PreviewScene::new(Box::new(client));
     frames.push(("remote-play", remote.render(renderer)?.to_vec()));
-    let (review, _owner) = local.block_on(&rt, async {
+    let merge_review = Box::pin(async {
         let folder = dir.join("collaboration");
         projects::create(&folder, "empty")?;
         let mut host =
@@ -2308,7 +2317,8 @@ fn capture_remote_sessions(
         second.invoke_action("resolve-local".into());
         server.abort();
         Ok::<_, Box<dyn std::error::Error>>((second, scope))
-    })?;
+    });
+    let (review, _owner) = local.block_on(&rt, merge_review)?;
     let mut merge = PreviewScene::new(Box::new(review));
     frames.push(("merge", merge.render(renderer)?.to_vec()));
 

@@ -308,6 +308,7 @@ def xrack_test_suites():
             "//examples/beacon-relay:shared_runtime_test",
             "//examples/beacon-relay:planner_parity_test",
             "//examples/beacon-relay:effects_probe_test",
+            "//examples/beacon-relay/reef:breakwater_test",
             "//examples/beacon-relay:game_presentation_test",
             "//examples/beacon-relay:game_recording_test",
             "//examples/beacon-relay:game_stages_test",
@@ -323,6 +324,7 @@ def xrack_test_suites():
             "//examples/relay-outpost:game_perception_test",
             "//examples/relay-outpost:game_physics_test",
             "//examples/relay-outpost:game_racing_test",
+            "//examples/tidelight:tidelight_test",
         ],
     )
     native.test_suite(
@@ -355,6 +357,7 @@ def xrack_test_suites():
             "//tests/mobile:embedded_parity_test",
             "//crates/xrack-renderer-wgpu:texture_budget_test",
             "//crates/xrack-renderer-wgpu:xrs_gpu_test",
+            "//crates/xrack:effects_gpu_test",
             "//examples/agent-workbench:workbench_render_test",
             "//examples/beacon-relay:camera_2d_test",
             "//examples/beacon-relay:cargo_lift_test",
@@ -403,6 +406,7 @@ def xrack_test_suites():
             "//examples/relay-outpost:switchline_gpu_test",
             "//examples/relay-outpost:vector_stride_gpu_test",
             "//examples/switchyard:navigation_render_test",
+            "//examples/tidelight:tidelight_gpu_test",
             "//benchmarks:ui_text_benchmark",
         ],
     )
@@ -477,6 +481,7 @@ def xrack_test_suites():
             "//crates/xrack-testing:lifecycle_test",
             "//tools/example_assets:pack_test",
             "//crates/xrack-game:secure_test",
+            "//crates/xrack-game-editor:atelier_test",
             "//crates/xrack-game-editor:cargo_desk_test",
             "//crates/xrack-game-editor:editor_test",
             "//crates/xrack-game-editor:player_parity_test",

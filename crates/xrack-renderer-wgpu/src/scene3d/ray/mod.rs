@@ -101,6 +101,17 @@ pub(super) fn automatic_lighting(node: &xrack_runtime::Node) -> bool {
         && settings().flags & PATH == 0
 }
 
+// World batches supply color and depth without motion for every receiver.
+// Feedback can invalidate an otherwise static retained view. That redraw
+// must not move the sample pattern or blend a stale world into the scene.
+fn retained_world_sample(node: &xrack_runtime::Node, has_world: bool, flags: u32) -> bool {
+    has_world
+        && flags & PATH == 0
+        && node.boolean("cache-rendering", false)
+        && !node.boolean("ray-tracing", false)
+        && !node.boolean("temporal-aa", false)
+        && !matches!(node.int("progressive-aa"), Some(2 | 4 | 8))
+}
 fn auto_query(info: &w::AdapterInfo) -> bool {
     info.vendor == 0x10de
         && info.device_type == w::DeviceType::DiscreteGpu
@@ -1104,6 +1115,10 @@ impl Trace {
             self.scene.changed || lighting_changed || (flags & PATH != 0 && h.clip != clip);
         // Live textures and native material overrides can invalidate
         // secondary rays while leaving the mesh and light counts unchanged.
+        let single_sample = retained_world_sample(node, material_inputs.world, flags)
+            && motion.is_none()
+            && !cfg.indirect
+            && !cfg.stabilize;
         let inputs_changed = self.material_inputs != material_inputs;
         self.material_inputs = material_inputs;
         let cut = inputs_changed
@@ -1130,8 +1145,8 @@ impl Trace {
         let reset = flags != h.flags || cut || light_history == LightHistory::Cut;
         // Keep sampling new paths and supplying motion to RR when a moving
         // beam only invalidates the short-lived indirect cache.
-        let temporal = cfg.temporal && light_history != LightHistory::Refresh;
-        if reset || (moving && !short_history) {
+        let temporal = cfg.temporal && !single_sample && light_history != LightHistory::Refresh;
+        if single_sample || reset || (moving && !short_history) {
             h.frame = 0;
         }
         h.geometry = geometry;
@@ -1453,7 +1468,11 @@ impl Trace {
             && cfg.denoise
             && temporal
             && h.refinement.next(node, moving || reset);
-        h.frame = h.frame.wrapping_add(1);
+        h.frame = if single_sample {
+            0
+        } else {
+            h.frame.wrapping_add(1)
+        };
         h.clip = clip;
         h.clip_offset = clip_offset;
         stats.ray_query_frames += u64::from(query);
@@ -1478,6 +1497,23 @@ mod tests {
         assert!(population_cut(800, 1200));
         assert!(!population_cut(800, 801));
         assert!(!population_cut(0, 0));
+    }
+    #[test]
+    fn only_implicit_hybrid_world_redraws_use_the_same_sample() {
+        let mut node = Node::new("SceneView3D", None);
+        let flags = SHADOW | GI | AO;
+        assert!(!retained_world_sample(&node, true, flags));
+        node.set_property("cache-rendering", Value::Bool(true));
+        assert!(retained_world_sample(&node, true, flags));
+        assert!(!retained_world_sample(&node, false, flags));
+        assert!(!retained_world_sample(&node, true, PATH));
+        for name in ["temporal-aa", "ray-tracing"] {
+            node.set_property(name, Value::Bool(true));
+            assert!(!retained_world_sample(&node, true, flags));
+            node.set_property(name, Value::Bool(false));
+        }
+        node.set_property("progressive-aa", Value::Int(4));
+        assert!(!retained_world_sample(&node, true, flags));
     }
     #[test]
     fn scene_only_uses_the_authored_view_flag_without_changing_device_policy() {

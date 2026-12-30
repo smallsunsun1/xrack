@@ -59,28 +59,17 @@ export global Lights2D {
     }
 }
 
+struct LayerMask { key:string }
+struct LayerLamp {
+    pose:vector3d, limits:vector3d, cone:vector3d, tint:color, mask:float,
+    region:vector3d, slot:int,
+}
 struct LayerLightParameters {
-    origin: point2d, ambient: color, surface: vector3d, emission-gain: float, exposure: float,
-    lamp-count: int, use-normal: bool, use-orm: bool, use-emission: bool, green-up: bool,
-    sun: vector3d, sun-color: color, sun-intensity: float, shadow-radius: float,
-    grid-origin: point2d, grid-pitch: vector2d, grid-size: vector2d, grid-lamps: int,
-    edge-count: int,
-    edge0-a: point2d, edge0-b: point2d,
-    edge1-a: point2d, edge1-b: point2d,
-    edge2-a: point2d, edge2-b: point2d,
-    edge3-a: point2d, edge3-b: point2d,
-    edge4-a: point2d, edge4-b: point2d,
-    edge5-a: point2d, edge5-b: point2d,
-    edge6-a: point2d, edge6-b: point2d,
-    edge7-a: point2d, edge7-b: point2d,
-    pose0: vector3d, limits0: vector3d, cone0: vector3d, tint0: color, mask0: float, region0: vector3d,
-    pose1: vector3d, limits1: vector3d, cone1: vector3d, tint1: color, mask1: float, region1: vector3d,
-    pose2: vector3d, limits2: vector3d, cone2: vector3d, tint2: color, mask2: float, region2: vector3d,
-    pose3: vector3d, limits3: vector3d, cone3: vector3d, tint3: color, mask3: float, region3: vector3d,
-    pose4: vector3d, limits4: vector3d, cone4: vector3d, tint4: color, mask4: float, region4: vector3d,
-    pose5: vector3d, limits5: vector3d, cone5: vector3d, tint5: color, mask5: float, region5: vector3d,
-    pose6: vector3d, limits6: vector3d, cone6: vector3d, tint6: color, mask6: float, region6: vector3d,
-    pose7: vector3d, limits7: vector3d, cone7: vector3d, tint7: color, mask7: float, region7: vector3d,
+    origin:point2d, ambient:color, surface:vector3d, emission-gain:float, exposure:float,
+    lamp-count:int, use-normal:bool, use-orm:bool, use-emission:bool, green-up:bool,
+    sun:vector3d, sun-color:color, sun-intensity:float, shadow-radius:float,
+    grid-origin:point2d, grid-pitch:vector2d, grid-size:vector2d,
+    edge-count:int, edges:[ShadowEdge2D], lamps:[LayerLamp],
 }
 
 // One material pass per layer. Canvas, scene and other named GPU textures
@@ -93,7 +82,7 @@ export component LitLayer2D inherits CustomRender {
     in property <point2d> origin;
     in property <color> ambient: #404759;
     // Direction towards the sun in layer coordinates (+Y down, +Z towards
-    // the viewer). This light is independent of the eight positional slots.
+    // the viewer). This light is independent of the positional light list.
     in property <vector3d> sun-direction: Vector3D.new(0,-1,1);
     in property <color> sun-color: #ffffff;
     in property <float> sun-intensity: 0;
@@ -111,11 +100,11 @@ export component LitLayer2D inherits CustomRender {
     in property <ShadowGrid2D> shadow-grid;
     in property <[ShadowEdge2D]> shadow-edges;
     out property <int> edge-count <- Model.count(root.shadow-edges);
-    private property <ShadowEdge2D> missing-edge;
+    private property <[ShadowEdge2D]> no-edges;
     private property <bool> edges-valid <- root.check-edges();
 
     private pure function check-edges() -> bool {
-        if root.edge-count > 8 { return false; }
+        if root.edge-count > 65536 { return false; }
         for edge in root.shadow-edges {
             if edge.a == edge.b || !Math.is-finite(edge.a.x / 1px) || !Math.is-finite(edge.a.y / 1px)
                 || !Math.is-finite(edge.b.x / 1px) || !Math.is-finite(edge.b.y / 1px) { return false; }
@@ -123,10 +112,6 @@ export component LitLayer2D inherits CustomRender {
         true
     }
 
-    private pure function endpoint(index: int, last: bool) -> point2d {
-        let edge = root.edges-valid ? Model.at(root.shadow-edges,index,root.missing-edge) : root.missing-edge;
-        last ? edge.b : edge.a
-    }
     in property <[Light2D]> lights;
     private property <bool> grid-valid <- root.shadow-grid.texture == "" || (
         root.shadow-grid.columns > 0 && root.shadow-grid.columns <= 128
@@ -135,36 +120,48 @@ export component LitLayer2D inherits CustomRender {
         && Math.is-finite(root.shadow-grid.tile-size.x / 1px) && Math.is-finite(root.shadow-grid.tile-size.y / 1px)
         && Math.is-finite(root.shadow-grid.origin.x / 1px) && Math.is-finite(root.shadow-grid.origin.y / 1px));
 
-    private pure function grid-lamps() -> int {
-        if root.shadow-grid.texture == "" || !root.grid-valid { return 0; }
-        let mut bits = 0;
-        let mut bit = 1;
-        for light[i] in root.lights {
-            if i >= 8 { return bits; }
-            if light.visibility == root.shadow-grid.texture && light.shadow-strength > 0 {
-                bits += bit;
+    // Only unique image masks consume sampler slots. Grid users and
+    // edge shadows share a single input regardless of the number of lamps.
+    private pure function mask-list() -> [LayerMask] {
+        let mut names:[LayerMask]=[];
+        for light in root.lights {
+            let name=light.visibility;
+            if name!="" && name!=root.shadow-grid.texture && Model.index-of(names,"key",name)<0 {
+                Model.append(names,LayerMask{key:name});
+                if Model.count(names)>8 { return names; }
             }
-            bit += bit;
         }
-        bits
+        names
     }
-    private property <int> selected-grid <- root.grid-lamps();
-
-    private pure function mask-name(light: Light2D) -> string {
-        light.visibility == root.shadow-grid.texture ? "" : light.visibility
+    private property <[LayerMask]> masks <- root.mask-list();
+    private pure function mask-name(index:int) -> string {
+        let mask=Model.at(root.masks,index,LayerMask { key:"" });
+        mask.key
     }
-    out property <int> light-count <- Math.min(Model.count(root.lights), 8);
-    out property <bool> overflow <- Model.count(root.lights) > root.light-count;
+    private property <bool> use-grid <- root.grid-valid && root.shadow-grid.texture!=""
+        && Model.index-of(root.lights,"visibility",root.shadow-grid.texture)>=0;
+    out property <int> light-count <- Math.min(Model.count(root.lights),16384);
+    out property <bool> overflow <- Model.count(root.lights)>root.light-count || root.edge-count>65536 || Model.count(root.masks)>8;
     out property <bool> valid <- root.check-inputs();
-    private property <Light2D> missing;
-    private property <Light2D> lamp0 <- root.checked(0);
-    private property <Light2D> lamp1 <- root.checked(1);
-    private property <Light2D> lamp2 <- root.checked(2);
-    private property <Light2D> lamp3 <- root.checked(3);
-    private property <Light2D> lamp4 <- root.checked(4);
-    private property <Light2D> lamp5 <- root.checked(5);
-    private property <Light2D> lamp6 <- root.checked(6);
-    private property <Light2D> lamp7 <- root.checked(7);
+    private property <LayerLamp> missing-lamp;
+    private pure function table() -> [LayerLamp] {
+        let mut entries:[LayerLamp]=[];
+        for light[i] in root.lights {
+            if i>=root.light-count { return entries; }
+            let grid=light.visibility!="" && light.visibility==root.shadow-grid.texture;
+            let mask=Model.index-of(root.masks,"key",light.visibility);
+            let usable=light.visibility=="" || (grid && root.grid-valid) || (!grid && mask>=0 && mask<8);
+            if root.check-light(light) && usable {
+                Model.append(entries,LayerLamp {
+                    pose:root.pose(light), limits:root.limits(light),cone:root.cone(light),tint:light.tint,
+                    mask:root.visibility-weight(light),region:root.region(light),slot:grid?12:(mask>=0?4+mask:0),
+                });
+            } else {
+                Model.append(entries,root.missing-lamp);
+            }
+        }
+        entries
+    }
 
     private pure function check-inputs() -> bool {
         if root.albedo-map == "" || root.overflow || !root.edges-valid || !root.sun-valid || !root.radius-valid || !root.grid-valid
@@ -215,20 +212,12 @@ export component LitLayer2D inherits CustomRender {
         Vector3D.new(light.mask-origin.x / 1px,light.mask-origin.y / 1px,light.mask-side / 1px)
     }
 
-    // A zero light or a missing texture keeps its slot. Invalid records
-    // disable their own light instead of contaminating the other lights.
-    private pure function checked(index: int) -> Light2D {
-        let light = Model.at(root.lights, index, root.missing);
-        root.check-light(light) && (root.grid-valid || root.shadow-grid.texture != light.visibility)
-            ? light : root.missing
-    }
-
     renderer: "xrack.lit-layer-2d";
     texture-inputs <- [
         root.albedo-map, root.normal-map, root.orm-map, root.emission-map,
-        root.mask-name(root.lamp0), root.mask-name(root.lamp1), root.mask-name(root.lamp2), root.mask-name(root.lamp3),
-        root.mask-name(root.lamp4), root.mask-name(root.lamp5), root.mask-name(root.lamp6), root.mask-name(root.lamp7),
-        root.selected-grid != 0 ? root.shadow-grid.texture : "",
+        root.mask-name(0),root.mask-name(1),root.mask-name(2),root.mask-name(3),
+        root.mask-name(4),root.mask-name(5),root.mask-name(6),root.mask-name(7),
+        root.use-grid ? root.shadow-grid.texture : "",
     ];
     shader-uniforms <- LayerLightParameters {
         origin: root.origin, ambient: root.ambient,
@@ -236,39 +225,16 @@ export component LitLayer2D inherits CustomRender {
             root.sun-direction.z / root.sun-length) : Vector3D.new(0,0,1),
         sun-color: root.sun-color, sun-intensity: root.sun-valid ? root.sun-intensity : 0,
         shadow-radius: root.radius-valid ? root.shadow-softness / 1px : 0,
-        grid-lamps: root.selected-grid,
-        edge-count: root.edges-valid ? root.edge-count : 0,
-        edge0-a: root.endpoint(0,false), edge0-b: root.endpoint(0,true),
-        edge1-a: root.endpoint(1,false), edge1-b: root.endpoint(1,true),
-        edge2-a: root.endpoint(2,false), edge2-b: root.endpoint(2,true),
-        edge3-a: root.endpoint(3,false), edge3-b: root.endpoint(3,true),
-        edge4-a: root.endpoint(4,false), edge4-b: root.endpoint(4,true),
-        edge5-a: root.endpoint(5,false), edge5-b: root.endpoint(5,true),
-        edge6-a: root.endpoint(6,false), edge6-b: root.endpoint(6,true),
-        edge7-a: root.endpoint(7,false), edge7-b: root.endpoint(7,true),
-        grid-origin: root.selected-grid != 0 ? root.shadow-grid.origin : Point2D.new(0px,0px),
-        grid-pitch: root.selected-grid != 0 ? root.shadow-grid.tile-size : Vector2D.new(1px,1px),
-        grid-size: root.selected-grid != 0
+        edge-count:root.edges-valid ? root.edge-count : 0,
+        edges:root.edges-valid ? root.shadow-edges : root.no-edges,
+        lamps:root.table(),
+        grid-origin: root.use-grid ? root.shadow-grid.origin : Point2D.new(0px,0px),
+        grid-pitch: root.use-grid ? root.shadow-grid.tile-size : Vector2D.new(1px,1px),
+        grid-size: root.use-grid
             ? Vector2D.new(root.shadow-grid.columns * 1px,root.shadow-grid.rows * 1px) : Vector2D.new(1px,1px),
         surface: Vector3D.new(Math.clamp(root.roughness, 0.0, 1.0), Math.clamp(root.metalness, 0.0, 1.0), Math.max(0.0, root.normal-strength)),
         exposure: Math.max(root.exposure, 0.0), emission-gain: Math.max(root.emission-strength, 0.0),
         lamp-count: root.light-count, use-normal: root.normal-map != "", use-orm: root.orm-map != "",
         use-emission: root.emission-map != "", green-up: root.normal-green-up,
-        pose0: root.pose(root.lamp0), limits0: root.limits(root.lamp0), cone0: root.cone(root.lamp0),
-        tint0: root.lamp0.tint, mask0: root.visibility-weight(root.lamp0), region0: root.region(root.lamp0),
-        pose1: root.pose(root.lamp1), limits1: root.limits(root.lamp1), cone1: root.cone(root.lamp1),
-        tint1: root.lamp1.tint, mask1: root.visibility-weight(root.lamp1), region1: root.region(root.lamp1),
-        pose2: root.pose(root.lamp2), limits2: root.limits(root.lamp2), cone2: root.cone(root.lamp2),
-        tint2: root.lamp2.tint, mask2: root.visibility-weight(root.lamp2), region2: root.region(root.lamp2),
-        pose3: root.pose(root.lamp3), limits3: root.limits(root.lamp3), cone3: root.cone(root.lamp3),
-        tint3: root.lamp3.tint, mask3: root.visibility-weight(root.lamp3), region3: root.region(root.lamp3),
-        pose4: root.pose(root.lamp4), limits4: root.limits(root.lamp4), cone4: root.cone(root.lamp4),
-        tint4: root.lamp4.tint, mask4: root.visibility-weight(root.lamp4), region4: root.region(root.lamp4),
-        pose5: root.pose(root.lamp5), limits5: root.limits(root.lamp5), cone5: root.cone(root.lamp5),
-        tint5: root.lamp5.tint, mask5: root.visibility-weight(root.lamp5), region5: root.region(root.lamp5),
-        pose6: root.pose(root.lamp6), limits6: root.limits(root.lamp6), cone6: root.cone(root.lamp6),
-        tint6: root.lamp6.tint, mask6: root.visibility-weight(root.lamp6), region6: root.region(root.lamp6),
-        pose7: root.pose(root.lamp7), limits7: root.limits(root.lamp7), cone7: root.cone(root.lamp7),
-        tint7: root.lamp7.tint, mask7: root.visibility-weight(root.lamp7), region7: root.region(root.lamp7),
     };
 }

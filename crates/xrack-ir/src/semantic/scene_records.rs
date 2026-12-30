@@ -919,6 +919,31 @@ pub(super) fn validate_shader_uniform_record(
         return fail(span, format!("{property} requires a struct record"));
     };
     for uniform in &layout.fields {
+        if property == "xrack.lit-layer-2d" && matches!(uniform.name.as_str(), "lamps" | "edges") {
+            let schema: &[(&str, Type)] = if uniform.name == "lamps" {
+                &[
+                    ("pose", Type::Vector3D),
+                    ("limits", Type::Vector3D),
+                    ("cone", Type::Vector3D),
+                    ("tint", Type::Color),
+                    ("mask", Type::Float),
+                    ("region", Type::Vector3D),
+                    ("slot", Type::Int),
+                ]
+            } else {
+                &[("a", Type::Point2D), ("b", Type::Point2D)]
+            };
+            validate_scene_record_list_type(&uniform.ty, span, scope, &uniform.name, schema, &[])?;
+            if let Type::RecordList(name) = &uniform.ty
+                && scope
+                    .records
+                    .get(name.as_ref())
+                    .is_none_or(|row| !row.variants.is_empty() || row.fields.len() != schema.len())
+            {
+                return fail(span, "Invalid light table row");
+            }
+            continue;
+        }
         if !builtins::SHADER_UNIFORM_TYPES.contains(&uniform.ty) {
             return fail(
                 span,

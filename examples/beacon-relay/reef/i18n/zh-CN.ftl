@@ -1,0 +1,17 @@
+title = 潮汐花园
+tag = 防波堤    /    01
+mission = 收集 { $total } 颗水晶，前往东面的水门。
+crystal = 水晶
+ready = 已集齐水晶，游向右侧的金色水门。
+help = 点击目标或按 WASD 移动。按空格冲刺，撞开木箱。
+time = 用时
+seconds = { $value } 秒
+surge = 冲刺
+outfit = 换装
+restart = 重来
+success = 水门已开启
+again = 再玩一次
+guide = 潟湖
+relight = 间接光
+complete = 已通关   ·   收集 { $score } 颗水晶   ·   用时 { $elapsed } 秒
+replay-help = 按 R 键或点击“再玩一次”重新挑战。

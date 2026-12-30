@@ -287,9 +287,12 @@ impl Default for EmbeddedAppearance {
 /// The host chooses when to redraw and forwards input in logical pixels.
 /// The view and its component stay on the owner's UI thread.
 pub struct EmbeddedView {
-    scene: PreviewScene,
+    // Retained layout, media and GPU state are large. Keep both allocations
+    // stable as the view moves through async mounts, workers and foreign
+    // handles. Passing them inline can overflow Wasm's linear stack in debug.
+    scene: Box<PreviewScene>,
     system_appearance: xrack_runtime::SystemAppearanceContext,
-    renderer: Renderer,
+    renderer: Box<Renderer>,
     pixels: [u32; 2],
     scale: f32,
     editor: Option<(Target, EmbeddedKeyboard, bool)>,
@@ -319,9 +322,9 @@ impl EmbeddedView {
         let system_appearance = xrack_runtime::SystemAppearanceContext::default();
         component.set_system_appearance_context(system_appearance.clone());
         let mut view = Self {
-            scene: PreviewScene::new(Box::new(component)),
+            scene: Box::new(PreviewScene::new(Box::new(component))),
             system_appearance,
-            renderer,
+            renderer: Box::new(renderer),
             pixels,
             scale,
             editor: None,

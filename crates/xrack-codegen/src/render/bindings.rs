@@ -632,8 +632,41 @@ impl<'a> Generator<'a> {
             .records
             .get(record.as_ref())
             .ok_or("unknown shader uniform record")?;
-        let uniforms = project_shader_uniform_record(&record, fields, &value);
-        Ok(quote!(::xrack_runtime::Value::Record(#uniforms)))
+        if !fields.iter().any(|f| matches!(f.ty, Type::RecordList(_))) {
+            let uniforms = project_shader_uniform_record(&record, fields, &value);
+            return Ok(quote!(::xrack_runtime::Value::Record(#uniforms)));
+        }
+        // Material tables use flat typed rows. Project row values with the
+        // same scalar conversions used for a standalone uniform record.
+        let mut members = Vec::new();
+        for field in fields {
+            let name = &field.name;
+            let key = ident(name);
+            let projected = if let Type::RecordList(row) = &field.ty {
+                let schema = self
+                    .records
+                    .get(row.as_ref())
+                    .ok_or("Unknown shader table record")?;
+                let row_name = row.as_ref();
+                let fields = project_shader_uniform_record(row_name, schema, &quote!(__source_row));
+                quote!(::xrack_runtime::Value::RecordList(::xrack_runtime::RecordList::new(
+                    #row_name, __source.#key.inspect_rows(0,::core::primitive::usize::MAX,|row|{
+                       let __source_row=row.clone();
+                       #fields
+                   }).1
+                )))
+            } else {
+                quote!(::xrack_runtime::Value::from(__source.#key))
+            };
+            members.push(quote!((::std::string::String::from(#name),#projected)));
+        }
+        let record_name = record.as_ref();
+        Ok(quote!({
+            let __source=#value;
+            ::xrack_runtime::Value::Record(::xrack_runtime::RecordValue::new(
+                #record_name,::std::collections::BTreeMap::from([#(#members),*])
+            ))
+        }))
     }
 
     fn emit_render_models_value(

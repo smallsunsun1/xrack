@@ -8,7 +8,7 @@ function packagePath(mode) {
 }
 
 function createServer(site, encodedWasm) {
-    const mime = {json: "application/json", html: "text/html", js: "text/javascript", wasm: "application/wasm", xra: "application/octet-stream"};
+    const mime = {json: "application/json", html: "text/html", js: "text/javascript", wasm: "application/wasm", xra: "application/octet-stream", ttf: "font/ttf", png: "image/png", wav: "audio/wav"};
     return http.createServer(async (request, response) => {
         const path = request.url.split("?")[0];
         if (path === "/empty") {
@@ -23,7 +23,7 @@ function createServer(site, encodedWasm) {
         }
         const file = path === "/" ? "index.html" : path.slice(1);
         try {
-            if (!/^[a-z0-9_/-]+\.(html|js|wasm|json|xra)$/i.test(file)) throw Error("unknown asset");
+            if (!/^[a-z0-9_/-]+\.(html|js|wasm|json|xra|xratlas|xrworld|xrchunk|xrvfx|xrvfxlib|xrwater|png|wav|ttf)$/i.test(file)) throw Error("unknown asset");
             if (encodedWasm && file === "xrack_web_example_bg.wasm" &&
                 request.headers["accept-encoding"]?.split(/, */).includes("br")) {
                 response.writeHead(200, {"Content-Type": mime.wasm, "Content-Encoding":"br",
@@ -42,7 +42,7 @@ function createServer(site, encodedWasm) {
                 return;
             }
             const bytes = await readFile(join(site, file));
-            response.writeHead(200, {"Content-Type": mime[file.split(".").pop()]});
+            response.writeHead(200, {"Content-Type": mime[file.split(".").pop()] || mime.xra});
             response.end(bytes);
         } catch {
             response.writeHead(404).end();

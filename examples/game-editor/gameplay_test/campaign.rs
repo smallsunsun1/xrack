@@ -995,15 +995,14 @@ fn input_fingerprints_report_ambiguity_without_guessing_or_mutating() -> io::Res
     let report = studio::relocate_assets_with_usage(&root, &[], false, Some(GameProfile::new()?))?;
     assert!(report.scene_references.as_ref().unwrap()["beacon.obj"]["scene"] > 0);
     assert!(report.suggested.is_empty());
+    let missing = report.inputs.iter().find(|i| !i.existing).unwrap();
     assert_eq!(
-        report
-            .inputs
-            .iter()
-            .find(|i| !i.existing)
-            .unwrap()
+        missing
             .candidates
-            .len(),
-        2
+            .iter()
+            .map(|p| p.to_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["assets/another.obj", "assets/moved.obj"]
     );
     fs::write(&duplicate, b"no match")?;
     let report = studio::relocate_assets(&root, &[], false)?;

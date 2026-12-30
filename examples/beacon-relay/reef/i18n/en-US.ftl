@@ -1,0 +1,17 @@
+title = Breakwater
+tag = TIDAL GARDEN    /    01
+mission = Collect the crystals ({ $total }) and reach the eastern gate.
+crystal = Crystals
+ready = All crystals found. Swim to the golden gate on the right.
+help = Click a destination or steer with WASD. Surge through crates with Space.
+time = Time
+seconds = { $value } s
+surge = Surge
+outfit = Outfit
+restart = Restart
+success = Passage clear
+again = Play again
+guide = The lagoon
+relight = Bounce light
+complete = Crystals { $score }   ·   Time { $elapsed } s
+replay-help = Press R or select Play again to start a new run.

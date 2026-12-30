@@ -24,10 +24,8 @@ const MAX_OBJECTS: usize = 65536;
 fn bad(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
-/// Stable fingerprint for comparing content or decoded frame buffers.
-pub fn digest(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
-}
+pub use crate::asset_id::digest;
+use crate::asset_id::hex;
 /// Compute the same identity as digest without buffering a complete asset.
 pub fn digest_reader(mut input: impl Read) -> io::Result<String> {
     let mut state = Sha256::new();
@@ -39,18 +37,6 @@ pub fn digest_reader(mut input: impl Read) -> io::Result<String> {
         }
         state.update(&block[..count]);
     }
-}
-fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    bytes
-        .iter()
-        .flat_map(|&v| {
-            [
-                DIGITS[(v >> 4) as usize] as char,
-                DIGITS[(v & 15) as usize] as char,
-            ]
-        })
-        .collect()
 }
 fn valid_key(k: &str) -> bool {
     k.len() == 64

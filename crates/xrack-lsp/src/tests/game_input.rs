@@ -823,6 +823,7 @@ fn phase_sync_lighting_and_particle_tracks_complete_from_game_imports() {
             "game_viewport2d.xr",
             include_str!("../../../xrack/ui/game_viewport2d.xr"),
         ),
+        ("effects.xr", include_str!("../../../xrack/ui/effects.xr")),
         (
             "lighting2d.xr",
             include_str!("../../../xrack/ui/lighting2d.xr"),
@@ -859,6 +860,30 @@ fn phase_sync_lighting_and_particle_tracks_complete_from_game_imports() {
     let uri = workspace_file_uri(&root.join("lights.xr"));
     let workspace = completion::Workspace::new(&uri, std::iter::empty()).unwrap();
     for (source, label) in [
+        (
+            r#"import { ParticleEmitter2D } from "game2d.xr"; component App inherits Window { fx := ParticleEmitter2D {} property <int> size <- fx.effective-cap|; }"#,
+            "effective-capacity",
+        ),
+        (
+            r#"import { ParticleEmitter2D } from "game2d.xr"; component App inherits Window { fx := ParticleEmitter2D {} property <bool> clipped <- fx.capacity-cl|; }"#,
+            "capacity-clamped",
+        ),
+        (
+            r#"import { EffectClock } from "effects.xr"; component App inherits Window { EffectClock { steps-per-| } }"#,
+            "steps-per-frame",
+        ),
+        (
+            r#"import { EffectLayer2D as Fx } from "effects.xr"; component App inherits Window { Fx { sour| } }"#,
+            "source",
+        ),
+        (
+            r#"import { ArtLayer2D } from "effects.xr"; component App inherits Window { panel := ArtLayer2D {} property <point2d> p <- panel.unproj|; }"#,
+            "unproject",
+        ),
+        (
+            r#"import { ArtProjection2D } from "effects.xr"; component App inherits Window { property <vector2d> p <- ArtProjection2D.rot|; }"#,
+            "rotate",
+        ),
         (
             r#"import { GameViewport2D as Stage } from "game_viewport2d.xr"; component App inherits Window { Stage { pixel-pe| } }"#,
             "pixel-perfect",

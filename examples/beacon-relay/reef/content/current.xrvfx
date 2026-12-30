@@ -1,0 +1,374 @@
+{
+  "space": "Canvas",
+  "frequency": 60,
+  "seed": 531,
+  "event_capacity": 256,
+  "channels": [
+    "wake",
+    "break",
+    "pearl"
+  ],
+  "emitters": [
+    {
+      "name": "Ripple",
+      "rate": 0,
+      "capacity": 112,
+      "lifetime": 0.51,
+      "size": 3.7,
+      "color": [
+        0.24,
+        0.9,
+        1,
+        0.85
+      ],
+      "velocity": [
+        0.0,
+        -5,
+        0.0
+      ],
+      "spread": [
+        19,
+        16,
+        0.0
+      ],
+      "gravity": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "outputs": [
+        {
+          "Sprite": {
+            "sheet": null,
+            "additive": true
+          }
+        }
+      ],
+      "update": {
+        "nodes": [
+          {
+            "id": 1,
+            "kind": {
+              "Curve": [
+                {
+                  "time": 0,
+                  "value": [
+                    0.24,
+                    0.9,
+                    1,
+                    0.85
+                  ],
+                  "incoming": null,
+                  "outgoing": null,
+                  "hold": false
+                },
+                {
+                  "time": 0.5,
+                  "value": [
+                    0.24,
+                    0.9,
+                    1,
+                    0.612
+                  ],
+                  "incoming": null,
+                  "outgoing": null,
+                  "hold": false
+                },
+                {
+                  "time": 1,
+                  "value": [
+                    0.24,
+                    0.9,
+                    1,
+                    0.0
+                  ],
+                  "incoming": null,
+                  "outgoing": null,
+                  "hold": false
+                }
+              ]
+            },
+            "inputs": [
+              "Time"
+            ]
+          },
+          {
+            "id": 2,
+            "kind": {
+              "Store": "Color"
+            },
+            "inputs": [
+              {
+                "Socket": 1
+              }
+            ]
+          }
+        ],
+        "arguments": [],
+        "result": null
+      }
+    },
+    {
+      "name": "Splinter",
+      "rate": 0,
+      "capacity": 112,
+      "lifetime": 0.64,
+      "size": 4.0,
+      "color": [
+        1.46,
+        0.58,
+        0.11,
+        0.92
+      ],
+      "velocity": [
+        0.0,
+        -71,
+        0.0
+      ],
+      "spread": [
+        137,
+        115,
+        0.0
+      ],
+      "gravity": [
+        0.0,
+        213.0,
+        0.0
+      ],
+      "outputs": [
+        {
+          "Sprite": {
+            "sheet": null,
+            "additive": true
+          }
+        },
+        {
+          "Ribbon": {
+            "samples": 6,
+            "width": 1.68,
+            "taper": 1.0
+          }
+        },
+        {
+          "Light": {
+            "range": 15.0,
+            "intensity": 0.24
+          }
+        }
+      ],
+      "update": {
+        "nodes": [
+          {
+            "id": 1,
+            "kind": {
+              "Curve": [
+                {
+                  "time": 0,
+                  "value": [
+                    1.46,
+                    0.58,
+                    0.11,
+                    0.92
+                  ],
+                  "incoming": null,
+                  "outgoing": null,
+                  "hold": false
+                },
+                {
+                  "time": 0.5,
+                  "value": [
+                    1.46,
+                    0.58,
+                    0.11,
+                    0.6624
+                  ],
+                  "incoming": null,
+                  "outgoing": null,
+                  "hold": false
+                },
+                {
+                  "time": 1,
+                  "value": [
+                    1.46,
+                    0.58,
+                    0.11,
+                    0.0
+                  ],
+                  "incoming": null,
+                  "outgoing": null,
+                  "hold": false
+                }
+              ]
+            },
+            "inputs": [
+              "Time"
+            ]
+          },
+          {
+            "id": 2,
+            "kind": {
+              "Store": "Color"
+            },
+            "inputs": [
+              {
+                "Socket": 1
+              }
+            ]
+          }
+        ],
+        "arguments": [],
+        "result": null
+      }
+    },
+    {
+      "name": "Glimmer",
+      "rate": 0,
+      "capacity": 112,
+      "lifetime": 0.85,
+      "size": 5.0,
+      "color": [
+        0.32,
+        1.33,
+        1.2,
+        1.0
+      ],
+      "velocity": [
+        0.0,
+        -27,
+        0.0
+      ],
+      "spread": [
+        91,
+        99,
+        0.0
+      ],
+      "gravity": [
+        0.0,
+        71.0,
+        0.0
+      ],
+      "outputs": [
+        {
+          "Sprite": {
+            "sheet": null,
+            "additive": true
+          }
+        },
+        {
+          "Ribbon": {
+            "samples": 6,
+            "width": 2.1,
+            "taper": 1.0
+          }
+        },
+        {
+          "Light": {
+            "range": 15.0,
+            "intensity": 0.24
+          }
+        }
+      ],
+      "update": {
+        "nodes": [
+          {
+            "id": 1,
+            "kind": {
+              "Curve": [
+                {
+                  "time": 0,
+                  "value": [
+                    0.32,
+                    1.33,
+                    1.2,
+                    1.0
+                  ],
+                  "incoming": null,
+                  "outgoing": null,
+                  "hold": false
+                },
+                {
+                  "time": 0.5,
+                  "value": [
+                    0.32,
+                    1.33,
+                    1.2,
+                    0.72
+                  ],
+                  "incoming": null,
+                  "outgoing": null,
+                  "hold": false
+                },
+                {
+                  "time": 1,
+                  "value": [
+                    0.32,
+                    1.33,
+                    1.2,
+                    0.0
+                  ],
+                  "incoming": null,
+                  "outgoing": null,
+                  "hold": false
+                }
+              ]
+            },
+            "inputs": [
+              "Time"
+            ]
+          },
+          {
+            "id": 2,
+            "kind": {
+              "Store": "Color"
+            },
+            "inputs": [
+              {
+                "Socket": 1
+              }
+            ]
+          }
+        ],
+        "arguments": [],
+        "result": null
+      }
+    }
+  ],
+  "links": [
+    {
+      "source": null,
+      "signal": {
+        "Channel": "wake"
+      },
+      "target": "Ripple",
+      "count": 2,
+      "velocity": 0.0,
+      "normal_speed": 0.0,
+      "tint": false,
+      "inherit": []
+    },
+    {
+      "source": null,
+      "signal": {
+        "Channel": "break"
+      },
+      "target": "Splinter",
+      "count": 20,
+      "velocity": 0.0,
+      "normal_speed": 0.0,
+      "tint": false,
+      "inherit": []
+    },
+    {
+      "source": null,
+      "signal": {
+        "Channel": "pearl"
+      },
+      "target": "Glimmer",
+      "count": 24,
+      "velocity": 0.0,
+      "normal_speed": 0.0,
+      "tint": false,
+      "inherit": []
+    }
+  ]
+}

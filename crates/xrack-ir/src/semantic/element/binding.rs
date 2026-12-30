@@ -221,7 +221,13 @@ impl<'a> MemberContext<'a, '_> {
                 );
             }
             let value = expression(&b.value, scope, owner)?;
-            validate_shader_uniform_record(&value.ty, scope, value.span, &b.name)?;
+            let layer = kind == "CustomRender"
+                && named_binding(members, "renderer").is_some_and(|binding| {
+                    matches!(&binding.value.kind,
+                    ExprKind::Literal{value,ty:Type::String} if value==r#""xrack.lit-layer-2d""#)
+                });
+            let subject = if layer { "xrack.lit-layer-2d" } else { &b.name };
+            validate_shader_uniform_record(&value.ty, scope, value.span, subject)?;
             lowered.push(LoweredMember::Binding(ir::Binding {
                 initial: b.initial,
                 name: b.name.clone(),

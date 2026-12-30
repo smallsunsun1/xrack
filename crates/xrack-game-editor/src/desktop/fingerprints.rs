@@ -115,7 +115,15 @@ pub(super) fn suggest(root: &Path, original: &[u8], report: &mut AssetChanges) -
             if !ty.is_file() {
                 continue;
             }
-            let name = path.strip_prefix(root).map_err(io::Error::other)?;
+            // Directory scans yield native separators on Windows. Convert
+            // only this local path before validating portable manifest keys.
+            let relative = path.strip_prefix(root).map_err(io::Error::other)?;
+            let Some(relative) = relative.to_str() else {
+                continue;
+            };
+            #[cfg(windows)]
+            let relative = relative.replace(std::path::MAIN_SEPARATOR, "/");
+            let name = Path::new(&relative);
             if present.contains(name)
                 || !relocate::portable(name)
                 || name == Path::new("assets.json")

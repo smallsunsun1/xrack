@@ -295,14 +295,18 @@ export component EditorToolWindow inherits Window {
     show-resources := Tool {x:488px;y:12px;width:92px;title <- @tr("resource-tab");active <- root.tab==5;run=>{root.tab=5;}}
     Rectangle {visible <- root.tab==5;x:18px;y:74px;width:562px;height:434px;border-radius:7px;background:#192431;
         Text {x:18px;y:18px;font-size:15px;color:#bdece7;font-weight:650;text <- @tr("standalone-editors");}
-        Text {x:18px;y:51px;width:520px;height:50px;wrap:word-wrap;font-size:13px;color:#adbed2;text <- @tr("resource-hint");}
-        resource-new-material := Tool {x:18px;y:104px;width:124px;title <- @tr("resource-material");run=>{root.issue.emit("resource-create",1);}}
-        resource-new-animation := Tool {x:150px;y:104px;width:124px;title <- @tr("resource-anim");run=>{root.issue.emit("resource-create",2);}}
-        resource-new-particles := Tool {x:282px;y:104px;width:124px;title <- @tr("resource-effect");run=>{root.issue.emit("resource-create",3);}}
-        resource-new-audio := Tool {x:414px;y:104px;width:124px;title <- @tr("resource-mix");run=>{root.issue.emit("resource-create",4);}}
-        resource-open := Tool {x:18px;y:153px;width:254px;title <- @tr("resource-open");accent:true;run=>{root.issue.emit("resource-open",0);}}
-        resource-model := Tool {x:284px;y:153px;width:258px;title <- @tr("resource-model");run=>{root.issue.emit("resource-model",0);}}
-        Text {x:18px;y:202px;width:520px;height:23px;overflow <- elide;font-size:12px;color:#96b2ca;text <- root.preview-model;}
+        launch-atelier := Tool {x:377px;y:10px;width:165px;title <- @tr("atelier-open");run=>{root.issue.emit("atelier",0);}}
+        Text {x:18px;y:50px;width:520px;height:50px;wrap:word-wrap;font-size:13px;color:#adbed2;text <- @tr("resource-hint");}
+        resource-new-material := Tool {x:18px;y:95px;width:124px;title <- @tr("resource-material");run=>{root.issue.emit("resource-create",1);}}
+        resource-new-animation := Tool {x:150px;y:95px;width:124px;title <- @tr("resource-anim");run=>{root.issue.emit("resource-create",2);}}
+        resource-new-particles := Tool {x:282px;y:95px;width:124px;title <- @tr("resource-effect");run=>{root.issue.emit("resource-create",3);}}
+        resource-new-audio := Tool {x:414px;y:95px;width:124px;title <- @tr("resource-mix");run=>{root.issue.emit("resource-create",4);}}
+        new-graph := Tool {x:18px;y:136px;width:168px;title <- @tr("atelier-new-graph");run=>{root.issue.emit("resource-create",5);}}
+        new-stack := Tool {x:194px;y:136px;width:168px;title <- @tr("atelier-new-sprite");run=>{root.issue.emit("resource-create",6);}}
+        new-terrain := Tool {x:370px;y:136px;width:172px;title <- @tr("atelier-new-map");run=>{root.issue.emit("resource-create",7);}}
+        resource-open := Tool {x:18px;y:177px;width:254px;title <- @tr("resource-open");accent:true;run=>{root.issue.emit("resource-open",0);}}
+        resource-model := Tool {x:284px;y:177px;width:258px;title <- @tr("resource-model");run=>{root.issue.emit("resource-model",0);}}
+        Text {x:18px;y:216px;width:520px;height:23px;overflow <- elide;font-size:12px;color:#96b2ca;text <- root.preview-model;}
         Rectangle {x:18px;y:243px;width:522px;height:1px;background:#33465c;}
         Text {x:18px;y:264px;font-size:15px;color:#bdece7;font-weight:650;text <- @tr("cells-editor");}
         Text {x:18px;y:298px;width:520px;height:53px;wrap:word-wrap;font-size:13px;color:#adbed2;text <- @tr("cells-hint");}

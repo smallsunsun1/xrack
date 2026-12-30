@@ -1,6 +1,7 @@
+import { EffectClock, EffectLayer2D, ArtLayer2D, ArtProjection2D } from "../../crates/xrack/ui/effects.xr";
 import { GameViewport2D } from "../../crates/xrack/ui/game_viewport2d.xr";
 import { Canvas, Canvas2D } from "../../crates/xrack/ui/canvas.xr";
-import { Light2D, Lights2D, LitLayer2D, ShadowGrid2D } from "../../crates/xrack/ui/lighting2d.xr";
+import { Light2D, Lights2D, LitLayer2D, ShadowGrid2D, ShadowEdge2D } from "../../crates/xrack/ui/lighting2d.xr";
 import { AnimatedSprite2D, SpriteClip2D, SpriteMarker2D,
     ParticleEmitter2D, ParticleKey2D, ParticleStyle2D } from "../../crates/xrack/ui/game2d.xr";
 import { AnimationSync, TimelineMarker } from "../../crates/xrack/ui/animation_timeline.xr";
@@ -18,6 +19,9 @@ export component EffectsProbe inherits Window {
     in-out property <int> capacity: 16;
     out property <bool> appearance-valid <- sparks.appearance-valid;
     out property <int> live <- sparks.particle-count;
+    out property <int> admitted <- sparks.effective-capacity;
+    out property <bool> capped <- sparks.capacity-clamped;
+    public function many(amount:int){sparks.emit-window(Point2D.new(72px,116px),root.burst,amount,0.0,0.0);}
     out property <int> drained: 0;
     out property <bool> layer-valid <- lit.valid;
     out property <int> light-count <- lit.light-count;
@@ -41,7 +45,21 @@ export component EffectsProbe inherits Window {
 
     private property <Light2D> key <- Lights2D.point(Point2D.new(96px,48px),32px,110px,#fff8e8,1.6);
     private property <Light2D> fill <- Lights2D.point(Point2D.new(128px,48px),32px,72px,#609aff,1.5);
+    private pure function fences() -> [ShadowEdge2D] {
+        if root.mode != 29 { return []; }
+        let pass = ShadowEdge2D { a: Point2D.new(0px,0px), b: Point2D.new(0px,70px) };
+        let wall = ShadowEdge2D { a: Point2D.new(112px,0px), b: Point2D.new(112px,96px) };
+        return [pass,pass,pass,pass,pass,pass,pass,pass,wall];
+    }
     private pure function setup() -> [Light2D] {
+        if root.mode == 28 || root.mode == 29 {
+            let off = Light2D { intensity:0, ..root.key };
+            return [off,off,off,off,off,off,off,off,root.key];
+        }
+        if root.mode == 30 {
+            let lamp = Lights2D.masked(root.key,"probe-shadow",1);
+            return [lamp,lamp,lamp,lamp,lamp,lamp,lamp,lamp,lamp,lamp,lamp,lamp];
+        }
         if root.mode == 1 || root.mode == 12 { return [Lights2D.masked(root.key,"probe-shadow",1)]; }
         if root.mode >= 13 && root.mode <= 15 { return []; }
         if root.mode == 16 { return [Lights2D.local-mask(root.key,"probe-shadow",1)]; }
@@ -124,6 +142,7 @@ export component EffectsProbe inherits Window {
         orm-map <- root.mode == 4 ? "probe-orm" : "";
         emission-map <- root.mode == 5 ? "probe-emission" : "";
         lights <- root.setup();
+        shadow-edges <- root.fences();
     }
 
     sync := AnimationSync {
@@ -259,5 +278,42 @@ export component MotionProbe inherits Window {
             spread: 0, speed-min: 0px, speed-max: 0px, acceleration: Vector2D.new(0px,0px),
             start-size: 7px, end-size: 7px, tint: #72ebdc,
         };
+    }
+}
+
+export component StageProbe inherits Window {
+    width: 320px; height: 192px;
+    in-out property <bool> running: true;
+    in-out property <float> zoom: 2;
+    in-out property <string> source: "demo";
+    out property <int> current <- clock.tick;
+    out property <int> backlog <- clock.pending;
+    out property <int> changes: 0;
+    out property <int> delta: 0;
+    out property <int> published: 0;
+    out property <bool> available <- artwork.valid && surface.valid;
+    out property <int> names <- Model.count(surface.extensions);
+    out property <point2d> mapped <- artwork.project(Point2D.new(14px,20px));
+    out property <point2d> restored <- artwork.unproject(root.mapped);
+    public function advance(seconds:float) -> int { clock.advance(seconds) }
+    public function jump(next:int) -> bool { clock.seek(next) }
+    public function offset(frames:int) -> bool { clock.step(frames) }
+    clock := EffectClock {
+        auto-clock:false; frequency:60; steps-per-frame:4;
+        playing <-> root.running;
+        committed(next,by) => {
+            root.published = clock.tick;
+            root.changes += 1;
+            root.delta = by;
+        }
+    }
+    surface := EffectLayer2D {
+        source <- root.source; frame <- clock.revision;
+        width:320px;height:192px;
+    }
+    artwork := ArtLayer2D {
+        view-width:320px;view-height:192px;
+        source <- root.source; frame <- clock.revision;
+        camera <- ArtProjection2D.camera(Point2D.new(10px,20px),root.zoom,90);
     }
 }

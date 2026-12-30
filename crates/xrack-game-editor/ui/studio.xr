@@ -750,6 +750,7 @@ export component Studio inherits Window {
     floating-work := SecondaryWindow {
         visible <-> root.work-floating;
         work-child := AssetWindow {
+            preview-rays <- root.work-rays;
             bones <- root.work-bones;documents <- root.work-tabs;yaw <-> root.work-yaw;mode <- root.work-mode;data <- root.work-data;rows <- root.work-rows;links <- root.work-lines;
             status <- root.notice;failed <- root.failed;isolated <- root.prefab-mode;
             query <-> root.work-query;edit-text <-> root.work-text;seconds <-> root.work-seconds;
@@ -1005,7 +1006,9 @@ export component Studio inherits Window {
     private property <int> new-kind;
     signal launch-document(action:string,path:string);
     resource-new-dialog := FileDialog {mode:save-file;title <- @tr("standalone-editors");
-        file-name <- root.new-kind==1 ? "New.xrmaterial" : root.new-kind==2 ? "New.xranim" : root.new-kind==4 ? "New.xrmix" : "New.xreffect";
+        file-name <- root.new-kind==1 ? "New.xrmaterial" : root.new-kind==2 ? "New.xranim" : root.new-kind==4 ? "New.xrmix"
+            : root.new-kind==5 ? "New.xrvfx" : root.new-kind==6 ? "New.xrsprite"
+            : root.new-kind==7 ? "New.xrworld" : "New.xreffect";
         accepted(paths)=>{root.launch-document.emit("create",self.selected-file);}
         failed(error)=>{root.notice=error;}
     }
@@ -1047,7 +1050,8 @@ export component Studio inherits Window {
             pivot-x <-> root.pivot-x;pivot-y <-> root.pivot-y;pivot-z <-> root.pivot-z;
             prefab-summary <- root.prefab-summary;variant-name <-> root.variant-name;
             issue(verb,index)=>{
-                if verb=="resource-create" {root.new-kind=index;resource-new-dialog.open();}
+                if verb=="atelier" {root.launch-document.emit("atelier","");}
+                else if verb=="resource-create" {root.new-kind=index;resource-new-dialog.open();}
                 else if verb=="resource-open" {resource-open-dialog.open();}
                 else if verb=="resource-model" {resource-model-dialog.open();}
                 else if verb=="cell-open" {cell-dialog.open();}
@@ -1405,6 +1409,7 @@ export component Studio inherits Window {
     in property <[AxisArrow]> axes;
     private property <bool> camera-tools;
     in property <bool> default-rays;
+    private property <bool> work-rays <- root.preview-quality==0 ? root.default-rays : root.preview-quality==4;
     in-out property <int> preview-quality;
     private property <bool> preview-metrics <- root.camera-tools && root.preview && !root.playing && root.panel == 0 && !root.divided;
     private property <int> quality-ticket: 1;
@@ -3681,6 +3686,8 @@ export component Studio inherits Window {
                 history-query <-> root.history-query;
                 allow-cargo <- root.can-connect-host;
                 cargo-projects => {root.launch-document.emit("cargo-hub","");}
+                allow-atelier <- root.can-connect-host;
+                atelier => {root.launch-document.emit("atelier","");}
                 open-project => {open-folder.open();}
                 open-scene => {open-map.open();}
                 create(template,source) => {root.source-template=source;root.template-name=template;create-folder.open();}
@@ -3735,6 +3742,7 @@ export component Studio inherits Window {
             width <- root.shelf-width/root.work-scale;height <- root.shelf-height/root.work-scale;
             transform <- Transform2D.compose(Transform2D.scale(root.work-scale,root.work-scale),Transform2D.translation(root.work-side==2 ? root.scene-width : 0px,root.work-side==5 ? root.scene-height : 0px));
             work-window := Workbench {show-rig <-> root.work-rig-open;fx-graph <-> root.work-fx-graph;doc-menu <-> root.work-documents-open;tree-open <-> root.work-canvas;
+                preview-rays <- root.work-rays;
                 narrow <- root.compact-dock;dock-mode <- root.work-side;visible <- root.inline-work;
                 w <- root.shelf-width/root.work-scale;h <- root.shelf-height/root.work-scale;
                 bones <- root.work-bones;documents <- root.work-tabs;yaw <-> root.work-yaw;mode <- root.work-mode;data <- root.work-data;rows <- root.work-rows;links <- root.work-lines;

@@ -8,6 +8,12 @@ fn panel_events_and_window_lifetimes_follow_the_owner() -> Result<(), Box<dyn st
     studio_ui_mounts::install()?;
     studio_ui::install_aot_values(studio_ui_values::VALUES)?;
     let mut app = studio_ui::Studio::new();
+    app.set_can_connect_host(true);
+    let launched = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let trace = launched.clone();
+    let _launch = app
+        .launch_document()
+        .connect(move |(verb, path)| trace.borrow_mut().push((verb.clone(), path.clone())));
     let locale = LocaleContext::default();
     app.set_locale_context(locale.clone());
     app.on_select_language(move |tag| locale.set_locale(&tag).unwrap());
@@ -20,6 +26,9 @@ fn panel_events_and_window_lifetimes_follow_the_owner() -> Result<(), Box<dyn st
     driver.click("save");
     assert_eq!(driver.component().get_command(), "save");
     driver.click("files");
+    assert!(driver.component().get_hub());
+    driver.click("art-hub");
+    assert_eq!(*launched.borrow(), [("atelier".to_string(), String::new())]);
     assert!(driver.component().get_hub());
     driver.click("hub-close");
     assert!(!driver.component().get_hub());

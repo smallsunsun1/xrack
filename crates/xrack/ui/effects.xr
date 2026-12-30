@@ -1,0 +1,114 @@
+// One fixed-step timeline can drive any number of canvas and world views.
+// The host owns the named Player and calls seek from committed.
+export component EffectClock inherits Rectangle {
+    width:0px; height:0px; background:#00000000;
+    in property <int> frequency: 120;
+    in property <float> rate: 1;
+    in property <int> steps-per-frame: 32;
+    in property <bool> auto-clock: true;
+    in-out property <bool> playing: false;
+    out property <int> tick: 0;
+    out property <int> revision: 0;
+    out property <float> seconds <- root.valid ? root.tick / (root.frequency * 1.0) : 0.0;
+    out property <bool> valid <- root.frequency > 0 && root.frequency <= 240
+        && Math.is-finite(root.rate) && root.rate >= 0 && root.rate <= 64
+        && root.steps-per-frame > 0 && root.steps-per-frame <= 4096;
+    private property <float> carry: 0;
+    out property <int> pending <- Math.floor(root.carry + 0.000000001);
+    private property <bool> committing;
+    callback committed(current: int, delta: int);
+
+    // Commit both the clock and invalidation token before notifying the host.
+    private function publish(next: int) {
+        let before = root.tick;
+        root.committing = true;
+        root.tick = next;
+        root.revision += 1;
+        root.committed(next, next - before);
+        root.committing = false;
+    }
+
+    public function seek(next: int) -> bool {
+        if root.committing || !root.valid || next < 0 || next > 4294967295 { return false; }
+        root.carry = 0;
+        root.publish(next);
+        true
+    }
+    public function step(count: int) -> bool {
+        if count < -4096 || count > 4096 { return false; }
+        root.seek(root.tick + count)
+    }
+    public function advance(delta: float) -> int {
+        if root.committing || !root.playing || !root.valid || !Math.is-finite(delta)
+            || delta < 0 || delta > 60 { return 0; }
+        let elapsed = root.carry + root.frequency * root.rate * delta;
+        let available = Math.floor(elapsed + 0.000000001);
+        let count = Math.min(Math.min(available,root.steps-per-frame),4294967295 - root.tick);
+        root.carry = Math.max(0.0,elapsed - count);
+        if count > 0 { root.publish(root.tick + count); }
+        if root.tick == 4294967295 { root.playing = false; }
+        count
+    }
+    timer := FrameAnimation {
+        running <- root.playing && root.auto-clock && root.valid;
+        triggered(delta, elapsed, tick) => { root.advance(delta); }
+    }
+}
+
+// Bind source to the name returned by a game effect registration. Use
+// extensions and revision on SceneView3D to display the same simulation.
+export component EffectLayer2D inherits CustomRender {
+    in property <string> source;
+    in property <int> frame;
+    out property <bool> valid <- root.source != "" && root.frame >= 0;
+    out property <[string]> extensions <- root.names();
+    private pure function names() -> [string] {
+        if root.valid { return [root.source]; }
+        []
+    }
+    renderer <- root.valid ? root.source : "";
+    revision <- root.frame;
+}
+
+export struct ArtCamera2D {
+    center:point2d, zoom:float, angle:float,
+}
+export global ArtProjection2D {
+    pure function camera(center:point2d, zoom:float, angle:float) -> ArtCamera2D {
+        ArtCamera2D { center:center, zoom:zoom, angle:angle }
+    }
+    pure function rotate(delta:vector2d, angle:float) -> vector2d {
+        let a = Math.to-radians(angle);
+        Vector2D.new(delta.x * Math.cos(a) - delta.y * Math.sin(a),
+            delta.x * Math.sin(a) + delta.y * Math.cos(a))
+    }
+}
+
+// Mounted atlas stacks, skinned meshes and tile chunks share the same XY
+// camera. Angles are degrees. Supply the resolved camera for pixel snapping.
+export component ArtLayer2D inherits CustomRender {
+    in property <string> source;
+    in property <int> frame;
+    in property <length> view-width;
+    in property <length> view-height;
+    width <- root.view-width;
+    height <- root.view-height;
+    in property <ArtCamera2D> camera: ArtProjection2D.camera(Point2D.new(0px,0px),1,0);
+    out property <bool> valid <- root.source != "" && root.view-width > 0px && root.view-height > 0px
+        && root.camera.zoom > 0 && Math.is-finite(root.camera.zoom) && Math.is-finite(root.camera.angle)
+        && Math.is-finite(root.camera.center.x / 1px) && Math.is-finite(root.camera.center.y / 1px);
+    renderer <- root.valid ? root.source : "";
+    revision <- root.frame;
+    public pure function project(point:point2d) -> point2d {
+        if !root.valid { return Point2D.new(0px,0px); }
+        let offset = ArtProjection2D.rotate(Vector2D.new(point.x - root.camera.center.x,
+            point.y - root.camera.center.y), -root.camera.angle);
+        Point2D.new(root.view-width * 0.5 + offset.x * root.camera.zoom,root.view-height * 0.5 + offset.y * root.camera.zoom)
+    }
+    public pure function unproject(point:point2d) -> point2d {
+        if !root.valid { return Point2D.new(0px,0px); }
+        let offset = ArtProjection2D.rotate(Vector2D.new(point.x - root.view-width * 0.5,
+            point.y - root.view-height * 0.5),root.camera.angle);
+        Point2D.new(root.camera.center.x + offset.x / root.camera.zoom,root.camera.center.y + offset.y / root.camera.zoom)
+    }
+}

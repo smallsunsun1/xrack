@@ -1,0 +1,1053 @@
+use super::*;
+fn image() -> Image {
+    let mut i = Image::blank([6, 6]).unwrap();
+    for y in 1..5 {
+        for x in 1..5 {
+            if !(x == 2 && y == 2) {
+                i.put([x, y], [x as u8 * 41, y as u8 * 39, 17, 255])
+            }
+        }
+    }
+    i
+}
+#[test]
+fn holes_diagonals_and_degenerate_outlines() {
+    let im = image();
+    let paths = contours(&im, 0).unwrap();
+    assert_eq!(paths.len(), 2);
+    assert_eq!(paths.iter().map(Contour::signed_area).sum::<f32>(), 15.);
+    assert!(intersections(&paths, [1.1, 1.8]));
+    assert!(!intersections(&paths, [2.1, 2.8]));
+    assert_eq!(collider([2, 2], |p| p[0] == p[1]).unwrap().len(), 2);
+    let shape = Contour {
+        vertices: vec![[0., 0.], [2., 0.], [2., 1.], [1., 1.], [1., 2.], [0., 2.]],
+    };
+    assert_eq!(triangulate(&shape).unwrap().indices.len(), 12);
+    assert_eq!(shape.cast([0.5, 3.], [0., -1.], 5.).unwrap().0, 1.);
+    let bow = Contour {
+        vertices: vec![[0.; 2], [2., 2.], [0., 2.], [2., 0.]],
+    };
+    assert!(triangulate(&bow).is_err());
+    let mesh = Mesh::from_alpha(&im, 0).unwrap();
+    assert!(mesh.indices.len() < 15 * 6);
+}
+#[test]
+fn packing_is_stable_and_keeps_source_coordinates() -> Result<()> {
+    let mut actor = SpriteInput::centered("hat", image());
+    actor.sockets.insert(
+        "grip".into(),
+        Attachment {
+            at: [1., 1.],
+            rotation: 0.,
+        },
+    );
+    let mut wide = Image::blank([3, 6])?;
+    for y in 0..6 {
+        for x in 0..3 {
+            wide.put([x, y], [1, 2, 3, 255])
+        }
+    }
+    let wide = SpriteInput::centered("wide", wide);
+    let settings = AtlasSettings {
+        side: 14,
+        padding: 1,
+        ..Default::default()
+    };
+    let a = Atlas::pack(&[actor.clone(), wide.clone()], settings)?;
+    let b = Atlas::pack(&[wide, actor.clone()], settings)?;
+    assert_eq!(a.frames, b.frames);
+    let frame = &a.frames["hat"];
+    assert_eq!(frame.trim, [1, 1]);
+    assert_eq!(
+        frame.socket("grip", Transform::default()).unwrap().offset,
+        [-2., -2.]
+    );
+    let page = &a.pages[frame.page as usize].pixels;
+    for y in 1..5 {
+        for x in 1..5 {
+            let uv = frame.uv([x as f32 + 0.5, y as f32 + 0.5], page.size());
+            assert_eq!(order::sample(page, uv, false), actor.image.get([x, y]));
+        }
+    }
+    assert!(Atlas::pack(&[actor.clone(), actor], settings).is_err());
+    Ok(())
+}
+fn rig() -> Result<Skin> {
+    Skin::bind(
+        Mesh::grid([3., 3.], [3, 3])?,
+        (0..5)
+            .map(|i| Joint {
+                name: format!("b{i}"),
+                parent: None,
+                rest: Transform::trs([i as f32, 0.], 0., [1.; 2]),
+                tip: [0., 3.],
+            })
+            .collect(),
+        0.3,
+    )
+}
+#[test]
+fn auto_bind_weights_shapes_and_wardrobe_updates() -> Result<()> {
+    let mut skin = rig()?;
+    let rest = skin.rest();
+    let pose = skin.pose(&rest)?;
+    let deformed = skin.deform(&pose, &BTreeMap::new())?;
+    for (&a, &b) in skin.mesh.points.iter().zip(&deformed.positions) {
+        assert!(len(sub(a, b)) < 1e-5)
+    }
+    let locked = skin.weights[0].influence(0);
+    assert!(skin.paint(4, [0.; 2], 1., 0.1, &[0].into())? > 0);
+    assert_eq!(skin.weights[0].influence(0), locked);
+    assert!(skin.weights[0].influence(4) > 0.);
+    assert_eq!(skin.sculpt("smile", [0.; 2], 0.3, [0., 1.])?, 1);
+    let posed = skin.deform(&pose, &[("smile".into(), 0.5)].into())?;
+    assert!((posed.positions[0][1] - 0.5).abs() < 1e-5);
+    let mut spring = ChainSpring::default();
+    let result = spring.solve(
+        &skin,
+        &rest,
+        &[Spring {
+            joint: 1,
+            frequency: 1.5,
+            damping: 0.7,
+            gravity: [1., 0.],
+            limit: 0.45,
+        }],
+        0.1,
+    )?;
+    assert_ne!(result.world[1], rest[1]);
+    let lib = Library {
+        slots: [(
+            "hand".into(),
+            Slot {
+                bone: "b1".into(),
+                socket: None,
+                default: "axe".into(),
+                variants: [("axe".into(), "blue".into()), ("bow".into(), "red".into())].into(),
+                order: 2,
+            },
+        )]
+        .into(),
+    };
+    let mut gear = Costume::default();
+    assert!(
+        lib.dress(
+            &mut gear,
+            [("hand".into(), "bow".into()), ("invalid".into(), "".into())]
+        )
+        .is_err()
+    );
+    assert_eq!(lib.resolve(&gear, "hand"), Some("blue"));
+    lib.dress(&mut gear, [("hand".into(), "bow".into())])?;
+    assert_eq!(lib.resolve(&gear, "hand"), Some("red"));
+    Ok(())
+}
+#[test]
+fn scrolling_negative_coordinates_destruction_and_transactional_reload() -> Result<()> {
+    let mut info = TileInfo::new("ground");
+    info.solid = true;
+    info.occludes = true;
+    info.hit_points = 3;
+    for kind in [
+        GridKind::Orthogonal,
+        GridKind::Isometric,
+        GridKind::HexFlat,
+        GridKind::HexPointy,
+    ] {
+        let layout = Layout {
+            kind,
+            hex_side: None,
+            origin: [16., 17.],
+            size: [32., 24.],
+        };
+        for c in [[-34, 28], [24, -31], [0, 0], [232, -198]] {
+            assert_eq!(layout.pick(layout.center(c)), Some(c))
+        }
+        let mut map = WorldMap::new(layout, [(3, info.clone())].into())?;
+        let patch = map.fill(0, [-1, 0], Some(Tile::new(3)), [[-1, 0], [1, 1]])?;
+        assert_eq!(patch.chunks.len(), 2);
+        let walls = map.segments(0, [[-1, 0], [1, 1]], false)?;
+        assert_eq!(
+            walls.len(),
+            if matches!(kind, GridKind::HexFlat | GridKind::HexPointy) {
+                10
+            } else {
+                4
+            }
+        );
+        assert!(map.damage(0, [-1, 0], 1)?.is_none());
+        assert!(map.undo(&patch).is_err());
+        let mut store = BTreeMap::new();
+        map.stream([], &mut store)?;
+        map.stream(patch.chunks.iter().copied(), &mut store)?;
+        assert!(map.damage(0, [-1, 0], 2)?.is_some());
+        let bad = Region {
+            chunk: [99, 98],
+            layer: 0,
+        };
+        store.insert(bad, b"truncated".to_vec());
+        assert!(map.stream([bad], &mut store).is_err());
+        assert!(map.get(0, [0, 0]).is_some());
+        map.stream([], &mut store)?;
+        map.stream(patch.chunks, &mut store)?;
+        assert!(map.get(0, [-1, 0]).is_none());
+    }
+    Ok(())
+}
+#[test]
+fn group_masks_camera_and_spline_are_consistent() -> Result<()> {
+    let mesh = Mesh::grid([16., 12.], [1, 1])?;
+    let mut mask = Draw::new(0, mesh.clone());
+    mask.clip = Clip::Write(9);
+    mask.key.plane = -1;
+    let mut coat = Draw::new(1, mesh.clone());
+    coat.key.group = 42;
+    coat.key.at = [0., 12.];
+    coat.clip = Clip::Inside(9);
+    let mut leg = coat.clone();
+    leg.id = 3;
+    leg.key.at = [0., 1.];
+    leg.key.part = -1;
+    let mut other = Draw::new(2, mesh);
+    other.key.at = [0., 9.];
+    other.clip = Clip::Outside(9);
+    let list = [coat, mask, other, leg];
+    assert_eq!(order(&list, SortAxis::Y)?, [1, 2, 3, 0]);
+    assert_eq!(
+        View {
+            items: &list,
+            textures: &[],
+            sort: SortAxis::Y
+        }
+        .pick([8., 7.])?,
+        Some(1)
+    );
+    let mut camera = Camera::new([640., 360.]);
+    camera.follow(
+        &[
+            Focus {
+                at: [0.; 2],
+                radius: 4.,
+                weight: 1.,
+            },
+            Focus {
+                at: [128., 0.],
+                radius: 4.,
+                weight: 1.,
+            },
+        ],
+        12.,
+        4.,
+        0.,
+        1.,
+    )?;
+    assert_eq!(camera.matrix()?.map([64., 0.]), [320., 180.]);
+    let p = Path {
+        keys: vec![
+            Control {
+                at: [0.; 2],
+                incoming: [0.; 2],
+                outgoing: [1., 2.],
+                width: 1.,
+            },
+            Control {
+                at: [3., 0.],
+                incoming: [-1., 2.],
+                outgoing: [0.; 2],
+                width: 2.,
+            },
+        ],
+        closed: false,
+    };
+    let stroke = p.stroke(0.02, 2.)?;
+    assert!(stroke.length > 3. && stroke.mesh.indices.len() > 6);
+    assert_eq!(stroke.boundaries.len(), 1);
+    Ok(())
+}
+#[test]
+fn extended_light_lists_soft_visibility_occlusion_and_bounce() -> Result<()> {
+    let mut light = Lighting::default();
+    for i in 0..32 {
+        light.lights.push(Lamp {
+            mask: if i == 31 { 1 } else { 2 },
+            ..Lamp::point([0.5, 0.5], 3., [1.; 3])
+        });
+    }
+    for x in 0..16 {
+        light
+            .edges
+            .push(Occluder::line([3. + x as f32, 0.], [3. + x as f32, 1.]));
+    }
+    let bounds = [[0., 0.], [20., 4.]];
+    let bins = light.bins(bounds, [20, 4])?;
+    assert_eq!(bins.at([0.5, 0.5]).len(), 32);
+    assert_eq!(bins.at([15., 0.5]).len(), 0);
+    assert_eq!(
+        light.irradiance(&bins, &[], [0.5, 0.5], [0., 0., 1.], 1),
+        [1.; 3]
+    );
+    assert_eq!(light.visibility([1., 0.5], [6., 0.5], 1), 0.);
+    let map = light.bake(bounds, [20, 4], &[], 4, |_| Receiver {
+        mask: 1,
+        ..Default::default()
+    })?;
+    assert!(map.indirect[1][0] > 0.);
+    assert!(map.ao[2] < 1.);
+    assert_eq!(map.image(true)?.size(), [20, 4]);
+    Ok(())
+}
+
+#[test]
+fn hexagonal_paint_and_picking_follow_the_actual_side_length() -> Result<()> {
+    for kind in [GridKind::HexPointy, GridKind::HexFlat] {
+        let layout = Layout {
+            kind,
+            hex_side: Some(7.),
+            origin: [12., 24.],
+            size: [40., 36.],
+        };
+        let start = [-33, 17];
+        for c in layout.neighbors(start) {
+            for v in layout.polygon(c).vertices {
+                let interior = add(mul(v, 0.98), mul(layout.center(c), 0.02));
+                assert_eq!(layout.pick(interior), Some(c));
+            }
+        }
+        let brush = Brush {
+            stamps: vec![([1, 0], Some(Tile::new(1)))],
+        };
+        let edit = brush.stamp(layout, 2, start, 1, false)?[0];
+        assert_eq!(edit.at, [-33, 18]);
+        let offset = edit.value.unwrap().offset([1., 0.], layout.size);
+        assert!((offset[0] - 20.).abs() < 0.0001 && (offset[1] - 34.641).abs() < 0.001);
+        assert_eq!(brush.stamp(layout, 2, start, 6, false)?[0].at, [-32, 17]);
+    }
+    Ok(())
+}
+
+#[test]
+fn casts_slide_along_shared_boundaries_and_bake_hollow_shapes() -> Result<()> {
+    use crate::{physics::Projection, vfx};
+    let wall = Boundary::new([([0., 10.], [100., 10.])])?;
+    for body in [
+        Projection::circle([5., 2.], 1.).unwrap(),
+        Projection::rectangle([5., 2.], [0.5, 1.]).unwrap(),
+        Projection::capsule([4., 2.], [6., 2.], 1.).unwrap(),
+    ] {
+        let travel = wall.travel(body, [20., 5000.], 0.2, 0., 0.)?;
+        assert!((travel.position[1] - 9.).abs() < 0.001);
+        assert!((travel.position[0] - 9.).abs() < 0.001);
+        assert_eq!(travel.contacts.len(), 1);
+        assert!((travel.contacts[0].point[1] - 10.).abs() < 0.001);
+        assert!(travel.contacts[0].speed > 4999.);
+    }
+    let outline = Boundary::from_paths(&contours(&image(), 0)?, Transform::default())?;
+    let f = outline.distance_field(
+        vfx::Grid {
+            origin: [0.; 3],
+            size: [13, 13, 9],
+            step: [0.5; 3],
+        },
+        4.,
+    )?;
+    assert!(f.sample([1.5, 1.5, 0.]) < 0.);
+    assert!(f.sample([2.5, 2.5, 0.]) > 0.);
+    assert!(f.sample([1.5, 1.5, 3.]) > 0.);
+    Ok(())
+}
+#[test]
+fn fracture_retains_area_uv_and_contact_feedback_until_expiration() -> Result<()> {
+    use crate::vfx;
+    use xrack_runtime::{PhysicsWorld3D, Point3D, Vector3D};
+    let world = PhysicsWorld3D::new(Vector3D::new(0., 9.81, 0.), 1. / 120.);
+    let boundary = Boundary::new([([-400., 200.], [400., 200.])])?;
+    let floor = world.add_body(
+        Point3D::new(0., 0., 0.),
+        Vector3D::default(),
+        boundary.walls(0.01, 5., 25.)?,
+        0.,
+        0.8,
+        0.3,
+    );
+    assert_ne!(floor, 0);
+    assert!(world.set_contact_reports(floor, true, false));
+    let mesh = Mesh::grid([80., 60.], [1, 1])?;
+    let burst = Burst {
+        seed: 3278,
+        origin: [40., 30.],
+        pieces: 9,
+        speed: 40.,
+        ..Default::default()
+    };
+    let parts = burst.split(&mesh, Transform::default())?;
+    assert_eq!(parts, burst.split(&mesh, Transform::default())?);
+    assert_eq!(parts.len(), 9);
+    assert!((parts.iter().map(|p| p.area).sum::<f32>() - 4800.).abs() < 0.1);
+    for part in &parts {
+        for (&p, &uv) in part.mesh.points.iter().zip(&part.mesh.uv) {
+            assert!(len(sub(add(p, part.center), [uv[0] * 80., uv[1] * 60.])) < 0.0001);
+        }
+    }
+    let mut debris = Debris::attach(
+        &world,
+        parts,
+        DebrisSettings {
+            ttl: 1.4,
+            ..Default::default()
+        },
+        1,
+        Material::default(),
+    )?;
+    let first = debris.handles()[0];
+    let mut hits = vec![];
+    let mut moved = false;
+    for _ in 0..190 {
+        assert!(world.step());
+        hits.extend(
+            debris
+                .collect(1. / 120., 1e-5)?
+                .into_iter()
+                .filter(|e| e.other == floor),
+        );
+        moved |= debris.draws().iter().any(|d| d.transform.offset[1] > 120.);
+    }
+    assert!(moved && !hits.is_empty());
+    assert!(debris.handles().is_empty() && debris.draws().is_empty());
+    assert!(!world.remove(first) && world.remove(floor));
+    let graph = vfx::showcase(vfx::Space::Canvas).compile(vfx::Limits::desktop())?;
+    let event = hits[0].effect(&graph, &vfx::Signal::Channel("fire".into()))?;
+    assert!(event.valid(&graph));
+    Ok(())
+}
+
+#[test]
+fn binds_paint_back_to_the_deformed_triangle_and_its_differential() -> Result<()> {
+    let grid = Mesh::grid([120., 60.], [3, 2])?;
+    let bend = Transform::trs([16., 34.], 0.62, [0.8, 1.25]);
+    let pose = grid.points.iter().map(|&p| bend.map(p)).collect::<Vec<_>>();
+    let world = Transform::trs([300., 60.], -0.3, [2., 2.]);
+    let at = [53., 42.];
+    let delta = [4., -6.];
+    let cursor = world.map(bend.map(at));
+    let stroke = world.vector(bend.vector(delta));
+    let inverse = grid.bind_transform(&pose, world, cursor)?.unwrap();
+    assert!(len(sub(inverse.map(cursor), at)) < 0.0001);
+    assert!(len(sub(inverse.vector(stroke), delta)) < 0.0001);
+    assert!(grid.bind_transform(&pose, world, [-4., 12.])?.is_none());
+    assert!(grid.bind_transform(&pose[1..], world, cursor).is_err());
+    Ok(())
+}
+
+#[test]
+fn light_baking_respects_holes_masks_and_color_emission() -> Result<()> {
+    let mut floor = Draw::new(1, Mesh::grid([64., 32.], [1; 2])?);
+    floor.material.tint = [1., 1., 1., 1.];
+    let mut mask = Draw::new(2, Mesh::grid([16., 32.], [1; 2])?);
+    mask.clip = Clip::Write(1);
+    mask.transform.offset = [8., 0.];
+    let mut emit = Draw::new(3, Mesh::grid([64., 32.], [1; 2])?);
+    emit.clip = Clip::Inside(1);
+    emit.material.emission = [2., 0., 0.];
+    emit.material.sheet = Some(0);
+    let mut paint = Image::blank([8, 4])?;
+    for j in 0..4 {
+        paint.put([1, j], [255; 4]);
+        paint.put([2, j], [255; 4]);
+    }
+    let bake = |image: Image| {
+        View {
+            items: &[floor.clone(), mask.clone(), emit.clone()],
+            textures: &[image],
+            sort: SortAxis::Document,
+        }
+        .bake(&Lighting::default(), [[0., 0.], [64., 32.]], [8, 4], 2)
+    };
+    let visible = bake(paint.clone())?;
+    let blocked = bake(Image::blank([8, 4])?)?;
+    assert!(visible.indirect[11][0] > blocked.indirect[11][0] + 0.1);
+    assert_eq!(visible.indirect[14], blocked.indirect[14]);
+    paint.put([2, 1], [0; 4]);
+    assert!(bake(paint)?.indirect[11][0] < visible.indirect[11][0]);
+    Ok(())
+}
+
+#[test]
+fn textured_terrain_splits_repeats_before_packed_page_rotation() -> Result<()> {
+    let path = Path {
+        closed: false,
+        keys: vec![
+            Control {
+                at: [0., 4.],
+                incoming: [0.; 2],
+                outgoing: [24., 0.],
+                width: 4.,
+            },
+            Control {
+                at: [72., 4.],
+                incoming: [-24., 0.],
+                outgoing: [0.; 2],
+                width: 4.,
+            },
+        ],
+    };
+    let frame = Frame {
+        page: 0,
+        rect: [12, 20, 8, 16],
+        size: [16, 8],
+        trim: [0, 0],
+        rotated: true,
+        pivot: [8., 4.],
+        sockets: Default::default(),
+        collision: vec![],
+    };
+    let mesh = path.stroke(0.3, 20.)?.packed(&frame, [64; 2])?;
+    assert_eq!(mesh.points.len(), 16);
+    for &[x, y] in &mesh.uv {
+        assert!((12.5..=19.5).contains(&(x * 64.)) && (20.5..=35.5).contains(&(y * 64.)));
+    }
+    assert_eq!(mesh.points[2], mesh.points[4]);
+    assert_ne!(mesh.uv[2], mesh.uv[4]);
+    let mut strip = Strip {
+        decorations: vec![],
+        path,
+        layer: 1,
+        border: 1,
+        fill: None,
+        tolerance: 0.2,
+        repeat: 20.,
+        solid: true,
+        occludes: true,
+    };
+    strip.validate(&[(1, TileInfo::new("road"))].into())?;
+    assert_eq!(strip.contours()?.len(), 1);
+    strip.decorations.push(Decoration::along(1, 18.));
+    assert_eq!(
+        strip
+            .details(
+                &strip.path.stroke(0.2, 20.)?,
+                &[(1, TileInfo::new("road"))].into()
+            )?
+            .len(),
+        4
+    );
+
+    assert!(!strip.visible([[100., 100.], [120., 120.]], [0.; 2]));
+    Ok(())
+}
+
+#[test]
+fn straight_collapsed_handles_form_an_exact_ring_and_bowties_fail() -> Result<()> {
+    let key = |at| Control {
+        at,
+        width: 27.,
+        incoming: [0.; 2],
+        outgoing: [0.; 2],
+    };
+    let mut path = Path {
+        closed: true,
+        keys: [[250., 42.], [552., 42.], [552., 235.], [250., 235.]]
+            .map(key)
+            .to_vec(),
+    };
+    let stroke = path.stroke(0.05, 48.)?;
+    assert_eq!(stroke.length, 990.);
+    assert_eq!(stroke.mesh.indices.len(), 24);
+    for ring in &stroke.boundaries {
+        assert_eq!(ring.vertices.len(), 4);
+        ring.validate()?;
+    }
+    let edge = Strip {
+        layer: 1,
+        path: path.clone(),
+        border: 1,
+        fill: None,
+        tolerance: 0.05,
+        repeat: 48.,
+        solid: false,
+        occludes: false,
+        decorations: vec![Decoration {
+            corner: Some(0.6),
+            ..Decoration::along(1, 20.)
+        }],
+    };
+    assert_eq!(
+        edge.details(&stroke, &[(1, TileInfo::new("border"))].into())?
+            .len(),
+        4
+    );
+    path.keys.swap(2, 3);
+    assert!(path.fill(0.05).is_err());
+    Ok(())
+}
+
+#[test]
+fn rig_keys_loop_across_zero_and_blend_only_the_selected_joint_branch() -> Result<()> {
+    let mut s = rig()?;
+    s.joints[2].parent = Some(1);
+    s.sculpt("crease", [0.; 2], 0.3, [0., 1.])?;
+    let k = |ms, turn: f32, x, ease| MotionKey {
+        at_ms: ms,
+        ease,
+        value: JointDelta {
+            radians: turn.to_radians(),
+            offset: [x, 0.],
+            ..Default::default()
+        },
+    };
+    let mut base = RigClip::default();
+    let row = base.joints.entry(0).or_default();
+    RigClip::put(row, k(750, -179., 7., Ease::Smooth));
+    RigClip::put(row, k(250, 179., 1., Ease::Linear));
+    RigClip::put(row, k(750, -179., 5., Ease::Smooth));
+    assert_eq!(row.len(), 2);
+    let mid = base.joint(0, 500).unwrap();
+    assert!((mid.radians.abs() - std::f32::consts::PI).abs() < 0.0002);
+    assert_eq!(mid.offset, [3., 0.]);
+    assert_eq!(base.joint(0, 0).unwrap().offset, [3., 0.]);
+    assert_eq!(base.joint(0, 1_000_000_000), base.joint(0, 0));
+    base.morphs.insert(
+        "crease".into(),
+        vec![
+            MotionKey {
+                at_ms: 100,
+                value: 0.3,
+                ease: Ease::Hold,
+            },
+            MotionKey {
+                at_ms: 900,
+                value: 0.9,
+                ease: Ease::Linear,
+            },
+        ],
+    );
+    assert_eq!(base.weight("crease", 899), Some(0.3));
+    assert_eq!(base.weight("crease", 900), Some(0.9));
+    let mut overlay = RigClip {
+        looping: false,
+        ..Default::default()
+    };
+    for i in [0, 1, 2] {
+        overlay.joints.insert(
+            i,
+            vec![k(0, 0., 0., Ease::Linear), k(300, 60., 2., Ease::Linear)],
+        );
+    }
+    s.motion.clips = [("idle".into(), base), ("reach".into(), overlay)].into();
+    s.motion.active = Some("idle".into());
+    s.validate()?;
+    let mut play = RigPlayback {
+        layers: vec![MotionLayer {
+            clip: "reach".into(),
+            weight: 0.5,
+            mode: MixMode::Additive,
+            time_ms: u64::MAX,
+            root: Some(1),
+        }],
+        ..Default::default()
+    };
+    let sample = s.animate(&play, 500)?;
+    assert_eq!(sample.shapes["crease"], 0.3);
+    assert_eq!(sample.deltas[0].offset, mid.offset);
+    assert!((sample.deltas[0].radians.cos() - mid.radians.cos()).abs() < 1e-5);
+    assert_eq!(sample.deltas[1].offset, [1., 0.]);
+    assert_eq!(sample.deltas[2].offset, [1., 0.]);
+    assert_eq!(sample.deltas[3], JointDelta::default());
+    play.layers[0].root = None;
+    play.layers[0].mode = MixMode::CrossFade;
+    assert_eq!(s.animate(&play, 500)?.shapes["crease"], 0.15);
+    play.layers[0].weight = f32::NAN;
+    assert!(s.animate(&play, 500).is_err());
+    let encoded = serde_json::to_vec(&s).unwrap();
+    let mut decoded: Skin = serde_json::from_slice(&encoded).unwrap();
+    assert_eq!(s, decoded);
+    decoded
+        .motion
+        .clips
+        .get_mut("idle")
+        .unwrap()
+        .joints
+        .get_mut(&0)
+        .unwrap()[1]
+        .at_ms = 1;
+    assert!(decoded.validate().is_err());
+    Ok(())
+}
+
+#[test]
+fn remeshing_keeps_authored_vertices_and_projects_deltas_into_new_faces() -> Result<()> {
+    let mut src = rig()?;
+    for (weights, p) in src.weights.iter_mut().zip(&src.mesh.points) {
+        *weights = Influences::rigid(if p[0] <= 1. { 2 } else { 3 });
+    }
+    src.shapes.push(Morph {
+        name: "fold".into(),
+        delta: src.mesh.points.iter().map(|v| [2. * v[0], -v[1]]).collect(),
+    });
+    src.motion.active = Some("crease".into());
+    let mut clip = RigClip::default();
+    clip.morphs.insert(
+        "fold".into(),
+        vec![MotionKey {
+            at_ms: 0,
+            value: 0.8,
+            ease: Ease::Smooth,
+        }],
+    );
+    src.motion.clips.insert("crease".into(), clip);
+    let dst = src.remesh(Mesh::grid([4., 4.], [8, 8])?, 0.4)?;
+    assert_eq!(src.motion, dst.motion);
+    assert_eq!(src.joints, dst.joints);
+    for (i, &p) in dst.mesh.points.iter().enumerate() {
+        let w = dst.weights[i];
+        assert!((w.weight.iter().sum::<f32>() - 1.).abs() < 1e-6);
+        if p[0] <= 3. && p[1] <= 3. {
+            assert_eq!(dst.shapes[0].delta[i], [p[0] * 2., -p[1]]);
+            assert_eq!(w.influence(3), (p[0] - 1.).clamp(0., 1.));
+        } else {
+            assert_eq!(dst.shapes[0].delta[i], [0.; 2]);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn continuous_strokes_and_mirrored_multi_cell_brushes_cross_signed_chunks() -> Result<()> {
+    for kind in [
+        GridKind::Orthogonal,
+        GridKind::Isometric,
+        GridKind::HexPointy,
+        GridKind::HexFlat,
+    ] {
+        let layout = Layout {
+            kind,
+            origin: [50., -17.],
+            size: [30., 40.],
+            hex_side: None,
+        };
+        let path = layout.stroke([-43, 33], [41, -35])?;
+        assert_eq!(path.first(), Some(&[-43, 33]));
+        assert_eq!(path.last(), Some(&[41, -35]));
+        assert!(
+            path.windows(2)
+                .all(|p| layout.neighbors(p[0]).contains(&p[1]))
+        );
+        assert!(layout.stroke([0, 0], [800_000, 0]).is_err());
+        let mut world = WorldMap::new(
+            layout,
+            [(1, TileInfo::new("a")), (2, TileInfo::new("b"))].into(),
+        )?;
+        world.transaction([
+            Edit {
+                layer: 3,
+                at: [-1, -1],
+                value: Some(Tile::new(1)),
+            },
+            Edit {
+                layer: 3,
+                at: [0, -1],
+                value: Some(Tile::new(2)),
+            },
+        ])?;
+        let brush = Brush::capture(&world, 3, [0, -1], [-1, -2], true)?;
+        assert_eq!(brush.stamps.len(), 4);
+        brush.validate(&world)?;
+        let ink = Brush::capture(&world, 3, [0, -1], [-1, -2], false)?;
+        let patch = world.transaction(ink.stamp(layout, 3, [31, 32], 1, true)?)?;
+        assert_eq!(world.get(3, [31, 32]).unwrap().id, 2);
+        assert_eq!(patch.applied.len(), 2);
+        world.undo(&patch)?;
+        assert!(world.get(3, [31, 32]).is_none());
+        assert!(Brush::capture(&world, 3, [0, 0], [300, 300], true).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn weighted_ik_drives_the_tip_with_all_solvers_and_plant_tracks_support() -> Result<()> {
+    let mut rig = Skin::bind(
+        Mesh::grid([8., 4.], [4, 3])?,
+        vec![
+            Joint {
+                name: "upper".into(),
+                rest: Transform::default(),
+                parent: None,
+                tip: [4., 0.],
+            },
+            Joint {
+                name: "lower".into(),
+                rest: Transform::trs([4., 0.], 0., [1.; 2]),
+                parent: Some(0),
+                tip: [4., 0.],
+            },
+        ],
+        1.,
+    )?;
+    let targets = BTreeMap::new();
+    for solver in [Solver::Limb, Solver::Fabrik, Solver::Ccd] {
+        rig.motion.constraints = vec![Constraint {
+            name: "foot".into(),
+            end: 1,
+            count: 2,
+            target: [4., 4.],
+            pole: [4., 0.],
+            weight: 1.,
+            iterations: 40,
+            solver,
+        }];
+        rig.validate()?;
+        let local = rig.constrained(&rig.rest(), &targets)?;
+        let pose = rig.pose(&local)?;
+        let tip = pose.world[1].map(rig.joints[1].tip);
+        assert!(len(sub(tip, [4., 4.])) < 0.01, "{solver:?}: {tip:?}");
+        let passive = [(
+            "foot".into(),
+            Target {
+                point: [1., 4.],
+                influence: Some(0.),
+            },
+        )]
+        .into();
+        assert_eq!(rig.constrained(&rig.rest(), &passive)?, rig.rest());
+    }
+    let mut plant = Plant::default();
+    let origin = Transform::default();
+    plant.track(Some([5., 6.]), origin, origin)?;
+    let foot = plant
+        .track(
+            Some([5., 6.]),
+            Transform::trs([3., 0.], 0., [1.; 2]),
+            Transform::trs([1., 0.], 0., [1.; 2]),
+        )?
+        .unwrap();
+    assert_eq!(foot.point, [7., 6.]);
+    assert!(plant.track(None, origin, origin)?.is_none());
+    Ok(())
+}
+#[test]
+fn branch_edits_keep_attachments_and_mirrored_keys_consistent() -> Result<()> {
+    let mut rig = Skin::bind(
+        Mesh::grid([12., 6.], [6, 3])?,
+        vec![Joint {
+            name: "spine".into(),
+            rest: Transform::default(),
+            parent: None,
+            tip: [6., 0.],
+        }],
+        1.,
+    )?;
+    let arm = rig.append_bone("arm".into(), Some(0), [5., 1.], [2., 2.])?;
+    rig.refine([3., 1.], 6., 1., &Default::default(), true)?;
+    let mut clip = RigClip::default();
+    clip.joints.insert(
+        arm,
+        vec![MotionKey {
+            at_ms: 0,
+            value: JointDelta {
+                radians: 0.25,
+                ..Default::default()
+            },
+            ease: Ease::Linear,
+        }],
+    );
+    rig.motion.clips.insert("rest".into(), clip);
+    let other = rig.mirror_branch(arm, 6., ".R")?;
+    assert_eq!(
+        rig.motion.clips["rest"].joint(other, 0).unwrap().radians,
+        -0.25
+    );
+    assert_eq!(
+        rig.pose(&rig.rest())?.world[other as usize].offset,
+        [7., 1.]
+    );
+    let weights = rig
+        .weights
+        .iter()
+        .map(|w| w.influence(0))
+        .collect::<Vec<_>>();
+    rig.refine([4., 4.], 20., 0.6, &[0].into(), false)?;
+    for (i, v) in weights.iter().enumerate() {
+        assert!((rig.weights[i].influence(0) - v).abs() < 1e-5);
+    }
+    rig.remove_bone(arm)?;
+    assert_eq!(rig.joints[1].name, "arm.R");
+    assert!(rig.motion.clips["rest"].joints.contains_key(&1));
+    let mut dest = rig.clone();
+    dest.motion = Default::default();
+    dest.retarget(&rig)?;
+    assert_eq!(dest.motion, rig.motion);
+    Ok(())
+}
+#[test]
+fn state_blends_and_cues_cross_loops_once_and_reject_instant_cycles() -> Result<()> {
+    let mut bank = MotionBank::default();
+    let clip = |name: &str| RigClip {
+        duration_ms: 100,
+        cues: vec![Cue {
+            kind: CueKind::Hit,
+            name: name.into(),
+            at_ms: 25,
+            joint: None,
+        }],
+        ..Default::default()
+    };
+    bank.clips = [
+        ("idle".into(), clip("rest")),
+        ("walk".into(), clip("step")),
+        ("strike".into(), clip("hit")),
+    ]
+    .into();
+    bank.graph.entry = "go".into();
+    bank.graph.states.insert(
+        "go".into(),
+        MotionState {
+            parameter: "speed".into(),
+            points: vec![
+                BlendPoint {
+                    at: 0.,
+                    clip: "idle".into(),
+                },
+                BlendPoint {
+                    at: 1.,
+                    clip: "walk".into(),
+                },
+            ],
+        },
+    );
+    bank.graph
+        .states
+        .insert("fire".into(), MotionState::single("strike"));
+    bank.graph.transitions = vec![
+        Transition {
+            from: "go".into(),
+            to: "fire".into(),
+            gate: Gate::After(200),
+            fade_ms: 50,
+            minimum_ms: 0,
+        },
+        Transition {
+            from: "fire".into(),
+            to: "go".into(),
+            gate: Gate::Finished,
+            fade_ms: 0,
+            minimum_ms: 0,
+        },
+    ];
+    let mut a = Animator::default();
+    a.parameters.insert("speed".into(), 0.75);
+    let mut b = a.clone();
+    let combined = a.advance(&bank, 225)?;
+    assert_eq!(combined.state, "fire");
+    assert_eq!(
+        combined
+            .events
+            .iter()
+            .map(|e| (e.at_ms, e.cue.name.as_str()))
+            .collect::<Vec<_>>(),
+        [(25, "step"), (125, "step"), (225, "hit")]
+    );
+    let mut actual = vec![];
+    for _ in 0..9 {
+        actual.extend(b.advance(&bank, 25)?.events);
+    }
+    assert_eq!(actual, combined.events);
+    assert_eq!(a.advance(&bank, 75)?.state, "go");
+    for t in &mut bank.graph.transitions {
+        t.gate = Gate::After(0);
+    }
+    assert!(a.advance(&bank, 1).is_err());
+    assert_eq!(a.state(), "go");
+    Ok(())
+}
+
+#[test]
+fn rule_tiles_share_atlas_patterns_at_signed_chunk_boundaries() -> Result<()> {
+    use crate::{atlas as a, terrain::Surface};
+    let mut set = a::TileSet::new(
+        "art/tiles.xrtex".into(),
+        a::Grid {
+            columns: 3,
+            ..Default::default()
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    set.tiles[0].patterns.push(a::TerrainPattern {
+        connected: 2,
+        variants: vec![a::TileVariant {
+            strip: a::Strip {
+                first: 1,
+                frames: 2,
+                ticks: 1,
+            },
+            weight: 1,
+        }],
+        ..Default::default()
+    });
+    let mut dirt = TileInfo::new("surface");
+    dirt.hit_points = 8;
+    dirt.terrain = Some(AutoTile::from_set(&set, Surface::Grass, vec![1, 2, 3], 60)?);
+    let layout = Layout {
+        origin: [0.; 2],
+        size: [12.; 2],
+        kind: GridKind::Orthogonal,
+        hex_side: None,
+    };
+    let mut map = WorldMap::new(
+        layout,
+        [(1, dirt), (2, TileInfo::new("a")), (3, TileInfo::new("b"))].into(),
+    )?;
+    let tile = Tile::new(1);
+    map.transaction([-1, 0].map(|x| Edit {
+        layer: 7,
+        at: [x, 0],
+        value: Some(tile),
+    }))?;
+    assert_eq!(map.appearance(7, [-1, 0], tile, 0)?.frame, "a");
+    assert_eq!(map.appearance(7, [-1, 0], tile, 17)?.frame, "b");
+    map.damage(7, [0, 0], 8)?;
+    assert_eq!(map.appearance(7, [-1, 0], tile, 17)?.frame, "surface");
+    assert_eq!(map.get(7, [-1, 0]), Some(tile));
+    Ok(())
+}
+
+#[test]
+fn packed_maps_follow_trim_rotation_and_physical_padding() -> Result<()> {
+    let source = image();
+    for rotated in [false, true] {
+        let frame = Frame {
+            page: 0,
+            rect: if rotated { [1, 1, 3, 4] } else { [1, 1, 4, 3] },
+            size: [6, 6],
+            trim: [1, 1],
+            rotated,
+            pivot: [0.; 2],
+            sockets: BTreeMap::new(),
+            collision: vec![],
+        };
+        let mut atlas = Atlas {
+            pages: vec![AtlasPage {
+                pixels: Image::blank([8; 2])?,
+            }],
+            frames: [("hat".into(), frame.clone())].into(),
+        };
+        let style = SurfaceMaps {
+            material: Default::default(),
+            channels: std::array::from_fn(|_| Some(source.clone())),
+        };
+        let styles = atlas.pack_surfaces([("hat".into(), style)].into(), 1)?;
+        let s = styles["hat"];
+        assert_eq!(
+            [s.normals, s.mask, s.surface, s.glow],
+            [Some(1), Some(2), Some(3), Some(4)]
+        );
+        for p in atlas.pages.iter().skip(1) {
+            for x in 1..5 {
+                for y in 1..4 {
+                    let uv = frame.uv([x as f32 + 0.5, y as f32 + 0.5], p.pixels.size());
+                    assert_eq!(order::sample(&p.pixels, uv, false), source.get([x, y]));
+                }
+            }
+            assert_eq!(p.pixels.get([0, 0]), p.pixels.get([1, 1]));
+        }
+    }
+    Ok(())
+}

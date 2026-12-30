@@ -1,0 +1,540 @@
+translations "i18n/catalog.toml";
+import { EffectLayer2D, ArtLayer2D } from "../../../xrack/ui/effects.xr";
+
+export struct PanelItem { id:int, title:string, detail:string, active:bool, tone:color, topic:string, sockets:int }
+export struct FormValue { key:string, title:string, content:string, editable:bool, topic:string, ordinal:int }
+export struct FxCard {
+    id:int, title:string, detail:string, x:float, y:float, height:float,
+    tone:color, active:bool, armed:bool, output:bool,
+}
+export struct FxPort { id:int, input:int, x:float, y:float, title:string, linked:bool }
+export struct Metric { kind:string, a:string, b:string, c:string }
+export struct PoseMark { tick:int, shape:bool, cue:bool }
+export struct StrokeDot { x:float, y:float, radius:float, tone:color }
+
+component DeskButton inherits Button {
+    in property <string> label;
+    in property <bool> selected;
+    in property <bool> solid-accent;
+    in property <bool> quiet;
+    in property <bool> available:true;
+    signal go();
+    width:84px; height:31px; border-radius:6px; padding:0px;
+    enabled <- root.available;
+    background <- root.solid-accent ? #79e4c7 : root.selected ? #21423f : root.quiet ? #171d28 : #252e3c;
+    color <- root.solid-accent ? #0a2522 : root.selected ? #93f0d7 : #d8deeb;
+    text <- root.label; accessible-name <- root.label;
+    ButtonContent {
+        Text {width:100%;height:100%;text <- root.label;font-size:12px;font-weight:600;
+            color <- !root.available ? #576578 : root.solid-accent ? #102a27 : root.selected ? #95f4d9 : #dce4ef;
+            max-lines:1;overflow <- elide;horizontal-alignment:center;vertical-alignment:center;}
+    }
+    clicked=>{root.go.emit();}
+}
+
+component KeyDiamond inherits Rectangle {
+    in property <bool> morph;
+    in property <bool> cue;
+    signal chosen();
+    width:13px;height:13px;background:#00000000;
+    Rectangle {x:3px;y:3px;width:7px;height:7px;transform-rotation:45;
+        background <- root.cue ? #5de8cc : root.morph ? #c19aff : #ffca79;}
+    tick-tap := TouchArea {width:100%;height:100%;cursor-shape:pointer;clicked=>{root.chosen.emit();}}
+}
+component StackRow inherits Rectangle {
+    in property <PanelItem> item;
+    private property <string> caption <- root.item.topic==""||root.item.topic=="rig"||root.item.topic=="pixels" ?
+        root.item.title:@tr("fx-tool-caption",code:root.item.topic,name:root.item.title);
+    private property <string> hint <- root.item.topic=="rig"?@tr("fx-skin-kind"):
+        root.item.topic=="pixels"?@tr("fx-raster-kind"):root.item.topic==""?root.item.detail:
+        @tr("fx-tool-explain",code:root.item.topic,count:root.item.sockets);
+    signal pick();
+    width:184px;height:42px;border-radius:6px;
+    background <- root.item.active ? #233c3c : tap.has-hover ? #222b39 : #171d28;
+    Rectangle {x:8px;y:10px;width:3px;height:22px;border-radius:1px;background <- root.item.tone;}
+    Text {x:20px;y:3px;width:157px;height:20px;font-size:13px;font-weight:600;color <- root.item.active ? #9af4d9 : #dce4f0;
+        text <- root.caption;max-lines:1;overflow <- elide;}
+    Text {x:20px;y:22px;width:157px;height:17px;font-size:11px;color:#9dabbf;text <- root.hint;max-lines:1;overflow <- elide;}
+    tap := TouchArea {width:100%;height:100%;accessible-name <- root.caption;cursor-shape:pointer;clicked=>{root.pick.emit();}}
+}
+
+component RecordLine inherits Rectangle {
+    in property <FormValue> field;
+    private property <string> caption <- root.field.topic=="" ? root.field.title :
+        @tr("fx-property",code:root.field.topic,label:root.field.title,index:root.field.ordinal);
+    private property <string> buffer:root.field.content;
+    signal change(value:string);
+    width:252px;height:52px;background:#171d28;
+    Text {x:1px;y:0px;width:244px;height:18px;font-size:11px;color:#a0b0c7;text <- root.caption;overflow <- elide;max-lines:1;}
+    input := LineEdit {x:0px;y:20px;width:247px;height:28px;font-size:12px;
+        background:#0e141d;color:#e1eafa;border-width:1px;border-color:#2c3748;border-radius:4px;
+        enabled <- root.field.editable;accessible-name <- root.caption;text <-> root.buffer;
+        editing-finished(value,valid)=>{
+            if valid && value!=root.field.content {root.buffer=root.field.content;root.change.emit(value);}
+        }
+    }
+}
+
+component GraphBlock inherits Rectangle {
+    in property <FxCard> node;
+    in property <bool> solver;
+    private property <string> caption <- root.solver ? @tr("water-step",code:root.node.title) : root.node.title;
+    signal edit(op:string,id:int,port:int,dx:float,dy:float);
+    private property <length> origin-x; private property <length> origin-y;
+    x <- root.node.x * 1px; y <- root.node.y * 1px;
+    width:174px;height <- root.node.height * 1px; border-radius:8px;
+    background <- root.node.active ? #223444 : #1c2533;
+    border-width:1.5px;border-color <- root.node.armed ? #faba70 : root.node.active ? #71dec1 : #3a485c;
+    Rectangle {x:11px;y:13px;width:8px;height:8px;border-radius:4px;background <- root.node.tone;}
+    Text {x:26px;y:6px;width:120px;height:22px;vertical-alignment:center;color:#f0f5fc;font-size:13px;font-weight:700;
+        text <- root.caption;overflow <- elide;max-lines:1;}
+    Text {x:11px;y:30px;width:148px;height:16px;color:#9baec5;font-size:11px;text <- root.node.detail;overflow <- elide;max-lines:1;}
+    drag := TouchArea {width:145px;height:48px;enabled <- !root.solver;cursor-shape:pointer;accessible-name <- root.caption;
+        pointer-event(e)=>{
+            if e.kind==PointerEventKind.down {root.origin-x=e.x;root.origin-y=e.y;}
+            if e.kind==PointerEventKind.up {
+                root.edit.emit("move",root.node.id,0,(e.x - root.origin-x)/1px,(e.y - root.origin-y)/1px);
+            }
+        }
+    }
+    cable := DragArea {x:147px;y:6px;width:25px;height:25px;visible <- root.node.output;
+        drag-key:"xrack-effect";data <- ""+root.node.id;allow-copy:false;allow-move:true;
+        Rectangle {x:4px;y:5px;width:13px;height:13px;border-radius:7px;border-width:2px;
+            background <- root.node.armed ? #ffc277 : #142032;border-color <- root.node.tone;}
+        port := TouchArea {width:100%;height:100%;cursor-shape:pointer;accessible-name <- @tr("output");
+            clicked=>{root.edit.emit("source",root.node.id,0,0,0);}}
+    }
+}
+
+component GraphSocket inherits Rectangle {
+    in property <FxPort> port;
+    signal wire(source:int);
+    private property <bool> over;
+    x <- root.port.x*1px; y <- root.port.y*1px;
+    width:151px;height:21px;border-radius:4px;
+    background <- root.over ? #2d504e : #121b28;
+    Rectangle {x:5px;y:6px;width:9px;height:9px;border-radius:5px;border-color:#86c6ff;border-width:1px;
+        background <- root.port.linked ? #86c6ff : #182334;}
+    Text {x:21px;y:1px;width:125px;height:19px;vertical-alignment:center;font-size:11px;color:#bdd4ef;text <- root.port.title;max-lines:1;overflow <- elide;}
+    pin := DropArea {width:100%;height:100%;keys:["xrack-effect"];
+        entered(data,action)=>{root.over=true;}exited=>{root.over=false;}
+        dropped(data,action)=>{root.over=false;root.wire.emit(Strings.to-int(data,0));}
+        receiver := TouchArea {width:100%;height:100%;cursor-shape:pointer;accessible-name <- root.port.title;clicked=>{root.wire.emit(0);}}
+    }
+}
+
+component KeyHandle inherits Rectangle {
+    in property <StrokeDot> pos;
+    signal dragged(dx:float,dy:float);
+    private property <length> from-x;
+    private property <length> from-y;
+    x <- 1px + root.pos.x*1px;y <- 22px + root.pos.y*1px;width:14px;height:14px;border-radius:7px;
+    background:#17273a;border-color:#82e9ce;border-width:2px;
+    handle := TouchArea {width:100%;height:100%;cursor-shape:pointer;accessible-name <- @tr("key-time");
+        pointer-event(e)=>{
+            if e.kind==PointerEventKind.down {root.from-x=e.x;root.from-y=e.y;}
+            if e.kind==PointerEventKind.up {root.dragged.emit((e.x - root.from-x)/1px,(e.y - root.from-y)/1px);}
+        }
+    }
+}
+
+export component AtelierDesk inherits Window {
+    title <- @tr("fx-title");
+    width: 1360px; height: 854px; background:#0e131c;
+    in property <int> mode;
+    in property <string> document;
+    in property <string> failure;
+    in property <Metric> status;
+    in property <string> heading;
+    in property <int> armed-id;
+    in property <bool> routing;
+    in property <int> selection;
+    in property <int> turns;
+    private property <string> hint <- root.mode==1 ? @tr("fx-guide-rig") : root.mode==2 ?
+        @tr("fx-guide-map") : root.mode==3 ? @tr("water-workspace") : @tr("fx-guide-fx");
+    private property <string> description <- root.mode==1 ? @tr("fx-guide-weight") : root.mode==2 ?
+        @tr("fx-guide-fill") : root.mode==3 ? @tr("water-order") : root.armed-id>0 ? @tr("fx-guide-marks",pin:root.armed-id) :
+        root.routing ? @tr("fx-guide-events") : @tr("fx-guide-node");
+    in property <string> subject;
+    in property <string> scope;
+    in property <string> view-name;
+    in property <string> overlay-name;
+    in property <bool> dirty;
+    in property <bool> inspecting;
+    in property <bool> probe-pending;
+    in property <bool> closed-loop;
+    in property <bool> paused-at-event;
+    in property <bool> world;
+    out property <bool> chinese <- I18n.locale()=="zh-CN";
+    in property <bool> baked;
+    in property <scenemodel3d> scenery;
+    in property <bool> guide;
+    in property <bool> gi;
+    in property <bool> flow-mode;
+    in property <bool> copying;
+    in property <bool> lamp-mode;
+    in property <bool> light-baked;
+    in property <bool> motion;
+    in property <bool> onion;
+    in property <int> rig-zoom:100;
+    in property <string> clip-label;
+    in property <[PoseMark]> marks;
+    in property <bool> multi-select;
+    in property <bool> particle-table;
+    in property <bool> library-page;
+    in property <string> query;
+    private property <bool> posing <- root.mode==1 && root.motion;
+    in property <int> update-id;
+    in property <int> ticks;
+    in property <int> frequency;
+    in property <int> duration:360;
+    in property <int> slot;
+    in property <Metric> legend;
+    in property <Metric> telemetry;
+    in property <string> wiring;
+    in property <string> mesh-path;
+    in property <string> ramp;
+    in property <string> key-line;
+    in property <[StrokeDot]> key-points;
+    in property <int> channel;
+    private property <bool> key-active <- root.mode==0 && !root.inspecting && root.key-line!="";
+    in property <[StrokeDot]> dots;
+    in property <[PanelItem]> sections;
+    in property <[PanelItem]> tools;
+    in property <[FxCard]> nodes;
+    in property <[FxPort]> ports;
+    in property <[FormValue]> fields;
+    in property <float> canvas-width:1000;
+    in property <float> canvas-height:350;
+    in property <Metric> usage;
+    in property <Metric> made;
+    in property <Metric> rate-info;
+    in property <int> accent-index;
+    in-out property <bool> playing;
+    private property <bool> closing;
+    private property <length> start-x;
+    private property <length> start-y;
+    private property <bool> pressed;
+    private property <float> target-tick;
+    private property <bool> scrubbing;
+    signal command(op:string,id:int);
+    signal canvas(op:string,key:int,port:int,x:float,y:float);
+    signal edited(key:string,value:string);
+    signal io(op:string,path:string);
+    signal pulse(delta:float);
+    signal stroke(phase:string,x:float,y:float,dx:float,dy:float);
+    callback confirm-discard() -> bool;
+    confirm-discard=>{discard-prompt.open();false}
+    close-requested()=>{root.closing || !root.dirty ? true : root.confirm-discard()}
+    discard-prompt := MessageDialog {
+        title <- @tr("discard-title"); text <- @tr("discard-text");level:warning;buttons:ok-cancel;
+        accepted=>{root.closing=true;root.close();}
+    }
+    open-file := FileDialog {
+        mode:open-file; title <- @tr("fx-choose"); name-filters:[@tr("fx-fxfilter")];
+        accepted(paths)=>{root.io.emit("open",self.selected-file);}
+    }
+    module-file := FileDialog {
+        mode:save-file; title <- @tr("fx-export-module"); file-name:"module.xrvfxlib";
+        accepted(paths)=>{root.io.emit("module",self.selected-file);}
+    }
+    attach-file := FileDialog {
+        mode:open-file; title <- @tr("fx-attach-module");
+        accepted(paths)=>{root.io.emit("attach-module",self.selected-file);}
+    }
+    save-file := FileDialog {
+        mode:save-file; title <- @tr("save"); file-name <- root.document;
+        accepted(paths)=>{root.io.emit("save",self.selected-file);}
+    }
+    sheet-file := FileDialog {
+        mode:open-file;title <- @tr("fx-sheet");name-filters:[@tr("fx-sheetfilter")];
+        accepted(paths)=>{root.io.emit("sheet",self.selected-file);}
+    }
+    export-file := FileDialog {
+        mode:save-file; title <- @tr("fx-output"); file-name <- root.mode==2?"terrain.xrworld":root.mode==3?"cove.xrwater":"frames.xratlas";
+        accepted(paths)=>{root.io.emit("export",self.selected-file);}
+    }
+    archive-file := FileDialog {
+        mode:save-file; title <- @tr("fx-cache"); file-name:"take.xrsim";
+        accepted(paths)=>{root.io.emit("cache",self.selected-file);}
+    }
+    private pure function metric(entry:Metric)->string{
+        return @tr("fx-metric",kind:entry.kind,a:entry.a,b:entry.b,c:entry.c);
+    }
+    public function play-toggle(){root.playing=!root.playing;}
+    public function scrub-to(tick:int){
+        root.playing=false;root.command.emit("seek",Math.clamp(tick,0,root.duration));
+    }
+    Shortcut {sequence:"Primary+Z";activated=>{root.command.emit("undo",0);}}
+    Shortcut {sequence:"Primary+Shift+Z";activated=>{root.command.emit("redo",0);}}
+    Shortcut {sequence:"Primary+S";activated=>{save-file.open();}}
+    Shortcut {sequence:"Primary+O";activated=>{open-file.open();}}
+    frame := FrameAnimation {
+        running <- (root.playing || root.probe-pending) && !root.scrubbing;
+        triggered(delta,elapsed,tick)=>{root.pulse.emit(delta);}
+    }
+    page := ScrollView {
+        width:100%;height:100%;content-width:1360px;content-height:854px;
+        Rectangle {width:1360px;height:854px;background:#0e131c;}
+        Rectangle {x:0px;y:0px;width:1360px;height:60px;background:#171d28;}
+        Rectangle {x:15px;y:14px;width:32px;height:32px;background:#214640;border-radius:9px;}
+        Path {x:20px;y:19px;width:22px;height:22px;viewbox-width:22;viewbox-height:22;fill:#8af0d2;
+            commands:"M11 1 L13.3 8.7 L21 11 L13.3 13.3 L11 21 L8.7 13.3 L1 11 L8.7 8.7 Z";}
+        Text {x:56px;y:13px;width:172px;height:33px;font-size:17px;font-weight:700;color:#edf3fe;
+            text <- @tr("fx-title");vertical-alignment:center;}
+        effects-page := DeskButton {x:232px;y:13px;width:104px;height:34px;quiet:true;selected <- root.mode==0;
+            label <- @tr("fx-fx");go=>{root.command.emit("workspace",0);}}
+        rig-page := DeskButton {x:341px;y:13px;width:121px;height:34px;quiet:true;selected <- root.mode==1;
+            label <- @tr("fx-rig");go=>{root.command.emit("workspace",1);}}
+        map-page := DeskButton {x:467px;y:13px;width:110px;height:34px;quiet:true;selected <- root.mode==2;
+            label <- @tr("fx-map");go=>{root.command.emit("workspace",2);}}
+        water-page := DeskButton {x:582px;y:13px;width:84px;height:34px;quiet:true;selected <- root.mode==3;
+            label <- @tr("water-title");go=>{root.command.emit("workspace",3);}}
+        Text {x:675px;y:15px;width:144px;height:31px;color <- root.dirty?#ffca8f:#8596ac;font-size:12px;
+            text <- root.document + (root.dirty?"   •":"");max-lines:1;overflow <- elide;vertical-alignment:center;}
+        language := DeskButton {x:832px;y:14px;width:78px;quiet:true;label <- @tr("fx-other-language");go=>{root.command.emit("language",0);}}
+        undo-edit := DeskButton {x:917px;y:14px;width:68px;quiet:true;label <- @tr("undo");go=>{root.command.emit("undo",0);}}
+        redo-edit := DeskButton {x:988px;y:14px;width:68px;quiet:true;label <- @tr("redo");go=>{root.command.emit("redo",0);}}
+        import-asset := DeskButton {x:1073px;y:14px;width:77px;label <- @tr("fx-open");go=>{open-file.open();}}
+        save-asset := DeskButton {x:1158px;y:14px;width:77px;label <- @tr("save");go=>{save-file.open();}}
+        export-asset := DeskButton {x:1243px;y:14px;width:101px;solid-accent:true;label <- @tr("fx-output");go=>{export-file.open();}}
+
+        Rectangle {x:14px;y:73px;width:206px;height:685px;border-radius:9px;background:#171d28;}
+        Text {x:27px;y:86px;width:180px;height:22px;font-size:11px;font-weight:700;color:#8e9db5;
+            text <- root.mode==0 ? @tr("fx-entities") : root.mode==3 ? @tr("water-solvers") : @tr("fx-layers");vertical-alignment:center;}
+        if root.mode==0: Rectangle {x:147px;y:82px;width:63px;height:26px;background:#171d28;
+            create-emitter := DeskButton {x:0px;width:29px;height:26px;label:"+";go=>{root.command.emit("emitter-add",0);}}
+            drop-emitter := DeskButton {x:34px;width:29px;height:26px;label:"−";go=>{root.command.emit("emitter-remove",0);}}
+        }
+        ScrollView {x:25px;y:116px;width:187px;height:325px;content-width:184px;
+            content-height <- Math.max(325,Model.count(root.sections)*45)*1px;
+            for item[i] in root.sections: StackRow {y <- i*45px;item <- item;pick=>{root.command.emit("section",item.id);}}
+        }
+        Rectangle {x:25px;y:448px;width:184px;height:1px;background:#303949;}
+        if root.mode!=0: Text {x:27px;y:461px;width:167px;height:20px;color:#8e9db5;font-size:11px;font-weight:700;
+            text <- root.mode==0 ? @tr("node-palette") : @tr("fx-tools");}
+        filter-node := LineEdit { visible <- root.mode==0; x:25px;y:455px;width:184px;height:28px;font-size:12px;
+            background:#0e141d;color:#e1eafa;border-width:1px;border-color:#2c3748;border-radius:4px;
+            placeholder-text <- @tr("fx-search");accessible-name <- @tr("fx-search");text <- root.query;
+            editing-finished(value,valid)=>{if valid {root.edited.emit("query",value);}}
+        }
+        ScrollView {x:25px;y:490px;width:187px;height:211px;content-width:184px;
+            content-height <- Math.max(211,Model.count(root.tools)*45)*1px;
+            for tool[i] in root.tools: StackRow {y <- i*45px;item <- tool;pick=>{root.command.emit("tool",tool.id);}}
+        }
+        next-outfit := DeskButton {x:128px;y:82px;width:81px;height:25px;visible <- root.mode==1;label <- @tr("fx-outfit");go=>{root.command.emit("tool",9);}}
+        reload-art := DeskButton {visible <- root.mode==0;x:124px;y:714px;width:85px;
+            label <- @tr("fx-refresh-art");go=>{root.command.emit("reload-art",0);}}
+        switch-demo := DeskButton {x:25px;y:714px;width <- root.mode==0?93px:184px;label <- root.mode==0 ? @tr("fx-switch") : root.mode==3 ? @tr("water-start") : @tr("fx-reload");
+            go=>{root.command.emit("sample",0);}}
+
+        Rectangle {x:232px;y:73px;width:816px;height:359px;background:#171d28;border-radius:9px;}
+        Rectangle {x:246px;y:89px;width:8px;height:8px;border-radius:4px;background <- root.playing ? #7aebc7 : #f0b87b;}
+        Text {x:264px;y:82px;width:276px;height:23px;vertical-alignment:center;font-size:14px;font-weight:700;color:#ecf1fc;
+            text <- root.mode==1 ? @tr("fx-rig-document",file:root.heading) : root.heading;max-lines:1;overflow <- elide;}
+        Text {x:528px;y:83px;width:217px;height:21px;vertical-alignment:center;horizontal-alignment:right;
+            font-size:11px;color:#92a2b9;text <- root.metric(root.rate-info);max-lines:1;overflow <- elide;}
+        sheet := DeskButton {x:759px;y:80px;width:92px;height:27px;label <- @tr("fx-sheet");
+            visible <- root.mode==0;selected <- root.baked;go=>{
+                if root.baked{root.command.emit("live",0);}else{sheet-file.open();}
+            }}
+        canvas-view := DeskButton {x:858px;y:80px;width:86px;height:27px;label <- @tr("fx-live");
+            quiet:true;selected <- !root.world;go=>{root.command.emit("view",0);}}
+        spatial-view := DeskButton {x:948px;y:80px;width:86px;height:27px;label <- @tr("fx-world");
+            quiet:true;selected <- root.world;go=>{root.command.emit("view",1);}}
+        viewport := Rectangle {x:240px;y:115px;width:800px;height:308px;clip:true;background:#0b101a;
+            Path {width:800px;height:308px;viewbox-width:800;viewbox-height:308;commands <- root.mesh-path;
+                visible <- root.mode==0;stroke <- root.flow-mode?#76dfc3:#182231;stroke-width:1px;fill:#00000000;}
+            if !root.world: Rectangle {width:800px;height:308px;background:#00000000;
+                if root.mode!=0: ArtLayer2D {
+                    source <- root.view-name;frame <- root.update-id;view-width:800px;view-height:308px;
+                }
+                EffectLayer2D {width:800px;height:308px;source <- root.overlay-name;frame <- root.update-id;}
+                Path {width:800px;height:308px;viewbox-width:800;viewbox-height:308;commands <- root.mesh-path;
+                    visible <- root.mode!=0 && root.guide;stroke:#a5ddf27d;stroke-width:0.8px;fill:#00000000;}
+                for dot in root.dots: Rectangle {
+                    x <- (dot.x - dot.radius)*1px;y <- (dot.y - dot.radius)*1px;
+                    width <- dot.radius*2px;height <- dot.radius*2px;border-radius <- dot.radius*1px;
+                    background <- dot.tone;visible <- root.guide;
+                }
+            }
+            pool-view := SceneView3D {
+                visible <- root.world;width:800px;height:308px;
+                camera-yaw <- root.mode==3?16:12;camera-pitch <- root.mode==3?30:8;camera-distance <- root.mode==3?6.85:6.4;
+                scene-background:#101929;ambient-intensity:0.65;
+                model <- root.scenery;
+                render-extensions <- root.mode==3? [] : root.mode==0 ? [root.overlay-name] : [root.view-name,root.overlay-name];
+                render-extension-revision <- root.update-id;
+            }
+            input := TouchArea {width:800px;height:308px;accessible-name <- @tr("fx-preview");
+                pointer-event(e)=>{
+                    if root.world && root.mode==3 && e.kind==PointerEventKind.down {
+                        let sample = pool-view.hit(Point2D.new(e.x,e.y));
+                        if sample.valid && (sample.object-id=="bed" || sample.object-id=="water"){
+                            root.stroke.emit("splash",sample.local-position.x,sample.local-position.y,sample.local-position.z,0);
+                        }
+                    }
+                    if !root.world && e.kind==PointerEventKind.down {
+                        root.pressed=true;root.start-x=e.x;root.start-y=e.y;
+                        root.stroke.emit("begin",e.x/1px,e.y/1px,0,0);
+                    }
+                    if root.pressed && e.kind==PointerEventKind.move {
+                        root.stroke.emit("move",e.x/1px,e.y/1px,(e.x - root.start-x)/1px,(e.y - root.start-y)/1px);
+                        root.start-x=e.x;root.start-y=e.y;
+                    }
+                    if root.pressed && e.kind==PointerEventKind.cancel {
+                        root.pressed=false;root.stroke.emit("cancel",0,0,0,0);
+                    }
+                    if root.pressed && e.kind==PointerEventKind.up {
+                        root.pressed=false;
+                        root.stroke.emit("end",e.x/1px,e.y/1px,(e.x - root.start-x)/1px,(e.y - root.start-y)/1px);
+                    }
+                }
+            }
+            Rectangle {x:10px;y:275px;width:385px;height:24px;border-radius:6px;background:#0d1320cb;
+                Text {x:8px;y:0px;width:367px;height:24px;color:#afc1da;font-size:11px;vertical-alignment:center;
+                    text <- root.posing?@tr("fx-motion-note",clip:root.clip-label,tick:root.ticks,zoom:root.rig-zoom):root.metric(root.legend);max-lines:1;overflow <- elide;}
+            }
+        }
+
+        Rectangle {x:232px;y:444px;width:816px;height:314px;background:#171d28;border-radius:9px;}
+        Text {x:247px;y:454px;width <- (root.posing||root.mode==2)?112px:214px;height:22px;vertical-alignment:center;font-size:13px;font-weight:700;color:#e6edf8;
+            text <- root.posing ? @tr("fx-motion-scope",clip:root.clip-label) : root.mode==1 ? @tr("fx-rig-scope") : root.mode==2 && root.lamp-mode ? @tr("fx-lamp-collection") : root.mode==2 ? @tr("fx-map-scope",count:root.turns) : root.scope;max-lines:1;overflow <- elide;}
+        if root.mode==0: Rectangle {x:464px;y:451px;width:570px;height:30px;background:#00000000;
+            flow := DeskButton {x:1px;width:96px;height:28px;selected <- root.flow-mode;label <- @tr("fx-flow");go=>{root.command.emit("field",0);}}
+            route := DeskButton {x:103px;width:92px;height:28px;label <- @tr("fx-routing");go=>{root.command.emit("links",0);}}
+            add-node := DeskButton {x:202px;width:79px;height:28px;label <- @tr("fx-add");go=>{root.command.emit("insert",0);}}
+            arrange := DeskButton {x:287px;width:93px;height:28px;label <- @tr("arrange");go=>{root.command.emit("tidy",0);}}
+            extract := DeskButton {x:386px;width:101px;height:28px;label <- @tr("fx-group");go=>{root.command.emit("group",0);}}
+            remove := DeskButton {x:493px;width:77px;height:28px;label <- @tr("delete");go=>{root.command.emit("delete",0);}}
+        }
+        if root.posing: Rectangle {x:365px;y:451px;width:96px;height:30px;background:#00000000;
+            onion-skin := DeskButton {width:94px;height:28px;selected <- root.onion;label <- @tr("fx-onion");
+                go=>{root.command.emit("motion",5);}}
+        }
+        if root.mode==2: Rectangle {x:365px;y:451px;width:96px;height:30px;background:#00000000;
+            lamp-edit := DeskButton {width:94px;height:28px;selected <- root.lamp-mode;label <- @tr("fx-place-lamp");
+                go=>{root.playing=false;root.command.emit("tool",16);}}
+        }
+        if root.mode==2: Rectangle {x:465px;y:451px;width:96px;height:30px;background:#00000000;
+            capture-brush := DeskButton {width:94px;height:28px;label <- @tr("fx-copy-region");selected <- root.copying;
+                go=>{root.playing=false;root.command.emit("tool",13);}}
+        }
+        if root.mode==1: Rectangle {x:465px;y:451px;width:96px;height:30px;background:#00000000;
+            pose-keys := DeskButton {width:94px;height:28px;label <- @tr("fx-motion-toggle");selected <- root.motion;
+                go=>{root.playing=false;root.command.emit("motion",0);}}
+        }
+        if root.mode==1 || root.mode==2: Rectangle {x:566px;y:451px;width:468px;height:30px;background:#00000000;
+            realtime := DeskButton {x:0px;width:96px;height:28px;label <- @tr("fx-gi");selected <- root.gi;go=>{root.command.emit("gi",0);}}
+            guide := DeskButton {x:104px;width:120px;height:28px;label <- @tr("fx-mesh");selected <- root.guide;go=>{root.command.emit("guide",0);}}
+            lights := DeskButton {x:232px;width:112px;height:28px;label <- @tr("fx-light");go=>{root.command.emit("lights",0);}}
+            lightmap := DeskButton {x:352px;width:116px;height:28px;selected <- root.light-baked;label <- root.light-baked ? @tr("fx-unbake") : @tr("fx-reveal");go=>{root.command.emit("lightmap",0);}}
+        }
+        Rectangle {x:240px;y:487px;width:800px;height:234px;clip:true;background:#101723;
+            ScrollView {width:800px;height:234px;content-width <- root.canvas-width * 1px;content-height <- root.canvas-height * 1px;
+                Path {x:0px;y:0px;width <- root.canvas-width*1px;height <- root.canvas-height*1px;
+                    viewbox-width <- root.canvas-width;viewbox-height <- root.canvas-height;
+                    commands <- root.wiring;stroke:#789ac8;stroke-width:2px;fill:#00000000;}
+                for card in root.nodes: GraphBlock {node <- card;solver <- root.mode==3;edit(op,key,port,x,y)=>{root.canvas.emit(op,key,port,x,y);}}
+                for slot in root.ports: GraphSocket {port <- slot;wire(source)=>{root.canvas.emit("wire",slot.id,slot.input,source,0);}}
+            }
+        }
+        if root.posing: Rectangle {x:648px;y:724px;width:390px;height:28px;background:#00000000;
+            key-now := DeskButton {x:0px;width:83px;height:27px;label <- @tr("fx-motion-key");selected:true;go=>{root.playing=false;root.command.emit("motion",1);}}
+            drop-now := DeskButton {x:89px;width:95px;height:27px;label <- @tr("fx-motion-drop");go=>{root.playing=false;root.command.emit("motion",2);}}
+            new-clip := DeskButton {x:190px;width:90px;height:27px;label <- @tr("fx-motion-new");go=>{root.playing=false;root.command.emit("motion",3);}}
+            drop-clip := DeskButton {x:286px;width:94px;height:27px;label <- @tr("fx-motion-delete");go=>{root.playing=false;root.command.emit("motion",4);}}
+        }
+        if root.mode==0 && root.inspecting: Rectangle {x:638px;y:721px;width:394px;height:28px;background:#171d28;
+            show-table := DeskButton {x:0px;width:188px;height:26px;selected <- root.particle-table;label <- root.particle-table?@tr("fx-single"):@tr("fx-table");go=>{root.command.emit("particle-table",0);}}
+            hold-frame := DeskButton {x:196px;width:198px;height:26px;label <- @tr("fx-pin-frame");go=>{root.command.emit("pin-frame",0);}}
+        }
+        if root.mode==0 && !root.inspecting: Rectangle {x:502px;y:721px;width:537px;height:28px;background:#171d28;
+            multi := DeskButton {x:0px;width:74px;height:26px;selected <- root.multi-select;label <- @tr("fx-multi");go=>{root.command.emit("multi",0);}}
+            related := DeskButton {x:79px;width:77px;height:26px;label <- @tr("fx-related");go=>{root.command.emit("all-nodes",0);}}
+            duplicate := DeskButton {x:161px;width:77px;height:26px;label <- @tr("fx-duplicate");go=>{root.command.emit("copy-nodes",0);}}
+            library := DeskButton {x:243px;width:81px;height:26px;selected <- root.library-page;label <- @tr("fx-library");go=>{root.command.emit("library",0);}}
+            attach := DeskButton {x:329px;width:94px;height:26px;label <- @tr("fx-attach-module");go=>{attach-file.open();}}
+            publish := DeskButton {x:428px;width:104px;height:26px;label <- @tr("fx-export-module");go=>{module-file.open();}}
+        }
+        Text {x:248px;y:727px;width <- root.mode==0?243px:root.posing?392px:781px;height:21px;color:#8ea2bd;font-size:11px;
+            text <- root.posing ? @tr("fx-motion-keys",index:root.selection,count:Model.count(root.marks)) : root.description;
+            max-lines:1;overflow <- elide;vertical-alignment:center;}
+
+        Rectangle {x:1060px;y:73px;width:286px;height:685px;background:#171d28;border-radius:9px;}
+        edit-mode := DeskButton {x:1074px;y:86px;width:123px;label <- @tr("properties");selected <- !root.inspecting;
+            go=>{root.command.emit("panel",0);}}
+        debug-mode := DeskButton {x:1206px;y:86px;width:124px;label <- @tr("fx-debug");selected <- root.inspecting;
+            go=>{root.command.emit("panel",1);}}
+        Text {x:1076px;y:132px;width:254px;height:24px;font-size:15px;font-weight:700;color:#e6edf7;
+            text <- root.mode==1 ? @tr("fx-rig-subject",number:root.selection,name:root.subject) : root.mode==2 && root.lamp-mode ? @tr("fx-lamp-subject",number:root.selection,shape:root.subject) : root.mode==2 ? @tr("fx-map-subject",number:root.selection,name:root.subject) : root.subject;max-lines:1;overflow <- elide;}
+        Text {x:1076px;y:157px;width:254px;height:21px;font-size:11px;color:#8298b5;
+            text <- root.inspecting ? root.metric(root.telemetry) : @tr("fx-enter");max-lines:1;overflow <- elide;}
+        if root.key-active: Rectangle {x:1076px;y:185px;width:248px;height:108px;border-radius:6px;background:#0f1621;clip:true;
+            for i in [0,1,2,3]: DeskButton {x <- 6px + i*40px;y:4px;width:37px;height:21px;
+                label <- i==0?"X":i==1?"Y":i==2?"Z":"W";selected <- root.channel==i;
+                go=>{root.command.emit("channel",i);}}
+            append-key := DeskButton {x:173px;y:4px;width:32px;height:21px;label:"+";go=>{root.command.emit("key-add",0);}}
+            erase-key := DeskButton {x:209px;y:4px;width:32px;height:21px;label:"−";go=>{root.command.emit("key-remove",0);}}
+            Path {x:8px;y:29px;width:232px;height:72px;viewbox-width:232;viewbox-height:72;
+                commands:"M0 1 H232 M0 36 H232 M0 71 H232 M116 0 V72";stroke:#233348;fill:#00000000;stroke-width:1px;}
+            Path {x:8px;y:29px;width:232px;height:72px;viewbox-width:232;viewbox-height:72;commands <- root.key-line;
+                stroke:#75e6bc;fill:#00000000;stroke-width:2px;}
+            for dot[i] in root.key-points: KeyHandle {pos <- dot;dragged(x,y)=>{root.canvas.emit("curve",i,root.channel,x,y);}}
+        }
+        ScrollView {x:1076px;y <- root.key-active?302px:188px;width:260px;height <- root.key-active?231px:345px;content-width:252px;
+            content-height <- Math.max(root.key-active?231:345,Model.count(root.fields)*54)*1px;
+            for entry[i] in root.fields: RecordLine {y <- i*54px;field <- entry;change(value)=>{root.edited.emit(entry.key,value);}}
+        }
+        Rectangle {x:1074px;y:543px;width:256px;height:1px;background:#303949;}
+        Text {x:1076px;y:555px;width:250px;height:21px;font-size:12px;font-weight:700;color:#9cb1cc;text <- @tr("fx-stats");}
+        Text {x:1076px;y:580px;width:251px;height:18px;font-size:12px;color:#8ce6cf;text <- root.metric(root.usage);max-lines:1;overflow <- elide;}
+        Text {x:1076px;y:601px;width:251px;height:18px;font-size:12px;color:#a2b1c7;text <- root.metric(root.made);max-lines:1;overflow <- elide;}
+        Rectangle {x:1076px;y:628px;width:254px;height:57px;border-radius:6px;background:#101722;
+            Path {x:6px;y:7px;width:242px;height:43px;viewbox-width:242;viewbox-height:43;
+                commands <- root.ramp;stroke:#77dec2;stroke-width:1.8px;fill:#77dec21a;}
+        }
+        cache := DeskButton {x:1076px;y:706px;width:118px;label <- root.mode==0 ? @tr("fx-cache") : @tr("fx-reset-brush");
+            go=>{if root.mode==0 {archive-file.open();} else {root.command.emit("reset-brush",0);}}}
+        bake := DeskButton {x:1202px;y:706px;width:128px;selected:true;label <- root.mode==0 ? @tr("fx-bake") : @tr("fx-output");
+            go=>{export-file.open();}}
+
+        Rectangle {x:14px;y:770px;width:1332px;height:49px;border-radius:9px;background:#171d28;}
+        rewind := DeskButton {x:26px;y:779px;width:43px;label:"|‹";go=>{root.scrub-to(0);}}
+        previous := DeskButton {x:76px;y:779px;width:40px;label:"−1";go=>{root.scrub-to(root.ticks - 1);}}
+        play := DeskButton {x:123px;y:779px;width:83px;label <- root.playing ? @tr("pause") : @tr("play");selected:true;go=>{root.play-toggle();}}
+        forward := DeskButton {x:213px;y:779px;width:40px;label:"+1";go=>{root.scrub-to(root.ticks + 1);}}
+        Text {x:265px;y:778px;width:110px;height:33px;font-size:12px;color:#bbc9df;vertical-alignment:center;
+            text <- ""+root.ticks+"   /   "+root.duration;}
+        track := TouchArea {x:386px;y:774px;width:622px;height:41px;cursor-shape:pointer;accessible-name <- @tr("scrub");
+            Rectangle {x:0px;y:18px;width:622px;height:5px;border-radius:2px;background:#344156;}
+            Rectangle {x:0px;y:18px;width <- 622px * Math.clamp((root.scrubbing ? root.target-tick : root.ticks * 1.0)/Math.max(root.duration,1),0,1);
+                height:5px;border-radius:2px;background:#70ddc0;}
+            Rectangle {x <- 622px * Math.clamp((root.scrubbing ? root.target-tick : root.ticks * 1.0)/Math.max(root.duration,1),0,1) - 6px;
+                y:14px;width:13px;height:13px;border-radius:7px;background:#a0f3dd;}
+            if root.posing: Rectangle {width:622px;height:41px;background:#00000000;
+                for mark in root.marks: KeyDiamond {
+                    x <- 622px * Math.clamp(mark.tick * 1.0/Math.max(root.duration,1),0,1)-6px;
+                    y <- mark.cue ? 14px : mark.shape ? 26px : 2px;morph <- mark.shape;cue <- mark.cue;
+                    chosen=>{root.playing=false;root.scrub-to(mark.tick);}
+                }
+            }
+            pointer-event(e)=>{
+                if e.kind==PointerEventKind.down {root.scrubbing=true;root.playing=false;}
+                if root.scrubbing {root.target-tick=Math.clamp(e.x/622px,0,1)*root.duration;}
+                if e.kind==PointerEventKind.up && root.scrubbing {
+                    root.scrubbing=false;root.scrub-to(Math.round(root.target-tick));
+                }
+            }
+        }
+        cycle := DeskButton {x:1034px;y:779px;width:84px;selected <- root.closed-loop;label <- @tr("loop");
+            go=>{root.command.emit("loop",0);}}
+        impact := DeskButton {x:1126px;y:779px;width:201px;selected <- root.paused-at-event;
+            label <- root.mode==0 ? @tr("fx-marks") : @tr("fx-focus");
+            go=>{root.command.emit("stop",0);}}
+        Text {x:20px;y:822px;width:1260px;height:29px;font-size:12px;vertical-alignment:center;
+            text <- root.failure!="" ? root.failure : root.status.kind!="" ? root.metric(root.status) : root.posing ? @tr("fx-motion-prep") : root.mode==2 && root.copying ? @tr("fx-stamp-guide") : root.mode==2 && root.lamp-mode ? @tr("fx-place-note") : root.hint;color <- root.failure==""?#98a8bf:#ffac98;max-lines:1;overflow <- elide;}
+        Text {x:1270px;y:822px;width:68px;height:29px;font-size:11px;vertical-alignment:center;horizontal-alignment:right;
+            text <- ""+root.frequency+" Hz";color:#8d9fb6;}
+    }
+}

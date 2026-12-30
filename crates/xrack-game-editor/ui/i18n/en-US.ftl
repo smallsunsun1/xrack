@@ -1552,7 +1552,7 @@ resource-anim = New animation
 resource-effect = New particles
 resource-open = Open resource
 resource-model = Animation preview mesh
-standalone-filter = Studio resources (*.xrmaterial *.xranim *.xreffect *.xrmix)
+standalone-filter = Studio resources (*.xrmaterial *.xranim *.xreffect *.xrmix *.xrvfx *.xrsprite *.xrworld *.xrwater *.png *.psd *.psb *.ase *.aseprite *.tmj *.tmx)
 cells-editor = Edit a world cell
 cells-hint = Enter signed cell coordinates and choose an indexed scene. Parent hierarchies load together. Save appends the changed pages.
 cell-x-label = Cell X
@@ -2236,3 +2236,8 @@ viewport-partial = Incomplete GPU sample
 devtools-review-title = DevTools · Allow one world-space move in this draft? No files will be saved.
 devtools-approve = Allow once
 devtools-reject = Reject
+
+atelier-open = 2D & VFX Atelier
+atelier-new-graph = Effect graph
+atelier-new-sprite = Layered sprite
+atelier-new-map = Tile world

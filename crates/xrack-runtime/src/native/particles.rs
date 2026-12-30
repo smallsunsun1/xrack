@@ -1,6 +1,8 @@
 //! Fixed-seed particle births. Keep expiry metadata in the emitter and only
 //! publish removals and new rows so existing delegates retain their identity.
 use crate::{Length, Point2D, Vector2D, world::*};
+const MAX_ROWS: i64 = 16_384;
+const MAX_RATE: f64 = 65_536.;
 const MOD: i64 = 2_147_483_647;
 
 pub fn valid(at: Point2D, style: ParticleStyle2D) -> bool {
@@ -75,7 +77,7 @@ pub fn reset(emitter: &mut Emitter) -> bool {
 pub fn apply(e: &mut Emitter, input: ParticleCommand) -> ParticleChange {
     let mut w = input.window;
     let mut delta = ParticleChange::default();
-    let limit = w.limit.clamp(0, 512) as usize;
+    let limit = w.limit.clamp(0, MAX_ROWS) as usize;
     if input.advance {
         if !e.elapse(input.seconds, &mut delta) {
             return e.finish(delta);
@@ -83,7 +85,7 @@ pub fn apply(e: &mut Emitter, input: ParticleCommand) -> ParticleChange {
         e.anchor = None;
         e.distance = 0.;
         let rate = if w.rate.is_finite() && valid(w.at, w.style.clone()) && limit != 0 {
-            w.rate.clamp(0., 4096.)
+            w.rate.clamp(0., MAX_RATE)
         } else {
             0.
         };
@@ -229,10 +231,10 @@ pub fn along(e: &mut Emitter, input: ParticleCommand, path: ParticlePath2D) -> P
         return e.finish(delta);
     }
     let from = e.anchor.replace(end).unwrap_or(end);
-    let limit = w.limit.clamp(0, 512) as usize;
+    let limit = w.limit.clamp(0, MAX_ROWS) as usize;
     let enabled = limit > 0 && valid(end, w.style.clone());
     let rate = if enabled && w.rate.is_finite() {
-        w.rate.clamp(0., 4096.)
+        w.rate.clamp(0., MAX_RATE)
     } else {
         0.
     };

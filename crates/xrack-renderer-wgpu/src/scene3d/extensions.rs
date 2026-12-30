@@ -968,6 +968,9 @@ impl ViewExtensions {
     pub(super) fn versions(&self) -> ExtensionVersions {
         ExtensionVersions::new(self.native.iter().map(|entry| entry.revision.get()))
     }
+    pub(super) fn has_world(&self) -> bool {
+        self.native.iter().any(|entry| entry.world)
+    }
 
     pub(super) fn needs_depth(&self, named: bool) -> bool {
         self.native

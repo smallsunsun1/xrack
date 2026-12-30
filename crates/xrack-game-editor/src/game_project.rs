@@ -324,6 +324,7 @@ pub fn cook_game(
             Default::default(),
         )?;
     }
+    crate::atelier::dependencies::include(&root, &mut db, &mut frozen)?;
     let base = previous.map(CookIndex::read).transpose()?;
     CookIndex::publish_snapshot(&db, &root, profile, &frozen, base.as_ref(), out)
 }

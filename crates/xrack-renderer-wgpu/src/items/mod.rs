@@ -13,6 +13,7 @@ pub(crate) mod canvas_worker;
 pub(crate) mod controls;
 pub(crate) mod custom_item;
 pub(crate) mod entry;
+mod light_table;
 pub(crate) mod primitive;
 pub(crate) mod range;
 pub(crate) mod rectangle;

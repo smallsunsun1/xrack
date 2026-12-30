@@ -1,0 +1,29 @@
+[package]
+name = "tidelight"
+version = "0.1.0"
+edition = "2024"
+publish = false
+autobins = false
+
+[workspace]
+
+[lib]
+path = "web.rs"
+crate-type = ["cdylib"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+xrack = { path = "../../crates/xrack", default-features = false, features = ["game"] }
+xrack-runtime = { path = "../../crates/xrack-runtime", default-features = false }
+xrack-assets = { path = "../../crates/xrack-assets", default-features = false }
+js-sys = "=0.3.107"
+wasm-bindgen = "=0.2.130"
+wasm-bindgen-futures = "=0.4.80"
+web-sys = { version = "=0.3.107", features = ["HtmlCanvasElement"] }
+
+[build-dependencies]
+xrack-build = { path = "../../crates/xrack-build", default-features = false }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+panic = "abort"

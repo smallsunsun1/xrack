@@ -1,0 +1,114 @@
+translations "i18n/catalog.toml";
+import { GameViewport2D } from "../../../crates/xrack/ui/game_viewport2d.xr";
+import { ArtLayer2D, EffectLayer2D } from "../../../crates/xrack/ui/effects.xr";
+
+struct PilotKey { action:string, key:string }
+component Pad inherits Button {
+    in property <string> caption;
+    in property <bool> bright;
+    in property <bool> available:true;
+    signal use();
+    width:121px;height:40px;padding:0px;border-radius:12px;
+    enabled <- root.available;
+    text <- root.caption;accessible-name <- root.caption;
+    background <- root.bright ? #8ae8cc : #183247;
+    ButtonContent {Text {width:100%;height:100%;font-weight:700;font-size:14px;
+        color <- !root.available?#678091:root.bright?#0b2931:#cee7ec;text <- root.caption;
+        vertical-alignment:center;horizontal-alignment:center;max-lines:1;overflow <- elide;}}
+    clicked=>{root.use.emit();}
+}
+export component Breakwater inherits Window {
+    width:1120px;height:670px;background:#081927;
+    title <- @tr("title");
+    in property <string> world;
+    in property <string> particles;
+    in property <int> generation;
+    in property <int> score;
+    in property <int> total:6;
+    in property <float> seconds;
+    in property <float> charge:1;
+    in property <bool> won;
+    in property <bool> indirect;
+    in property <string> error-text;
+    in-out property <bool> realtime:true;
+    private property <int> bursts;
+    private property <int> changes;
+    private property <int> resets;
+    private property <bool> lit <- root.score>=root.total;
+    mounted => { keys.focus(); }
+    signal step(x:float,y:float);
+    signal target(x:float,y:float);
+    signal action(op:string);
+    public function command(op:string){
+        if !root.won || op=="reset" || op=="light" {root.action.emit(op);}
+    }
+    public function aim(x:float,y:float){root.target.emit(x,y);}
+    public function update(){
+        let dash=keys.action-press-count("surge");
+        if dash!=root.bursts{root.bursts=dash;root.command("surge");}
+        let outfit=keys.action-press-count("outfit");
+        if outfit!=root.changes{root.changes=outfit;root.command("outfit");}
+        let reset=keys.action-press-count("reset");
+        if reset!=root.resets{root.resets=reset;root.command("reset");}
+        if !root.won{root.step.emit(keys.action-axis("left","right"),keys.action-axis("up","down"));}
+    }
+    timer := GameClock {running <- root.realtime;steps-per-second:60;step(dt,elapsed,tick)=>{root.update();}}
+    fit := GameViewport2D {
+        viewport-width <- root.content-width;viewport-height <- root.content-height;
+        design-width:1120px;design-height:670px;
+    }
+    keys := FocusScope {
+        x <- fit.origin.x;y <- fit.origin.y;width:1120px;height:670px;
+        transform-origin-x:0px;transform-origin-y:0px;transform-scale <- fit.zoom;
+        game-enabled:true;game-key-capture:true;focus-on-click:true;
+        game-actions:[
+            PilotKey{action:"left",key:"a"},PilotKey{action:"right",key:"d"},
+            PilotKey{action:"up",key:"w"},PilotKey{action:"down",key:"s"},
+            PilotKey{action:"left",key:"ArrowLeft"},PilotKey{action:"right",key:"ArrowRight"},
+            PilotKey{action:"up",key:"ArrowUp"},PilotKey{action:"down",key:"ArrowDown"},
+            PilotKey{action:"surge",key:"Space"},PilotKey{action:"reset",key:"r"},
+            PilotKey{action:"outfit",key:"e"}
+        ];
+        Text {x:37px;y:19px;font-size:12px;font-weight:700;color:#7fe3cb;text <- @tr("tag");}
+        Text {x:35px;y:39px;height:53px;font-size:37px;font-weight:700;color:#f0f6fa;text <- @tr("title");}
+        Text {x:756px;y:33px;width:80px;font-size:13px;color:#88a9bf;text <- @tr("crystal");}
+        Text {x:756px;y:54px;width:100px;font-size:22px;font-weight:700;color:#abf7e6;text <- ""+root.score+"  /  "+root.total;}
+        for i in [0,1,2,3,4,5]: Rectangle {
+            visible <- root.total<=6 && i<root.total;
+            x <- 854px+i*16px;y:60px;width:10px;height:13px;transform-rotation:45;
+            border-width:1px;border-color:#6ebac9;background <- root.score>i?#85fce5:#173544;
+        }
+        Rectangle {x:970px;y:28px;width:1px;height:53px;background:#284458;}
+        Text {x:992px;y:33px;width:90px;font-size:13px;color:#88a9bf;text <- @tr("time");}
+        Text {x:992px;y:54px;width:108px;font-size:22px;font-weight:600;color:#f8cb8e;
+            text <- @tr("seconds",value:Math.floor(root.seconds));}
+        Rectangle {x:31px;y:103px;width:1058px;height:418px;background:#17394c;border-radius:20px;border-width:1px;border-color:#28576c;}
+        area := Rectangle {x:40px;y:112px;width:1040px;height:400px;border-radius:13px;clip:true;background:#0a1f31;
+            ArtLayer2D {source <- root.world;frame <- root.generation;view-width:1040px;view-height:400px;}
+            EffectLayer2D {source <- root.particles;frame <- root.generation;width:1040px;height:400px;}
+            navigate := TouchArea {width:100%;height:100%;accessible-name <- @tr("guide");
+                pointer-event(event)=>{
+                    if !root.won && event.inside && (event.kind==PointerEventKind.down || (event.kind==PointerEventKind.move && self.pressed)) {
+                        root.aim(event.x/1040px*800,event.y/400px*308);
+                    }
+                }
+            }
+            if root.won: Rectangle {width:1040px;height:400px;background:#071526bb;
+                Text {y:123px;width:1040px;height:57px;font-size:34px;font-weight:700;color:#aaffdd;
+                    horizontal-alignment:center;text <- @tr("success");}
+                replay := Pad {x:444px;y:217px;width:152px;bright:true;caption <- @tr("again");use=>{keys.focus();root.command("reset");}}
+            }
+        }
+        Text {x:39px;y:542px;width:608px;height:33px;font-size:19px;font-weight:700;
+            color <- root.lit?#ffd599:#e3f0f8;text <- root.won?@tr("complete",score:root.score,elapsed:Math.floor(root.seconds)):root.lit?@tr("ready"):@tr("mission",total:root.total);}
+        Text {x:40px;y:581px;width:637px;height:42px;font-size:14px;wrap:word-wrap;
+            color <- root.error-text==""?#92afc2:#ffb090;text <- root.error-text!=""?root.error-text:root.won?@tr("replay-help"):@tr("help");}
+        surge := Pad {x:684px;y:552px;width:125px;caption <- @tr("surge");bright <- !root.won && root.charge>=1.0;available <- !root.won && root.charge>=1.0;
+            use=>{keys.focus();root.command("surge");}}
+        Rectangle {x:687px;y:602px;width:119px;height:4px;border-radius:2px;background:#2d4761;}
+        Rectangle {x:687px;y:602px;width <- root.charge*119px;height:4px;border-radius:2px;background:#7ae5cb;}
+        outfit := Pad {x:822px;y:552px;width:114px;available <- !root.won;caption <- @tr("outfit");use=>{keys.focus();root.command("outfit");}}
+        restart := Pad {x:950px;y:552px;width:132px;caption <- @tr("restart");use=>{keys.focus();root.command("reset");}}
+        light := Pad {x:950px;y:604px;width:132px;height:34px;caption <- @tr("relight");bright <- root.indirect;use=>{keys.focus();root.command("light");}}
+    }
+}

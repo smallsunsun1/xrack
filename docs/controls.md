@@ -1549,7 +1549,11 @@ Angles are in degrees, with 0 pointing right and 90 down. Speed uses
 logical pixels per second and acceleration uses logical pixels per second
 squared. `lifetime` is in seconds. `lifetime-variation` randomizes the
 reduction in lifetime. Size interpolates between `start-size` and
-`end-size`. `capacity` defaults to 128 and clamps to 0–512. When full,
+`end-size`. `capacity` defaults to 128. Read `effective-capacity` for the
+limit after clamping to 0–16,384 and `capacity-clamped` to detect clipping.
+Time emission accepts up to 65,536 births per second. For persistent GPU
+pools, event channels and shared 3D projection use `EffectLayer2D` with a
+registered graph. When full,
 the emitter removes the oldest particles first.
 
 The frame clock drives the emitter by default. Set `auto-clock: false`
@@ -8236,6 +8240,74 @@ letterbox margins, then `to-game(point)` to get design coordinates.
 An event already delivered inside a transformed item has local coordinates.
 Apply the conversion only once.
 
+#### EffectClock, EffectLayer2D and ArtLayer2D
+
+Import these components from `xrack/ui/effects.xr`. A registration names a live
+renderer in one UI thread. Create a Rust `xrack::effects::Player` from an
+`xrack::game::vfx::EffectGraph`, install its images and meshes, then keep the
+handle returned by `player.register("impact")?` alive with the window. Connect
+the clock's commit signal to `player.seek(tick)` before rendering. Keep a
+single player when both views should show the same particles.
+
+```xr
+import { EffectClock, EffectLayer2D } from "xrack/ui/effects.xr";
+
+export component TwinPreview inherits Window {
+    width: 800px; height: 300px;
+    signal sample(tick:int);
+    clock := EffectClock {
+        frequency: 60; playing: true;
+        committed(current,delta) => { root.sample.emit(current); }
+    }
+    flat := EffectLayer2D {
+        width: 400px; height: 300px;
+        source: "impact"; frame <- clock.revision;
+    }
+    SceneView3D {
+        x: 400px; width: 400px; height: 300px;
+        render-extensions <- flat.extensions;
+        render-extension-revision <- clock.revision;
+    }
+}
+```
+
+| Member | Behavior |
+| --- | --- |
+| `EffectClock.frequency` | Match the graph's fixed clock, from 1 to 240 Hz. The default is 120. |
+| `playing`, `rate`, `auto-clock` | Start with `playing` false. A running automatic clock advances from frame time. Use `auto-clock: false` to drive `advance(seconds)` explicitly. Rate is a finite multiplier from 0 to 64. |
+| `tick`, `seconds`, `pending` | Read the committed position and the number of complete steps still owed. A fractional remainder carries into the next call. |
+| `steps-per-frame` | Bound each update to 1–4,096 steps, default 32. Calling `advance(0)` while playing drains pending steps. |
+| `step(count)`, `seek(next)` | Move while paused, clear the time remainder and return success. Relative steps accept −4,096 through 4,096. Ticks range from 0 to 4,294,967,295. |
+| `committed(current,delta)`, `revision` | Commit once per update. The callback sees the new tick and a signed delta. Use the changing revision to invalidate retained views after a backward seek. |
+| `EffectLayer2D.source`, `frame`, `extensions` | Bind a registration name and an invalidation token. The extension list contains the name when valid. An empty name or negative token clears the list. |
+
+`ArtLayer2D` displays a registered `xrack::effects::art::Stage`. Set
+`view-width` and `view-height` to the camera's logical view size. Bind `source`
+to the registered stage and bump `frame` on edits. Set `camera` to the resolved
+`ArtProjection2D.camera(center, zoom, angle)` for pointer mapping. The angle
+is in degrees. Pass stage-local points to `unproject` for world coordinates,
+and world points to `project` for labels and handles. Use `valid` to guard
+input when the view has no size or the zoom is invalid.
+
+Use `Artwork::library` to load a cooked `.xratlas` and its external PNG
+pages from the project's asset store. Call `Mounted::play` with the clip and
+elapsed milliseconds. Apply joint offsets and morph weights through
+`Actor.layers`, and set `Appearance.outfit` to choose a named look. Use
+`Mounted::dress` for additional socket attachments. The
+[Breakwater game](game-art-effects.md) combines an animated rig, live
+indirect lighting, destructible tiles and a shared effects clock.
+`Artwork::pick` uses the pose, draw order, stencil masks and texture alpha.
+`Artwork::bake` samples the current material stack into a diffuse light map
+with occlusion. Refresh the bake when the pose, lighting or blockers change.
+
+In a scrolling scene, pass the same `art2d::Camera` to the stage and
+`Player::camera`. Advance the effect target on the fixed game clock. A
+redraw or a second viewport can display the committed tick without issuing
+another simulation step. [Tidelight](../examples/tidelight/README.md)
+pairs the two layers in one `GameViewport2D`. On a tall screen its
+multi-touch controls sit below the scaled game coordinates. Moving one
+finger or releasing a jump leaves the other contact active.
+
 #### LitLayer2D and Light2D
 
 Import `LitLayer2D`, `Light2D` and `Lights2D` from `xrack/ui/lighting2d.xr`. Draw the base paint and optional material data into named textures with the same UV layout. Choose a unique name per texture in the window. [Lantern Hall](../examples/beacon-relay/lantern-room.xr) builds these textures from a single list of solid cells. [The GPU fixture](../examples/beacon-relay/effects-probe.xr) uses small canvases for the auxiliary maps.
@@ -8264,11 +8336,17 @@ LitLayer2D {
 | `normal-map` | RGB tangent-space normal encoded in [0, 1]. `normal-green-up` defaults to true. `normal-strength` scales the XY detail. |
 | `orm-map` | Numeric red occlusion, green roughness and blue metalness. Alpha blends with the defaults of 1, `roughness` (0.7) and `metalness` (0). |
 | `emission-map` | Display RGB multiplied in linear space by alpha and `emission-strength` before `exposure`. |
-| `lights` | Up to eight `Light2D` records. The first eight slots are used when `overflow` is true. `light-count` includes disabled slots. |
+| `lights` | Up to 16,384 positional records. The renderer bins overlapping lamps per screen region. `light-count` includes disabled slots. |
 
 Paint and light colors are converted to linear values for diffuse and GGX reflection. Keep normal and ORM data in their numeric color channels. Roughness has a shading floor of 0.1. A point lamp takes a position, elevation, radius in logical pixels, tint and linear intensity. A spot lamp takes that record plus clockwise direction from +X and full inner and outer cone angles in degrees. Set `origin` to the logical world position of the top left corner if lights are in world coordinates.
 
 Wrap one lamp with `Lights2D.masked(light, "visible", 0.95)` to multiply its contribution by a named visibility mask. Alpha 1 means visible and alpha 0 applies full shadow strength. Draw `TileLight2D.visibility-path` into a transparent canvas using opaque white to make a tile shadow. Other lamps, ambient fill and emission remain independent. `valid` checks names, numeric inputs and capacity. A malformed light disables only its own slot. Texture producers still need to exist in the window.
+
+A layer can sample eight distinct image masks plus one shared tile grid. Reusing
+a mask name across more lamps consumes one texture slot. A ninth unique mask
+sets `overflow` and disables lamps that require that extra texture. Lamp and
+edge overflows also set `overflow`. Avoid oversized crossing edge sets by
+passing only segments relevant to the view and its casting lights.
 
 For a small moving light use `Lights2D.local-mask(light, "beam", 0.96)`.
 This samples a square centered on the light with a side of twice its radius.
@@ -8299,7 +8377,7 @@ covers a hard edge with four subpixel samples.
 #### Shared tile shadows
 
 For a moving door or a polygon, supply `LitLayer2D.shadow-edges` with up to
-eight `ShadowEdge2D { a: point2d, b: point2d }` segments in layer coordinates.
+65,536 `ShadowEdge2D { a: point2d, b: point2d }` segments in layer coordinates.
 `Lights2D.polygon` closes a list of three or more `ShadowVertex2D` records
 with a `point` field. Omit a repeated closing vertex. A zero-length edge,
 non-finite point or overflow makes `valid` false and disables the edge set.

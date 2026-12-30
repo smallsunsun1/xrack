@@ -49,7 +49,20 @@ fn imported_control_reloads_without_losing_the_document() -> Result<(), Box<dyn 
     app.invoke_edit_transform(1, "enable-3d".into(), "".into());
     app.invoke_edit_transform(1, "x".into(), "-3.125".into());
     assert_eq!(app.get_axes_input()[0].value, "-3.125");
+    app.set_can_connect_host(true);
+    let launched = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let trace = launched.clone();
+    let _launch = app
+        .launch_document()
+        .connect(move |(verb, path)| trace.borrow_mut().push((verb.clone(), path.clone())));
     let mut ui = UiDriver::headless(app, Size::new(1600., 960.));
+    ui.click("files");
+    assert!(ui.component().get_hub());
+    ui.click("art-hub");
+    assert_eq!(*launched.borrow(), [("atelier".to_string(), String::new())]);
+    assert!(ui.component().get_hub());
+    ui.click("hub-close");
+    assert_eq!(ui.component().get_axes_input()[0].value, "-3.125");
     let width = ui.bounds("undo").width;
     let reload = |ui: &mut UiDriver<xrack_game_editor::Studio>,
                   file: &str,

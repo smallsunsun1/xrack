@@ -3907,7 +3907,9 @@ impl SceneModel {
         Some(model)
     }
 
-    pub(crate) fn collision_geometry(&self) -> &SceneGeometry {
+    /// Posed solids and triggers used by scene sweeps. Authored collision
+    /// parts take precedence over the visual mesh for the same object.
+    pub fn collision_geometry(&self) -> &SceneGeometry {
         if !self.has_collision_shapes() {
             return self.primary_geometry();
         }

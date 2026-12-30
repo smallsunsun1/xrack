@@ -1,0 +1,1338 @@
+{
+ "space": "Canvas",
+ "frequency": 60,
+ "seed": 2192,
+ "event_capacity": 196,
+ "channels": [
+  "slash",
+  "impact",
+  "splash",
+  "trail",
+  "pickup",
+  "spell",
+  "step",
+  "light"
+ ],
+ "payloads": {
+  "slash": {},
+  "impact": {},
+  "splash": {},
+  "trail": {},
+  "pickup": {},
+  "spell": {},
+  "step": {},
+  "light": {}
+ },
+ "emitters": [
+  {
+   "name": "Blade",
+   "rate": 0,
+   "capacity": 160,
+   "lifetime": 0.31,
+   "size": 5.6,
+   "color": [
+    0.16,
+    1.0,
+    0.9,
+    0.96
+   ],
+   "velocity": [
+    0,
+    -48,
+    0
+   ],
+   "spread": [
+    147,
+    106,
+    0
+   ],
+   "gravity": [
+    0,
+    252,
+    0
+   ],
+   "outputs": [
+    {
+     "Sprite": {
+      "sheet": null,
+      "additive": true
+     }
+    }
+   ],
+   "shading": [],
+   "update": {
+    "arguments": [],
+    "result": null,
+    "nodes": [
+     {
+      "id": 1,
+      "kind": {
+       "Curve": [
+        {
+         "time": 0,
+         "value": [
+          0.28800000000000003,
+          1.8,
+          1.62,
+          1.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 0.32,
+         "value": [
+          0.16,
+          1.0,
+          0.9,
+          0.92
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 1,
+         "value": [
+          0.16,
+          1.0,
+          0.9,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        }
+       ]
+      },
+      "inputs": [
+       "Time"
+      ]
+     },
+     {
+      "id": 2,
+      "kind": {
+       "Store": "Color"
+      },
+      "inputs": [
+       {
+        "Socket": 1
+       }
+      ]
+     },
+     {
+      "id": 3,
+      "kind": {
+       "Curve": [
+        {
+         "time": 0,
+         "value": [
+          5.6,
+          0.0,
+          0.0,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 0.4,
+         "value": [
+          4.032,
+          0.3,
+          0.0,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 1,
+         "value": [
+          0.44799999999999995,
+          0.61,
+          0.0,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        }
+       ]
+      },
+      "inputs": [
+       "Time"
+      ]
+     },
+     {
+      "id": 4,
+      "kind": {
+       "Store": "Style"
+      },
+      "inputs": [
+       {
+        "Socket": 3
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "Cinders",
+   "rate": 0,
+   "capacity": 196,
+   "lifetime": 0.57,
+   "size": 6.4,
+   "color": [
+    1.0,
+    0.56,
+    0.11,
+    0.96
+   ],
+   "velocity": [
+    0,
+    -123,
+    0
+   ],
+   "spread": [
+    176,
+    152,
+    0
+   ],
+   "gravity": [
+    0,
+    583,
+    0
+   ],
+   "outputs": [
+    {
+     "Sprite": {
+      "sheet": null,
+      "additive": true
+     }
+    },
+    {
+     "Light": {
+      "range": 24.0,
+      "intensity": 0.32
+     }
+    }
+   ],
+   "shading": [],
+   "update": {
+    "arguments": [],
+    "result": null,
+    "nodes": [
+     {
+      "id": 1,
+      "kind": {
+       "Include": "glints"
+      },
+      "inputs": []
+     },
+     {
+      "id": 2,
+      "kind": {
+       "Curve": [
+        {
+         "time": 0,
+         "value": [
+          6.4,
+          0.0,
+          0.0,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 0.4,
+         "value": [
+          4.608,
+          0.3,
+          0.0,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 1,
+         "value": [
+          0.512,
+          0.61,
+          0.0,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        }
+       ]
+      },
+      "inputs": [
+       "Time"
+      ]
+     },
+     {
+      "id": 3,
+      "kind": {
+       "Store": "Style"
+      },
+      "inputs": [
+       {
+        "Socket": 2
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "Foam",
+   "rate": 0,
+   "capacity": 132,
+   "lifetime": 0.47,
+   "size": 5.2,
+   "color": [
+    0.36,
+    0.89,
+    1.0,
+    0.96
+   ],
+   "velocity": [
+    0,
+    -158,
+    0
+   ],
+   "spread": [
+    100,
+    136,
+    0
+   ],
+   "gravity": [
+    0,
+    808,
+    0
+   ],
+   "outputs": [
+    {
+     "Sprite": {
+      "sheet": null,
+      "additive": false
+     }
+    }
+   ],
+   "shading": [],
+   "update": {
+    "arguments": [],
+    "result": null,
+    "nodes": [
+     {
+      "id": 1,
+      "kind": {
+       "Curve": [
+        {
+         "time": 0,
+         "value": [
+          0.648,
+          1.602,
+          1.8,
+          1.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 0.32,
+         "value": [
+          0.36,
+          0.89,
+          1.0,
+          0.92
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 1,
+         "value": [
+          0.36,
+          0.89,
+          1.0,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        }
+       ]
+      },
+      "inputs": [
+       "Time"
+      ]
+     },
+     {
+      "id": 2,
+      "kind": {
+       "Store": "Color"
+      },
+      "inputs": [
+       {
+        "Socket": 1
+       }
+      ]
+     },
+     {
+      "id": 3,
+      "kind": {
+       "Curve": [
+        {
+         "time": 0,
+         "value": [
+          5.2,
+          0.0,
+          0.0,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 0.4,
+         "value": [
+          3.7439999999999998,
+          0.3,
+          0.0,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 1,
+         "value": [
+          0.41600000000000004,
+          0.61,
+          0.0,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        }
+       ]
+      },
+      "inputs": [
+       "Time"
+      ]
+     },
+     {
+      "id": 4,
+      "kind": {
+       "Store": "Style"
+      },
+      "inputs": [
+       {
+        "Socket": 3
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "Trace",
+   "rate": 0,
+   "capacity": 84,
+   "lifetime": 0.25,
+   "size": 3.7,
+   "color": [
+    0.09,
+    0.73,
+    0.91,
+    0.96
+   ],
+   "velocity": [
+    0,
+    -34,
+    0
+   ],
+   "spread": [
+    45,
+    39,
+    0
+   ],
+   "gravity": [
+    0,
+    75,
+    0
+   ],
+   "outputs": [
+    {
+     "Sprite": {
+      "sheet": null,
+      "additive": true
+     }
+    },
+    {
+     "Ribbon": {
+      "samples": 8,
+      "width": 1.443,
+      "taper": 0.98
+     }
+    }
+   ],
+   "shading": [],
+   "update": {
+    "arguments": [],
+    "result": null,
+    "nodes": [
+     {
+      "id": 1,
+      "kind": {
+       "Curve": [
+        {
+         "time": 0,
+         "value": [
+          0.162,
+          1.314,
+          1.6380000000000001,
+          1.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 0.32,
+         "value": [
+          0.09,
+          0.73,
+          0.91,
+          0.92
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 1,
+         "value": [
+          0.09,
+          0.73,
+          0.91,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        }
+       ]
+      },
+      "inputs": [
+       "Time"
+      ]
+     },
+     {
+      "id": 2,
+      "kind": {
+       "Store": "Color"
+      },
+      "inputs": [
+       {
+        "Socket": 1
+       }
+      ]
+     },
+     {
+      "id": 3,
+      "kind": {
+       "Curve": [
+        {
+         "time": 0,
+         "value": [
+          3.7,
+          0.0,
+          0.0,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 0.4,
+         "value": [
+          2.664,
+          0.3,
+          0.0,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 1,
+         "value": [
+          0.29600000000000004,
+          0.61,
+          0.0,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        }
+       ]
+      },
+      "inputs": [
+       "Time"
+      ]
+     },
+     {
+      "id": 4,
+      "kind": {
+       "Store": "Style"
+      },
+      "inputs": [
+       {
+        "Socket": 3
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "Treasure",
+   "rate": 0,
+   "capacity": 115,
+   "lifetime": 0.49,
+   "size": 6.8,
+   "color": [
+    1.0,
+    0.56,
+    0.11,
+    0.96
+   ],
+   "velocity": [
+    0,
+    -180,
+    0
+   ],
+   "spread": [
+    135,
+    142,
+    0
+   ],
+   "gravity": [
+    0,
+    365,
+    0
+   ],
+   "outputs": [
+    {
+     "Sprite": {
+      "sheet": null,
+      "additive": true
+     }
+    },
+    {
+     "Light": {
+      "range": 25.5,
+      "intensity": 0.32
+     }
+    }
+   ],
+   "shading": [],
+   "update": {
+    "arguments": [],
+    "result": null,
+    "nodes": [
+     {
+      "id": 1,
+      "kind": {
+       "Include": "glints"
+      },
+      "inputs": []
+     },
+     {
+      "id": 2,
+      "kind": {
+       "Curve": [
+        {
+         "time": 0,
+         "value": [
+          6.8,
+          0.0,
+          0.0,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 0.4,
+         "value": [
+          4.896,
+          0.3,
+          0.0,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 1,
+         "value": [
+          0.544,
+          0.61,
+          0.0,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        }
+       ]
+      },
+      "inputs": [
+       "Time"
+      ]
+     },
+     {
+      "id": 3,
+      "kind": {
+       "Store": "Style"
+      },
+      "inputs": [
+       {
+        "Socket": 2
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "Pulse",
+   "rate": 0,
+   "capacity": 168,
+   "lifetime": 0.48,
+   "size": 10.8,
+   "color": [
+    0.39,
+    0.9,
+    1.0,
+    0.96
+   ],
+   "velocity": [
+    0,
+    -40,
+    0
+   ],
+   "spread": [
+    281,
+    192,
+    0
+   ],
+   "gravity": [
+    0,
+    140,
+    0
+   ],
+   "outputs": [
+    {
+     "Sprite": {
+      "sheet": null,
+      "additive": true
+     }
+    },
+    {
+     "Ribbon": {
+      "samples": 8,
+      "width": 4.212000000000001,
+      "taper": 0.98
+     }
+    }
+   ],
+   "shading": [
+    {
+     "Warp": {
+      "amplitude": 0.09,
+      "frequency": 7.0,
+      "speed": 3.0
+     }
+    },
+    {
+     "Dissolve": {
+      "threshold": -0.52,
+      "age": 0.75,
+      "frequency": 6.0,
+      "feather": 0.18,
+      "edge": [
+       0.06,
+       0.14,
+       0.17
+      ]
+     }
+    }
+   ],
+   "update": {
+    "arguments": [],
+    "result": null,
+    "nodes": [
+     {
+      "id": 1,
+      "kind": {
+       "Curve": [
+        {
+         "time": 0,
+         "value": [
+          0.7020000000000001,
+          1.62,
+          1.8,
+          1.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 0.32,
+         "value": [
+          0.39,
+          0.9,
+          1.0,
+          0.92
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 1,
+         "value": [
+          0.39,
+          0.9,
+          1.0,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        }
+       ]
+      },
+      "inputs": [
+       "Time"
+      ]
+     },
+     {
+      "id": 2,
+      "kind": {
+       "Store": "Color"
+      },
+      "inputs": [
+       {
+        "Socket": 1
+       }
+      ]
+     },
+     {
+      "id": 3,
+      "kind": {
+       "Curve": [
+        {
+         "time": 0,
+         "value": [
+          10.8,
+          0.0,
+          0.0,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 0.4,
+         "value": [
+          7.776,
+          0.3,
+          0.0,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 1,
+         "value": [
+          0.8640000000000001,
+          0.61,
+          0.0,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        }
+       ]
+      },
+      "inputs": [
+       "Time"
+      ]
+     },
+     {
+      "id": 4,
+      "kind": {
+       "Store": "Style"
+      },
+      "inputs": [
+       {
+        "Socket": 3
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "Smoke",
+   "rate": 0,
+   "capacity": 96,
+   "lifetime": 0.27,
+   "size": 4.2,
+   "color": [
+    0.68,
+    0.77,
+    0.81,
+    0.96
+   ],
+   "velocity": [
+    0,
+    -68,
+    0
+   ],
+   "spread": [
+    55,
+    61,
+    0
+   ],
+   "gravity": [
+    0,
+    84,
+    0
+   ],
+   "outputs": [
+    {
+     "Sprite": {
+      "sheet": null,
+      "additive": false
+     }
+    }
+   ],
+   "shading": [],
+   "update": {
+    "arguments": [],
+    "result": null,
+    "nodes": [
+     {
+      "id": 1,
+      "kind": {
+       "Curve": [
+        {
+         "time": 0,
+         "value": [
+          1.2240000000000002,
+          1.3860000000000001,
+          1.4580000000000002,
+          1.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 0.32,
+         "value": [
+          0.68,
+          0.77,
+          0.81,
+          0.92
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 1,
+         "value": [
+          0.68,
+          0.77,
+          0.81,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        }
+       ]
+      },
+      "inputs": [
+       "Time"
+      ]
+     },
+     {
+      "id": 2,
+      "kind": {
+       "Store": "Color"
+      },
+      "inputs": [
+       {
+        "Socket": 1
+       }
+      ]
+     },
+     {
+      "id": 3,
+      "kind": {
+       "Curve": [
+        {
+         "time": 0,
+         "value": [
+          4.2,
+          0.0,
+          0.0,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 0.4,
+         "value": [
+          3.024,
+          0.3,
+          0.0,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 1,
+         "value": [
+          0.336,
+          0.61,
+          0.0,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        }
+       ]
+      },
+      "inputs": [
+       "Time"
+      ]
+     },
+     {
+      "id": 4,
+      "kind": {
+       "Store": "Style"
+      },
+      "inputs": [
+       {
+        "Socket": 3
+       }
+      ]
+     }
+    ]
+   }
+  },
+  {
+   "name": "Firefly",
+   "rate": 0,
+   "capacity": 146,
+   "lifetime": 1.42,
+   "size": 3.2,
+   "color": [
+    1.0,
+    0.6,
+    0.11,
+    0.96
+   ],
+   "velocity": [
+    0,
+    -26,
+    0
+   ],
+   "spread": [
+    23,
+    45,
+    0
+   ],
+   "gravity": [
+    0,
+    -20,
+    0
+   ],
+   "outputs": [
+    {
+     "Sprite": {
+      "sheet": null,
+      "additive": true
+     }
+    },
+    {
+     "Light": {
+      "range": 12.0,
+      "intensity": 0.32
+     }
+    }
+   ],
+   "shading": [],
+   "update": {
+    "arguments": [],
+    "result": null,
+    "nodes": [
+     {
+      "id": 1,
+      "kind": {
+       "Curve": [
+        {
+         "time": 0,
+         "value": [
+          1.8,
+          1.08,
+          0.198,
+          1.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 0.32,
+         "value": [
+          1.0,
+          0.6,
+          0.11,
+          0.92
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 1,
+         "value": [
+          1.0,
+          0.6,
+          0.11,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        }
+       ]
+      },
+      "inputs": [
+       "Time"
+      ]
+     },
+     {
+      "id": 2,
+      "kind": {
+       "Store": "Color"
+      },
+      "inputs": [
+       {
+        "Socket": 1
+       }
+      ]
+     },
+     {
+      "id": 3,
+      "kind": {
+       "Curve": [
+        {
+         "time": 0,
+         "value": [
+          3.2,
+          0.0,
+          0.0,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 0.4,
+         "value": [
+          2.304,
+          0.3,
+          0.0,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        },
+        {
+         "time": 1,
+         "value": [
+          0.256,
+          0.61,
+          0.0,
+          0.0
+         ],
+         "incoming": null,
+         "outgoing": null,
+         "hold": false
+        }
+       ]
+      },
+      "inputs": [
+       "Time"
+      ]
+     },
+     {
+      "id": 4,
+      "kind": {
+       "Store": "Style"
+      },
+      "inputs": [
+       {
+        "Socket": 3
+       }
+      ]
+     }
+    ]
+   }
+  }
+ ],
+ "imports": {
+  "glints": "ember.xrvfxlib"
+ },
+ "links": [
+  {
+   "source": null,
+   "signal": {
+    "Channel": "slash"
+   },
+   "target": "Blade",
+   "count": 18,
+   "velocity": 0.25,
+   "normal_speed": 0.0,
+   "tint": false,
+   "inherit": []
+  },
+  {
+   "source": null,
+   "signal": {
+    "Channel": "impact"
+   },
+   "target": "Cinders",
+   "count": 28,
+   "velocity": 0.25,
+   "normal_speed": 0.0,
+   "tint": false,
+   "inherit": []
+  },
+  {
+   "source": null,
+   "signal": {
+    "Channel": "splash"
+   },
+   "target": "Foam",
+   "count": 16,
+   "velocity": 0.25,
+   "normal_speed": 0.0,
+   "tint": false,
+   "inherit": []
+  },
+  {
+   "source": null,
+   "signal": {
+    "Channel": "trail"
+   },
+   "target": "Trace",
+   "count": 3,
+   "velocity": 0.25,
+   "normal_speed": 0.0,
+   "tint": false,
+   "inherit": []
+  },
+  {
+   "source": null,
+   "signal": {
+    "Channel": "pickup"
+   },
+   "target": "Treasure",
+   "count": 24,
+   "velocity": 0.25,
+   "normal_speed": 0.0,
+   "tint": false,
+   "inherit": []
+  },
+  {
+   "source": null,
+   "signal": {
+    "Channel": "spell"
+   },
+   "target": "Pulse",
+   "count": 26,
+   "velocity": 0.25,
+   "normal_speed": 0.0,
+   "tint": false,
+   "inherit": []
+  },
+  {
+   "source": null,
+   "signal": {
+    "Channel": "step"
+   },
+   "target": "Smoke",
+   "count": 3,
+   "velocity": 0.25,
+   "normal_speed": 0.0,
+   "tint": false,
+   "inherit": []
+  },
+  {
+   "source": null,
+   "signal": {
+    "Channel": "light"
+   },
+   "target": "Firefly",
+   "count": 1,
+   "velocity": 0.25,
+   "normal_speed": 0.0,
+   "tint": false,
+   "inherit": []
+  }
+ ]
+}

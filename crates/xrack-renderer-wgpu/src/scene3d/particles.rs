@@ -1249,21 +1249,36 @@ impl Composite {
     }
 }
 
+// Only touched combinations allocate a shader. A dense 4×3×32×8 table
+// creates several large array temporaries during debug Wasm initialization.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct ParticleShaderKey {
+    follows: bool,
+    mesh_targets: bool,
+    prepared: bool,
+    repeats: bool,
+    tracked: bool,
+    oriented: bool,
+    sorted: bool,
+    soft: bool,
+    lit: bool,
+    output: usize,
+}
+
+type ParticlePipelineKey = (
+    [bool; 22],
+    SampleCount,
+    Composite,
+    CapturePipelineState,
+    super::wireframe::RasterMode,
+    Option<wgpu::TextureFormat>,
+    wgpu::TextureFormat,
+);
+
 #[derive(Default)]
 pub(super) struct ParticlePipelines {
-    shaders: [[[[Option<wgpu::ShaderModule>; 8]; 32]; 3]; 4],
-    variants: HashMap<
-        (
-            [bool; 22],
-            SampleCount,
-            Composite,
-            CapturePipelineState,
-            super::wireframe::RasterMode,
-            Option<wgpu::TextureFormat>,
-            wgpu::TextureFormat,
-        ),
-        wgpu::RenderPipeline,
-    >,
+    shaders: HashMap<ParticleShaderKey, wgpu::ShaderModule>,
+    variants: HashMap<ParticlePipelineKey, wgpu::RenderPipeline>,
     sampler: Option<wgpu::Sampler>,
     repeat_sampler: Option<wgpu::Sampler>,
     textures: SpriteTextures,
@@ -1846,13 +1861,19 @@ impl ParticlePipelines {
             let sorted = batch.order.is_some();
             let soft = scene_depth.filter(|_| batch.depth_fade);
             let lighting = batch.material.lighting.as_ref();
-            let variant = usize::from(tracked)
-                + 2 * usize::from(oriented)
-                + 4 * usize::from(sorted)
-                + 8 * usize::from(soft.is_some())
-                + 16 * usize::from(lighting.is_some());
-            let path_variant = usize::from(prepared) + usize::from(repeat);
-            let shader = self.shaders[usize::from(follow.is_some()) + 2 * usize::from(mesh_targets)][path_variant][variant][shader_slot].get_or_insert_with(|| {
+            let key = ParticleShaderKey {
+                follows: follow.is_some(),
+                mesh_targets,
+                prepared,
+                repeats: repeat,
+                tracked,
+                oriented,
+                sorted,
+                soft: soft.is_some(),
+                lit: lighting.is_some(),
+                output: shader_slot,
+            };
+            let shader = self.shaders.entry(key).or_insert_with(|| {
                 let source = particles_shader(tracked, oriented, sorted, follow.is_some(), mesh_targets);
                 let source = if prepared {
                     let mut path = source.into_owned();
@@ -1873,7 +1894,7 @@ impl ParticlePipelines {
                         "return color * particle_irradiance(world,phase);",
                         1,
                     );
-                    lit.push_str("\n");
+                    lit.push('\n');
                     lit.push_str(include_str!("light_eval.wgsl"));
                     lit.push_str(&format!("\n@group(0) @binding({PARTICLE_LIGHT_BINDING}) var<uniform> lighting: Lighting;\n"));
                     lit.push_str(

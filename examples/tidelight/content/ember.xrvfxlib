@@ -1,0 +1,94 @@
+{
+ "group": {
+  "arguments": [],
+  "result": null,
+  "nodes": [
+   {
+    "id": 1,
+    "kind": {
+     "Curve": [
+      {
+       "time": 0,
+       "value": [
+        2.2,
+        1.2100000000000002,
+        0.17600000000000002,
+        0.95
+       ],
+       "incoming": null,
+       "outgoing": null,
+       "hold": false
+      },
+      {
+       "time": 0.35,
+       "value": [
+        1.0,
+        0.55,
+        0.08,
+        0.95
+       ],
+       "incoming": null,
+       "outgoing": null,
+       "hold": false
+      },
+      {
+       "time": 1,
+       "value": [
+        1.0,
+        0.55,
+        0.08,
+        0.0
+       ],
+       "incoming": null,
+       "outgoing": null,
+       "hold": false
+      }
+     ]
+    },
+    "inputs": [
+     "Time"
+    ]
+   },
+   {
+    "id": 2,
+    "kind": {
+     "Store": "Color"
+    },
+    "inputs": [
+     {
+      "Socket": 1
+     }
+    ]
+   }
+  ]
+ },
+ "kernels": {
+  "spark": {
+   "inputs": [
+    "Vector"
+   ],
+   "output": "Vector",
+   "expression": "a 0.7 * 0.6 + sat"
+  }
+ },
+ "interface": {
+  "types": {
+   "glow": "Scalar"
+  },
+  "parameters": {
+   "glow": [
+    1.0,
+    0.0,
+    0.0,
+    0.0
+   ]
+  }
+ },
+ "presets": {
+  "vivid": {
+   "glow": {
+    "Scalar": 1.45
+   }
+  }
+ }
+}

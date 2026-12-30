@@ -315,6 +315,7 @@ fn game_modules(rendered: &mut String) -> Result<(), Box<dyn std::error::Error>>
         module_source!("biped_gait.xr"),
         module_source!("game2d.xr"),
         module_source!("game_viewport2d.xr"),
+        module_source!("effects.xr"),
         module_source!("lighting2d.xr"),
         module_source!("skeleton2d.xr"),
         module_source!("tile_lighting.xr"),

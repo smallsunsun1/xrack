@@ -1,4 +1,5 @@
 use xrack_game_editor as studio;
+mod atelier;
 mod cargo_project;
 mod connected;
 mod resources;
@@ -10,6 +11,8 @@ use std::path::PathBuf;
 
 #[derive(clap::Subcommand)]
 enum Task {
+    /// Edit, inspect and cook effect graphs, layered art and streamed maps.
+    Atelier(atelier::Options),
     /// Check media or a cooked installation without opening the editor.
     Verify {
         #[command(subcommand)]
@@ -287,13 +290,16 @@ enum Task {
         #[arg(short, long)]
         template: Option<String>,
     },
-    /// Create, inspect or edit a material, animation, particle or audio mix resource.
+    /// Create or inspect a material, animation, effect graph, layered sprite, tile world or audio mix.
     Asset {
         path: PathBuf,
         #[arg(long)]
         new: bool,
         #[arg(long)]
         model: Option<PathBuf>,
+        /// Display language for a 2D or effects document.
+        #[arg(long)]
+        locale: Option<String>,
         /// Apply reflected field edits atomically and save before opening.
         #[arg(long = "set", value_name = "FIELD=VALUE")]
         edits: Vec<String>,
@@ -554,38 +560,94 @@ struct Options {
     #[arg(long = "asset")]
     assets: Vec<PathBuf>,
 }
+fn art_template(file: &std::path::Path) -> Option<atelier::Sample> {
+    match file.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "xrvfx" => Some(atelier::Sample::Aurora),
+        "xrsprite" => Some(atelier::Sample::Skin),
+        "xrworld" => Some(atelier::Sample::Map),
+        "xrwater" => Some(atelier::Sample::Tank),
+        _ => None,
+    }
+}
+fn document_command(
+    ui: &studio::Studio,
+    action: &str,
+    path: &str,
+) -> std::io::Result<std::process::Command> {
+    use std::io::Error;
+    let mut cmd = std::process::Command::new(std::env::current_exe()?);
+    match action {
+        "cargo-hub" => {
+            cmd.args(["cargo", "hub"]);
+            return Ok(cmd);
+        }
+        "atelier" => {
+            cmd.args(["atelier", "--locale"]).arg(ui.get_ui_language());
+            return Ok(cmd);
+        }
+        _ => {}
+    }
+    let file = PathBuf::from(path);
+    if !file.is_absolute() {
+        return Err(Error::other("Choose an absolute file path"));
+    }
+    match action {
+        "cells" => {
+            let cell = |s: String| {
+                s.trim()
+                    .parse::<i64>()
+                    .map_err(|_| Error::other("Expected signed cell coordinates"))
+            };
+            let x = cell(ui.get_cell_x())?;
+            let z = cell(ui.get_cell_z())?;
+            cmd.arg("edit-cell")
+                .arg(file)
+                .arg("--x")
+                .arg(x.to_string())
+                .arg("--z")
+                .arg(z.to_string());
+        }
+        "open" | "create" => {
+            let ext = file
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if action == "open"
+                && matches!(
+                    ext.as_str(),
+                    "png" | "psd" | "psb" | "ase" | "aseprite" | "tmj" | "tmx"
+                )
+            {
+                cmd.args(["atelier", "--source"])
+                    .arg(&file)
+                    .arg("--locale")
+                    .arg(ui.get_ui_language());
+                return Ok(cmd);
+            }
+            cmd.arg("asset").arg(&file);
+            if action == "create" {
+                cmd.arg("--new");
+            }
+            if art_template(&file).is_some() {
+                cmd.arg("--locale").arg(ui.get_ui_language());
+            } else {
+                let kind = studio::resources::Kind::from_path(&file)?;
+                let model = ui.get_preview_model();
+                if kind == studio::resources::Kind::Animation && !model.is_empty() {
+                    cmd.arg("--model").arg(model);
+                }
+            }
+        }
+        _ => return Err(Error::other("Unknown document type")),
+    }
+    Ok(cmd)
+}
 fn configure_hub(ui: &mut studio::Studio, scope: &mut xrack_runtime::SceneScope) {
     studio::configure_project_history(ui);
     ui.set_can_connect_host(true);
     scope.keep(ui.launch_document().connect_component(ui.as_weak(),|ui,(action,path)|{
-        let spawn=||->std::io::Result<std::process::Child>{
-            if action=="cargo-hub" {
-                return std::process::Command::new(std::env::current_exe()?).args(["cargo","hub"]).spawn()
-            }
-            let file=PathBuf::from(path);
-            if !file.is_absolute(){return Err(std::io::Error::other("Choose an absolute file path"));}
-            let mut cmd=std::process::Command::new(std::env::current_exe()?);
-            match action.as_str(){
-                "cells"=>{
-                    let cell=|s:String|s.trim().parse::<i64>().map_err(|_|std::io::Error::other("Expected signed cell coordinates"));
-                    let x=cell(ui.get_cell_x())?;
-                    let z=cell(ui.get_cell_z())?;
-                    cmd.arg("edit-cell").arg(file).arg("--x").arg(x.to_string()).arg("--z").arg(z.to_string());
-                }
-                "open"|"create"=>{
-                    let kind=studio::resources::Kind::from_path(&file)?;
-                    cmd.arg("asset").arg(&file);
-                    if action=="create" {cmd.arg("--new");}
-                    let model=ui.get_preview_model();
-                    if kind==studio::resources::Kind::Animation && !model.is_empty(){
-                        cmd.arg("--model").arg(model);
-                    }
-                }
-                _=>return Err(std::io::Error::other("Unknown document type")),
-            }
-            cmd.spawn()
-        };
-        match spawn(){
+        match document_command(ui,action,path).and_then(|mut cmd|cmd.spawn()){
             Ok(mut child)=>{
                 ui.set_failed(false);
                 ui.set_notice(String::new());
@@ -644,6 +706,9 @@ fn launch_host(folder: &str, host: &str) -> std::io::Result<std::process::Child>
 /// Run Studio with only the profiles and starters explicitly trusted by the launcher.
 pub fn run(profile: studio::GameProfile, default_template: &str) -> Result<(), String> {
     let options = Options::parse();
+    if let Some(Task::Atelier(ref task)) = options.task {
+        return atelier::run(task);
+    }
     if let Some(Task::Verify { check }) = &options.task {
         return check.run(&profile);
     }
@@ -1089,10 +1154,46 @@ fn dispatch_task(
         path,
         new,
         model,
+        locale,
         edits,
         check,
     }) = &options.task
     {
+        if let Some(sample) = art_template(path) {
+            if *new && path.try_exists().map_err(|e| e.to_string())? {
+                return Err("Choose a new resource filename".into());
+            }
+            if model.is_some() {
+                return Err(
+                    "Use the sprite or mesh inputs on the emitter when editing an effect".into(),
+                );
+            }
+            let task = atelier::Options {
+                profile: None,
+                source: (!*new).then(|| path.clone()),
+                root: None,
+                locale: locale.clone(),
+                sample,
+                world: false,
+                tick: 0,
+                inspect_slot: None,
+                bake_light: false,
+                bake_section: false,
+                material: None,
+                check: *check,
+                edit: !*check,
+                edits: edits.clone(),
+                save_as: (*new || !edits.is_empty()).then(|| path.clone()),
+                export: None,
+                cache: None,
+                replay: None,
+                sheet: None,
+                frames: 32,
+                stride: 3,
+                snapshot: None,
+            };
+            return atelier::run(&task);
+        }
         return resources::open(path, *new, model.as_deref(), edits, *check, profile);
     }
     #[cfg(feature = "studio_live")]

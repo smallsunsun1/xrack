@@ -1,0 +1,33 @@
+{
+  "target": "windows-x86_64",
+  "build": "tidelight-01",
+  "entry": "Tidelight.exe",
+  "required": [
+    "tide-content/pilot.xratlas",
+    "tide-content/props.xratlas",
+    "tide-content/dawn.xrworld",
+    "tide-content/rain.xrworld",
+    "tide-content/beacon.xrworld",
+    "tide-content/currents.xrvfx",
+    "tide-content/ember.xrvfxlib",
+    "tide-content/ocean.xrwater"
+  ],
+  "chunks": {
+    "core": [
+      "Tidelight.exe",
+      {
+        "tree": "tide-content",
+        "extensions": [
+          ".xratlas",
+          ".xrvfx",
+          ".xrvfxlib",
+          ".xrworld",
+          ".xrchunk",
+          ".png",
+          ".xrwater",
+          ".wav"
+        ]
+      }
+    ]
+  }
+}

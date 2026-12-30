@@ -89,6 +89,8 @@ pub fn run_desktop_with_frame_profile(
 pub use xrack_ecs as ecs;
 #[cfg(feature = "game")]
 pub use xrack_game as game;
+#[cfg(feature = "game")]
+pub mod effects;
 #[cfg(all(feature = "game", not(target_family = "wasm")))]
 pub mod engine;
 #[cfg(feature = "game")]
