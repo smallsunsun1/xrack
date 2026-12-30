@@ -981,6 +981,9 @@ impl Markdown {
     /// Qt represents the table's closing insertion point separately from
     /// the following explicit paragraph. Retain both for clipboard offsets.
     pub(super) fn keep_table_break(&mut self) {
+        if let Some(parent) = self.tables.last_mut() {
+            parent.keep_child_break();
+        }
         self.after_table = false;
     }
 

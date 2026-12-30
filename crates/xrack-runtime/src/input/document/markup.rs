@@ -447,6 +447,7 @@ struct Frame {
     style: TextStyle,
     paragraph: crate::ParagraphStyle,
     preserve_spaces: bool,
+    explicit_empty: bool,
     depth: usize,
 }
 
@@ -614,7 +615,8 @@ impl Import {
     fn tokens(&mut self, markup: &str, mode: HtmlMode) -> Result<()> {
         let mut paragraph_gap = false;
         let mut declarations: Option<String> = None;
-        for token in Tokenizer::new(markup) {
+        let mut tokens = Tokenizer::new(markup).peekable();
+        while let Some(token) = tokens.next() {
             match token.map_err(|_| Markup("HTML tokenizer failed"))? {
                 Token::String(data) if declarations.is_some() => {
                     if let Some(body) = declarations.as_mut() {
@@ -670,12 +672,26 @@ impl Import {
                 {
                     return Err(Markup("image in clipboard fragment"));
                 }
+                // A bare, empty p preceding another block is discarded by
+                // TextEdit. An explicit empty block carries its own format.
+                Token::StartTag(tag)
+                    if tag.name == b"p"
+                        && !tag.self_closing
+                        && tag.attributes.is_empty()
+                        && matches!(tokens.peek(),Some(Ok(Token::EndTag(end))) if end.name==b"p") =>
+                {
+                    tokens.next();
+                    if !matches!(tokens.peek(),Some(Ok(Token::StartTag(next))) if paragraph_element(string(&next.name)?))
+                    {
+                        self.open(tag)?;
+                        self.close("p")?;
+                    }
+                }
                 Token::StartTag(tag) => self.open(tag)?,
                 Token::EndTag(tag) => {
                     self.close(string(&tag.name)?)?;
-                    if mode == HtmlMode::QtClipboard
-                        && tag.name == b"table"
-                        && !self.text.in_table()
+                    if tag.name == b"table"
+                        && (!self.text.in_table() || mode != HtmlMode::QtClipboard)
                     {
                         self.text.keep_table_break();
                     }
@@ -809,6 +825,9 @@ impl Import {
             }
             "br" => {
                 self.pending_space = false;
+                if self.tags.last().is_some_and(|tag| tag.explicit_empty) {
+                    return Ok(());
+                }
                 let separator = if self.text.in_cell() {
                     "\u{2028}"
                 } else {
@@ -852,12 +871,14 @@ impl Import {
             attr(&tag, b"style")?.unwrap_or(""),
         )?;
         let previous = self.text.style.clone();
+        let mut explicit_empty = false;
         let paragraph = self.text.paragraph;
         let mut preserve_spaces =
             name == "pre" || self.tags.last().is_some_and(|f| f.preserve_spaces);
         if paragraph_element(name) || name == "blockquote" || name == "pre" {
             let block = paragraph_tag(&tag, paragraph, &declarations, self.preview)?;
             preserve_spaces |= block.preserve;
+            explicit_empty = block.empty;
             if self.text.in_cell() {
                 self.text.cell_paragraph(block.style)?;
                 self.text.paragraph = block.style;
@@ -983,6 +1004,7 @@ impl Import {
             style: previous,
             paragraph,
             preserve_spaces,
+            explicit_empty,
             depth: self.text.stack.len(),
         });
         if tag.self_closing {
@@ -1129,6 +1151,7 @@ fn parse_direction(value: &str) -> Result<Option<crate::LayoutDirection>> {
 
 #[derive(Default)]
 struct ParagraphTag {
+    empty: bool,
     style: crate::ParagraphStyle,
     compact: bool,
     preserve: bool,
@@ -1257,6 +1280,7 @@ fn paragraph_tag(
                     .ok_or(Markup("unsupported list depth"))?;
                 result.list_depth = Some(depth);
             }
+            "-qt-paragraph-type" if value == "empty" => result.empty = true,
             "-qt-block-indent"
                 if value
                     .strip_suffix("px")

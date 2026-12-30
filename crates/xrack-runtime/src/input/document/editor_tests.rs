@@ -941,7 +941,7 @@ fn typography_document_and_preedit_preserve_directed_selection_links_and_typing(
 #[test]
 fn paragraph_formats_round_trip_headings_empty_lines_and_links_without_changing_text() {
     use crate::TextHorizontalAlignment::*;
-    let html = r##"<h2 align="right">北<span style="font-size:18px">风</span></h2><p></p><p style="text-align:center"><a href="#map">South</a></p>"##;
+    let html = r##"<h2 align="right">北<span style="font-size:18px">风</span></h2><p style="-qt-paragraph-type:empty"></p><p style="text-align:center"><a href="#map">South</a></p>"##;
     let value = StyledText::from_html(html).unwrap();
     assert_eq!(value.text(), "北风\n\nSouth");
     assert_eq!(value.paragraphs().len(), 2);
@@ -1834,7 +1834,7 @@ fn rich_table_markup_rejects_misplaced_ragged_or_executable_input_before_resolut
     let value = StyledText::from_html_with_inline_images(source, |_| Ok(pixel())).unwrap();
     assert_eq!(
         value.plain_text_with_alternatives(),
-        "Before\nLeaf\nEast\nAfter"
+        "Before\nLeaf\nEast\n\nAfter"
     );
     assert_eq!(value.table_at(7).unwrap().len(), 2);
     let html = value.to_html();
@@ -1881,7 +1881,7 @@ fn rich_table_actions_move_preserved_annotations_and_keep_other_paragraphs_exact
     assert_eq!(rows.document.table_at(start).unwrap().len(), 6);
     assert_eq!(
         rows.document.plain_text_with_alternatives(),
-        "Before\nItem\nQty\n\n\nLeaf\n北\nAfter"
+        "Before\nItem\nQty\n\n\nLeaf\n北\n\nAfter"
     );
     assert!(rows.selection.is_empty());
     let cell = rows

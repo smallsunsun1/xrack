@@ -322,6 +322,10 @@ impl TableBuilder {
         self.finish_part(text)
     }
 
+    pub fn keep_child_break(&mut self) {
+        self.paragraph_started = true;
+    }
+
     pub fn end_child(
         &mut self,
         parts: Vec<StyledParagraph>,

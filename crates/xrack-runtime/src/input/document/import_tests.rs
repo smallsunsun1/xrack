@@ -4,11 +4,19 @@ use super::*;
 fn rich_blocks_preserve_one_hard_boundary_and_authored_empty_paragraphs() {
     for (html, plain) in [
         ("<p>第一段</p><p>第二段</p>", "第一段\n第二段"),
-        ("<p></p><p>Next</p><p></p>", "\nNext\n"),
+        ("<p></p><p>Next</p><p></p>", "Next\n"),
+        (
+            "<p style='-qt-paragraph-type:empty'><br/></p><p>Next</p><p></p>",
+            "\nNext\n",
+        ),
         ("<div><p>One</p><p>Two</p></div>", "One\nTwo"),
         ("<h2>Title</h2><p>Body</p>", "Title\nBody"),
         ("<p>A<br>B</p><p>C</p>", "A\nB\nC"),
-        ("<p>One</p><p></p><p>Two</p>", "One\n\nTwo"),
+        ("<p>One</p><p></p><p>Two</p>", "One\nTwo"),
+        (
+            "<p>One</p><p style='-qt-paragraph-type:empty'></p><p>Two</p>",
+            "One\n\nTwo",
+        ),
     ] {
         let doc = StyledText::from_html(html).unwrap();
         assert_eq!(doc.text(), plain, "{html}");
@@ -488,7 +496,7 @@ fn nested_grids_round_trip_each_paragraph_and_edit_only_the_target_grid() {
     let doc = StyledText::from_html(source).unwrap();
     assert_eq!(
         doc.text(),
-        "\nIn\u{2029}nested\u{2029}特\u{2029}last\u{2029}Out\nB\n"
+        "\nIn\u{2029}nested\u{2029}特\u{2029}last\u{2029}\u{2029}Out\nB\n"
     );
     let at = doc.text().find("nested").unwrap();
     let last = doc.text().find("last").unwrap();
@@ -531,7 +539,7 @@ fn nested_grids_round_trip_each_paragraph_and_edit_only_the_target_grid() {
     assert_eq!(merged.table_at(1).unwrap().len(), 1);
     assert_eq!(merged.table_at(at), doc.table_at(at));
     let removed = doc.edit_table(at, Remove).unwrap().document;
-    assert_eq!(removed.text(), "\nIn\u{2029}Out\nB\n");
+    assert_eq!(removed.text(), "\nIn\u{2029}\u{2029}Out\nB\n");
     let mut model = RichDocument::from_styled_text(doc.clone()).unwrap();
     model.select_offsets(last, last + 4).unwrap();
     model

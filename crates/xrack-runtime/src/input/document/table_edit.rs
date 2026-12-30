@@ -524,6 +524,13 @@ impl StyledText {
         } else if suffix.starts_with(['\r', '\n']) {
             range.end += 1;
         }
+        // A block immediately after the closing insertion point can
+        // leave a second separator. Remove the empty carrier with the grid.
+        if self.text()[range.end..].starts_with('\n')
+            && self.paragraph_style_at(range.end) == ParagraphStyle::default()
+        {
+            range.end += 1;
+        }
         let prefix = &self.text()[..range.start];
         if matches!(prefix, "\r" | "\n" | "\r\n")
             && self.paragraph_style_at(0) == ParagraphStyle::default()

@@ -98,8 +98,8 @@ impl StyledText {
             if depth == 0
                 && line.is_empty()
                 && style == crate::ParagraphStyle::default()
-                && (after_table && line.end == range.end
-                    || line.start == range.start && complete(line.end.saturating_add(1)))
+                && line.start == range.start
+                && complete(line.end.saturating_add(1))
             {
                 continue;
             }
@@ -118,7 +118,19 @@ impl StyledText {
                 after_table = true;
                 continue;
             }
-            after_table = false;
+            if std::mem::take(&mut after_table)
+                && (crate::ParagraphStyle {
+                    cell: style.cell,
+                    ..Default::default()
+                }) == style
+            {
+                if !line.is_empty() {
+                    out.push_str("<span style=\"white-space:pre-wrap\">");
+                    self.write_inline(line, out, images);
+                    out.push_str("</span>");
+                }
+                continue;
+            }
             if quotes != style.quote_depth {
                 lists.close(out, 0);
                 for _ in style.quote_depth..quotes {
@@ -149,7 +161,7 @@ impl StyledText {
                     _ => "p",
                 }
             };
-            Self::open_tag(out, tag, style, None);
+            Self::open_tag(out, tag, style, None, line.is_empty());
             self.write_inline(line, out, images);
             if style.list.is_none() {
                 let _ = write!(out, "</{tag}>");
@@ -183,7 +195,7 @@ impl StyledText {
                 background: cell.format.background,
                 ..Default::default()
             };
-            Self::open_tag(out, tag, style, Some(cell));
+            Self::open_tag(out, tag, style, Some(cell), false);
             self.write_blocks(p.start..p.end, cell.depth + 1, out, images);
             let _ = write!(out, "</{tag}>");
             if cell.index() + 1 == cell.count() {
@@ -201,6 +213,7 @@ impl StyledText {
         tag: &str,
         style: crate::ParagraphStyle,
         cell: Option<crate::TableCell>,
+        empty: bool,
     ) {
         let _ = write!(out, "<{tag}");
         if let Some(meta) = cell {
@@ -229,6 +242,9 @@ impl StyledText {
             });
         }
         out.push_str(" style=\"margin:0;white-space:pre-wrap");
+        if empty {
+            out.push_str(";-qt-paragraph-type:empty");
+        }
         if let Some(meta) = cell {
             let f = meta.format;
             table_width(out, f.width);
