@@ -139,7 +139,7 @@ impl Interaction {
         if style.list.is_none() && style.quote_depth == 0 {
             return None;
         }
-        let start = at == 0 || doc.text()[..at].ends_with(['\r', '\n']);
+        let start = at == 0 || doc.text()[..at].ends_with(['\r', '\n', '\u{2029}']);
         if !start {
             return None;
         }
@@ -149,14 +149,16 @@ impl Interaction {
             }
             EditAction::Insert(_)
                 if style.list.is_none()
-                    && (at == doc.text().len() || doc.text()[at..].starts_with(['\r', '\n'])) =>
+                    && (at == doc.text().len()
+                        || doc.text()[at..].starts_with(['\r', '\n', '\u{2029}'])) =>
             {
                 xrack_runtime::ParagraphFormat::QuoteDepth(style.quote_depth - 1)
             }
             EditAction::Insert(_) if style.list.is_none() => return None,
             EditAction::Backspace => xrack_runtime::ParagraphFormat::OutdentList,
             EditAction::Insert(_)
-                if at == doc.text().len() || doc.text()[at..].starts_with(['\r', '\n']) =>
+                if at == doc.text().len()
+                    || doc.text()[at..].starts_with(['\r', '\n', '\u{2029}']) =>
             {
                 xrack_runtime::ParagraphFormat::List(None)
             }
@@ -235,6 +237,16 @@ impl Interaction {
         let Ok(fragment) = fragment.normalized_lines() else {
             return false;
         };
+        if let Some(doc) = target.node_in(scene).and_then(Node::editable_styled_text)
+            && let Some(editor) = &self.editor
+            && let selection = editor.selection(doc.text())
+            && doc.table_cell_at(selection.start).is_some()
+        {
+            let Ok(update) = doc.insert_cell_fragment(selection, &fragment) else {
+                return false;
+            };
+            return self.apply_grid_update(component, scene, &target, doc, update, now);
+        }
         let request = EditRequest {
             action: EditAction::Insert(fragment.text()),
             source: EditSource::Atomic,
@@ -344,6 +356,18 @@ impl Interaction {
         let Ok(update) = doc.edit_table(editor.caret(doc.text()), operation) else {
             return false;
         };
+        self.apply_grid_update(component, scene, target, doc, update, now)
+    }
+
+    fn apply_grid_update(
+        &mut self,
+        component: &mut impl Component,
+        scene: &Node,
+        target: &Target,
+        doc: &StyledText,
+        update: xrack_runtime::TableUpdate,
+        now: Instant,
+    ) -> bool {
         // A header change has no text delta, even in a one-cell empty grid.
         if update.document.text() == doc.text() {
             return self.commit_annotations(component, scene, target, doc, update.document, now);
@@ -500,7 +524,7 @@ mod tests {
     }
 
     #[test]
-    fn rich_table_enter_inserts_a_line_in_the_cell_and_tab_skips_covered_slots() {
+    fn rich_table_enter_inserts_a_paragraph_in_the_cell_and_tab_skips_covered_slots() {
         let mut note = Note(
             StyledText::from_html(
                 "<table><tr><td colspan='2'>X</td></tr><tr><td>Y</td><td>Z</td></tr></table>",
@@ -518,7 +542,7 @@ mod tests {
             false,
         );
         type_word(&mut input, &mut note, "\n");
-        assert_eq!(note.0.text(), "\nX\u{2028}\nY\nZ\n");
+        assert_eq!(note.0.text(), "\nX\u{2029}\nY\nZ\n");
         assert_eq!(note.0.table_at(2).unwrap().len(), 3);
         replay(&mut input, &mut note, false);
         assert_eq!(note.0, original);
@@ -526,6 +550,50 @@ mod tests {
         assert!(input.move_text_cell(&note.render(), false));
         let range = input.editor.as_ref().unwrap().selection(note.0.text());
         assert_eq!(&note.0.text()[range], "Y");
+    }
+
+    #[test]
+    fn rich_table_can_insert_a_child_grid_and_paste_into_it_atomically() {
+        let mut note =
+            Note(StyledText::from_html("<table><tr><td>AB</td><td>C</td></tr></table>").unwrap());
+        let original = note.0.clone();
+        let (mut input, _) = focus(&note);
+        input.editor.as_mut().unwrap().place_caret(
+            note.0.text(),
+            TextPosition {
+                offset: 2,
+                trailing: false,
+            },
+            false,
+        );
+        let scene = note.render();
+        assert!(input.insert_formatted_text(
+            &mut note,
+            &scene,
+            &StyledText::table(1, 2).unwrap(),
+            Instant::now()
+        ));
+        let child = note.0.clone();
+        assert_eq!(child.tables().count(), 2);
+        let at = input.editor.as_ref().unwrap().caret(note.0.text());
+        assert_eq!(child.paragraph_style_at(at).cell.unwrap().depth, 1);
+        let scene = note.render();
+        let rich =
+            StyledText::from_html("<p align='right'><b>北</b></p><p><a href='#a'>OK</a></p>")
+                .unwrap();
+        assert!(input.insert_formatted_text(&mut note, &scene, &rich, Instant::now()));
+        assert!(note.0.text().contains("北\u{2029}OK"));
+        assert_eq!(note.0.links()[0].href, "#a");
+        assert_eq!(note.0.table_at(at).unwrap().len(), 2);
+        assert_eq!(
+            note.0.paragraph_style_at(at).alignment,
+            Some(xrack_runtime::TextHorizontalAlignment::Right)
+        );
+        assert_eq!(note.0, StyledText::from_html(&note.0.to_html()).unwrap());
+        replay(&mut input, &mut note, false);
+        assert_eq!(note.0, child);
+        replay(&mut input, &mut note, false);
+        assert_eq!(note.0, original);
     }
 
     #[test]
@@ -633,7 +701,7 @@ mod tests {
             EditSource::Ime,
             Instant::now()
         ));
-        assert!(ui.0.text().contains("你好\u{2028}cd"));
+        assert!(ui.0.text().contains("你好\u{2029}cd"));
         assert_eq!(ui.0.table_at(a).unwrap().len(), 3);
     }
 

@@ -102,10 +102,11 @@ fn perform(
     match operation {
         Operation::Read | Operation::ReadFormatted => match clipboard.get_text() {
             Ok(text) if matches!(operation, Operation::ReadFormatted) && !text.is_empty() => {
-                let rich =
-                    clipboard.get().html().ok().and_then(|html| {
-                        xrack_runtime::StyledText::from_clipboard_html(&text, &html)
-                    });
+                let rich = clipboard
+                    .get()
+                    .html()
+                    .ok()
+                    .and_then(|html| xrack_assets::rich_clipboard::paste(&text, &html));
                 Ok(rich.map_or_else(|| ClipboardValue::Text(text), ClipboardValue::Formatted))
             }
             Ok(text) => Ok(ClipboardValue::Text(text)),

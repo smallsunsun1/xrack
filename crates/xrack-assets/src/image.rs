@@ -125,10 +125,32 @@ pub fn write_rgba_png(
 }
 
 pub fn decode_png(bytes: &[u8]) -> Result<Raster, String> {
+    decode_png_with_limit(bytes, None)
+}
+
+pub(crate) fn decode_png_with_limit(
+    bytes: &[u8],
+    budget: Option<&mut u64>,
+) -> Result<Raster, String> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
+    if budget.is_some() {
+        decoder.set_ignore_text_chunk(true);
+        decoder.set_ignore_iccp_chunk(true);
+        decoder.set_limits(png::Limits {
+            bytes: 16 * 1024 * 1024,
+        });
+    }
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().map_err(|error| error.to_string())?;
-    validate_image_size([reader.info().width, reader.info().height])?;
+    let [width, height] = validate_image_size([reader.info().width, reader.info().height])?;
+    if let Some(remaining) = budget {
+        if width > 4096 || height > 4096 || reader.info().animation_control.is_some() {
+            return Err("Unsupported clipboard picture".into());
+        }
+        *remaining = remaining
+            .checked_sub(u64::from(width) * u64::from(height))
+            .ok_or("Clipboard image budget exceeded")?;
+    }
     let mut data = vec![0; reader.output_buffer_size().ok_or("invalid PNG size")?];
     let frame = reader
         .next_frame(&mut data)

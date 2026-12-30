@@ -235,6 +235,19 @@ impl RichDocument {
                 byte: end,
             }));
         }
+        if first == last
+            && first_text.table_cell_at(start).is_some()
+            && let Some(fragment) = fragment
+        {
+            let update = first_text.insert_cell_fragment(start..end, fragment)?;
+            let caret = DocumentPosition {
+                block: first_block.id,
+                byte: update.selection.end,
+            };
+            let mut blocks = self.blocks().to_vec();
+            blocks[first].kind = DocumentBlockKind::Paragraph(update.document);
+            return self.commit(blocks, DocumentSelection::caret(caret));
+        }
         if (first_text.paragraph_style_at(0).cell.is_some()
             || last_text.paragraph_style_at(0).cell.is_some())
             && (first != last || text.contains('\n'))

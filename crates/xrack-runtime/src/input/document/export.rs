@@ -7,22 +7,45 @@ impl StyledText {
     /// Export the visible text, inline marks, RGB colors and portable links.
     /// File paths and application actions remain ordinary, inert labels.
     pub fn to_html(&self) -> String {
-        self.serialize_html(0..self.text().len())
+        self.serialize_html(0..self.text().len(), &[])
     }
 
     /// Both endpoints must be committed UTF-8 grapheme boundaries.
     pub fn html_fragment(&self, range: Range<usize>) -> Option<String> {
+        self.html_fragment_with_png(range, &[])
+    }
+
+    /// A host may supply base64 PNG data for selected inline images.
+    /// Keys are absolute byte offsets. No URI from source markup survives.
+    #[doc(hidden)]
+    pub fn html_fragment_with_png(
+        &self,
+        range: Range<usize>,
+        images: &[(usize, String)],
+    ) -> Option<String> {
         self.text().get(range.clone())?;
+        if images.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+            || images.iter().any(|(at, data)| {
+                !range.contains(at)
+                    || self.inline_image_at(*at).is_none()
+                    || data.is_empty()
+                    || !data
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='))
+            })
+        {
+            return None;
+        }
         if [range.start, range.end]
             .iter()
             .any(|&i| crate::floor_grapheme_boundary(self.text(), i) != i)
         {
             return None;
         }
-        Some(self.serialize_html(range))
+        Some(self.serialize_html(range, images))
     }
 
-    fn serialize_html(&self, range: Range<usize>) -> String {
+    fn serialize_html(&self, range: Range<usize>, images: &[(usize, String)]) -> String {
         if range.is_empty() && self.paragraphs().is_empty() {
             return String::new();
         }
@@ -39,16 +62,22 @@ impl StyledText {
             });
         if blocks {
             let mut out = String::new();
-            self.write_blocks(range, 0, &mut out);
+            self.write_blocks(range, 0, &mut out, images);
             return out;
         }
         let mut out = String::from("<span style=\"white-space:pre-wrap\">");
-        self.write_inline(range, &mut out);
+        self.write_inline(range, &mut out, images);
         out.push_str("</span>");
         out
     }
 
-    fn write_blocks(&self, range: Range<usize>, depth: u8, out: &mut String) {
+    fn write_blocks(
+        &self,
+        range: Range<usize>,
+        depth: u8,
+        out: &mut String,
+        images: &[(usize, String)],
+    ) {
         let mut lists = HtmlLists::default();
         let mut after_table = false;
         let mut through = None;
@@ -84,7 +113,7 @@ impl StyledText {
                     out.push_str("</blockquote>");
                 }
                 quotes = 0;
-                self.write_table_group(cells, out);
+                self.write_table_group(cells, out, images);
                 through = Some(anchor.end);
                 after_table = true;
                 continue;
@@ -121,7 +150,7 @@ impl StyledText {
                 }
             };
             Self::open_tag(out, tag, style, None);
-            self.write_inline(line, out);
+            self.write_inline(line, out, images);
             if style.list.is_none() {
                 let _ = write!(out, "</{tag}>");
             }
@@ -132,7 +161,12 @@ impl StyledText {
         }
     }
 
-    fn write_table_group(&self, cells: &[crate::StyledParagraph], out: &mut String) {
+    fn write_table_group(
+        &self,
+        cells: &[crate::StyledParagraph],
+        out: &mut String,
+        images: &[(usize, String)],
+    ) {
         let mut current = 0;
         for p in cells {
             let Some(cell) = p.style.cell else { return };
@@ -150,7 +184,7 @@ impl StyledText {
                 ..Default::default()
             };
             Self::open_tag(out, tag, style, Some(cell));
-            self.write_blocks(p.start..p.end, cell.depth + 1, out);
+            self.write_blocks(p.start..p.end, cell.depth + 1, out, images);
             let _ = write!(out, "</{tag}>");
             if cell.index() + 1 == cell.count() {
                 out.push_str("</tr>");
@@ -255,7 +289,7 @@ impl StyledText {
         out.push_str("\">");
     }
 
-    fn write_inline(&self, range: Range<usize>, out: &mut String) {
+    fn write_inline(&self, range: Range<usize>, out: &mut String, images: &[(usize, String)]) {
         let mut active = None;
         let mut anchor = false;
         for (part, style, link) in self.spans(range) {
@@ -274,10 +308,25 @@ impl StyledText {
                     anchor = true;
                 }
             }
-            let text = self
-                .inline_image_at(part.start)
-                .map_or(&self.text()[part], |image| image.alt());
-            write_span(out, text, style);
+            write_span(out, style, |out| {
+                if let Some(image) = self.inline_image_at(part.start) {
+                    if let Ok(i) = images.binary_search_by_key(&part.start, |entry| entry.0) {
+                        let _ = write!(
+                            out,
+                            "<img src=\"data:image/png;base64,{}\" width=\"{}\" height=\"{}\" alt=\"",
+                            images[i].1,
+                            image.width(),
+                            image.height()
+                        );
+                        escape(out, image.alt());
+                        out.push_str("\" />");
+                    } else {
+                        escape(out, image.alt());
+                    }
+                } else {
+                    escape(out, &self.text()[part]);
+                }
+            });
         }
         if anchor {
             out.push_str("</a>");
@@ -404,7 +453,7 @@ fn css_color(out: &mut String, color: crate::Color) {
     }
 }
 
-fn write_span(out: &mut String, value: &str, style: TextStyle) {
+fn write_span(out: &mut String, style: TextStyle, content: impl FnOnce(&mut String)) {
     let marks = [
         (style.bold && style.font_weight.is_none(), "<b>", "</b>"),
         (style.italic, "<i>", "</i>"),
@@ -492,7 +541,7 @@ fn write_span(out: &mut String, value: &str, style: TextStyle) {
         }
         out.push_str("\">");
     }
-    escape(out, value);
+    content(out);
     if has_css {
         out.push_str("</span>");
     }

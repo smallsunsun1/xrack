@@ -97,7 +97,7 @@ impl RichDocument {
         Self::plain_blocks(self.blocks())
     }
 
-    fn plain_blocks(blocks: &[DocumentBlock]) -> Result<String, DocumentError> {
+    pub(super) fn plain_blocks(blocks: &[DocumentBlock]) -> Result<String, DocumentError> {
         let mut text = String::new();
         for (i, block) in blocks.iter().enumerate() {
             if i != 0 {

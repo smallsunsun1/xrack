@@ -133,6 +133,9 @@ impl StyledText {
         fragment: &StyledText,
     ) -> Result<Self, DocumentError> {
         self.check_editor_range(&range)?;
+        if self.table_cell_at(range.start).is_some() {
+            return Ok(self.insert_cell_fragment(range, fragment)?.document);
+        }
         let mut builder = ParagraphBuilder::default();
         builder.append(self, 0..range.start);
         builder.append(fragment, 0..fragment.text().len());
@@ -156,8 +159,15 @@ impl StyledText {
         typing: Option<TextStyle>,
     ) -> Result<Self, DocumentError> {
         self.check_editor_range(&range)?;
+        let local;
+        let value = if value.contains(['\r', '\n']) && self.table_cell_at(range.start).is_some() {
+            local = super::normalize_lines(value).replace('\n', "\u{2029}");
+            local.as_str()
+        } else {
+            value
+        };
         let (mut inherited, link) = typing_attributes(self, range.start, None);
-        if range.start == 0 || self.text()[..range.start].ends_with(['\r', '\n']) {
+        if range.start == 0 || self.text()[..range.start].ends_with(['\r', '\n', '\u{2029}']) {
             inherited = None;
         }
         let link = link.filter(|link| range.end <= link.end && !value.contains(['\r', '\n']));

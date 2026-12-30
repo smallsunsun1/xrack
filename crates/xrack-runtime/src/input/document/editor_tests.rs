@@ -138,6 +138,43 @@ fn images_split_editable_sections_without_hidden_offsets_or_extra_history() {
 }
 
 #[test]
+fn rich_section_sync_preserves_ids_images_and_same_string_pastes() {
+    let part = |text: &str| DocumentBlockKind::Paragraph(StyledText::from_plain_text(text));
+    let mut doc = RichDocument::from_blocks([
+        part("A"),
+        DocumentBlockKind::Image {
+            source: pixel(),
+            alt: "leaf".into(),
+        },
+        part("B"),
+        part("C"),
+    ])
+    .unwrap();
+    let ids = doc.blocks().iter().map(|b| b.id).collect::<Vec<_>>();
+    let rich = StyledText::from_html("<p><b>B</b></p><p>C</p>").unwrap();
+    assert!(doc.sync_styled_section(ids[2], &rich).is_err());
+    doc.select_section(ids[2], 1, 0).unwrap();
+    assert!(doc.sync_styled_section(ids[2], &rich).unwrap());
+    assert!(!doc.sync_styled_section(ids[2], &rich).unwrap());
+    assert_eq!(doc.blocks().iter().map(|b| b.id).collect::<Vec<_>>(), ids);
+    assert!(paragraph(&doc.blocks()[2]).unwrap().runs()[0].style.bold);
+    let original = doc.sections().unwrap();
+    let after =
+        StyledText::from_html("<p><b>B</b></p><table><tr><td>cell</td></tr></table><p>C</p>")
+            .unwrap();
+    assert!(doc.sync_styled_section(ids[2], &after).unwrap());
+    assert_eq!(doc.blocks().last().unwrap().id, ids[3]);
+    assert_eq!(doc.blocks()[1].id, ids[1]);
+    assert!(doc.undo());
+    assert_eq!(doc.sections().unwrap(), original);
+    assert!(doc.undo());
+    assert!(paragraph(&doc.blocks()[2]).unwrap().runs().is_empty());
+    assert_eq!(doc.section_selection().unwrap(), (ids[2], 1, 0));
+    assert!(doc.redo());
+    assert_eq!(doc.sections().unwrap(), original);
+}
+
+#[test]
 fn section_offsets_and_search_stay_local_between_adjacent_pictures() {
     let image = || DocumentBlockKind::Image {
         source: pixel(),

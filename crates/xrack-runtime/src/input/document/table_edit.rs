@@ -251,6 +251,108 @@ impl GridEdit {
 }
 
 impl StyledText {
+    /// Embed complete blocks inside the current cell. Only the outer table
+    /// uses LF. Rebase all styles, images and links onto the longer UTF-8
+    /// separators before a host publishes the resulting edit.
+    pub fn insert_cell_fragment(
+        &self,
+        range: Range<usize>,
+        fragment: &StyledText,
+    ) -> Result<TableUpdate, DocumentError> {
+        self.check_editor_range(&range)?;
+        self.check_table_edit(range.clone())?;
+        let parent = self.paragraph_style_at(range.start);
+        let meta = parent
+            .cell
+            .filter(|m| m.is_valid())
+            .ok_or(DocumentError::InvalidPosition)?;
+        let source = fragment.normalized_lines()?;
+        let mut builder = ParagraphBuilder::default();
+        builder.append(self, 0..range.start);
+        let mut styles = Vec::new();
+        let mut first_anchor = None;
+        for part in super::paragraph_ranges(source.text()) {
+            let style = source.paragraph_style_at(part.start);
+            if part.start != 0 || style.cell.is_some() {
+                builder.text.push('\u{2029}');
+            }
+            let mut next = if style == ParagraphStyle::default() {
+                if part.start == 0 {
+                    parent
+                } else {
+                    parent.continuation()
+                }
+            } else {
+                style
+            };
+            if let Some(cell) = next.cell.as_mut().filter(|_| style.cell.is_some()) {
+                cell.depth = cell
+                    .depth
+                    .checked_add(meta.depth + 1)
+                    .filter(|&d| d < TableCell::MAX_DEPTH)
+                    .ok_or(StyledTextError::InvalidTable)?;
+                first_anchor.get_or_insert(builder.text.len());
+            } else {
+                next.cell = Some(meta);
+            }
+            styles.push((builder.text.len(), next));
+            builder.append(&source, part);
+        }
+        if source
+            .paragraph_style_at(source.text().len())
+            .cell
+            .is_some()
+        {
+            builder.text.push('\u{2029}');
+            styles.push((builder.text.len(), parent.continuation()));
+        }
+        let inserted = range.start..builder.text.len();
+        builder.append(self, range.end..self.text().len());
+        let mut styles = styles.into_iter().peekable();
+        let paragraphs = super::paragraph_ranges(&builder.text)
+            .filter_map(|p| {
+                while styles.peek().is_some_and(|(start, _)| *start < p.start) {
+                    styles.next();
+                }
+                let mut style = if p.start < range.start {
+                    self.paragraph_style_at(p.start)
+                } else if p.start > inserted.end {
+                    self.paragraph_style_at(range.end + (p.start - inserted.end))
+                } else {
+                    styles
+                        .next_if(|&(start, _)| start == p.start)
+                        .map_or(parent, |(_, s)| s)
+                };
+                style.rule &= p.is_empty();
+                (style != ParagraphStyle::default()).then_some(StyledParagraph {
+                    start: p.start,
+                    end: p.end,
+                    style,
+                })
+            })
+            .collect();
+        let output = builder.finish()?;
+        let document = if self.text().contains(['\n', '\r']) {
+            output.with_paragraphs(paragraphs)?
+        } else {
+            output.with_block_paragraphs(paragraphs)?
+        };
+        let caret = first_anchor
+            .filter(|_| {
+                source
+                    .text()
+                    .chars()
+                    .all(|c| matches!(c, '\n' | '\u{2029}'))
+            })
+            .unwrap_or_else(|| super::grapheme_ceiling(document.text(), inserted.end));
+        Ok(TableUpdate {
+            document,
+            replaced: range,
+            inserted,
+            selection: caret..caret,
+        })
+    }
+
     /// The caret always targets an anchor. Merging concatenates both runs
     /// of content with an in-cell break. Splitting leaves that content in
     /// the first cell. A single undo can recover the exact prior structure.

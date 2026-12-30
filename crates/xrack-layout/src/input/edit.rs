@@ -204,7 +204,7 @@ impl AppliedEdit {
                 .table_cell_at(removed.start)
                 .is_some_and(|p| removed.end <= p.end)
         {
-            self.inserted = self.inserted.replace('\n', "\u{2028}");
+            self.inserted = self.inserted.replace('\n', "\u{2029}");
             self.text.replace_range(inserted, &self.inserted);
         }
         let offset = boundary_after(&self.text, self.start + self.inserted.len());
@@ -783,6 +783,20 @@ impl TextEditContext {
             })
     }
 
+    /// Match the plain and rich flavors only for the original, still
+    /// writable editor. Callers reject stale focus before delivering input.
+    pub fn formatted_paste(
+        &self,
+        scene: &Node,
+        plain: &str,
+        html: &str,
+    ) -> Option<xrack_runtime::StyledText> {
+        if !self.wants_formatted_paste(scene) {
+            return None;
+        }
+        xrack_assets::rich_clipboard::paste(plain, html)
+    }
+
     /// Optional HTML for an outgoing clipboard operation. Keep plain text
     /// available to every host. Never include stale or obscured content.
     pub fn selection_html(&self, scene: &Node) -> Option<String> {
@@ -805,7 +819,7 @@ impl TextEditContext {
             }
             _ => return None,
         };
-        value.html_fragment(self.selection.clone())
+        xrack_assets::rich_clipboard::html(value, self.selection.clone())
     }
 
     pub fn is_current(&self, input: &Interaction, scene: &Node) -> bool {

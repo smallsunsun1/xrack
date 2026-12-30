@@ -363,6 +363,45 @@ mod tests {
     }
 
     #[test]
+    fn restoring_a_selection_on_a_new_revision_retires_the_previous_handle_state() {
+        let handle = FocusHandle::with_text_selection();
+        let editor = |revision: i64, s: &str| {
+            let mut field = Node::new("TextArea", Some("body"));
+            field.set_focus_handle(&handle);
+            field.set_property("persistent-selection", true.into());
+            field.set_property("document-revision", revision.into());
+            field.set_editable_styled_text(xrack_runtime::StyledText::from_plain_text(s));
+            field
+        };
+        let mut input = Interaction::default();
+        let first = editor(1, "left");
+        input.set_focus(Some(Target::from_node(vec![], &first, true, None)));
+        input.sync_editor(&first);
+        input.clear_focus();
+        assert_eq!(input.retained_selections.len(), 1);
+        let second = editor(2, "right");
+        let target = Target::from_node(vec![], &second, true, None);
+        input.set_focus(Some(target.clone()));
+        input.sync_editor(&second);
+        input.apply_text_selection(
+            &second,
+            xrack_runtime::TextCommand::SetSelection {
+                anchor: 0,
+                focus: 5,
+            },
+        );
+        let mut view = FocusObservers::default();
+        view.entries.push(FocusEntry {
+            target,
+            focus: second.focus_target().unwrap().clone(),
+            direct: true,
+        });
+        view.sync_text_editor(&input, &second);
+        assert_eq!(handle.selected_text(), "right");
+        assert!(input.retained_selections.is_empty());
+    }
+
+    #[test]
     fn observed_target_rejects_a_replacement_at_the_same_path() {
         let old = FocusHandle::default();
         let current = FocusHandle::default();

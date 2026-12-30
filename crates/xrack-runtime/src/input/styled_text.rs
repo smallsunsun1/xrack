@@ -391,7 +391,12 @@ impl StyledText {
 
     pub(super) fn table_index(&self) -> &super::document::TableIndex {
         self.cache().tables.get_or_init(|| {
-            super::document::TableIndex::build(self.text(), self.paragraphs(), false)
+            let isolated = self
+                .paragraphs()
+                .first()
+                .is_some_and(|p| p.start == 0 && p.style.cell.is_some())
+                && !self.text().contains(['\r', '\n']);
+            super::document::TableIndex::build(self.text(), self.paragraphs(), isolated)
                 .unwrap_or_default()
         })
     }
@@ -971,6 +976,12 @@ impl Markdown {
         self.paragraph_break = false;
         self.after_table = true;
         Ok(())
+    }
+
+    /// Qt represents the table's closing insertion point separately from
+    /// the following explicit paragraph. Retain both for clipboard offsets.
+    pub(super) fn keep_table_break(&mut self) {
+        self.after_table = false;
     }
 
     fn from_prefix(document: &StyledText, end: usize) -> Self {

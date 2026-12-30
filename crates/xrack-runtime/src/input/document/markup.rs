@@ -153,14 +153,14 @@ impl StyledText {
 
     /// Import supported HTML formatting without resolving any image sources.
     pub fn from_html(source: &str) -> Result<Self> {
-        RichDocument::from_html_with_images(source, reject_image)?.styled_text()
+        Self::from_html_with_inline_images(source, reject_image)
     }
 
     /// Import only annotations from a matching plain/HTML clipboard pair.
     /// An unsupported fragment, image or non-portable link falls back to
     /// the host's plain text. No resource is resolved by this path.
     pub fn from_clipboard_html(plain: &str, html: &str) -> Option<Self> {
-        Self::matching_clipboard_fragment(plain, html, false).map(|fragment| fragment.text)
+        Self::matching_clipboard_fragment(plain, html, false, false).map(|fragment| fragment.text)
     }
 
     /// Import an image-bearing selection using only assets the application
@@ -172,7 +172,7 @@ impl StyledText {
         html: &str,
         assets: &HashMap<String, ImageAsset>,
     ) -> Option<Self> {
-        let fragment = Self::matching_clipboard_fragment(plain, html, true)?;
+        let fragment = Self::matching_clipboard_fragment(plain, html, true, false)?;
         fragment
             .resolve(|key| {
                 assets
@@ -183,14 +183,57 @@ impl StyledText {
             .ok()
     }
 
-    fn matching_clipboard_fragment(plain: &str, html: &str, inline: bool) -> Option<PendingText> {
+    /// Decode only embedded PNG payloads, after validating the entire
+    /// fragment and its plain text. The callback never receives a URI.
+    #[doc(hidden)]
+    pub fn from_clipboard_html_with_png(
+        plain: &str,
+        html: &str,
+        mut decode: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
+    ) -> Option<Self> {
+        const PNG: &str = "data:image/png;base64,";
+        let fragment = Self::matching_clipboard_fragment(plain, html, true, true)?;
+        if fragment
+            .images
+            .iter()
+            .any(|image| !image.source.starts_with(PNG))
+        {
+            return None;
+        }
+        fragment.resolve(|src| decode(&src[PNG.len()..])).ok()
+    }
+
+    fn matching_clipboard_fragment(
+        plain: &str,
+        html: &str,
+        inline: bool,
+        alternatives: bool,
+    ) -> Option<PendingText> {
         const LIMIT: usize = 1024 * 1024;
         if plain.is_empty() || plain.len() > LIMIT || html.len() > LIMIT {
             return None;
         }
         let plain = plain.replace("\r\n", "\n").replace('\r', "\n");
-        if plain.chars().any(|ch| ch.is_control() && ch != '\n') {
+        if plain
+            .chars()
+            .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\t'))
+        {
             return None;
+        }
+        // Whole Qt selections can begin or end inside a list item and
+        // include tables between paragraphs. Keep only structural wrappers
+        // outside the declared fragment, never extra content or resources.
+        if let Some(body) = qt_selection_body(html)
+            && let Some(fragment) =
+                Import::fragment(body, HtmlMode::QtClipboard, Default::default(), inline)
+                    .and_then(|v| v.matched_edges(&plain, alternatives))
+            && fragment
+                .text
+                .links()
+                .iter()
+                .all(|l| super::export::portable_href(&l.href))
+        {
+            return Some(fragment);
         }
         let framed;
         let (html, initial) = match html.split_once("<!--StartFragment-->") {
@@ -204,13 +247,13 @@ impl StyledText {
                 }
             }
             None if html.contains("<!--EndFragment-->") => return None,
-            None => (qt_table_body(html).unwrap_or(html), Default::default()),
+            None => (html, Default::default()),
         };
         // Keep spaces inside their original links and marks when the
         // clipboard places white-space rules outside the fragment.
         for mode in [HtmlMode::VerbatimClipboard, HtmlMode::Clipboard] {
-            if let Some(value) =
-                Import::fragment(html, mode, initial, inline).and_then(|v| v.matched_edges(&plain))
+            if let Some(value) = Import::fragment(html, mode, initial, inline)
+                .and_then(|v| v.matched_edges(&plain, alternatives))
                 && value
                     .text
                     .links()
@@ -229,6 +272,7 @@ enum HtmlMode {
     Document,
     Clipboard,
     VerbatimClipboard,
+    QtClipboard,
 }
 
 impl Import {
@@ -276,7 +320,7 @@ impl PendingText {
     // Native clipboards disagree on whether the insertion points just
     // outside a table count as text. Remove only structural edge breaks
     // when doing so gives an exact match with the trusted plain flavor.
-    fn matched_edges(mut self, plain: &str) -> Option<Self> {
+    fn matched_edges(mut self, plain: &str, alternatives: bool) -> Option<Self> {
         let text = self.text.text();
         if text == plain {
             return Some(self);
@@ -294,7 +338,7 @@ impl PendingText {
                 let Some(fragment) = text.get(start..end) else {
                     continue;
                 };
-                if !self.matches_plain(fragment, start, plain) {
+                if !self.matches_plain(fragment, start, plain, alternatives) {
                     continue;
                 }
                 if start > 0 || trim > 0 {
@@ -312,15 +356,33 @@ impl PendingText {
     /// Native plain-text export flattens in-cell line and paragraph
     /// separators to LF. Do not treat other whitespace or object references
     /// as equivalent and never rebase rich offsets onto the shorter string.
-    fn matches_plain(&self, fragment: &str, start: usize, plain: &str) -> bool {
+    fn matches_plain(&self, fragment: &str, start: usize, plain: &str, alternatives: bool) -> bool {
         if fragment == plain {
             return true;
         }
-        if fragment.len() <= plain.len() || !fragment.contains(['\u{2028}', '\u{2029}']) {
+        if !(alternatives && !self.images.is_empty())
+            && (fragment.len() <= plain.len() || !fragment.contains(['\u{2028}', '\u{2029}']))
+        {
             return false;
         }
         let mut chars = plain.chars();
+        let mut images = self.images.iter().peekable();
         for (at, rich) in fragment.char_indices() {
+            if alternatives
+                && rich == '\u{fffc}'
+                && let Some(image) = images.next_if(|i| i.at == start + at)
+                && !chars.as_str().starts_with(rich)
+            {
+                let Some(tail) = chars
+                    .as_str()
+                    .strip_prefix(&image.alt)
+                    .filter(|_| !image.alt.is_empty())
+                else {
+                    return false;
+                };
+                chars = tail.chars();
+                continue;
+            }
             match chars.next() {
                 Some(c) if c == rich => {}
                 Some('\n')
@@ -506,6 +568,7 @@ impl Import {
             return Err(Markup("unclosed element"));
         }
         let text = self.text.take_text().unwrap_or_default();
+        super::tables::validate_paragraphs(text.text(), text.paragraphs())?;
         if !super::super::styled_text::valid_ranges(
             text.text(),
             self.inline_images
@@ -608,14 +671,25 @@ impl Import {
                     return Err(Markup("image in clipboard fragment"));
                 }
                 Token::StartTag(tag) => self.open(tag)?,
-                Token::EndTag(tag) => self.close(string(&tag.name)?)?,
+                Token::EndTag(tag) => {
+                    self.close(string(&tag.name)?)?;
+                    if mode == HtmlMode::QtClipboard
+                        && tag.name == b"table"
+                        && !self.text.in_table()
+                    {
+                        self.text.keep_table_break();
+                    }
+                }
                 Token::String(value) if self.text.in_table() && !self.text.in_cell() => {
                     if !string(&value.value)?.trim().is_empty() {
                         return Err(Markup("text outside a table cell"));
                     }
                 }
                 Token::String(value) => {
-                    self.characters(string(&value.value)?, mode == HtmlMode::VerbatimClipboard)
+                    let verbatim = mode == HtmlMode::VerbatimClipboard
+                        || mode == HtmlMode::QtClipboard
+                            && self.tags.iter().any(|f| paragraph_element(&f.name));
+                    self.characters(string(&value.value)?, verbatim)
                 }
                 Token::Comment(_) => {}
                 Token::Doctype(d)
@@ -987,15 +1061,41 @@ fn table_element_allowed(parent: &str, name: &str, in_table: bool, in_cell: bool
     }
 }
 
-// Qt can export an entire selected table without CF_HTML fragment markers.
-// Consume only the table body. Stylesheets and metadata stay inert.
-fn qt_table_body(html: &str) -> Option<&str> {
+// A Qt selection may contain only a table and no fragment markers.
+// Validate wrappers using the same tokenizer as the body. A stylesheet,
+// event handler or object outside the selection cannot become content.
+fn qt_selection_body(html: &str) -> Option<&str> {
     let (head, body) = html.trim().split_once("<body>")?;
     if !head.contains("<meta name=\"qrichtext\" content=\"1\"") {
         return None;
     }
     let body = body.strip_suffix("</body></html>")?.trim();
-    (body.starts_with("<table") && body.ends_with("</table>")).then_some(body)
+    let Some((prefix, rest)) = body.split_once("<!--StartFragment-->") else {
+        return (body.starts_with("<table")
+            && body.ends_with("</table>")
+            && !body.contains("<!--EndFragment-->"))
+        .then_some(body);
+    };
+    let (_, suffix) = rest.split_once("<!--EndFragment-->")?;
+    let allowed = |name: &str| {
+        paragraph_element(name)
+            || matches!(
+                name,
+                "ul" | "ol" | "li" | "table" | "tr" | "th" | "td" | "tbody" | "thead" | "tfoot"
+            )
+    };
+    for (wrapper, opening) in [(prefix, true), (suffix, false)] {
+        for token in Tokenizer::new(wrapper) {
+            match token.ok()? {
+                Token::String(s) if string(&s.value).ok()?.trim().is_empty() => {}
+                Token::StartTag(t)
+                    if opening && !t.self_closing && allowed(string(&t.name).ok()?) => {}
+                Token::EndTag(t) if !opening && allowed(string(&t.name).ok()?) => {}
+                _ => return None,
+            }
+        }
+    }
+    Some(body)
 }
 
 fn paragraph_element(name: &str) -> bool {
