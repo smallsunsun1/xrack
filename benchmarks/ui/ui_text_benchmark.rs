@@ -238,6 +238,13 @@ fn rich_editor_frames() -> Result<(), Box<dyn std::error::Error>> {
     };
     let dir = PathBuf::from(path);
     let markup = fs::read_to_string(dir.join("source.html"))?;
+    let image = if let Ok(src) = env::var("XRACK_RICH_ICON") {
+        let pixel = xrack_runtime::LoadedImage::from_rgba8([1, 1], vec![8, 178, 175, 255])
+            .ok_or("cannot construct inline fixture")?;
+        Some((src, xrack_runtime::ImageAsset::Loaded(pixel)))
+    } else {
+        None
+    };
     let count: usize = env::var("XRACK_RICH_FRAMES")?.parse()?;
     let warm: usize = env::var("XRACK_RICH_WARMUP")?.parse()?;
     let mut renderer = pollster::block_on(Renderer::new(
@@ -328,7 +335,18 @@ fn rich_editor_frames() -> Result<(), Box<dyn std::error::Error>> {
             let t0 = Instant::now();
             match operation {
                 "load" => {
-                    doc = StyledText::from_html(&markup)?;
+                    doc = match &image {
+                        Some((key, asset)) => {
+                            StyledText::from_html_with_inline_images(&markup, |s| {
+                                if s == key {
+                                    Ok(asset.clone())
+                                } else {
+                                    Err("unknown inline fixture".into())
+                                }
+                            })?
+                        }
+                        None => StyledText::from_html(&markup)?,
+                    };
                     Rc::make_mut(&mut scene).children[0].set_editable_styled_text(doc.clone());
                 }
                 "edit" => {

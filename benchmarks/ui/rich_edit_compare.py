@@ -19,9 +19,20 @@ from pathlib import Path
 from typing import Any
 
 SIZE = (800, 480)
+# Lossless 1x1 RGBA (8, 178, 175, 255). Both controls paint the object at
+# 24x18 logical pixels. A screenshot must contain the swatch after each phase.
+ICON = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACXBIWXMAAA9hAAAPYQGoP6dpAAAADUlEQVQImWPg2LT+PwAEmAJpUWLSswAAAABJRU5ErkJggg=="
 
 
 def source(count: int, kind: str) -> str:
+    if kind == "nested":
+        rows = "".join(
+            f'<tr><td>Section {i}<table width="100%" cellpadding="3" border="1">'
+            f"<tr><td>R{i:04}</td><td><b>水位</b> {i}</td></tr></table></td>"
+            f'<td valign="middle"><a href="#item-{i}">Notes {i}</a></td></tr>'
+            for i in range(count)
+        )
+        return f'<table width="100%" cellpadding="4" border="1">{rows}</table>'
     if kind == "grid":
         rows = "".join(
             f"<tr><td>R{i:04}</td><td><b>Field</b> {i}</td><td>文字 and <i>notes</i></td></tr>"
@@ -37,6 +48,10 @@ def source(count: int, kind: str) -> str:
             body += (
                 f" Plan {i * 103 + 315} changed. We will meet at the ticket counter under the red clock."
                 * 2
+            )
+        if kind == "picture":
+            body += (
+                f' <img src="{ICON}" width="24" height="18" alt="Marker"> Station {i}'
             )
         if kind == "styled":
             parts.append(
@@ -277,6 +292,10 @@ def measure(
     )
     if sys.platform == "win32":
         env.update(WGPU_BACKEND="dx12", QSG_RHI_BACKEND="d3d12", QT_SCALE_FACTOR="1")
+    if folder.name.startswith("picture-"):
+        env["XRACK_RICH_ICON"] = ICON
+    else:
+        env.pop("XRACK_RICH_ICON", None)
     if folder.name.startswith("mixed_tail-"):
         env["XRACK_RICH_TAIL"] = "1"
     else:
@@ -321,6 +340,23 @@ def measure(
             if child.poll() is None:
                 child.terminate()
     result = json.loads((folder / "result.json").read_text(encoding="utf8"))
+    if folder.name.startswith("picture-"):
+        from PySide6.QtGui import QImage
+
+        swatches = {}
+        for operation in ("load", "edit", "scroll", "width"):
+            image = QImage(str(folder / (operation + ".png"))).convertToFormat(
+                QImage.Format.Format_RGBA8888
+            )
+            if image.isNull():
+                raise ValueError(f"Missing image readback in {folder}")
+            count = bytes(image.constBits()).count(bytes([8, 178, 175, 255]))
+            if count < 150:
+                raise ValueError(
+                    f"Inline object was not rendered in {folder}/{operation}.png"
+                )
+            swatches[operation] = count
+        result["image_pixels"] = swatches
     result["memory"] = memory
     result["summary"] = {
         op: stats(
@@ -339,6 +375,12 @@ def main() -> None:
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument(
         "--cases", nargs="+", default=["mixed:48", "mixed:512", "wrap:256", "grid:48"]
+    )
+    parser.add_argument(
+        "--current-only",
+        nargs="+",
+        default=[],
+        help="Additional cases to run without the older binary, such as nested:24.",
     )
     parser.add_argument("--frames", type=int, default=48)
     parser.add_argument("--warmup", type=int, default=16)
@@ -359,16 +401,31 @@ def main() -> None:
     device = None
     all_results: list[dict[str, Any]] = []
     args.output.mkdir(parents=True, exist_ok=True)
-    for case in args.cases:
+    workloads = args.cases + args.current_only
+    if len(workloads) != len(set(workloads)):
+        parser.error("Each workload must appear only once")
+    for case in workloads:
         kind, amount = case.split(":")
         if (
-            kind not in {"mixed", "mixed_tail", "styled", "grid", "wrap", "latin"}
+            kind
+            not in {
+                "mixed",
+                "mixed_tail",
+                "styled",
+                "grid",
+                "wrap",
+                "latin",
+                "picture",
+                "nested",
+            }
             or not 1 <= int(amount) <= 100000
         ):
             raise ValueError(case)
         content = source(int(amount), kind)
         for run in range(args.runs):
-            order = list(engines)
+            order = [
+                k for k in engines if k != "before" or case not in args.current_only
+            ]
             start = run % len(order)
             order = order[start:] + order[:start]
             reference = None
@@ -394,7 +451,9 @@ def main() -> None:
                 if reference is not None and normalized != reference:
                     raise ValueError(f"Text differs for {case} in {folder}")
                 reference = normalized
-                marker, offset = ("R0000", 2) if kind == "grid" else ("Log ", 4)
+                marker, offset = (
+                    ("R0000", 2) if kind in {"grid", "nested"} else ("Log ", 4)
+                )
                 at = (
                     original.rindex(marker)
                     if kind == "mixed_tail"
