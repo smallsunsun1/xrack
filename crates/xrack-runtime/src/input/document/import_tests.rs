@@ -721,6 +721,40 @@ fn inner_table_empty_carriers_and_depth_limit_are_checked_before_images() {
 }
 
 #[test]
+fn attribute_and_sibling_selectors_remain_local_and_preserve_specificity() {
+    let source = r##"<html lang="en-US"><head><style>
+        html[lang|=en] > body p[title='First, day'] { line-height: 0.635cm }
+        p.a + p[class~=note] > a[href^="#"] { color: green }
+        p.a ~ p > a[href] { font-weight:bold }
+        p.a + p > a[href$="map"] { font-style:italic }
+        p[title*="day"], #target { color:red }
+        #target { color:blue }
+    </style></head><body><p title="First, day" class="a">A</p><p class="note new"><a href="#map">B</a></p><p><a href="#map">C</a></p><div><p><a id="target" href="#map">D</a></p></div></body></html>"##;
+    let value = StyledText::from_html(source).unwrap();
+    let style = |s: &str| {
+        let i = value.text().find(s).unwrap();
+        value.spans(i..i + 1).next().unwrap().1
+    };
+    assert_eq!(style("A").color, Some(crate::Color(0xff0000ff)));
+    assert_eq!(value.paragraph_style_at(0).line_height.resolve(18.), 24.);
+    assert_eq!(style("B").color, Some(crate::Color(0x008000ff)));
+    assert!(style("B").bold && style("B").italic && style("B").underline);
+    assert!(style("C").bold && !style("C").italic);
+    assert_eq!(style("D").color, Some(crate::Color(0x0000ffff)));
+    assert!(!style("D").bold && !style("D").italic);
+    assert_eq!(StyledText::from_html(&value.to_html()).unwrap(), value);
+    let sibling = StyledText::from_html(
+        "<head><style>br + span {color:red}</style></head><p>A<br><span>B</span><span>C</span></p>",
+    )
+    .unwrap();
+    assert_eq!(sibling.runs().len(), 1);
+    assert_eq!(
+        &sibling.text()[sibling.runs()[0].start..sibling.runs()[0].end],
+        "B"
+    );
+}
+
+#[test]
 fn font_shorthand_case_mapping_and_local_child_selectors_keep_source_offsets() {
     let html = r##"<html><head><style>section span.note {color:steelblue} .box > span.note {font:italic bold 18px 'Segoe UI'} section .tag.note {text-transform:uppercase;text-decoration:underline overline} #end {font-size:125%}</style></head><body><section class="box"><span class="tag note">Straße</span> <span id="end">tail</span></section></body></html>"##;
     let doc = StyledText::from_html(html).unwrap();
@@ -746,7 +780,12 @@ fn font_shorthand_case_mapping_and_local_child_selectors_keep_source_offsets() {
     assert_eq!(StyledText::from_html(&doc.to_html()).unwrap(), doc);
     for bad in [
         "p > > b",
-        "a[href]",
+        "a[href=]",
+        "a[title='missing]",
+        "a[][]",
+        "p + > span",
+        "span[lang~=]",
+        "p ~",
         ".x:focus",
         "#a#b",
         "a b c d e f g h i",

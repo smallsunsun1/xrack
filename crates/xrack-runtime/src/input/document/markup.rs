@@ -447,8 +447,7 @@ impl PendingImage {
 
 struct Frame {
     name: String,
-    class: String,
-    id: String,
+    tag: StartTag<()>,
     nowrap: bool,
     style: TextStyle,
     paragraph: crate::ParagraphStyle,
@@ -863,17 +862,10 @@ impl Import {
         if self.tags.iter().any(|f| f.name == "head") && !matches!(name, "title" | "meta") {
             return Err(Markup("unsupported document metadata"));
         }
-        let class = attr(&tag, b"class")?.unwrap_or_default();
-        let id = attr(&tag, b"id")?.unwrap_or_default();
         let declarations = self.sheet.resolve(
-            name,
-            class,
-            id,
+            &tag,
             attr(&tag, b"style")?.unwrap_or_default(),
-            self.tags
-                .iter()
-                .rev()
-                .map(|f| (f.name.as_str(), f.class.as_str(), f.id.as_str())),
+            self.tags.iter().map(|f| &f.tag),
         )?;
         match name {
             "meta" if attr(&tag, b"charset")?.is_some_and(|c| c.eq_ignore_ascii_case("utf-8")) => {
@@ -1118,10 +1110,10 @@ impl Import {
                 self.preview,
             )?;
         }
+        let closing = tag.self_closing.then(|| name.to_owned());
         self.tags.push(Frame {
             name: name.to_owned(),
-            class: class.into(),
-            id: id.into(),
+            tag,
             nowrap,
             style: previous,
             paragraph,
@@ -1129,8 +1121,8 @@ impl Import {
             explicit_empty,
             depth: self.text.stack.len(),
         });
-        if tag.self_closing {
-            self.close(name)?;
+        if let Some(closing) = closing {
+            self.close(&closing)?;
         }
         Ok(())
     }

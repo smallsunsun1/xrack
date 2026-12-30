@@ -24,6 +24,7 @@ mod paragraphs;
 mod preview_blocks;
 pub(super) use paragraphs::paragraph_ranges;
 mod sections;
+mod selectors;
 mod table_edit;
 pub use table_edit::{TableOperation, TableUpdate};
 mod tables;
