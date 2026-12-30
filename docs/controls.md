@@ -359,9 +359,15 @@ A toolbar can use `selection-font-size-state`, `selection-font-family-state`, `s
 
 OpenType tags use four ASCII letters or digits. A run accepts at most 32 feature settings and eight axes. A feature uses an integer from 0 to 65535, `on` or `off`. Axes use signed 16.16 coordinates. The last occurrence of a repeated tag wins. Readback uses sorted CSS syntax, for example `'kern' 0, 'tnum' 1`. Invalid commands leave the current edit and undo history alone.
 
+HTML anchors start with an underline. Set `text-decoration:none` to remove it. Markdown and programmatic links carry a destination independently of the underline mark. The toolbar, accessibility provider and glyph painter read the same mark. Removing a decoration leaves the click target intact.
+
+In HTML, `font-kerning` controls the OpenType `kern` feature. `font-variant:small-caps` requests `smcp` from the chosen face. A font must contain the corresponding glyph substitutions. Text transforms affect display and retain the original string and byte positions.
+
 ### Paragraphs, lists and inline content
 
 Adjacent paragraphs use a single LF. An empty paragraph is an authored position. An HTML `br` or Markdown hard break creates an explicit line break. On `Text`, `Label`, `StyledText` and multiline editors, `TextHorizontalAlignment.justify` expands spaces on soft-wrapped lines and uses gaps between adjacent CJK graphemes when there are no word spaces. Set `wrap` on a `Label` to enable wrapping. The final line follows the paragraph direction. Backspace at the start of a quote or Enter on an empty quoted paragraph removes one level.
+
+The HTML importer assigns a 12px vertical margin to a `p`. Headings have level-specific margins. Lists, definition lists and preformatted code put spacing at the edges of the group. Use `margin:0` for compact blocks. Margins never create an extra character or an editable blank paragraph.
 
 Select any part of a paragraph to format it. A selection ending exactly at the start of the following paragraph leaves that paragraph alone. An empty selection affects the paragraph at the caret.
 
@@ -433,7 +439,9 @@ With word or character wrapping enabled, a narrow editor distributes available s
 | `set-table-border-width(width)`, `set-table-border-color(color)`, `reset-table-border-color()` | Set grid lines in logical pixels. A zero width hides the lines. |
 | `toggle-table-header()`, `remove-table()` | Toggle the header role of the current row, or delete its table. |
 
-Typing replaces the contents of a cell. An edit cannot leave holes or overlapping spans. Adding a row or column through a merged cell extends it. Deleting a track shortens any span that crosses it. Full-table HTML exports preserve the structure. A partial selection copies its text and inline formatting without manufacturing missing cells. See the [Draft example](../examples/document-editor/README.md#rich-notes) and [desktop import and persistence](desktop.md#edit-rich-documents).
+An HTML table can inherit a border for all cells or set the width, color and line style independently on each cell edge. Separate borders honor cell spacing. With `border-collapse:collapse` the effective gap is zero. Each shared segment has one owner. Wider visible borders win, then line style, then the upper or left cell. This also applies to a merged cell facing several rows. HTML export includes width, cell padding and spacing attributes for readers that do not consume the equivalent CSS.
+
+Typing edits the active cell. An edit cannot leave holes or overlapping spans. Adding a row or column through a merged cell extends it. Deleting a track shortens any span that crosses it. Full-table HTML exports preserve the structure. A partial selection copies its text and inline formatting without manufacturing missing cells. See the [Draft example](../examples/document-editor/README.md#rich-notes) and [desktop import and persistence](desktop.md#edit-rich-documents).
 
 ### Editing text with a separate model
 

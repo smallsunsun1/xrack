@@ -29,14 +29,14 @@ The [exchange driver](../../benchmarks/ui/rich_text_exchange.py) checks the [aut
 bazel build --config=fast-ui //benchmarks:ui_text_benchmark
 python benchmarks/ui/rich_text_exchange.py \
   --xrack bazel-bin/benchmarks/ui_text_benchmark \
-  --output .tools/rich-exchange --check
+  --output .tools/rich-exchange --check --check-properties
 python benchmarks/ui/rich_edit_compare.py \
   --xrack bazel-bin/benchmarks/ui_text_benchmark \
-  --cases latin:128 mixed:48 mixed:512 mixed_tail:512 wrap:256 grid:48 \
+  --cases latin:128 mixed:48 mixed:512 mixed_tail:512 styled:512 wrap:256 grid:48 \
   --frames 48 --warmup 16 --runs 3 --output .tools/rich-frames
 ```
 
-Choose a fresh output folder each time. A previous executable built with the same frame harness can be supplied with `--before`. The comparison rotates process order across runs. Each process loads a fresh editor and renders to an 800 × 480 texture. The driver verifies that the first key modified the intended position and checks the restored text after a whole number of 16-key cycles. One cycle inserts eight characters and removes eight. The grid case types inside a cell. The tail case scrolls to the last paragraph and edits there.
+Choose a fresh output folder each time. A previous executable built with the same frame harness can be supplied with `--before`. Keep the two build directories independent and finish linking each binary before using it. The driver rejects identical binaries, records input and binary SHA-256 values, and checks for a common Direct3D 12 adapter on Windows. The comparison rotates process order across runs. Each process loads a fresh editor and renders to an 800 × 480 texture. The driver verifies that the first key modified the intended position and checks the restored text after a whole number of 16-key cycles. One cycle inserts eight characters and removes eight. The grid case types inside a cell. The tail case scrolls to the last paragraph and edits there.
 
 The timer starts at the editor operation and ends after the GPU fence. Screenshots come from the timed texture outside the interval. The measured costs include the engine's own text layout, drawing, command submission and GPU wait. Phase boundaries differ between engines. Compare wall time and inspect phase breakdowns within each engine. OS event delivery, IME latency, presentation and monitor refresh are outside the measurement. The Qt worker uses Python to invoke QML and the scene graph. Private process memory includes driver and host allocations. Compare changes from the primed editor. Font fallback, line heights and the number of visible rows can differ.
 
@@ -45,7 +45,7 @@ The timer starts at the editor operation and ends after the GPU fence. Screensho
 Use a private Qt Quick 6.12.1 offscreen platform. Set `QT_QPA_PLATFORM=offscreen` before constructing the application and verify the active platform. Set the QML editor format explicitly to `RichText` or `MarkdownText`. In XRack, use `Strings.from-html` or `Strings.from-markdown`. Supply image assets separately. Whole-document parsing and clipboard import have different trust boundaries.
 
 1. Inspect the original Qt document, recording visible text, character formats, link destinations, heading level, alignment flags, list style, depth, ordinal, check state and table coordinates.
-2. Call `selectAll()` and `copy()` in Qt. Read both plain text and HTML from that private clipboard. Inspect the Qt document produced by directly loading the clipboard HTML as a control.
+2. Call `selectAll()` and `copy()` in Qt. Read both plain text and HTML from that private clipboard. Paste that pair back into a fresh document in the same Qt editor as a control.
 3. Pass the pair to `StyledText::from_clipboard_html`. Insert the result into an empty `StyledText` with `with_fragment`. Verify the editing bytes after CRLF normalization. For a known image, separately exercise `from_clipboard_html_with_inline_images` using a preloaded name-to-asset map.
 4. Read the XRack HTML export in Qt. Compare the same fields with both Qt documents. Normalize adjacent runs of identical attributes, excluding newline characters. Check UTF-8 and UTF-16 offsets in their respective coordinate systems.
 5. For Qt selection operations, try a forward and reversed word, a whole line with and without its newline, an empty caret and a partial link. Verify the new selection, subsequent typing and undo. In XRack, assert both generated and interpreted results from the same source.
@@ -79,7 +79,24 @@ Run the same input through Qt Quick TextEdit, the Draft file importer with inlin
 | A font supporting kerning and a variable weight axis | Disable kerning on AV, change the weight axis, then restore each value. Check advances before and after a cache hit. Put an icon face before the variable font and compare both atlas quads and large outlines against the variable font alone. |
 | A malformed grid or a stylesheet with a URL | Strict import fails without calling an image resolver. A mismatched clipboard payload cannot grant access to an asset. |
 
-The Windows exchange run with Qt Quick 6.12.1 passed all 90 authored samples for each of five checks. The checks cover strict XRack import, normalized text agreement, accepting the paired Qt clipboard flavors, Qt paste of the XRack HTML, and structural equality after XRack reimports its own HTML. The earlier 40 cases are included, along with the nested grid that previously failed. The runner supplies the same local test pixel for named images and uses an isolated clipboard. It normalizes paragraph and table separators and nonbreaking spaces when comparing the two text models. These results do not establish pixel equality or cover arbitrary HTML.
+### Windows exchange results with Qt Quick 6.12.1
+
+The expanded run uses 100 authored inputs, including the 40 original examples. Each of five checks passed 100 times. They cover strict XRack import, normalized plain text, paired Qt clipboard input, Qt paste of XRack HTML and structural equality after an XRack HTML round trip. The driver supplies one known local pixel for named images. It normalizes table and paragraph separators and nonbreaking spaces for the text comparison.
+
+Attribute checks use the actual Qt document before and after paste. Compare the saved `peer.json`, `comparison.json` and `exchange.json` for the original property arrays, the two paste paths and the emitted HTML. The driver records per-character properties separately from block and grid data. The default `--check` tests the five content checks. Adding `--check-properties` fails if any additional sample or field differs from the documented observations in the corpus.
+
+| Readback property | Matches | Observation |
+| --- | ---: | --- |
+| Table positions, spans and borders | 22 / 22 | Includes nested tables, shared edges and per-side styles. |
+| Table dimensions and cell properties | 20 / 22 | The two Markdown grids have no column width entries. After HTML paste both paths have one automatic width per column. |
+| Font family, size, letter and word spacing | 100 / 100 | Relative size keywords are retained when available. |
+| Indentation, line height and paragraph margins | 100 / 100 | Includes explicit zero spacing, lists, code and nested quotes. |
+| Paragraph alignment, heading and list data | 99 / 100 | XRack retains an explicit right alignment in a Markdown delimiter row. |
+| Character marks, color, baseline, case and kerning | 99 / 100 | XRack recognizes the `strike` element. Qt did not apply it on this input. |
+| Destinations on linked text | 10 / 11 | A single-quoted URL with an ampersand entity produced a literal entity in Qt. XRack decodes it. |
+| Declared image size and vertical alignment | 2 / 3 | XRack exports explicit CSS dimensions as image attributes. Qt did not read the dimensions from the original CSS. |
+
+All ten attribute groups matched on 95 of the 100 inputs. A sample can differ in more than one group. The two automatic-width observations are also present when Qt pastes its own HTML. This comparison excludes arbitrary HTML, font rasterization, screen-reader speech and native clipboard policies.
 
 ## Regression tests
 
@@ -99,6 +116,7 @@ The [control fixture](../../tests/ui/controls/control_states.xr) tests generated
 
 ## Boundaries
 
+- CSS uses local element, class, ID and attribute rules with descendant, child and sibling combinators. Selector chains have at most eight terms. Pseudo-classes, external resources, floating frames and paginated printing are outside this editor.
 - Each cell owns its own flow of paragraphs and inner tables. Each grid is limited to 64 columns and 4096 slots. Nesting stops at eight grids. A wide image or minimum column width can cause horizontal overflow. The editor has no page layout engine.
 - The HTML and Markdown parsers accept a bounded subset. The clipboard reads paired plain text and local formatting. It can decode size-limited PNG data. Arbitrary URLs, file names and unrecognized references never initiate an image load.
 - AccessKit exposes text runs, descriptions and row or column indices. Speech, touch handles and IME candidate placement still need real platform, screen reader and keyboard combinations.
