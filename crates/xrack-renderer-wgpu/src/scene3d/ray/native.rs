@@ -376,8 +376,17 @@ fn main(){
         a.accept=(i&1u)!=0u;
         a.stable=(i&2u)!=0u;
         let ray=vec4f(1.,0.,0.,23.);
-        let q=pt_continue(a,rr,vec4f(a.origin,.7),ray,vec3f(1.),4095u,vec3f(2.),99881u);
+        let q=pt_continue(a,rr,vec4f(a.origin,.7),ray,vec3f(1.),4095u,vec3f(2.),99881u,0x02abcdefu);
         let b=pt_resume(q,rr);
+        let diffuse=pt_continue(a,rr,vec4f(a.origin,.7),ray,vec3f(1.),1u,vec3f(2.),99881u,0u);
+        if q.payload!=0x02abcdefu || bitcast<f32>(diffuse.payload)!=.7 {failures.x|=2u;}
+        // First and last admitted triangle, preserving the whole MIS PDF.
+        a.primary.tri=select(0u,799999u,(i&1u)!=0u);
+        let reflected=pt_continue(a,rr,vec4f(a.origin,13.751),ray,vec3f(1.),
+                                  5u|(21u<<4u),vec3f(2.),99881u,0x02abcdefu);
+        if pt_inside_face(reflected.bits)!=a.primary.tri+1u ||
+           bitcast<f32>(reflected.payload)!=13.751 || (reflected.bits&15u)!=5u ||
+           pt_inside_face(diffuse.bits)!=0u || pt_inside_face(q.bits)!=0u {failures.x|=4u;}
         if any(a.pixel!=b.pixel) || any(a.origin!=b.origin) || a.z!=b.z ||
             (q.bits&4095u)!=4095u || q.seed!=99881u || any(q.light!=vec3f(2.)) {
             failures.x|=1u;
@@ -489,7 +498,12 @@ fn main(){
     let n=vec3f(0.,0.,1.);
     let shallow=pt_dielectric(glass.after,exit_glass,vec3f(.8,0.,-.6),n,n);
     let normal=pt_dielectric(glass.after,exit_glass,-n,n,n);
-    let inside=pt_boundary(vec2u(0u),index.x,false);
+    let original=pt_incident_stack(vec2u(0u),index.x,false,true);
+    let inside=pt_boundary(original,index.x,false);
+    let trapped=pt_dielectric(original,inside,vec3f(.8,0.,-.6),n,n);
+    if trapped.transmitted || any(trapped.media!=glass.after) ||
+       any(pt_incident_stack(original,index.y,false,false)!=original) ||
+       any(pt_incident_stack(vec2u(0u),index.x,true,true)!=vec2u(0u)) {failures.y|=16u;}
     if abs(glass.eta-1./1.5)>1e-5 || abs(water.eta-1.5/1.325)>1e-5 ||
        abs(exit_water.eta-1.325/1.5)>1e-5 || abs(exit_glass.eta-1.5)>1e-5 ||
        abs(inside.eta-1.5)>1e-5 || any(exit_glass.after!=vec2u(0u)) ||
@@ -504,6 +518,17 @@ fn main(){
         stack=pt_boundary(stack,index.y+i-1u,false).after;
     }
     if any(stack!=vec2u(0u)) {failures.y=1u;}
+    var volumes:VolumeLayers;
+    pt_cross_volume(&volumes,vec2u(0),glass,true,27u);
+    pt_cross_volume(&volumes,glass.after,water,true,0u);
+    if pt_active_volume(&volumes)!=0u {failures.y|=2u;}
+    pt_cross_volume(&volumes,water.after,exit_water,true,0u);
+    pt_cross_volume(&volumes,glass.after,exit_glass,shallow.transmitted,27u);
+    if pt_active_volume(&volumes)!=27u || volumes.count!=1u {failures.y|=4u;}
+    pt_cross_volume(&volumes,glass.after,exit_glass,normal.transmitted,27u);
+    let density=vec3f(1.,.5,0.);
+    let beer=pt_beer(density,.75)*pt_beer(density,1.25);
+    if volumes.count!=0u || any(abs(beer-vec3f(.25,.5,1.))>vec3f(.00001)) {failures.y|=8u;}
 }
 "#
             ),
@@ -669,7 +694,7 @@ fn main(@builtin(global_invocation_id) id:vec3u){
 }
 
 #[cfg(not(target_family = "wasm"))]
-fn probe_pair(
+pub(in crate::scene3d) fn probe_pair(
     d: &w::Device,
     q: &w::Queue,
     source: &str,

@@ -105,8 +105,11 @@ renderer recovery.
   vertices and face data in one compute pass. Each live pose keeps an
   independent parameter buffer and bind group. On non-Apple backends,
   animated BLAS builds share one batch, followed by the TLAS and face
-  copies in the same submission. The BLASes are still rebuilt for a
-  changed pose. Model blending, morph-only meshes, oversized inputs and
+  copies. Ordinary geometry commands are recorded before the trace on the
+  same view encoder. Canceling a frame drops the unpublished geometry and
+  history together. Native refits and explicit pose verification retain
+  their separate ordering requirements. Poses without a compatible
+  refit are rebuilt. Model blending, morph-only meshes, oversized inputs and
   the portable BVH retain CPU deformation. Transform-only changes reuse
   the mesh and its face data. When a raster material edit replaces a mesh
   wrapper, [ray input matching](../crates/xrack-renderer-wgpu/src/scene3d/ray/scene/reuse.rs)
@@ -194,6 +197,15 @@ renderer recovery.
   the first interface of a compacted path. Reflection keeps the incident
   medium. An unmatched exit uses the material index and preserves the
   outer stack. Intersecting, non-nested shells need authored cleanup.
+  A positive `thickness` with `attenuation-color` and a finite, positive
+  `attenuation-distance` enables Beer–Lambert absorption. On a closed
+  mesh the renderer integrates the actual segment lengths. A clear inner
+  region suspends absorption in the outer glass until the ray exits it.
+  A ray missing the far interface uses the authored thickness as its path
+  length estimate. A first back face places the camera inside the medium.
+  Total internal reflection keeps its extinction and refractive index.
+  Split paths retain the previous sampling density and the medium needed
+  by the next bounce, including a camera reflection inside glass.
   Emissive triangle and BSDF samples share a solid-angle power heuristic.
   Ray misses sample the viewport lighting cube with the raster orientation
   and intensity. Without a probe, the clear color is visible to glossy
@@ -285,9 +297,14 @@ renderer recovery.
   interpolate between resident levels. A map whose base cannot fit uses
   scalar factors. If the descriptors cannot fit, optional layers are omitted.
   Glass transmittance uses authored thickness and attenuation distance.
-- Material hooks can request `material_subsurface` or `material_hair`
-  on visible dielectrics. Only the internal ray material pass stores these
-  profiles, using negative half-float codes in the otherwise zero metallic
+- Set `subsurface`, `subsurface-radius`, `hair-strength` and `hair-tangent`
+  on a dielectric material to include its optical response in the ray
+  table. A reflection can hit the material behind the camera. The local
+  strand tangent follows each instance's transform. Skin diffusion uses
+  the radius in the visible image. Secondary hits evaluate spectral wrap.
+  On a visible dielectric, `material_subsurface` or `material_hair` in
+  a shader can replace the response per pixel. The internal ray material
+  pass uses negative half-float codes in the otherwise zero metallic
   channel. Named captures and DLSS reflectance guides retain their normal
   meanings. Skin uses spectral diffuse wrap and short-range screen-space
   diffusion with material, depth and normal rejection. Both forward and

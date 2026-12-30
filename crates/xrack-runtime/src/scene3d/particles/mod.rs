@@ -96,6 +96,8 @@ pub struct ParticleEmitterDefinition {
     pub depth_fade_distance: f64,
     pub depth_collision_radius: f64,
     pub depth_restitution: f64,
+    pub depth_friction: f64,
+    pub depth_bounces: i64,
     pub smoke_density: f64,
     pub light_anisotropy: f64,
     pub emitter_shape: String,
@@ -208,6 +210,8 @@ impl Default for ParticleEmitterDefinition {
             depth_fade_distance: 0.0,
             depth_collision_radius: 0.0,
             depth_restitution: 0.5,
+            depth_friction: 0.0,
+            depth_bounces: 3,
             smoke_density: 0.0,
             light_anisotropy: 0.0,
             emitter_shape: String::new(),
@@ -323,6 +327,8 @@ pub struct ParticleEmitter {
     pub depth_fade_distance: f32,
     pub depth_collision_radius: f32,
     pub depth_restitution: f32,
+    pub depth_friction: f32,
+    pub depth_bounces: u32,
     pub smoke_density: f32,
     pub light_anisotropy: f32,
     pub motion: Option<ParticleMotion>,
@@ -857,6 +863,12 @@ impl ParticleEmitterDefinition {
             } else {
                 0.5
             },
+            depth_friction: if self.depth_friction.is_finite() {
+                self.depth_friction.clamp(0.0, 1.0) as f32
+            } else {
+                0.0
+            },
+            depth_bounces: self.depth_bounces.clamp(0, 6) as u32,
             smoke_density: if self.smoke_density.is_finite() {
                 self.smoke_density.clamp(0.0, 32.0) as f32
             } else {
@@ -1886,6 +1898,8 @@ fn prepare_particle_fields<'a>(
         depth_collision_radius: float("depth-collision-radius")
             .unwrap_or(defaults.depth_collision_radius),
         depth_restitution: float("depth-restitution").unwrap_or(defaults.depth_restitution),
+        depth_friction: float("depth-friction").unwrap_or(defaults.depth_friction),
+        depth_bounces: integer("depth-bounces").unwrap_or(defaults.depth_bounces),
         smoke_density: float("smoke-density").unwrap_or(defaults.smoke_density),
         light_anisotropy: float("light-anisotropy").unwrap_or(defaults.light_anisotropy),
         emitter_shape: name("emitter-shape"),

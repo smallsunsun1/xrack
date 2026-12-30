@@ -58,6 +58,7 @@ impl CompactPipelineKey {
             || surface.clearcoat
             || surface.anisotropy
             || surface.sheen
+            || surface.scattering
             || surface.diffuse_transmission
             || surface.iridescent
             || surface.tinted_dielectric

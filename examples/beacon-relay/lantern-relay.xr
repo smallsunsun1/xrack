@@ -342,7 +342,8 @@ export component LanternRelay inherits Window {
 // The moving window and the shared occupancy map can be driven by a
 // camera independently of a lamp. Keep only the covered tile range live.
 export component ShadowWindowProbe inherits Window {
-    in property <[int]> cells;
+    in-out property <[int]> cells;
+    public function edit(index: int, value:int) { Model.set(root.cells,index,value); }
     in property <int> first-x;
     in property <int> first-y;
     in property <int> columns: 320;

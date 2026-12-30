@@ -120,7 +120,11 @@ pub fn accepts_projection(
         | Plan::Scissor
         | Plan::RenderModels
         | Plan::Uniforms => matches!(actual, Type::Record(_)),
-        Plan::PreloadModel | Plan::PreloadMeshes | Plan::Environment | Plan::SkyboxTexture => false,
+        Plan::TileStream
+        | Plan::PreloadModel
+        | Plan::PreloadMeshes
+        | Plan::Environment
+        | Plan::SkyboxTexture => false,
         Plan::Combo
         | Plan::Wheel
         | Plan::GameActions

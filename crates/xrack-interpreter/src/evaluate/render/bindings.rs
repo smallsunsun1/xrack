@@ -79,6 +79,14 @@ impl Instance {
                     };
                     node.set_string_combo_model(model);
                 }
+                Plan::TileStream => {
+                    let model = match value {
+                        Value::IntModel(model) => model,
+                        Value::IntList(cells) => cells.into(),
+                        _ => return Err(evaluation("expected integer tile cells")),
+                    };
+                    node.set_property(id, Value::tile_stream(model));
+                }
                 Plan::ModelList => Self::bind_model_list(id, value, node)?,
                 Plan::RandomInstances => Self::bind_random_instances(id, value, node)?,
                 Plan::Geometry => self.bind_geometry(id, value, node)?,

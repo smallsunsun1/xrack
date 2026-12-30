@@ -913,7 +913,7 @@ impl Trace {
             self.history = None;
         }
         self.recorded = true;
-        if !self.scene.sync(d, queue, objects, camera, cfg.range) {
+        if !self.scene.sync(d, queue, e, objects, camera, cfg.range) {
             self.history = None;
             return None;
         }
@@ -962,13 +962,13 @@ impl Trace {
                     _ => d.adapter_info().backend == w::Backend::Dx12,
                 }
             });
-        // Captured strands share the anisotropic lobe, but never need
-        // the sparse brush's UV, vertex and tangent decoders by themselves.
-        let captured = flags == PATH && surface.is_some();
+        // Uniform profiles can be hit outside the material capture.
+        // A strand axis alone needs no brush UV or tangent decoder.
+        let profiles = flags == PATH && (surface.is_some() || gpu.path_maps.is_some());
         let key = ProgramKey {
             shading: gpu.shading.program(shared),
-            tissue: captured && gpu.tissue,
-            fibers: captured && gpu.fibers,
+            tissue: profiles && gpu.tissue,
+            fibers: profiles && gpu.fibers,
             multi,
             query,
             linear_lights,

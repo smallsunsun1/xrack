@@ -108,6 +108,15 @@ pub(super) fn rr_requested() -> bool {
 }
 
 impl Upscaler {
+    pub(super) fn finish_output(&mut self, _submitted: bool) {
+        #[cfg(all(
+            target_arch = "x86_64",
+            any(target_os = "linux", target_os = "windows")
+        ))]
+        if let Some(bridge) = self.bridge.as_mut() {
+            bridge.finish_output(_submitted && self.prefix.is_none());
+        }
+    }
     pub(super) fn vendor_raster(&self, n: u32) -> u32 {
         #[cfg(all(
             target_arch = "x86_64",

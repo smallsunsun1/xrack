@@ -8,7 +8,8 @@ fn sphere(coat: f64, roughness: f64, yaw: f64, transmission: f64, map: &str) -> 
     let film = map.starts_with("film");
     let cloth = map.starts_with("cloth") || map == "film-stack";
     let mip = map.starts_with("mip-");
-    let mirror = map.starts_with("cloth-mirror") || map == "film-mirror" || mip;
+    let profile = map.starts_with("profile-");
+    let mirror = map.starts_with("cloth-mirror") || map == "film-mirror" || mip || profile;
     let brushed = map.starts_with("brush") || matches!(map, "cloth-stack" | "film-stack");
     let mut fields = vec![
         ("base-color", Value::Color(Color(0x294e58ff))),
@@ -18,7 +19,28 @@ fn sphere(coat: f64, roughness: f64, yaw: f64, transmission: f64, map: &str) -> 
         ("clearcoat", Value::Float(coat)),
         ("clearcoat-roughness", Value::Float(roughness)),
     ];
-    if mip {
+    if profile {
+        let vertical = if map == "profile-hair-x" { 0. } else { 1. };
+        let strand = xrack_runtime::Vector3D::new(1. - vertical, vertical, 0.);
+        fields = vec![
+            ("base-color", Value::Color(Color(0xbc8574ff))),
+            ("roughness", Value::Float(0.34)),
+            (
+                "metalness",
+                Value::Float(if map.contains("metal") { 1. } else { 0. }),
+            ),
+            (
+                "subsurface",
+                Value::Float(if map.ends_with("skin") { 1. } else { 0. }),
+            ),
+            ("subsurface-radius", Value::Float(2.0)),
+            (
+                "hair-strength",
+                Value::Float(if map.contains("hair") { 0.95 } else { 0. }),
+            ),
+            ("hair-tangent", Value::Vector3D(strand)),
+        ];
+    } else if mip {
         fields.push(("emissive-color", Value::Color(Color(0xffffffff))));
         fields.push(("emissive-map", Value::String("coat-map".into())));
     } else if brushed {
@@ -261,6 +283,7 @@ fn clearcoat_changes_highlights_and_respects_material_edits() -> Result<(), Box<
                 name
             }
             tag if tag.starts_with("brush")
+                || tag.starts_with("profile-")
                 || tag.starts_with("cloth")
                 || tag.starts_with("film")
                 || tag.starts_with("mip-") =>
@@ -325,6 +348,27 @@ fn clearcoat_changes_highlights_and_respects_material_edits() -> Result<(), Box<
     let remaining = delta(&filtered, &low);
     eprintln!("Reflected mip pixels {signal}, high-frequency leftovers {remaining}");
     assert!(signal > 30 && remaining * 3 < signal);
+
+    // Only the mirror is directly visible. There is no captured skin or
+    // strand information for the sphere on the far side of the camera.
+    let mut profile = |name| snap(name, 0., 0.34, 128., 0.);
+    let plain = profile("profile-plain")?;
+    let skin = profile("profile-skin")?;
+    let vertical = profile("profile-hair-y")?;
+    let horizontal = profile("profile-hair-x")?;
+    let metal = profile("profile-metal")?;
+    let masked = profile("profile-metal-skin")?;
+    let changed = |a: &[u8], b: &[u8]| {
+        a.chunks_exact(4)
+            .zip(b.chunks_exact(4))
+            .filter(|(x, y)| (0..3).any(|i| x[i].abs_diff(y[i]) > 2))
+            .count()
+    };
+    let tissue = changed(&plain, &skin);
+    let glints = changed(&vertical, &horizontal);
+    let unwanted = changed(&metal, &masked);
+    eprintln!("Offscreen profiles tissue {tissue} strand rotation {glints} metal {unwanted}");
+    assert!(tissue > 16 && glints > 16 && unwanted == 0);
 
     // Direction changes shape, while a zero blue channel restores the
     // isotropic surface. Also exercise both extensions on a single section.
@@ -498,6 +542,10 @@ fn sampled_ribbons(samples: i64) -> Node {
         let x = (i as f64 - 11.5) * 0.193;
         objects.push(rectangle(i + 1, x, 0.5, 0.041, 0x161616ff));
     }
+    front_view(objects, samples)
+}
+
+fn front_view(objects: Vec<RecordValue>, samples: i64) -> Node {
     let model = record_objects(&RecordList::new("Object", objects), |_| None, |_| None);
     let mut view = Node::new("SceneView3D", None);
     for (k, v) in [
@@ -578,5 +626,124 @@ fn path_material_depth_tracks_centers_between_msaa_samples() -> Result<(), Box<d
     eprintln!("Material depth samples={actual} transitions={transitions} max_delta={maximum}");
     assert!(transitions >= 32, "missing high contrast ribbons");
     assert!(maximum <= 1, "MSAA changed the material at a path hit");
+    Ok(())
+}
+
+// Two flat parallel panes enclose either air or a second dielectric.
+// The thickness hint stays fixed. A closed solid must use its traced
+// distance and resume the outer absorption after leaving a clear core.
+fn glass_slabs(width: f64, core: f64, tint: u32) -> Node {
+    let slab = |id: &str, z, size, index, color, unlit| {
+        let material = RecordValue::new(
+            "Finish",
+            [
+                ("base-color".into(), Value::Color(Color(0xffffffff))),
+                ("roughness".into(), Value::Float(0.02)),
+                ("metalness".into(), Value::Float(0.)),
+                ("index-of-refraction".into(), Value::Float(index)),
+                (
+                    "transmission".into(),
+                    Value::Float(if unlit { 0. } else { 1. }),
+                ),
+                ("attenuation-color".into(), Value::Color(Color(color))),
+                ("attenuation-distance".into(), Value::Float(1.)),
+                ("thickness".into(), Value::Float(0.08)),
+                ("unlit".into(), Value::Bool(unlit)),
+            ]
+            .into(),
+        );
+        RecordValue::new(
+            "Object",
+            [
+                ("id".into(), Value::String(id.into())),
+                ("mesh".into(), Value::String("primitive:box".into())),
+                ("x".into(), Value::Float(0.)),
+                ("y".into(), Value::Float(0.)),
+                ("z".into(), Value::Float(z)),
+                ("yaw".into(), Value::Float(0.)),
+                ("pitch".into(), Value::Float(0.)),
+                ("roll".into(), Value::Float(0.)),
+                ("scale-x".into(), Value::Float(5.)),
+                ("scale-y".into(), Value::Float(4.)),
+                ("scale-z".into(), Value::Float(size)),
+                ("color".into(), Value::Color(Color(0xffffffff))),
+                ("material".into(), Value::Record(material)),
+            ]
+            .into(),
+        )
+    };
+    let mut objects = vec![
+        slab("lamp", -2., 0.2, 1., 0xffffffff, true),
+        slab("outer", 0., width, 1.5, tint, false),
+    ];
+    if core > 0. {
+        objects.push(slab("core", 0., core, 1.33, 0xffffffff, false));
+    }
+    let mut root = front_view(objects, 1);
+    root.children[0]
+        .properties
+        .insert("light-intensity", Value::Float(0.));
+    root.children[0]
+        .properties
+        .insert("ambient-intensity", Value::Float(0.));
+    root
+}
+
+#[test]
+fn glass_path_uses_closed_distance_and_restores_the_outer_volume() -> Result<(), Box<dyn Error>> {
+    if std::env::var_os("XRACK_GLASS_CHILD").is_none() {
+        let result = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "glass_path_uses_closed_distance_and_restores_the_outer_volume",
+                "--nocapture",
+            ])
+            .env("XRACK_GLASS_CHILD", "1")
+            .env("XRACK_RAY_TRACING", "compute")
+            .env("XRACK_RT_MODE", "path")
+            .env("XRACK_PT_BOUNCES", "6")
+            .env("XRACK_PT_DENOISE", "0")
+            .env("XRACK_RT_TEMPORAL", "0")
+            .env("XRACK_RT_DEBUG", "off")
+            .env("XRACK_UPSCALER", "off")
+            .status()?;
+        assert!(result.success());
+        return Ok(());
+    }
+    let mut gpu = pollster::block_on(crate::Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut sample = |width, core, tint| -> Result<f64, Box<dyn Error>> {
+        let before = gpu.scene_draw_stats().path_frames;
+        let image = gpu.snapshot(
+            &glass_slabs(width, core, tint),
+            192,
+            128,
+            1.,
+            &Default::default(),
+        )?;
+        assert_eq!(gpu.scene_draw_stats().path_frames, before + 1);
+        let mut red = 0u64;
+        let mut green = 0u64;
+        for row in image.rgba.chunks_exact(192 * 4).skip(36).take(56) {
+            for pixel in row[56 * 4..136 * 4].chunks_exact(4) {
+                red += u64::from(pixel[0]);
+                green += u64::from(pixel[1]);
+            }
+        }
+        assert!(
+            green > 56 * 80 * 25,
+            "back panel must be visible, green sum {green}"
+        );
+        Ok(red as f64 / green as f64)
+    };
+    let clear = sample(2., 0., 0xffffffff)?;
+    let thin = sample(0.5, 0., 0x80ffffff)?;
+    let solid = sample(2., 0., 0x80ffffff)?;
+    let nested = sample(2., 1.5, 0x80ffffff)?;
+    eprintln!("volume ratios clear={clear} thin={thin} solid={solid} nested={nested}");
+    assert!((clear - 1.).abs() < 0.05);
+    assert!(clear > thin + 0.04 && thin > solid + 0.10);
+    assert!(nested > solid + 0.10 && (nested - thin).abs() < 0.08);
     Ok(())
 }

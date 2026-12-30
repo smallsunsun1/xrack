@@ -531,6 +531,7 @@ impl MaterialLoader<'_> {
         let [r, g, b] = material.color;
         let base_color = [r, g, b, material.opacity];
         let pbr = (!material.unlit).then(|| MeshPbr {
+            scattering: None,
             workflow: Default::default(),
             anisotropy: None,
             fresnel: Default::default(),

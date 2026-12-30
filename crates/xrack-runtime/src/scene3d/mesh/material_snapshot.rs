@@ -232,6 +232,30 @@ impl MeshMaterial3D {
         linear_swatch(self.sheen().map_or([0.0; 3], |sheen| sheen.color))
     }
 
+    fn scattering(&self) -> super::material::MeshScattering {
+        self.pbr()
+            .and_then(|p| p.scattering.as_deref())
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn subsurface(&self) -> f64 {
+        self.scattering().subsurface.into()
+    }
+
+    pub fn subsurface_radius(&self) -> f64 {
+        self.scattering().radius_mm.into()
+    }
+
+    pub fn hair_strength(&self) -> f64 {
+        self.scattering().hair_strength.into()
+    }
+
+    pub fn hair_tangent(&self) -> Vector3D {
+        let [x, y, z] = self.scattering().hair_tangent.map(f64::from);
+        Vector3D::new(x, y, z)
+    }
+
     pub fn sheen_roughness(&self) -> f64 {
         f64::from(self.sheen().map_or(0.0, |sheen| sheen.roughness))
     }

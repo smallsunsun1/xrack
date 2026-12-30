@@ -1457,9 +1457,55 @@ impl MeshWorkflow {
     }
 }
 
+/// Uniform dielectric response. The tangent is expressed in object space
+/// so a rigid instance and its reflection use the same strand orientation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeshScattering {
+    pub subsurface: f32,
+    pub radius_mm: f32,
+    pub hair_strength: f32,
+    pub hair_tangent: [f32; 3],
+}
+
+impl Default for MeshScattering {
+    fn default() -> Self {
+        Self {
+            subsurface: 0.,
+            radius_mm: 1.,
+            hair_strength: 0.,
+            hair_tangent: [0., 1., 0.],
+        }
+    }
+}
+
+impl MeshScattering {
+    /// Positive W selects a strand tangent. Negative W selects tissue.
+    /// Both the raster uniform and the off-screen ray table use these words.
+    pub fn shader_words(&self) -> [f32; 4] {
+        if self.hair_strength > 0. && self.hair_strength.is_finite() {
+            let [x, y, z] = self.hair_tangent;
+            let square = x * x + y * y + z * z;
+            if square > 1e-12 && square.is_finite() {
+                let scale = square.sqrt().recip();
+                return [x * scale, y * scale, z * scale, self.hair_strength.min(1.)];
+            }
+        }
+        if self.subsurface > 0. && self.subsurface.is_finite() {
+            let radius = if self.radius_mm.is_finite() {
+                self.radius_mm.clamp(0.25, 8.)
+            } else {
+                1.
+            };
+            return [self.subsurface.min(1.), radius, 0., -1.];
+        }
+        [0.; 4]
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshPbr {
     pub workflow: MeshWorkflow,
+    pub scattering: Option<Box<MeshScattering>>,
     pub anisotropy: Option<Box<MeshAnisotropy>>,
     pub fresnel: MeshFresnel,
     pub metallic: f32,
@@ -2066,6 +2112,10 @@ pub struct SceneMaterial {
     pub height_amount: Option<f64>,
     pub sheen_color: Option<Color>,
     pub sheen_roughness: Option<f64>,
+    pub subsurface: Option<f64>,
+    pub subsurface_radius: Option<f64>,
+    pub hair_strength: Option<f64>,
+    pub hair_tangent: Option<Vector3D>,
     pub diffuse_transmission: Option<f64>,
     pub diffuse_transmission_color: Option<Color>,
     pub iridescence_factor: Option<f64>,
@@ -2227,6 +2277,13 @@ impl SceneMaterial {
             height_amount: number("height-amount"),
             sheen_color: color("sheen-color"),
             sheen_roughness: number("sheen-roughness"),
+            subsurface: number("subsurface"),
+            subsurface_radius: number("subsurface-radius"),
+            hair_strength: number("hair-strength"),
+            hair_tangent: match record.field("hair-tangent") {
+                Some(Value::Vector3D(tangent)) => Some(*tangent),
+                _ => None,
+            },
             diffuse_transmission: number("diffuse-transmission"),
             diffuse_transmission_color: color("diffuse-transmission-color"),
             iridescence_factor: number("iridescence-factor"),
@@ -2343,6 +2400,17 @@ impl SceneMaterial {
         self.attenuation_distance = clamp(self.attenuation_distance, 0.0, upper);
         self.dispersion = clamp(self.dispersion, 0.0, upper);
         self.sheen_roughness = clamp(self.sheen_roughness, 0.0, 1.0);
+        self.subsurface = clamp(self.subsurface, 0.0, 1.0);
+        self.subsurface_radius = clamp(self.subsurface_radius, 0.25, 8.0);
+        self.hair_strength = clamp(self.hair_strength, 0.0, 1.0);
+        self.hair_tangent = self.hair_tangent.map(|v| {
+            let length = v.x.hypot(v.y).hypot(v.z);
+            if length > 1e-12 && length.is_finite() {
+                Vector3D::new(v.x / length, v.y / length, v.z / length)
+            } else {
+                Vector3D::default()
+            }
+        });
         self.diffuse_transmission = clamp(self.diffuse_transmission, 0.0, 1.0);
         self.iridescence_factor = clamp(self.iridescence_factor, 0.0, 1.0);
         self.iridescence_index_of_refraction =
@@ -2394,6 +2462,10 @@ impl SceneMaterial {
             height_amount,
             sheen_color,
             sheen_roughness,
+            subsurface,
+            subsurface_radius,
+            hair_strength,
+            hair_tangent,
             diffuse_transmission,
             diffuse_transmission_color,
             iridescence_factor,
@@ -2719,10 +2791,28 @@ impl SceneMaterial {
             self.apply_dielectric(pbr, maps);
             self.apply_iridescence(pbr, maps);
             self.apply_sheen(pbr, maps);
+            self.apply_scattering(pbr);
             self.apply_diffuse_transmission(pbr, maps);
             self.apply_transmission(pbr, maps);
         }
         result
+    }
+
+    fn apply_scattering(&self, pbr: &mut MeshPbr) {
+        if self.subsurface.is_none()
+            && self.subsurface_radius.is_none()
+            && self.hair_strength.is_none()
+            && self.hair_tangent.is_none()
+        {
+            return;
+        }
+        let optical = pbr.scattering.get_or_insert_with(Default::default);
+        optical.subsurface = factor(self.subsurface, optical.subsurface, 0., 1.);
+        optical.radius_mm = factor(self.subsurface_radius, optical.radius_mm, 0.25, 8.);
+        optical.hair_strength = factor(self.hair_strength, optical.hair_strength, 0., 1.);
+        if let Some(v) = self.hair_tangent {
+            optical.hair_tangent = [v.x as f32, v.y as f32, v.z as f32];
+        }
     }
 
     fn apply_anisotropy(&self, pbr: &mut MeshPbr, maps: &SceneMaterialMaps) {
@@ -2938,6 +3028,7 @@ impl MeshPbr {
     pub(crate) fn principled() -> Self {
         Self {
             workflow: MeshWorkflow::MetallicRoughness,
+            scattering: None,
             anisotropy: None,
             fresnel: MeshFresnel::default(),
             metallic: 0.0,
@@ -3344,6 +3435,50 @@ mod tests {
 #[cfg(test)]
 mod material_slot_tests {
     use super::*;
+
+    #[test]
+    fn authored_profiles_normalize_override_and_return_to_the_underlying_surface() {
+        use crate::scene3d::Mesh3D;
+        let source = Mesh3D::Box.material_source().unwrap();
+        let mut style = SceneMaterial {
+            subsurface: Some(1.25),
+            subsurface_radius: Some(0.005),
+            hair_tangent: Some(Vector3D::new(0., -8., 0.)),
+            ..Default::default()
+        }
+        .normalized();
+        let words = |style: &SceneMaterial| {
+            style
+                .prepare(&source.materials[0])
+                .pbr
+                .unwrap()
+                .scattering
+                .unwrap()
+                .shader_words()
+        };
+        assert_eq!(words(&style), [1., 0.25, 0., -1.]);
+        style.overlay(&SceneMaterial {
+            hair_strength: Some(0.75),
+            ..Default::default()
+        });
+        assert_eq!(words(&style), [0., -1., 0., 0.75]);
+        let snapshot = MeshMaterial3D::from_style(Some(style.clone()));
+        assert_eq!(snapshot.hair_tangent(), Vector3D::new(0., -1., 0.));
+        assert_eq!(snapshot.hair_strength(), 0.75);
+        assert_eq!(snapshot.subsurface(), 1.);
+        assert_eq!(snapshot.subsurface_radius(), 0.25);
+        style.overlay(&SceneMaterial {
+            hair_strength: Some(0.),
+            ..Default::default()
+        });
+        assert_eq!(words(&style), [1., 0.25, 0., -1.]);
+        let invalid = MeshScattering {
+            hair_strength: 1.,
+            hair_tangent: [f32::NAN, 0., 0.],
+            ..Default::default()
+        };
+        assert_eq!(invalid.shader_words(), [0.; 4]);
+    }
 
     #[test]
     fn emissive_factors_feed_the_lightmap_and_yield_to_later_color_overrides() {

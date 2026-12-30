@@ -1,82 +1,103 @@
+//! A layer owns a window of 16-by-16 chunks in map coordinates. A camera
+//! move changes placement and clipping, never the cell's atlas identity.
+//! Emit across chunk boundaries in the original row-major paint order.
 use super::{Colorize, Key, RasterKey};
 use crate::Renderer;
-use xrack_layout::{ImageAtlas, LayoutNode, Rect};
+use std::collections::{HashMap, VecDeque};
+use xrack_layout::{ImageAtlas, ImageRegion, LayoutNode, Rect};
 use xrack_painter::Quad;
 use xrack_runtime::{ImagePixels, Node, TileEdits, TileGrid, Value, tile_map_cell_size};
 
-// Bound temporary quad and vertex buffers even when the viewport displays a large map.
+const SIDE: usize = 16;
+const MAX_CHUNKS: usize = 65536 / (SIDE * SIDE);
 const MAX_BATCH_TILES: usize = 4096;
-
-// Retain a bounded working set across independent tile layers. Each page
-// follows the original paint order and owns at most one GPU draw batch.
-const MAX_CACHED_CELLS: usize = 65536;
 const MAX_LAYERS: usize = 16;
 const STREAMS: [&str; 2] = ["tiles", "tile-transforms"];
 
 #[derive(Default)]
 pub(super) struct Cache {
-    layers: std::collections::VecDeque<Batch>,
-    cells: usize,
+    layers: VecDeque<Layer>,
+    chunks: usize,
 }
-
 impl Cache {
     pub(super) fn begin_frame(&mut self, frame: u64) {
-        self.layers.retain(|b| b.frame == frame);
-        self.cells = self.layers.iter().map(|b| b.input.cells).sum();
+        self.layers.retain(|layer| layer.frame == frame);
+        self.chunks = self.layers.iter().map(|layer| layer.chunks.len()).sum();
     }
-    fn get(&mut self, input: &Input) -> Option<Batch> {
-        let i = self.layers.iter().position(|b| b.input == *input)?;
-        let layer = self.layers.remove(i)?;
-        self.cells -= layer.input.cells;
+    fn get(&mut self, input: &Input) -> Option<Layer> {
+        let index = self.layers.iter().position(|layer| layer.input == *input)?;
+        let layer = self.layers.remove(index)?;
+        self.chunks -= layer.chunks.len();
         Some(layer)
     }
-    fn put(&mut self, batch: Batch) {
-        while self.layers.len() >= MAX_LAYERS || self.cells + batch.input.cells > MAX_CACHED_CELLS {
+    fn put(&mut self, layer: Layer) {
+        while self.layers.len() >= MAX_LAYERS || self.chunks + layer.chunks.len() > MAX_CHUNKS {
             let Some(old) = self.layers.pop_front() else {
                 return;
             };
-            self.cells -= old.input.cells;
+            self.chunks -= old.chunks.len();
         }
-        self.cells += batch.input.cells;
-        self.layers.push_back(batch);
+        self.chunks += layer.chunks.len();
+        self.layers.push_back(layer);
     }
 }
-
-struct Batch {
-    frame: u64,
-    input: Input,
-    observers: [Option<TileEdits>; 2],
-    pages: Vec<Page>,
+#[derive(PartialEq)]
+enum Source {
+    Model(u64),
+    Literal(xrack_runtime::SharedNodeIdentity),
+    Absent,
+}
+impl Source {
+    fn for_node(node: &Node, name: &str) -> Self {
+        match node.properties.get(name) {
+            Some(Value::IntModel(m)) => Self::Model(m.edit_stamp().0),
+            Some(Value::IntList(_)) => Self::Literal(node.snapshot_identity()),
+            _ => Self::Absent,
+        }
+    }
 }
 
 #[derive(PartialEq)]
 struct Input {
-    node: xrack_runtime::SharedNodeIdentity,
+    streams: [Source; 2],
     key: Key,
-    bounds: Rect,
-    clip: Rect,
-    cells: usize,
+    atlas: ImageAtlas,
+    cell: [f64; 2],
+    grid: [usize; 2],
+}
+struct Layer {
+    frame: u64,
+    input: Input,
+    observers: [Option<TileEdits>; 2],
+    chunks: HashMap<[usize; 2], Box<[Cell; SIDE * SIDE]>>,
 }
 
-impl Batch {
+fn address(x: usize, y: usize) -> ([usize; 2], usize) {
+    ([x / SIDE, y / SIDE], y % SIDE * SIDE + x % SIDE)
+}
+impl Layer {
     fn new(node: &Node, input: Input, frame: u64) -> Self {
-        let observers = STREAMS.map(|name| match node.properties.get(name) {
-            Some(Value::IntModel(model)) => Some(TileEdits::watch(model)),
-            _ => None,
-        });
         Self {
             frame,
             input,
-            observers,
-            pages: Vec::new(),
+            observers: STREAMS.map(|name| match node.properties.get(name) {
+                Some(Value::IntModel(m)) => Some(TileEdits::watch(m)),
+                _ => None,
+            }),
+            chunks: HashMap::new(),
         }
     }
-    fn changes(&mut self, node: &Node) -> Option<Vec<usize>> {
-        let mut edits = Vec::new();
+    fn refresh(
+        &mut self,
+        node: &Node,
+        columns: &std::ops::Range<usize>,
+        rows: &std::ops::Range<usize>,
+    ) -> Option<u64> {
+        let mut changes = Vec::new();
         for (name, observer) in STREAMS.into_iter().zip(&mut self.observers) {
             match (node.properties.get(name), observer) {
-                (Some(Value::IntModel(model)), Some(observer)) => {
-                    if !observer.drain(model, &mut edits) {
+                (Some(Value::IntModel(m)), Some(watch)) => {
+                    if !watch.drain(m, &mut changes) {
                         return None;
                     }
                 }
@@ -84,48 +105,128 @@ impl Batch {
                 _ => {}
             }
         }
-        edits.sort_unstable();
-        edits.dedup();
-        Some(edits)
+        changes.sort_unstable();
+        changes.dedup();
+        let mut patched = 0;
+        for i in changes {
+            let (x, y) = (i % self.input.grid[0], i / self.input.grid[0]);
+            let (id, slot) = address(x, y);
+            if let Some(chunk) = self.chunks.get_mut(&id) {
+                chunk[slot] = Cell::Unknown;
+            }
+            patched += u64::from(columns.contains(&x) && rows.contains(&y));
+        }
+        // Stop retaining distant chunks. Keep partially covered edge chunks,
+        // including edits to cells just outside the current clip.
+        self.chunks.retain(|&[cx, cy], _| {
+            (columns.start / SIDE..columns.end.div_ceil(SIDE)).contains(&cx)
+                && (rows.start / SIDE..rows.end.div_ceil(SIDE)).contains(&cy)
+        });
+        Some(patched)
+    }
+    fn cell(&mut self, column: usize, row: usize) -> Option<&mut Cell> {
+        let (id, i) = address(column, row);
+        let full = self.chunks.len() >= MAX_CHUNKS;
+        let chunk = match self.chunks.entry(id) {
+            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::hash_map::Entry::Vacant(_) if full => return None,
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(Box::new([Cell::Unknown; SIDE * SIDE]))
+            }
+        };
+        Some(&mut chunk[i])
     }
 }
 
+#[derive(Clone, Copy, Default)]
+enum Cell {
+    #[default]
+    Unknown,
+    Hole,
+    Tile {
+        region: ImageRegion,
+        transform: i64,
+        placed: Option<([f32; 2], Quad)>,
+    },
+}
+
+impl Cell {
+    fn decode(
+        grid: &TileGrid<'_>,
+        transforms: Option<&TileGrid<'_>>,
+        atlas: &ImageAtlas,
+        at: [usize; 2],
+    ) -> Self {
+        let Some(region) = grid.tile(at).and_then(|tile| atlas.frame(tile)) else {
+            return Self::Hole;
+        };
+        let transform = transforms
+            .and_then(|g| g.tile(at))
+            .filter(|v| *v <= 7)
+            .unwrap_or(0);
+        Self::Tile {
+            region,
+            transform,
+            placed: None,
+        }
+    }
+    fn project(&mut self, cell: Rect, clip: Rect, size: [u32; 2]) -> Option<(Quad, bool, bool)> {
+        let Self::Tile {
+            region,
+            transform,
+            placed,
+        } = self
+        else {
+            return None;
+        };
+        let transform = *transform;
+        let visible = cell.intersect(clip);
+        if visible.width <= 0. || visible.height <= 0. {
+            return None;
+        }
+        if let Some((origin, q)) = placed
+            && *origin == [cell.x, cell.y]
+            && q.x0 == visible.x
+            && q.y0 == visible.y
+            && q.x1 == visible.x + visible.width
+            && q.y1 == visible.y + visible.height
+        {
+            return Some((*q, transform & 4 != 0, true));
+        }
+        let right = visible.x + visible.width;
+        let bottom = visible.y + visible.height;
+        let transpose = transform & 4 != 0;
+        let x = [visible.x, right].map(|x| (x - cell.x) / cell.width);
+        let y = [visible.y, bottom].map(|y| (y - cell.y) / cell.height);
+        // Normalize against the entire cell so clipping never stretches a tile.
+        let [u, v] = if transpose { [y, x] } else { [x, y] };
+        let atlas_axis = |range: [f32; 2], flip, origin, length, total| {
+            range.map(|t| {
+                let sample = if flip { 1.0 - t } else { t };
+                (origin as f32 + length as f32 * sample) / total as f32
+            })
+        };
+        let [s0, s1] = atlas_axis(u, transform & 1 != 0, region.x, region.width, size[0]);
+        let [t0, t1] = atlas_axis(v, transform & 2 != 0, region.y, region.height, size[1]);
+        let quad = Quad {
+            x0: visible.x,
+            y0: visible.y,
+            x1: right,
+            y1: bottom,
+            s0,
+            t0,
+            s1,
+            t1,
+        };
+        *placed = Some(([cell.x, cell.y], quad));
+        Some((quad, transpose, false))
+    }
+}
 #[derive(Default)]
 struct Page {
-    // Holes cost no vertices. A removal or insertion touches at most this
-    // page and cannot relocate an unrelated layer or a later page.
-    indices: Vec<u16>,
     quads: Vec<Quad>,
     swapped: Vec<bool>,
 }
-impl Page {
-    fn patch(&mut self, slot: u16, replacement: Option<(Quad, bool)>, transforms: bool) {
-        match (self.indices.binary_search(&slot), replacement) {
-            (Ok(i), Some((quad, swap))) => {
-                self.quads[i] = quad;
-                if transforms {
-                    self.swapped[i] = swap;
-                }
-            }
-            (Err(i), Some((quad, swap))) => {
-                self.indices.insert(i, slot);
-                self.quads.insert(i, quad);
-                if transforms {
-                    self.swapped.insert(i, swap);
-                }
-            }
-            (Ok(i), None) => {
-                self.indices.remove(i);
-                self.quads.remove(i);
-                if transforms {
-                    self.swapped.remove(i);
-                }
-            }
-            (Err(_), None) => {}
-        }
-    }
-}
-
 impl Renderer {
     pub(crate) fn paint_tile_map(
         &mut self,
@@ -194,54 +295,6 @@ impl Renderer {
         if cells == 0 {
             return Ok(());
         }
-        let quad_at = |row: usize, column: usize| -> Option<(Quad, bool)> {
-            let region = grid
-                .tile([column, row])
-                .and_then(|tile| atlas.frame(tile))?;
-            let cell = Rect::new(
-                (left + column as f64 * w) as f32,
-                (top + row as f64 * h) as f32,
-                w as f32,
-                h as f32,
-            );
-            let visible = cell.intersect(clip);
-            if visible.width <= 0.0 || visible.height <= 0.0 {
-                return None;
-            }
-            let right = visible.x + visible.width;
-            let bottom = visible.y + visible.height;
-            let transform = transforms
-                .as_ref()
-                .and_then(|grid| grid.tile([column, row]))
-                .filter(|value| *value <= 7)
-                .unwrap_or(0);
-            let transpose = transform & 4 != 0;
-            let x = [visible.x, right].map(|x| (x - cell.x) / cell.width);
-            let y = [visible.y, bottom].map(|y| (y - cell.y) / cell.height);
-            // Normalize against the entire cell so clipping never stretches a tile.
-            let [u, v] = if transpose { [y, x] } else { [x, y] };
-            let atlas_axis = |range: [f32; 2], flip, origin, length, total| {
-                range.map(|t| {
-                    let sample = if flip { 1.0 - t } else { t };
-                    (origin as f32 + length as f32 * sample) / total as f32
-                })
-            };
-            let [s0, s1] = atlas_axis(u, transform & 1 != 0, region.x, region.width, size[0]);
-            let [t0, t1] = atlas_axis(v, transform & 2 != 0, region.y, region.height, size[1]);
-            Some((
-                Quad {
-                    x0: visible.x,
-                    y0: visible.y,
-                    x1: right,
-                    y1: bottom,
-                    s0,
-                    t0,
-                    s1,
-                    t1,
-                },
-                transpose,
-            ))
-        };
         let mut texture = None;
         let mut draw = |renderer: &mut Renderer, page: &Page| -> Result<(), String> {
             if page.quads.is_empty() {
@@ -264,74 +317,62 @@ impl Renderer {
             renderer.draw_image_batch_with_uv_axes(id, &page.quads, &page.swapped);
             Ok(())
         };
-        let mut fresh = None;
-        if (64..=MAX_CACHED_CELLS).contains(&cells) {
+
+        let mut layer = if cells >= 64 {
             let input = Input {
-                node: node.snapshot_identity(),
+                streams: STREAMS.map(|name| Source::for_node(node, name)),
                 key,
-                bounds,
-                clip,
-                cells,
+                atlas,
+                cell: [w, h],
+                grid: grid.size(),
             };
-            if let Some(mut batch) = self.images.tiles.get(&input)
-                && let Some(changes) = batch.changes(node)
-            {
-                let stride = grid.size()[0];
-                let mut updated = 0u64;
-                for index in changes {
-                    let (row, column) = (index / stride, index % stride);
-                    if rows.contains(&row) && columns.contains(&column) {
-                        let local = (row - rows.start) * columns.len() + column - columns.start;
-                        let page = &mut batch.pages[local / MAX_BATCH_TILES];
-                        let replacement = quad_at(row, column);
-                        updated += u64::from(replacement.is_some());
-                        page.patch(
-                            (local % MAX_BATCH_TILES) as u16,
-                            replacement,
-                            transforms.is_some(),
-                        );
-                        self.display_batch_stats.patched_tile_cells += 1;
+            let frame = self.images.image_frame;
+            let cached = self.images.tiles.get(&input).and_then(|mut layer| {
+                let edits = layer.refresh(node, &columns, &rows)?;
+                self.display_batch_stats.patched_tile_cells += edits;
+                layer.frame = frame;
+                Some(layer)
+            });
+            Some(cached.unwrap_or_else(|| Layer::new(node, input, frame)))
+        } else {
+            None
+        };
+        let mut page = Page::default();
+        for row in rows {
+            for column in columns.clone() {
+                let mut uncached = Cell::Unknown;
+                let entry = layer
+                    .as_mut()
+                    .and_then(|l| l.cell(column, row))
+                    .unwrap_or(&mut uncached);
+                if matches!(entry, Cell::Unknown) {
+                    *entry = Cell::decode(&grid, transforms.as_ref(), &atlas, [column, row]);
+                } else {
+                    self.display_batch_stats.reused_tile_sources += 1;
+                }
+                let cell = Rect::new(
+                    (left + column as f64 * w) as f32,
+                    (top + row as f64 * h) as f32,
+                    w as f32,
+                    h as f32,
+                );
+                if let Some((quad, transpose, reused)) = entry.project(cell, clip, size) {
+                    self.display_batch_stats.reused_tile_quads += u64::from(reused);
+                    page.quads.push(quad);
+                    if transforms.is_some() {
+                        page.swapped.push(transpose);
+                    }
+                    if page.quads.len() == MAX_BATCH_TILES {
+                        draw(self, &page)?;
+                        page.quads.clear();
+                        page.swapped.clear();
                     }
                 }
-                let mut total = 0;
-                for page in &batch.pages {
-                    draw(self, page)?;
-                    total += page.quads.len() as u64;
-                }
-                self.display_batch_stats.reused_tile_quads += total.saturating_sub(updated);
-                batch.frame = self.images.image_frame;
-                self.images.tiles.put(batch);
-                return Ok(());
-            }
-            fresh = Some(Batch::new(node, input, self.images.image_frame));
-        }
-        let mut page = Page::default();
-        for (slot, (row, column)) in rows
-            .flat_map(|row| columns.clone().map(move |column| (row, column)))
-            .enumerate()
-        {
-            let local = slot % MAX_BATCH_TILES;
-            if let Some((quad, swap)) = quad_at(row, column) {
-                page.quads.push(quad);
-                if fresh.is_some() {
-                    page.indices.push(local as u16);
-                }
-                if transforms.is_some() {
-                    page.swapped.push(swap);
-                }
-            }
-            if local + 1 == MAX_BATCH_TILES || slot + 1 == cells {
-                draw(self, &page)?;
-                if let Some(batch) = &mut fresh {
-                    batch.pages.push(std::mem::take(&mut page));
-                } else {
-                    page.quads.clear();
-                    page.swapped.clear();
-                }
             }
         }
-        if let Some(batch) = fresh {
-            self.images.tiles.put(batch);
+        draw(self, &page)?;
+        if let Some(layer) = layer {
+            self.images.tiles.put(layer);
         }
         Ok(())
     }

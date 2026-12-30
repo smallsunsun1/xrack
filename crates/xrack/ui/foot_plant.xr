@@ -128,6 +128,16 @@ export component FootPlant3D inherits Rectangle {
         high <= root.sole-tolerance ? root.planted(root.offset(center,normal,high),normal,body) : root.unplanted(missing)
     }
 
+    // A swing predicts its landing without moving or releasing the stance lock.
+    public pure function placement(at: point3d) -> FootContact3D {
+        let hit = root.surface(at);
+        let candidate = root.ground(hit)
+            ? root.fit(hit.position,hit.normal,root.sole-forward,hit.body,FootPlantState::Seeking)
+            : root.unplanted(FootPlantState::Seeking);
+        candidate.state == FootPlantState::Planted ? candidate
+            : FootContact3D { position: at, ..candidate }
+    }
+
     public function acquire() -> FootContact3D {
         let hit = root.surface(root.target);
         let valid = root.ground(hit);
@@ -186,6 +196,9 @@ export component FootPlant2D inherits Rectangle {
     in property <length> probe-above: 20px;
     in property <length> probe-below: 40px;
     in property <length> sole-offset: 0px;
+    in property <length> sole-length: 0px;
+    in property <length> sole-tolerance: 2px;
+    in property <length> max-lock-distance: 0px;
     in property <length> contact-tolerance: 0.4px;
     in property <float> min-ground-dot: 0.65;
     in property <int> ground-mask: 4294967295;
@@ -202,6 +215,10 @@ export component FootPlant2D inherits Rectangle {
         probe-above <- root.probe-above / 100px;
         probe-below <- root.probe-below / 100px;
         sole-offset <- root.sole-offset / 100px;
+        sole-length <- root.sole-length / 100px;
+        sole-tolerance <- root.sole-tolerance / 100px;
+        sole-forward: Vector3D.new(1, 0, 0);
+        max-lock-distance <- root.max-lock-distance / 100px;
         contact-tolerance <- root.contact-tolerance / 100px;
         min-ground-dot <- root.min-ground-dot;
         ground-mask <- root.ground-mask;

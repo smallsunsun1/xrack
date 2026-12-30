@@ -120,3 +120,53 @@ fn alternating_steps_find_the_raised_deck_and_settle_at_rest() -> TestResult {
     assert!((aot.get_right_foot().y - 0.02).abs() < 0.00001);
     Ok(())
 }
+
+#[test]
+fn both_feet_check_the_whole_sole_and_release_unreachable_locks() -> TestResult {
+    let mut native = BipedGaitRelay::new();
+    let live = interpret()?;
+    for (footprint, reach) in [(1.6, 0.), (0.2, 0.1)] {
+        native.set_footprint(footprint);
+        native.set_reach(reach);
+        live.set("footprint", footprint.into())?;
+        live.set("reach", reach.into())?;
+        assert!(native.invoke_reset());
+        assert_eq!(live.invoke("reset", &[])?, Some(true.into()));
+        compare(&native, &live)?;
+        let expected = if footprint > 1. { "Seeking" } else { "Planted" };
+        assert_eq!(native.get_left_status(), expected);
+        assert_eq!(native.get_right_status(), expected);
+        for (name, heading) in [
+            ("left-heading", native.get_left_heading()),
+            ("right-heading", native.get_right_heading()),
+        ] {
+            assert_eq!(live.get(name)?, Value::Vector3D(heading));
+            assert_eq!(heading.x, if footprint > 1. { 0. } else { 1. });
+        }
+    }
+    assert!(native.invoke_advance());
+    assert_eq!(live.invoke("advance", &[])?, Some(true.into()));
+    compare(&native, &live)?;
+    assert_eq!(native.get_left_status(), "Lost");
+    assert_eq!(native.get_left_heading().x, 0.);
+    assert_eq!(
+        live.get("left-heading")?,
+        Value::Vector3D(native.get_left_heading())
+    );
+    // A shoe spanning both deck edges fails in 3D while a planar sole fits.
+    native.set_reach(0.);
+    native.set_shoe_width(2.4);
+    live.set("reach", 0.0.into())?;
+    live.set("shoe-width", 2.4.into())?;
+    assert!(native.invoke_reset());
+    assert_eq!(live.invoke("reset", &[])?, Some(true.into()));
+    assert_eq!(native.get_left_status(), "Seeking");
+    assert_eq!(native.get_flat_left_status(), "Planted");
+    assert_eq!(live.get("left-status")?, native.get_left_status().into());
+    assert_eq!(
+        live.get("flat-left-status")?,
+        native.get_flat_left_status().into()
+    );
+    assert_eq!(live.take_error(), None);
+    Ok(())
+}

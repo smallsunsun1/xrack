@@ -344,9 +344,11 @@ impl Reconstruction {
         self.vendor_claimed = false;
         // An abandoned recording may already have changed its motion buffers.
         self.views.retain(|v| !v.active);
+        self.upscaler.finish_output(false);
         self.upscaler.prefix = None;
     }
     pub(super) fn finish(&mut self, ok: bool) {
+        self.upscaler.finish_output(ok);
         if !ok {
             self.automatic.clear();
             self.views.clear();

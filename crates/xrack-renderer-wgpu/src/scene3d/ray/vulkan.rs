@@ -71,14 +71,19 @@ impl Batch {
         self.structures.len()
     }
 
-    pub fn submit(self, queue: &w::Queue, prefix: w::CommandBuffer, tail: w::CommandBuffer) {
+    pub fn submit(
+        self,
+        queue: &w::Queue,
+        prefix: w::CommandBuffer,
+        tail: Option<w::CommandBuffer>,
+    ) {
         let Self {
             command,
             inputs,
             structures,
             scratch,
         } = self;
-        queue.submit([prefix, command, tail]);
+        queue.submit([prefix, command].into_iter().chain(tail));
         queue.on_submitted_work_done(move || drop((inputs, structures, scratch)));
     }
 }
@@ -106,14 +111,9 @@ fn barrier(encoder: &mut w::CommandEncoder, begin: bool) -> Option<()> {
 }
 
 impl Refits {
-    pub fn prepare(
-        &mut self,
-        d: &w::Device,
-        prefix: &mut w::CommandEncoder,
-        jobs: &[Job],
-    ) -> Option<Batch> {
+    pub fn enabled(&mut self, d: &w::Device) -> bool {
         // Never opt in a second device based on the first adapter's backend.
-        let enabled = self.enabled.get_or_insert_with(|| {
+        *self.enabled.get_or_insert_with(|| {
             let info = d.adapter_info();
             super::settings().refit
                 && info.backend == w::Backend::Vulkan
@@ -122,8 +122,16 @@ impl Refits {
                     Ok("1") => true,
                     _ => cfg!(target_os = "windows") && info.vendor == 0x10de,
                 }
-        });
-        if !*enabled {
+        })
+    }
+
+    pub fn prepare(
+        &mut self,
+        d: &w::Device,
+        prefix: &mut w::CommandEncoder,
+        jobs: &[Job],
+    ) -> Option<Batch> {
+        if !self.enabled(d) {
             return None;
         }
         let updates = jobs.iter().filter(|j| j.refittable()).map(|j| {
@@ -353,7 +361,7 @@ fn vulkan_refit_tracks_motion_and_never_updates_an_aliased_batch()
         assert_eq!(batch.count(), 2);
         let mut post = device.create_command_encoder(&Default::default());
         post.build_acceleration_structures([], [&top]);
-        batch.submit(&queue, pre.finish(), post.finish());
+        batch.submit(&queue, pre.finish(), Some(post.finish()));
         if i == 0 || i >= 9 {
             assert_eq!(probe()?, if x == 0. { [7, 9] } else { [9, 7] });
         }

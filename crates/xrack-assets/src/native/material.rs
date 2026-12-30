@@ -40,8 +40,14 @@ fields!(MeshMaterial {
     invert_opacity_map_value,base_texture,channels,vertex_colors,vertex_masks,
     alpha_mode,blend_mode,depth_draw_mode,cull_mode,pbr
 } without base_item,shader);
+fields!(MeshScattering {
+    subsurface,
+    radius_mm,
+    hair_strength,
+    hair_tangent
+});
 fields!(MeshPbr {
-    workflow,anisotropy,fresnel,metallic,roughness,emissive,occlusion_strength,
+    workflow,scattering,anisotropy,fresnel,metallic,roughness,emissive,occlusion_strength,
     surface_texture,height_map,iridescence,sheen,diffuse_transmission,specular_reflection,
     separate_surface_maps,emissive_texture,occlusion_texture,normal_map,clearcoat,
     dielectric,transmission
@@ -240,4 +246,58 @@ impl Wire for Arc<MeshImage> {
         r.images.push(value.clone());
         Ok(value)
     }
+}
+
+#[test]
+fn optical_materials_round_trip_in_the_external_mesh_stream() -> Result<()> {
+    use xrack_runtime::{Color, RecordList, RecordValue, Value, Vector3D};
+    let style = RecordValue::new(
+        "Finish",
+        [
+            ("subsurface".into(), Value::Float(0.75)),
+            ("subsurface-radius".into(), Value::Float(2.5)),
+            ("hair-strength".into(), Value::Float(0.625)),
+            (
+                "hair-tangent".into(),
+                Value::Vector3D(Vector3D::new(0., 0., -2.)),
+            ),
+        ]
+        .into(),
+    );
+    let row = RecordValue::new(
+        "Object",
+        [
+            ("id".into(), Value::String("strand".into())),
+            ("mesh".into(), Value::String("primitive:box".into())),
+            ("x".into(), Value::Float(0.)),
+            ("y".into(), Value::Float(0.)),
+            ("z".into(), Value::Float(0.)),
+            ("yaw".into(), Value::Float(0.)),
+            ("pitch".into(), Value::Float(0.)),
+            ("roll".into(), Value::Float(0.)),
+            ("scale-x".into(), Value::Float(1.)),
+            ("scale-y".into(), Value::Float(1.)),
+            ("scale-z".into(), Value::Float(1.)),
+            ("color".into(), Value::Color(Color(0xffffffff))),
+            ("material".into(), Value::Record(style)),
+        ]
+        .into(),
+    );
+    let model = record_objects(&RecordList::new("Object", vec![row]), |_| None, |_| None);
+    let source = &model.objects()[0].mesh.materials()[0];
+    let mut output = Encoder::new(|_| unreachable!("no image in optical profile"));
+    output.field(source)?;
+    let mut stream = Decoder::new(&output.data);
+    let decoded = stream.field::<MeshMaterial>()?;
+    stream.finish()?;
+    assert_eq!(&decoded, source);
+    let optical = decoded.pbr.unwrap().scattering.unwrap();
+    assert_eq!(optical.shader_words(), [0., 0., -1., 0.625]);
+    assert_eq!((optical.subsurface, optical.radius_mm), (0.75, 2.5));
+    assert!(
+        Decoder::new(&output.data[..output.data.len() - 1])
+            .field::<MeshMaterial>()
+            .is_err()
+    );
+    Ok(())
 }

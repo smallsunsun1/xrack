@@ -138,12 +138,12 @@ pub use crate::scene3d::mesh::material::{
     MAX_MESH_TEXTURE_DIMENSION, MaterialChannel, MaterialChannels, MeshAlphaMode, MeshAnisotropy,
     MeshBlendMode, MeshClearcoat, MeshCullMode, MeshDepthCoverage, MeshDepthDraw, MeshDielectric,
     MeshDiffuseTransmission, MeshFresnel, MeshHeightMap, MeshImage, MeshIridescence, MeshLighting,
-    MeshMaterial, MeshMaterialSlot, MeshNormalMap, MeshPart, MeshPbr, MeshShader, MeshSheen,
-    MeshSpecularReflection, MeshSurfaceMaps, MeshTexture, MeshTopology, MeshTransmission,
-    MeshVolume, MeshWorkflow, RefractionChannels, SceneItemTexture, SceneMaterial,
-    SceneMaterialBinding, SceneMaterialMaps, SceneTexture, TextureChannel, TextureColorSpace,
-    TextureFilter, TextureSampling, TextureTransform, TextureWrap, VertexColorMasks,
-    texture_resource_key,
+    MeshMaterial, MeshMaterialSlot, MeshNormalMap, MeshPart, MeshPbr, MeshScattering, MeshShader,
+    MeshSheen, MeshSpecularReflection, MeshSurfaceMaps, MeshTexture, MeshTopology,
+    MeshTransmission, MeshVolume, MeshWorkflow, RefractionChannels, SceneItemTexture,
+    SceneMaterial, SceneMaterialBinding, SceneMaterialMaps, SceneTexture, TextureChannel,
+    TextureColorSpace, TextureFilter, TextureSampling, TextureTransform, TextureWrap,
+    VertexColorMasks, texture_resource_key,
 };
 pub use crate::scene3d::mesh::morph::{
     MAX_MORPH_DELTAS, MAX_MORPH_TARGETS, MorphDelta, MorphGeometry, MorphWeights,

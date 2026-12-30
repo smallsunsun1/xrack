@@ -408,6 +408,8 @@ builtin_item!(
         "depth-fade-distance": Float => Binding,
         "depth-collision-radius": Float => Binding,
         "depth-restitution": Float => Binding,
+        "depth-friction": Float => Binding,
+        "depth-bounces": Int => Binding,
         "smoke-density": Float => Binding,
         "light-anisotropy": Float => Binding,
         "emission-animation": Record("ParticleEmissionAnimation3D") => Binding via Settings,

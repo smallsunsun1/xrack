@@ -605,6 +605,12 @@ fn shadow_windows_cover_only_the_requested_rectangle_of_a_large_map() -> ResultB
     cells[320 * 138 + 190] = 1;
     native.set_cells(cells.clone());
     live.set("cells", Value::IntList(cells))?;
+    for (index, value, expected) in [(3, 1, 5), (319, 1, 5), (3, 0, 4), (318, 1, 4)] {
+        native.invoke_edit(index, value);
+        live.invoke("edit", &[index.into(), value.into()])?;
+        assert_eq!(native.get_spans(), expected);
+        assert_eq!(live.get("spans")?, Value::Int(expected));
+    }
     for (x, y, w, h, spans) in [
         (0, 0, 7, 4, 4),
         (187, 137, 7, 4, 5),

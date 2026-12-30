@@ -987,6 +987,16 @@ macro_rules! native_schema {
             width: i64 => "width",
             height: i64 => "height",
         });
+        $record!(ShadowWindow {
+            columns: i64 => "columns", first_x: i64 => "first-x", first_y: i64 => "first-y",
+            width: i64 => "width", height: i64 => "height", blocking: [i64] => "blocking",
+        });
+        $record!(ShadowRun {
+            column: i64 => "column", row: i64 => "row", cells: i64 => "cells",
+        });
+        $record!(ShadowRows {
+            runs: [ShadowRun] => "runs",
+        });
         $record!(TileCrowdInterval {
             enter: f64 => "enter",
             leave: f64 => "leave",

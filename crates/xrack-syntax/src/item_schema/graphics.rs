@@ -406,9 +406,9 @@ builtin_item!(
         "source-clip-x": Int => Binding,
         "source-clip-y": Int => Binding,
         "tile-height": Length => Binding,
-        "tile-transforms": IntList => Binding,
+        "tile-transforms": IntList => Binding via TileStream,
         "tile-width": Length => Binding,
-        "tiles": IntList => Binding,
+        "tiles": IntList => Binding via TileStream,
     }
     events {}
 );

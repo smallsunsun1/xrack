@@ -638,6 +638,7 @@ fn rr_quality_material_switch_uses_the_new_history_at_4k() -> TestResult {
                     "stale radiance at {name}"
                 );
             }
+            assert_surface_pixels(&image.rgba, name, i);
             if (i == 0 || i == 11)
                 && let Some(dir) = std::env::var_os("TEST_UNDECLARED_OUTPUTS_DIR")
             {
@@ -781,39 +782,58 @@ fn optical_profiles_change_only_requested_dielectrics_on_both_backends() -> Test
     ))?;
     let mut a = Renderer::with_device(device.clone())?;
     let mut b = Renderer::with_device(device)?;
-    let mut render =
-        |tissue: f64, radius: f64, strand: f64, angle: f64, metal: f64| -> TestResult<Vec<u8>> {
-            let mut ui = weak.upgrade().ok_or("detached profile")?;
-            ui.set_tissue(tissue);
-            ui.set_strand(strand);
-            ui.set_angle(angle);
-            ui.set_radius(radius);
-            ui.set_metal(metal);
-            ui.set_traced(traced);
-            live.set("traced", Value::Bool(traced))?;
-            for (k, v) in [
-                ("tissue", tissue),
-                ("radius", radius),
-                ("strand", strand),
-                ("angle", angle),
-                ("metal", metal),
-            ] {
-                live.set(k, Value::Float(v))?;
-            }
-            let before = a.scene_draw_stats().path_frames;
-            let png = native.render(&mut a)?;
-            assert!(png == interpreted.render(&mut b)?, "profile mismatch");
-            assert_eq!(a.scene_draw_stats().path_frames, before + u64::from(traced));
-            assert_eq!(live.take_error(), None);
-            Ok(xrack_assets::decode_png(png)?.rgba.to_vec())
-        };
-    let plain = render(0., 1., 0., 0., 0.)?;
-    let skin = render(0.95, 1., 0., 0., 0.)?;
-    let wide = render(0.95, 8., 0., 0., 0.)?;
-    let vertical = render(0., 1., 0.93, 0., 0.)?;
-    let turned = render(0., 1., 0.93, std::f64::consts::FRAC_PI_2, 0.)?;
-    let metal = render(0., 1., 0., 0., 1.)?;
-    let masked = render(0.8, 6., 0., 0., 1.)?;
+    let mut render = |tissue: f64,
+                      radius: f64,
+                      strand: f64,
+                      angle: f64,
+                      metal: f64,
+                      procedural: bool|
+     -> TestResult<Vec<u8>> {
+        let mut ui = weak.upgrade().ok_or("detached profile")?;
+        ui.set_procedural(procedural);
+        live.set("procedural", Value::Bool(procedural))?;
+        ui.set_tissue(tissue);
+        ui.set_strand(strand);
+        ui.set_angle(angle);
+        ui.set_radius(radius);
+        ui.set_metal(metal);
+        ui.set_traced(traced);
+        live.set("traced", Value::Bool(traced))?;
+        for (k, v) in [
+            ("tissue", tissue),
+            ("radius", radius),
+            ("strand", strand),
+            ("angle", angle),
+            ("metal", metal),
+        ] {
+            live.set(k, Value::Float(v))?;
+        }
+        for (name, value, expected) in [
+            ("tissue-weight", ui.get_tissue_weight(), tissue),
+            ("diffusion", ui.get_diffusion(), radius),
+            ("hair-weight", ui.get_hair_weight(), strand),
+        ] {
+            assert!((value - expected).abs() < 1e-5, "{name}: {value}");
+            assert_eq!(live.get(name)?, Value::Float(value));
+        }
+        assert_eq!(live.get("tangent")?, Value::Vector3D(ui.get_tangent()));
+        assert!((ui.get_tangent().x - angle.sin()).abs() < 1e-5);
+        let before = a.scene_draw_stats().path_frames;
+        let png = native.render(&mut a)?;
+        assert!(png == interpreted.render(&mut b)?, "profile mismatch");
+        assert_eq!(a.scene_draw_stats().path_frames, before + u64::from(traced));
+        assert_eq!(live.take_error(), None);
+        Ok(xrack_assets::decode_png(png)?.rgba.to_vec())
+    };
+    let plain = render(0., 1., 0., 0., 0., false)?;
+    let skin = render(0.95, 1., 0., 0., 0., false)?;
+    let wide = render(0.95, 8., 0., 0., 0., false)?;
+    let vertical = render(0., 1., 0.93, 0., 0., false)?;
+    let turned = render(0., 1., 0.93, std::f64::consts::FRAC_PI_2, 0., false)?;
+    let metal = render(0., 1., 0., 0., 1., false)?;
+    let masked = render(0.8, 6., 0., 0., 1., false)?;
+    let procedural_skin = render(0.95, 1., 0., 0., 0., true)?;
+    let procedural_hair = render(0., 1., 0.93, 0., 0., true)?;
     let diff = |x: &[u8], y: &[u8]| {
         x.as_chunks::<4>()
             .0
@@ -831,6 +851,8 @@ fn optical_profiles_change_only_requested_dielectrics_on_both_backends() -> Test
         assert!(spatial > 10);
     }
     assert_eq!(diff(&metal, &masked), 0);
+    assert!(diff(&plain, &procedural_skin) > 50);
+    assert!(diff(&plain, &procedural_hair) > 50);
     Ok(())
 }
 
@@ -964,5 +986,58 @@ fn optical_study_keeps_the_reference_when_turning_the_strands() -> TestResult {
     assert!(plain > 0 && wrapped > 0 && wrapped <= 2 * plain + 2);
     ui.invoke_reset_study();
     assert!(first == render("reset")?);
+    Ok(())
+}
+
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "windows", target_os = "linux")
+))]
+fn assert_surface_pixels(rgba: &[u8], stage: &str, i: usize) {
+    // The sky and floor cover the entire study. A cleared output can
+    // have full alpha and valid NGX counters but zero RGB everywhere.
+    let mut samples = 0usize;
+    let mut lit = 0usize;
+    let (pixels, remainder) = rgba.as_chunks::<4>();
+    assert!(remainder.is_empty());
+    for p in pixels.iter().step_by(761) {
+        samples += 1;
+        lit += usize::from(p[..3].iter().any(|c| *c > 12));
+    }
+    assert!(
+        samples > 0 && lit * 2 > samples,
+        "{stage} frame {i} is blank ({lit}/{samples})"
+    );
+}
+
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "windows", target_os = "linux")
+))]
+#[test]
+#[ignore = "run with the Vulkan DLSS bundle in both SR and RR modes"]
+fn dlss_first_image_survives_cold_start_and_output_recreation() -> TestResult {
+    use xrack_runtime::Length;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut app = SurfaceLab::new();
+    app.set_traced(true);
+    let rr = std::env::var("XRACK_DLSS_RR").as_deref() == Ok("1");
+    for (i, (width, height)) in [(1920, 1080), (2560, 1440), (2560, 1440), (1920, 1080)]
+        .into_iter()
+        .enumerate()
+    {
+        let mut root = full_surface(&app)?;
+        root.children[0].set_property("width", Length(f64::from(width)).into());
+        root.children[0].set_property("height", Length(f64::from(height)).into());
+        let before = renderer.scene_draw_stats();
+        let image = renderer.snapshot(&root, width, height, 1., &Default::default())?;
+        let after = renderer.scene_draw_stats();
+        assert_eq!(after.dlss_frames, before.dlss_frames + 1);
+        assert_eq!(after.dlss_rr_frames, before.dlss_rr_frames + u64::from(rr));
+        assert_surface_pixels(&image.rgba, if rr { "RR" } else { "SR" }, i);
+    }
     Ok(())
 }

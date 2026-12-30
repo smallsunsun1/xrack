@@ -286,7 +286,7 @@ The public types in `xrack::world` work with the following Rust modules. Each co
 | [crowd](../crates/xrack-runtime/src/native/crowd.rs) | Call `CrowdSolver::plan` with a world-clearance predicate. Earlier actors reserve their chosen velocities first. |
 | [behavior](../crates/xrack-runtime/src/native/behavior.rs) | Evaluate a nested `Behavior<A>` with `tick`. A flat XR definition uses the same short-circuit traversal and asks for one leaf at a time. |
 | [circuit](../crates/xrack-runtime/src/native/circuit.rs) | Build the graph with `Circuit::build` and call `advance` with one input batch per tick. The result lists changed row indices and signals in dependency order. |
-| [grid](../crates/xrack-runtime/src/native/grid.rs) | Maintain discovery in `Exploration` and validate building footprints and protected routes with `BuildGrid`. |
+| [grid](../crates/xrack-runtime/src/native/grid/mod.rs) | Maintain exploration, project visible tile lighting with `light_rows` and validate footprints and protected routes with `BuildGrid`. |
 | [contacts](../crates/xrack-runtime/src/native/contacts.rs) | Track stage visits, sensor dwell timers and peak impulses. Publish a batch before invoking application callbacks. |
 | [clips](../crates/xrack-runtime/src/native/clips.rs) | Build a schedule after editing clips and sample it by time. The result identifies the current segment and local times for the crossfade. |
 

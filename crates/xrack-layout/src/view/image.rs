@@ -131,6 +131,7 @@ impl ImageRegion {
 }
 
 #[doc(hidden)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct ImageAtlas {
     origin: [u32; 2],
     count: [u64; 2],

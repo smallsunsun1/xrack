@@ -1355,6 +1355,10 @@ fn material_workflow_and_glossiness_channel_complete_and_type_check() {
         ("iridescence-thickness-channel", "string", "bool"),
         ("sheen-color", "color", "string"),
         ("sheen-roughness", "float", "bool"),
+        ("subsurface", "float", "bool"),
+        ("subsurface-radius", "float", "length"),
+        ("hair-strength", "float", "bool"),
+        ("hair-tangent", "vector3d", "color"),
         ("sheen-roughness-channel", "string", "bool"),
     ] {
         let complete = format!(

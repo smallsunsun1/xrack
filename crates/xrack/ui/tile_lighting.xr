@@ -1,5 +1,11 @@
 import { Canvas2D, CanvasBlend, CanvasCommand } from "canvas.xr";
 
+struct ShadowWindow {
+    columns: int, first-x: int, first-y: int, width: int, height: int, blocking: [int],
+}
+struct ShadowRun { column: int, row: int, cells: int }
+struct ShadowRows { runs: [ShadowRun] }
+
 export component TileLight2D inherits Rectangle {
     in property <[int]> tiles;
     in property <[int]> blocking: [1];
@@ -31,26 +37,17 @@ export component TileLight2D inherits Rectangle {
     out property <length> grid-height <- root.grid-rows * 4px;
     out property <[CanvasCommand]> grid-mask <- root.open-cells();
 
-    private pure function solid(tile: int) -> bool {
-        for id in root.blocking { if tile == id { return true; } }
-        false
-    }
+    private property <ShadowRows> empty-rows;
+    private property <ShadowRows> occupancy <- root.valid-window
+        ? Native.light-rows(root.tiles, ShadowWindow {
+            columns: root.map-columns, first-x: root.first-column, first-y: root.first-row,
+            width: root.grid-columns, height: root.grid-rows, blocking: root.blocking,
+        }, root.empty-rows) : root.empty-rows;
 
     private pure function open-cells() -> [CanvasCommand] {
         let mut spans: [CanvasCommand] = [];
-        if root.grid-rows == 0 { return spans; }
-        for y in root.grid-rows {
-            let start = (root.first-row + y) * root.map-columns + root.first-column;
-            let mut run = 0;
-            for x in root.grid-columns {
-                let opaque = root.solid(Model.at(root.tiles,start + x,0));
-                if !opaque { run += 1; }
-                if run > 0 && (opaque || x == root.grid-columns - 1) {
-                    let end = opaque ? x : x + 1;
-                    Model.append(spans,Canvas2D.rectangle((end - run) * 4px,y * 4px,run * 4px,4px,#ffffff));
-                    run = 0;
-                }
-            }
+        for run in root.occupancy.runs {
+            Model.append(spans, Canvas2D.rectangle(run.column * 4px, run.row * 4px, run.cells * 4px, 4px, #ffffff));
         }
         spans
     }

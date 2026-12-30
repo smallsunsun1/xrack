@@ -1,6 +1,9 @@
 //! Per-component visibility memory and transactional building occupancy.
 use crate::{TileCells, VecModel, find_tile_path, parse_int, tile_visible_cells, world::*};
 
+mod shadow;
+pub use shadow::light_rows;
+
 #[derive(Default)]
 pub struct Exploration {
     map: VisionMap,

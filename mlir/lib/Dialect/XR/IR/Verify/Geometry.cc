@@ -978,12 +978,16 @@ LogicalResult MeshMaterial3DFieldOp::verify() {
         field == "anisotropy-strength" ||
         field == "anisotropy-rotation" ||
         field == "sheen-roughness" ||
+        field == "subsurface" ||
+        field == "subsurface-radius" ||
+        field == "hair-strength" ||
         field == "diffuse-transmission" ||
         field == "iridescence-factor" ||
         field == "iridescence-index-of-refraction" ||
         field == "iridescence-thickness-minimum" ||
         field == "iridescence-thickness-maximum") && isa<FloatType>(type)) ||
-      (field == "emissive-factor" && isa<Vector3DType>(type)))
+      ((field == "emissive-factor" || field == "hair-tangent") &&
+       isa<Vector3DType>(type)))
     return success();
   return emitOpError("invalid meshmaterial3d field or result type");
 }

@@ -448,27 +448,34 @@ fn soft_particles_complete_and_validate_depth_fade_distance() {
         "depth-fade-distance",
         "depth-collision-radius",
         "depth-restitution",
+        "depth-friction",
+        "depth-bounces",
         "smoke-density",
         "light-anisotropy",
     ] {
+        let field_type = if name == "depth-bounces" {
+            "int"
+        } else {
+            "float"
+        };
         let source = invalid.replace("depth-fade-distance", name);
         let diagnostics = analysis::analyze(URI, &source, None).diagnostics;
         assert!(
             diagnostics.values().flatten().any(|issue| {
                 issue["message"]
                     .as_str()
-                    .is_some_and(|text| text.contains(name) && text.contains("float"))
+                    .is_some_and(|text| text.contains(name) && text.contains(field_type))
             }),
             "{name}"
         );
         let source = format!(
-            "struct Emitter {{ {name}: float }} component App inherits Window {{ property <Emitter> row: Emitter {{ {}| }}; }}",
+            "struct Emitter {{ {name}: {field_type} }} component App inherits Window {{ property <Emitter> row: Emitter {{ {}| }}; }}",
             &name[..name.len() - 1]
         );
         assert!(
             complete_at(&source)
                 .iter()
-                .any(|item| item["label"] == name && item["detail"] == "float")
+                .any(|item| item["label"] == name && item["detail"] == field_type)
         );
     }
 }

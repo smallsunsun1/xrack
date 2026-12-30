@@ -34,45 +34,16 @@ fn contact_plane(center:vec3f)->vec4f {
     return plane*(select(1.,-1.,viewport.y>.5)*inverseSqrt(len2));
 }
 
-// Search for a visible piece of the trajectory, including sparks whose
-// unconstrained endpoint has passed the far edge of a platform. Solve the
-// crossing time analytically and verify the reconstructed contact against
-// the surface there. No simulation history or CPU readback is required.
-fn contact_position(center:vec3f,velocity:vec3f,gravity:vec3f,age:f32,response:vec2f)->vec3f {
-    if response.x<=0. || age<=0. {return center;}
-    let origin=center-age*(velocity+.5*gravity*age);
-    let travel=age*(length(velocity)+.5*age*length(gravity));
-    let samples=u32(clamp(ceil(travel/max(.20,3.*response.x)),1.,12.));
-    let step=age/f32(samples);
-    for (var i=0u;i<samples;i++) {
-        let time=(f32(i)+.5)*step;
-        let probe=origin+time*(velocity+.5*gravity*time);
-        let plane=contact_plane(probe);
-        let n=plane.xyz;
-        if dot(n,n)<.5 {continue;}
-        let start=dot(plane,vec4f(origin,1.))-response.x;
-        if start<0. {continue;}
-        let speed=dot(velocity,n);
-        let accel=dot(gravity,n);
-        let discriminant=speed*speed-2.*accel*start;
-        if !(discriminant>0.) {continue;}
-        let approach=sqrt(discriminant);
-        // Select a stable root even for an initially ascending particle.
-        var hit=0.;
-        if speed>0. {
-            if accel>=0. {continue;}
-            hit=-(speed+approach)/accel;
-        }else if approach-speed>1e-8 {
-            hit=2.*start/(approach-speed);
-        }else{continue;}
-        if !(hit>=0. && hit<=age && abs(hit-time)<=step) {continue;}
-        let contact=origin+hit*(velocity+.5*gravity*hit)-n*response.x;
-        let check=contact_plane(contact);
-        if dot(check.xyz,n)<.75 || abs(dot(check,vec4f(contact,1.)))>max(.004,.25*response.x) {continue;}
-        let lift=(1.+response.y)*approach*(age-hit);
-        let gap=dot(plane,vec4f(center,1.))-response.x;
-        // A second impact settles at the contact radius.
-        return center+n*max(lift,-gap);
-    }
-    return center;
+fn emitter_motion(emitter: Emitter, center: vec3f, velocity: vec3f, age: f32) -> ContactMotion {
+    return contact_motion(center, velocity, emitter.gravity.xyz, age,
+                          vec4f(emitter.interaction.xy, emitter.contact.xy));
+}
+
+fn contact_sprite(source: ParticleCenter) -> ParticleCenter {
+    let emitter = source.particle.emitter;
+    let motion = emitter_motion(emitter, source.center, source.start_velocity, source.age);
+    var moved = source;
+    moved.center = motion.center;
+    moved.velocity_offset += select(motion.velocity_offset, -motion.velocity_offset, reversed_life(emitter));
+    return moved;
 }

@@ -211,9 +211,49 @@ fn controls() -> Result<String, Box<dyn std::error::Error>> {
         rendered.push_str("</div></details>\n");
     }
     language_objects(&mut rendered)?;
+    material_and_grid_reference(&mut rendered)?;
     game_modules(&mut rendered)?;
     rendered.push_str("</div>");
     Ok(rendered)
+}
+
+fn material_and_grid_reference(rendered: &mut String) -> std::fmt::Result {
+    use xrack_syntax::{builtins::SCENE_MATERIAL_FIELDS, native::CATALOG};
+    rendered.push_str(r#"<details class="control" id="api-meshmaterial3d"><summary><code>Scene3D.material</code> and <code>meshmaterial3d</code></summary><div class="control-body"><h3>Material record fields</h3><ul>"#);
+    for (name, ty) in SCENE_MATERIAL_FIELDS {
+        writeln!(
+            rendered,
+            "<li><code>{}: {}</code></li>",
+            escape(name),
+            escape(&spelling(ty))
+        )?;
+    }
+    rendered.push_str("</ul><h3>Read-only snapshot fields</h3><ul>");
+    for name in Type::MeshMaterial3D.builtin_fields() {
+        if let Some((_, ty)) = Type::MeshMaterial3D.builtin_field(name) {
+            writeln!(
+                rendered,
+                "<li><code>{}: {}</code></li>",
+                escape(name),
+                escape(&spelling(&ty))
+            )?;
+        }
+    }
+    rendered.push_str(r##"</ul><a href="#controls-guide">Material examples</a></div></details>
+<details class="control" id="api-Native-grid"><summary><code>Native</code> grid operations</summary><div class="control-body"><ul>"##);
+    for op in CATALOG.iter().filter(|op| op.module == "grid") {
+        let function = &op.declaration;
+        writeln!(
+            rendered,
+            "<li><code>{}</code> — {}</li>",
+            escape(&function.signature()),
+            escape(function.documentation)
+        )?;
+    }
+    rendered.push_str(
+        r##"</ul><a href="#controls-guide">Tile lighting and visibility</a></div></details>"##,
+    );
+    Ok(())
 }
 
 fn spelling(ty: &Type) -> String {
@@ -272,6 +312,7 @@ fn game_modules(rendered: &mut String) -> Result<(), Box<dyn std::error::Error>>
         module_source!("animation_timeline.xr"),
         module_source!("foot_ik.xr"),
         module_source!("foot_plant.xr"),
+        module_source!("biped_gait.xr"),
         module_source!("game2d.xr"),
         module_source!("game_viewport2d.xr"),
         module_source!("lighting2d.xr"),

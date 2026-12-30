@@ -9,7 +9,7 @@ struct ForgeStream {
     rate: float, lifetime: float, lifetime-variation: float, velocity: vector3d,
     velocity-spread: vector3d, gravity: vector3d, seed: int, intensity: float,
     fade-in: float, fade-out: float, depth-fade-distance: float,
-    depth-collision-radius: float, depth-restitution: float,
+    depth-collision-radius: float, depth-restitution: float, depth-friction: float, depth-bounces: int,
     smoke-density: float, light-anisotropy: float, particle-lights: [ForgeLight],
     trail-segments: int, trail-duration: float, trail-end-scale: float, trail-fade: float,
     particle-blend-mode: string, particle-sort-mode: string,
@@ -40,6 +40,8 @@ export component ImpactStudy inherits Window {
     in property <bool> traced: true;
     in-out property <float> time: 1.8;
     in-out property <float> rebound: 0.52;
+    in-out property <float> friction: 0.18;
+    in-out property <int> bounces: 3;
     in-out property <bool> playing: true;
     in-out property <bool> contact: true;
     in-out property <bool> smoke: true;
@@ -56,7 +58,8 @@ export component ImpactStudy inherits Window {
         velocity: Vector3D.new(0,-1.3,0), velocity-spread: Vector3D.new(1.85,1.4,0.72),
         gravity: Vector3D.new(0,-6,0), seed: 91, intensity: 4.2, fade-in: 0.035, fade-out: 0.48,
         depth-fade-distance: 0.018, depth-collision-radius: root.contact ? 0.032 : 0,
-        depth-restitution: root.rebound, smoke-density: 0, light-anisotropy: 0, particle-lights: root.none,
+        depth-restitution: root.rebound, depth-friction: root.friction, depth-bounces: root.bounces,
+        smoke-density: 0, light-anisotropy: 0, particle-lights: root.none,
         trail-segments: root.trails ? 6 : 0, trail-duration: 0.062, trail-end-scale: 0.09, trail-fade: 1,
         particle-blend-mode: "additive", particle-sort-mode: "none",
     };

@@ -129,6 +129,7 @@ fn decode(bytes: &[u8]) -> Result<Mesh3D, String> {
             base_item: None,
             alpha_mode: MeshAlphaMode::Opaque,
             pbr: Some(MeshPbr {
+                scattering: None,
                 anisotropy: None,
                 fresnel: Default::default(),
                 metallic: 0.0,

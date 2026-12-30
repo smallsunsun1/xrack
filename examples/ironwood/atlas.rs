@@ -289,6 +289,7 @@ fn finish_mesh(
         base_texture: None,
         base_item: None,
         pbr: radiance.map(|emissive| MeshPbr {
+            scattering: None,
             emissive,
             metallic: 0.18,
             roughness: 0.32,

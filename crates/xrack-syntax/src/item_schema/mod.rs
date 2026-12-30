@@ -142,6 +142,7 @@ pub enum BindingPlan {
     #[default]
     Direct,
     GameActions,
+    TileStream,
     Geometry,
     ModelList,
     RandomInstances,

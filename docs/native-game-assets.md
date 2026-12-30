@@ -8,6 +8,12 @@ animation, texture bytes, imported material parameters, images, fonts, locale
 catalogs and authored shader files live in runtime archives. The normal
 embedded AOT and live interpreter modes remain available.
 
+Native archives use `.xra` format 2. Mesh material records include an
+optional optical profile with skin and strand parameters. Rebuild all
+archive shards with the player when changing the format. Loading a shard
+with a different version reports an unsupported native asset version.
+The adjacent `.xrassets` file describes the inventory separately.
+
 ## Define the build
 
 ```python

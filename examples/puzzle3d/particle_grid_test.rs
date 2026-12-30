@@ -770,6 +770,12 @@ fn impact_study_reconstructs_impacts_and_smoke_at_the_same_playhead() -> TestRes
         ui.set_time(seconds);
         ui.set_traced(name == "traced");
         live.set("traced", Value::Bool(name == "traced"))?;
+        let bounces = if name == "settled" { 0 } else { 3 };
+        let friction = if name == "sticky" { 1.0 } else { 0.18 };
+        ui.set_bounces(bounces);
+        ui.set_friction(friction);
+        live.set("bounces", Value::Int(bounces))?;
+        live.set("friction", Value::Float(friction))?;
         ui.set_contact(contact);
         ui.set_smoke(smoke);
         ui.set_trails(trails);
@@ -809,6 +815,8 @@ fn impact_study_reconstructs_impacts_and_smoke_at_the_same_playhead() -> TestRes
     let original = sample("study", 1.8, true, true, true, true)?;
     let clear = sample("clear", 1.8, true, false, true, true)?;
     let fall = sample("fall", 1.8, false, false, true, true)?;
+    let settled = sample("settled", 1.8, true, false, true, true)?;
+    let sticky = sample("sticky", 1.8, true, false, true, true)?;
     // The near edge of the workbench ends just above this strip. A full
     // ballistic step would miss the slab and show sparks below that edge.
     let sparks_below = |frame: &[u8]| {
@@ -843,6 +851,8 @@ fn impact_study_reconstructs_impacts_and_smoke_at_the_same_playhead() -> TestRes
     };
     for (name, a, b) in [
         ("impact", &clear, &fall),
+        ("contact limit", &clear, &settled),
+        ("impact friction", &clear, &sticky),
         ("smoke", &original, &clear),
         ("lighting", &original, &unlit),
         ("trails", &original, &dot),

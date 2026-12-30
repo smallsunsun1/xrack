@@ -55,6 +55,11 @@ export component BipedGaitRelay inherits Window {
 
     in-out property <bool> running: false;
     in-out property <bool> backwards: false;
+    in property <float> footprint;
+    in property <float> reach;
+    in property <float> shoe-width;
+    out property <vector3d> left-heading <- spatial.left-forward;
+    out property <vector3d> right-heading <- spatial.right-forward;
     out property <float> actor-x: 0.65;
     out property <float> phase <- spatial.phase;
     out property <float> flat-phase <- planar.phase;
@@ -84,11 +89,15 @@ export component BipedGaitRelay inherits Window {
         anchor <- Point2D.new(root.actor-x * 100px, -root.ground-y * 100px);
         stride <- (root.backwards ? -root.stride : root.stride) * 100px;
         sole-offset: 2px;
+        sole-length <- root.footprint * 100px;
+        max-lock-distance <- root.reach * 100px;
     }
     spatial := BipedGait3D {
         world <- root.world; anchor <- root.anchor;
         stride <- root.backwards ? -root.stride : root.stride;
         step-width: 0.26; sole-offset: 0.02;
+        sole-length <- root.footprint; sole-width <- root.shoe-width;
+        max-lock-distance <- root.reach;
     }
 
     left2 := TwoBoneIK2D {

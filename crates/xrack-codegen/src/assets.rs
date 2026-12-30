@@ -754,12 +754,27 @@ fn embed_mesh_geometry(
                 } else {
                     quote!(::core::option::Option::None)
                 };
+                let scattering = if let Some(profile)=&pbr.scattering {
+                    let [tx,ty,tz]=profile.hair_tangent;
+                    let subsurface=profile.subsurface;
+                    let radius_mm=profile.radius_mm;
+                    let hair_strength=profile.hair_strength;
+                    quote!(::core::option::Option::Some(::std::boxed::Box::new(
+                        ::xrack_runtime::scene3d::MeshScattering {
+                            subsurface:#subsurface, radius_mm:#radius_mm,
+                            hair_strength:#hair_strength, hair_tangent:[#tx,#ty,#tz],
+                        }
+                    )))
+                } else {
+                    quote!(::core::option::Option::None)
+                };
                 let workflow = match pbr.workflow {
                     xrack_runtime::scene3d::MeshWorkflow::MetallicRoughness => quote!(MetallicRoughness),
                     xrack_runtime::scene3d::MeshWorkflow::SpecularGlossiness => quote!(SpecularGlossiness),
                 };
                 quote!(::core::option::Option::Some(::xrack_runtime::scene3d::MeshPbr {
                     workflow: ::xrack_runtime::scene3d::MeshWorkflow::#workflow,
+                    scattering: #scattering,
                     fresnel: #fresnel,
                     anisotropy: #anisotropy,
                     metallic: #metallic, roughness: #roughness, emissive: [#r, #g, #b],

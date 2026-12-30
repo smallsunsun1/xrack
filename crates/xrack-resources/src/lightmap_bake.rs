@@ -1144,6 +1144,7 @@ mod tests {
             base_texture: None,
             alpha_mode: MeshAlphaMode::Opaque,
             pbr: (!emitter).then_some(MeshPbr {
+                scattering: None,
                 anisotropy: None,
                 fresnel: Default::default(),
                 metallic: 0.0,

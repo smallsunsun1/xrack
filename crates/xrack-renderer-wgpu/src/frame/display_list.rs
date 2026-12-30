@@ -4240,6 +4240,8 @@ pub struct DisplayBatchStats {
     pub sprite_texture_runs: u64,
     /// Visible tile quads replayed without regenerating geometry or UVs.
     pub reused_tile_quads: u64,
+    /// Already decoded map cells, including empty cells reused across a pan.
+    pub reused_tile_sources: u64,
     /// Distinct visible cell edits, including inserted and removed tiles.
     pub patched_tile_cells: u64,
     /// Sprite quads rebuilt when their item or geometry changed.

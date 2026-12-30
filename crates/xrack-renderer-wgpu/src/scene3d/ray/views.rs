@@ -260,6 +260,64 @@ mod tests {
         assert!(slots.views.is_empty() && slots.spill.is_none());
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn abandoned_geometry_is_rebuilt_before_the_same_owner_traces_again()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::super::native;
+        use xrack_runtime::scene3d::{SceneCamera, SceneObject};
+        let instance =
+            w::Instance::new(w::InstanceDescriptor::new_without_display_handle_from_env());
+        let adapter = pollster::block_on(crate::GpuSelection::from_env()?.select(&instance, None))?;
+        let mut descriptor = w::DeviceDescriptor::default();
+        let query = native::request(&mut descriptor, &adapter);
+        let (d, queue) = pollster::block_on(adapter.request_device(&descriptor))?;
+        let camera = SceneCamera::new(0., 0., 6., [96., 96.]).ok_or("scene camera")?;
+        let cube = |x| {
+            SceneObject::cuboid(
+                "inline",
+                [x, 0., 3.],
+                [1., 1., 1.],
+                [0.; 3],
+                xrack_runtime::Color(0xffffffff),
+            )
+            .unwrap()
+        };
+        let mut view = View::default();
+        for (pass, x) in [3., 0., 3.].into_iter().enumerate() {
+            // Omit finish_frame for the first pass, like an interrupted draw.
+            if pass < 2 {
+                view.begin_frame();
+            }
+            let mut enc = d.create_command_encoder(&Default::default());
+            let trace = view.slots.select(Some(owner("tracked")));
+            let old = trace.scene.gpu.is_some();
+            assert_eq!(old, pass == 2);
+            let objects = [cube(12.), cube(x)];
+            assert!(
+                trace
+                    .scene
+                    .sync(&d, &queue, &mut enc, &objects, camera, 100.)
+            );
+            assert_eq!(trace.scene.count(), 2);
+            trace.recorded = true;
+            if pass == 0 {
+                drop(enc);
+                continue;
+            }
+            queue.submit([enc.finish()]);
+            let gpu = trace.scene.gpu.as_ref().ok_or("missing geometry")?;
+            assert_eq!(gpu.top.is_some(), query);
+            if let Some(top) = gpu.top.as_ref() {
+                let hits = native::probe(&d, &queue, top)?;
+                assert_eq!(hits, if pass == 1 { [1, 0] } else { [0, 1] });
+            }
+        }
+        view.finish_frame(false);
+        assert!(view.slots.views.is_empty());
+        Ok(())
+    }
+
     #[test]
     fn an_over_budget_camera_does_not_starve_a_later_small_view() {
         let mut remaining = 2048;

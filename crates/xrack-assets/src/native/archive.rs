@@ -10,7 +10,7 @@ use std::{
     sync::OnceLock,
 };
 
-const MAGIC: &[u8; 8] = b"XRA\0\x01\0\0\0";
+const MAGIC: &[u8; 8] = b"XRA\0\x02\0\0\0";
 const FOOTER: u64 = 24;
 const MAX_INDEX: u64 = 16 << 20;
 const SLAB: usize = 256 * 1024;

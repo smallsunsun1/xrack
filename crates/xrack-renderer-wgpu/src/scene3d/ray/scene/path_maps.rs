@@ -17,17 +17,21 @@ fn wrap(mode: TextureWrap) -> u32 {
     }
 }
 
-fn absorption(material: &MeshMaterial) -> u32 {
-    let Some(volume) = material.pbr.as_ref().and_then(|p| p.volume()) else {
-        return u32::MAX;
-    };
-    let Some(distance) = volume.attenuation_distance.filter(|v| *v > 0.) else {
-        return u32::MAX;
-    };
-    let tint = volume
+// Store optical depth per unit of travel, not a tint baked at a single
+// thickness. The fourth word supplies a finite distance for an open shell
+// whose transmitted ray reaches the environment without another hit.
+fn extinction(material: &MeshMaterial) -> Option<[f32; 4]> {
+    let volume = material.pbr.as_ref()?.volume()?;
+    let distance = volume.attenuation_distance?;
+    if !(volume.thickness > 0. && distance > 0. && distance.is_finite())
+        || volume.attenuation_color == [1.; 3]
+    {
+        return None;
+    }
+    let [r, g, b] = volume
         .attenuation_color
-        .map(|v| (v.clamp(0., 1.).powf(volume.thickness / distance) * 255.).round() as u8);
-    u32::from_le_bytes([tint[0], tint[1], tint[2], 255])
+        .map(|t| (-t.clamp(1e-30, 1.).log2() / distance).min(f32::MAX));
+    Some([r, g, b, volume.thickness])
 }
 
 fn put(bytes: &mut Vec<u8>, word: u32) {
@@ -189,14 +193,23 @@ fn map_record(
     )
 }
 
+pub(super) fn scattering(m: &MeshMaterial) -> Option<[f32; 4]> {
+    let words = m.pbr.as_ref()?.scattering.as_deref()?.shader_words();
+    (words[3] != 0.).then_some(words)
+}
+
 fn layered(m: &MeshMaterial) -> bool {
-    coating(m).is_some() || brushing(m).is_some() || fabric(m).is_some() || film(m).is_some()
+    coating(m).is_some()
+        || brushing(m).is_some()
+        || fabric(m).is_some()
+        || film(m).is_some()
+        || scattering(m).is_some()
+        || m.pbr.as_ref().and_then(|p| p.volume()).is_some()
 }
 
 fn needed(m: &MeshMaterial) -> bool {
     map_slots(m).iter().any(Option::is_some)
         || layered(m)
-        || absorption(m) != u32::MAX
         || (m.vertex_colors && m.shader.is_none())
 }
 
@@ -272,7 +285,11 @@ fn encode(meshes: &[Rc<Mesh>], count: usize, limit: usize) -> Option<(Vec<u8>, F
             let smooth = brush.is_some() && path_tangents::rigid(o);
             let retain_color =
                 mat.vertex_colors && (mat.shader.is_none() || mat.vertex_masks.uses_vertex_masks());
+            let attenuation = extinction(mat);
+            let optical = scattering(mat);
             let reserve = (MATERIAL_WORDS
+                + usize::from(optical.is_some()) * 4
+                + usize::from(attenuation.is_some()) * 4
                 + FACE_WORDS
                 + usize::from(smooth && retain_color) * 3
                 + usize::from(coat.is_some()) * COAT_WORDS
@@ -363,13 +380,13 @@ fn encode(meshes: &[Rc<Mesh>], count: usize, limit: usize) -> Option<(Vec<u8>, F
                     .chain(&sheen_maps)
                     .chain(&film_maps)
                     .any(|t| t.words[0] != 0);
-            let attenuation = absorption(mat);
             if coat.is_none()
                 && brush.is_none()
                 && sheen.is_none()
                 && film.is_none()
                 && !tint
-                && attenuation == u32::MAX
+                && attenuation.is_none()
+                && optical.is_none()
                 && !textured
             {
                 continue;
@@ -389,12 +406,26 @@ fn encode(meshes: &[Rc<Mesh>], count: usize, limit: usize) -> Option<(Vec<u8>, F
             features.anisotropy |= brush.is_some();
             features.sheen |= sheen.is_some();
             features.iridescence |= film.is_some();
+            let medium = attenuation.map_or(0, |params| {
+                let start = (data.len() / 4) as u32;
+                for value in params {
+                    put(&mut data, value.to_bits());
+                }
+                start
+            });
+            // A uniform optical profile precedes its descriptor. The
+            // preceding medium, if any, has its own absolute offset.
+            if let Some(profile) = optical {
+                for value in profile {
+                    put(&mut data, value.to_bits());
+                }
+            }
             let material = (data.len() / 4) as u32;
             let normal_scale = p
                 .and_then(|p| p.normal_map.as_ref())
                 .map_or(1., |n| n.scale);
             for word in [
-                attenuation,
+                medium,
                 normal_scale.to_bits(),
                 u32::from(glossy),
                 u32::from(tint)
@@ -404,7 +435,8 @@ fn encode(meshes: &[Rc<Mesh>], count: usize, limit: usize) -> Option<(Vec<u8>, F
                     | (u32::from(extra_tangents) << 4)
                     | (u32::from(sheen.is_some()) << 5)
                     | (u32::from(film.is_some()) << 6)
-                    | (u32::from(filtered) << 7),
+                    | (u32::from(filtered) << 7)
+                    | (u32::from(optical.is_some()) << 8),
             ] {
                 put(&mut data, word);
             }
@@ -456,7 +488,11 @@ fn encode(meshes: &[Rc<Mesh>], count: usize, limit: usize) -> Option<(Vec<u8>, F
             }
             // Reuse a single neutral face when no layer reads UVs,
             // tangents or painted vertices. The table is scene-budgeted.
-            if (coat.is_some() || sheen.is_some() || film.is_some())
+            if (coat.is_some()
+                || sheen.is_some()
+                || film.is_some()
+                || optical.is_some()
+                || attenuation.is_some())
                 && brush.is_none()
                 && !tint
                 && !mat.vertex_masks.uses_vertex_masks()
@@ -669,6 +705,7 @@ fn uv_table_respects_bvh_order_shared_pixels_and_budget() -> Result<(), Box<dyn 
 fn sample_pbr() -> xrack_runtime::scene3d::MeshPbr {
     use xrack_runtime::scene3d::MeshPbr;
     MeshPbr {
+        scattering: None,
         workflow: Default::default(),
         anisotropy: None,
         fresnel: Default::default(),
@@ -1136,5 +1173,58 @@ fn partial_authored_odd_chain_and_base_only_sampler() -> Result<(), Box<dyn std:
             assert_eq!(word(map), 2);
         }
     }
+    Ok(())
+}
+
+#[test]
+fn path_volume_records_store_distance_coefficients_and_invalidate_changed_glass()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_runtime::scene3d::{MeshPbr, MeshTransmission, MeshVolume};
+    let glass = |tint| {
+        object_with_material(|mat| {
+            mat.base_texture = None;
+            mat.pbr = Some(MeshPbr {
+                transmission: Some(Box::new(MeshTransmission {
+                    factor: 1.,
+                    texture: None,
+                    volume: Some(Box::new(MeshVolume {
+                        thickness: 0.4,
+                        thickness_in_prepared_space: false,
+                        dispersion: 0.,
+                        texture: None,
+                        attenuation_distance: Some(2.),
+                        attenuation_color: tint,
+                    })),
+                })),
+                ..sample_pbr()
+            });
+        })
+    };
+    let source = glass([0.25, 0.5, 1.])?;
+    let meshes = [Rc::new(Mesh {
+        source,
+        packed: None,
+        pose: None,
+        count: 2,
+        hierarchy: Default::default(),
+        blas: None,
+    })];
+    let minimum = 4 * (2 + 4 + MATERIAL_WORDS + FACE_WORDS);
+    assert!(encode(&meshes, 2, minimum - 1).is_none());
+    let (bytes, _) = encode(&meshes, 2, minimum).ok_or("missing medium")?;
+    let words = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|v| u32::from_le_bytes(*v))
+        .collect::<Vec<_>>();
+    let descriptor = words[words[0] as usize] as usize;
+    let optics = words[descriptor] as usize;
+    assert_eq!(optics, 2);
+    assert_eq!(descriptor, optics + 4);
+    let coeff = [0, 1, 2, 3].map(|i| f32::from_bits(words[optics + i]));
+    assert_eq!(coeff, [1., 0.5, 0., 0.4]);
+    assert_eq!(words[words[1] as usize] as usize, descriptor);
+    assert!(extinction(&glass([1.; 3])?.mesh.materials()[0]).is_none());
     Ok(())
 }

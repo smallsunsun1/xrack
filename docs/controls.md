@@ -1589,14 +1589,23 @@ Invisible size to take the width and height of the single frame. `flip-x` and `f
 
 #### Tile maps in 2D
 
-Large `TileMap2D` layers prepare only the visible cells. The renderer
-submits pages of at most 4,096 cells and caches up to 65,536 visible cells
-across 16 layers. A change to a live integer model patches the affected
-tile and UV transform together. Structural edits, a replaced model,
-changed clipping or a long backlog of edits rebuild the affected layer.
-The cache holds no strong reference to a source model.
+`TileMap2D` reads `tiles: [int]` from left to right and top to bottom.
+`map-columns` defaults to 1. The number of rows includes any partial last
+row. Missing cells, negative indices and frames outside the atlas are
+transparent. `tile-width` and `tile-height` each default to `32px`. Without
+explicit dimensions the item covers the full map. Set `source` and use the
+same cropping, frame spacing and atlas grid properties as `Sprite2D`.
 
-`TileMap2D` Press the `tiles: [int]` frame number from the left to the right and from the top to the bottom. `map-columns` determines the number of grids per row, which is default `1`, and the number of rows is extrapolated based on the length of the list. The negative frame, the cross-border frame and the missing grid at the end line remain transparent. `tile-width` and `tile-height` default is `32px`. The hidden size is the number of cells multiplied by the size of the grid for the entire map, which is used to cut the display range. Select the atlas by `source` and follow `Sprite2D` the atlas line, frame spacing and source cropping properties.
+The renderer decodes visible cells in 16 × 16 chunks in map coordinates.
+Scrolling preserves the overlapping chunks and recomputes placement and
+clipping. Draws follow row order across chunk boundaries and carry up to
+4,096 quads per batch. The cache holds up to 256 chunks across 16 layers.
+A `Model.set` on `tiles` or `tile-transforms` invalidates the affected cell
+even if the cell is temporarily outside the clip. Replacing a model, moving
+or removing rows, changing atlas geometry or overflowing the edit log
+invalidates the layer. Both execution backends retain model identities for
+tile bindings. The cache watches edits without owning the model. See the
+[scrolling camera fixture](../examples/beacon-relay/tile-map.xr).
 
 ```xr
 terrain := TileMap2D {
@@ -3725,8 +3734,11 @@ deviation from the local surface. All corners must land on the same body.
 A ledge can keep the foot seeking or release an existing lock. Set a positive
 `max-lock-distance` to release an unreachable target until the next swing.
 Bind `FootIK3D.planted-forward` to `foot.planted-forward` so the planted
-boot follows the heading of a rotating support. See
-[Step Deck](../examples/beacon-relay/step-deck.xr).
+boot follows the heading of a rotating support. `foot.placement(at)`
+returns a `FootContact3D` prediction for an arbitrary `point3d`. It checks
+the same slope, mask and sole clearance as acquisition and leaves the
+current lock unchanged. An unsupported candidate returns `Seeking` at
+the requested position. See [Step Deck](../examples/beacon-relay/step-deck.xr).
 
 Call `foot.step(stance)` after each physics step. With `stance` false, the contact is `Swing` and the position follows the animated target. During stance, the probe looks for a solid surface under the target and reports `Seeking` until it finds one. It then stores the contact in the support body's local coordinates and reports `Planted`. The point and normal follow the support's translation and rotation. If the support disappears, becomes too steep or falls outside the ground mask, the contact becomes `Lost` until the next swing.
 
@@ -3741,6 +3753,14 @@ Import `BipedGait2D` and `BipedGait3D` from `xrack/ui/biped_gait.xr`. Bind `worl
 After moving the actor and stepping physics, call `gait.advance(cycles)` with the nonnegative fraction of a gait cycle that elapsed. Set a negative stride for walking backward. Use `left.position` and `right.position` as the IK ankle targets. The feet alternate swing and stance half a cycle apart. A swinging foot probes its planned landing and eases toward it with `step-lift` clearance. A supporting foot stays attached to its contact until lift-off. The two contact records expose their state, surface normal and support body.
 
 Call `reset()` after spawning or teleporting. Call `settle()` when stopping to keep the supporting foot in place and plant any free foot beneath the actor. `advance(0)` refreshes contact positions on moving supports without advancing the phase.
+
+Both biped and character gaits expose `sole-length`, `sole-tolerance`
+and `max-lock-distance`. Use logical lengths in 2D and world units in 3D.
+The 3D gaits also expose `sole-width` and the per-foot headings
+`left-forward` and `right-forward`. Pass the appropriate heading to
+`FootIK3D.planted-forward`. The swing prediction and the actual lock
+use the same sole footprint, so a foot cannot plan a landing on a narrow
+ledge that would fail its stance test.
 
 Open [Biped Gait Relay](../examples/relay-outpost/biped-gait-relay.xr) in Live Preview. Use **Walk** or **Step 0.25 s** to cross the deck, **Stop** to plant both feet, and **Direction** to walk back. The demo drives the actor along the lane and samples terrain height under the hips. The legs probe the two physical worlds independently. Run `bazel run //examples/relay-outpost:play_biped_gait_relay` to open the native window.
 
@@ -4655,7 +4675,40 @@ ProgramStyle {
 }
 ```
 
+Set the optical response on a material record to make it available to
+raster lighting and to rays that hit surfaces outside the camera view.
+These four properties are also readable on a `meshmaterial3d` snapshot.
+
+```xr
+struct OpticalSurface {
+    base-color: color, roughness: float, metalness: float,
+    subsurface: float, subsurface-radius: float,
+    hair-strength: float, hair-tangent: vector3d,
+}
+
+Model3D {
+    mesh: "primitive:sphere";
+    material: OpticalSurface {
+        base-color: #b7866e, roughness: 0.36, metalness: 0,
+        subsurface: 0.85, subsurface-radius: 2.5,
+        hair-strength: 0, hair-tangent: Vector3D.new(0,1,0),
+    };
+}
+```
+
+`subsurface` and `hair-strength` default to zero and accept fractions from
+0 to 1. `subsurface-radius` is in millimeters with a default of 1 and a
+range of 0.25–8. The radius controls the camera-space diffusion filter.
+An indirect hit uses the spectral diffuse response. A positive hair strength
+and a nonzero `hair-tangent` select hair over skin. The tangent is a
+direction in the object's local frame and defaults to positive Y. It follows
+the instance transform. The surface normal projects it into the tangent
+plane. A zero direction disables that override.
+
 A `scene_material` WGSL hook can select an optical response per pixel.
+The hook can replace the uniform response on the visible surface.
+For a mixed atlas, use separate material slots for regions that need
+different off-screen responses.
 Use `material_subsurface(amount, radius_mm)` for diffuse skin. Amount
 ranges from 0 to 1. A positive radius uses 0.25–8 mm with a metre as one
 world unit. Raster lighting wraps diffuse light by wavelength. A path view
@@ -4669,8 +4722,8 @@ compare a reference, skin and combed fibers under one moving light.
 Run `bazel run //examples/puzzle3d:play_material_layers -- --profiles`.
 Select **Show reference** to remove both responses without changing
 the pigment or roughness. The diffusion radius in millimeters controls
-the spatial path filter. The [material shader](../examples/puzzle3d/effects/surface_profiles.wgsl)
-converts the direction control into a world-space strand tangent.
+the spatial path filter. A [shader variant](../examples/puzzle3d/effects/surface_profiles.wgsl)
+demonstrates the world-space tangent used by the hook.
 
 Use `fn scene_material(input: XrMaterialInput, surface: XrMaterialSurface) -> XrMaterialSurface` of a piece of metamaterial. The input provides two sets of UVs, world coordinates, observational orientation, vertex colour, positive and negative markings and three parameters. The material program can modify the linear base colour, spontaneous light, world space law line, roughness and metallicity that have been sampled. PBR material uses modified data to seek light, with non-luminous material with a background and spontaneous light output. Transparent and tailor to continue using the original material settings, and the compiler will refuse to use `discard` in a custom function.
 
@@ -5948,7 +6001,11 @@ WGSL can declare `EffectUniforms` structure and use `effect_uniforms()` to read 
 
 Effect clocks are saved by visual. In a frame, the primary viewport and the name capture share frame number, time and spacing. vertices and tablets are available for reading. The impact frame is only promoted once each successful submission, and the existing image is used when reusing the visual cavity. Settings `scene-effect-animate: true` request a continuum frame for the actual time effects drawn, even if the effect is to read only frame serial numbers instead of historical texture. Toggle `scene-effect-history-revision` after the next drawing starts at zero. The reserved clock status is tied to the visual identity and can be recovered if it is not rendered for a long time. Run `bazel run //examples/puzzle3d:play_custom_effect -- --effect-clock` against main view, catch by name and independent view. [Example of effect clock](../examples/puzzle3d/effect_clock.xr)
 
-`scene-effects` Receives a list of records and executes them in the order of the list. The first channel `scene_color` reads the scene, the next channel reads the actual output. The record name can be customised, `shader: string` must be filled. An optional `strength: float` and `depth: bool` mix strength and depth switch for the single effect, `parameters: vector3d` transfers the bound value to the WGSL. `scale: float` Default is 1 and is limited to 0.25 to 1, zoom in and up with the visual texture. Records with a strength of 0 will skip. Lists the contents of this list when you want to bind your mouth `scene-effects`.
+`scene-effects` accepts a list of passes. Each record requires a `shader`
+string and can supply `strength`, `depth`, `parameters: vector3d` and
+`scale`. Scale defaults to 1 and is clamped to 0.25–1. Zero strength
+skips the pass. By default `scene_color(uv)` reads the scene in the first
+pass and the preceding output thereafter.
 
 ```xr
 struct BlurPass { shader: string, scale: float, parameters: vector3d }
@@ -5962,9 +6019,21 @@ export component FilteredView inherits SceneView3D {
 }
 ```
 
-Intersectional textures are used interchangeably for consecutive corridors of the same size. When the last channel is exported at a low resolution, the final synthesis is made for linear sampling. The example is made of two semi-resolution textures that are horizontally, vertically, and then reciprocated with a clear original scene. [Examples of multistage effects](../examples/puzzle3d/effect_chain.xr)
+A final low-resolution result is sampled linearly during composition.
+See [multistage effects](../examples/puzzle3d/effect_chain.xr).
 
-`output: string` You can name the colour texture of the current channel. `input: string` Specifies the main input used by `scene_color(uv)` and `scene_input_size()`. The empty name follows the previous step, and the given name is not available for output using the original scene. Pass. `buffers: [BufferInput]` It's an extra middle texture for colorers. `BufferInput` It's a random tape. `name: string` field. Colour colour colours are marked from 0 to 8 bindings before access.
+Use `output: string` to name an intermediate and `input: string` to select
+the source of `scene_color(uv)` and `scene_input_size()`. An empty input
+follows the previous output. Use `buffers` to sample additional named
+outputs. Bindings preserve their positions, including empty slots.
+
+For a chain that reads only the original scene and current-frame images,
+the native render graph can remove unused branches, share identical
+computations and reuse a texture after its last reader. Sharing requires
+matching shader source, strength, parameters, sampling, inputs, resolution
+and format. Clocks, history, camera data, additional uniforms, external
+images, custom vertices, depth and surface reads keep their own execution
+semantics. The final output stays live through composition.
 
 ```xr
 struct BufferInput { name: string }
@@ -8241,6 +8310,14 @@ edge, `grid-columns` and `grid-rows` report the clipped dimensions. Bind
 its illuminated receivers inside that window. `grid-mask` paints horizontal
 runs of open cells at four logical pixels per cell. An invalid window, an
 empty map or a partial row gives zero `grid-rows`.
+
+`TileLight2D` uses `Native.light-rows(tiles, window, empty)` to project
+horizontal runs of open cells. A `ShadowWindow` specifies `columns`,
+`first-x`, `first-y`, `width`, `height` and the `blocking` palette.
+The result has a `runs` list with zero-based local `row`, `column` and a
+positive `cells` count. A tile edit invalidates its visible row. Vertical
+scrolling can retain overlapping rows. Changing the model, column range,
+palette or row structure cannot reuse incompatible spans.
 An equivalent custom texture needs at least one texel per cell and
 alpha ≥ 0.5 at open cell centers. An absent or undersized texture blocks
 all rays at the chosen shadow strength. Cells outside the grid are
@@ -9470,19 +9547,28 @@ General transparency mix can `particle-sort-mode: string` set the sequence. `"no
 
 Transparent models can use `oit-method: "sorted"` to access conventional hybrid paths. Sorts the index by group on the GPU, then merges it into the drawing order. Birth ID and random appearance remain stable. Weighted transparency and the synthesis of pixel chains with their respective sequencing rules are followed when equipment is under-resourced. Run `bazel run //examples/puzzle3d:play_particle_affectors -- --sorting` to compare different sequences, depth deviations and lens orientations. [Example of transparent particle sorting](../examples/puzzle3d/particle_affectors.xr)
 
-`depth-fade-distance: float` Makes the sprite and dragtails fade when they are near the non-transparent surface. Default 0, use the general depth test. The positive value is the distance from which the dilution begins along the camera ' s depth axis, in the world unit. When the distance is less than that value, the particle transparency transitions from fully visible smooth to zero at the intersection. The particles behind the surface are still shielded and the blank pixels remain transparent. This can be combined with a mix of maps, particle sorting and transparent modes.
+`depth-fade-distance` defaults to zero for ordinary depth testing.
+Positive values fade sprites and ribbons near opaque surfaces over a
+distance measured along the camera depth axis in world units. Particles
+behind the surface stay occluded. Emitters in the same view share an
+opaque depth snapshot. Try the [soft particle study](../examples/puzzle3d/sprite_particles.xr)
+with `bazel run //examples/puzzle3d:play_sprite_particles -- --soft`.
 
-The GPS depth snapshot is prepared only when both the visible particle and the scene depth exist and is shared by the launcher of the same viewport with other effects requiring the photograph. The viewport mouths with particles are synthesized from the screen. The current depth of the scene within the pixels is diluted by MSCA to block the depth at which the sampling points are still being used. Run `bazel run //examples/puzzle3d:play_sprite_particles -- --soft`, drag the "surface distance" and "sample" observation edges. [Example of particle dilution](../examples/puzzle3d/sprite_particles.xr)
+Set `depth-collision-radius` to a positive world-space radius to enable
+screen-space contact on sprites and ribbons. `depth-restitution` controls
+the fraction of normal speed retained after impact and defaults to 0.5.
+`depth-friction` removes a fraction of tangential speed at each impact
+and defaults to 0. Both fractions are clamped to 0–1. `depth-bounces`
+is an integer from 0 to 6 and defaults to 3. Zero permits sliding without
+rebound. When the support ends the particle can fall onto a lower surface.
 
-Sprites and trails can also respond to the camera depth buffer. Set
-`depth-collision-radius` to a positive world-space radius and
-`depth-restitution` to 0 for contact or up to 1 for a rebound (default 0.5).
-The vertex shader reconstructs a local plane and solves the ballistic time
-of impact from particle age. It shares the opaque depth snapshot with
-`depth-fade-distance`. Cleared pixels, unavailable depth and births behind
-the surface keep their analytic paths. This screen-space effect is intended
-for visible surfaces and one rebound. Gameplay physics, event timing, sort
-keys and off-screen motion remain independent.
+The shader solves impact times from particle age and verifies the contact
+against visible depth. It reconstructs up to eight contacts, including
+sliding contacts. Sprites aligned with motion use the corrected velocity.
+Replaying the same time with the same depth reproduces the same trajectory.
+Missing or cleared depth and particles already behind a plane retain their
+free motion. Small or occluded surfaces can escape the sampled sweep.
+Gameplay physics, event timing and sort keys remain independent.
 
 Run `bazel run //examples/puzzle3d:play_sprite_particles -- --impact` to
 pause a shower of sparks above a metal platform. Toggle collision, trails,

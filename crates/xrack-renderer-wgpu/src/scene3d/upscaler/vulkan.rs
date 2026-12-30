@@ -144,6 +144,12 @@ pub(super) fn open(
 }
 
 impl Bridge {
+    pub(super) fn finish_output(&mut self, submitted: bool) {
+        if let Some(s) = self.resources.as_mut() {
+            s.initialization.finish(submitted);
+        }
+    }
+
     pub(super) fn supports_rr(&self) -> bool {
         self.rr.is_some()
     }
@@ -253,10 +259,17 @@ impl Bridge {
         }
         let key = (size, target, depth.multisampled, reverse);
         if self.resources.as_ref().is_some_and(|s| s.key != key) {
-            // Feature sizes are immutable. Retire GPU work before recreation.
-            self.device.poll(w::PollType::wait_indefinitely()).ok()?;
+            // Feature extents are immutable. Keep a live client on this
+            // device while obtaining the replacement's parameter maps.
+            // Stopping the last client here would shut down NGX underneath
+            // the renderer and can make reinitialization fail on resize.
+            if let Err(error) = self.device.poll(w::PollType::wait_indefinitely()) {
+                eprintln!("XRack DLSS resize could not retire the previous feature: {error}");
+                return None;
+            }
+            let next = Self::load(ctx.device)?;
             self.release();
-            *self = Self::load(ctx.device)?;
+            *self = next;
         }
         let s = self
             .resources
@@ -268,6 +281,7 @@ impl Bridge {
                     [t.width(), t.height()] == size && t.format() == w::TextureFormat::Rgba16Float
                 })
         });
+        let fresh = s.initialize_output(ctx.encoder);
         s.prepare(ctx, vectors, &depth.view, guides);
         let mut frame = Frame {
             command: 0,
@@ -278,7 +292,7 @@ impl Bridge {
             size,
             target,
             jitter,
-            reset: u32::from(reset || self.last_rr != guides.is_some()),
+            reset: u32::from(fresh || reset || self.last_rr != guides.is_some()),
             reverse: u32::from(reverse),
         };
         let transition = |texture, state| w::TextureTransition {
@@ -368,7 +382,27 @@ impl Drop for Bridge {
 }
 
 type Key = ([u32; 2], [u32; 2], bool, bool);
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+enum Initialization {
+    #[default]
+    New,
+    Recorded,
+    Submitted,
+}
+impl Initialization {
+    fn finish(&mut self, submitted: bool) {
+        if *self == Self::Recorded {
+            *self = if submitted {
+                Self::Submitted
+            } else {
+                Self::New
+            };
+        }
+    }
+}
+
 struct Surfaces {
+    initialization: Initialization,
     key: Key,
     output: w::TextureView,
     motion: w::TextureView,
@@ -410,12 +444,13 @@ impl Surfaces {
     fn new(device: &w::Device, key: Key) -> Self {
         let (size, target, ..) = key;
         Self {
+            initialization: Initialization::New,
             key,
             output: image(
                 device,
                 target,
                 w::TextureFormat::Rgba16Float,
-                w::TextureUsages::STORAGE_BINDING,
+                w::TextureUsages::STORAGE_BINDING | w::TextureUsages::RENDER_ATTACHMENT,
             ),
             motion: image(
                 device,
@@ -432,6 +467,33 @@ impl Surfaces {
             prepass: None,
             guides: None,
         }
+    }
+
+    // NGX writes through a raw Vulkan encoder. A layout transition alone
+    // does not tell wgpu that the texture contains valid pixels. A tracked
+    // store in the prefix prevents a late zero-initialization on first read.
+    fn initialize_output(&mut self, encoder: &mut w::CommandEncoder) -> bool {
+        if self.initialization == Initialization::Submitted {
+            return false;
+        }
+        drop(crate::viewport_gpu_timing::render_pass(
+            encoder,
+            &w::RenderPassDescriptor {
+                label: Some("Initialize DLSS output before native write"),
+                color_attachments: &[Some(w::RenderPassColorAttachment {
+                    view: &self.output,
+                    resolve_target: None,
+                    depth_slice: None,
+                    ops: w::Operations {
+                        load: w::LoadOp::Clear(w::Color::TRANSPARENT),
+                        store: w::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            },
+        ));
+        self.initialization = Initialization::Recorded;
+        true
     }
 
     fn prepare(
@@ -658,4 +720,17 @@ fn ray_reconstruction_guide_shader() -> Result<(), Box<dyn std::error::Error>> {
     limits.max_color_attachments = 4;
     assert!(!supports_merged(&limits));
     Ok(())
+}
+
+#[test]
+fn dlss_output_initialization_requires_a_submitted_store() {
+    let mut state = Initialization::Recorded;
+    state.finish(false);
+    assert_eq!(state, Initialization::New);
+    state.finish(true);
+    assert_eq!(state, Initialization::New);
+    state = Initialization::Recorded;
+    state.finish(true);
+    state.finish(false);
+    assert_eq!(state, Initialization::Submitted);
 }

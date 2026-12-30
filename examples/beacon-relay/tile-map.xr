@@ -54,3 +54,31 @@ export component TileTransformProbe inherits Window {
         tile-transforms <- root.orientations;
     }
 }
+
+// A camera crosses both chunk axes. The final row may be partial.
+export component TileCameraProbe inherits Window {
+    width: 137px; height: 99px; background: #1c2738;
+    in-out property <[int]> cells;
+    in-out property <[int]> flips;
+    in property <length> scroll-x;
+    in property <length> scroll-y;
+    in property <int> columns: 256;
+    public function remove-cell(index: int) {
+        Model.remove(root.cells, index);
+        Model.remove(root.flips, index);
+    }
+    public function edit(index: int, tile: int, transform: int) {
+        Model.set(root.cells, index, tile);
+        Model.set(root.flips, index, transform);
+    }
+    TileMap2D {
+        x <- -root.scroll-x; y <- -root.scroll-y;
+        source: @image-url("atlas-fixture.png");
+        source-clip-x: 1; source-clip-y: 1;
+        source-clip-width: 5; source-clip-height: 5;
+        frame-columns: 2; frame-rows: 2;
+        frame-spacing-x: 1; frame-spacing-y: 1;
+        map-columns <- root.columns; tile-width: 7px; tile-height: 6px;
+        tiles <- root.cells; tile-transforms <- root.flips;
+    }
+}

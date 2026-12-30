@@ -3,6 +3,11 @@ struct ProfileSurface {
     material-shader: string, shader-parameters: vector3d,
 }
 
+struct OpticalMaterial {
+    base-color: color, roughness: float, metalness: float,
+    subsurface: float, subsurface-radius: float, hair-strength: float, hair-tangent: vector3d,
+}
+
 export component SurfaceProfiles inherits Window {
     width: 352px; height: 224px; background: #141c21;
     in property <bool> traced;
@@ -11,6 +16,16 @@ export component SurfaceProfiles inherits Window {
     in property <float> strand;
     in property <float> angle;
     in property <float> metal;
+    in property <bool> procedural;
+    private property <meshmaterial3d> native-material <- Scene3D.material(OpticalMaterial {
+        base-color: #a3735e, roughness: 0.34, metalness: root.metal,
+        subsurface: root.tissue, subsurface-radius: root.radius,
+        hair-strength: root.strand, hair-tangent: Vector3D.new(Math.sin(root.angle),Math.cos(root.angle),0),
+    });
+    out property <float> tissue-weight <- root.native-material.subsurface;
+    out property <float> diffusion <- root.native-material.subsurface-radius;
+    out property <float> hair-weight <- root.native-material.hair-strength;
+    out property <vector3d> tangent <- root.native-material.hair-tangent;
 
     SceneView3D {
         width: 352px; height: 224px;
@@ -24,11 +39,11 @@ export component SurfaceProfiles inherits Window {
         }
         Model3D {
             mesh: "primitive:sphere"; scale: Vector3D.new(0.20,0.20,0.20);
-            material <- ProfileSurface {
+            material <- root.procedural ? Scene3D.material(ProfileSurface {
                 base-color: #a3735e, roughness: 0.34, metalness: root.metal,
                 material-shader: @material-shader-url("effects/surface_profiles.wgsl"),
                 shader-parameters: Vector3D.new(root.tissue - root.strand, root.radius, root.angle),
-            };
+            }) : root.native-material;
         }
     }
 }
@@ -101,11 +116,12 @@ export component OpticalStudy inherits Window {
         for i in 3: Model3D {
             mesh: "primitive:sphere"; position <- Point3D.new((i - 1)*0.26,0,0);
             scale: Vector3D.new(0.103,0.103,0.103);
-            material <- ProfileSurface {
+            material <- OpticalMaterial {
                 base-color: #bf876b, roughness: 0.34, metalness: 0,
-                material-shader: @material-shader-url("effects/surface_profiles.wgsl"),
-                shader-parameters: Vector3D.new(!root.profiles || i==0 ? 0 : i==1 ? 0.95 : -0.93,
-                    i==1 ? root.radius : 0, i==2 ? Math.to-radians(root.strand-angle) : 0),
+                subsurface: root.profiles && i==1 ? 0.95 : 0, subsurface-radius: root.radius,
+                hair-strength: root.profiles && i==2 ? 0.93 : 0,
+                hair-tangent: Vector3D.new(Math.sin(Math.to-radians(root.strand-angle)),
+                    Math.cos(Math.to-radians(root.strand-angle)),0),
             };
         }
     }

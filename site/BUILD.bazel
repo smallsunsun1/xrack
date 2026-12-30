@@ -11,6 +11,7 @@ rust_binary(
         "//crates/xrack:ui/animation_timeline.xr",
         "//crates/xrack:ui/foot_ik.xr",
         "//crates/xrack:ui/foot_plant.xr",
+        "//crates/xrack:ui/biped_gait.xr",
         "//crates/xrack:ui/game2d.xr",
         "//crates/xrack:ui/game_viewport2d.xr",
         "//crates/xrack:ui/lighting2d.xr",

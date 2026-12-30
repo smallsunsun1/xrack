@@ -697,6 +697,12 @@ struct PathResult {
     radiance:vec3f, specular_distance:f32,
     indirect:vec3f, cacheable:bool,
 }
+fn pt_medium_transmittance(offset:u32,distance_in_medium:f32)->vec3f {
+    if offset==0u {return vec3f(1.);}
+    let coefficient=vec3f(pt_float(offset),pt_float(offset+1u),pt_float(offset+2u));
+    let distance=select(distance_in_medium,pt_float(offset+3u),distance_in_medium<0.);
+    return pt_beer(coefficient,distance);
+}
 fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
     var direct=vec3f(0.);
     var cacheable=false;
@@ -709,6 +715,7 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
     var previous_pdf=0.;
     var travelled=0.;
     var media=vec2u(0u);
+    var volumes:VolumeLayers;
     let bounces=(u32(u.options.w)>>8u)&15u;
     // The second dispatch starts just before the first indirect query.
     // Preserve ray position and direction, including the geometric bias,
@@ -716,18 +723,35 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
     var begin=0u;
     if PT_PHASE==2u {
         let q=continuation;
-        if !PT_OPAQUE {media.x=(q.bits>>4u)&255u;}
         sum=q.light;
         direct=sum;
         cacheable=(q.bits&2u)!=0u;
         specular_distance=q.dir_dist.w;
         weight=q.weight;
-        let launch=q.point_pdf.xyz;
-        previous_pdf=q.point_pdf.w;
+        let launch=q.point;
+        if (q.bits&8u)!=0u {
+            media.x=(q.bits>>4u)&255u;
+            if media.x!=0u {
+                volumes.count=1u;
+                volumes.coefficients[0]=q.payload;
+            }
+        } else {
+            previous_pdf=bitcast<f32>(q.payload);
+            let face=pt_inside_face(q.bits);
+            if !PT_OPAQUE && face!=0u {
+                media.x=bitcast<u32>(faces[face-1u].color.w)>>24u;
+                volumes.count=1u;
+                if !PT_PLAIN && u.background.w>0. {
+                    let record=previous_radiance[face-1u];
+                    if record!=0u {volumes.coefficients[0]=previous_radiance[previous_radiance[record]];}
+                }
+            }
+        }
         let direction=q.dir_dist.xyz;
         begin=1u;
         hit=intersect(launch,direction,u.options.x,4u);
         if !valid(hit) {
+            if !PT_OPAQUE {weight*=pt_medium_transmittance(pt_active_volume(&volumes),-1.);}
             sum+=weight*pt_environment(direction,(q.bits&12u)!=0u);
             begin=bounces+1u;
         }else if (q.bits&4u)!=0u {specular_distance=hit.t;}
@@ -741,6 +765,9 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
     for(var i=begin;i<=select(bounces,0u,PT_PHASE==1u);i++){
         let camera=PT_PHASE==1u || (PT_PHASE==0u && i==0u);
         if PT_TEXTURES && !camera {travelled+=hit.t;}
+        if !PT_OPAQUE && !camera {
+            weight*=pt_medium_transmittance(pt_active_volume(&volumes),hit.t);
+        }
         let seed=sequence+i*32771u+181u;
         let geom=normal(hit,-view);
         var n=geom;
@@ -750,7 +777,10 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
             let tri=faces[hit.tri];
             let outward=cross(tri.b.xyz-tri.a.xyz,tri.c.xyz-tri.a.xyz);
             let local_view=to_local(rows[hit.id],vec4f(view,0.));
-            boundary=pt_boundary(media,bitcast<u32>(tri.color.w)>>24u,dot(local_view,outward)>0.);
+            let code=bitcast<u32>(tri.color.w)>>24u;
+            let entering=dot(local_view,outward)>0.;
+            media=pt_incident_stack(media,code,entering,camera);
+            boundary=pt_boundary(media,code,entering);
             m.ior=boundary.relative;
         }
         let emitter=m.emission;
@@ -796,7 +826,7 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
             let shading=pt_normal(hit,p,geom);
             n=select(geom,shading,dot(shading,view)>1e-4);
         }
-        var absorption=vec3f(1.);
+        var medium=0u;
         if !PT_PLAIN && (!captured || PT_CLEARCOAT || PT_ANISOTROPY || PT_SHEEN || PT_FILM) && u.background.w>0. {
             let record=previous_radiance[hit.tri];
             if record!=0u {
@@ -817,7 +847,7 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
                     m.coat=pt_coat_at(hit,p,geom,view,record,descriptor,bary);
                 }
                 if !captured {
-                    absorption=unpack4x8unorm(previous_radiance[descriptor]).rgb;
+                    medium=previous_radiance[descriptor];
                     if (flags&1u)!=0u {m.color*=pt_vertex_color(record,bary.bary).rgb;}
                 }
                 if !captured && PT_TEXTURES {
@@ -835,6 +865,19 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
                     }
                     if !PT_OPAQUE {m.transmission*=pt_sample(record,map+45u,bary,false).r;}
                 }
+                if (PT_TISSUE || PT_FIBERS) && !captured && (flags&256u)!=0u &&
+                   m.metal==0. && m.transmission==0. {
+                    let mode=pt_float(descriptor-1u);
+                    if PT_TISSUE && mode<0. {
+                        m.tissue=pt_float(descriptor-4u);
+                    } else if PT_FIBERS && mode>0. {
+                        let tangent=vec3f(pt_float(descriptor-4u),pt_float(descriptor-3u),pt_float(descriptor-2u));
+                        // pt_basis is the inverse transform's adjugate.
+                        // Its common scale and sign cancel for a strand axis.
+                        let axis=fiber_axis(n,pt_basis(hit)*tangent);
+                        if dot(axis,axis)>.5 {m.brush=vec4f(axis,mode);}
+                    }
+                }
                 let start=descriptor+58u+select(0u,34u,(flags&2u)!=0u);
                 if PT_ANISOTROPY && (flags&4u)!=0u && m.brush.w==0. {
                     m.brush=pt_brush(hit,n,record,start,bary,flags);
@@ -851,6 +894,13 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
                     if m.film.strength>0. {m.view_film=pt_film(m,dot(n,view));}
                 }
             }
+        }
+        // A camera inside glass can first see the back face. The visible
+        // segment already traveled through that volume before this hit.
+        if camera && !PT_OPAQUE && m.transmission>0. && !boundary.entering {
+            volumes.count=1u;
+            volumes.coefficients[0]=medium;
+            weight*=pt_medium_transmittance(medium,hit.t);
         }
         if (bitcast<u32>(faces[hit.tri].color.w)>>24u)==125u {
             sum+=weight*(m.color+m.emission);
@@ -915,10 +965,11 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
         }else if through {
             let ray=pt_dielectric(media,boundary,-view,n,geom);
             wi=ray.direction;
+            pt_cross_volume(&volumes,media,boundary,ray.transmitted,medium);
             media=ray.media;
             var f=path_fresnel(path_f0(m),dot(view,n));
             if PT_FILM && m.film.strength>0. {f=m.view_film.specular;}
-            weight*=(1.-f)*select(vec3f(1.),m.color*absorption,ray.transmitted && boundary.entering)/(1.-spec);
+            weight*=(1.-f)*select(vec3f(1.),m.color,ray.transmitted && boundary.entering)/(1.-spec);
             if PT_CLEARCOAT {weight*=undercoat/(1.-coat_probability);}
             if PT_SHEEN && m.sheen.strength>0. {
                 weight*=(1.-m.sheen.strength*m.sheen.view_albedo)/(1.-fiber_probability);
@@ -950,12 +1001,13 @@ fn path_radiance(r:Receiver,sequence:u32,cached:vec4f)->PathResult{
             // The cache-only direct term stays zero on fresh native paths.
             // Carry the complete lighting accumulated at the camera vertex.
             continuation=pt_continue(r,(u32(u.options.w)&128u)!=0u,vec4f(p,previous_pdf),
-                                     vec4f(wi,specular_distance),weight,bits,sum,sequence);
+                                     vec4f(wi,specular_distance),weight,bits,sum,sequence,pt_active_volume(&volumes));
             return PathResult();
         }
         hit=intersect(p,wi,u.options.x,4u);
         if camera && valid(hit) && glossy {specular_distance=hit.t;}
         if !valid(hit){
+            if !PT_OPAQUE {weight*=pt_medium_transmittance(pt_active_volume(&volumes),-1.);}
             sum+=weight*pt_environment(wi,glossy || through);
             break;
         }

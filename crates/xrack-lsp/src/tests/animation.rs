@@ -105,6 +105,18 @@ fn animation_player_module_completes_clip_properties_and_controls() {
             "observe",
         ),
         (
+            r#"import { CharacterGait3D as Gait } from "biped_gait.xr"; component App inherits Window { Gait { sole-wi| } }"#,
+            "sole-width",
+        ),
+        (
+            r#"import { BipedGait3D as Gait } from "biped_gait.xr"; component App inherits Window { feet := Gait {} property <vector3d> heading <- feet.left-fo|; }"#,
+            "left-forward",
+        ),
+        (
+            r#"import { FootPlant3D as Plant } from "foot_plant.xr"; component App inherits Window { foot := Plant {} property <point3d> ankle <- foot.place|; }"#,
+            "placement",
+        ),
+        (
             r#"import { BipedGait3D as Gait } from "biped_gait.xr"; component App inherits Window { Gait { stance-fr| } }"#,
             "stance-fraction",
         ),

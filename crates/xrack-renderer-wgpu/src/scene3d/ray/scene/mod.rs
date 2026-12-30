@@ -479,6 +479,37 @@ pub(super) fn masked(blas: &w::Blas) -> w::TlasInstance {
     w::TlasInstance::new(blas, [1., 0., 0., 0., 0., 1., 0., 0., 0., 0., 1., 0.], 0, 0)
 }
 
+// The normal path records builds and copies before their consumers on
+// the view encoder. A separate encoder is needed for raw backend updates
+// and for the diagnostic readback that runs before the view is submitted.
+// Dropping a view also drops its unsubmitted geometry (see views::Slots).
+struct GeometryCommands<'a> {
+    device: &'a w::Device,
+    frame: &'a mut w::CommandEncoder,
+    separate: bool,
+    pending: Option<w::CommandEncoder>,
+}
+
+impl GeometryCommands<'_> {
+    fn encoder(&mut self) -> &mut w::CommandEncoder {
+        if !self.separate {
+            return self.frame;
+        }
+        self.pending.get_or_insert_with(|| {
+            self.device
+                .create_command_encoder(&w::CommandEncoderDescriptor {
+                    label: Some("Ray geometry preparation"),
+                })
+        })
+    }
+
+    fn submit_pending(&mut self, queue: &w::Queue) {
+        if let Some(cmd) = self.pending.take() {
+            queue.submit([cmd.finish()]);
+        }
+    }
+}
+
 impl Scene {
     pub fn visible_instances(&self) -> impl Iterator<Item = (&SceneObject, Rows, V)> {
         self.instances
@@ -495,6 +526,7 @@ impl Scene {
         &mut self,
         d: &w::Device,
         queue: &w::Queue,
+        frame: &mut w::CommandEncoder,
         objects: &[SceneObject],
         camera: SceneCamera,
         range: f32,
@@ -515,7 +547,6 @@ impl Scene {
         self.top_refit = false;
         self.tree_upload_bytes = 0;
         self.updated_nodes = 0;
-        let mut prep = None;
         let mut jobs = Vec::<skin::Job>::new();
         self.changed = true;
         self.layer_edit = false;
@@ -579,10 +610,19 @@ impl Scene {
                     .push(old.clone());
             }
         }
-        let e = || {
-            d.create_command_encoder(&w::CommandEncoderDescriptor {
-                label: Some("Ray geometry preparation"),
-            })
+        let separate = cfg!(target_vendor = "apple") || super::settings().verify_skin;
+        // A Vulkan in-place update can only use a spare pose from an
+        // earlier submission. Initial skinning and rigid meshes stay inline.
+        #[cfg(all(
+            target_arch = "x86_64",
+            any(target_os = "windows", target_os = "linux")
+        ))]
+        let separate = separate || (!spares.is_empty() && self.vulkan.enabled(d));
+        let mut commands = GeometryCommands {
+            device: d,
+            frame,
+            separate,
+            pending: None,
         };
         for (o, lo, hi, _) in candidates {
             if instances.len() >= max_instances {
@@ -656,7 +696,7 @@ impl Scene {
                             .find(|m| m.source.mesh == o.mesh)
                             .map(Rc::as_ref)
                     };
-                    let next = Mesh::new(d, prep.get_or_insert_with(e), o, query, old);
+                    let next = Mesh::new(d, commands.encoder(), o, query, old);
                     if next.hierarchy.age != 0 {
                         self.refits += 1;
                     } else {
@@ -861,7 +901,7 @@ impl Scene {
         ))]
         let mut vulkan_update = None;
         if !jobs.is_empty() {
-            let cmd = prep.get_or_insert_with(e);
+            let cmd = commands.encoder();
             self.skin.record(d, cmd, &jobs);
             #[cfg(not(target_vendor = "apple"))]
             {
@@ -869,8 +909,9 @@ impl Scene {
                     target_arch = "x86_64",
                     any(target_os = "windows", target_os = "linux")
                 ))]
-                if let Some(batch) = self.vulkan.prepare(d, cmd, &jobs)
-                    && let Some(prefix) = prep.take()
+                if separate
+                    && let Some(batch) = self.vulkan.prepare(d, cmd, &jobs)
+                    && let Some(prefix) = commands.pending.take()
                 {
                     self.refits = batch.count();
                     vulkan_update = Some((batch, prefix.finish()));
@@ -883,7 +924,7 @@ impl Scene {
                     ))]
                     let remaining = remaining.filter(|j| self.refits == 0 || !j.refittable());
                     native::build_batch(
-                        prep.get_or_insert_with(e),
+                        commands.encoder(),
                         remaining.map(|j| {
                             (
                                 &j.pose.blas,
@@ -910,14 +951,12 @@ impl Scene {
         // Other backends keep skin, BLAS, TLAS and face copies together.
         #[cfg(target_vendor = "apple")]
         {
-            if let Some(cmd) = prep.take() {
-                queue.submit([cmd.finish()]);
-            }
+            commands.submit_pending(queue);
             if jobs.iter().any(|j| j.update) {
                 if super::settings().refit && self.metal.update(d, queue, &jobs) {
                     self.refits = jobs.iter().filter(|j| j.update).count();
                 } else {
-                    let cmd = prep.get_or_insert_with(e);
+                    let cmd = commands.encoder();
                     native::build_batch(
                         cmd,
                         jobs.iter().filter(|j| j.update).map(|j| {
@@ -953,12 +992,11 @@ impl Scene {
         }
         if let Some(t) = &mut top {
             #[cfg(target_vendor = "apple")]
-            if reuse && prep.is_none() && super::settings().refit {
+            if reuse && commands.pending.is_none() && super::settings().refit {
                 self.top_refit = self.metal.top(d, queue, t, &top_deps);
             }
             if !self.top_refit {
-                prep.get_or_insert_with(e)
-                    .build_acceleration_structures([], [&*t]);
+                commands.encoder().build_acceleration_structures([], [&*t]);
             }
         }
         let reuse_faces = self
@@ -987,7 +1025,7 @@ impl Scene {
             if !(reuse_faces && old_offset == offset && unchanged)
                 && let Some(data) = &m.packed
             {
-                prep.get_or_insert_with(e).copy_buffer_to_buffer(
+                commands.encoder().copy_buffer_to_buffer(
                     data,
                     0,
                     &faces,
@@ -1004,12 +1042,10 @@ impl Scene {
             any(target_os = "windows", target_os = "linux")
         ))]
         if let Some((batch, prefix)) = vulkan_update {
-            let tail = prep.take().unwrap_or_else(e);
-            batch.submit(queue, prefix, tail.finish());
+            let tail = commands.pending.take().map(w::CommandEncoder::finish);
+            batch.submit(queue, prefix, tail);
         }
-        if let Some(cmd) = prep {
-            queue.submit([cmd.finish()]);
-        }
+        commands.submit_pending(queue);
         let tree = if query {
             faces.clone()
         } else if let Some(old) = reuse_tree {
@@ -1071,9 +1107,14 @@ impl Scene {
             meshes
                 .iter()
                 .flat_map(|m| m.source.mesh.materials())
-                .filter_map(|m| m.shader.as_ref())
-                .map(|shader| {
-                    xrack_runtime::material_shader::MaterialHooks::optical_profiles(&shader.source)
+                .map(|m| {
+                    let (skin, hair) = m.shader.as_ref().map_or((false, false), |shader| {
+                        xrack_runtime::material_shader::MaterialHooks::optical_profiles(
+                            &shader.source,
+                        )
+                    });
+                    let word = path_maps::scattering(m).map_or(0., |p| p[3]);
+                    (skin || word < 0., hair || word > 0.)
                 })
                 .fold((false, false), |(a, b), (skin, hair)| {
                     (a || skin, b || hair)

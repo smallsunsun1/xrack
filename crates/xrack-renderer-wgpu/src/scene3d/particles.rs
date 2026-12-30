@@ -38,7 +38,7 @@ use super::{
 const VIEW_BYTES: usize = 160 + super::SECTION_UNIFORM_BYTES;
 const VIEW_CACHE_CAPACITY: usize = 32;
 // Every emitter occupies fourteen aligned vec4 slots in the shader.
-const EMITTER_BYTES: usize = 240;
+const EMITTER_BYTES: usize = 256;
 const MOTION_BYTES: usize = 208;
 const TRAIL_BYTES: usize = 48;
 const POSE_BYTES: usize = 80;
@@ -104,15 +104,25 @@ impl<'a> DisplayDepth<'a> {
 }
 
 fn intersection_shader(source: &str) -> String {
-    let mut output=source.replacen(
-        "return 1.0; // XRack particle intersection fade",
-        "return sample_intersection(position, distance);",1,
-    ).replacen(
-        "return center; // XRack particle depth contact",
-        "return contact_position(center,velocity,emitter.gravity.xyz,age,emitter.interaction.xy);",1,
-    );
+    let mut output = source
+        .replacen(
+            "return 1.0; // XRack particle intersection fade",
+            "return sample_intersection(position, distance);",
+            1,
+        )
+        .replacen(
+            "return center; // XRack particle depth contact",
+            "return emitter_motion(emitter,center,velocity,age).center;",
+            1,
+        )
+        .replacen(
+            "let source = original; // XRack sprite depth contact",
+            "let source = contact_sprite(original);",
+            1,
+        );
     output.push('\n');
     output.push_str(include_str!("particle_contact.wgsl"));
+    output.push_str(include_str!("particle_response.wgsl"));
     output
 }
 
@@ -137,6 +147,80 @@ fn display_depth_shader(source: &str, multi: bool) -> String {
             .replace("SAMPLE_COUNT", samples),
     );
     output
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[test]
+fn contact_arcs_rebound_slide_release_and_land_on_lower_support()
+-> Result<(), Box<dyn std::error::Error>> {
+    use wgpu::util::DeviceExt as _;
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(crate::GpuSelection::from_env()?.select(&instance, None))?;
+    let (device, queue) =
+        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
+    let edge = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("End of particle platform"),
+        contents: &1.5f32.to_le_bytes(),
+        usage: wgpu::BufferUsages::STORAGE,
+    });
+    let errors = super::ray::native::probe_pair(
+        &device,
+        &queue,
+        concat!(
+            include_str!("particle_response.wgsl"),
+            r#"
+@group(0) @binding(0) var<storage,read> edge:f32;
+@group(0) @binding(1) var<storage,read_write> failures:vec2u;
+fn contact_plane(p:vec3f) -> vec4f {
+    if p.z < -1. { return vec4f(0.); }
+    return vec4f(0.,1.,0.,select(0.,1.,p.z > 1. && p.x >= edge));
+}
+fn sample_arc(t:f32, z:f32, loss:f32, count:f32) -> ContactMotion {
+    return contact_motion(vec3f(t,1.1-t*t,z),vec3f(1.,0.,0.),vec3f(0.,-2.,0.),
+                          t,vec4f(.1,.5,loss,count));
+}
+fn wrong(p:ContactMotion, expected:vec4f) -> bool {
+    return !all(abs(vec4f(p.center.xy,p.velocity_offset.xy)-expected)<vec4f(.004));
+}
+@compute @workgroup_size(1)
+fn main(){
+    // The first hit occurs at one second, the second at two seconds.
+    var a=0u;
+    var b=0u;
+    if wrong(sample_arc(.5,0.,0.,3.),vec4f(.5,.85,0.,0.)) {a |= 1u;}
+    if wrong(sample_arc(1.5,0.,0.,3.),vec4f(1.5,.35,0.,3.)) {a |= 2u;}
+    if wrong(sample_arc(2.2,0.,0.,3.),vec4f(2.2,.16,0.,4.5)) {a |= 4u;}
+    if wrong(sample_arc(2.2,0.,.5,1.),vec4f(1.55,.1,-.75,4.4)) {a |= 8u;}
+    if wrong(sample_arc(3.,0.,1.,0.),vec4f(1.,.1,-1.,6.)) {a |= 16u;}
+    if wrong(sample_arc(2.,2.,0.,0.),vec4f(2.,-.15,0.,3.)) {b |= 1u;}
+    if wrong(sample_arc(2.75,2.,0.,0.),vec4f(2.75,-.9,0.,5.5)) {b |= 2u;}
+    if wrong(sample_arc(2.,-2.,0.,3.),vec4f(2.,-2.9,0.,0.)) {b |= 4u;}
+    // No attachment for launches behind the surface, even moving further down.
+    if wrong(contact_motion(vec3f(0.,-2.,0.),vec3f(0.),vec3f(0.,-2.,0.),1.,
+           vec4f(.1,.5,0.,3.)),vec4f(0.,-2.,0.,0.)) {b |= 8u;}
+    // A tangent launch has no linear normal velocity. The first impact
+    // is at t=0 even when the quadratic has a zero discriminant.
+    let rest=vec4f(.125,.5,0.,3.);
+    if wrong(contact_motion(vec3f(1.,-.875,0.),vec3f(1.,0.,0.),vec3f(0.,-2.,0.),1.,rest),
+             vec4f(1.,.125,0.,2.)) {b |= 16u;}
+    if wrong(contact_motion(vec3f(2.,-3.875,2.),vec3f(1.,0.,0.),vec3f(0.,-2.,0.),2.,rest),
+             vec4f(2.,-.125,0.,3.)) {b |= 32u;}
+    // A particle moving away from the same surface must be free to leave.
+    if wrong(contact_motion(vec3f(0.,.375,0.),vec3f(0.,1.,0.),vec3f(0.,-2.,0.),.5,rest),
+             vec4f(0.,.375,0.,0.)) {b |= 64u;}
+    failures=vec2u(a,b);
+}
+"#
+        ),
+        wgpu::BindGroupEntry {
+            binding: 0,
+            resource: edge.as_entire_binding(),
+        },
+        1,
+    )?;
+    assert_eq!(errors, [0, 0], "contact and finite-platform result masks");
+    Ok(())
 }
 
 #[test]
@@ -934,6 +1018,15 @@ impl Batch {
                 emitter.depth_restitution,
                 emitter.smoke_density,
                 emitter.light_anisotropy,
+            ],
+        );
+        append_floats(
+            bytes,
+            [
+                emitter.depth_friction,
+                emitter.depth_bounces as f32,
+                0.0,
+                0.0,
             ],
         );
     }

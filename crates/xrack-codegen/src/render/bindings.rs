@@ -239,6 +239,7 @@ impl<'a> Generator<'a> {
                     self.__state.#handle.project_game_actions(&(#value), |row| (&row.action, &row.key))
                 ))
             }
+            Plan::TileStream => quote!(::xrack_runtime::Value::tile_stream(#value)),
             Plan::Geometry => self.emit_geometry_value(binding, value)?,
             Plan::ModelList => self.emit_model_list_value(binding, value, id)?,
             Plan::RandomInstances => self.emit_random_instances_value(binding, value)?,

@@ -23,6 +23,8 @@ struct Emitter {
     appearance: vec4<f32>,
     // Depth contact radius, restitution, optical density and light phase.
     interaction: vec4<f32>,
+    // Tangential impact loss, maximum rebounds and two unused words.
+    contact: vec4<f32>,
 }
 
 struct View {
@@ -628,11 +630,12 @@ fn particle_light_color(color: vec3<f32>, world: vec3<f32>, phase: f32) -> vec3<
     return color; // XRack particle lighting
 }
 
-fn sprite_vertex(vertex: u32, source: ParticleCenter, in_field: bool) -> SpriteVertex {
+fn sprite_vertex(vertex: u32, original: ParticleCenter, in_field: bool) -> SpriteVertex {
+    let source = original; // XRack sprite depth contact
     let emitter = source.particle.emitter;
     let age = source.age;
     let seed = source.particle.seed;
-    let center = particle_contact(emitter,source.center,source.start_velocity,age);
+    let center = source.center;
     let lifetime = emitter.spread_lifetime.w;
     let visible = in_field && source.particle.seconds < lifetime;
     let age_fraction = clamp(age / lifetime, 0.0, 1.0);

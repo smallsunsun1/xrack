@@ -195,6 +195,7 @@ macro_rules! native_calls {
         CircuitConfigure "circuit-configure" circuit::configure(input:CircuitSetup) -> CircuitBuild @CircuitBuild using Circuit "Check references and compile a stable topological order.";
         CircuitTick "circuit-tick" circuit::tick(input:CircuitReadings) -> CircuitBatch @CircuitBatch using Circuit "Propagate changed inputs, preserving hold timers and latch order.";
         ValidRule "valid-rule" circuit::valid(rule:CircuitRule,count:i64) -> bool "Validate the input count of a circuit gate.";
+        LightRows "light-rows" grid::light_rows(tiles:IntRows,window:ShadowWindow) -> ShadowRows @ShadowRows "Collect open row spans in a tile shadow window.";
         VisionReset "vision-reset" grid::reset_vision(map:VisionMap) -> bool using Exploration "Reset discovery and visibility on a bounded map.";
         VisionObserve "vision-observe" grid::observe(tiles:IntRows,input:VisionInput) -> i64 using Exploration "Apply visibility changes and return the discovery count.";
         VisionCells "vision-cells" grid::states() -> IntRows using Exploration "Return the live discovery model.";

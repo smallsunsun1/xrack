@@ -140,6 +140,21 @@ An unsupported device, old bridge, missing guides or RR evaluation failure
 selects SR when available. Set `XRACK_DLSS_RR=0` to request SR alone.
 The resolver resets history when changing between features.
 
+A new SR or RR destination receives one tracked render attachment store
+before NGX writes into it. This makes the first sampled image valid to
+wgpu, including the first image after a resize. Discarded recordings do
+not initialize the destination. When extents change, the renderer retires
+GPU use of the old feature and acquires a replacement client on the same
+Vulkan device before releasing the old one. This preserves device-level
+NGX initialization across window size changes.
+
+Run `dlss_first_image_survives_cold_start_and_output_recreation` in
+`//examples/puzzle3d:material_layers_test` next to the installed bridge,
+once with `XRACK_DLSS_RR=0` and once with `XRACK_DLSS_RR=1`. The test
+checks RGB coverage and the selected feature after each size change.
+The two `rr_quality_` tests check history cuts, continuous motion and
+4K material changes. All three are opt-in GPU tests.
+
 ```powershell
 python tools/profiling/gpu_bench.py --bin-dir .tools/rtx-bin --backend vulkan --adapter "RTX 4080" --require dedicated --scenes study --scale 3 --modes query --upscaler dlss --rounds 3 --output .tools/rtx-dlss
 ```
@@ -147,7 +162,9 @@ python tools/profiling/gpu_bench.py --bin-dir .tools/rtx-bin --backend vulkan --
 Compare to a separate run with `--upscaler native` and a new output directory.
 The lab rejects a DLSS result with zero `dlss_frames`. The counter reports
 successful NGX command recording. A completed benchmark additionally waits
-for each GPU submission and checks the final readback. The bridge initializes NGX once per active Vulkan device. Renderers that
+for each GPU submission and checks the final readback.
+
+The bridge initializes NGX once per active Vulkan device. Renderers that
 share that device, such as title warmup and gameplay, keep separate feature
 handles and parameter maps. The last client shuts NGX down after GPU work
 completes. A different device cannot join an active session. Test updates

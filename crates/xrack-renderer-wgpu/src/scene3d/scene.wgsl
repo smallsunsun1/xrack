@@ -59,6 +59,8 @@ struct Material {
     diffuse_transmission_factor_uv: TextureTransform,
     diffuse_transmission_color_sampling: vec4<u32>,
     diffuse_transmission_factor_sampling: vec4<u32>,
+    // Positive w is strand strength. Negative w selects skin amount and radius.
+    scattering: vec4<f32>,
 }
 
 struct VertexInput {
@@ -117,6 +119,7 @@ override HEIGHT_MAPPED: bool = false;
 override TINTED_DIELECTRIC: bool = false;
 override IRIDESCENT_MATERIAL: bool = false;
 override SHEEN_MATERIAL: bool = false;
+override SCATTERING_MATERIAL: bool = false;
 override DIFFUSE_TRANSMISSION_MATERIAL: bool = false;
 override NO_DEPTH_EFFECTS: bool = false;
 override DEPTHLESS_VIEW: bool = false;
@@ -406,9 +409,9 @@ fn transform_vertex(vertex: VertexInput, tangent: vec4<f32>) -> VertexOut {
         clip, normal, tint,
         vec3(vertex.metadata.x, bitcast<u32>(tangent.w * orientation), vertex.metadata.y),
         vec4(vertex.uv, vertex.uv1), vertex.color, vec4(world.xyz, -1.0), vec4(world_tangent, -1.0),
-        vec4(select(vec3<f32>(0.0), x, VOLUME_MATERIAL || ANISOTROPIC_MATERIAL), 0.0),
-        vec4(select(vec3<f32>(0.0), y, VOLUME_MATERIAL || ANISOTROPIC_MATERIAL), 0.0),
-        select(vec3<f32>(0.0), z, VOLUME_MATERIAL || ANISOTROPIC_MATERIAL),
+        vec4(select(vec3<f32>(0.0), x, VOLUME_MATERIAL || ANISOTROPIC_MATERIAL || SCATTERING_MATERIAL), 0.0),
+        vec4(select(vec3<f32>(0.0), y, VOLUME_MATERIAL || ANISOTROPIC_MATERIAL || SCATTERING_MATERIAL), 0.0),
+        select(vec3<f32>(0.0), z, VOLUME_MATERIAL || ANISOTROPIC_MATERIAL || SCATTERING_MATERIAL),
         vec4<f32>(0.0), vertex.instance_data,
         // XRack vertex binormal rest
         // XRack wireframe corner
@@ -1688,11 +1691,24 @@ fn material_input(vertex: VertexOut, uv: UvDerivatives, front_facing: bool, view
         xr_instance_number(vertex.instance_metadata.x), vertex.tint);
 }
 
+fn set_surface_profile(vertex: VertexOut) {
+    xr_tissue_profile = vec2f(0.);
+    xr_fiber_profile = vec4f(0.);
+    if SCATTERING_MATERIAL {
+        let profile = material.scattering;
+        if profile.w < 0. {
+            xr_tissue_profile = profile.xy;
+        } else if profile.w > 0. {
+            let basis = mat3x3f(vertex.model_x_and_lightmap_strength.xyz,
+                               vertex.model_y_and_lightmap_blend.xyz, vertex.model_z);
+            xr_fiber_profile = vec4f(basis * profile.xyz, profile.w);
+        }
+    }
+}
+
 fn apply_surface_program(vertex: VertexOut, uv: UvDerivatives, front_facing: bool, surface: XrMaterialSurface) -> XrMaterialSurface {
     let input = material_input(vertex, uv, front_facing, material_view_direction(vertex.world_and_lightmap_v.xyz));
     xr_graph_occlusion = 1.0;
-    xr_tissue_profile = vec2f(0.);
-    xr_fiber_profile = vec4f(0.);
     var result = scene_material(input, surface);
     let length_squared = dot(result.normal, result.normal);
     if length_squared > 1e-12 && length_squared <= 1e20 {
@@ -1753,7 +1769,7 @@ fn capture_data_value(input: XrMaterialInput, surface: XrMaterialSurface, index:
 
 fn capture_surface(vertex: VertexOut, uv: UvDerivatives, front_facing: bool, surface: XrMaterialSurface, occlusion: f32) -> vec4<f32> {
     captured_base_color_metalness = vec4(surface.base_color, surface.metallic);
-    if RAY_PROFILE_OUTPUT && CUSTOM_MATERIAL {
+    if RAY_PROFILE_OUTPUT && (CUSTOM_MATERIAL || SCATTERING_MATERIAL) {
         captured_base_color_metalness.a = profile_word(surface.normal, surface.metallic, xr_tissue_profile, xr_fiber_profile);
     }
     captured_emissive_occlusion = vec4(surface.emissive, occlusion);
@@ -1926,6 +1942,7 @@ fn shade_pbr(
     var emissive = material_emission(vertex, uv);
     var n = initial_normal;
     var albedo = initial_albedo;
+    if CUSTOM_MATERIAL || SCATTERING_MATERIAL { set_surface_profile(vertex); }
     if CUSTOM_MATERIAL {
         let surface = apply_surface_program(vertex, uv, front_facing,
             XrMaterialSurface(albedo, emissive, n, roughness, metallic));
@@ -2048,7 +2065,7 @@ fn shade_pbr(
     if ANISOTROPIC_MATERIAL {
         lobe = brush_direction(vertex, n, uv, brush);
     }
-    if CUSTOM_MATERIAL && metallic == 0. && xr_fiber_profile.w > 0. {
+    if (CUSTOM_MATERIAL || SCATTERING_MATERIAL) && metallic == 0. && xr_fiber_profile.w > 0. {
         let axis = fiber_axis(n, xr_fiber_profile.xyz);
         if dot(axis,axis) > .5 {
             lobe = AnisotropicLobe(axis,cross(n,axis),xr_fiber_profile.w);
@@ -2194,7 +2211,7 @@ fn shade_pbr(
             }
             response = (diffuse + specular) * nl;
             var diffuse_light = diffuse * nl;
-            if CUSTOM_MATERIAL && metallic == 0. && xr_tissue_profile.x > 0. {
+            if (CUSTOM_MATERIAL || SCATTERING_MATERIAL) && metallic == 0. && xr_tissue_profile.x > 0. {
                 diffuse_light = diffuse * tissue_cosine(nl,xr_tissue_profile.x);
                 response = diffuse_light + specular * nl;
             }
@@ -2881,6 +2898,7 @@ fn fragment_surface(vertex: VertexOut, coverage_uvs: vec4<f32>, front_facing: bo
                 emission = material_emission(vertex, uv);
             }
             var surface = XrMaterialSurface(albedo, emission, oriented, 1.0, 0.0);
+            if CUSTOM_MATERIAL || SCATTERING_MATERIAL { set_surface_profile(vertex); }
             if CUSTOM_MATERIAL {
                 surface = apply_surface_program(vertex, uv, front_facing, surface);
             }

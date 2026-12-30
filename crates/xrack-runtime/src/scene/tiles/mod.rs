@@ -19,6 +19,16 @@ pub use visibility::{
     tile_fog_texture, tile_line_of_sight, tile_visibility_path, tile_visible_cells,
 };
 
+impl Value {
+    /// Scene projection for the two TileMap2D streams. Track writes for
+    /// invalidation and keep row identities for independent chunk observers.
+    #[doc(hidden)]
+    pub fn tile_stream(model: VecModel<i64>) -> Self {
+        model.contents_stamp();
+        Self::IntModel(model)
+    }
+}
+
 #[doc(hidden)]
 #[derive(Clone, Copy)]
 pub enum TileCells<'a> {

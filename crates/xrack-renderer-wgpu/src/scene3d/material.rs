@@ -189,6 +189,7 @@ pub(super) struct MaterialBindings {
     pub tinted_dielectric: bool,
     pub iridescent: bool,
     pub sheen: bool,
+    pub scattering: bool,
     pub diffuse_transmission: bool,
     pub reflection_map: Option<(wgpu::TextureView, wgpu::Sampler)>,
     pub light_probe: Option<Arc<xrack_runtime::scene3d::EnvironmentProbe>>,
@@ -888,6 +889,9 @@ impl Materials {
             .and_then(|item| Some((item, sampled_item(&self.items, item.source())?.clone())));
         let base_texture = material.and_then(|material| material.base_texture.as_ref());
         let pbr = material.and_then(|material| material.pbr.as_ref());
+        let scattering = pbr
+            .and_then(|p| p.scattering.as_deref())
+            .map_or([0.; 4], |p| p.shader_words());
         let separate = pbr.and_then(|pbr| pbr.separate_surface_maps.as_deref());
         let metalness = separate.and_then(|maps| maps.metalness.as_ref());
         let roughness = separate.and_then(|maps| maps.roughness.as_ref());
@@ -1300,6 +1304,7 @@ impl Materials {
             .chain(diffuse_factor_uv)
             .chain(diffuse_color_sampling.map(f32::from_bits))
             .chain(diffuse_factor_sampling.map(f32::from_bits))
+            .chain(scattering)
             .flat_map(f32::to_ne_bytes)
             .collect();
         let additional_maps = item_kind.is_some()
@@ -1351,6 +1356,7 @@ impl Materials {
             && imported_material
             && !texture_maps
             && !coated
+            && scattering[3] == 0.
             && shader.is_none()
             && reflection_map.is_none();
         let (base, color, unprogrammed_coat) = if defer_base {
@@ -1483,6 +1489,7 @@ impl Materials {
             tinted_dielectric: tinted.is_some(),
             iridescent: film.is_some(),
             sheen: sheen.is_some(),
+            scattering: scattering[3] != 0.,
             diffuse_transmission: diffuse_transmission.is_some(),
             reflection_map,
             light_probe: pbr.and_then(|pbr| pbr.light_probe.clone()),

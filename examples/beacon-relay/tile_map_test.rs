@@ -178,3 +178,114 @@ fn tile_orientations_share_one_batch_and_retain_their_uvs_when_clipped()
     assert_eq!(&pixels[(6 * 72 + 7) * 4..(6 * 72 + 7) * 4 + 4], colours[1]);
     Ok(())
 }
+
+#[test]
+fn moving_camera_preserves_chunk_contents_and_clipped_transforms()
+-> Result<(), Box<dyn std::error::Error>> {
+    const FILE: &str = "examples/beacon-relay/tile-map.xr";
+    let preview =
+        xrack_compiler::prepare_preview(include_str!("tile-map.xr"), FILE, Default::default())?;
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&preview.module, FILE, None)?;
+    let live = program.create("TileCameraProbe")?;
+    let native = tile_map_ui::TileCameraProbe::new();
+    let weak = native.as_weak();
+    let mut scene = PreviewScene::new(Box::new(native));
+    let mut other = PreviewScene::new(Box::new(live.clone()));
+    let mut ui = weak.upgrade().ok_or("missing tile camera")?;
+    let mut cells: Vec<i64> = (0..256 * 320 - 3).map(|i| i % 5 - 1).collect();
+    let mut transforms: Vec<i64> = (0..cells.len() as i64).map(|i| i % 8).collect();
+    ui.set_cells(cells.clone());
+    ui.set_flips(transforms.clone());
+    live.set("cells", Value::IntList(cells.clone()))?;
+    live.set("flips", Value::IntList(transforms.clone()))?;
+    let device = pollster::block_on(RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut renderer = Renderer::with_device(device.clone())?;
+    let mut interpreted = Renderer::with_device(device.clone())?;
+    for (step, (x, y)) in [
+        (126.5, 78.5),
+        (111.75, 86.25),
+        (112., 96.),
+        (112., 96.),
+        (126.5, 78.5),
+        (96.5, 78.5),
+        (1668., 1827.),
+        (1668., 1827.),
+        (0., 0.),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if step == 3 {
+            // Column 36 is outside the clip, but its chunk was populated
+            // at step zero and the cell is visible again at step four.
+            for i in [18 * 256 + 18, 17 * 256 + 36] {
+                let tile = -1;
+                cells[i] = tile;
+                transforms[i] = 5;
+                ui.invoke_edit(i as i64, tile, 5);
+                live.invoke("edit", &[(i as i64).into(), tile.into(), 5i64.into()])?;
+            }
+        }
+        if step == 5 {
+            // Same dimensions, different row identities and offsets.
+            cells.remove(1);
+            transforms.remove(1);
+            ui.invoke_remove_cell(1);
+            live.invoke("remove-cell", &[1i64.into()])?;
+        }
+        if step == 7 {
+            // A new level with the same atlas, clip and dimensions.
+            cells.fill(3);
+            transforms.fill(6);
+            ui.set_cells(cells.clone());
+            ui.set_flips(transforms.clone());
+            live.set("cells", Value::IntList(cells.clone()))?;
+            live.set("flips", Value::IntList(transforms.clone()))?;
+        }
+        ui.set_scroll_x(Length(x));
+        ui.set_scroll_y(Length(y));
+        live.set("scroll-x", Length(x).into())?;
+        live.set("scroll-y", Length(y).into())?;
+        let other_before = interpreted.display_batch_stats();
+        let before = renderer.display_batch_stats();
+        let frame = scene.render(&mut renderer)?;
+        let after = renderer.display_batch_stats();
+        assert!(
+            frame == other.render(&mut interpreted)?,
+            "backend mismatch {step}"
+        );
+        let mut snapshot = tile_map_ui::TileCameraProbe::new();
+        snapshot.set_scroll_x(Length(x));
+        snapshot.set_scroll_y(Length(y));
+        snapshot.set_cells(cells.clone());
+        snapshot.set_flips(transforms.clone());
+        let mut cold = PreviewScene::new(Box::new(snapshot));
+        let mut fresh = Renderer::with_device(device.clone())?;
+        assert!(frame == cold.render(&mut fresh)?, "stale page {step}");
+        if step == 1 {
+            assert!(
+                after.reused_tile_sources > before.reused_tile_sources,
+                "no overlapping AOT tiles retained"
+            );
+            assert!(
+                interpreted.display_batch_stats().reused_tile_sources
+                    > other_before.reused_tile_sources,
+                "no overlapping interpreter tiles retained"
+            );
+        }
+        if step == 3 {
+            assert_eq!(after.patched_tile_cells - before.patched_tile_cells, 1);
+            assert_eq!(
+                interpreted.display_batch_stats().patched_tile_cells
+                    - other_before.patched_tile_cells,
+                1
+            );
+        }
+    }
+    assert_eq!(live.take_error(), None);
+    Ok(())
+}

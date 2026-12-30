@@ -7,6 +7,12 @@ struct DielectricBoundary {
 fn pt_index(code:u32)->f32 {
     return 1.+f32(max(code&255u,1u)-1u)/40.;
 }
+fn pt_incident_stack(stack:vec2u,code:u32,entering:bool,camera:bool)->vec2u {
+    // Start on the incident side before picking reflection, refraction
+    // or total internal reflection. A later unmatched pane cannot do this.
+    if camera && !entering {return vec2u(code,0u);}
+    return stack;
+}
 fn pt_boundary(stack:vec2u,code:u32,entering:bool)->DielectricBoundary {
     let current=pt_index(stack.x);
     let material=pt_index(code);
@@ -15,7 +21,7 @@ fn pt_boundary(stack:vec2u,code:u32,entering:bool)->DielectricBoundary {
         return DielectricBoundary(current/material,material/current,true,after);
     }
     if (stack.x&255u)!=code {
-        // A camera can start in a volume. An unmatched back face must not
+        // An unmatched back face deeper in a path must not
         // pop a different medium, e.g. an open pane inside a closed shell.
         return DielectricBoundary(material/current,material/current,false,stack);
     }
@@ -35,4 +41,30 @@ fn pt_dielectric(stack:vec2u,boundary:DielectricBoundary,incident:vec3f,n:vec3f,
     wi=reflect(incident,n);
     if dot(wi,g)<=0. {wi=reflect(incident,g);}
     return DielectricRay(wi,stack,false);
+}
+
+// Parallel to the eight packed IOR entries. An untinted inner medium
+// pushes zero, suspending absorption in its parent until the matching exit.
+struct VolumeLayers {
+    coefficients:array<u32,8>,
+    count:u32,
+}
+fn pt_active_volume(layers:ptr<function,VolumeLayers>)->u32 {
+    if (*layers).count==0u {return 0u;}
+    return (*layers).coefficients[(*layers).count-1u];
+}
+fn pt_cross_volume(layers:ptr<function,VolumeLayers>,before:vec2u,
+                   boundary:DielectricBoundary,transmitted:bool,coefficient:u32) {
+    if !transmitted {return;}
+    if boundary.entering {
+        if (*layers).count<8u {
+            (*layers).coefficients[(*layers).count]=coefficient;
+            (*layers).count+=1u;
+        }
+    } else if any(before!=boundary.after) && (*layers).count>0u {
+        (*layers).count-=1u;
+    }
+}
+fn pt_beer(extinction:vec3f,travel:f32)->vec3f {
+    return exp2(-min(extinction*max(0.,travel),vec3f(126.)));
 }

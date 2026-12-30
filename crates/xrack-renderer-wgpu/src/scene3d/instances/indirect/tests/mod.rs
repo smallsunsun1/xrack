@@ -1449,6 +1449,7 @@ fn triangle_mesh(lit: bool) -> Result<Mesh3D> {
             base_texture: None,
             alpha_mode: MeshAlphaMode::Opaque,
             pbr: lit.then(|| xrack_runtime::scene3d::MeshPbr {
+                scattering: None,
                 workflow: Default::default(),
                 anisotropy: None,
                 fresnel: Default::default(),

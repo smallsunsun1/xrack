@@ -83,6 +83,7 @@ pub(super) struct Surface {
     pub tinted_dielectric: bool,
     pub iridescent: bool,
     pub sheen: bool,
+    pub scattering: bool,
     pub diffuse_transmission: bool,
     pub vertex_colors: bool,
     pub all_white_colors: bool,
@@ -623,6 +624,14 @@ pub(super) struct Pipelines {
 
 type LightingKey = (bool, Option<u8>, super::render_world::Receiver, bool);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct LayerFeatures {
+    iridescence: bool,
+    sheen: bool,
+    scattering: bool,
+    diffuse_transmission: bool,
+}
+
 type VariantKey = (
     (usize, SampleCount),
     usize,
@@ -646,9 +655,7 @@ type VariantKey = (
             bool,
             bool,
             bool,
-            bool,
-            bool,
-            bool,
+            LayerFeatures,
         ),
         bool,
         bool,
@@ -2470,6 +2477,7 @@ impl Pipelines {
                     "ANISOTROPIC_MATERIAL",
                     f64::from(u8::from(surface.anisotropy)),
                 ),
+                ("SCATTERING_MATERIAL", f64::from(surface.scattering)),
                 ("UNLIT_PRIMITIVE", f64::from(surface.unlit_primitive)),
                 (
                     "NON_TRIANGLE_PRIMITIVE",
@@ -2605,6 +2613,7 @@ impl Pipelines {
                     "ANISOTROPIC_MATERIAL",
                     f64::from(u8::from(surface.anisotropy)),
                 ),
+                ("SCATTERING_MATERIAL", f64::from(surface.scattering)),
             ];
             let custom_vertex = custom.filter(|_| hooks.vertex);
             let additional_vertices;
@@ -2815,9 +2824,12 @@ impl Pipelines {
                     surface.reflection_map,
                     surface.height_mapped,
                     surface.tinted_dielectric,
-                    surface.iridescent,
-                    surface.sheen,
-                    surface.diffuse_transmission,
+                    LayerFeatures {
+                        iridescence: surface.iridescent,
+                        sheen: surface.sheen,
+                        scattering: surface.scattering,
+                        diffuse_transmission: surface.diffuse_transmission,
+                    },
                 ),
                 vertex_colors,
                 surface.vertex_masks,
@@ -2918,6 +2930,7 @@ impl Pipelines {
             || surface.tinted_dielectric
             || surface.iridescent
             || surface.sheen
+            || surface.scattering
             || surface.diffuse_transmission
             || !surface.vertex_colors
             || surface.vertex_masks

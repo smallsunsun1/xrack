@@ -1068,6 +1068,12 @@ fn loot_outcomes_check_every_payload_field_before_lowering() {
 
 #[test]
 fn planner_calls_expose_callbacks_and_contact_types() {
+    let tiles =
+        complete_at("component App inherits Window { public function tick() { Native.light-r|");
+    assert!(
+        tiles.iter().any(|item| item["label"] == "light-rows"),
+        "{tiles:?}"
+    );
     let items =
         complete_at("component App inherits Window { public function tick() { Native.circuit-|");
     assert!(
@@ -1075,6 +1081,7 @@ fn planner_calls_expose_callbacks_and_contact_types() {
         "{items:?}"
     );
     for (member, ty) in [
+        ("light-rows", "ShadowWindow"),
         ("zone-contacts", "physicsworld3d"),
         ("impact-valid", "physicscontact3d"),
         ("schedule-clips", "ClipLibrary"),

@@ -4,12 +4,15 @@ struct GaitFrame3D {
     world: physicsworld3d, anchor: point3d, up: vector3d, forward: vector3d, lateral: vector3d,
     stride: float, width: float, lift: float, stance-fraction: float,
     probe-above: float, probe-below: float, sole-offset: float, ground-mask: int, ignore-body: int,
+    sole-length: float, sole-width: float, sole-tolerance: float, max-lock-distance: float,
+    min-ground-dot: float, contact-tolerance: float,
 }
 
 component GaitFoot3D inherits Rectangle {
     in property <GaitFrame3D> gait;
     in property <float> side;
     out property <FootContact3D> contact <- foot.contact;
+    out property <vector3d> heading <- foot.planted-forward;
 
     private property <point3d> target;
     private property <point3d> lift-off;
@@ -23,6 +26,13 @@ component GaitFoot3D inherits Rectangle {
         probe-above <- root.gait.probe-above;
         probe-below <- root.gait.probe-below;
         sole-offset <- root.gait.sole-offset;
+        sole-forward <- root.gait.forward;
+        sole-length <- root.gait.sole-length;
+        sole-width <- root.gait.sole-width;
+        sole-tolerance <- root.gait.sole-tolerance;
+        max-lock-distance <- root.gait.max-lock-distance;
+        min-ground-dot <- root.gait.min-ground-dot;
+        contact-tolerance <- root.gait.contact-tolerance;
         ground-mask <- root.gait.ground-mask;
         ignore-body <- root.gait.ignore-body;
     }
@@ -39,11 +49,8 @@ component GaitFoot3D inherits Rectangle {
     }
 
     private pure function ankle(at: point3d) -> point3d {
-        let hit = foot.surface(at);
-        let normal = hit.normal;
-        let sole = root.gait.sole-offset;
-        hit.body > 0 ? Point3D.new(hit.position.x + normal.x * sole,
-            hit.position.y + normal.y * sole, hit.position.z + normal.z * sole) : at
+        let candidate = foot.placement(at);
+        candidate.position
     }
 
     private pure function swing(phase: float) -> point3d {
@@ -100,12 +107,20 @@ export component BipedGait3D inherits Rectangle {
     in property <float> probe-above: 0.30;
     in property <float> probe-below: 0.44;
     in property <float> sole-offset: 0;
+    in property <float> sole-length: 0;
+    in property <float> sole-width: 0;
+    in property <float> sole-tolerance: 0.02;
+    in property <float> max-lock-distance: 0;
+    in property <float> min-ground-dot: 0.65;
+    in property <float> contact-tolerance: 0.004;
     in property <int> ground-mask: 4294967295;
     in property <int> ignore-body: 0;
 
     out property <float> phase: 0;
     out property <FootContact3D> left <- left-foot.contact;
     out property <FootContact3D> right <- right-foot.contact;
+    out property <vector3d> left-forward <- left-foot.heading;
+    out property <vector3d> right-forward <- right-foot.heading;
 
     private property <bool> initialized: false;
     private property <float> up-length <- root.magnitude(root.up);
@@ -119,6 +134,9 @@ export component BipedGait3D inherits Rectangle {
         width: root.step-width, lift: root.step-lift, stance-fraction: root.stance-fraction,
         probe-above: root.probe-above, probe-below: root.probe-below, sole-offset: root.sole-offset,
         ground-mask: root.ground-mask, ignore-body: root.ignore-body,
+        sole-length: root.sole-length, sole-width: root.sole-width, sole-tolerance: root.sole-tolerance,
+        max-lock-distance: root.max-lock-distance, min-ground-dot: root.min-ground-dot,
+        contact-tolerance: root.contact-tolerance,
     };
     private property <bool> usable <- root.up-length > 0 && Math.is-finite(root.up-length)
         && root.forward-length > 0 && Math.is-finite(root.forward-length)
@@ -198,6 +216,11 @@ export component BipedGait2D inherits Rectangle {
     in property <length> probe-above: 30px;
     in property <length> probe-below: 44px;
     in property <length> sole-offset: 0px;
+    in property <length> sole-length: 0px;
+    in property <length> sole-tolerance: 2px;
+    in property <length> max-lock-distance: 0px;
+    in property <float> min-ground-dot: 0.65;
+    in property <length> contact-tolerance: 0.4px;
     in property <int> ground-mask: 4294967295;
     in property <int> ignore-body: 0;
 
@@ -219,6 +242,11 @@ export component BipedGait2D inherits Rectangle {
         probe-above <- root.probe-above / 100px;
         probe-below <- root.probe-below / 100px;
         sole-offset <- root.sole-offset / 100px;
+        sole-length <- root.sole-length / 100px;
+        sole-tolerance <- root.sole-tolerance / 100px;
+        max-lock-distance <- root.max-lock-distance / 100px;
+        min-ground-dot <- root.min-ground-dot;
+        contact-tolerance <- root.contact-tolerance / 100px;
         ground-mask <- root.ground-mask;
         ignore-body <- root.ignore-body;
     }
@@ -246,6 +274,12 @@ export component CharacterGait3D inherits Rectangle {
     in property <float> step-lift: 0.14;
     in property <float> min-travel: 0.0001;
     in property <float> sole-offset: 0;
+    in property <float> sole-length: 0;
+    in property <float> sole-width: 0;
+    in property <float> sole-tolerance: 0.02;
+    in property <float> max-lock-distance: 0;
+    in property <float> min-ground-dot: 0.65;
+    in property <float> contact-tolerance: 0.004;
     in property <int> ground-mask: 4294967295;
     in property <int> ignore-body: 0;
 
@@ -253,6 +287,8 @@ export component CharacterGait3D inherits Rectangle {
     out property <bool> walking: false;
     out property <FootContact3D> left <- gait.left;
     out property <FootContact3D> right <- gait.right;
+    out property <vector3d> left-forward <- gait.left-forward;
+    out property <vector3d> right-forward <- gait.right-forward;
 
     private property <point3d> previous;
     private property <bool> grounded-before: false;
@@ -269,6 +305,12 @@ export component CharacterGait3D inherits Rectangle {
         step-width <- root.step-width;
         step-lift <- root.step-lift;
         sole-offset <- root.sole-offset;
+        sole-length <- root.sole-length;
+        sole-width <- root.sole-width;
+        sole-tolerance <- root.sole-tolerance;
+        max-lock-distance <- root.max-lock-distance;
+        min-ground-dot <- root.min-ground-dot;
+        contact-tolerance <- root.contact-tolerance;
         ground-mask <- root.ground-mask;
         ignore-body <- root.ignore-body;
     }
@@ -314,6 +356,11 @@ export component CharacterGait2D inherits Rectangle {
     in property <length> step-lift: 14px;
     in property <length> min-travel: 0.01px;
     in property <length> sole-offset: 0px;
+    in property <length> sole-length: 0px;
+    in property <length> sole-tolerance: 2px;
+    in property <length> max-lock-distance: 0px;
+    in property <float> min-ground-dot: 0.65;
+    in property <length> contact-tolerance: 0.4px;
     in property <int> ground-mask: 4294967295;
     in property <int> ignore-body: 0;
 
@@ -335,6 +382,11 @@ export component CharacterGait2D inherits Rectangle {
         step-lift <- root.step-lift / 100px;
         min-travel <- root.min-travel / 100px;
         sole-offset <- root.sole-offset / 100px;
+        sole-length <- root.sole-length / 100px;
+        sole-tolerance <- root.sole-tolerance / 100px;
+        max-lock-distance <- root.max-lock-distance / 100px;
+        min-ground-dot <- root.min-ground-dot;
+        contact-tolerance <- root.contact-tolerance / 100px;
         ground-mask <- root.ground-mask;
         ignore-body <- root.ignore-body;
     }

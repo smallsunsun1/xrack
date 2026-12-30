@@ -360,6 +360,7 @@ impl<'a> Materials<'a> {
                 coat.material
             });
             Some(MeshPbr {
+                scattering: None,
                 anisotropy: self.anisotropy(&material, &mut uv_sets)?.map(Box::new),
                 fresnel: Default::default(),
                 workflow,
