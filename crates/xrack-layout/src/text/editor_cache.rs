@@ -2,6 +2,7 @@
 //! geometry live in different spaces. Newlines can shift the entire suffix
 //! without changing a single glyph there.
 use super::table_grid::TableGrid;
+use super::visual_text::SavedLine;
 use crate::{InlineLineMetrics, ListLayout, Rect, TextAreaLayout, VisualTextLine};
 use std::{ops::Range, sync::Arc};
 use xrack_runtime::{StyledText, TextWrap};
@@ -22,6 +23,38 @@ pub struct EditorShapeCache {
     floats: Option<Box<super::float_layout::Reuse>>,
 }
 
+/// For unindented paragraphs every decision in a wrap compares one
+/// measured advance against the same available width. The intersection
+/// of those decisions is exact, including at a fractional-pixel boundary.
+struct WrapRecord {
+    widths: Range<f32>,
+    // Byte positions of soft breaks, relative to this paragraph.
+    ends: [u32; 5],
+}
+
+impl WrapRecord {
+    fn capture(widths: Range<f32>, bytes: &Range<usize>, lines: &[Range<usize>]) -> Option<Self> {
+        let (_, soft) = lines.split_last()?;
+        let mut ends = [0; 5];
+        if soft.len() > ends.len() {
+            return None;
+        }
+        for (slot, line) in ends.iter_mut().zip(soft) {
+            *slot = u32::try_from(line.end - bytes.start).ok()?;
+        }
+        Some(Self { widths, ends })
+    }
+    fn append(&self, bytes: Range<usize>, lines: &mut Vec<Range<usize>>) {
+        let mut start = bytes.start;
+        for &end in self.ends.iter().take_while(|&&e| e != 0) {
+            let next = bytes.start + end as usize;
+            lines.push(start..next);
+            start = next;
+        }
+        lines.push(start..bytes.end);
+    }
+}
+
 struct Part {
     bytes: Range<usize>,
     width: f32,
@@ -30,7 +63,8 @@ struct Part {
     measures: Vec<((usize, usize), f32)>,
     // When a resize crosses a wrap point, going back should not shape
     // the entire paragraph again. These ranges are relative to bytes.start.
-    alternates: Vec<(Range<usize>, VisualTextLine)>,
+    alternates: Vec<(Range<usize>, SavedLine)>,
+    wraps: Vec<WrapRecord>,
 }
 
 pub(super) fn same_contents(
@@ -149,12 +183,13 @@ impl EditorShapeCache {
             } else {
                 suffix.filter(|&i| i != index && self.parts.get(i).is_some_and(matches))
             };
-            let (mut measures, mut alternates) = prior
+            let (mut measures, mut alternates, mut wraps) = prior
                 .map(|i| {
                     let part = &mut self.parts[i];
                     (
                         std::mem::take(&mut part.measures),
                         std::mem::take(&mut part.alternates),
+                        std::mem::take(&mut part.wraps),
                     )
                 })
                 .unwrap_or_default();
@@ -171,7 +206,15 @@ impl EditorShapeCache {
                     bytes.start + (line.start - p.bytes.start)
                         ..bytes.start + (line.end - p.bytes.start)
                 }));
+            } else if let Some(at) = wraps
+                .iter()
+                .position(|p| width > 0. && p.widths.contains(&width))
+            {
+                let chosen = wraps.remove(at);
+                chosen.append(bytes.clone(), &mut lines);
+                wraps.push(chosen);
             } else {
+                let mut widths = 0.0f32..f32::INFINITY;
                 TextAreaLayout::wrap_hard_line(
                     document.text(),
                     bytes.clone(),
@@ -179,7 +222,7 @@ impl EditorShapeCache {
                     wrap,
                     |r| {
                         let key = (r.start - bytes.start, r.end - bytes.start);
-                        match measures.binary_search_by_key(&key, |&(key, _)| key) {
+                        let result = match measures.binary_search_by_key(&key, |&(key, _)| key) {
                             Ok(i) => measures[i].1,
                             Err(i) => {
                                 let value = measure(r);
@@ -189,14 +232,46 @@ impl EditorShapeCache {
                                 }
                                 value
                             }
+                        };
+                        if !result.is_finite() {
+                            widths.end = 0.;
+                        } else if result <= width {
+                            widths.start = widths.start.max(result);
+                        } else {
+                            widths.end = widths.end.min(result);
                         }
+                        result
                     },
                     |_| 0,
                     true,
                     Some(document),
                     &mut lines,
                 );
+                if width > 0.
+                    && widths.contains(&width)
+                    && lines.len() - start > 1
+                    && retained >= std::mem::size_of::<WrapRecord>()
+                    && (document.paragraphs().is_empty() || {
+                        let style = document.paragraph_style_at(bytes.start);
+                        style.quote_depth == 0
+                            && style.first_line_indent.pixels() == 0.
+                            && style.margin_left.pixels() == 0.
+                            && style.margin_right.pixels() == 0.
+                    })
+                    && let Some(proof) = WrapRecord::capture(widths, &bytes, &lines[start..])
+                {
+                    if wraps.len() >= 8 {
+                        wraps.remove(0);
+                    }
+                    wraps.push(proof);
+                }
             }
+            let size = std::mem::size_of::<WrapRecord>();
+            if wraps.len() > retained / size {
+                wraps.truncate(retained / size);
+                wraps.shrink_to_fit();
+            }
+            retained -= wraps.len() * size;
             for line in &lines[start..] {
                 let cached = previous.and_then(|p| {
                     let from = p.bytes.start + (line.start - bytes.start);
@@ -225,7 +300,12 @@ impl EditorShapeCache {
                     .map(|i| self.visual[i].clone())
                     .or_else(|| {
                         let i = alternates.iter().position(|(r, _)| *r == relative)?;
-                        Some(alternates.swap_remove(i).1)
+                        Some(
+                            alternates
+                                .swap_remove(i)
+                                .1
+                                .restore(&document.text()[line.clone()]),
+                        )
                     })
                     .unwrap_or_else(|| shape(line.clone()));
                 widest = widest.max(shaped.width());
@@ -239,11 +319,15 @@ impl EditorShapeCache {
                         self.lines[i].start - p.bytes.start..self.lines[i].end - p.bytes.start;
                     if !lines[start..].iter().any(|r| {
                         r.start - bytes.start == relative.start && r.len() == relative.len()
-                    }) {
-                        if alternates.len() >= 6 {
+                    }) && let Some(saved) = SavedLine::from_line(
+                        &self.visual[i],
+                        &self.document.text()[self.lines[i].clone()],
+                        retained,
+                    ) {
+                        if alternates.len() >= 10 {
                             alternates.remove(0);
                         }
-                        alternates.push((relative, self.visual[i].clone()));
+                        alternates.push((relative, saved));
                     }
                 }
             }
@@ -257,6 +341,7 @@ impl EditorShapeCache {
             });
             parts.push(Part {
                 alternates,
+                wraps,
                 bytes,
                 width,
                 gutter,
@@ -503,6 +588,77 @@ mod tests {
             checked(&mut cache, &next, 155., TextWrap::WordWrap);
             checked(&mut cache, &next, 43., TextWrap::WordWrap);
             checked(&mut cache, &doc, 155., TextWrap::WordWrap);
+        }
+    }
+
+    #[test]
+    fn wrap_intervals_preserve_exact_decisions_at_fractional_boundaries_and_after_edits() {
+        let plain = StyledText::from_html("<p style='margin:0'>alpha beta gamma delta epsilon</p><p style='margin-left:5px;text-indent:3px'>A B C D E F</p><p>👩‍💻北方 ABC مرحبا</p>").unwrap();
+        let changed = plain.with_typed_text(0..0, "e\u{301}xx", None).unwrap();
+        for mode in [TextWrap::WordWrap, TextWrap::CharWrap] {
+            let mut cache = EditorShapeCache::default();
+            for doc in [&plain, &changed, &plain] {
+                for width in [
+                    45., 100., 45.00001, 50., 49.999996, 0., 121., 76., 90., 99., 120., 65., 75.,
+                    150., 12., 50., 72., 44.999996, 50.,
+                ] {
+                    checked(&mut cache, doc, width, mode);
+                }
+                assert!(cache.parts.iter().any(|part| !part.wraps.is_empty()));
+                assert!(cache.parts[1].wraps.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_resize_restores_deferred_lines_at_new_document_offsets() {
+        let doc = StyledText::from_html(
+            &"<p style='margin:0'><b>North</b> station 017 船 🚤 further upstream</p>".repeat(40),
+        )
+        .unwrap();
+        let mut cache = EditorShapeCache::default();
+        let cold =
+            |d: &StyledText, width: f32, cache: &mut EditorShapeCache, calls: &Cell<usize>| {
+                cache.layout(
+                    d,
+                    Rect::new(0., 0., width, 160.),
+                    14.,
+                    TextWrap::WordWrap,
+                    &ListLayout::default(),
+                    |r| d.text()[r].chars().count() as f32 * 5.,
+                    |r| {
+                        calls.set(calls.get() + 1);
+                        let s = &d.text()[r];
+                        VisualTextLine::deferred(s, s.char_indices().map(|(b, _)| (b, 5.)))
+                    },
+                    |_| InlineLineMetrics {
+                        above: 10.,
+                        below: 4.,
+                    },
+                )
+            };
+        let changed = doc.with_typed_text(0..0, "A", None).unwrap();
+        let calls = Cell::new(0);
+        cold(&doc, 102., &mut cache, &calls);
+        cold(&doc, 208., &mut cache, &calls);
+        calls.set(0);
+        let warm = cold(&changed, 103., &mut cache, &calls);
+        assert!(calls.get() < 6, "{} shapes", calls.get());
+        let fresh = cold(&changed, 103., &mut EditorShapeCache::default(), &calls);
+        assert!(warm == fresh);
+        for (i, r) in warm.lines.iter().enumerate() {
+            let offset = crate::TextPosition {
+                offset: r.end,
+                trailing: true,
+            };
+            assert_eq!(
+                warm.caret_point(changed.text(), offset, |_| 0.),
+                fresh.caret_point(changed.text(), offset, |_| 0.)
+            );
+            assert_eq!(
+                warm.visual_line(i).unwrap().graphemes(),
+                fresh.visual_line(i).unwrap().graphemes()
+            );
         }
     }
 

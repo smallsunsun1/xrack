@@ -72,6 +72,61 @@ impl PartialEq for VisualTextLine {
     }
 }
 
+/// A wrap that is no longer on screen needs only its shaped advances.
+/// The owning paragraph has already retained the source text. Rebuild
+/// caret and bidi geometry only if this break becomes active again.
+pub(super) enum SavedLine {
+    Complete(VisualTextLine),
+    Advances(Box<[(u32, f32)]>),
+}
+
+impl SavedLine {
+    pub fn from_line(line: &VisualTextLine, text: &str, budget: usize) -> Option<Self> {
+        let room = budget.checked_sub(std::mem::size_of::<Self>())?;
+        if let VisualLineStorage::Deferred(d) = &line.0
+            && d.text.as_ref() == text
+            && u32::try_from(d.text.len()).is_ok()
+        {
+            let size = d
+                .glyphs
+                .len()
+                .checked_mul(std::mem::size_of::<(u32, f32)>())?;
+            if size > room {
+                return None;
+            }
+            let advances = d
+                .glyphs
+                .iter()
+                .filter(|(offset, value)| *offset < d.text.len() && value.is_finite())
+                .map(|&(offset, value)| (offset as u32, value))
+                .collect();
+            Some(Self::Advances(advances))
+        } else {
+            (line.allocated_bytes() <= room).then(|| Self::Complete(line.clone()))
+        }
+    }
+
+    pub fn allocated_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + match self {
+                Self::Complete(line) => line.allocated_bytes(),
+                Self::Advances(glyphs) => std::mem::size_of_val(glyphs.as_ref()),
+            }
+    }
+
+    pub fn restore(self, text: &str) -> VisualTextLine {
+        match self {
+            Self::Complete(line) => line,
+            Self::Advances(glyphs) => VisualTextLine::deferred(
+                text,
+                glyphs
+                    .iter()
+                    .map(|&(offset, value)| (offset as usize, value)),
+            ),
+        }
+    }
+}
+
 impl VisualTextLine {
     /// Reorder the measured graphemes for an authored paragraph direction.
     /// Preserve each shaped cluster's advance and all committed byte indices.
@@ -529,6 +584,34 @@ impl VisualTextLine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn inactive_advances_rebuild_exact_carets_without_retaining_a_geometry_table() {
+        let text = "e\u{301}𐐨 👩‍💻 مرحبا";
+        let mut glyphs = text
+            .char_indices()
+            .map(|(byte, _)| (byte, 3.125))
+            .collect::<Vec<_>>();
+        glyphs.extend([(0, 2.), (usize::MAX, 180.), (0, f32::NAN)]);
+        let active = VisualTextLine::deferred(text, glyphs);
+        let bytes = active.allocated_bytes();
+        let mut position = active.hit(10.);
+        assert!(SavedLine::from_line(&active, text, 1).is_none());
+        let unmodified = SavedLine::from_line(&active, "unrelated", usize::MAX).unwrap();
+        assert_eq!(unmodified.restore("other"), active);
+        let retained = SavedLine::from_line(&active, text, bytes).unwrap();
+        assert!(retained.allocated_bytes() < bytes);
+        let restored = retained.restore(text);
+        assert_eq!(restored.width(), active.width());
+        assert_eq!(restored.graphemes(), active.graphemes());
+        assert_eq!(restored.hit(10.), position);
+        position.trailing = !position.trailing;
+        assert_eq!(restored.caret_x(position), active.caret_x(position));
+        assert_eq!(
+            restored.selection_spans(0..text.len()),
+            active.selection_spans(0..text.len())
+        );
+    }
 
     #[test]
     fn deferred_visual_line_resolves_on_first_selection_query() {

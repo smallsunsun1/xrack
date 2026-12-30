@@ -193,6 +193,10 @@ pub struct TextAreaLayout {
 }
 
 pub(crate) fn grapheme_boundaries(text: &str) -> Vec<usize> {
+    // CRLF is the only possible multi-byte ASCII grapheme.
+    if text.is_ascii() && !text.as_bytes().contains(&b'\r') {
+        return (0..=text.len()).collect();
+    }
     text.grapheme_indices(true)
         .map(|(byte, _)| byte)
         .chain(std::iter::once(text.len()))
@@ -691,9 +695,16 @@ impl TextAreaLayout {
                         return x;
                     }
                     let value = &text[line.clone()];
+                    let alignment = alignment.at_paragraph(document, line.start);
+                    let natural = alignment.needs_natural_direction();
                     let (width, rtl) = self.visual_line(index).map_or_else(
-                        || (advance(value), get_base_direction(value) == Direction::Rtl),
-                        |line| (line.width(), line.is_rtl()),
+                        || {
+                            (
+                                advance(value),
+                                natural && get_base_direction(value) == Direction::Rtl,
+                            )
+                        },
+                        |line| (line.width(), natural && line.is_rtl()),
                     );
                     let mut inset = self
                         .insets
@@ -712,14 +723,12 @@ impl TextAreaLayout {
                             + cell.padding[3]
                             + inset.left
                             + self.lists.leading(line.start)
-                            + alignment
-                                .at_paragraph(document, line.start)
-                                .offset(free, rtl);
+                            + alignment.offset(free, rtl);
                     }
                     let gutter = self.lists.gutter(line.start);
                     self.lists.leading(line.start)
                         + inset.left
-                        + alignment.at_paragraph(document, line.start).offset(
+                        + alignment.offset(
                             (self.area.width - width - 1.0 - gutter - inset.total()).max(0.0),
                             rtl,
                         )

@@ -59,6 +59,15 @@ impl TextAlignment {
     pub(crate) fn is_justified(self) -> bool {
         self.mode == TextHorizontalAlignment::Justify
     }
+    pub(crate) fn needs_natural_direction(self) -> bool {
+        self.direction.is_none()
+            && matches!(
+                self.mode,
+                TextHorizontalAlignment::Start
+                    | TextHorizontalAlignment::End
+                    | TextHorizontalAlignment::Justify
+            )
+    }
     pub(crate) fn has_offset(self) -> bool {
         self.mode != TextHorizontalAlignment::Left
     }
