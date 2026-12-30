@@ -165,8 +165,6 @@ def qt_run() -> None:
             submitted = time.perf_counter_ns()
             rhi.finish()
             done = time.perf_counter_ns()
-            if op == "prime" and tick == n - 1:
-                barrier(folder, "ready")
             if op == "load":
                 text = view.plain()
                 (folder / "text.txt").write_text(text, encoding="utf8", newline="")
@@ -179,18 +177,18 @@ def qt_run() -> None:
                 barrier(folder, "loaded")
             if op != "prime":
                 frames.append(
-                    dict(
-                        op=op,
-                        tick=tick,
-                        warm=tick < warm and op != "load",
-                        change=(changed - t0) / 1e6,
-                        prepare=(ready - changed) / 1e6,
-                        submit=(submitted - ready) / 1e6,
-                        wait=(done - submitted) / 1e6,
-                        total=(done - t0) / 1e6,
-                    )
+                    {
+                        "op": op,
+                        "tick": tick,
+                        "warm": tick < warm and op != "load",
+                        "change": (changed - t0) / 1e6,
+                        "prepare": (ready - changed) / 1e6,
+                        "submit": (submitted - ready) / 1e6,
+                        "wait": (done - submitted) / 1e6,
+                        "total": (done - t0) / 1e6,
+                    }
                 )
-            if op != "prime" and tick + 1 == n:
+            if tick + 1 == n:
                 rb = QRhiReadbackResult()
                 ctl.beginFrame()
                 update = rhi.nextResourceUpdateBatch()
@@ -201,14 +199,16 @@ def qt_run() -> None:
                 image = QImage(rb.data, *SIZE, QImage.Format.Format_RGBA8888)
                 if not image.save(str(folder / (op + ".png"))):
                     raise RuntimeError("Qt texture readback failed")
-    result = dict(
-        engine="Qt Quick " + qVersion(),
-        gpu=bytes(driver.deviceName).decode(),
-        api=rhi.backend().name,
-        geometry=geometry,
-        frames=frames,
-        textEnd=view.plain(),
-    )
+                if op in ("prime", "edit", "scroll"):
+                    barrier(folder, "ready" if op == "prime" else op)
+    result = {
+        "engine": "Qt Quick " + qVersion(),
+        "gpu": bytes(driver.deviceName).decode(),
+        "api": rhi.backend().name,
+        "geometry": geometry,
+        "frames": frames,
+        "textEnd": view.plain(),
+    }
     (folder / "result.json").write_text(
         json.dumps(result, ensure_ascii=False), encoding="utf8"
     )
@@ -225,11 +225,11 @@ def qt_run() -> None:
 
 def stats(values: list[float]) -> dict[str, float]:
     samples = sorted(values)
-    return dict(
-        p50=statistics.median(samples),
-        p95=samples[math.ceil(len(samples) * 0.95) - 1],
-        worst=samples[-1],
-    )
+    return {
+        "p50": statistics.median(samples),
+        "p95": samples[math.ceil(len(samples) * 0.95) - 1],
+        "worst": samples[-1],
+    }
 
 
 def measure(
@@ -273,7 +273,7 @@ def measure(
         proc = psutil.Process(child.pid)
         memory: dict[str, int] = {}
         try:
-            for phase in ("ready", "loaded", "complete"):
+            for phase in ("ready", "loaded", "edit", "scroll", "complete"):
                 until = time.monotonic() + 600
                 while not (folder / phase).exists():
                     if child.poll() is not None or time.monotonic() > until:

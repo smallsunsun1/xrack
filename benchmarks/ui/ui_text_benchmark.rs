@@ -235,6 +235,14 @@ fn rich_editor_frames() -> Result<(), Box<dyn std::error::Error>> {
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
+    let stride = (target.width() * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+        * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let readback = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Rich editor verification"),
+        size: u64::from(stride) * u64::from(target.height()),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
     let mut input = Interaction::default();
     let mut body = Node::new("TextArea", Some("body"));
     for (name, size) in [
@@ -311,16 +319,13 @@ fn rich_editor_frames() -> Result<(), Box<dyn std::error::Error>> {
                 })
                 .into_parts();
             let ready = Instant::now();
-            renderer.draw_with_layout(&shown, &layout, &target, 1., &input)?;
+            let fence = renderer.submit_with_layout(&shown, &layout, &target, 1., &input)?;
             let submitted = Instant::now();
             renderer.device.poll(wgpu::PollType::Wait {
-                submission_index: None,
+                submission_index: fence.clone(),
                 timeout: Some(Duration::from_secs(30)),
             })?;
             let done = Instant::now();
-            if operation == "prime" && tick == n - 1 {
-                rich_barrier(&dir, "ready")?;
-            }
             if operation == "load" {
                 let part = &layout.children[0];
                 let (area, _) =
@@ -338,15 +343,55 @@ fn rich_editor_frames() -> Result<(), Box<dyn std::error::Error>> {
                     "op":operation,"tick":tick,"warm":tick<warm && operation!="load",
                     "change":milliseconds(changed-t0),"prepare":milliseconds(ready-changed),
                     "submit":milliseconds(submitted-ready),"wait":milliseconds(done-submitted),
-                    "total":milliseconds(done-t0)
+                    "total":milliseconds(done-t0),"submitted":fence.is_some()
                 }));
             }
-            if operation == "load"
-                || (tick + 1 == n && matches!(operation, "edit" | "scroll" | "width"))
-            {
-                renderer
-                    .snapshot_prepared(&shown, layout.as_ref().clone(), 800, 480, 1., &input)?
-                    .save_png(dir.join(format!("{operation}.png")))?;
+            if tick + 1 == n {
+                // Read the timed texture itself. Repainting to take a snapshot
+                // would prime the next phase with a different output target.
+                let mut encoder = renderer.device.create_command_encoder(&Default::default());
+                encoder.copy_texture_to_buffer(
+                    target.as_image_copy(),
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &readback,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(stride),
+                            rows_per_image: Some(target.height()),
+                        },
+                    },
+                    target.size(),
+                );
+                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                encoder.map_buffer_on_submit(&readback, wgpu::MapMode::Read, .., move |status| {
+                    let _ = tx.send(status);
+                });
+                let index = renderer.queue.submit([encoder.finish()]);
+                renderer.device.poll(wgpu::PollType::Wait {
+                    submission_index: Some(index),
+                    timeout: Some(Duration::from_secs(30)),
+                })?;
+                rx.recv_timeout(Duration::from_secs(3))??;
+                let rgba = readback
+                    .slice(..)
+                    .get_mapped_range()?
+                    .chunks_exact(stride as usize)
+                    .flat_map(|row| row[..(target.width() * 4) as usize].iter().copied())
+                    .collect();
+                readback.unmap();
+                xrack_renderer_wgpu::Snapshot {
+                    width: target.width(),
+                    height: target.height(),
+                    rgba,
+                    layout: layout.as_ref().clone(),
+                }
+                .save_png(dir.join(format!("{operation}.png")))?;
+                if operation == "prime" {
+                    rich_barrier(&dir, "ready")?;
+                }
+                if operation == "edit" || operation == "scroll" {
+                    rich_barrier(&dir, operation)?;
+                }
             }
         }
     }
@@ -371,5 +416,72 @@ fn rich_barrier(dir: &std::path::Path, phase: &str) -> Result<(), Box<dyn std::e
         }
         std::thread::sleep(Duration::from_millis(2));
     }
+    Ok(())
+}
+
+/// Read the offscreen peer's real clipboard flavors. This runs in the
+/// benchmark binary so the peer SDK stays out of framework tests.
+#[test]
+fn rich_editor_exchange() -> Result<(), Box<dyn std::error::Error>> {
+    use xrack_runtime::{ImageAsset, LoadedImage, StyledText};
+    let Some(path) = env::var_os("XRACK_RICH_EXCHANGE") else {
+        return Ok(());
+    };
+    let dir = PathBuf::from(path);
+    let cases: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(dir.join("peer.json"))?)?;
+    let image = ImageAsset::Loaded(
+        LoadedImage::from_rgba8([1, 1], vec![14, 119, 109, 255]).ok_or("invalid pixel")?,
+    );
+    let pixel = fs::read_to_string(dir.join("pixel.txt"))?;
+    let approved = std::collections::HashMap::from([
+        ("landscape.png".to_owned(), image.clone()),
+        (format!("data:image/png;base64,{pixel}"), image),
+    ]);
+    let export = |doc: &StyledText| {
+        let payloads = doc
+            .inline_images()
+            .iter()
+            .map(|i| (i.start, pixel.clone()))
+            .collect::<Vec<_>>();
+        doc.html_fragment_with_png(0..doc.text().len(), &payloads)
+    };
+    let resolve = |name: &str| {
+        approved
+            .get(name)
+            .cloned()
+            .ok_or_else(|| "unknown image".to_owned())
+    };
+    let describe = |doc: &StyledText| {
+        serde_json::json!({
+            "text":doc.text(),"html":export(doc),"paragraphs":doc.paragraphs().len(),
+            "tables":doc.tables().map(<[_]>::len).collect::<Vec<_>>(),
+            "images":doc.inline_images().len(),
+            "links":doc.links().iter().map(|l|l.href.as_ref()).collect::<Vec<_>>(),
+            "marks":doc.runs().iter().map(|r|serde_json::json!({"s":r.start,"e":r.end,"bold":r.style.bold,"italic":r.style.italic,"underline":r.style.underline})).collect::<Vec<_>>(),
+        })
+    };
+    let mut results = Vec::new();
+    for case in cases {
+        let get = |key: &str| case[key].as_str().ok_or("missing exchange field");
+        let markup = get("markup")?;
+        let source = if get("kind")? == "md" {
+            StyledText::from_markdown_with_inline_images(markup, resolve)
+        } else {
+            StyledText::from_html_with_inline_images(markup, resolve)
+        };
+        let pasted = StyledText::from_clipboard_html_with_inline_images(
+            get("plain")?,
+            get("clipboard")?,
+            &approved,
+        );
+        let own = source.as_ref().ok().and_then(|value| {
+            StyledText::from_html_with_inline_images(&export(value)?, resolve)
+                .ok()
+                .map(|doc| *value == doc)
+        });
+        results.push(serde_json::json!({"id":get("id")?,"source":source.as_ref().ok().map(&describe),
+            "error":source.err().map(|e|e.to_string()),"paste":pasted.as_ref().map(&describe),"exact":own}));
+    }
+    fs::write(dir.join("exchange.json"), serde_json::to_vec(&results)?)?;
     Ok(())
 }
