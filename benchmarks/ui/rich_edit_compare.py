@@ -7,6 +7,7 @@ Only this driver needs the peer SDK. Timed work ends with a GPU fence.
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import math
@@ -14,7 +15,9 @@ import os
 import statistics
 import subprocess
 import sys
+import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -376,6 +379,25 @@ def measure(
     return result
 
 
+def sample_host(path: Path, stop: threading.Event) -> None:
+    """Log machine-wide counters separately from the per-process frame timers."""
+    import psutil
+
+    with path.open("x", encoding="utf-8", newline="") as log:
+        writer = csv.writer(log)
+        writer.writerow(["unix_ns", "cpu_percent", "available_bytes"])
+        psutil.cpu_percent()
+        while not stop.wait(0.5):
+            writer.writerow(
+                [
+                    time.time_ns(),
+                    psutil.cpu_percent(),
+                    psutil.virtual_memory().available,
+                ]
+            )
+            log.flush()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--xrack", required=True, type=Path)
@@ -402,22 +424,41 @@ def main() -> None:
     args = parser.parse_args()
     if min(args.frames, args.runs) <= 0 or min(args.first_run, args.warmup) < 0:
         parser.error("Use positive counts and nonnegative warm-up and rotation.")
-    engines = {"qt": None, "xrack": args.xrack.resolve(strict=True)}
+    engines: dict[str, Path | None] = {
+        "qt": None,
+        "xrack": args.xrack.resolve(strict=True),
+    }
     if args.before:
         engines["before"] = args.before.resolve(strict=True)
-    digests = {}
+    digests: dict[str, str] = {}
     for name, binary in engines.items():
         if binary:
             with binary.open("rb") as stream:
                 digests[name] = hashlib.file_digest(stream, "sha256").hexdigest()
     if len(set(digests.values())) != len(digests):
         parser.error("The old and new executable have identical contents.")
-    device = None
-    all_results: list[dict[str, Any]] = []
-    args.output.mkdir(parents=True, exist_ok=True)
     workloads = args.cases + args.current_only
     if len(workloads) != len(set(workloads)):
         parser.error("Each workload must appear only once")
+    args.output.mkdir(parents=True, exist_ok=True)
+    stop = threading.Event()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        sampler = pool.submit(sample_host, args.output / "host.csv", stop)
+        try:
+            compare(args, engines, digests, workloads)
+        finally:
+            stop.set()
+            sampler.result()
+
+
+def compare(
+    args: argparse.Namespace,
+    engines: dict[str, Path | None],
+    digests: dict[str, str],
+    workloads: list[str],
+) -> None:
+    device = None
+    all_results: list[dict[str, Any]] = []
     for case in workloads:
         kind, amount = case.split(":")
         if (
