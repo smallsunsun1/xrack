@@ -270,8 +270,7 @@ fn vs_solid_instances(@builtin(vertex_index) i:u32, @location(0) pixels:vec4f,
 fn fs_solid_instances(in:AtlasVertex) -> @location(0) vec4f {
     let dist=min(in.pos.xy-in.source.xy,in.source.zw-in.pos.xy);
     let coverage=clamp(0.5+min(dist.x,dist.y)*in.clip.w,0.,1.);
-    let a=floor(coverage*255.+0.5)/255.;
-    return vec4f(in.clip.rgb*a,a);
+    return round(vec4f(in.clip.rgb, 1.) * coverage * 255.) / 255.;
 }
 
 @vertex

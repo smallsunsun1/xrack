@@ -294,11 +294,18 @@ impl WindowOpacityAtlas {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AlphaTile {
+    Panel,
+    Capsule,
+}
+
 pub(crate) enum WindowLayerSource {
     Texture(Rc<CachedLayerImage>),
     TintedAlpha {
         image: Rc<CachedLayerImage>,
         tint: u32,
+        tile: AlphaTile,
     },
     Solid(Color),
     CoveredSolid {
@@ -383,12 +390,14 @@ impl WindowLayer {
         quad: xrack_painter::Quad,
         image: Rc<CachedLayerImage>,
         color: Color,
+        tile: AlphaTile,
     ) -> Self {
         let [r, g, b] = [color.r, color.g, color.b].map(|channel| (channel * 255.0).round() as u32);
         Self {
             owner: None,
             source: WindowLayerSource::TintedAlpha {
                 image,
+                tile,
                 tint: (r << 16) | (g << 8) | b,
             },
             bounds: Rect::new(quad.x0, quad.y0, quad.x1 - quad.x0, quad.y1 - quad.y0),

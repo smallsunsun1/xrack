@@ -1,7 +1,7 @@
 use crate::{
     Rect, Renderer, color,
     image::Images,
-    retained_layers::{CachedLayerImage, WindowLayer, WindowLayerSource},
+    retained_layers::{AlphaTile, CachedLayerImage, WindowLayer, WindowLayerSource},
     scroll_images::{ImageMotion, MAX_SCROLL_BATCHES, WindowImageBatch},
 };
 use std::{collections::HashMap, rc::Rc};
@@ -110,9 +110,8 @@ fn rgb_tint(tint: u32) -> vec3f {
 @fragment fn covered_fragment(input: CoveredVertex) -> @location(0) vec4f {
     let axis_distance = min(input.position.xy - input.edges.xy, input.edges.zw - input.position.xy);
     let coverage = clamp(0.5 + min(axis_distance.x, axis_distance.y) * input.scale, 0.0, 1.0);
-    // Match the original palette's RGBA8 coverage before premultiplied blending.
-    let alpha = floor(255.0 * coverage + 0.5) / 255.0;
-    return vec4f(rgb_tint(input.tint) * alpha, alpha);
+    // Match the palette by rounding the covered premultiplied texel.
+    return round(vec4f(rgb_tint(input.tint), 1.0) * coverage * 255.0) / 255.0;
 }
 
 @fragment fn fragment(input: Vertex) -> @location(0) vec4f {
@@ -224,8 +223,12 @@ fn rectangular_coverage(input: Vertex) -> f32 {
 
 fn tint_alpha(input: Vertex) -> vec4f {
     let rgb = rgb_tint(u32(input.paint_parameter));
-    let coverage = textureSampleLevel(layer_texture, layer_sampler, input.uv, 0.0).a;
-    return vec4f(rgb * coverage, coverage);
+    let mask = textureSampleLevel(layer_texture, layer_sampler, input.uv, 0.0).a;
+    // An opaque panel uses the same eight-bit coverage as its rounded
+    // edges. A capsule contains both coverage and source opacity, so it
+    // keeps their product at full precision through the enclosing clip.
+    let alpha = select(mask, round(mask * 255.0) / 255.0, (input.clip_flags & 8u) != 0u);
+    return vec4f(rgb * alpha, alpha);
 }
 
 @fragment fn alpha_fragment(input: Vertex) -> @location(0) vec4f {
@@ -1005,7 +1008,10 @@ impl Renderer {
             let (attributes, paint_parameter, flags) = match &layer.source {
                 WindowLayerSource::Texture(_) => (layer.uv, layer.opacity, flags),
                 // RGB8 fits exactly in one f32 and stays flat across the quad.
-                WindowLayerSource::TintedAlpha { tint, .. } => (layer.uv, *tint as f32, flags),
+                WindowLayerSource::TintedAlpha { tint, tile, .. } => {
+                    let panel = u32::from(*tile == AlphaTile::Panel) << 3;
+                    (layer.uv, *tint as f32, flags | panel)
+                }
                 WindowLayerSource::Solid(color) => {
                     ([color.r, color.g, color.b, color.a], 0.0, flags)
                 }

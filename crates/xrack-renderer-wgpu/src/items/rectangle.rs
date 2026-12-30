@@ -1,7 +1,7 @@
 use crate::{
     Canvas, Color, LayoutNode, Node, Paint, Path, Rect, Renderer, WGPURenderer, append_rect,
     border_path, canvas_transform, color,
-    retained_layers::{CachedLayerImage, WindowLayer, device_bounds, logical_bounds},
+    retained_layers::{AlphaTile, CachedLayerImage, WindowLayer, device_bounds, logical_bounds},
     transform::has_pixel_aligned_scale,
 };
 use std::{
@@ -1074,6 +1074,7 @@ impl RectangleBatches {
                 },
                 image.clone(),
                 panel.tint,
+                AlphaTile::Panel,
             )
         }))
     }
@@ -1150,15 +1151,17 @@ impl RectangleBatches {
         );
         let left_quad = cap(bounds.x)?;
         let right_quad = cap(bounds.x + bounds.width - template_width)?;
-        let mut left_cap = WindowLayer::tinted_alpha(left_quad, texture.clone(), tint);
+        let mut left_cap =
+            WindowLayer::tinted_alpha(left_quad, texture.clone(), tint, AlphaTile::Capsule);
         left_cap.crop(left_clip);
-        let mut right_cap = WindowLayer::tinted_alpha(right_quad, texture.clone(), tint);
+        let mut right_cap =
+            WindowLayer::tinted_alpha(right_quad, texture.clone(), tint, AlphaTile::Capsule);
         right_cap.crop(right_clip);
 
         // Sample the first complete column of the template's straight body.
         // All three parts can then share the same draw and sampling state.
         let column = left_quad.s0 + ((left - left_quad.x0) * scale + 0.5) / ROUND_ATLAS_SIZE as f32;
-        let mut body = WindowLayer::tinted_alpha(left_quad, texture, tint);
+        let mut body = WindowLayer::tinted_alpha(left_quad, texture, tint, AlphaTile::Capsule);
         body.bounds = middle;
         body.uv = [column, left_quad.t0, column, left_quad.t1];
         Some([left_cap, body, right_cap])
