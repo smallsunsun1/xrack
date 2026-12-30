@@ -307,8 +307,9 @@ function Test-DraftRichNotes($Root, $Nodes, $Language) {
     # One history contains the formatting-only edit and the styled insertion.
     $steps = @($bold, $insert, $undo, $undo, $redo, $redo)
     for ($index = 0; $index -lt $steps.Count; $index++) {
-        $button = $buttons[$steps[$index]]
-        $button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        # Reacquire the current provider after each selection or history
+        # change. A disabled toolbar entry has no Invoke pattern.
+        Invoke-DraftTool $Root $steps[$index]
         $until = [DateTime]::UtcNow.AddSeconds(8)
         do {
             Start-Sleep -Milliseconds 100

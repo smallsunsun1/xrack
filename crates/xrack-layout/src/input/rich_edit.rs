@@ -553,6 +553,46 @@ mod tests {
     }
 
     #[test]
+    fn inactive_rich_editor_keeps_undo_current_without_publishing_clipboard_permissions() {
+        let mut note = Note(StyledText::from_plain_text("Field"));
+        let handle = xrack_runtime::FocusHandle::with_text_state(true, true);
+        let render = |note: &Note| {
+            let mut node = note.render();
+            node.set_focus_handle(&handle);
+            node.set_property("persistent-selection", true.into());
+            node
+        };
+        let scene = render(&note);
+        let target = Target::from_node(Vec::new(), &scene, true, None);
+        let mut input = Interaction::default();
+        input.set_focus(Some(target.clone()));
+        input.set_editor_window_active(false);
+        input.sync_editor(&scene);
+        input.apply_text_selection(&scene, xrack_runtime::TextCommand::SelectAll);
+        assert!(input.format_selection(
+            &mut note,
+            &scene,
+            &target,
+            RichTextFormat::Toggle(DocumentMark::Bold),
+            Instant::now()
+        ));
+        let scene = render(&note);
+        input.sync_editor(&scene);
+        let observers = crate::FocusObservers::default();
+        observers.sync_text_editor(&input, &scene);
+        assert!(handle.can_undo());
+        assert!(
+            !handle.can_redo() && !handle.has_focus() && !handle.can_cut() && !handle.can_copy()
+        );
+        assert_eq!(handle.selected_text(), "Field");
+        assert!(input.replay_text_edit(&mut note, &scene, false));
+        let scene = render(&note);
+        input.sync_editor(&scene);
+        observers.sync_text_editor(&input, &scene);
+        assert!(handle.can_redo() && !handle.can_undo());
+    }
+
+    #[test]
     fn rich_table_can_insert_a_child_grid_and_paste_into_it_atomically() {
         let mut note =
             Note(StyledText::from_html("<table><tr><td>AB</td><td>C</td></tr></table>").unwrap());

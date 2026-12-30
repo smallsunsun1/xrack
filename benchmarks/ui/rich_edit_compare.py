@@ -30,7 +30,7 @@ def source(count: int, kind: str) -> str:
     parts: list[str] = []
     for i in range(count):
         body = f"Log {i:04} · <b>Track {i % 47}</b> signal {i:06} · <i>North</i> to the river."
-        if kind == "mixed":
+        if kind in {"mixed", "mixed_tail"}:
             body += "  清晨的渡口 مرحبا 👩‍💻"
         if kind == "wrap":
             body += (
@@ -52,11 +52,12 @@ def barrier(folder: Path, phase: str) -> None:
 
 def qt_run() -> None:
     import shiboken6
-    from PySide6.QtCore import QSize, QUrl, qVersion
+    from PySide6.QtCore import QCoreApplication, QEvent, QSize, Qt, QUrl, qVersion
     from PySide6.QtGui import (
         QColor,
         QGuiApplication,
         QImage,
+        QKeyEvent,
         QRhiColorAttachment,
         QRhiReadbackDescription,
         QRhiReadbackResult,
@@ -113,10 +114,6 @@ def qt_run() -> None:
     Flickable {
         width: 800; height: 480; clip: true
         contentWidth: width; contentHeight: body.height
-        function edit(i: int) {
-            if (i < 8) body.insert(4+i,"x")
-            else body.remove(19-i,20-i)
-        }
         function plain(): string { return body.getText(0,body.length) }
         TextEdit {
             id: body; objectName: "body"
@@ -136,6 +133,12 @@ def qt_run() -> None:
     frames: list[dict[str, Any]] = []
     geometry: dict[str, Any] = {}
     last = 0
+    tail = "XRACK_RICH_TAIL" in os.environ
+    position = 0
+    keys = [
+        QKeyEvent(QEvent.Type.KeyPress, key, Qt.KeyboardModifier.NoModifier, value)
+        for key, value in [(Qt.Key.Key_X, "x"), (Qt.Key.Key_Backspace, "")]
+    ]
     for op, n in (
         ("prime", 4),
         ("load", 1),
@@ -143,12 +146,19 @@ def qt_run() -> None:
         ("scroll", samples + warm),
         ("width", samples + warm),
     ):
+        if op == "edit":
+            field.forceActiveFocus()
+            field.setProperty("cursorPosition", position)
+            if tail:
+                view.setProperty("contentY", max(0, field.height() - 480))
+        elif op == "scroll":
+            field.setFocus(False)
         for tick in range(n):
             t0 = time.perf_counter_ns()
             if op == "load":
                 field.setProperty("text", markup)
             elif op == "edit":
-                view.edit(tick % 16)
+                QCoreApplication.sendEvent(field, keys[int(tick % 16 >= 8)])
             elif op == "scroll":
                 p = tick % (2 * last)
                 view.setProperty("contentY", min(p, 2 * last - p) * 12)
@@ -167,6 +177,9 @@ def qt_run() -> None:
             done = time.perf_counter_ns()
             if op == "load":
                 text = view.plain()
+                marker, offset = ("R0000", 2) if "R0000" in text else ("Log ", 4)
+                index = (text.rindex(marker) if tail else text.index(marker)) + offset
+                position = len(text[:index].encode("utf-16-le")) // 2
                 (folder / "text.txt").write_text(text, encoding="utf8", newline="")
                 geometry = {
                     "rows": field.property("lineCount"),
@@ -175,6 +188,10 @@ def qt_run() -> None:
                 }
                 last = max(1, min(80, int((field.height() - 480) / 12)))
                 barrier(folder, "loaded")
+            if op == "edit" and tick == 0:
+                (folder / "first-edit.txt").write_text(
+                    view.plain(), encoding="utf8", newline=""
+                )
             if op != "prime":
                 frames.append(
                     {
@@ -248,6 +265,10 @@ def measure(
     )
     if sys.platform == "win32":
         env.update(WGPU_BACKEND="dx12", QSG_RHI_BACKEND="d3d12", QT_SCALE_FACTOR="1")
+    if folder.name.startswith("mixed_tail-"):
+        env["XRACK_RICH_TAIL"] = "1"
+    else:
+        env.pop("XRACK_RICH_TAIL", None)
     args = (
         [
             str(binary),
@@ -321,7 +342,7 @@ def main() -> None:
     for case in args.cases:
         kind, amount = case.split(":")
         if (
-            kind not in {"mixed", "grid", "wrap", "latin"}
+            kind not in {"mixed", "mixed_tail", "grid", "wrap", "latin"}
             or not 1 <= int(amount) <= 100000
         ):
             raise ValueError(case)
@@ -343,6 +364,18 @@ def main() -> None:
                 if reference is not None and normalized != reference:
                     raise ValueError(f"Text differs for {case} in {folder}")
                 reference = normalized
+                marker, offset = ("R0000", 2) if kind == "grid" else ("Log ", 4)
+                at = (
+                    original.rindex(marker)
+                    if kind == "mixed_tail"
+                    else original.index(marker)
+                ) + offset
+                if (folder / "first-edit.txt").read_text(encoding="utf8") != original[
+                    :at
+                ] + "x" + original[at:]:
+                    raise ValueError(
+                        f"Keystroke did not edit the requested position in {folder}"
+                    )
                 if (args.frames + args.warmup) % 16 == 0 and result.pop(
                     "textEnd"
                 ) != original:

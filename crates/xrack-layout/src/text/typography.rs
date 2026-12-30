@@ -86,11 +86,15 @@ impl InlineLineMetrics {
         measure: &mut impl FnMut(&TextStyle) -> Self,
     ) -> Self {
         let mut line = base;
+        let mut baseline_min = 0.0f32;
+        let mut box_min = 0.0f32;
         for item in document.images_in(range.clone()) {
             if item.image.alignment().is_none() {
-                line.above = line.above.max(item.image.height());
+                baseline_min = baseline_min.max(item.image.height());
             }
+            box_min = box_min.max(item.image.height());
         }
+        line.above = line.above.max(baseline_min);
         let runs = document.runs();
         let first = runs.partition_point(|run| run.end <= range.start);
         for run in runs[first..].iter().take_while(|run| run.start < range.end) {
@@ -104,13 +108,10 @@ impl InlineLineMetrics {
             .resolve(line.height());
         // Split leading on both sides of the common baseline. Inline
         // objects must still fit when the requested line height is small.
-        let object_height = document
-            .images_in(range.clone())
-            .iter()
-            .map(|i| i.image.height())
-            .fold(0., f32::max);
-        let height = height.max(object_height);
-        let above = (line.above + (height - line.height()) * 0.5).clamp(object_height, height);
+        // A centered or edge-aligned object expands the line box but
+        // does not push the text baseline down to the object's bottom.
+        let height = height.max(box_min);
+        let above = (line.above + (height - line.height()) * 0.5).clamp(baseline_min, height);
         Self {
             above,
             below: height - above,
@@ -561,6 +562,43 @@ mod tests {
             .unwrap();
         near(object.bounds.width, 31.);
         near(object.bounds.x, 10.);
+    }
+
+    #[test]
+    fn vertical_object_alignment_separates_the_text_baseline_from_the_object_bottom() {
+        use xrack_runtime::{InlineImage, LoadedImage, TextVerticalAlignment::*};
+        let pixel = LoadedImage::from_rgba8([1, 1], vec![255; 4]).unwrap();
+        let base = InlineLineMetrics {
+            above: 10.,
+            below: 4.,
+        };
+        for (alignment, expected) in [
+            (None, 40.),
+            (Some(Top), 23.),
+            (Some(Center), 23.),
+            (Some(Bottom), 23.),
+        ] {
+            let picture =
+                InlineImage::new(xrack_runtime::Image::Loaded(pixel.clone()), "", 40., 40.)
+                    .unwrap()
+                    .with_alignment(alignment);
+            let doc = StyledText::from_inline_image(picture.clone());
+            let line =
+                InlineLineMetrics::for_range(&doc, &(0..doc.text().len()), base, &mut |_| base);
+            near(line.above, expected);
+            near(picture.bottom(line.above, line.height()), 40.);
+        }
+        for (alignment, expected) in [
+            (None, 10.),
+            (Some(Top), 8.),
+            (Some(Center), 11.),
+            (Some(Bottom), 14.),
+        ] {
+            let picture = InlineImage::new(xrack_runtime::Image::Loaded(pixel.clone()), "", 8., 8.)
+                .unwrap()
+                .with_alignment(alignment);
+            near(picture.bottom(base.above, base.height()), expected);
+        }
     }
 
     #[test]

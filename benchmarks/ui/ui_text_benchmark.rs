@@ -204,6 +204,31 @@ fn benchmark_document(
 
 /// Offscreen rich editing with one GPU completion per sample. The comparison
 /// driver supplies the same UTF-8 file, geometry and operations to Qt Quick.
+struct RichEditor(xrack_runtime::StyledText);
+impl Component for RichEditor {
+    fn render(&self) -> Node {
+        Node::hidden()
+    }
+    fn dispatch(&mut self, _: &str, _: &str) -> bool {
+        false
+    }
+    fn route_input(
+        &mut self,
+        scene: &Node,
+        path: &[usize],
+        input: xrack_runtime::InputRoute<'_>,
+    ) -> bool {
+        let Some(node) = scene.interactive_at_path(path) else {
+            return false;
+        };
+        let Some(doc) = input.event().styled_update(node, &self.0, 0) else {
+            return false;
+        };
+        self.0 = doc;
+        true
+    }
+}
+
 #[test]
 fn rich_editor_frames() -> Result<(), Box<dyn std::error::Error>> {
     use xrack_layout::Point;
@@ -269,6 +294,8 @@ fn rich_editor_frames() -> Result<(), Box<dyn std::error::Error>> {
     let mut frames = Vec::new();
     let mut geometry = serde_json::Value::Null;
     let mut limit = 0.;
+    let tail = env::var_os("XRACK_RICH_TAIL").is_some();
+    let mut position = 0usize;
     for (operation, n) in [
         ("prime", 4),
         ("load", 1),
@@ -276,6 +303,27 @@ fn rich_editor_frames() -> Result<(), Box<dyn std::error::Error>> {
         ("scroll", count + warm),
         ("width", count + warm),
     ] {
+        if operation == "edit" {
+            let target = scroll_target.clone().ok_or("unmounted text area")?;
+            input.accessibility_focus(target);
+            input.sync_editor(&scene);
+            input.apply_text_selection(
+                &scene,
+                xrack_runtime::TextCommand::SetSelection {
+                    anchor: position as i64,
+                    focus: position as i64,
+                },
+            );
+            if tail {
+                input.set_text_scroll(
+                    scroll_target.as_ref().ok_or("unmounted text area")?,
+                    Point { x: 0., y: limit },
+                );
+            }
+        } else if operation == "scroll" {
+            input.clear_focus();
+            input.sync_editor(&scene);
+        }
         for tick in 0..n {
             let t0 = Instant::now();
             match operation {
@@ -284,14 +332,25 @@ fn rich_editor_frames() -> Result<(), Box<dyn std::error::Error>> {
                     Rc::make_mut(&mut scene).children[0].set_editable_styled_text(doc.clone());
                 }
                 "edit" => {
-                    // Insert a sequence, then remove it in reverse order.
-                    let i = tick % 16;
-                    let (bytes, content) = if i < 8 {
-                        (4 + i..4 + i, "x")
+                    // Include the focused control, UTF-8 selection, change
+                    // notification and undo history in every input sample.
+                    let mut component = RichEditor(doc);
+                    input.sync_editor(&scene);
+                    let action = if tick % 16 < 8 {
+                        xrack_layout::EditAction::Insert("x")
                     } else {
-                        (19 - i..20 - i, "")
+                        xrack_layout::EditAction::Backspace
                     };
-                    doc = doc.with_typed_text(bytes, content, None)?;
+                    if !input.edit_text(
+                        &mut component,
+                        &scene,
+                        action,
+                        xrack_layout::EditSource::Keyboard,
+                        t0,
+                    ) {
+                        return Err("focused editor did not handle a keystroke".into());
+                    }
+                    doc = component.0;
                     Rc::make_mut(&mut scene).children[0].set_editable_styled_text(doc.clone());
                 }
                 "scroll" => {
@@ -333,10 +392,25 @@ fn rich_editor_frames() -> Result<(), Box<dyn std::error::Error>> {
                         .text
                         .text_area_caret(&shown.children[0], part.bounds, None);
                 limit = area.max_scroll.y;
+                let (pattern, offset) = if doc.text().contains("R0000") {
+                    ("R0000", 2)
+                } else {
+                    ("Log ", 4)
+                };
+                position = if tail {
+                    doc.text().rfind(pattern)
+                } else {
+                    doc.text().find(pattern)
+                }
+                .ok_or("missing editable text")?
+                    + offset;
                 scroll_target = input.accessibility_target(&shown, &layout, &[0]);
                 geometry = serde_json::json!({"rows":area.lines.len(),"height":area.content_height(),"utf16":doc.text().encode_utf16().count()});
                 fs::write(dir.join("text.txt"), doc.text())?;
                 rich_barrier(&dir, "loaded")?;
+            }
+            if operation == "edit" && tick == 0 {
+                fs::write(dir.join("first-edit.txt"), doc.text())?;
             }
             if operation != "prime" {
                 frames.push(serde_json::json!({

@@ -1252,7 +1252,13 @@ mod tests {
         assert_eq!(read(&path).unwrap().styled_text().unwrap(), doc);
         let data: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(data["blocks"][1]["paragraphs"].as_array().unwrap().len(), 4);
+        // The child table's closing caret precedes an explicit p.
+        assert_eq!(doc.text(), "\nHi\u{2029}左\u{2029}右\u{2029}\u{2029}End\n");
+        assert_eq!(data["blocks"][1]["paragraphs"].as_array().unwrap().len(), 5);
+        assert_eq!(
+            data["blocks"][1]["paragraphs"][3]["style"]["cell"]["depth"],
+            0
+        );
         let mut broken = data.clone();
         broken["blocks"][1]["paragraphs"][1]["style"]["cell"]["depth"] = 3.into();
         assert!(decode_document(&broken.to_string()).is_err());

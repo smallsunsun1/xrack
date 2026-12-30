@@ -263,14 +263,32 @@ impl FocusObservers {
                 .unwrap_or_default();
             handle.publish_text_commands(commands);
         }
-        let Some(entry) = self.entries.iter().find(|entry| entry.direct) else {
-            return;
-        };
-        let Some(handle) = entry.focus.resolve() else {
-            return;
+        let (target, handle) = if let Some(entry) = self.entries.iter().find(|entry| entry.direct) {
+            let Some(handle) = entry.focus.resolve() else {
+                return;
+            };
+            (&entry.target, handle)
+        } else {
+            // A native accessibility action can edit a persistent selection
+            // while its window stays inactive. Keep the same editor's history
+            // observable without claiming keyboard focus or clipboard access.
+            let Some(source) = input.persistent_editor.as_ref().filter(|s| {
+                !self.active
+                    && !s.password
+                    && s.document.is_some()
+                    && input.focused.as_ref().is_some_and(|t| s.same_target(t))
+                    && s.target.node_in(scene).is_some_and(|node| s.matches(node))
+            }) else {
+                return;
+            };
+            let Some(handle) = source.handle() else {
+                return;
+            };
+            (&source.target, handle)
         };
         handle.publish_composing(
-            input.focused.as_ref() == Some(&entry.target)
+            self.active
+                && input.focused.as_ref() == Some(target)
                 && input
                     .editor
                     .as_ref()
@@ -282,7 +300,7 @@ impl FocusObservers {
         {
             return;
         }
-        let Some(node) = entry.target.node_in(scene) else {
+        let Some(node) = target.node_in(scene) else {
             handle.clear_text_state();
             return;
         };
@@ -300,13 +318,13 @@ impl FocusObservers {
             |editor| (editor.caret(&text), editor.selection(&text)),
         );
         if handle.observes_text_commands() {
-            handle.publish_text_commands(input.text_command_availability(
-                scene,
-                &entry.target,
-                node,
-                &text,
-                !range.is_empty(),
-            ));
+            let mut availability =
+                input.text_command_availability(scene, target, node, &text, !range.is_empty());
+            if !self.active {
+                availability.cut = false;
+                availability.copy = false;
+            }
+            handle.publish_text_commands(availability);
         }
         if handle.observes_text_selection() {
             let selected = if node.is_password() {

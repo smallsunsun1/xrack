@@ -1636,6 +1636,77 @@ fn rich_table_link_bounds_follow_columns_rows_and_asset_baselines() {
 }
 
 #[test]
+fn rich_table_nested_cell_link_bounds_and_transformed_runs_survive_reuse() {
+    use xrack_runtime::{Length, Node, StyledText, TextWrap};
+    let (mut retained, mut fresh) = renderers();
+    let source = r##"<table width="100%" border="1" cellpadding="5"><tr><td width="70%" bgcolor="#ecf6fe"><p>First</p><table width="100%" cellpadding="3" cellspacing="2"><tr><td bgcolor="#fce628"><a href="#left"><span style="text-transform:uppercase;text-decoration:overline">Straße</span></a></td><td valign="bottom"><a href="#right">B</a></td></tr></table>end</td><td valign="middle"><a href="#outside">Far</a></td></tr></table>"##;
+    let styled = StyledText::from_html(source).unwrap();
+    let caps = StyledText::from_html(
+        &source
+            .replace("text-transform:uppercase;", "")
+            .replace("Straße", "STRASSE"),
+    )
+    .unwrap();
+    let original = StyledText::from_html(&source.replace("text-transform:uppercase;", "")).unwrap();
+    let undecorated =
+        StyledText::from_html(&source.replace(";text-decoration:overline", "")).unwrap();
+    for kind in ["TextArea", "TextEdit", "StyledText"] {
+        let mut root = Node::new("Window", None);
+        let mut item = Node::new(kind, Some("note"));
+        item.set_property("font-size", Length(16.).into());
+        item.set_property("padding", Length(0.).into());
+        item.set_property("height", Length(384.).into());
+        item.set_property("wrap", TextWrap::WordWrap.into());
+        if kind == "StyledText" {
+            item.set_property("selectable", true.into());
+        }
+        root.children.push(item);
+        let input = Interaction::default();
+        let mut draw = |renderer: &mut Renderer, doc: &StyledText, width: u32| {
+            let field = &mut root.children[0];
+            field.set_property("width", Length(f64::from(width)).into());
+            if kind == "StyledText" {
+                field.set_property("text", doc.clone().into());
+            } else {
+                field.set_editable_styled_text(doc.clone());
+            }
+            let layout =
+                xrack_layout::layout(&root, Size::new(width as f32, 384.), &mut renderer.text);
+            let links = input
+                .visible_text_links(&root.children[0], &layout.children[0], &[0])
+                .collect::<Vec<_>>();
+            let first = |n| links.iter().find(|(i, _)| *i == n).unwrap().1;
+            let (left, right, outer) = (first(0), first(1), first(2));
+            assert!(
+                left.x + left.width <= right.x + 1. && right.x + right.width <= outer.x + 1.,
+                "{kind} {links:?}"
+            );
+            let frame = renderer.snapshot(&root, width, 384, 1., &input).unwrap();
+            for tint in [[236u8, 246, 254], [252, 230, 40]] {
+                assert!(
+                    frame
+                        .rgba
+                        .chunks_exact(4)
+                        .filter(|p| p[..3].iter().zip(tint).all(|(a, b)| a.abs_diff(b) < 4))
+                        .count()
+                        > 80,
+                    "{kind} {tint:?}"
+                );
+            }
+            (frame, left)
+        };
+        let (wide, a) = draw(&mut retained, &styled, 400);
+        let (_, b) = draw(&mut fresh, &caps, 400);
+        assert!((a.width - b.width).abs() < 0.5, "{kind} {a:?} {b:?}");
+        assert_ne!(wide.rgba, draw(&mut retained, &original, 400).0.rgba);
+        assert_ne!(wide.rgba, draw(&mut retained, &undecorated, 400).0.rgba);
+        let (small, _) = draw(&mut retained, &styled, 230);
+        assert_same_pixels(&small, &draw(&mut fresh, &styled, 230).0);
+        assert_same_pixels(&wide, &draw(&mut retained, &styled, 400).0);
+    }
+}
+
+#[test]
 fn rich_table_wrapped_links_merged_background_and_quote_follow_live_layout() {
     use xrack_runtime::{Length, Node, StyledText, TextWrap};
     let (mut retained, mut fresh) = renderers();
