@@ -16,7 +16,9 @@ thread_local! {pub(super) static TEST_DISJOINT:std::cell::Cell<bool>=const{std::
 #[cfg(test)]
 thread_local! {pub(super) static TEST_PAIRS:std::cell::Cell<usize>=const{std::cell::Cell::new(0)};}
 mod shared;
-#[cfg(xrg_experiment)]
+#[cfg(xrg_live)]
+pub(super) use shared::bake_expressions;
+#[cfg(xrg_bindings)]
 mod tiles;
 
 const MAX_LEVELS: usize = 7;
@@ -152,7 +154,7 @@ struct Pyramid {
     size: [u32; 2],
     levels: Vec<Level>,
     branch: Vec<shared::Scratch>,
-    #[cfg(xrg_experiment)]
+    #[cfg(xrg_bindings)]
     tile_bindings: [Option<tiles::Bindings>; 2],
     source_binding: Option<(wgpu::TextureView, [[f32; 4]; 2], wgpu::BindGroup)>,
 }
@@ -163,7 +165,7 @@ pub(super) struct Bloom {
     shared_plan: Option<shared::Plan>,
     #[cfg(test)]
     pub(super) force_shared: Option<bool>,
-    #[cfg(xrg_experiment)]
+    #[cfg(xrg_bindings)]
     tiles: Option<tiles::Tiles>,
     pyramids: VecDeque<Pyramid>,
     sampler: wgpu::Sampler,
@@ -200,7 +202,7 @@ impl Bloom {
             shared_plan: None,
             #[cfg(test)]
             force_shared: None,
-            #[cfg(xrg_experiment)]
+            #[cfg(xrg_bindings)]
             tiles: tiles::Tiles::selected(device, _queue),
             pyramids: VecDeque::new(),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
@@ -273,7 +275,7 @@ impl Bloom {
                 size,
                 levels: Vec::new(),
                 branch: Vec::new(),
-                #[cfg(xrg_experiment)]
+                #[cfg(xrg_bindings)]
                 tile_bindings: [None, None],
                 source_binding: None,
             });
@@ -281,7 +283,7 @@ impl Bloom {
         self.pyramids.push_front(cached);
         let pyramid = self.pyramids.front_mut()?;
         let requested_levels = settings.levels();
-        #[cfg(xrg_experiment)]
+        #[cfg(xrg_bindings)]
         let storage = (0..requested_levels).fold(0u8, |mask, i| {
             if self
                 .tiles
@@ -293,7 +295,7 @@ impl Bloom {
                 mask
             }
         });
-        #[cfg(not(xrg_experiment))]
+        #[cfg(not(xrg_bindings))]
         let storage = 0u8;
         let shared = lighting
             .and_then(|(released, retained)| {
@@ -343,12 +345,12 @@ impl Bloom {
                 pyramid.levels.push(level);
             }
             // The workgroup bind groups contain the destination handles.
-            #[cfg(xrg_experiment)]
+            #[cfg(xrg_bindings)]
             {
                 pyramid.tile_bindings = [None, None];
             }
         }
-        #[cfg(xrg_experiment)]
+        #[cfg(xrg_bindings)]
         let prefix = self.tiles.as_mut().and_then(|tiles| {
             // The forced comparison fixes the number of raster passes
             // in both arms. Do not vary the tile kernel in the same trial.
@@ -358,12 +360,12 @@ impl Bloom {
             }
             tiles.encode(device, encoder, source, &self.sampler, settings, pyramid)
         });
-        #[cfg(xrg_experiment)]
+        #[cfg(xrg_bindings)]
         let (compute_passes, blend_mask, start) =
             prefix.as_ref().map_or((0, settings.mask, 1), |p| {
                 (p.compute, p.blend_mask, p.depth)
             });
-        #[cfg(not(xrg_experiment))]
+        #[cfg(not(xrg_bindings))]
         let (compute_passes, blend_mask, start) = (0usize, settings.mask, 1usize);
         if compute_passes == 0 {
             let uniforms = settings.uniforms();
@@ -419,7 +421,7 @@ impl Bloom {
             crate::rdg::sample_images([&previous.view]);
             filter.draw(encoder, &smaller[0].view, input);
         }
-        #[cfg(xrg_experiment)]
+        #[cfg(xrg_bindings)]
         if let Some(probe) = prefix.and_then(|p| p.probe) {
             probe.finish(encoder);
         }

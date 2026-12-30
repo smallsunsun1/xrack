@@ -353,7 +353,7 @@ impl Completed {
         frame: Frame<'_>,
         post_target: Option<wgpu::TextureView>,
         overlay: Option<sprites::Overlay<'_>>,
-        #[cfg(all(xrg_experiment, xrg_live))] trace_stages: &mut xrg_frame::Stages,
+        #[cfg(xrg_live)] trace_stages: &mut xrg_frame::Stages,
     ) -> Option<Rc<DisplayFrame>> {
         let Self {
             focus_depth,
@@ -431,7 +431,7 @@ impl Completed {
             ray_guides,
             overlay,
         );
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         trace_stages.mark("display");
         if (guides.is_some() || surroundings.debug_probes)
             && let Some(draw) = renderer.take_window_display()

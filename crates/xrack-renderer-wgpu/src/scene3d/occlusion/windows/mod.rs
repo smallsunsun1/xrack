@@ -2,6 +2,7 @@
 //! only the launch metadata of soften, which uses global invocation IDs and
 //! has no barriers, shared memory or inter-invocation dependencies.
 use super::{Evaluator, occlusion_source, screen_depth};
+use crate::specialization::timing::{Candidate, Decision, Selector};
 use crate::{
     scene3d::{
         xrs_compile::{self, Slot},
@@ -13,10 +14,7 @@ use std::{
     path::PathBuf,
     sync::{Arc, OnceLock},
 };
-use xrg_plans::graph::{
-    adaptive::{Candidate, Decision, Selector},
-    naga_ir::{self, WindowPass},
-};
+use xrg_plans::graph::naga_ir::{self, WindowPass};
 
 #[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
 struct Key {
@@ -70,7 +68,7 @@ struct Profile {
     trace: bool,
     max_dispatch: u32,
     #[cfg(test)]
-    reports: Vec<xrg_plans::graph::adaptive::Report<Key, Group>>,
+    reports: Vec<crate::specialization::timing::Report<Key, Group>>,
     #[cfg(test)]
     restored: usize,
     #[cfg(test)]

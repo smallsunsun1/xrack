@@ -2,16 +2,15 @@
 
 import argparse
 import csv
-from hashlib import sha256
 import os
+import subprocess
+from hashlib import sha256
 from pathlib import Path
 from statistics import median
-import subprocess
 from tempfile import TemporaryDirectory
 from time import perf_counter_ns
 
-
-COMMON = ("baseline", "rust-both", "mlir-both")
+COMMON = ("baseline", "mlir-both")
 VARIANTS = COMMON + ("mlir-raw", "mlir-copy", "mlir-merge")
 FULL = "--actors 10000 --relight --levels 4 --cover --meshlets --hiz --voxelize --particles 4096 --lod"
 GI = "--actors 1000 --relight --levels 4"
@@ -24,7 +23,7 @@ CASES = (
 
 
 # Compare against the previous best schedule, not the unoptimized renderer.
-FUSION = ("mlir-both", "mlir-finish", "mlir-albedo", "mlir-fused", "rust-fused")
+FUSION = ("mlir-both", "mlir-finish", "mlir-albedo", "mlir-fused")
 FUSION_CASES = tuple(
     (name + suffix, command + flags, FUSION)
     for name, command in (
@@ -38,7 +37,7 @@ FUSION_CASES = tuple(
 )
 Cases = tuple[tuple[str, str, tuple[str, ...]], ...]
 
-LIVE = ("live-rust", "live-mlir", "mlir-auto")
+LIVE = ("mlir-auto", "live-mlir")
 IR = ("mlir-fused", "mlir-ir", "mlir-smart", "mlir-auto")
 STEADY = "--actors 1000 --levels 4 --steady --solids 32"
 IR_CASES = tuple(
@@ -61,15 +60,6 @@ def quantile(values: list[int], percent: int) -> int:
     return sorted(values)[(len(values) - 1) * percent // 100]
 
 
-def baseline_binary(bin_dir: Path, name: str) -> Path:
-    """Baselines built before 0.16 use the previous Bazel output directories."""
-    current = bin_dir / "benchmarks" / name
-    if current.is_file():
-        return current
-    folder = "mlir/xrg" if name == "plan_bench" else "tests"
-    return bin_dir / folder / name
-
-
 def run(
     bin_dir: Path,
     variant: str,
@@ -82,11 +72,12 @@ def run(
         if previous is None:
             raise ValueError("missing baseline binaries")
         variant = "live-mlir"
-        binary = baseline_binary(previous, "xrg_world_gpu_bench")
-    else:
-        bench = "world_gpu_bench" if variant == "production" else "xrg_world_gpu_bench"
-        binary = bin_dir / "benchmarks" / bench
+        bin_dir = previous
+    binary = bin_dir / "benchmarks/world_gpu_bench"
     env = {**os.environ, "XRACK_XRG": variant}
+    env.pop("XRACK_RENDER_OPTIMIZER", None)
+    if variant == "production":
+        env.pop("XRACK_XRG")
     env.pop("XRACK_XRG_TRACE", None)
     env.pop("XRACK_XRG_DUMP", None)
     env.pop("XRACK_XRG_PROBES", None)
@@ -101,6 +92,7 @@ def run(
     result = subprocess.run(
         [binary, *args],
         env=env,
+        check=False,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -120,7 +112,7 @@ def pixels(
     previous: Path | None = None,
 ) -> None:
     # Compare all measured frames byte-for-byte, separately from timed runs.
-    with TemporaryDirectory() as temp, (out / "pixels.csv").open("x") as f:
+    with TemporaryDirectory() as temp, (out / "pixels.csv").open("x", newline="") as f:
         table = csv.writer(f)
         table.writerow(["case", "variant", "frames", "sha256", "probes_sha256"])
         workloads = (
@@ -185,7 +177,6 @@ def pixels(
                     "no-cache",
                     "mlir-aligned",
                     "live-mlir",
-                    "live-rust",
                 ):
                     check_cache(log, variant, args)
                 probe_digest = ""
@@ -196,7 +187,7 @@ def pixels(
                     if len(volume) != levels * cells * 16 or not any(volume):
                         raise RuntimeError("missing or empty GI volume")
                     if variant == (
-                        "live-rust" if live else "mlir-fused" if ir else "mlir-both"
+                        "mlir-auto" if live else "mlir-fused" if ir else "mlir-both"
                     ):
                         expected_probes = volume
                     if volume != expected_probes:
@@ -236,7 +227,7 @@ def check_cache(log: str, variant: str, args: list[str]) -> None:
     if len(records) != 28:
         raise RuntimeError(f"incomplete XRS trace for {variant}, {args}")
     if (
-        variant not in ("mlir-auto", "mlir-aligned", "live-rust", "live-mlir")
+        variant not in ("mlir-auto", "mlir-aligned", "live-mlir")
         or "--voxelize" in args
         or "--relight" in args
         or "--local-light" in args
@@ -249,10 +240,11 @@ def check_cache(log: str, variant: str, args: list[str]) -> None:
             r[2] != layers or r[4] != (1 << layers) - 1 for r in records[2:]
         ):
             raise RuntimeError(f"expected solved-grid reuse: {records}")
-    elif "--pulse" in args:
-        # Light/material edits must invalidate, history-only edits may reuse.
-        if any(records[i][4] for i in [0, 4, 8, 12, 24]) or not records[16][4]:
-            raise RuntimeError(f"bad invalidation: {records}")
+    # Light/material edits must invalidate, history-only edits may reuse.
+    elif "--pulse" in args and (
+        any(records[i][4] for i in [0, 4, 8, 12, 24]) or not records[16][4]
+    ):
+        raise RuntimeError(f"bad invalidation: {records}")
     if variant == "no-cache" and any(r[1] or r[5] for r in records):
         raise RuntimeError("zero budget exceeded")
 
@@ -268,7 +260,7 @@ def compile_bench(bin_dir: Path, out: Path) -> None:
     ):
         with (out / name).open("xb") as f:
             subprocess.run(cmd, stdout=f, check=True)
-    with (out / "aot.csv").open("x") as f:
+    with (out / "aot.csv").open("x", newline="") as f:
         table = csv.writer(f)
         table.writerow(["round", "emit_ns"])
         for i in range(7):
@@ -287,7 +279,7 @@ def compare(
     cases: Cases,
     previous: Path | None = None,
 ) -> None:
-    with (out / "runs.csv").open("x") as f:
+    with (out / "runs.csv").open("x", newline="") as f:
         table = csv.writer(f)
         table.writerow(["case", "run", "variant", "metric", "count", "p50", "p95"])
         for name, workload, variants in cases:
@@ -350,7 +342,7 @@ def compare(
 def summarize(out: Path, cases: Cases, reference: str) -> None:
     with (out / "runs.csv").open() as f:
         rows = list(csv.DictReader(f))
-    with (out / "summary.csv").open("x") as f:
+    with (out / "summary.csv").open("x", newline="") as f:
         table = csv.writer(f)
         table.writerow(
             [
@@ -365,7 +357,9 @@ def summarize(out: Path, cases: Cases, reference: str) -> None:
         for name, _, variants in cases:
             for metric in sorted({r["metric"] for r in rows if r["case"] == name}):
 
-                def samples(variant: str, column: str) -> list[int]:
+                def samples(
+                    variant: str, column: str, name: str = name, metric: str = metric
+                ) -> list[int]:
                     return [
                         int(r[column])
                         for r in rows
@@ -394,7 +388,7 @@ def summarize(out: Path, cases: Cases, reference: str) -> None:
 
 def resource_summary(out: Path, cases: Cases, rounds: int, frames: int) -> None:
     """Account for GI buffer payloads; these exclude driver heaps and frame history."""
-    with (out / "buffers.csv").open("x") as f:
+    with (out / "buffers.csv").open("x", newline="") as f:
         table = csv.writer(f)
         table.writerow(
             [
@@ -412,7 +406,7 @@ def resource_summary(out: Path, cases: Cases, rounds: int, frames: int) -> None:
             if "--no-timing" in workload:
                 continue
             for variant in variants:
-                if variant not in (*IR[1:], "mlir-aligned", "live-rust", "live-mlir"):
+                if variant not in (*IR[1:], "mlir-aligned", "live-mlir"):
                     continue
                 samples = []
                 for i in range(rounds):
@@ -443,9 +437,9 @@ def resource_summary(out: Path, cases: Cases, rounds: int, frames: int) -> None:
 def live_timings(out: Path, cases: Cases, rounds: int, frames: int) -> None:
     """Separate each topology miss from lookup-only frames and shader startup."""
     with (
-        (out / "graphs.csv").open("x") as gf,
-        (out / "shader-start.csv").open("x") as sf,
-        (out / "lookup-live.csv").open("x") as lf,
+        (out / "graphs.csv").open("x", newline="") as gf,
+        (out / "shader-start.csv").open("x", newline="") as sf,
+        (out / "lookup-live.csv").open("x", newline="") as lf,
     ):
         graphs, shaders, lookups = csv.writer(gf), csv.writer(sf), csv.writer(lf)
         graphs.writerow(
@@ -458,8 +452,8 @@ def live_timings(out: Path, cases: Cases, rounds: int, frames: int) -> None:
                 "kept",
                 "build_ns",
                 "setup_ns",
-                "rust_ops_or_legacy_pack_ns",
-                "verify_or_legacy_import_ns",
+                "build_ops_ns",
+                "verify_ns",
                 "optimize_ns",
                 "export_ns",
                 "decode_ns",
@@ -472,7 +466,7 @@ def live_timings(out: Path, cases: Cases, rounds: int, frames: int) -> None:
                 "run",
                 "variant",
                 "rust_ir_ns",
-                "verify_or_legacy_parse_ns",
+                "verify_ns",
                 "optimize_ns",
                 "target_lowering_ns",
                 "total_ns",
@@ -497,7 +491,7 @@ def live_timings(out: Path, cases: Cases, rounds: int, frames: int) -> None:
                 for variant in variants:
                     text = (out / f"{name}-{i}-{variant}.log").read_text()
 
-                    def entries(prefix: str) -> list[list[str]]:
+                    def entries(prefix: str, text: str = text) -> list[list[str]]:
                         return [
                             line.split(",")[1:]
                             for line in text.splitlines()
@@ -512,7 +506,7 @@ def live_timings(out: Path, cases: Cases, rounds: int, frames: int) -> None:
                         raise RuntimeError(f"incomplete lookup trace for {variant}")
                     is_mlir = variant in ("live-mlir", "previous-mlir")
                     if len(programs) != int(is_mlir) or len(plans) != (
-                        misses if is_mlir or variant == "live-rust" else 0
+                        misses if is_mlir else 0
                     ):
                         raise RuntimeError(f"unexpected compiler fallback in {variant}")
                     for j, plan in enumerate(plans):
@@ -568,12 +562,12 @@ def main() -> None:
     parser.add_argument(
         "--live",
         action="store_true",
-        help="Compare the same Rust graph via the Rust and in-process MLIR compilers",
+        help="Compare precompiled plans with in-process MLIR compilation",
     )
     parser.add_argument(
         "--previous-bin-dir",
         type=Path,
-        help="With --live, pair against a preserved pre-Builder Bazel output directory",
+        help="With --live, pair against a saved Bazel output directory with the same target names",
     )
     args = parser.parse_args()
     if args.previous_bin_dir and not args.live:
@@ -595,7 +589,7 @@ def main() -> None:
         )
     if args.live:
         live_variants = (
-            ("previous-mlir", "live-mlir", "live-rust")
+            ("previous-mlir", "live-mlir", "mlir-auto")
             if args.previous_bin_dir
             else LIVE
         )
@@ -621,7 +615,7 @@ def main() -> None:
     if args.previous_bin_dir:
         with (args.out / "previous-scaling.csv").open("xb") as f:
             subprocess.run(
-                [baseline_binary(args.previous_bin_dir, "plan_bench"), "--graphs"],
+                [args.previous_bin_dir / "benchmarks/plan_bench", "--graphs"],
                 stdout=f,
                 check=True,
             )
@@ -646,7 +640,7 @@ def main() -> None:
         cases,
         "previous-mlir"
         if args.previous_bin_dir
-        else "live-rust"
+        else "mlir-auto"
         if args.live
         else "mlir-fused"
         if args.ir

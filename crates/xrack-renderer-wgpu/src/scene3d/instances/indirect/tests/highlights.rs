@@ -350,21 +350,21 @@ fn compare_highlights(paired: bool, pairs: usize) -> Result<()> {
     .into())
 }
 
-#[cfg(all(xrg_experiment, xrg_live))]
+#[cfg(xrg_live)]
 #[test]
 #[ignore = "requires live XRG view tuning and GPU timestamps"]
 fn tune_screen_with_highlights() -> Result<()> {
     joint_scene(false)
 }
 
-#[cfg(all(xrg_experiment, xrg_live))]
+#[cfg(xrg_live)]
 #[test]
 #[ignore = "requires live XRG view and workgroup tuning"]
 fn tune_screen_with_highlights_and_ao() -> Result<()> {
     joint_scene(true)
 }
 
-#[cfg(all(xrg_experiment, xrg_live))]
+#[cfg(xrg_live)]
 fn joint_scene(ao: bool) -> Result<()> {
     let gpu = pollster::block_on(crate::RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),

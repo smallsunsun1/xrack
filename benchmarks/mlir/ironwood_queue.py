@@ -4,16 +4,16 @@ import argparse
 import csv
 import hashlib
 import os
+import subprocess
 from pathlib import Path
 from statistics import median
-import subprocess
 from tempfile import TemporaryDirectory
 
 from culling import quiet_group
 from ironwood import rows
 
 # Each option occurs once in each position over four runs.
-MODES = ("serial", "fast3", "native2", "native3", "mlir3")
+MODES = ("serial", "fast3", "aot2", "aot3", "mlir3")
 ORDER = (0, 1, 3, 2)
 
 
@@ -27,16 +27,25 @@ def run(
     env = {
         k: v
         for k, v in os.environ.items()
-        if not k.startswith(("XRACK_XRG", "XRACK_IRONWOOD", "XRACK_FRAME_PROFILE"))
+        if not k.startswith(
+            (
+                "XRACK_XRG",
+                "XRACK_RENDER_OPTIMIZER",
+                "XRACK_IRONWOOD",
+                "XRACK_FRAME_PROFILE",
+            )
+        )
     }
     binary = {
         "reference": args.reference,
         "fast3": args.fast,
-        "mlir3": args.experimental,
-    }.get(mode, args.native)
+        "mlir3": args.bench,
+    }.get(mode, args.aot)
     depth = 0 if mode in ("serial", "reference") else int(mode[-1])
     if mode == "mlir3":
         env["XRACK_XRG_VIEW"] = "mlir"
+    elif mode != "reference":
+        env["XRACK_XRG_VIEW"] = "offline"
     count = args.check if capture else args.frames
     cmd = [
         str(binary),
@@ -62,7 +71,7 @@ def run(
         if mode == "mlir3":
             trace = root.with_suffix(".log").read_text()
             if (
-                "xrg-view Rust" in trace
+                "xrg-view offline" in trace
                 or "xrg-view MLIR" not in trace
                 or "xrg.single_shadow" not in trace
             ):
@@ -81,7 +90,7 @@ def run(
 
 
 def verify(args: argparse.Namespace) -> None:
-    with (args.output / "pixels.csv").open("w") as stream:
+    with (args.output / "pixels.csv").open("w", newline="") as stream:
         out = csv.writer(stream)
         out.writerow(["mode", "tick", "sha256", "equal"])
         # Camera cut and the first battle with more than 32 lights.
@@ -108,7 +117,7 @@ def verify(args: argparse.Namespace) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    for option in ("reference", "fast", "native", "experimental", "output"):
+    for option in ("reference", "fast", "aot", "bench", "output"):
         parser.add_argument("--" + option, type=Path, required=True)
     parser.add_argument("--quiet", action="store_true")
     parser.add_argument("--frames", type=int, default=144)
@@ -136,7 +145,7 @@ def main() -> None:
         quiet_group(args.output, f"r{i}", args.quiet, group)
         for mode in MODES:
             samples[mode].append(times[mode])
-    with (args.output / "summary.csv").open("w") as file:
+    with (args.output / "summary.csv").open("w", newline="") as file:
         writer = csv.writer(file)
         writer.writerow(
             [

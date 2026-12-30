@@ -23,7 +23,7 @@ pub(super) struct ColorInputs<'a> {
         all(test, not(target_arch = "wasm32"))
     ))]
     pub first_draw: Option<&'a mut first_draw::Batch>,
-    #[cfg(all(xrg_experiment, xrg_live))]
+    #[cfg(xrg_live)]
     pub trace: &'a mut xrg_frame::Stages,
 }
 
@@ -110,7 +110,7 @@ impl Passes<'_, '_> {
         let draws = self.rows.draws(frame, geometry, ctx.size);
         let particles = input.batches;
         let has_particles = frame.particle_draw.is_some() || source.captured_particles().is_some();
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         let trace_stages = input.trace;
         let mut triangles = self.triangle_pass(&mut scene.triangles, input.calibration);
         // Sprite shaders use the output before the shadow receiver specialization.
@@ -373,7 +373,7 @@ impl Passes<'_, '_> {
             effects,
         );
         opaque_stage.before_meshes(&mut gpu, &mut pass, opaque_output, mesh_replays);
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         trace_stages.mark("bindings");
         let mut cache = opaque::MeshCacheState {
             builds: input.builds,
@@ -421,9 +421,9 @@ impl Passes<'_, '_> {
         if let Some(extensions) = self.frame.extensions.take() {
             extensions.render(ctx, queue, (target, output.format()), depth);
         }
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         trace_stages.mark("color");
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         if trace_stages.enabled() {
             trace_stages.pipelines(gpu.pipelines.cached_draw_pipelines());
         }
@@ -443,7 +443,7 @@ impl Passes<'_, '_> {
                 plan.reconstruction.is_some(),
             )
         });
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         trace_stages.mark("motion");
         let composited = skybox
             || fog_background

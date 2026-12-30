@@ -154,15 +154,18 @@ extern "C" XrgResult xrackXrgImages(const void *module, XrgImage *images,
   if (dump)
     log << "// Scheduled images\n" << graph << "\n";
   start = Clock::now();
+  auto values = graph->getAttrOfType<DenseI32ArrayAttr>("xrg.values");
+  if (!values || size_t(values.size()) != count)
+    return fail("missing image value proof");
   auto aliases = graph->getAttrOfType<DenseI32ArrayAttr>("xrg.producers");
   auto slots = graph->getAttrOfType<IntegerAttr>("xrg.slots");
   if (!aliases || size_t(aliases.size()) != count || !slots ||
       slots.getInt() < 0 || size_t(slots.getInt()) > count)
     return fail("invalid image layout");
   result.slots = slots.getInt();
-  std::fill_n(
-      images, count,
-      XrgImage{UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX});
+  std::fill_n(images, count,
+              XrgImage{UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX,
+                       UINT32_MAX, UINT32_MAX});
   for (auto image : graph.getOps<ImageOp>()) {
     auto last = image->getAttrOfType<IntegerAttr>("xrg.last");
     auto slot = image->getAttrOfType<IntegerAttr>("xrg.slot");
@@ -172,9 +175,12 @@ extern "C" XrgResult xrackXrgImages(const void *module, XrgImage *images,
         bool(slot) != bool(image.getStorage()) ||
         (slot && (slot.getInt() < 0 || size_t(slot.getInt()) >= result.slots)))
       return fail("invalid image lifetime");
-    images[image.getId()] = {image.getId(), uint32_t(last.getInt()),
+    images[image.getId()] = {image.getId(),
+                             uint32_t(last.getInt()),
                              slot ? uint32_t(slot.getInt()) : UINT32_MAX,
-                             uint32_t(result.tasks), UINT32_MAX};
+                             uint32_t(result.tasks),
+                             UINT32_MAX,
+                             UINT32_MAX};
     ++result.tasks;
   }
   for (auto [id, v] : llvm::enumerate(aliases.asArrayRef())) {
@@ -190,7 +196,11 @@ extern "C" XrgResult xrackXrgImages(const void *module, XrgImage *images,
   for (auto [id, prev] : llvm::enumerate(previous.asArrayRef())) {
     if (prev < -1 || (prev >= 0 && size_t(prev) >= id))
       return fail("invalid fusion chain");
+    int32_t value = values.asArrayRef()[id];
+    if (value < -1 || (value >= 0 && size_t(value) > id))
+      return fail("invalid canonical image");
     images[id].previous = uint32_t(prev);
+    images[id].value = uint32_t(value);
   }
   result.export_ns = elapsed(start);
   if (dump)
@@ -199,3 +209,52 @@ extern "C" XrgResult xrackXrgImages(const void *module, XrgImage *images,
 }
 
 #include "xrack-c/xrg_ops.cpp.inc"
+
+extern "C" bool xrackXrgProgramCuts(const void *module, XrgCut *cuts,
+                                    size_t count) {
+  if (!module || !cuts || !count || count > INT32_MAX)
+    return false;
+  auto graph = unwrap(MlirModule{module});
+  if (graph.getBody()->getOperations().size() != count + 1 ||
+      failed(verify(graph)))
+    return false;
+  PassManager pm(graph.getContext());
+  buildProgramPipeline(pm);
+  if (failed(pm.run(graph)))
+    return false;
+  size_t i = 0;
+  for (auto stage : graph.getOps<ProgramStageOp>()) {
+    auto width = stage->getAttrOfType<IntegerAttr>("xrg.width");
+    auto cost = stage->getAttrOfType<IntegerAttr>("xrg.suffix");
+    if (!width || !cost || i >= count || width.getInt() < 1 ||
+        uint64_t(width.getInt()) > count - i || cost.getInt() < 0)
+      return false;
+    cuts[i++] = {uint64_t(cost.getInt()), uint32_t(width.getInt())};
+  }
+  return i == count;
+}
+
+extern "C" bool xrackXrgForwardRows(const void *module, uint32_t *rows,
+                                    size_t count) {
+  if (!module || !rows || !count || count > INT32_MAX)
+    return false;
+  auto graph = unwrap(MlirModule{module});
+  if (graph.getBody()->empty() || failed(verify(graph)))
+    return false;
+  auto outputs = dyn_cast<OutputsOp>(graph.getBody()->back());
+  if (!outputs || outputs.getRoots().size() != count)
+    return false;
+  PassManager pm(graph.getContext());
+  buildRowPipeline(pm);
+  if (failed(pm.run(graph)))
+    return false;
+  for (auto [i, value] : llvm::enumerate(outputs.getRoots())) {
+    if (auto source = value.getDefiningOp<RowsOp>())
+      rows[i] = source.getId();
+    else if (value.getDefiningOp<LoadRowsOp>())
+      rows[i] = UINT32_MAX;
+    else
+      return false;
+  }
+  return true;
+}

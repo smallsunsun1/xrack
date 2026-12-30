@@ -16,6 +16,22 @@ cc_binary(
     ],
 )
 
+cc_binary(
+    name = "xrg-policy",
+    srcs = ["//mlir:tools/xrg-policy/main.cc"],
+    tags = ["manual"],
+    visibility = ["//mlir/bindings/rust:__pkg__"],
+    deps = [
+        "@llvm-project//llvm:Support",
+        "@llvm-project//mlir:ArithDialect",
+        "@llvm-project//mlir:FuncDialect",
+        "@llvm-project//mlir:IR",
+        "@llvm-project//mlir:Parser",
+        "@llvm-project//mlir:Pass",
+        "@llvm-project//mlir:Transforms",
+    ],
+)
+
 rust_binary(
     name = "xrs-shader",
     srcs = ["//mlir:tools/xrs-shader/main.rs"],
@@ -27,6 +43,24 @@ rust_binary(
         "//crates/xrack-core:xrack_core",
         "@crates//:clap",
         "@crates//:serde_json",
+    ],
+)
+
+rust_binary(
+    name = "runtime-schedules",
+    srcs = ["//mlir:tools/xrg-runtime/main.rs"],
+    crate_root = "//mlir:tools/xrg-runtime/main.rs",
+    edition = "2024",
+    tags = ["manual"],
+    target_compatible_with = select({
+        "//mlir/bindings/rust:live": [],
+        "//conditions:default": ["@platforms//:incompatible"],
+    }),
+    deps = [
+        ":xrg_plans",
+        "//crates/xrack-core:xrack_core",
+        "//crates/xrack-painter:xrack_painter",
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
     ],
 )
 

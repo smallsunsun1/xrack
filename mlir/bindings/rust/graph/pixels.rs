@@ -47,7 +47,7 @@ pub fn tone_map(
     #[cfg(not(xrg_live))]
     {
         let _ = (pipeline, dump, library);
-        Err("pixel compilation requires --define=xrg_live=true".into())
+        Err("pixel compilation requires --config=render-mlir".into())
     }
     #[cfg(xrg_live)]
     {

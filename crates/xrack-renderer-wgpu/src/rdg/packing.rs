@@ -1,6 +1,6 @@
-//! Memory scheduling for a live, versioned pass graph. All estimates here
-//! only rank candidates. FrameGraph::place validates each chosen ordering and
-//! computes the actual slot layout including queue synchronization.
+//! Enumerate feasible physical orders using the policy lowered from XRG.
+//! FrameGraph::place validates each order and computes the actual slot layout
+//! including queue synchronization.
 use super::*;
 
 #[derive(Clone)]
@@ -232,31 +232,54 @@ impl FrameGraph {
                 }
             }
         }
-        let mut pressure = vec![(0i128, 0u64); self.tasks.len()];
+        let mut pressure = vec![(0u128, 0u128); self.tasks.len()];
         for (range, r) in lifetimes.into_iter().zip(&self.resources) {
             let Some((first, last)) = range else { continue };
             let bytes = r.kind.bytes();
-            pressure[first].0 -= i128::from(bytes);
+            pressure[first].0 += u128::from(bytes);
             if !r.exported {
-                pressure[last].0 += i128::from(bytes);
-                pressure[last].1 = pressure[last].1.saturating_add(bytes);
+                pressure[last].1 += u128::from(bytes);
             }
         }
-        self.ready_order(live, edges, |i| pressure[i])
-            .filter(|p| p.as_slice() != live)
+        self.ready_order(live, edges, |i| {
+            policy::release_key(pressure[i].0, pressure[i].1)
+        })
+        .filter(|p| p.as_slice() != live)
     }
 
-    /// Bounded beam search at registration, never inside a draw. Keep tasks
-    /// with observable side effects at their original boundary. A pass owns
-    /// all its outputs before it can release any input.
-    pub(super) fn orders(&self, live: &[usize], edges: &[BTreeSet<usize>]) -> Vec<Vec<usize>> {
-        const WIDTH: usize = 12;
-        if live.len() < 3 {
-            return Vec::new();
+    pub(super) fn orders(
+        &self,
+        live: &[usize],
+        edges: &[BTreeSet<usize>],
+        times: Option<&[u64]>,
+    ) -> Vec<Vec<usize>> {
+        let (width, pressure, critical) = policy::order_search(
+            live.len() as u64,
+            self.resources.len() as u64,
+            times.is_some(),
+        );
+        let mut orders = if width != 0 && live.len() <= u64::BITS as usize {
+            self.expand(live, edges, width as usize)
+        } else {
+            Vec::new()
+        };
+        if pressure && let Some(order) = self.pressure_order(live, edges) {
+            orders.push(order);
         }
-        if live.len() > 64 || self.resources.len() > 256 {
-            return self.pressure_order(live, edges).into_iter().collect();
+        if critical
+            && let Some(times) = times
+            && let Some(order) = self.critical_order(live, edges, times)
+            && order != live
+            && !orders.contains(&order)
+        {
+            orders.push(order);
         }
+        orders
+    }
+
+    /// Expand the bounded frontier at registration. Keep observable effects
+    /// at their original boundary and acquire all outputs before retirement.
+    fn expand(&self, live: &[usize], edges: &[BTreeSet<usize>], width: usize) -> Vec<Vec<usize>> {
         let mut bits = vec![0u64; self.tasks.len()];
         let mut deps = Vec::with_capacity(live.len());
         let mut touched = Vec::with_capacity(live.len());
@@ -344,12 +367,12 @@ impl FrameGraph {
             }
             // A partially processed frontier can be reached by many orders.
             // Keep the lowest pressure representative of each allocation mix.
-            next.sort_by_key(|s| (s.bytes, s.resident, s.integral));
+            next.sort_by_key(|s| policy::beam_key(s.bytes, s.resident, s.integral));
             let mut distinct = BTreeSet::new();
             beam = next
                 .into_iter()
                 .filter(|s| distinct.insert((s.done, s.free.clone())))
-                .take(WIDTH)
+                .take(width)
                 .collect();
         }
         beam.into_iter()

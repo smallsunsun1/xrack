@@ -2,12 +2,94 @@
 #include "xrack/Dialect/XRG/IR/XRGDialect.h"
 #include "xrack/Dialect/XRG/Transforms/Passes.h"
 #include "llvm/ADT/STLExtras.h"
+#include <algorithm>
 #include <map>
 #include <vector>
 
 namespace xrg {
 using namespace mlir;
 namespace {
+// Bypass a lossless image round trip only for an immutable version with
+// the same encoding and pitch. Other consumers keep the materialized image.
+struct ForwardRows : PassWrapper<ForwardRows, OperationPass<ModuleOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(ForwardRows)
+  StringRef getArgument() const override { return "xrg-forward-rows"; }
+  void runOnOperation() override {
+    auto module = getOperation();
+    for (auto load : llvm::make_early_inc_range(module.getOps<LoadRowsOp>())) {
+      auto store = load.getImage().getDefiningOp<StoreRowsOp>();
+      if (!store || store.getLayout() != load.getLayout() ||
+          load.getOrdered() || store.getOrdered() || store.getImported() ||
+          store.getExported() || store.getDedicated())
+        continue;
+      load.getBuffer().replaceAllUsesWith(store.getBuffer());
+      load.erase();
+      if (store.getImage().use_empty())
+        store.erase();
+    }
+  }
+};
+
+// Choose a legal prefix for each possible restart point. A materialized
+// boundary costs one extra write/read. Wider programs avoid traffic but
+// increase register pressure and may recompute a stencil's entire prefix.
+struct PlanPrograms : PassWrapper<PlanPrograms, OperationPass<ModuleOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(PlanPrograms)
+  StringRef getArgument() const override { return "xrg-plan-programs"; }
+  void runOnOperation() override {
+    auto root = getOperation();
+    auto &block = *root.getBody();
+    if (block.empty() || !isa<ProgramBudgetOp>(block.back()))
+      return signalPassFailure();
+    auto budget = cast<ProgramBudgetOp>(block.back());
+    uint64_t lanes = std::clamp<uint64_t>(budget.getLanes(), 64, 512);
+    SmallVector<ProgramStageOp> stages;
+    for (auto &op : llvm::drop_end(block)) {
+      auto stage = dyn_cast<ProgramStageOp>(&op);
+      if (!stage)
+        return signalPassFailure();
+      stages.push_back(stage);
+    }
+    Builder b(root.getContext());
+    // Only the suffix needs temporary storage. It is bounded by taking
+    // single draws at every stage, regardless of the estimated replay cost.
+    const size_t n = stages.size();
+    SmallVector<uint64_t> suffix(n + 1, 0);
+    for (size_t start = n; start-- > 0;) {
+      size_t width = 1;
+      suffix[start] = suffix[start + 1] + 1024;
+      uint64_t body = 0, replay = 0, windows = 1;
+      for (size_t i = start; i < n && i - start < MaxImageStages; ++i) {
+        auto stage = stages[i];
+        if (!stage.getEligible())
+          break;
+        uint64_t taps = stage.getSamples();
+        if (i != start && taps > 1 && ++windows > 8)
+          break;
+        uint64_t cost = std::min<uint64_t>(stage.getExpressions(), 1u << 20);
+        body += cost;
+        replay = (taps && replay > (UINT64_MAX - cost) / taps)
+                     ? UINT64_MAX
+                     : replay * taps + cost;
+        if (i == start)
+          continue;
+        uint64_t extra = replay > body ? replay - body : 0;
+        if (!budget.getRaster())
+          extra = std::min(extra, (windows - 1) * 96);
+        uint64_t pressure = body > lanes ? body - lanes : 0;
+        uint64_t base = suffix[i + 1] + 768 + pressure * pressure / 1024;
+        // Compare before adding the replay cost, which can saturate.
+        if (base < suffix[start] && extra < suffix[start] - base) {
+          suffix[start] = base + extra;
+          width = i - start + 1;
+        }
+      }
+      stages[start]->setAttr("xrg.width", b.getI32IntegerAttr(width));
+      stages[start]->setAttr("xrg.suffix", b.getI64IntegerAttr(suffix[start]));
+    }
+  }
+};
+
 // Keep full argument order, including repeated operands. A digest alone is
 // insufficient to prove equality of two distinct shader invocations.
 struct FoldImages : PassWrapper<FoldImages, OperationPass<ModuleOp>> {
@@ -51,8 +133,10 @@ struct FoldImages : PassWrapper<FoldImages, OperationPass<ModuleOp>> {
       image.getImage().replaceAllUsesWith(it->second.getImage());
       image.erase();
     }
-    root->setAttr("xrg.producers",
-                  Builder(root.getContext()).getDenseI32ArrayAttr(aliases));
+    // Preserve the value proof even when a subsequent fusion removes a store.
+    auto values = Builder(root.getContext()).getDenseI32ArrayAttr(aliases);
+    root->setAttr("xrg.values", values);
+    root->setAttr("xrg.producers", values);
   }
 };
 
@@ -62,8 +146,6 @@ struct FoldImages : PassWrapper<FoldImages, OperationPass<ModuleOp>> {
 // users.
 struct FuseImages : PassWrapper<FuseImages, OperationPass<ModuleOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(FuseImages)
-  // Keep the program budget in sync with graph::images::FUSION_BATCH.
-  static constexpr unsigned fusionBatch = 32;
   StringRef getArgument() const override { return "xrg-fuse-images"; }
   void runOnOperation() override {
     auto root = getOperation();
@@ -93,8 +175,8 @@ struct FuseImages : PassWrapper<FuseImages, OperationPass<ModuleOp>> {
       if (producer.getOperation() != image->getPrevNode() &&
           !producer.getInputs().empty()) {
         auto input = producer.getInputs().front().getDefiningOp<ImageOp>();
-        if (!input || (input.getStorage() &&
-                       input.getStorage() != producer.getStorage()))
+        if (!input ||
+            (input.getStorage() && input.getStorage() != producer.getStorage()))
           continue;
       }
       SmallVector<int32_t, 8> chain;
@@ -103,7 +185,7 @@ struct FuseImages : PassWrapper<FuseImages, OperationPass<ModuleOp>> {
         llvm::append_range(chain, stages.asArrayRef());
       else
         chain.push_back(producer.getId());
-      if (chain.size() >= fusionBatch)
+      if (chain.size() >= MaxImageStages)
         continue;
       chain.push_back(image.getId());
       image->setAttr("xrg.stages", b.getDenseI32ArrayAttr(chain));
@@ -246,6 +328,12 @@ struct AssignImages : PassWrapper<AssignImages, OperationPass<ModuleOp>> {
 };
 
 } // namespace
+std::unique_ptr<mlir::Pass> createForwardRowsPass() {
+  return std::make_unique<ForwardRows>();
+}
+std::unique_ptr<mlir::Pass> createPlanProgramsPass() {
+  return std::make_unique<PlanPrograms>();
+}
 std::unique_ptr<mlir::Pass> createFoldImagesPass() {
   return std::make_unique<FoldImages>();
 }

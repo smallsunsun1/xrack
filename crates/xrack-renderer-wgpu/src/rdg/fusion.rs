@@ -102,6 +102,12 @@ impl FragmentGraph {
         graph.compile(&source, entry, 2)
     }
 
+    #[cfg(xrg_live)]
+    pub(crate) fn bake(&self) -> Result<super::common::Frozen, String> {
+        let roots: Vec<_> = self.outputs.iter().flat_map(|&(g, s)| [g, s]).collect();
+        self.graph.bake(&roots)
+    }
+
     pub fn compile(
         &self,
         library: &str,
@@ -299,8 +305,18 @@ fn rdg_auto_mrt_reuses_inputs_and_rejects_effects() -> Result<(), String> {
         g.output(guard, value)?;
     }
     let fused = g.compile(library, "joined", 2)?;
-    assert_eq!((fused.eliminated, fused.targets), (2, 2));
-    assert_eq!(fused.source.matches("= pixel(").count(), 1);
+    assert_eq!(fused.targets, 2);
+    if fused.used_mlir {
+        assert_eq!(fused.eliminated, 2);
+        assert_eq!(fused.source.matches("= pixel(").count(), 1);
+    } else {
+        assert_eq!(fused.eliminated, 0);
+        assert_eq!(fused.source.matches("= pixel(").count(), 2);
+    }
+    #[cfg(xrg_live)]
+    if crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native {
+        assert!(fused.used_mlir);
+    }
     assert!(g.compile(library, "joined", 1).is_err());
     let impure = format!(
         "var<private> counter:f32;\n{}",

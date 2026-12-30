@@ -9,8 +9,7 @@ fn schedule(chain: &Chain) -> Arc<ImagePlan> {
         OutputFormats::default(),
     )
     .unwrap_or_else(|| panic!("effect fixture did not produce a schedulable region"));
-    compile(&region.passes, Backend::Mlir, false)
-        .unwrap_or_else(|error| panic!("effect schedule failed: {error}"))
+    compile(&region.passes, false).unwrap_or_else(|error| panic!("effect schedule failed: {error}"))
 }
 
 #[test]
@@ -59,10 +58,9 @@ fn effect_identity_and_nonlocal_barriers() {
     }
 }
 
-fn effects(backend: Option<Backend>) -> Effects {
+fn effects(compile: bool) -> Effects {
     let mut fx = Effects::default();
-    fx.local.disabled = true;
-    fx.graph.backend = backend;
+    fx.graph.enabled = compile;
     fx.graph.fuse = false;
     fx.graph.policy = Policy::Point;
     fx.graph.background = false;
@@ -72,8 +70,8 @@ fn effects(backend: Option<Backend>) -> Effects {
 #[test]
 fn changing_graphs_preserve_pixels_and_invalidate_only_structural_keys() -> TestResult {
     let mut rig = Rig::new(false)?;
-    let mut reference = effects(None);
-    let mut compiled = effects(Some(Backend::Mlir));
+    let mut reference = effects(false);
+    let mut compiled = effects(true);
     for (size, a, c, passes, keys) in [
         ([137, 77], 0.9, 0.9, 5, 1),
         ([137, 77], 0.7, 0.7, 5, 1),
@@ -125,6 +123,36 @@ fn changing_graphs_preserve_pixels_and_invalidate_only_structural_keys() -> Test
 }
 
 #[test]
+fn same_frame_branches_and_recycled_targets_match_sequential_pixels() -> TestResult {
+    let mut rig = Rig::new(false)?;
+    let mut reference = effects(false);
+    let mut planned = effects(true);
+    for (size, scene, live) in [
+        ([137, 77], fork(0.9, 0.9, false), 5),
+        ([137, 77], fork(0.8, 0.8, false), 5),
+        ([137, 77], fork(0.9, 0.6, false), 7),
+        ([77, 51], tree(false), 15),
+        ([1, 17], fork(0.7, 0.7, false), 5),
+    ] {
+        let src = rig.source(size);
+        let (expected, _, ..) = rig.draw(&mut reference, &scene, &src, false)?;
+        let (actual, stats, ..) = rig.draw(&mut planned, &scene, &src, false)?;
+        assert_eq!(stats.route, "xrg-mlir");
+        assert_eq!(stats.passes, live);
+        assert!(rig.pixels(&expected)? == rig.pixels(&actual)?);
+    }
+    let mut invalid = fork(1., 1., false).passes().to_vec();
+    invalid[4].source = "invalid shader".into();
+    let scene = chain(invalid);
+    let src = rig.source([119, 75]);
+    let (expected, _, ..) = rig.draw(&mut reference, &scene, &src, false)?;
+    let (actual, stats, ..) = rig.draw(&mut planned, &scene, &src, false)?;
+    assert_ne!(stats.route, "xrg-mlir");
+    assert!(rig.pixels(&expected)? == rig.pixels(&actual)?);
+    Ok(())
+}
+
+#[test]
 fn schedule_uses_fewer_textures_with_all_draws_live() -> TestResult {
     let mut g = Rig::new(false)?;
     let src = g.source([169, 99]);
@@ -136,11 +164,11 @@ fn schedule_uses_fewer_textures_with_all_draws_live() -> TestResult {
         [0, 1, 8, 2, 3, 9, 12, 4, 5, 10, 6, 7, 11, 13, 14]
     );
     assert_eq!(plan.slots, 5);
-    let mut baseline = effects(None);
-    let mut compiled = effects(Some(Backend::Mlir));
+    let mut baseline = effects(false);
+    let mut compiled = effects(true);
     let (a, old, ..) = g.draw(&mut baseline, &full, &src, false)?;
     let (b, new, ..) = g.draw(&mut compiled, &full, &src, false)?;
-    let (c, hand, ..) = g.draw(&mut effects(None), &manual, &src, false)?;
+    let (c, hand, ..) = g.draw(&mut effects(false), &manual, &src, false)?;
     assert_eq!([old.passes, new.passes, hand.passes], [15; 3]);
     assert_eq!((old.allocations, new.allocations), (9, 5));
     let original = g.pixels(&a)?;
@@ -159,8 +187,8 @@ fn benchmark_effect_graph() -> TestResult {
         .ok()
         .and_then(|v| v.parse::<usize>().ok())
         .unwrap_or(0)
-        % 4;
-    let orders = [[0, 1, 3, 2], [1, 2, 0, 3], [2, 3, 1, 0], [3, 0, 2, 1]];
+        % 3;
+    let orders = [[0, 1, 2], [1, 2, 0], [2, 0, 1]];
     for (case, full, manual) in [
         ("fork", fork(0.9, 0.9, false), fork(0.9, 0.9, true)),
         ("tree", tree(false), tree(true)),
@@ -172,27 +200,22 @@ fn benchmark_effect_graph() -> TestResult {
             OutputFormats::default(),
         )
         .unwrap();
-        for backend in [Backend::Rust, Backend::Mlir] {
+        {
             let mut samples = Vec::new();
             for _ in 0..51 {
                 let start = Instant::now();
-                let _ = compile(&region.passes, backend, false)?;
+                let _ = compile(&region.passes, false)?;
                 samples.push(start.elapsed().as_nanos());
             }
             samples.sort_unstable();
-            println!("planning,{case},{backend:?},{}", samples[25]);
+            println!("planning,{case},Mlir,{}", samples[25]);
         }
         for size in [[960, 540], [1920, 1080]] {
             let src = g.source(size);
-            let mut paths = [
-                effects(None),
-                effects(Some(Backend::Rust)),
-                effects(Some(Backend::Mlir)),
-                effects(None),
-            ];
-            let graphs = [&full, &full, &full, &manual];
+            let mut paths = [effects(false), effects(true), effects(false)];
+            let graphs = [&full, &full, &manual];
             let mut expected = None;
-            for i in 0..4 {
+            for i in 0..3 {
                 let (attachment, stats, cpu, _) = g.draw(&mut paths[i], graphs[i], &src, false)?;
                 println!(
                     "cold,{case},{},{i},{},{},{},{cpu}",
@@ -206,7 +229,7 @@ fn benchmark_effect_graph() -> TestResult {
                 }
             }
             for round in 0..32 {
-                for i in orders[(round + rotation) % 4] {
+                for i in orders[(round + rotation) % 3] {
                     let (_, stats, cpu, gpu) = g.draw(&mut paths[i], graphs[i], &src, true)?;
                     assert_eq!(stats.allocations, 0);
                     if round >= 8 {
@@ -230,7 +253,7 @@ fn graph_wraps_external_capture_and_protects_prior_input() -> TestResult {
     let size = [131, 73];
     let src = rig.source(size);
     let scene = fork(0.7, 0.7, false);
-    let mut fx = effects(Some(Backend::Mlir));
+    let mut fx = effects(true);
     let (first, _, ..) = rig.draw(&mut fx, &scene, &src, false)?;
     let saved = rig.pixels(&first)?;
     let target = Attachment {
@@ -258,7 +281,7 @@ fn graph_wraps_external_capture_and_protects_prior_input() -> TestResult {
     let (second, _, ..) = rig.draw(&mut fx, &scene, &retained.view, false)?;
     assert_ne!(retained.view.texture(), second.view.texture());
     assert!(rig.pixels(&retained)? == before);
-    let (expected, _, ..) = rig.draw(&mut effects(None), &scene, &retained.view, false)?;
+    let (expected, _, ..) = rig.draw(&mut effects(false), &scene, &retained.view, false)?;
     assert!(rig.pixels(&expected)? == rig.pixels(&second)?);
     Ok(())
 }

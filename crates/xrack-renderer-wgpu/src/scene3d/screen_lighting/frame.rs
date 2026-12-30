@@ -299,7 +299,7 @@ impl Frames {
         crate::rdg::observe("screen lighting", &layout.plan);
         self.textures.resize_with(layout.plan.slots.len(), || None);
         use wgpu::TextureUsages as T;
-        let storage = cfg!(xrg_experiment)
+        let storage = cfg!(xrg_bindings)
             && self.single_bloom
             && key.format == HDR_FORMAT
             && HDR_FORMAT

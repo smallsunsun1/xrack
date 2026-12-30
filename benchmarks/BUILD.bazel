@@ -544,24 +544,6 @@ rust_binary(
     ],
 )
 
-rust_binary(
-    name = "xrg_world_gpu_bench",
-    srcs = ["world/world_gpu_bench.rs"],
-    crate_root = "world/world_gpu_bench.rs",
-    edition = "2024",
-    tags = ["manual"],
-    deps = [
-        "//crates/xrack-layout:xrack_layout",
-        "//crates/xrack-renderer-wgpu:xrg_renderer",
-        "//crates/xrack-runtime:xrack_runtime",
-        "//crates/xrack-scene-import:xrack_scene_import",
-        "//tests:custom_render_ui",
-        "@crates//:clap",
-        "@crates//:pollster",
-        "@crates//:wgpu",
-    ],
-)
-
 _CITY_WINDOW_DEPS = [
     "//tests:city_load",
     "//tests:city_ui",

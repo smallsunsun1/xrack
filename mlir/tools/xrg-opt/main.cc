@@ -3,6 +3,7 @@
 #include "mlir/IR/Verifier.h"
 #include "mlir/Pass/PassManager.h"
 #include "xrack/Dialect/XRG/IR/XRGDialect.h"
+#include "xrack/Dialect/XRG/Transforms/Passes.h"
 #include "xrack/Pass/RenderPipelines.h"
 #include "xrack/Target/ExecutionPlan/Bytecode.h"
 #include <chrono>
@@ -69,7 +70,8 @@ int run(StringRef mode) {
   }
   auto &os = llvm::outs();
   if (emit)
-    os << "pub static TABLE: &[&[u8]] = &[\n";
+    os << "pub const FUSION_BATCH: usize = " << xrg::MaxImageStages
+       << ";\npub static TABLE: &[&[u8]] = &[\n";
   else if (!dump)
     os << "variant,round,mask,bounces,compile_ns,bytes\n";
   std::string layouts;

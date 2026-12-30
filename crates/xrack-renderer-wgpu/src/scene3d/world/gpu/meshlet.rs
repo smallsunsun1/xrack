@@ -105,19 +105,23 @@ impl ReductionPlan {
 }
 
 fn depth_steps(count: usize) -> Result<Vec<usize>> {
-    #[cfg(xrg_experiment)]
+    #[cfg(xrg_bindings)]
     {
         use xrg_plans::graph::RenderGraph;
-        if let Some(backend) = crate::optimization::world_backend() {
+        if crate::optimization::world_live() {
             let dump = std::env::var_os("XRACK_XRG_DUMP").is_some();
-            let (steps, timing) = RenderGraph::depth_reductions(backend, count, dump)?;
+            let (steps, timing) = RenderGraph::depth_reductions(count, dump)?;
             if dump {
-                eprintln!("xrg-hiz {backend:?} {steps:?}\n{}", timing.dump);
+                eprintln!("xrg-hiz Mlir {steps:?}\n{}", timing.dump);
             }
             return Ok(steps);
         }
     }
-    Ok((0..count).step_by(4).map(|i| (count - i).min(4)).collect())
+    let row = count
+        .checked_sub(1)
+        .and_then(|index| crate::rdg::tables::HIZ.get(index))
+        .ok_or("unsupported depth pyramid extent")?;
+    Ok(row.iter().copied().map(usize::from).collect())
 }
 
 fn levels(

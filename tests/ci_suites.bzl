@@ -353,7 +353,6 @@ def xrack_test_suites():
         tests = [
             "//tests/mobile:embedded_parity_test",
             "//crates/xrack-renderer-wgpu:texture_budget_test",
-            "//crates/xrack-renderer-wgpu:xrg_renderer_test",
             "//crates/xrack-renderer-wgpu:xrs_gpu_test",
             "//examples/agent-workbench:workbench_render_test",
             "//examples/beacon-relay:camera_2d_test",
@@ -523,6 +522,8 @@ def xrack_test_suites():
             "//tools:ui_frame_report_test",
             "//tools:profile_flow_test",
             "//tools:profile_template_test",
+            "//tools:rdg_compare_test",
+            "//tools:rdg_trace_test",
         ],
     )
     native.test_suite(

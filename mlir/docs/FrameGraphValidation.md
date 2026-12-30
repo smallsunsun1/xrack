@@ -1,6 +1,55 @@
 # Render graph verification
 
-This is a coverage and measurement record for XRack. [Epic's RDG overview](https://dev.epicgames.com/documentation/en-us/unreal-engine/render-dependency-graph-in-unreal-engine) describes engine-wide dependency analysis, scheduling, allocation and inspection. The results here compare two XRack implementations on one machine. They do not compare frame times with Unreal Engine.
+This is a coverage and measurement record for XRack. [Epic's RDG overview](https://dev.epicgames.com/documentation/en-us/unreal-engine/render-dependency-graph-in-unreal-engine) describes engine-wide dependency analysis, scheduling, allocation and inspection. The timings compare XRack configurations on one machine. The Unreal reference describes capabilities only.
+
+## Default desktop MLIR verification
+
+The December 30, 2026 Windows run used an RTX 4080. The application dependency graph included `xrg_plans`, `xrg_ffi` and `xrg_compiler` with no render flags. With `--config=render-aot` only `xrg_plans` remained in that runtime dependency path. Both builds used [the same scalar policies](../lib/Dialect/XRG/Transforms/Policy.mlir). A one-time comparison with revision `86f50e5c` found matching results on 3,041,280 device and workload combinations, 93,312 shader decisions, 78,125 schedule score comparisons and 108 search selections.
+
+The default renderer and the same binary with `XRACK_RDG_ADAPTIVE=0` fused an authored three-stage chain in one pass. With `XRACK_RENDER_OPTIMIZER=native` the chain took three draws. Both GPU backends also restored the measured Bloom workgroup on frame zero in six independent repetitions each. Only the winning workgroup was compiled during each restore.
+
+The [world benchmark](../../benchmarks/mlir/render_graph.py) checked 13 workloads in the default configuration and with explicit live and precompiled GI plans. All three RGBA streams matched within each workload, covering 468 frames. The explicit modes produced identical probe buffers. The five timed workloads compiled ten graphs with a median compilation time of 128.65 µs, and all 60 post-warm-up lookups hit the cache. This short run checked recompilation and output identity.
+
+### Cold receiver pipelines in Ironwood
+
+The [forward controller](../../crates/xrack-renderer-wgpu/src/scene3d/xrg_frame.rs) can compare a joint MLIR schedule, the same receiver with the original order, and a generic receiver. An intermediate build reached its first generic trial on tick 150. CPU command recording took 94.1 and 95.8 ms in two diagnostic runs, and the cumulative mesh pipeline count rose from 16 to 30. A shorter initial warm-up missed the geometry output variants.
+
+Two 192-frame diagnostic runs with [background preparation](../../crates/xrack-renderer-wgpu/src/scene3d/pipeline/trials.rs) published 21 distinct recipes each. The first generic trials occurred on ticks 240 and 177 and took 7.2 and 4.4 ms of command recording. Neither trace recorded a foreground generic mesh build for the monitored receiver. These observations measure first use in the replay. They do not bound cold draws in other workloads.
+
+Readbacks at 720p and 4K covered ticks 181–212 and 236–275 with the same seed and simulation steps. All 144 automatic frames matched the corresponding baseline RGBA8 bytes. The second interval included seven generic-receiver frames at 720p and five at 4K. The [mixed GPU fixture](../../crates/xrack-renderer-wgpu/src/scene3d/instances/indirect/tests/compiler.rs) separately checks that an unready candidate defers timing, that prepared pipelines reach real draws and that the selected programs preserve the image.
+
+### Controlled Ironwood replay
+
+The [optimizer comparison](ForwardView.md#compare-the-current-optimizer-settings) used one Windows Vulkan executable built with `--config=fast-ui`, seed 33471, 110 skipped steps, 16 warm-up frames and 192 measured frames. Set `--frames 192 --check 16` on the replay command to reproduce this window. The runner used all six orders of the three modes at each resolution. It discarded complete groups when compilation or tests overlapped a run. After an interruption it resumed with a verified identical executable. All 12 groups passed the load check and contained identical scene work for each tick.
+
+Each row includes 1,152 measured frames. P50 and P95 use individual offscreen frame completion times. The last two columns use the median total time across the six 192-frame runs and its change against the baseline. A positive saving means a shorter run. Timing includes simulation, UI, recording, submission and GPU wait. It does not measure presentation.
+
+| Resolution | Mode | P50 ms | P95 ms | 192 frames ms | Saving |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 720p | Baseline | 9.89 | 14.46 | 2,019.59 | — |
+| 720p | Static MLIR | 9.62 | 14.62 | 1,955.20 | 3.19% |
+| 720p | Automatic MLIR | 10.10 | 14.82 | 2,128.19 | −5.38% |
+| 4K | Baseline | 15.46 | 27.36 | 3,253.40 | — |
+| 4K | Static MLIR | 13.95 | 26.58 | 2,758.43 | 15.21% |
+| 4K | Automatic MLIR | 14.63 | 29.00 | 3,070.47 | 5.62% |
+
+Automatic MLIR won three of the six 720p pairs and four of the six 4K pairs. The median within-pair savings were 0.14% and 3.14% respectively. At 720p the runs show no consistent benefit. At 4K the median run improved but P95 increased. The static mode won four 720p pairs and five 4K pairs. It retains the MLIR transforms and disables adaptive measurement with `XRACK_RDG_ADAPTIVE=0`. The default keeps automatic GPU selection enabled. The baseline uses `XRACK_RENDER_OPTIMIZER=native` with the same executable. This experiment measures policy choices, without establishing a speedup over the retired Rust planner.
+
+### GPU timings at 1920 × 1080
+
+The table gives median GPU microseconds. The reference materializes the intermediate images for the linked filters and executes the other graphs in declaration order. Each row compares two executions in the same binary. It measures the effect of an optimization on that workload. It cannot isolate the cost of replacing a previous optimizer or predict whole-game frame time.
+
+| Workload | Passes | Vulkan reference | Vulkan optimized | DX12 reference | DX12 optimized |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Linked image filters | 13 → 9 | 1,331.200 | 805.888 | 659.456 | 623.616 |
+| Shared branch | 8 → 5 | 119.808 | 77.824 | 118.784 | 78.848 |
+| Tree with shorter live ranges | 15 → 15 | 661.504 | 336.896 | 674.672 | 346.000 |
+| Linear chain, image planning only | 5 → 5 | 75.776 | 75.776 | 78.848 | 78.832 |
+| Pointwise blend with XRS fusion | 6 → 1 | 103.424 | 32.768 | 106.496 | 25.600 |
+
+The linked filters used three processes per backend with 1,200 alternating pairs per process. Excluding the first 30 pairs in each process left 3,510 pairs. Each process selected serial submission after calibration. The optimized version reduced image copies from six to two. The other graphs used three runs with 24 timed frames per arm after warm-up. Across 72 fusion readbacks covering 540p, 1080p and 4K, the maximum observed channel difference was zero. The linear chain showed no meaningful GPU improvement and CPU recording increased from 11.6 to 14.8 µs on Vulkan and from 28.65 to 30.8 µs on DX12.
+
+Run the [linked filter comparison](#linked-filter-regions-and-single-bloom) and the [image graph](ImageGraph.md) and [fusion](EffectFusion.md) benchmarks on the intended device. Use `benchmark_effect_graph` for image planning and `benchmark_point_fusion` for XRS. Device timing, compiler startup and presentation are separate measurements.
 
 ## Coverage
 
@@ -19,7 +68,7 @@ This is a coverage and measurement record for XRack. [Epic's RDG overview](https
 | Inspection | [Frame history](../../crates/xrack-renderer-wgpu/src/rdg/inspect/history.rs), [Perfetto export](FrameGraph.md#inspect-dependencies-in-perfetto), resource lifetimes, queue and heap events | Timed path weights require a complete matching timeline. A fallback path is ranked by number of passes. |
 | Shader fusion | Shared SSR/GI receiver work, MRT Bloom and flare, pure independent filter chains | Guarded by equivalent sample grids, formats, shader effects, output budgets and measured performance. |
 | GPU specialization | Local decisions, 4- and 8-way joint comparisons, queue order, cold start, cached replay and drift | Fresh automatic launches use in-memory learning. A writable profile directory enables cross-process reuse. |
-| Compiler transforms | [MLIR image rewrites](../lib/Dialect/XRG/Transforms/Images.cc) and [Rust parity tests](../bindings/rust/graph/images.rs) | Non-adjacent fusion cannot cross an impure region, preserved intermediate or storage hazard. |
+| Compiler transforms | [MLIR image rewrites](../lib/Dialect/XRG/Transforms/Images.cc) and [plan verification](../bindings/rust/graph/verify.rs) | Non-adjacent fusion cannot cross an impure region, preserved intermediate or storage hazard. |
 
 ## Linked filters and single Bloom
 
@@ -136,13 +185,13 @@ Four histories covered 255 frames. [Perfetto Trace Processor](https://perfetto.d
 
 ### Linked filter and submission checks
 
-The live build passed 170 selected tests on Vulkan and 170 on DX12. The Vulkan default and offline builds passed 156 and 159 selected cases, respectively. These selections include normally ignored tests on hardware. The [viewport branch test](../../crates/xrack-renderer-wgpu/src/render_feature.rs) originally expected five passes outside live MLIR. The Rust planner also recognizes the two equal gain branches. Both non-live builds ran three checks on each API with adaptive execution on and off. With it enabled, the join depends on a single gain and the sequence has four physical passes. With `XRACK_RDG_ADAPTIVE=0`, the sequence retains both gains and takes five passes. The two paths match the authored pixels.
+The earlier measurements in this file used the build configurations available at the time. The [current desktop default](ImageGraph.md#application-builds) enables live MLIR. The [viewport branch test](../../crates/xrack-renderer-wgpu/src/render_feature.rs) checks the output pixels and the XRG producer certificate. For the two equal gain branches the compiler returns one producer and both operands of the join refer to it. The sequence executes four passes. The runtime-only build executes the five declared draws when the user registers this graph dynamically without an offline package.
 
-To repeat that comparison, run the `texture_budget_test` target with `--test_arg=--include-ignored`, `--test_arg=render_feature_viewport_matches_the_authored_chain`, `--test_arg=custom_effect::local::` and `--test_env=XRACK_RDG_ADAPTIVE=1`. Repeat with the value set to 0. Use `--config=render-aot` for offline execution and omit the renderer configuration for the default build.
+Run `bazel test --nocache_test_results --test_output=all --test_arg=--include-ignored --test_arg=--test-threads=1 --test_arg=--nocapture --test_arg=render_feature_viewport_matches_the_authored_chain --test_arg=rdg_benchmark_linked_filter_regions //crates/xrack-renderer-wgpu:texture_budget_test` on a supported GPU and repeat with `--config=render-aot`. The default invocation needs no optimizer variable. The managed image-filter comparison checks both the live rewrite and the portable lookup. Row forwarding remains active with GPU sampling disabled. The independent queue timing comparison requires GPU measurements.
 
-The regular renderer suite passed 368 with 69 ignored. Scene3D passed 332, Render Feature passed 34, and the traffic test passed 11. Test names overlap. In an additional [pixel test](../../crates/xrack-renderer-wgpu/src/rdg/overlap/tests/pixels.rs), both backends returned the expected pixels for six input formats, including a depth subresource, across serial, compute-first and graphics-first recording. A separate inspection of ten captures checked 34 graphs and 12 queue intervals. The moving viewport capture joined an HDR resolve to a different submission by texture identity. The combined graph describes the dependency. Only measured passes receive GPU times.
+The desktop Vulkan run passed 381 renderer tests with 69 ignored by the regular suite. The targeted release selection passed 204 cases on each of Vulkan and DX12. The separate Scene3D, custom rendering and traffic suites passed 332, 39 and 11 cases respectively. Targeted hardware runs include tests that the regular suite skips. Test names overlap. In an additional [pixel test](../../crates/xrack-renderer-wgpu/src/rdg/overlap/tests/pixels.rs), both backends returned the expected pixels for six input formats, including a depth subresource, across serial, compute-first and graphics-first recording. A separate inspection of ten captures checked 34 graphs and 12 queue intervals. The moving viewport capture joined an HDR resolve to a different submission by texture identity. The combined graph describes the dependency. Only measured passes receive GPU times.
 
-A Vulkan run of the [custom renderer suite](../../tests/rendering/custom/custom_render_test.rs) hit a Windows access violation, 0xc0000005, after starting `world_gpu_raw_gltf_tracks_and_parent_chain`. The exception address was zero. The faulting thread had a return address in `nvoglv64.dll`. The same binary passed all four GPU world tests in five isolated runs and all 39 cases in two full repeats. To reduce device churn, the test fixture now shares one offscreen device across 37 initializations and creates fresh renderers for each case. The 39 cases passed four single-thread Vulkan runs, two two-thread Vulkan runs and one DX12 run after this change. None of the assertions changed. This evidence does not isolate the cause of the crash or rule out a recurrence.
+An earlier Vulkan run of the [custom renderer suite](../../tests/rendering/custom/custom_render_test.rs) hit a Windows access violation, 0xc0000005, after starting `world_gpu_raw_gltf_tracks_and_parent_chain`. The exception address was zero. The faulting thread had a return address in `nvoglv64.dll`. The same binary passed all four GPU world tests in five isolated runs and all 39 cases in two full repeats. To reduce device churn, the test fixture now shares one offscreen device across 37 initializations and creates fresh renderers for each case. The 39 cases passed four single-thread Vulkan runs, two two-thread Vulkan runs and one DX12 run after this change. None of the assertions changed. This evidence does not isolate the cause of the crash or rule out a recurrence.
 
 ### Earlier mixed-scene verification
 

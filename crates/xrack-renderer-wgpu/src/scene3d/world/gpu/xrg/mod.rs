@@ -1,4 +1,4 @@
-//! Experimental encoder, built only by the manual XRG benchmark.
+//! Execute the validated live program or the MLIR-generated offline table.
 use super::*;
 mod program;
 pub(super) use program::scratch;
@@ -33,16 +33,9 @@ fn schedule(variant: &str, shape: Shape) -> Result<Option<Vec<Command>>> {
     if program::policy().is_some() {
         return Ok(Some(shape.mlir(Pipeline::Fused)?));
     }
-    let (backend, name) = variant
-        .split_once('-')
-        .ok_or("expected rust-NAME or mlir-NAME")?;
+    let name = variant.strip_prefix("mlir-").ok_or("expected mlir-NAME")?;
     let pipeline = Pipeline::parse(name).ok_or("unknown XRG pipeline")?;
-    let commands = match backend {
-        "rust" => shape.rust(pipeline),
-        "mlir" => shape.mlir(pipeline)?,
-        _ => return Err("unknown XRG backend".into()),
-    };
-    Ok(Some(commands))
+    Ok(Some(shape.mlir(pipeline)?))
 }
 
 pub(super) struct Bindings<'a> {

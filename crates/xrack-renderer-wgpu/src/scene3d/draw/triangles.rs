@@ -111,7 +111,7 @@ impl TrianglePass<'_> {
             resolve: schedule.hdr,
             ..Default::default()
         };
-        planner.plan(schedule.lights.lights(), view, schedule.groups.selected())
+        planner.plan(schedule.lights.lights(), view)
     }
 
     /// Early packets must not depend on the current scene's depth or extensions.

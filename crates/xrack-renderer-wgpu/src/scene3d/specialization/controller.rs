@@ -20,12 +20,12 @@ struct Waiting {
     age: u8,
     ticket: u64,
     frame: Option<mpsc::Receiver<Option<FrameSample>>>,
-    #[cfg(all(xrg_experiment, xrg_live))]
+    #[cfg(xrg_live)]
     graph: Option<(mpsc::Receiver<Option<u64>>, super::FrameCheck)>,
 }
 impl Waiting {
     fn receive(&self) -> Result<Option<FrameSample>, mpsc::TryRecvError> {
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         if let Some((rx, valid)) = &self.graph {
             if !valid.get() {
                 return Ok(None);
@@ -147,9 +147,9 @@ pub(super) struct Controller {
     pub(super) reuse_hits: u32,
     #[cfg(test)]
     pub(super) trials: u32,
-    #[cfg(all(xrg_experiment, xrg_live))]
+    #[cfg(xrg_live)]
     pub(super) composition: super::joint::Composition,
-    #[cfg(all(test, xrg_experiment, xrg_live))]
+    #[cfg(all(test, xrg_live))]
     pub(super) independent: bool,
     // Move a pointer on each cache hit, keeping the sample history and
     // readback buffers in place even with many concurrent families.
@@ -174,10 +174,10 @@ impl Default for Controller {
             reuse_hits: 0,
             #[cfg(test)]
             trials: 0,
-            #[cfg(all(xrg_experiment, xrg_live))]
+            #[cfg(xrg_live)]
             composition: Default::default(),
             enabled: crate::rdg::adaptive(),
-            #[cfg(all(test, xrg_experiment, xrg_live))]
+            #[cfg(all(test, xrg_live))]
             independent: false,
             opened: false,
             cache: None,
@@ -192,13 +192,13 @@ impl Default for Controller {
 
 #[derive(Clone, Copy)]
 pub(crate) struct Decision {
-    #[cfg(all(xrg_experiment, xrg_live))]
+    #[cfg(xrg_live)]
     pub(super) member: Option<super::joint::Member>,
     key: Option<Key>,
     pub order: [usize; 3],
     pub incumbent: usize,
     pub(super) sample: bool,
-    #[cfg(xrg_experiment)]
+    #[cfg(xrg_bindings)]
     pub(super) settled: bool,
     pub(super) medians: Option<[u64; 3]>,
 }
@@ -217,11 +217,11 @@ impl Decision {
         Self {
             key,
             order,
-            #[cfg(all(xrg_experiment, xrg_live))]
+            #[cfg(xrg_live)]
             member: None,
             incumbent,
             sample: test.is_some(),
-            #[cfg(xrg_experiment)]
+            #[cfg(xrg_bindings)]
             settled: false,
             medians: None,
         }
@@ -229,7 +229,7 @@ impl Decision {
 }
 
 impl Controller {
-    #[cfg(all(xrg_experiment, xrg_live))]
+    #[cfg(xrg_live)]
     pub(super) fn idle(&self) -> bool {
         self.active.is_none()
     }
@@ -238,7 +238,7 @@ impl Controller {
         {
             self.trials = 0;
         }
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         self.composition.begin();
         self.managed = true;
         self.active = if reserved {
@@ -277,7 +277,7 @@ impl Controller {
         }
     }
 
-    #[cfg(all(xrg_experiment, xrg_live))]
+    #[cfg(xrg_live)]
     pub(super) fn cached(&mut self, d: &wgpu::Device, request: Request) -> Option<usize> {
         self.open(d);
         let cache = self.cache.as_mut()?;
@@ -321,7 +321,7 @@ impl Controller {
         // Identical local kernels in views with and without e.g. AO have
         // different frame baselines. Never let one overwrite the other's
         // measured runner-up or invalidate its shape on the next launch.
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         let key = match (whole, self.composition.view) {
             (false, Some(view)) => signature((key, view)),
             _ => key,
@@ -401,7 +401,7 @@ impl Controller {
             trial = None;
         }
         let mut result = Decision::new(Some(key), entry.race.incumbent, trial);
-        #[cfg(xrg_experiment)]
+        #[cfg(xrg_bindings)]
         {
             result.settled = entry.race.settled() && entry.race.baseline.is_some();
             #[cfg(xrg_live)]
@@ -459,7 +459,7 @@ impl Controller {
                 entry.waiting = Some(Waiting {
                     ticket: entry.serial,
                     frame: Some(frame),
-                    #[cfg(all(xrg_experiment, xrg_live))]
+                    #[cfg(xrg_live)]
                     graph: None,
                     age: 0,
                 });
@@ -484,7 +484,7 @@ impl Controller {
             ticket: entry.serial,
             age: 0,
             frame,
-            #[cfg(all(xrg_experiment, xrg_live))]
+            #[cfg(xrg_live)]
             graph: None,
         });
         // Reserve the next calibration turn at the back of the queue. If
@@ -494,7 +494,7 @@ impl Controller {
         }
         Some(probe)
     }
-    #[cfg(all(xrg_experiment, xrg_live))]
+    #[cfg(xrg_live)]
     pub(super) fn graph_probe(
         &mut self,
         decision: Decision,

@@ -20,7 +20,7 @@ fn parsed(source: &str) -> Result<PointEffect, String> {
     ))
 }
 fn fused() -> Effects {
-    let mut fx = effects(Some(Backend::Mlir));
+    let mut fx = effects(true);
     fx.graph.fuse = true;
     fx
 }
@@ -99,10 +99,36 @@ pub(super) fn compare(case: &str, reference: &[u8], actual: &[u8]) {
 }
 
 #[test]
+fn render_feature_authored_chain_uses_the_application_policy() -> TestResult {
+    let mut rig = Rig::new(false)?;
+    let source = rig.source([113, 71]);
+    let scene = chain(colors(1.25, true));
+    let (reference, raw, ..) = rig.draw(&mut effects(false), &scene, &source, false)?;
+    assert_eq!(raw.passes, 3);
+    let mut app = Effects::default();
+    let (actual, stats, ..) = rig.draw(&mut app, &scene, &source, false)?;
+    let mode = crate::optimization::setting("XRACK_XRG_EFFECTS");
+    println!(
+        "authored effects={mode:?} route={} passes={}",
+        stats.route, stats.passes
+    );
+    if mode.as_deref() == Ok("off") {
+        assert_eq!(stats.passes, 3);
+        assert!(app.graph.entries.is_empty());
+    } else if !app.graph.background && matches!(mode.as_deref(), Ok("tune" | "auto" | "fuse")) {
+        assert_eq!((stats.route, stats.passes), ("xrs-fused", 1));
+    } else if !app.graph.background && mode.as_deref() == Ok("mlir") {
+        assert_eq!((stats.route, stats.passes), ("xrg-mlir", 3));
+    }
+    compare("authored", &rig.pixels(&reference)?, &rig.pixels(&actual)?);
+    Ok(())
+}
+
+#[test]
 fn render_feature_live_long_point_chains() -> TestResult {
     let mut rig = Rig::new(false)?;
     let src = rig.source([71, 39]);
-    let mut direct = effects(None);
+    let mut direct = effects(false);
     let mut combined = fused();
     for (count, draws) in [(11, 1), (33, 2)] {
         let steps = chain(
@@ -126,7 +152,7 @@ fn render_feature_live_long_point_chains() -> TestResult {
 fn render_feature_mixed_strength_cache_preserves_alpha() -> TestResult {
     let mut rig = Rig::new(false)?;
     let src = rig.source([71, 39]);
-    let mut direct = effects(None);
+    let mut direct = effects(false);
     let mut optimized = fused();
     optimized.graph.policy = super::super::spatial::Policy::Auto;
     for strengths in [[1., 1., 1.], [1., 0.3, 1.], [0.2, 1., 0.6], [1., 1., 1.]] {
@@ -152,7 +178,7 @@ fn render_feature_mixed_strength_cache_preserves_alpha() -> TestResult {
 #[test]
 fn fused_effects_gpu_parity_and_cache() -> TestResult {
     let mut rig = Rig::new(false)?;
-    let mut direct = effects(None);
+    let mut direct = effects(false);
     let mut combined = fused();
     for (size, gain, partial) in [
         ([128, 64], 1.25, false),
@@ -213,7 +239,7 @@ fn fused_effects_gpu_parity_and_cache() -> TestResult {
 fn partial_fusion_keeps_real_image_barriers() -> TestResult {
     let mut rig = Rig::new(false)?;
     let src = rig.source([129, 65]);
-    let mut direct = effects(None);
+    let mut direct = effects(false);
     let mut combined = fused();
     let mut blur = colors(1.25, false);
     blur.push(pass("blur", FILTER, "", "", 1., [1., 2., 0.95]));
@@ -255,7 +281,7 @@ fn background_pipeline_publishes_only_complete_chains() -> TestResult {
     let src = rig.source([193, 91]);
     let mut fx = fused();
     fx.graph.background = true;
-    let mut original = effects(None);
+    let mut original = effects(false);
     let start = Instant::now();
     for tick in 0.. {
         assert!(start.elapsed() < Duration::from_secs(15));
@@ -281,7 +307,7 @@ fn fused_chain_retains_external_writes_and_original_aliases() -> TestResult {
     let size = [97, 63];
     let src = g.source(size);
     let mut fx = fused();
-    let mut original = effects(None);
+    let mut original = effects(false);
     let scene = chain(colors(1.1, false));
     let (a, _, ..) = g.draw(&mut original, &scene, &src, false)?;
     let target = Attachment {
@@ -342,7 +368,7 @@ fn benchmark_point_fusion() -> TestResult {
     ] {
         for size in [[960, 540], [1920, 1080], [3840, 2160]] {
             let src = rig.source(size);
-            let mut variants = [effects(None), effects(Some(Backend::Mlir)), fused()];
+            let mut variants = [effects(false), effects(true), fused()];
             let mut images: [Option<Vec<u8>>; 3] = Default::default();
             for i in orders[rotation] {
                 let (out, stats, cpu, _) = rig.draw(&mut variants[i], &steps, &src, false)?;
@@ -387,7 +413,7 @@ fn failed_program_reverts_to_the_original_materialized_route() -> TestResult {
     rows[1].source = "invalid effect".into();
     let broken = chain(rows);
     let mut optimized = fused();
-    let (a, orig, ..) = rig.draw(&mut effects(None), &broken, &src, false)?;
+    let (a, orig, ..) = rig.draw(&mut effects(false), &broken, &src, false)?;
     let (b, new, ..) = rig.draw(&mut optimized, &broken, &src, false)?;
     assert_eq!((orig.passes, new.passes), (2, 2));
     assert!(rig.pixels(&a)? == rig.pixels(&b)?);

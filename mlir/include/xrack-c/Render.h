@@ -38,9 +38,20 @@ XrgResult xrackXrgCompile(void *pipeline, const void *module, uint32_t *order,
 typedef struct XrgImage {
   uint32_t producer, last, slot, rank;
   uint32_t previous; // prior inlined stage ID, or UINT32_MAX
+  uint32_t value;    // canonical ID before fusion, or UINT32_MAX if dead
 } XrgImage;
 XrgResult xrackXrgImages(const void *module, XrgImage *images, size_t count,
                          int dump);
+
+// One row-buffer origin per read. UINT32_MAX retains a texture transfer.
+bool xrackXrgForwardRows(const void *module, uint32_t *rows, size_t count);
+
+// One record for each starting offset in a linear image chain.
+typedef struct XrgCut {
+  uint64_t cost;
+  uint32_t width;
+} XrgCut;
+bool xrackXrgProgramCuts(const void *module, XrgCut *cuts, size_t count);
 
 typedef struct XrsResult {
   uint64_t verify_ns, optimize_ns, emit_ns;
@@ -73,7 +84,8 @@ typedef struct XrsLowered {
 XrsResult xrackXrgLower(const void *module, XrsPipeline pipeline,
                         XrsLowered *out);
 // Read up to three (x,y) pairs after lowering, without changing XrsLowered.
-size_t xrackXrgCandidateGroups(const void *module, uint32_t *groups, size_t capacity);
+size_t xrackXrgCandidateGroups(const void *module, uint32_t *groups,
+                               size_t capacity);
 #ifdef __cplusplus
 }
 #endif

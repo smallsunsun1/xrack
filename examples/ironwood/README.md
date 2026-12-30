@@ -191,7 +191,7 @@ Use `raster` to confirm the actual pixel size and MSAA sampling rate of the repo
 
 ### Native window measurements on 2026-12-17
 
-Apple M1 Max, with a 24-core GPU, has a built-in screen with a maximum refresh rate of 120 Hz. The official build uses the default Rust path, without linking the XRG compiler. The battlefield rendering texture is 3840 × 2160, with 4× MSAA, ambient occlusion, and PCF16 features retained. The window's display resolution is 2560 × 1440, and the full screen resolution is 3456 × 2168. No external 4K monitors were tested. The opaque panels at the top and bottom of the window cover part of the battlefield, and the renderer reduces the color rendering and AO calculations for the hidden areas through clipping. The full depth is still available for neighborhood sampling.
+Apple M1 Max, with a 24-core GPU, has a built-in screen with a maximum refresh rate of 120 Hz. This historical measurement used a build without the XRG compiler. The battlefield rendering texture is 3840 × 2160, with 4× MSAA, ambient occlusion, and PCF16 features retained. The window's display resolution is 2560 × 1440, and the full screen resolution is 3456 × 2168. No external 4K monitors were tested. The opaque panels at the top and bottom of the window cover part of the battlefield, and the renderer reduces the color rendering and AO calculations for the hidden areas through clipping. The full depth is still available for neighborhood sampling.
 
 | Scene | Number of wheels | The actual FPS value displayed | Interval: P95 | Interval: P99 |
 | --- | ---: | ---: | ---: | ---: |
@@ -647,7 +647,7 @@ python3 -B tools/profiling/window_presentations.py "$out" --warmup 3 --seconds 9
 
 ### Device pipeline cache and compilation budget
 
-[Cache, Warm-up API and GPU Budget](../../docs/engine-production.md#native-renderer-pipeline-caching-and-background-compilation) covers the native canvas, 2D effects, 3D graphics, and computing pipelines. Regular games continue to use Rust rendering. `--define=xrg_live=true //examples/ironwood:xrg_frame_bench` is only required when building an experimental version with the MLIR optimizer.
+[Cache, Warm-up API and GPU Budget](../../docs/engine-production.md#native-renderer-pipeline-caching-and-background-compilation) covers the native canvas, 2D effects, 3D graphics, and computing pipelines. The game and `//examples/ironwood:frame_bench` use the same renderer. Supported desktop Bazel builds enable MLIR by default. Use `--config=render-aot` to ship precompiled plans without the live compiler.
 
 Follow the steps in the previous section to construct and set up `bin` and `out`. The fixed window size is 3840×2160 for internal rendering. Remove `--4k` and only change the window mode. Save each round of records in a new directory. The actual display FPS requires that the selected area is presented frame by frame.
 
@@ -691,7 +691,7 @@ XRACK_DRAW_TRACE=1 XRACK_PIPELINE_CACHE_DIR="$out/programs" \
   --pass-csv "$out/gpu.csv" --pass-interval 1 2>"$out/retire.log"
 ```
 
-`--pass-csv` is only used for queueing replay. It records the frame numbers within the timing interval. The first frame is 1, and the frame numbers are aligned with those of `retire` in the same round. `renderer_frame` also includes warm-up, and it cannot be directly associated with `retire`. The timestamp is readback asynchronously. Only the results that have been completed are polled at the end. When the interval is greater than 1, pay attention to whether the sampling coincides with the simulation step or the queue cycle. Repeat the last command using the same warm-up directory, and verify `restored` and `ready` in the log. The number of process restarts on this machine is 0, 2, and 2 respectively, and AO and display conversion are both completed. Normal rendering and optional MLIR are compiled separately.
+`--pass-csv` is only used for queueing replay. It records the frame numbers within the timing interval. The first frame is 1, and the frame numbers are aligned with those of `retire` in the same round. `renderer_frame` also includes warm-up, and it cannot be directly associated with `retire`. The timestamp is readback asynchronously. Only the results that have been completed are polled at the end. When the interval is greater than 1, pay attention to whether the sampling coincides with the simulation step or the queue cycle. Repeat the last command using the same warm-up directory, and verify `restored` and `ready` in the log. The number of process restarts on this machine is 0, 2, and 2 respectively, and AO and display conversion are both completed. All modes now use the same renderer target. For an offline build select `--config=render-aot`.
 
 On December 18, 2026, Apple M1 Max, Metal, and 4× MSAA will be utilized. The official interface will use a resolution of 2560×1440 for the main interface and 3840×2160 for other scenarios. Each cycle will last 14 seconds, with the same program being used in the order of normal, automatic, automatic, and normal again. The following averages are based on two complete cycles of real-world data, excluding any interference from compilation processes and GPU query-related issues.
 
@@ -809,15 +809,15 @@ python3 -B tools/profiling/frame_hotspots.py "$out/frames.log" --depth 2 \
 - For the control group, set `XRACK_PAINT_PREWARM=0`. Only disable the warm-up for the newly added regular brush. Use `XRACK_PIPELINE_TRACE=1` to check the status of the template for the first request. The creation time is already included in the request and encoding time. When counting the actual number of rendering threads created, exclude background work.
 - Set `XRACK_LIGHT_GRID=packed` or `XRACK_LIGHT_GRID=gpu` to check the CPU compact partition and GPU generated mask respectively. Steps 210–214 have 33 lights, which can be verified using `XRACK_VIEWPORT_TRACE=1` for the 900-grid layout. The regular benchmark does not use SSAA, so it is not possible to verify the display conversion fusion through this method.
 
-The commands below measure and restore a full-frame strategy in the optional XRG build. Keep the device, target format, lighting and UI variant fixed. Only measured strategies with stable frame signatures enter the cache. In the log, `xrg-submit` identifies submission order, `xrg-frame-decision` the completed selection and `xrg-frame-restored` the readback record.
+The following commands measure and restore full-frame strategies with the live XRG build. Keep device, format, lighting and UI settings fixed. The precompiled submission table preserves ordering for every selected strategy. The GPU controller accepts only complete measurements whose frame signatures agree.
 
 ```sh
-bazel build --define=xrg_live=true //examples/ironwood:xrg_frame_bench
+bazel build //examples/ironwood:frame_bench
 bin="$(bazel info bazel-bin)/examples/ironwood"
 out="$(mktemp -d)"
 for mode in tune auto; do
-  XRACK_XRG_VIEW="$mode" XRACK_XRG_SUBMISSION=live-mlir XRACK_XRG_TRACE=1 \
-    XRACK_XRG_PROFILE_CACHE="$out/profile" "$bin/xrg_frame_bench" --quality native \
+  XRACK_XRG_VIEW="$mode" XRACK_XRG_TRACE=1 \
+    XRACK_XRG_PROFILE_CACHE="$out/profile" "$bin/frame_bench" --quality native \
     --window-replay --surface 3840x2160@2 --uhd --samples-per-tick 6 --queue-depth 2 \
     --skip 188 --warmup 12 --frames 60 --retire-trace \
     >"$out/$mode.csv" 2>"$out/$mode.log"
@@ -922,7 +922,7 @@ In the new version of the backend, there was a series of consecutive long frames
 
 The size of the zoom window is measured twice independently for each switch. There are 72 frames in each round, with 30 frames featuring 33 lights. The completion intervals observed by the host are calculated only for these frames, with an average of 8.58 ms. The recovery time for the old partition is 9.09 ms, while the time for disabling single-high optimization is 9.48 ms. The time for disabling the special texture processing program for large images is 8.85 ms. The benefits of these changes overlap. Direct writing of color attachments is only effective in the same-sized Metal offscreen queues. The zoom window still uses separate scene textures.
 
-The default version involves checking 159 pairs of RGBA8 images. Optionally, MLIR can be used to check an additional 36 pairs. All pairs must be identical bit by bit. This includes repeated comparisons for the same simulation steps across different paths and sizes. Each test using MLIR employs a separate XRG binary file, while standard game windows use the default Rust path.
+The default version involves checking 159 pairs of RGBA8 images. Optionally, MLIR can be used to check an additional 36 pairs. All pairs must be identical bit by bit. This includes repeated comparisons for the same simulation steps across different paths and sizes. Those runs predate the unified renderer. Current game windows and offscreen benchmarks both use MLIR on supported desktop builds.
 
 #### Pipeline warm-up fixes and window verification
 

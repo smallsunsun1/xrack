@@ -93,7 +93,7 @@ See [frame profiling](../docs/testing/profiling.md) for timing boundaries.
 | [Charts](charts/README.md) | `//benchmarks:canvas_benchmark` | Canvas rendering and Qt Quick comparisons |
 | [Driving simulator](../examples/driving_sim/guide.md) | `//benchmarks:driving_sim_bench` | Matched traffic replays with [Qt Quick 3D](driving_sim/) |
 | [Spatial scenes](scene3d/) | `//benchmarks:scene3d_benchmark` | Readback and projection costs |
-| [Worlds](world/) | `//benchmarks:world_gpu_bench`, `//benchmarks:xrg_world_gpu_bench`, `//benchmarks:city_gpu_bench`, `//benchmarks:city_window` | Crowd, city and render graph workloads |
+| [Worlds](world/) | `//benchmarks:world_gpu_bench`, `//benchmarks:city_gpu_bench`, `//benchmarks:city_window` | Crowd, city and render graph workloads |
 | [MLIR](mlir/) | `//benchmarks:plan_bench` | Render graph planning |
 
 ## Incremental scene projection

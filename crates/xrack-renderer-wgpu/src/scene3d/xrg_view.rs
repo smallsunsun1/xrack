@@ -1,4 +1,4 @@
-//! Hardware description for the optional compiler and feedback selectors.
+//! Shared device facts for the MLIR cost model and GPU feedback.
 use xrg_plans::graph::cost::{Device, Memory};
 pub(super) fn profile(device: &wgpu::Device) -> Device {
     let info = device.adapter_info();

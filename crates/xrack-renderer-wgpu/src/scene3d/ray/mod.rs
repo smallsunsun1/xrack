@@ -439,7 +439,7 @@ fn buf(binding: u32, b: &w::Buffer) -> w::BindGroupEntry<'_> {
 }
 // Keep the ray query operations in Naga. Only scalar lighting expressions
 // are lowered through the existing XRS optimizer at pipeline construction.
-#[cfg(all(xrg_experiment, xrg_live))]
+#[cfg(xrg_live)]
 fn optimize_response(source: &str) -> Result<w::naga::Module, String> {
     use xrg_plans::graph::naga_ir;
     let m = naga_ir::parse_wgsl(source)?;
@@ -516,23 +516,22 @@ impl Programs {
                 source: w::ShaderSource::Wgsl(source.into()),
             })
         };
-        #[cfg(all(xrg_experiment, xrg_live))]
-        let module =
-            if crate::optimization::world_backend() == Some(xrg_plans::graph::Backend::Mlir) {
-                match optimize_response(&main) {
-                    Ok(module) => d.cached_shader_module(w::ShaderModuleDescriptor {
-                        label: Some("XRack XRS ray response"),
-                        source: w::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
-                    }),
-                    Err(e) => {
-                        eprintln!("XRack XRS ray response unavailable: {e}");
-                        shader(main)
-                    }
+        #[cfg(xrg_live)]
+        let module = if crate::optimization::world_live() {
+            match optimize_response(&main) {
+                Ok(module) => d.cached_shader_module(w::ShaderModuleDescriptor {
+                    label: Some("XRack XRS ray response"),
+                    source: w::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
+                }),
+                Err(e) => {
+                    eprintln!("XRack XRS ray response unavailable: {e}");
+                    shader(main)
                 }
-            } else {
-                shader(main)
-            };
-        #[cfg(not(all(xrg_experiment, xrg_live)))]
+            }
+        } else {
+            shader(main)
+        };
+        #[cfg(not(xrg_live))]
         let module = shader(main);
         let queued = mode.queued;
         let columns = mode.columns;

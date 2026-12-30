@@ -192,15 +192,15 @@ fn compile_in(
                 });
             }
         }
-        if runs != g.filter_runs(&ids) {
-            return Err("incompatible XRG filter schedule".into());
-        }
+        validate_runs(g, &ids, &runs)?;
     }
     let receiver_taps = u8::try_from(raw.receiver_taps).map_err(|_| "invalid PCF sample count")?;
-    let single_shadow = g.single_shadow(&ids);
-    if receiver_taps != g.receiver_taps(&ids) || raw.single_shadow != u32::from(single_shadow) {
-        return Err("unproven shadow or cluster layout".into());
-    }
+    let single_shadow = match raw.single_shadow {
+        0 => false,
+        1 => true,
+        _ => return Err("invalid single shadow flag".into()),
+    };
+    validate_receiver(g, &ids, receiver_taps, single_shadow)?;
     t.decode_ns = start.elapsed().as_nanos() as u64;
     Ok(ExecutionPlan {
         order: ids,
@@ -210,4 +210,86 @@ fn compile_in(
         commands,
         slots: layout,
     })
+}
+
+// A compiler may omit a candidate or choose a shorter prefix. Verify only
+// the ranges it actually exports against the original dependency contracts.
+fn validate_runs(g: &RenderGraph, ids: &[Id], runs: &[FilterRun]) -> Result<(), String> {
+    let mut uses = vec![0usize; g.nodes.len()];
+    for dep in ids
+        .iter()
+        .flat_map(|id| &g.nodes[id.index()].inputs)
+        .chain(&g.outputs)
+    {
+        uses[dep.index()] += 1;
+    }
+    for run in runs {
+        let end = run
+            .start
+            .checked_add(run.depth)
+            .ok_or("invalid filter length")?;
+        let chain = ids
+            .get(run.start..end)
+            .ok_or("filter chain out of bounds")?;
+        let head = *chain.first().ok_or("empty filter chain")?;
+        let op = g.nodes[head.index()].op;
+        if run.depth < 2
+            || !matches!(op, Op::Filter | Op::DepthInterval)
+            || (op == Op::DepthInterval && run.depth > 4)
+            || (!run.keep_first && uses[head.index()] != 1)
+        {
+            return Err("filter drops a retained input".into());
+        }
+        for (offset, edge) in chain.windows(2).enumerate() {
+            let next = &g.nodes[edge[1].index()];
+            if next.op != op
+                || next.inputs != [edge[0]]
+                || (offset > 0 && op == Op::Filter && uses[edge[0].index()] != 1)
+            {
+                return Err("invalid filter dataflow".into());
+            }
+        }
+    }
+    Ok(())
+}
+
+// Check the proof against the actual input roles. Only MLIR selects a
+// specialization. Texture and light bindings are certified again at draw time.
+fn validate_receiver(g: &RenderGraph, ids: &[Id], taps: u8, single: bool) -> Result<(), String> {
+    use view::Role;
+    if taps == 0 {
+        return if single {
+            Err("missing receiver sample count".into())
+        } else {
+            Ok(())
+        };
+    }
+    let mut receivers = ids
+        .iter()
+        .map(|id| &g.nodes[id.index()])
+        .filter(|n| n.role == Role::Forward);
+    let node = receivers.next().ok_or("missing receiver")?;
+    let (mut atlas, mut clusters) = (false, false);
+    for &input in &node.inputs {
+        match g.nodes[input.index()].role {
+            Role::Atlas(n, one) if !atlas && n == taps && (!single || one) => atlas = true,
+            Role::Clusters(_) if !clusters => clusters = true,
+            Role::Other => continue,
+            _ => return Err("incompatible receiver inputs".into()),
+        }
+        if single
+            && (g.outputs.contains(&input)
+                || ids
+                    .iter()
+                    .filter(|i| g.nodes[i.index()].inputs.contains(&input))
+                    .count()
+                    != 1)
+        {
+            return Err("shared shadow input".into());
+        }
+    }
+    if !atlas || !clusters || receivers.next().is_some() {
+        return Err("unproven shadow or cluster layout".into());
+    }
+    Ok(())
 }

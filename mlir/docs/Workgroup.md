@@ -49,13 +49,13 @@ In the actual Bloom pyramid, `XRACK_XRG_BLOOM=tile` combines highlight extractio
 
 ### Optional background compilation
 
-Set `XRACK_XRG_COMPILE=async` in the real-time experimental renderer. [Compilation slot](../../crates/xrack-renderer-wgpu/src/scene3d/xrs_compile.rs) caches the graph plan, Naga program, and device Compute pipeline. The same cache can only be used once. Tokio blocking threads are compiled within the MLIR context of the working thread. The results continue to follow the existing fragment rendering process before publication, and are read in the next request after publication. Device caches that have been released will not receive results again. Failures will also be recorded to avoid attempting the same incorrect input every frame.
+Set `XRACK_XRG_COMPILE=async` in the live renderer. [Compilation slot](../../crates/xrack-renderer-wgpu/src/scene3d/xrs_compile.rs) caches the graph plan, Naga program, and device Compute pipeline. The same cache can only be used once. Tokio blocking threads are compiled within the MLIR context of the working thread. The results continue to follow the existing fragment rendering process before publication, and are read in the next request after publication. Device caches that have been released will not receive results again. Failures will also be recorded to avoid attempting the same incorrect input every frame.
 
 The background mode covers [Per-pixel special effect chain](EffectFusion.md), [Neighborhood sampling and shared memory blocks](Neighborhood.md), native Bloom prefixes, and [SSAO softening](Window.md). The material and color library are still synchronized during the first load. The compiled output is only reused within the current instance. The cross-process cache in the following section only stores performance-related information. Calls that are not ready in the pipeline will be returned, and are not counted as valid warm-up or GPU read-back failures.
 
 ## Workgroup search and cross-process caching
 
-The experimental renderer requires the use of `--define=xrg_live=true`. The default Rust renderer does not include workgroup search or disk cache functionality. You can set the following environment variables before running the program.
+Live workgroup selection runs in the default desktop build on eligible devices. A writable `XRACK_XRG_PROFILE_CACHE` enables persistence. Set explicit overrides before creating a renderer.
 
 ```sh
 export XRACK_XRG_BLOOM=tune
@@ -83,23 +83,23 @@ The background path records the original pixels. Each call only requests the nex
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
-bazel test --config=fast-ui --define=xrg_live=true --test_env=XRACK_XRG_BLOOM=tune \
+bazel test --config=fast-ui --config=render-mlir --test_env=XRACK_XRG_BLOOM=tune \
     //mlir/xrg:plan_test //mlir/xrg:builder_types_test \
-    //crates/xrack-renderer-wgpu:xrg_renderer_test \
+    //crates/xrack-renderer-wgpu:texture_budget_test \
     //crates/xrack-renderer-wgpu:xrs_pixels_test
 
 bin="$(bazel info --config=fast-ui bazel-bin)/crates/xrack-renderer-wgpu"
 samples="$(mktemp -d)"
 XRACK_TILE_DUMP="$samples" "$bin/xrs_pixels_test" --nocapture cascades_match cascade_preserves
 for round in 1 2 3 4; do
-    XRACK_TEST_ASYNC_FIRST=1 "$bin/xrg_renderer_test" --nocapture background_bloom
-    "$bin/xrg_renderer_test" --nocapture background_bloom
+    XRACK_TEST_ASYNC_FIRST=1 "$bin/texture_budget_test" --nocapture background_bloom
+    "$bin/texture_budget_test" --nocapture background_bloom
 done
-XRACK_XRG_COMPILE=async "$bin/xrg_renderer_test" --nocapture adaptive_bloom
+XRACK_XRG_COMPILE=async "$bin/texture_budget_test" --nocapture adaptive_bloom
 for phase in write read; do
     XRACK_TEST_PROFILE_DIR="$samples" XRACK_TEST_PROFILE_PHASE="$phase" \
     XRACK_TEST_TUNE_NATURAL=1 XRACK_XRG_TRACE=1 \
-    "$bin/xrg_renderer_test" --nocapture tune_and_restore_workgroups
+    "$bin/texture_budget_test" --nocapture tune_and_restore_workgroups
 done
 ```
 

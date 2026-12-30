@@ -4,11 +4,9 @@ use super::*;
 use crate::scene3d::xrs_profile;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
+use crate::specialization::timing::{Candidate, Selector};
 use crate::viewport_gpu_timing::profile::{Meter, Probe};
-use xrg_plans::graph::{
-    adaptive::{Candidate, Selector},
-    naga_ir::{self, NeighborhoodPath, PointEffect, TileLimit},
-};
+use xrg_plans::graph::naga_ir::{self, NeighborhoodPath, PointEffect, TileLimit};
 
 pub(super) fn signature(key: impl Hash) -> u64 {
     let mut h = DefaultHasher::new();
@@ -213,7 +211,6 @@ fn link_variant(
     let schedule = budgeted_plan(
         device,
         &keys,
-        Backend::Mlir,
         trace,
         &eligible,
         &refs,
@@ -326,11 +323,10 @@ impl Variants {
     pub fn build(
         device: &wgpu::Device,
         passes: &[PassKey],
-        backend: Backend,
         policy: Policy,
         trace: bool,
     ) -> Result<Self, String> {
-        let base = prepare(device, passes, backend, trace)?;
+        let base = prepare(device, passes, trace)?;
         let mut options = [
             Some(Variant {
                 compiled: base,

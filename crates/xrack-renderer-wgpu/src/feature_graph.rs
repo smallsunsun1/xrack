@@ -36,6 +36,7 @@ struct Task {
     name: &'static str,
     reads: Vec<&'static str>,
     writes: Vec<&'static str>,
+    #[cfg(xrg_live)]
     weight: u32,
 }
 
@@ -198,10 +199,13 @@ impl RenderFeatureGraph {
         if name.trim().is_empty() || self.tasks.iter().any(|p| p.name == name) {
             return Err(format!("duplicate or empty feature task {name:?}"));
         }
+        #[cfg(not(xrg_live))]
+        let _ = weight;
         self.tasks.push(Task {
             name,
             reads: reads.to_vec(),
             writes: writes.to_vec(),
+            #[cfg(xrg_live)]
             weight,
         });
         Ok(())
@@ -235,41 +239,43 @@ impl RenderFeatureGraph {
             if task.writes.is_empty() {
                 inputs.extend(output.replace(i));
             }
-            inputs.sort_by_key(|&j| std::cmp::Reverse(self.tasks[j].weight));
-            inputs.dedup();
+            // Establish SSA dominance for the builder. The compiler is the
+            // only component allowed to reorder inputs for performance.
+            let mut seen = std::collections::BTreeSet::new();
+            inputs.retain(|id| seen.insert(*id));
             graph.add(i, &inputs);
             edges.push(inputs);
         }
         let output = output.ok_or("a feature requires a color output")?;
         let phase = |i: usize| u8::from(self.tasks[i].writes.is_empty());
-        let native = graph.order(&[output], phase)?;
-        if native.len() < self.tasks.len() {
-            graph.order(&(0..self.tasks.len()).collect::<Vec<_>>(), phase)?;
-        }
-        #[cfg(all(xrg_experiment, xrg_live))]
+        // Validate forward references and reject cycles, including those in
+        // disconnected declarations. XRG must see the entire input graph.
+        let declarations = graph.order(&(0..self.tasks.len()).collect::<Vec<_>>(), phase)?;
+        #[cfg(xrg_live)]
         if crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native
-            && !matches!(
-                crate::optimization::setting("XRACK_XRG_VIEW").as_deref(),
-                Ok("rust" | "off")
-            )
+            && crate::optimization::view_mlir()
         {
-            match self
-                .lower(&native, &edges)
-                .and_then(|order| self.allocate(order))
-            {
-                Ok(layout) => return Ok(layout),
-                Err(error) => tracing::warn!(%error, "using native feature schedule"),
-            }
+            return self.allocate(self.lower(&declarations, &edges, output)?);
         }
-        self.allocate(native)
+        // A portable caller can provide arbitrary native callbacks. Preserve
+        // its declared dependencies without sorting work by a second cost model.
+        if declarations.len() != self.tasks.len() {
+            return Err("incomplete feature declarations".into());
+        }
+        self.allocate(graph.order(&[output], phase)?)
     }
 
-    #[cfg(all(xrg_experiment, xrg_live))]
-    fn lower(&self, native: &[usize], edges: &[Vec<usize>]) -> Result<Vec<usize>, String> {
-        use xrg_plans::graph::{Backend, Op, RenderGraph};
+    #[cfg(xrg_live)]
+    fn lower(
+        &self,
+        declarations: &[usize],
+        edges: &[Vec<usize>],
+        output: usize,
+    ) -> Result<Vec<usize>, String> {
+        use xrg_plans::graph::{Op, RenderGraph};
         let mut graph = RenderGraph::default();
         let mut ids = BTreeMap::new();
-        for &index in native {
+        for &index in declarations {
             let task = &self.tasks[index];
             let inputs = edges[index]
                 .iter()
@@ -282,13 +288,13 @@ impl RenderFeatureGraph {
             };
             ids.insert(index, id);
         }
-        graph.output(ids[native.last().ok_or("missing feature output")?])?;
-        let (plan, _) = graph.compile(Backend::Mlir, false)?;
+        graph.output(*ids.get(&output).ok_or("missing feature output")?)?;
+        let (plan, _) = graph.compile(false)?;
         let mut seen = vec![false; self.tasks.len()];
         let mut order = Vec::new();
         let mut drawing = false;
         for id in plan.order {
-            let &i = native.get(id.index()).ok_or("unknown feature task")?;
+            let &i = declarations.get(id.index()).ok_or("unknown feature task")?;
             if seen[i]
                 || edges[i].iter().any(|&input| !seen[input])
                 || drawing && !self.tasks[i].writes.is_empty()
@@ -299,7 +305,7 @@ impl RenderFeatureGraph {
             seen[i] = true;
             order.push(i);
         }
-        if order.len() != native.len() {
+        if !seen[output] || order.last() != Some(&output) {
             return Err("incomplete feature schedule".into());
         }
         Ok(order)
@@ -962,7 +968,12 @@ mod tests {
         g.prepare("filter", &["a"], &["b"], 2)?;
         g.prepare("unused", &[], &["dead"], 100)?;
         g.color("draw", &["c"], true)?;
+        // The export is an explicit task ID. A later unused declaration
+        // remains in the SSA input, but cannot replace it as the root.
+        g.storage("later", 4096)?;
+        g.prepare("after draw", &[], &["later"], 500)?;
         let l = g.compile()?;
+        assert!(!l.bindings.contains_key("later"));
         assert_eq!(l.order, [1, 2, 0, 4]);
         assert_eq!(l.bytes, 32);
         assert_eq!(l.bindings["a"], l.bindings["c"]);
@@ -979,6 +990,13 @@ mod tests {
         cycle.prepare("self", &["x"], &["x"], 0)?;
         cycle.color("out", &["x"], false)?;
         assert!(cycle.compile().is_err());
+        let mut disconnected = RenderFeatureGraph::default();
+        disconnected.color("draw", &[], false)?;
+        disconnected.storage("a", 16)?;
+        disconnected.storage("b", 16)?;
+        disconnected.prepare("broken one", &["b"], &["a"], 1)?;
+        disconnected.prepare("broken two", &["a"], &["b"], 1)?;
+        assert!(disconnected.compile().is_err());
         Ok(())
     }
 }

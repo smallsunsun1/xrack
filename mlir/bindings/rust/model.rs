@@ -1,4 +1,4 @@
-//! Decisions for the experimental XRS path. Never consulted by the default renderer.
+//! Runtime resource and feedback decisions for MLIR-generated XRS programs.
 use super::plans;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,28 +36,8 @@ pub struct Layout {
 }
 
 impl Layout {
-    pub fn for_graph(bounces: u32, cells: u64, levels: u8) -> Result<Self, &'static str> {
-        if crate::graph::Backend::selected().is_none() {
-            return Self::new(bounces, cells, levels);
-        }
-        // Reserve only the maximum simultaneous readers/writers before
-        // the first frame. The live compiler supplies actual slot indices.
-        if !(1..=12).contains(&bounces)
-            || !(1..=4).contains(&levels)
-            || !(1..=128u64.pow(3)).contains(&cells)
-        {
-            return Err("unsupported live volume");
-        }
-        let intermediates = bounces as usize - 1;
-        Ok(Self {
-            outputs: &[],
-            slots: intermediates.min(2),
-            intermediates,
-            rgb_bytes: cells * 12,
-            seed_bytes: cells * 16,
-            solution_bytes: cells * 16 * u64::from(levels),
-        })
-    }
+    // The MLIR-compiled allocation covers both precompiled and live programs.
+    // A live plan supplies its validated slot indices at submission.
     pub fn new(bounces: u32, cells: u64, levels: u8) -> Result<Self, &'static str> {
         if !(1..=4).contains(&levels) || !(1..=128u64.pow(3)).contains(&cells) {
             return Err("unsupported XRS volume");

@@ -193,7 +193,14 @@ fn rdg_overlap_real_dispatch_and_graphics() -> Result<(), Box<dyn std::error::Er
     let mut expected = None;
     let mut count = 0;
     let mut runs = 0;
-    for round in 0..104 {
+    let mut calibrated = false;
+    // The original 24 automatic rounds must still produce a complete
+    // result. A clock change can trigger drift on the last draw. Allow a
+    // bounded follow-up for that retest without shortening the pixel checks.
+    for round in 0..152 {
+        if round >= 104 && (!calibrated || a.settled()) {
+            break;
+        }
         let mut modes = [QueuePolicy::Auto; 3];
         if round < 80 {
             modes = [
@@ -294,6 +301,13 @@ fn rdg_overlap_real_dispatch_and_graphics() -> Result<(), Box<dyn std::error::Er
                     complete.as_nanos()
                 );
             }
+            if mode == QueuePolicy::Auto
+                && round < 104
+                && a.settled()
+                && a.medians_ns().iter().all(Option::is_some)
+            {
+                calibrated = true;
+            }
         }
     }
     println!(
@@ -302,7 +316,16 @@ fn rdg_overlap_real_dispatch_and_graphics() -> Result<(), Box<dyn std::error::Er
         a.preferred()
     );
     if a.can_compare() {
-        assert!(a.settled());
+        assert!(
+            calibrated,
+            "incomplete initial calibration {:?}",
+            a.feedback()
+        );
+        assert!(
+            a.settled() && a.medians_ns().iter().all(Option::is_some),
+            "incomplete retest {:?}",
+            a.feedback()
+        );
     }
     Ok(())
 }

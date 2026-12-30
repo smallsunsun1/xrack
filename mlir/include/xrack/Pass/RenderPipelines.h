@@ -5,6 +5,8 @@ class PassManager;
 }
 
 namespace xrg {
+void buildRowPipeline(mlir::PassManager &manager);
+void buildProgramPipeline(mlir::PassManager &manager);
 void buildImagePipeline(mlir::PassManager &manager);
 void buildSchedulePipeline(mlir::PassManager &manager);
 bool buildLightingPipeline(mlir::PassManager &manager,

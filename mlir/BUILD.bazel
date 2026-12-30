@@ -27,8 +27,17 @@ xr_libraries(name = "xrack_passes")
 render_libraries(name = "xrg_compiler")
 
 exports_files(
-    ["tools/xrs-shader/main.rs"],
+    [
+        "tools/xrs-shader/main.rs",
+        "tools/xrg-runtime/main.rs",
+        "tools/xrg-policy/main.cc",
+    ],
     visibility = ["//mlir/xrg:__pkg__"],
+)
+
+exports_files(
+    ["lib/Dialect/XRG/Transforms/Policy.mlir"],
+    visibility = ["//mlir/bindings/rust:__pkg__"],
 )
 
 exports_files(

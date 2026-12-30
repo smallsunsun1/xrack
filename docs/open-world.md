@@ -115,7 +115,7 @@ The desktop core suite includes fixed-step streaming, multiplayer loopback and w
 ```sh
 bazel build --config=ios-device-check //crates/xrack:xrack_with_game
 bazel build --config=android //crates/xrack:xrack_with_game
-bazel test --config=fast-ui --define=xrg_live=true //tests:ci_gpu_compiler
+bazel test --config=fast-ui --config=render-mlir //tests:ci_gpu_compiler
 ```
 
 ## Choose the scope of an identity

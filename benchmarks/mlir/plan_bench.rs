@@ -2,11 +2,11 @@ use std::{hint::black_box, time::Instant};
 use xrg_plans::{Pipeline, Shape};
 
 use clap::Parser;
-use xrg_plans::graph::{Backend, Cache, Op, RenderGraph};
+use xrg_plans::graph::{Cache, Op, RenderGraph};
 
 #[derive(Parser)]
 struct Options {
-    /// Build branched DAGs in Rust and compile each graph with both backends.
+    /// Measure dynamic XRG compilation and cached plan lookup.
     #[arg(long)]
     graphs: bool,
 }
@@ -51,29 +51,24 @@ fn graphs() -> Result<(), String> {
             let start = Instant::now();
             let graph = synthetic(n)?;
             let build = start.elapsed().as_nanos();
-            let mut backends = [Backend::Rust, Backend::Mlir];
-            if round % 2 == 1 {
-                backends.reverse();
+            let (plan, t) = graph.compile(false)?;
+            let kept = plan.order.len();
+            if kept != n - (n - 2) / 7 {
+                return Err("unexpected dead pass count".into());
             }
-            let mut reference = None;
             let mut cache = Cache::default();
-            for backend in backends {
-                let (plan, t) = graph.compile(backend, false)?;
-                if let Some(prev) = &reference
-                    && *prev != plan
-                {
-                    return Err("compiler disagreement".into());
-                }
-                let kept = plan.order.len();
-                reference = Some(plan);
-                cache.get(graph.clone(), backend)?;
+            let (cached, hit) = cache.get(graph.clone())?;
+            if hit || cached != &plan {
+                return Err("inconsistent plan cache".into());
+            }
+            {
                 let start = Instant::now();
                 for _ in 0..32 {
-                    black_box(cache.find(black_box(&graph), backend).ok_or("cache miss")?);
+                    black_box(cache.find(black_box(&graph)).ok_or("cache miss")?);
                 }
                 let lookup = start.elapsed().as_nanos() / 32;
                 println!(
-                    "{n},{kept},{round},{backend:?},{build},{},{},{},{},{},{},{},{lookup}",
+                    "{n},{kept},{round},Mlir,{build},{},{},{},{},{},{},{},{lookup}",
                     t.setup_ns,
                     t.build_ops_ns,
                     t.verify_ns,
@@ -94,16 +89,13 @@ fn table_bench() -> Result<(), &'static str> {
         for (mask, n) in [(1, 1), (5, 3), (15, 5), (15, 12)] {
             let shape = Shape::new(mask, n)?;
             for round in 0..12 {
-                for kind in ["lookup", "rust", "decode"] {
+                for kind in ["lookup", "decode"] {
                     let start = Instant::now();
                     for _ in 0..10000 {
                         let s = black_box(shape);
                         match kind {
                             "lookup" => {
                                 black_box(s.aot(p));
-                            }
-                            "rust" => {
-                                black_box(s.rust(p));
                             }
                             _ => {
                                 black_box(s.mlir(p)?);

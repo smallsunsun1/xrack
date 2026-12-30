@@ -45,7 +45,7 @@ Each cell is the median of the last 30 samples in five independent runs of `benc
 
 XRS constructs computing entry points, memory barriers, and binding tables using [Naga IR backend](Naga.md).
 
-[Renderer access](../../crates/xrack-renderer-wgpu/src/scene3d/bloom/tiles/mod.rs) only exists in `xrg_renderer`, and requires `--define=xrg_live=true`. The environment variables are read when the Bloom pipeline is created. It is independent of the tone mapping switch `XRACK_XRG_POST` and the GI switch `XRACK_XRG`.
+[Bloom tile compilation](../../crates/xrack-renderer-wgpu/src/scene3d/bloom/tiles/mod.rs) is available in the default desktop renderer. Set overrides before creating its pipeline. The tone mapping and GI policies are independent.
 
 | `XRACK_XRG_BLOOM` | The execution methods for the first two levels |
 | --- | --- |
@@ -62,12 +62,12 @@ Only inputs of at least two levels, single sampling, single mip, and size-matchi
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
-bazel test --config=fast-ui --define=xrg_live=true \
+bazel test --config=fast-ui --config=render-mlir \
   --test_env=XRACK_XRG_BLOOM=auto //mlir/xrg:plan_test \
   //crates/xrack-renderer-wgpu:xrs_pixels_test \
-  //crates/xrack-renderer-wgpu:xrg_renderer_test
+  //crates/xrack-renderer-wgpu:texture_budget_test
 
-bazel build --config=fast-ui --define=xrg_live=true //crates/xrack-renderer-wgpu:xrs_pixels_test
+bazel build --config=fast-ui --config=render-mlir //crates/xrack-renderer-wgpu:xrs_pixels_test
 "$(bazel info --config=fast-ui bazel-bin)/crates/xrack-renderer-wgpu/xrs_pixels_test" \
   --ignored --nocapture --test-threads=1 benchmark_tiles
 ```

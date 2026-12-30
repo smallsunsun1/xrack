@@ -8,16 +8,16 @@ For the warm-up of the new pipeline, geometric grouping reuse, automatic selecti
 
 ## Entry points and scope
 
-The ordinary `xrack_renderer_wgpu` has been planned using Rust and is specialized for Naga. The MLIR experiment below requires selecting `//crates/xrack-renderer-wgpu:xrg_renderer`, `--define=xrg_live=true`, and `XRACK_XRG_VIEW` simultaneously. When updating the task weights in the diagram, callers without set weights will maintain their original stable order. The experiment does not modify Ironwood's scene, image quality, number of lights, mesh, simulation frequency, or resources.
+The desktop renderer uses [live XRG](ImageGraph.md#application-builds) by default. `XRACK_XRG_VIEW` selects a policy before creating the device. Offline schedules are generated with the same MLIR passes.
 
 | Mode | Planner | Adjust the order of the pre-Pass steps | Special Scene Shader |
 |---|---|---|---|
-| Standard targets | Original executor | Off | Off |
-| Experiment objective: no variables set | Original executor | Off | Off |
+| Unset on desktop | Live MLIR with automatic selection | Eligible | Eligible |
+| `off` | Declaration order | Off | Off |
 | `order` | MLIR | On | Off |
 | `receiver` | MLIR | Off | On |
 | `joint` | MLIR | On | On |
-| `rust` | Rust Reference Implementation | On | On |
+| `offline` | MLIR schedule table | On | On |
 
 The image is constructed after the visibility of [Scene3D](../../crates/xrack-renderer-wgpu/src/scene3d/mod.rs), material properties, shadows requests, and AO dirty flags are determined. [View Planner](../../crates/xrack-renderer-wgpu/src/scene3d/render_world/mod.rs) caches up to 32 structure keys per device instance. External extensions and capture views do not enter this path. The same structure is only reconstructed when encountered for the first time during playback. `XRACK_XRG_DUMP=1` is used to check the actual input, optimized SSA, selected sampling numbers, and image compilation time.
 
@@ -49,16 +49,26 @@ Currently, the joint optimization covers the forward view of producers and consu
 
 The initial thresholds for block division, unified memory, dedicated graphics, and write operations from neighboring devices are 64, 96, 192, and 48 MiB, respectively. These values are adjusted based on thread capacity, shared storage ratio, and group filling. They serve as heuristic parameters. The software device adopts a conservative approach. These numbers do not represent the maximum bandwidth or memory allocation for devices. Currently, only real GPU data for M1 Max is available. Synthetic tests for different hardware configurations can only verify branches and constraints. If migrating to other devices, the replay should be run again.
 
+## Compare the current optimizer settings
+
+The same Ironwood replay can measure three policies in the application binary. `baseline` sets `XRACK_RENDER_OPTIMIZER=native`, `static` disables GPU selection with `XRACK_RDG_ADAPTIVE=0`, and `automatic` uses the default settings. The runner checks readbacks first, then rotates the policies through all six permutations. With `--quiet`, it repeats the whole group if a compiler or test process overlaps a run. `load-checks.log` records accepted and rejected groups. It reports completion time for the simulation, layout, draw and GPU wait. These are offscreen results.
+
+```sh
+bazel build //examples/ironwood:frame_bench
+out="$(mktemp -d)"
+python3 benchmarks/mlir/ironwood.py --optimizer --quiet \
+  --bench "$(bazel info bazel-bin)/examples/ironwood/frame_bench" \
+  --output "$out/runs"
+```
+
 ## Reproduce the comparison
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
-bazel build --config=fast-ui --define=xrg_live=true \
-  //examples/ironwood:frame_bench //examples/ironwood:xrg_frame_bench
-bin="$(bazel info --config=fast-ui --define=xrg_live=true bazel-bin)/examples/ironwood"
+bazel build --config=fast-ui //examples/ironwood:frame_bench
+bin="$(bazel info --config=fast-ui bazel-bin)/examples/ironwood"
 out="$(mktemp -d)"
-python3 benchmarks/mlir/ironwood.py --plain "$bin/frame_bench" \
-  --experimental "$bin/xrg_frame_bench" --output "$out/runs"
+python3 benchmarks/mlir/ironwood.py --bench "$bin/frame_bench" --output "$out/runs"
 ```
 
 `--require-receiver`: Additional assertions for devices enable a dedicated receiver. `--frames` and `--check`: Each process has its own number of frames and separate readback frames. A new output sub-directory is used each time. The script only writes diagnostic data and screenshots to the specified directory, while the original RGBA data is processed in a temporary directory.

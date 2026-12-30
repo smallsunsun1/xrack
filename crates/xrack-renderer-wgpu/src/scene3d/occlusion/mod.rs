@@ -86,7 +86,7 @@ pub(super) struct AmbientOcclusion {
     incremental: Option<incremental::History>,
     evaluators: [Option<Evaluator>; screen_depth::MODES],
     softener: Option<Evaluator>,
-    #[cfg(all(xrg_experiment, xrg_live))]
+    #[cfg(xrg_live)]
     windows: Option<Windows>,
     pub depth_pipeline: Option<DepthPipelines>,
     pub fallback: wgpu::Buffer,
@@ -217,7 +217,7 @@ impl AmbientOcclusion {
                 .then(incremental::History::default),
             evaluators: [const { None }; screen_depth::MODES],
             softener: None,
-            #[cfg(all(xrg_experiment, xrg_live))]
+            #[cfg(xrg_live)]
             windows: Windows::selected(device, _queue),
             depth_pipeline: None,
             fallback: device.create_buffer(&wgpu::BufferDescriptor {
@@ -512,13 +512,13 @@ impl AmbientOcclusion {
             }
         }
         if frame.softening_dirty {
-            #[cfg(all(xrg_experiment, xrg_live))]
+            #[cfg(xrg_live)]
             let (specialized, probe) = self
                 .windows
                 .as_mut()
                 .and_then(|w| w.get(device, frame.size, settings.softness, None))
                 .map_or((None, None), |(p, probe)| (Some(p), probe));
-            #[cfg(not(all(xrg_experiment, xrg_live)))]
+            #[cfg(not(xrg_live))]
             let specialized: Option<&Evaluator> = None;
             let softener = specialized.unwrap_or_else(|| {
                 self.softener.get_or_insert_with(|| {
@@ -547,7 +547,7 @@ impl AmbientOcclusion {
                 frame.size,
                 "XRack ambient occlusion softening",
             );
-            #[cfg(all(xrg_experiment, xrg_live))]
+            #[cfg(xrg_live)]
             if let Some(probe) = probe {
                 probe.finish(encoder);
             }
@@ -591,9 +591,9 @@ fn occlusion_source() -> String {
     [screen_depth::SHADER, include_str!("../occlusion.wgsl")].join("\n")
 }
 
-#[cfg(all(xrg_experiment, xrg_live))]
+#[cfg(xrg_live)]
 mod windows;
-#[cfg(all(xrg_experiment, xrg_live))]
+#[cfg(xrg_live)]
 use windows::Windows;
 
 pub(super) struct Evaluator {
@@ -672,7 +672,7 @@ impl Evaluator {
     }
 }
 
-#[cfg(all(test, xrg_experiment, xrg_live, not(target_arch = "wasm32")))]
+#[cfg(all(test, xrg_live, not(target_arch = "wasm32")))]
 #[test]
 fn occlusion_reuses_two_specializations_and_renders_while_compiling()
 -> Result<(), Box<dyn std::error::Error>> {

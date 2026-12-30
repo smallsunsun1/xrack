@@ -3,22 +3,24 @@
 //! hysteresis, caching and one shared calibration turn per frame.
 use crate::viewport_gpu_timing::profile::Probe;
 use std::{cell::RefCell, hash::Hash, rc::Rc};
-#[cfg(xrg_experiment)]
+#[cfg(xrg_bindings)]
 mod compiled;
-#[cfg(xrg_experiment)]
+#[cfg(xrg_bindings)]
 pub(crate) use compiled::Prepared;
 mod controller;
-#[cfg(all(xrg_experiment, xrg_live))]
+#[cfg(xrg_live)]
 pub(crate) mod joint;
-#[cfg(all(xrg_experiment, xrg_live))]
+#[cfg(xrg_live)]
 pub(crate) use compiled::FrameCheck;
 mod queue;
 pub(crate) use queue::QueueTrial;
 mod race;
+#[cfg(xrg_bindings)]
+pub(crate) mod timing;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Stage {
-    #[cfg(all(xrg_experiment, xrg_live))]
+    #[cfg(xrg_live)]
     Soften,
     Highlights,
     Screen,
@@ -178,7 +180,7 @@ impl<T: Copy> Family<T> {
         let mut controller = frame.service.0.try_borrow_mut().ok()?;
         let request = self.request(size, workload, whole);
         let decision = controller.choose(&frame.device, request);
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         let decision = {
             let mut d = decision;
             if let Some(stage) = _stage {
@@ -273,7 +275,7 @@ thread_local! {
 }
 #[must_use]
 pub(crate) struct FrameScope(Option<Active>);
-#[cfg(all(test, xrg_experiment))]
+#[cfg(all(test, xrg_bindings))]
 pub(crate) fn previous() -> bool {
     ACTIVE.with_borrow(|s| s.as_ref().is_some_and(|s| s.service.0.borrow().previous))
 }
@@ -283,11 +285,11 @@ impl Drop for FrameScope {
     }
 }
 impl Service {
-    #[cfg(all(test, xrg_experiment, xrg_live, not(target_family = "wasm")))]
+    #[cfg(all(test, xrg_live, not(target_family = "wasm")))]
     pub(crate) fn previous(&self) {
         self.0.borrow_mut().previous = true;
     }
-    #[cfg(all(test, xrg_experiment, xrg_live, not(target_family = "wasm")))]
+    #[cfg(all(test, xrg_live, not(target_family = "wasm")))]
     pub(crate) fn reuse_hits(&self) -> u32 {
         self.0.borrow().reuse_hits
     }
@@ -295,7 +297,7 @@ impl Service {
     pub(crate) fn started(&self) -> u32 {
         self.0.borrow().trials
     }
-    #[cfg(all(test, xrg_experiment, xrg_live))]
+    #[cfg(all(test, xrg_live))]
     pub(crate) fn independent(&self) {
         self.0.borrow_mut().independent = true;
     }

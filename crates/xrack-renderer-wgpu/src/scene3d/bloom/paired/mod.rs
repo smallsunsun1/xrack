@@ -8,6 +8,18 @@ use std::sync::OnceLock;
 mod layout;
 use layout::{Key, Layout, Mode, Op};
 
+pub(super) fn description() -> Result<FragmentGraph, String> {
+    let mut g = FragmentGraph::default();
+    let enabled = g.call("highlight_active", &[])?;
+    let coords = [g.position(), g.uv()];
+    for name in ["bloom_color", "flare_color"] {
+        let samples = g.call("highlight_samples", &coords)?;
+        let color = g.call(name, &[samples])?;
+        g.output(enabled, color)?;
+    }
+    Ok(g)
+}
+
 fn generate() -> Result<FusedFragment, String> {
     let library = concat!(
         include_str!("../../bloom.wgsl"),
@@ -19,14 +31,7 @@ fn flare_color(s: HighlightSamples) -> vec4f {
 }
 "#
     );
-    let mut g = FragmentGraph::default();
-    let enabled = g.call("highlight_active", &[])?;
-    let coords = [g.position(), g.uv()];
-    for name in ["bloom_color", "flare_color"] {
-        let samples = g.call("highlight_samples", &coords)?;
-        let color = g.call(name, &[samples])?;
-        g.output(enabled, color)?;
-    }
+    let g = description()?;
     let mut main = g.compile(library, "extract_pair", 2)?;
     main.source
         .push_str("\n@group(0) @binding(4) var flare_source: texture_2d<f32>;\n");
@@ -192,7 +197,7 @@ pub(super) struct Program {
     extract: Filter,
     module: wgpu::ShaderModule,
     paired: [Option<Filter>; 4],
-    #[cfg(all(xrg_experiment, not(target_arch = "wasm32")))]
+    #[cfg(all(xrg_bindings, not(target_arch = "wasm32")))]
     warm: [crate::scene3d::xrs_compile::Slot<Filter>; 4],
     inputs: Option<Inputs>,
     layouts: VecDeque<Layout>,
@@ -216,7 +221,7 @@ impl Program {
             ),
             module: shader,
             paired: Default::default(),
-            #[cfg(all(xrg_experiment, not(target_arch = "wasm32")))]
+            #[cfg(all(xrg_bindings, not(target_arch = "wasm32")))]
             warm: Default::default(),
             inputs: None,
             layouts: VecDeque::new(),
@@ -224,7 +229,7 @@ impl Program {
         }
     }
 
-    #[cfg(all(xrg_experiment, not(target_arch = "wasm32")))]
+    #[cfg(all(xrg_bindings, not(target_arch = "wasm32")))]
     fn prepare_mips(&mut self, device: &wgpu::Device, key: Key) -> bool {
         let levels = key.max_pairs(extra_budget());
         if levels == 0 || !crate::scene3d::xrs_compile::prewarm() {
@@ -405,7 +410,7 @@ impl Bloom {
         }
         // A caller explicitly requesting the XRS tile implementation owns
         // the prefix. Never collect a second timing ticket for its passes.
-        #[cfg(xrg_experiment)]
+        #[cfg(xrg_bindings)]
         {
             static EXPLICIT: OnceLock<bool> = OnceLock::new();
             if *EXPLICIT.get_or_init(|| std::env::var_os("XRACK_XRG_BLOOM").is_some())
@@ -437,9 +442,9 @@ impl Bloom {
         let forced = self.force_shared;
         #[cfg(not(test))]
         let forced: Option<bool> = None;
-        #[cfg(all(xrg_experiment, not(target_arch = "wasm32")))]
+        #[cfg(all(xrg_bindings, not(target_arch = "wasm32")))]
         let ready = forced.is_some() || program.prepare_mips(device, key);
-        #[cfg(not(all(xrg_experiment, not(target_arch = "wasm32"))))]
+        #[cfg(not(all(xrg_bindings, not(target_arch = "wasm32"))))]
         let ready = true;
         let inputs = program.inputs.as_ref()?;
         let (mode, probe) = if ready {

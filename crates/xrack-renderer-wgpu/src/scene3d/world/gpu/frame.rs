@@ -92,7 +92,7 @@ impl Resources {
                 || (catalog.native_shadows && !self.casting))
         {
             let reserved = WorldReservation::calculate(b, catalog).buffer_bytes;
-            #[cfg(not(xrg_experiment))]
+            #[cfg(not(xrg_bindings))]
             let reserved =
                 reserved - b.volume.size.into_iter().map(u64::from).product::<u64>() * 48;
             // Palette storage grows in place. Retain the maximum charge

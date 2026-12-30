@@ -60,7 +60,7 @@ pub(super) enum Storage {
     Depth,
     View,
 }
-#[cfg(not(xrg_experiment))]
+#[cfg(not(xrg_bindings))]
 struct Scratch {
     buffers: [wgpu::Buffer; 3],
     bytes: u64,
@@ -119,7 +119,7 @@ struct Book {
     device: Option<wgpu::Device>,
     usage: TextureUsage,
     memory: DeviceUsage,
-    #[cfg(not(xrg_experiment))]
+    #[cfg(not(xrg_bindings))]
     scratch: std::collections::BTreeMap<u64, std::rc::Weak<Scratch>>,
     tick: u64,
     last_depth_probe: Option<u64>,
@@ -136,7 +136,7 @@ pub(super) struct Lease {
     lighting: u64,
     reserved: [u64; 3],
     geometry: Option<Rc<SharedGeometry>>,
-    #[cfg(not(xrg_experiment))]
+    #[cfg(not(xrg_bindings))]
     scratch: Option<Rc<Scratch>>,
 }
 impl Pool {
@@ -249,7 +249,7 @@ impl Pool {
             lighting: 0,
             reserved: [0; 3],
             geometry: None,
-            #[cfg(not(xrg_experiment))]
+            #[cfg(not(xrg_bindings))]
             scratch: None,
         }))
     }
@@ -432,7 +432,7 @@ impl Lease {
     // Injection and both propagation arrays are transient. A complete GI
     // chain runs in command order before the next world may overwrite them.
     // The per-world history and occupancy never enter this pool.
-    #[cfg(not(xrg_experiment))]
+    #[cfg(not(xrg_bindings))]
     pub(super) fn scratch(
         &mut self,
         device: &wgpu::Device,
@@ -480,7 +480,7 @@ impl Drop for Lease {
         let mut b = self.pool.0.borrow_mut();
         b.memory.lighting_bytes -= self.lighting;
         b.memory.reserved_bytes -= self.size() + self.reserved.iter().sum::<u64>();
-        #[cfg(not(xrg_experiment))]
+        #[cfg(not(xrg_bindings))]
         if let Some(block) = &self.scratch {
             if Rc::strong_count(block) == 1 {
                 b.scratch.remove(&block.bytes);

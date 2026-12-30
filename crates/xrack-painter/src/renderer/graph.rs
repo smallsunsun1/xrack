@@ -101,6 +101,18 @@ thread_local! {
     static SUBMISSIONS: std::cell::Cell<[u64;COUNT]> = const { std::cell::Cell::new([0;COUNT]) };
 }
 impl Stage {
+    /// Work estimate shared by the live compiler and the offline table exporter.
+    pub const fn weight(self, mask: u16) -> u32 {
+        if mask & (1 << self as usize) == 0 {
+            return 0;
+        }
+        match self {
+            Self::Coverage => 12,
+            Self::Scene => 6,
+            Self::Canvas => 4,
+            _ => 1,
+        }
+    }
     /// Logical dependencies, including stages that can be empty on this frame.
     pub const fn inputs(self) -> &'static [Self] {
         use Stage::*;

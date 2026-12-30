@@ -4,14 +4,14 @@ The experimental input is the existing [SSAO softening function: soften](../../c
 
 ## Integration and fallback
 
-Use experimental applications that depend on `//crates/xrack-renderer-wgpu:xrg_renderer`, along with `--define=xrg_live=true`. Set up before running
+On desktop Bazel targets, the default live renderer can specialize AO. Set the following overrides before application startup to isolate the predicate variant.
 
 ```sh
 export XRACK_XRG_AO=predicate
 export XRACK_XRG_COMPILE=async
 ```
 
-`XRACK_XRG_AO` is disabled by default. The scene also requires enabling ambient occlusion and setting a positive blur strength. Sampling only occurs when blur dispatch is actually used. [Renderer](../../crates/xrack-renderer-wgpu/src/scene3d/occlusion/mod.rs) retains the number of bindings and Dispatch calls. The fixed strategy follows the 8×8 workgroup structure. There is one MLIR optimization program for radius 1 and another for radius 2. The blur strength is a dynamic uniform value. [Tokio Backend Compilation](../../crates/xrack-renderer-wgpu/src/scene3d/xrs_compile.rs) shares the compilation threads with Bloom. Preferential reuse is applied to existing variants. Otherwise, the original shader is used.
+The automatic live configuration enables AO tuning. Work requires ambient occlusion and a positive blur strength. An unavailable or unsupported shader keeps the existing softening pass. Use `XRACK_XRG_AO=off` to isolate the baseline.
 
 Enable [Workgroup dynamic optimization](DynamicWindows.md) based on `predicate`, using `XRACK_XRG_AO=tune`. Supports independent real-time calibration and cross-process decision caching.
 
@@ -60,7 +60,7 @@ The cold pipeline test rotated 27 new processes across three variants, 9 per var
 export CARGO_BAZEL_ISOLATED=false
 bazel test --config=fast-ui --config=xrs-wgsl \
   --test_env=XRACK_XRG_AO=predicate --test_env=XRACK_XRG_COMPILE=async \
-  //crates/xrack-renderer-wgpu:xrg_renderer_test \
+  //crates/xrack-renderer-wgpu:texture_budget_test \
   //crates/xrack-renderer-wgpu:xrs_pixels_test
 bazel build --config=fast-ui --config=xrs-wgsl //mlir/xrg:xrs-shader
 bin="$(bazel info --config=fast-ui --config=xrs-wgsl bazel-bin)"

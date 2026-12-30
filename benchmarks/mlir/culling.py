@@ -2,18 +2,19 @@
 
 import argparse
 import csv
+import os
+import shutil
+import subprocess
+from collections.abc import Callable
+from functools import partial
 from hashlib import sha256
 from itertools import permutations
 from math import ceil
-import os
 from pathlib import Path
-import shutil
 from statistics import median
-import subprocess
+from tempfile import TemporaryDirectory
 from threading import Event, Thread
 from time import monotonic, sleep
-from collections.abc import Callable
-from tempfile import TemporaryDirectory
 
 from ironwood import rows
 
@@ -63,7 +64,7 @@ def replay(
 
 def verify(binary: Path, out: Path, height: int, n: int) -> None:
     expected: dict[int, str] = {}
-    with (out / f"pixels-{height}.csv").open("w") as result:
+    with (out / f"pixels-{height}.csv").open("w", newline="") as result:
         writer = csv.writer(result)
         writer.writerow(["mode", "tick", "sha256", "bytes"])
         for mode in MODES:
@@ -100,7 +101,7 @@ def verify(binary: Path, out: Path, height: int, n: int) -> None:
 
 
 def summary(out: Path, frames: int) -> None:
-    with (out / "summary.csv").open("w") as f:
+    with (out / "summary.csv").open("w", newline="") as f:
         writer = csv.writer(f)
         writer.writerow(
             [
@@ -187,29 +188,97 @@ def summary(out: Path, frames: int) -> None:
                 )
 
 
+def windows_busy(tools: set[str]) -> bool:
+    # Sampling tasklist can take longer than an entire replay. A Toolhelp
+    # snapshot reads executable names without starting a process per sample.
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    class ProcessEntry(c.Structure):
+        _fields_ = [
+            ("size", w.DWORD),
+            ("usage", w.DWORD),
+            ("pid", w.DWORD),
+            ("heap", c.c_size_t),
+            ("module", w.DWORD),
+            ("threads", w.DWORD),
+            ("parent", w.DWORD),
+            ("priority", w.LONG),
+            ("flags", w.DWORD),
+            ("name", w.WCHAR * w.MAX_PATH),
+        ]
+
+    kernel = c.WinDLL("kernel32", use_last_error=True)
+    snapshot = kernel.CreateToolhelp32Snapshot
+    snapshot.argtypes = [w.DWORD, w.DWORD]
+    snapshot.restype = w.HANDLE
+    first = kernel.Process32FirstW
+    advance = kernel.Process32NextW
+    for call in (first, advance):
+        call.argtypes = [w.HANDLE, c.POINTER(ProcessEntry)]
+        call.restype = w.BOOL
+    kernel.CloseHandle.argtypes = [w.HANDLE]
+    kernel.CloseHandle.restype = w.BOOL
+    processes = snapshot(2, 0)  # TH32CS_SNAPPROCESS
+    if processes == w.HANDLE(-1).value:
+        raise c.WinError(c.get_last_error())
+    try:
+        entry = ProcessEntry(size=c.sizeof(ProcessEntry))
+        valid = first(processes, c.byref(entry))
+        while valid:
+            name = entry.name.lower().removesuffix(".exe")
+            if name in tools or name.endswith("_test"):
+                return True
+            valid = advance(processes, c.byref(entry))
+        if c.get_last_error() != 18:  # ERROR_NO_MORE_FILES
+            raise c.WinError(c.get_last_error())
+        return False
+    finally:
+        kernel.CloseHandle(processes)
+
+
 def compiling() -> bool:
-    """Check compilers, tests and heavy indexing by process name and CPU usage."""
+    """Check compiler and test names without recording process arguments."""
+    tools = {
+        "rustc",
+        "rustc_driver",
+        "rust-lld",
+        "clippy-driver",
+        "clang",
+        "clang++",
+        "clang-cl",
+        "cl",
+        "ld",
+        "ld64.lld",
+        "ld.lld",
+        "lld-link",
+        "link",
+        "xrack_codegen_driver",
+    }
+    if os.name == "nt":
+        return windows_busy(tools)
     procs = subprocess.check_output(["ps", "-A", "-o", "pcpu=,comm="], text=True)
     for line in procs.splitlines():
         cpu, command = line.strip().split(None, 1)
         name = Path(command).name
-        if name in {
-            "rustc",
-            "rustc_driver",
-            "clang",
-            "clang++",
-            "ld",
-            "ld64.lld",
-            "ld.lld",
-        }:
-            return True
-        if name.endswith("_test"):
+        if name in tools or name.endswith("_test"):
             return True
         if (name == "rg" or name.startswith("bazel(")) and float(
             cpu.replace(",", ".")
         ) >= 75:
             return True
     return False
+
+
+def monitor(stop: Event, busy: Event) -> None:
+    try:
+        while not stop.wait(0.4):
+            if compiling():
+                busy.set()
+                return
+    except (OSError, subprocess.SubprocessError):
+        # A missed observation cannot certify a quiet run.
+        busy.set()
 
 
 def quiet_group(
@@ -228,13 +297,7 @@ def quiet_group(
             busy = Event()
             stop = Event()
 
-            def monitor() -> None:
-                while not stop.wait(0.4):
-                    if compiling():
-                        busy.set()
-                        return
-
-            worker = Thread(target=monitor)
+            worker = Thread(target=monitor, args=(stop, busy))
             worker.start()
             try:
                 measure()
@@ -281,7 +344,7 @@ def main() -> None:
     p.add_argument(
         "--quiet",
         action="store_true",
-        help="On POSIX, retry a group on compiler, test or heavy indexing overlap.",
+        help="Retry complete groups that overlap compiler or test processes.",
     )
     args = p.parse_args()
     if args.frames < 16 or args.check < 8:
@@ -294,7 +357,7 @@ def main() -> None:
         for h in (None, *HEIGHTS[:: 1 if i % 2 == 0 else -1]):
             label = f"dense-r{i}" if h is None else f"iron-{h}-r{i}"
             quiet_group(
-                out, label, args.quiet, lambda: measure_group(args, label, order, h)
+                out, label, args.quiet, partial(measure_group, args, label, order, h)
             )
     summary(out, args.frames)
 

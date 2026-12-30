@@ -26,12 +26,16 @@ fn compatible(a: HighlightSettings, b: HighlightSettings) -> bool {
     common_prefix(a, b).unwrap_or(false)
 }
 
-fn common_prefix(a: HighlightSettings, b: HighlightSettings) -> Result<bool, String> {
-    #[derive(PartialEq, Eq, PartialOrd, Ord)]
-    enum Op {
-        Extract([[u32; 4]; 2]),
-        Reduce(bool),
-    }
+fn prefix_plan<T>(
+    a: HighlightSettings,
+    b: HighlightSettings,
+    finish: impl FnOnce(
+        &crate::rdg::CommonGraph<Prefix, usize>,
+        &[crate::rdg::ValueId],
+        &[crate::rdg::ValueId],
+        &[crate::rdg::ValueId],
+    ) -> Result<T, String>,
+) -> Result<T, String> {
     let mut graph = crate::rdg::CommonGraph::default();
     let hdr = graph.import(0);
     let mut chain = |s: HighlightSettings| -> Result<Vec<_>, String> {
@@ -39,9 +43,9 @@ fn common_prefix(a: HighlightSettings, b: HighlightSettings) -> Result<bool, Str
         let mut path = Vec::new();
         for i in 0..s.levels() {
             let op = if i == 0 {
-                Op::Extract(s.uniforms().map(|v| v.map(f32::to_bits)))
+                Prefix::Extract(s.uniforms().map(|v| v.map(f32::to_bits)))
             } else {
-                Op::Reduce(s.quality)
+                Prefix::Reduce(s.quality)
             };
             input = graph.pure(op, i + 1, &[input])?;
             path.push(input);
@@ -49,11 +53,42 @@ fn common_prefix(a: HighlightSettings, b: HighlightSettings) -> Result<bool, Str
         Ok(path)
     };
     let (left, right) = (chain(a)?, chain(b)?);
-    let plan = graph.compile(&[
+    let roots = [
         *left.last().ok_or("empty bloom")?,
         *right.last().ok_or("empty flare")?,
-    ])?;
-    Ok(left.into_iter().zip(right).all(|(x, y)| plan.shared(x, y)))
+    ];
+    finish(&graph, &roots, &left, &right)
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum Prefix {
+    Extract([[u32; 4]; 2]),
+    Reduce(bool),
+}
+fn common_prefix(a: HighlightSettings, b: HighlightSettings) -> Result<bool, String> {
+    prefix_plan(a, b, |graph, outputs, left, right| {
+        let plan = graph.compile(outputs)?;
+        Ok(left.iter().zip(right).all(|(&x, &y)| plan.shared(x, y)))
+    })
+}
+
+#[cfg(xrg_live)]
+pub(in crate::scene3d) fn bake_expressions() -> Result<Vec<crate::rdg::Frozen>, String> {
+    let mut result = vec![paired::description()?.bake()?];
+    // The signature captures equality, including the processing mode and
+    // exact extraction uniforms. Only equal prefixes can share resources.
+    for a in 1..=MAX_LEVELS {
+        for b in 1..=MAX_LEVELS {
+            if a != b {
+                result.push(prefix_plan(
+                    HighlightSettings::new(1., a),
+                    HighlightSettings::new(1., b),
+                    |g, out, _, _| g.bake(out),
+                )?);
+            }
+        }
+    }
+    Ok(result)
 }
 
 impl Bloom {

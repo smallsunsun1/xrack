@@ -22,11 +22,10 @@ use xrack_runtime::{
 use crate::GpuPaintContext;
 use crate::render_feature::CompiledRun;
 
-#[cfg(all(xrg_experiment, xrg_live))]
+#[cfg(xrg_live)]
 mod graph;
 mod inputs;
-mod local;
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(all(test, xrg_live, not(target_arch = "wasm32")))]
 mod test_support;
 mod tune;
 #[cfg(not(target_arch = "wasm32"))]
@@ -96,8 +95,6 @@ pub(super) struct EffectList<'a> {
     single: Option<EffectSettings<'a>>,
     chain: Option<&'a Chain>,
     compiled: Option<&'a crate::render_feature::CompiledEffects>,
-    #[cfg(all(xrg_experiment, xrg_live))]
-    feature: bool,
 }
 
 impl<'a> EffectList<'a> {
@@ -120,8 +117,6 @@ impl<'a> EffectList<'a> {
         });
         Self {
             revision: None,
-            #[cfg(all(xrg_experiment, xrg_live))]
-            feature: true,
             chain,
             compiled,
             single: None,
@@ -286,12 +281,11 @@ pub(super) struct Effects {
     #[cfg(not(target_arch = "wasm32"))]
     warming: Vec<warm::Job>,
     inputs: inputs::Inputs,
-    local: local::Planner,
     pub formats: OutputFormats,
     pipelines: VecDeque<Pipeline>,
     kernels: VecDeque<OfflineKernel>,
     outputs: VecDeque<Attachment>,
-    #[cfg(all(xrg_experiment, xrg_live))]
+    #[cfg(xrg_live)]
     graph: graph::Planner,
     samplers: HashMap<BufferSampling, wgpu::Sampler>,
     pub history: History,
@@ -331,7 +325,7 @@ struct Program {
 
 struct PassInputs<'a> {
     compiled: Option<(&'a CompiledRun, &'a [xrack_runtime::scene_effect::Pass])>,
-    #[cfg(all(xrg_experiment, xrg_live))]
+    #[cfg(xrg_live)]
     joined: Option<(&'a graph::Joined, &'a Chain)>,
     input: &'a wgpu::TextureView,
     original: &'a wgpu::TextureView,
@@ -528,7 +522,7 @@ impl Effects {
             .into_iter()
             .flat_map(|p| p.runs.iter())
             .peekable();
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         let planned = self.plan_effects(
             ctx,
             queue,
@@ -538,21 +532,21 @@ impl Effects {
             pipeline_capacity,
             &mut stats,
         );
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         {
             stats.route = match planned.as_ref() {
                 Some(p) if !p.programs.is_empty() => "xrs-fused",
-                Some(_) => self.graph.route(),
+                Some(_) => "xrg-mlir",
                 None if chain.needs_depth() || chain.needs_surface() => "depth or surface boundary",
                 None if chain.chain.is_some_and(|c| c.passes().len() < 2) => "single pass",
-                None => self.graph.fallback(chain.feature),
+                None => self.graph.fallback(),
             };
         }
         let declared = chain.passes().enumerate();
         if chain.compiled.is_some() {
             stats.route = "offline sequential fallback";
         }
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         let declared = planned
             .iter()
             .zip(chain.chain)
@@ -563,24 +557,7 @@ impl Effects {
                 })
             })
             .chain(declared.take(if planned.is_some() { 0 } else { usize::MAX }));
-        #[cfg(all(xrg_experiment, xrg_live))]
-        let can_schedule = planned.is_none() && self.graph.allow_local();
-        #[cfg(not(all(xrg_experiment, xrg_live)))]
-        let can_schedule = true;
-        let local = if can_schedule && final_target.is_none() {
-            self.local_frame(ctx, chain, original, leases, pipeline_capacity, &mut stats)
-        } else {
-            None
-        };
-        let local_order = local.iter().zip(chain.chain).flat_map(|(frame, effects)| {
-            frame
-                .order()
-                .iter()
-                .map(move |&i| (i, EffectSettings::from_pass(&effects.passes()[i])))
-        });
-        let mut passes = local_order
-            .chain(declared.take(if local.is_some() { 0 } else { usize::MAX }))
-            .peekable();
+        let mut passes = declared.peekable();
         'stage: while let Some((index, settings)) = passes.next() {
             // The fallback chain only reads the preceding output. Advance
             // over a compiled range once its draw or dispatch was recorded.
@@ -642,7 +619,7 @@ impl Effects {
                         measurement.or_else(|| if position == 0 { control.take() } else { None });
                     let inputs = PassInputs {
                         compiled: Some((run, &stages.passes()[index..index + run.count])),
-                        #[cfg(all(xrg_experiment, xrg_live))]
+                        #[cfg(xrg_live)]
                         joined: None,
                         original,
                         input: previous,
@@ -683,45 +660,32 @@ impl Effects {
             }
             // The tail owns the destination, the head owns the incoming image.
             let input_index = index;
-            #[cfg(all(xrg_experiment, xrg_live))]
+            #[cfg(xrg_live)]
             let joined = planned
                 .as_ref()
                 .and_then(|p| p.programs.get(&index))
                 .zip(chain.chain);
-            #[cfg(all(xrg_experiment, xrg_live))]
+            #[cfg(xrg_live)]
             let (input_index, settings) =
                 joined.map_or((input_index, settings), |(program, chain)| {
                     let first = program.stages[0];
                     (first, EffectSettings::from_pass(&chain.passes()[first]))
                 });
             let previous = last.as_ref().map_or(original, |pass| &pass.view);
-            #[cfg(all(xrg_experiment, xrg_live))]
+            #[cfg(xrg_live)]
             let previous = planned
                 .as_ref()
                 .and_then(|p| p.image(input_index.checked_sub(1)?))
                 .map_or(if input_index == 0 { original } else { previous }, |a| {
                     &a.view
                 });
-            let previous = local.as_ref().map_or(previous, |frame| {
-                input_index
-                    .checked_sub(1)
-                    .and_then(|index| frame.image(index))
-                    .map_or(original, |a| &a.view)
-            });
             let route = chain.chain.and_then(|chain| chain.route(input_index));
             let lookup = |producer| retained.get(&producer).map(|(_, target)| &target.view);
-            #[cfg(all(xrg_experiment, xrg_live))]
+            #[cfg(xrg_live)]
             let lookup = |producer| {
                 planned
                     .as_ref()
                     .and_then(|p| p.image(producer))
-                    .map(|a| &a.view)
-                    .or_else(|| lookup(producer))
-            };
-            let lookup = |producer| {
-                local
-                    .as_ref()
-                    .and_then(|frame| frame.image(producer))
                     .map(|a| &a.view)
                     .or_else(|| lookup(producer))
             };
@@ -730,7 +694,7 @@ impl Effects {
                 Some(Input::Original) => original,
                 Some(Input::Named(producer)) => lookup(producer).unwrap_or(original),
             };
-            #[cfg(all(xrg_experiment, xrg_live))]
+            #[cfg(xrg_live)]
             if let Some((program, chain)) = joined
                 && let Some(dest) = planned.as_ref().and_then(|p| p.image(index))
                 && program.dispatch(ctx, chain, input, dest, &mut self.inputs, queue)
@@ -868,12 +832,11 @@ impl Effects {
                     view: target.view.clone(),
                 })
             });
-            #[cfg(all(xrg_experiment, xrg_live))]
+            #[cfg(xrg_live)]
             let destination = destination.or_else(|| planned.as_ref()?.image(index).cloned());
-            let destination = destination.or_else(|| local.as_ref()?.image(index).cloned());
             let inputs = PassInputs {
                 compiled: None,
-                #[cfg(all(xrg_experiment, xrg_live))]
+                #[cfg(xrg_live)]
                 joined,
                 original,
                 input,
@@ -903,11 +866,9 @@ impl Effects {
                 if save_history && let Some(history) = &mut history {
                     history.written(index, &rendered);
                 }
-                #[cfg(all(xrg_experiment, xrg_live))]
+                #[cfg(xrg_live)]
                 let route = route.filter(|_| planned.is_none());
-                if let Some(route) =
-                    route.filter(|route| local.is_none() && route.last_read > index)
-                {
+                if let Some(route) = route.filter(|route| route.last_read > index) {
                     retained.insert(
                         index,
                         (
@@ -928,7 +889,7 @@ impl Effects {
         if let Some((owner, sample)) = clock.filter(|_| advanced_clock) {
             self.clocks.record(owner, sample);
         }
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         if let Some(mut plan) = planned {
             if let Some(probe) = plan.probe.take() {
                 probe.finish(ctx.encoder);
@@ -944,18 +905,8 @@ impl Effects {
                 self.outputs.push_front(texture);
             }
         }
-        if let Some(frame) = local {
-            last = chain
-                .chain
-                .and_then(|c| frame.image(c.passes().len() - 1))
-                .cloned();
-            target_capacity = target_capacity.max(frame.textures.len());
-            for texture in frame.textures {
-                self.outputs.push_front(texture);
-            }
-        }
         self.outputs.truncate(target_capacity);
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         self.trim_graph_pool();
         self.inputs.retain_views(original, &self.outputs);
         (last, stats)
@@ -998,9 +949,9 @@ impl Effects {
             kinds.cubemaps |= u8::from(input.cube) << index;
             kinds.volumes |= u8::from(input.volume) << index;
         }
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         let fused = inputs.joined.and_then(|(joined, _)| joined.fragment());
-        #[cfg(not(all(xrg_experiment, xrg_live)))]
+        #[cfg(not(xrg_live))]
         let fused: Option<&Program> = None;
         let kernel = if let Some((run, _)) = inputs.compiled
             && let Some(group) = run.group
@@ -1137,7 +1088,7 @@ impl Effects {
         bytes.extend_from_slice(&anisotropy.to_ne_bytes());
         bytes.extend_from_slice(&inputs.clock.frame.to_ne_bytes());
         append_floats(&mut bytes, [inputs.clock.delta.as_secs_f32()]);
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         if let Some((joined, chain)) = inputs.joined {
             joined.append_uniforms(&mut bytes, chain);
         }
@@ -1401,7 +1352,7 @@ fn truncate_effect_stores(device: &wgpu::Device, source: &wgpu::ShaderSource<'_>
     }
     match source {
         wgpu::ShaderSource::Wgsl(text) => text.contains("override XRS_TRUNCATE_STORE:"),
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         wgpu::ShaderSource::Naga(module) => module
             .overrides
             .iter()
@@ -1453,7 +1404,7 @@ fn prefer_compute(device: &wgpu::Device, size: [u32; 2], tile: &CompiledRun) -> 
     {
         return false;
     }
-    #[cfg(xrg_experiment)]
+    #[cfg(xrg_bindings)]
     {
         use xrg_plans::graph::cost::{Route, Work};
         let hardware = super::xrg_view::profile(device);
@@ -1464,7 +1415,7 @@ fn prefer_compute(device: &wgpu::Device, size: [u32; 2], tile: &CompiledRun) -> 
         work.add(hardware, size, [x, y], tile.shared);
         hardware.initial(work) == Route::Compute
     }
-    #[cfg(not(xrg_experiment))]
+    #[cfg(not(xrg_bindings))]
     {
         let mib = match device.adapter_info().device_type {
             wgpu::DeviceType::Cpu => return false,

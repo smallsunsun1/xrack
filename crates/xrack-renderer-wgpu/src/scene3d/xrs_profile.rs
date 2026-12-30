@@ -126,7 +126,7 @@ impl Cache {
         let limits = device.limits();
         // Increment revision when codegen or the measurement policy changes.
         hash((
-            "xrs-profile-v2",
+            "xrs-profile-v3",
             env!("CARGO_PKG_VERSION"),
             info.name,
             info.vendor,
@@ -174,7 +174,7 @@ impl Cache {
         true
     }
 
-    #[cfg(any(xrg_experiment, test))]
+    #[cfg(any(xrg_bindings, test))]
     pub fn lookup(&self, key: impl Hash) -> Option<[u64; 4]> {
         self.lookup_race(key).map(|(winner, _)| winner)
     }
@@ -199,7 +199,7 @@ impl Cache {
         Some(([row[1], row[2], row[3], row[4]], [row[5], row[6], row[7]]))
     }
 
-    #[cfg(any(xrg_experiment, test))]
+    #[cfg(any(xrg_bindings, test))]
     pub fn store(&mut self, key: impl Hash, data: [u64; 4]) {
         self.store_race(key, data, [0; 3]);
     }

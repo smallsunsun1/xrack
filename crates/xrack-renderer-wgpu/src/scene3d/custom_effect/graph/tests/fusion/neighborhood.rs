@@ -105,7 +105,7 @@ fn verify(
     expected: u64,
     name: &str,
 ) -> TestResult {
-    let (raw, _, ..) = rig.draw(&mut effects(None), steps, src, false)?;
+    let (raw, _, ..) = rig.draw(&mut effects(false), steps, src, false)?;
     let pixels = rig.pixels(&raw)?;
     for choice in [Policy::Tile, Policy::Raster, Policy::Auto] {
         let mut state = fx(choice);
@@ -194,7 +194,7 @@ fn spatial_cache_tracks_offsets_and_feedback() -> TestResult {
         assert!(matches!(stats.passes, 1 | 3 | 4));
         seen[usize::from(stats.passes == 1)] = true;
         if n % 13 == 0 {
-            let (raw, _, ..) = rig.draw(&mut effects(None), &steps, &src, false)?;
+            let (raw, _, ..) = rig.draw(&mut effects(false), &steps, &src, false)?;
             compare("tune", &rig.pixels(&raw)?, &rig.pixels(&answer)?);
         }
         if state.graph.feedback.decisions > 0 {
@@ -261,7 +261,12 @@ fn benchmark_neighborhood() -> TestResult {
     ] {
         for size in [[960, 540], [1920, 1080], [3840, 2160]] {
             let src = rig.source(size);
-            let mut paths = [effects(None), fused(), fx(Policy::Raster), fx(Policy::Tile)];
+            let mut paths = [
+                effects(false),
+                fused(),
+                fx(Policy::Raster),
+                fx(Policy::Tile),
+            ];
             let mut reference: Option<Vec<u8>> = None;
             for (i, path) in paths.iter_mut().enumerate() {
                 let (out, stats, cpu, _) = rig.draw(path, &passes, &src, false)?;
@@ -301,7 +306,7 @@ fn spatial_profile_persists_and_background_falls_back() -> TestResult {
     let size = [195, 97];
     let src = rig.source(size);
     let steps = chain(filters(1.));
-    let (raw, _, ..) = rig.draw(&mut effects(None), &steps, &src, false)?;
+    let (raw, _, ..) = rig.draw(&mut effects(false), &steps, &src, false)?;
     let expected = rig.pixels(&raw)?;
     let dir = tempfile::tempdir()?;
     let mut saved = None;

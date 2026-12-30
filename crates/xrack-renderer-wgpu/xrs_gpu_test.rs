@@ -16,11 +16,8 @@ fn generated_stencil_preserves_fp32_order() -> Result<(), Box<dyn std::error::Er
         include_str!("src/scene3d/world/radiance.wgsl")
     );
     for aligned in [false, true] {
-        let program = xrg_plans::graph::shader::compile(
-            LIB,
-            aligned,
-            xrg_plans::graph::Backend::Mlir.available(),
-        )?;
+        let program =
+            xrg_plans::graph::shader::compile(LIB, aligned, xrg_plans::graph::live_available())?;
         let reference_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("direct GI"),
             source: wgpu::ShaderSource::Wgsl(LIB.into()),
@@ -230,7 +227,7 @@ fn generated_stencil_preserves_fp32_order() -> Result<(), Box<dyn std::error::Er
         }
         println!(
             "probe kernels=15 aligned={aligned} live={}",
-            xrg_plans::graph::Backend::Mlir.available()
+            xrg_plans::graph::live_available()
         );
     }
     Ok(())

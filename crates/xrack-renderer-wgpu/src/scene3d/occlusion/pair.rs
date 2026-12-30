@@ -78,11 +78,11 @@ impl AmbientOcclusion {
         // A specialized softener measures this exact one-pass interval.
         // Include the evaluation mode in its key so standalone and combined
         // observations cannot invalidate one another.
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         let has_windows = self.windows.is_some();
-        #[cfg(not(all(xrg_experiment, xrg_live)))]
+        #[cfg(not(xrg_live))]
         let has_windows = false;
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         let (specialized, window_probe) = self
             .windows
             .as_mut()
@@ -95,7 +95,7 @@ impl AmbientOcclusion {
                 )
             })
             .map_or((None, None), |(p, q)| (Some(p), q));
-        #[cfg(not(all(xrg_experiment, xrg_live)))]
+        #[cfg(not(xrg_live))]
         let (specialized, window_probe): (
             Option<&Evaluator>,
             Option<crate::viewport_gpu_timing::profile::Probe>,

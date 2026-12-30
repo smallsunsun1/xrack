@@ -24,7 +24,36 @@ pub use link::{Handoff, LinkedRegion};
 pub use reflection::{BindingKind, ShaderBinding, ShaderEntry, ShaderInterface};
 pub(crate) use region::Region;
 mod inspect;
+#[cfg(xrg_live)]
+pub(crate) use common::Frozen;
 pub use common::{CommonGraph, CommonPlan, ValueId};
+
+// Build-time host tool. Only precompiled data is needed on portable targets.
+#[cfg(xrg_live)]
+#[doc(hidden)]
+pub fn export_builtin_expressions() -> Result<String, String> {
+    use std::fmt::Write;
+    let mut rows = crate::scene3d::builtin_expressions()?;
+    rows.sort();
+    rows.dedup();
+    if rows.windows(2).any(|r| r[0].0 == r[1].0) {
+        return Err("ambiguous baked expression".into());
+    }
+    let mut out = String::from(
+        "pub(crate) type Expression = (&'static [u16], &'static [u16], &'static [u16]);\n#[rustfmt::skip]\npub(crate) const EXPRESSIONS: &[Expression] = &[\n",
+    );
+    for (key, owners, order) in rows {
+        writeln!(out, "    (&{key:?},&{owners:?},&{order:?}),").map_err(|e| e.to_string())?;
+    }
+    out.push_str("];\n");
+    writeln!(
+        out,
+        "#[cfg(not(xrg_live))]\npub(crate) const FORWARD_ROWS: u64 = {:#018x};",
+        pixels::portable_row_plan()?
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(out)
+}
 pub(crate) use inspect::active as capturing;
 pub(crate) use inspect::frame::{
     Recorded, array_view, compute as record_compute, compute_buffers, compute_ranges, event,
@@ -56,13 +85,19 @@ mod overlap;
 pub use overlap::{OverlapArena, ProducerSpec, QueuePolicy, QueueSample};
 mod packing;
 mod pixels;
+// Desktop builds compile the MLIR policy as part of the build. Other targets
+// use its byte-for-byte export, checked by //mlir/xrg:runtime-schedules.
+#[cfg(xrg_bindings)]
+use xrg_plans::policy;
+#[cfg(not(xrg_bindings))]
+#[allow(dead_code)]
+mod policy;
 pub use pixels::ImagePlane;
 #[cfg(test)]
 mod tests;
 pub use execute::{Arena, Bindings};
 mod submit;
-#[cfg(xrg_experiment)]
-pub(crate) use submit::checked as checked_submission;
+pub(crate) mod tables;
 pub(crate) use submit::order as submission_order_for;
 pub(crate) use submit::submit;
 #[cfg(not(target_family = "wasm"))]
@@ -682,69 +717,54 @@ impl FrameGraph {
             .filter_map(|(i, &v)| v.then_some(i))
             .collect();
         let mut best = self.place(async_compute, &keys, &uses, &mut edges, &declared)?;
-        if let Some((times, cap)) = profile {
-            if times.len() != self.tasks.len()
-                || declared
-                    .iter()
-                    .any(|&i| !(1..=1_000_000_000).contains(&times[i]))
-            {
-                return Err("incomplete or invalid GPU profile".into());
-            }
-            let floor = self.storage_floor(&best);
-            let baseline = best.allocated_bytes;
-            let mut tested = 1;
-            let mut score = feedback::cost(&best, times, async_compute);
-            let mut orders = self.orders(&declared, &edges);
-            if let Some(order) = self.critical_order(&declared, &edges, times)
-                && order != declared
-                && !orders.contains(&order)
-            {
-                orders.push(order);
-            }
-            for order in orders {
-                let candidate =
-                    self.place(async_compute, &keys, &uses, &mut edges.clone(), &order)?;
-                tested += 1;
-                if candidate.allocated_bytes > cap {
-                    continue;
-                }
-                let proposed = feedback::cost(&candidate, times, async_compute);
-                if best.allocated_bytes > cap || proposed < score {
-                    best = candidate;
-                    score = proposed;
-                }
-            }
-            if best.allocated_bytes > cap {
-                return Err("no verified GPU schedule within budget".into());
-            }
-            best.baseline_bytes = baseline;
-            best.lower_bound_bytes = Some(floor);
-            best.schedules_tested = tested;
+        if !search && profile.is_none() {
             return Ok(best);
         }
-        if search {
-            let floor = self.storage_floor(&best);
-            best.lower_bound_bytes = Some(floor);
-            if best.minimum_storage_proven() {
-                return Ok(best);
-            }
-            let baseline = best.allocated_bytes;
-            let mut tested = 1;
-            for order in self.orders(&declared, &edges) {
-                let mut hazards = edges.clone();
-                let candidate = self.place(async_compute, &keys, &uses, &mut hazards, &order)?;
-                tested += 1;
-                if candidate.allocated_bytes < best.allocated_bytes {
-                    best = candidate;
-                    if best.allocated_bytes == floor {
-                        break;
-                    }
+        let times = profile.map(|(t, _)| t);
+        if let Some(times) = times
+            && (times.len() != self.tasks.len()
+                || declared
+                    .iter()
+                    .any(|&i| !(1..=1_000_000_000).contains(&times[i])))
+        {
+            return Err("incomplete or invalid GPU profile".into());
+        }
+        let cap = profile.map_or(u64::MAX, |(_, cap)| cap);
+        let floor = self.storage_floor(&best);
+        best.lower_bound_bytes = Some(floor);
+        if times.is_none() && best.minimum_storage_proven() {
+            return Ok(best);
+        }
+        // Both paths evaluate the same compiled policy. With no timestamps,
+        // only measured physical allocation sizes can distinguish two orders.
+        let cost = |plan: &Plan| {
+            times.map_or((0, plan.allocated_bytes, 0), |ns| {
+                feedback::cost(plan, ns, async_compute)
+            })
+        };
+        let baseline = best.allocated_bytes;
+        let mut tested = 1;
+        let mut score = cost(&best);
+        for order in self.orders(&declared, &edges, times) {
+            let candidate = self.place(async_compute, &keys, &uses, &mut edges.clone(), &order)?;
+            tested += 1;
+            let proposed = cost(&candidate);
+            if policy::prefer_order(
+                score.0, score.1, score.2, proposed.0, proposed.1, proposed.2, cap,
+            ) {
+                best = candidate;
+                score = proposed;
+                if times.is_none() && best.allocated_bytes == floor {
+                    break;
                 }
             }
-            best.baseline_bytes = baseline;
-            best.lower_bound_bytes = Some(floor);
-            best.schedules_tested = tested;
         }
+        if best.allocated_bytes > cap {
+            return Err("no verified GPU schedule within budget".into());
+        }
+        best.baseline_bytes = baseline;
+        best.lower_bound_bytes = Some(floor);
+        best.schedules_tested = tested;
         Ok(best)
     }
 

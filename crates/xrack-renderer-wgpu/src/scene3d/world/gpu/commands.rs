@@ -30,7 +30,7 @@ impl Resources {
                 && self.transfer.waiting.is_empty(),
             ..frame.work
         };
-        #[cfg(xrg_experiment)]
+        #[cfg(xrg_bindings)]
         let plan_start = std::time::Instant::now();
         let missed = !self.plans.contains_key(&work);
         if missed {
@@ -38,7 +38,7 @@ impl Resources {
             self.plans.insert(work, plan);
         }
         let plan = self.plans.get(&work).ok_or("missing resident schedule")?;
-        #[cfg(xrg_experiment)]
+        #[cfg(xrg_bindings)]
         let plan_ns = plan_start.elapsed().as_nanos();
         self.plan = Some(work);
         crate::rdg::observe("world resources", &plan.region);
@@ -54,7 +54,7 @@ impl Resources {
         let mut grid = v.size.map(|n| n.div_ceil(4));
         let t = &mut self.transfer;
         let mut level = 0u8;
-        #[cfg(xrg_experiment)]
+        #[cfg(xrg_bindings)]
         let encode_start = {
             let start = std::time::Instant::now();
             // Multi-level shadows may depend on occupancy from another layer.
@@ -82,7 +82,7 @@ impl Resources {
             {
                 marker.finish("radiance", None, 0);
             }
-            #[cfg(xrg_experiment)]
+            #[cfg(xrg_bindings)]
             if let Some(schedule) = &plan.xrg
                 && matches!(command, ProbeGrid(_) | Inject | Bounce(_) | Accumulate)
             {
@@ -413,9 +413,9 @@ impl Resources {
         if let Some(marker) = probe_marker {
             marker.finish("radiance", None, 0);
         }
-        #[cfg(xrg_experiment)]
+        #[cfg(xrg_bindings)]
         xrg::report(encode_start, &self.xrg_kernels, plan_ns, missed);
-        #[cfg(xrg_experiment)]
+        #[cfg(xrg_bindings)]
         if stats.draws == 16 {
             xrg::capture(&self.device, enc, &self.history);
         }

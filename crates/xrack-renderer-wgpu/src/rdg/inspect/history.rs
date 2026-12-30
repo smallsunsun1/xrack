@@ -7,9 +7,9 @@ struct Frame {
     id: u64,
     report: Insights,
     coverage: PipelineCoverage,
-    #[cfg(all(xrg_experiment, xrg_live))]
+    #[cfg(xrg_live)]
     joint_trial: Option<&'static str>,
-    #[cfg(all(xrg_experiment, xrg_live))]
+    #[cfg(xrg_live)]
     joint_replay: Option<&'static str>,
 }
 pub struct FrameHistory {
@@ -52,9 +52,9 @@ impl FrameHistory {
             id,
             report,
             coverage,
-            #[cfg(all(xrg_experiment, xrg_live))]
+            #[cfg(xrg_live)]
             joint_trial: r.specializations.joint_trial(),
-            #[cfg(all(xrg_experiment, xrg_live))]
+            #[cfg(xrg_live)]
             joint_replay: r.specializations.joint_replay(),
         });
         out
@@ -78,11 +78,11 @@ impl FrameHistory {
             let mut obj=f.report.json();
             let p=f.coverage;
             obj["id"]=json!(f.id);
-            #[cfg(all(xrg_experiment,xrg_live))]
+            #[cfg(xrg_live)]
             if let Some(selected)=f.joint_trial {
                 obj["joint_trial"]=json!(selected);
             }
-            #[cfg(all(xrg_experiment,xrg_live))]
+            #[cfg(xrg_live)]
             if let Some(selected)=f.joint_replay {obj["joint_replay"]=json!(selected);}
             obj["screen_pso"]=json!({"draws":p.draws,"cached":p.cached,"requested":p.requested,"prewarmed":p.prewarmed,"cold":p.cold,"late":p.late});
             obj

@@ -1,14 +1,13 @@
 //! Optional planning for the downsample prefix. All decisions and GPU state
 //! belong to this device. The renderer owns the reconstruction attachments.
 use super::{HighlightSettings, Level, Pyramid, append_floats, buffer};
+use crate::specialization::timing::{Candidate, Decision, Selector};
 use crate::viewport_gpu_timing::profile::{Meter, Probe};
 #[cfg(xrg_live)]
 use std::sync::OnceLock;
 use std::{collections::BTreeMap, sync::Arc};
 use xrack_painter::renderer::programs::DevicePrograms as _;
 use xrg_plans::graph::{
-    Backend,
-    adaptive::{Candidate, Decision, Selector},
     bloom::{Estimate, Path, Pyramid as Plan},
     tiles::{Chain, Program},
 };
@@ -84,7 +83,7 @@ pub(super) struct Tiles {
     selector: Selector<Key>,
     meter: Meter,
     #[cfg(test)]
-    reports: Vec<xrg_plans::graph::adaptive::Report<Key>>,
+    reports: Vec<crate::specialization::timing::Report<Key>>,
 }
 
 struct Kernel {
@@ -121,7 +120,7 @@ impl Tiles {
 
     fn new(device: &wgpu::Device, queue: &wgpu::Queue, mode: Mode) -> Option<Self> {
         let limits = device.limits();
-        if !Backend::Mlir.available()
+        if !xrg_plans::graph::live_available()
             || limits.max_compute_workgroup_size_x < 16
             || limits.max_compute_workgroup_size_y < 8
             || limits.max_compute_invocations_per_workgroup < 16
@@ -257,7 +256,7 @@ impl Tiles {
         #[cfg(not(xrg_live))]
         {
             let _ = (chain, lanes, bytes);
-            Err("XRS Bloom requires --define=xrg_live=true".into())
+            Err("XRS Bloom requires a live MLIR build".into())
         }
         #[cfg(xrg_live)]
         {
@@ -326,9 +325,7 @@ impl Tiles {
             .schedules
             .entry((levels, mask))
             .or_default()
-            .request(self.background, || {
-                move || Plan::schedule(Backend::Mlir, levels, mask)
-            })?;
+            .request(self.background, || move || Plan::schedule(levels, mask))?;
         let chain = plan.filters(settings.quality);
         let key = Key {
             size,
@@ -425,7 +422,15 @@ impl Tiles {
                 path: managed.as_ref()?.value,
                 ticket: None,
             },
-            Mode::Profile | Mode::Tune if !waiting => self.selector.choose(key, seed, available),
+            Mode::Profile | Mode::Tune if !waiting => {
+                // While the tile size varies, those timings are not comparable
+                // to the settled path. Resume its drift probes after the
+                // workgroup trial, including independent confirmation.
+                let shaping = self.tuning
+                    && matches!(self.selector.stable(key), Some((Path::Tile, _)))
+                    && self.shapes.stable(key).is_none();
+                self.selector.choose(key, seed, available && !shaping)
+            }
             mode => Decision {
                 path: match mode {
                     Mode::Fused => Path::Tile,
@@ -806,7 +811,7 @@ mod tests {
     use super::*;
     #[test]
     fn bloom_pyramid_uses_eligible_prefix_only() -> Result<(), Box<dyn std::error::Error>> {
-        if !xrg_plans::graph::Backend::Mlir.available() {
+        if !xrg_plans::graph::live_available() {
             return Ok(());
         }
         let instance =
@@ -1024,7 +1029,7 @@ mod tests {
         use crate::frame::{
             viewport_commands::ViewportCommands, viewport_gpu_timing::ViewportGpuTimer,
         };
-        if !Backend::Mlir.available() {
+        if !xrg_plans::graph::live_available() {
             return Ok(());
         }
         let instance =
@@ -1245,7 +1250,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn tune_and_restore_workgroups() -> Result<(), Box<dyn std::error::Error>> {
-        if !Backend::Mlir.available() {
+        if !xrg_plans::graph::live_available() {
             return Ok(());
         }
         let instance =

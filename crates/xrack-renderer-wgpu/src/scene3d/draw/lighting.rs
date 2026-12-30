@@ -10,9 +10,9 @@ pub(super) struct LightingInputs<'a> {
     pub particles: &'a ParticleBatches,
     pub shadow_cameras: &'a mut shadow_debug::FrozenCameras,
     pub targets: &'a attachments::Targets<'a>,
-    #[cfg(all(xrg_experiment, xrg_live))]
+    #[cfg(xrg_live)]
     pub controller: Option<&'a mut xrg_frame::Controller>,
-    #[cfg(all(xrg_experiment, xrg_live))]
+    #[cfg(xrg_live)]
     pub trace: &'a mut xrg_frame::Stages,
 }
 
@@ -48,9 +48,9 @@ impl<'a> Passes<'_, 'a> {
             particles,
             shadow_cameras,
             targets,
-            #[cfg(all(xrg_experiment, xrg_live))]
+            #[cfg(xrg_live)]
             controller,
-            #[cfg(all(xrg_experiment, xrg_live))]
+            #[cfg(xrg_live)]
                 trace: trace_stages,
         } = input;
         let frame = &*self.frame;
@@ -160,7 +160,7 @@ impl<'a> Passes<'_, 'a> {
             lod_fade,
             shader_constants,
         );
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         trace_stages.mark("instances");
 
         let ao_frame = ao.and_then(|settings| {
@@ -245,10 +245,12 @@ impl<'a> Passes<'_, 'a> {
             },
         );
 
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         let joint = if let Some(state) = controller {
             state.view(
                 scene.planner.as_mut(),
+                ctx.device,
+                &mut scene.pipelines,
                 joint,
                 (
                     raster_size,
@@ -434,7 +436,7 @@ impl<'a> Passes<'_, 'a> {
             }
         }
 
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         trace_stages.mark("auxiliary");
 
         let depth = targets.allocated.depth;

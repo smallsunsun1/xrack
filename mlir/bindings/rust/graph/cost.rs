@@ -1,12 +1,13 @@
 //! Bounded hardware priors. These rank legal schedules, never grant capabilities.
 //! Use measured GPU intervals in the adaptive selector once they are available.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[repr(u32)]
 pub enum Memory {
-    Tile,
-    Unified,
-    Discrete,
-    Software,
-    Unknown,
+    Tile = 0,
+    Unified = 1,
+    Discrete = 2,
+    Software = 3,
+    Unknown = 4,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub struct Device {
@@ -52,67 +53,35 @@ impl Work {
 }
 impl Device {
     pub fn initial(self, work: Work) -> Route {
-        if work.dispatches == 0 {
-            return Route::Fragment;
-        }
-        let shallow = if work.partial {
-            Route::Fragment
-        } else {
-            Route::Split
-        };
-        if self.memory == Memory::Software || work.peak > self.shared || self.lanes < 16 {
-            return shallow;
-        }
-        if work.traffic == 0 {
-            return Route::Compute;
-        }
-        if work.replay <= 4 {
-            return Route::Fragment;
-        }
-        let mib = match self.memory {
-            Memory::Tile => 64,
-            Memory::Unified => 96,
-            Memory::Discrete => 192,
-            Memory::Unknown => 48,
-            Memory::Software => 0,
-        };
-        // Reduce the starting budget on narrow machines and for groups that
-        // waste lanes or consume almost an entire workgroup's storage quota.
-        let mut limit = (mib as u64 * 1024 * 1024) * u64::from(self.lanes.clamp(64, 256)) / 256;
-        if work.underfilled || u64::from(work.peak) * 4 > u64::from(self.shared) * 3 {
-            limit /= 2;
-        }
-        if work.traffic > limit {
-            shallow
-        } else {
-            Route::Compute
+        match crate::policy::initial_route(
+            self.memory as u32,
+            self.shared,
+            self.lanes,
+            work.traffic,
+            work.peak,
+            work.replay as u64,
+            work.partial,
+            work.dispatches,
+            work.underfilled,
+        ) {
+            1 => Route::Fragment,
+            2 => Route::Compute,
+            _ => Route::Split,
         }
     }
     pub fn bloom_scores(self, mut scores: [f64; 3], shared: u32) -> [f64; 3] {
-        let (raster, tile) = match self.memory {
-            Memory::Tile => (1., 1.),
-            Memory::Unified => (1., 1.06),
-            Memory::Discrete => (1.15, 0.9),
-            Memory::Software => (0.7, 2.),
-            Memory::Unknown => (1., 1.15),
+        let (raster, tile) = crate::policy::bloom_weights(self.memory as u32, shared, self.shared);
+        scores[0] *= f64::from(raster) / 10_000.;
+        scores[2] = if tile == 0 {
+            f64::INFINITY
+        } else {
+            scores[2] * (f64::from(tile) / 10_000.)
         };
-        scores[0] *= raster;
-        scores[2] *= tile;
-        if shared > self.shared {
-            scores[2] = f64::INFINITY;
-        } else if shared.saturating_mul(4) > self.shared.saturating_mul(3) {
-            scores[2] *= 1.2;
-        }
         scores
     }
     pub fn workgroup(self) -> [u32; 2] {
-        if self.lanes < 128 || matches!(self.memory, Memory::Software | Memory::Unknown) {
-            [8, 8]
-        } else if self.wave >= 32 || self.memory == Memory::Discrete {
-            [32, 4]
-        } else {
-            [16, 4]
-        }
+        let (x, y) = crate::policy::workgroup(self.memory as u32, self.lanes, self.wave);
+        [x, y]
     }
     pub fn supports_overlap(self) -> bool {
         matches!(
@@ -171,6 +140,26 @@ impl Prior {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn exported_policy_respects_limits_and_preserves_exact_ties() {
+        use crate::policy::*;
+        assert_eq!(order_search(64, 256, true), (12, false, true));
+        assert_eq!(order_search(65, 256, false), (0, true, false));
+        assert_eq!(order_search(32, 257, true), (0, true, true));
+        assert_eq!(order_search(1, 1, true), (0, false, false));
+        assert!(beam_key(7, u64::MAX, u128::MAX) < beam_key(8, 0, 0));
+        assert!(release_key(4, 9) > release_key(9, 4));
+        assert!(release_key(7, 9) > release_key(2, 4));
+        assert!(!prefer_order(1, 2, 3, 1, 2, 3, 4));
+        assert!(!prefer_order(5, 2, 3, 1, 4, 3, 3));
+        assert!(prefer_order(1, 4, 1, 9, 2, 3, 3));
+        assert!(prefer_order(1, 2, 4, 1, 2, 3, 2));
+        assert_eq!(frontier_budget(true, true, false), 32);
+        assert_eq!(frontier_budget(false, true, true), 48);
+        assert!(!prefer_fused(u32::MAX, 0, 1, u32::MAX, 0));
+        assert!(prefer_fused(u32::MAX, u32::MAX, u32::MAX, 0, u32::MAX));
+    }
+
     #[test]
     fn priors_need_consensus_and_never_cross_device_or_traffic_classes() {
         let mut a = Prior::default();

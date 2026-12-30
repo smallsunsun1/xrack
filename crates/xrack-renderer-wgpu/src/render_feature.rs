@@ -1362,15 +1362,15 @@ mod tests {
             "render feature backend={:?}, passes={passes}",
             renderer.device.adapter_info().backend
         );
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         match crate::optimization::setting("XRACK_XRG_EFFECTS").as_deref() {
-            Ok("off" | "rust" | "mlir") => assert_eq!(passes, 2),
-            Err(_) if std::env::var_os("XRACK_XRG_COMPILE").is_none() => {
+            Ok("off" | "mlir") => assert_eq!(passes, 2),
+            Ok("tune" | "auto" | "fuse") if std::env::var_os("XRACK_XRG_COMPILE").is_none() => {
                 assert_eq!(passes, 1, "the two same-pixel passes should fuse");
             }
             _ => {}
         }
-        #[cfg(not(all(xrg_experiment, xrg_live)))]
+        #[cfg(not(xrg_live))]
         assert_eq!(passes, 2);
         assert_eq!(draw(&mut renderer, &root)?, expected);
         drop(handle);
@@ -1419,51 +1419,36 @@ mod tests {
         );
         let expected = draw(&mut renderer, &authored)?;
         let before = renderer.scene_draw_stats().custom_effect_passes;
-        // The local Rust scheduler also shares equivalent branch outputs.
-        // Capture the actual producer edge so a missing stage cannot satisfy
-        // the physical pass count without feeding the join.
-        #[cfg(not(all(xrg_experiment, xrg_live)))]
+        // Check the compiler's actual alias rather than accepting any missing draw.
         let (pixels, graph) = crate::rdg::capture(|| draw(&mut renderer, &root));
-        #[cfg(all(xrg_experiment, xrg_live))]
-        let pixels = draw(&mut renderer, &root);
         assert_eq!(pixels?, expected);
+        assert!(graph.issues.is_empty(), "{:?}", graph.issues);
         let passes = renderer.scene_draw_stats().custom_effect_passes - before;
         println!("render feature joined graph plus swap and authored gain, passes={passes}");
-        #[cfg(all(xrg_experiment, xrg_live))]
-        if crate::optimization::setting("XRACK_XRG_EFFECTS").is_err()
+        let planned = graph.events.iter().find(|e| e["type"] == "xrg_images");
+        if crate::RenderOptimizer::live_available()
+            && matches!(
+                crate::optimization::setting("XRACK_XRG_EFFECTS").as_deref(),
+                Ok("auto" | "tune" | "fuse")
+            )
             && std::env::var_os("XRACK_XRG_COMPILE").is_none()
         {
             assert_eq!(
                 passes, 4,
                 "identical branch outputs should share a producer"
             );
-        }
-        #[cfg(not(all(xrg_experiment, xrg_live)))]
+            let proof = planned.ok_or("missing XRG branch certificate")?;
+            let producers = &proof["producers"];
+            assert_eq!(producers[0], 0);
+            assert_eq!(producers[1], 0);
+            assert_eq!(producers[2], 2);
+            assert_eq!(proof["reads"][2], serde_json::json!([0, 0]));
+        } else if !crate::RenderOptimizer::live_available()
+            || crate::optimization::setting("XRACK_XRG_EFFECTS").as_deref() == Ok("off")
         {
-            assert!(graph.issues.is_empty(), "{:?}", graph.issues);
-            let local = graph
-                .graphs
-                .iter()
-                .find(|(name, _)| name == "local scene effects");
-            if crate::rdg::adaptive() {
-                assert_eq!(passes, 4, "identical inputs must share one gain");
-                let (_, plan) = local.ok_or("missing local branch schedule")?;
-                let producers: Vec<_> = plan
-                    .passes
-                    .iter()
-                    .filter(|p| matches!(p.name.as_str(), "effect 0" | "effect 1"))
-                    .collect();
-                assert_eq!(producers.len(), 1);
-                let join = plan
-                    .passes
-                    .iter()
-                    .find(|p| p.name == "effect 2")
-                    .ok_or("missing branch join")?;
-                assert_eq!(join.dependencies, [producers[0].index]);
-            } else {
-                assert_eq!(passes, 5, "sequential path must run both gains");
-                assert!(local.is_none());
-            }
+            // This graph was registered at runtime without a compiled package.
+            assert_eq!(passes, 5);
+            assert!(planned.is_none());
         }
 
         // Two independent registrations with identical local output names.
@@ -1500,7 +1485,10 @@ mod tests {
             sample.route, sample.passes, sample.gpu_nanos
         );
         if crate::RenderOptimizer::live_available()
-            && crate::optimization::setting("XRACK_XRG_EFFECTS").is_err()
+            && matches!(
+                crate::optimization::setting("XRACK_XRG_EFFECTS").as_deref(),
+                Ok("auto" | "tune" | "fuse")
+            )
             && std::env::var_os("XRACK_XRG_COMPILE").is_none()
         {
             assert_eq!((sample.route, sample.passes), ("xrs-fused", Some(1)));

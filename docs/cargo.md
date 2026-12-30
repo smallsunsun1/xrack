@@ -329,6 +329,8 @@ SDK widget selection uses public names. The codec and history names remain uncha
 
 ## Use XRack in a Cargo project
 
+Cargo packages include the [offline MLIR render tables](../crates/xrack-renderer-wgpu/src/rdg/tables.rs). Frame submission, forward scheduling and supported built-in expressions use those tables without an LLVM dependency in the device runtime. Compile dynamic color effects into [effect packages](../mlir/docs/ImageGraph.md#offline-effect-packages) on the build host when fusion is required on a portable target.
+
 These instructions use XRack `0.16.0`. The `xrack` crate provides components, models, desktop hosting, layout, rendering, and resources. `xrack-build` compiles `.xr` at Cargo build time.
 
 Create an application using Rust 1.99.1 or later.

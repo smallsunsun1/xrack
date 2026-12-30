@@ -1,6 +1,6 @@
 # Neighborhood sampling and shared-memory tiling across passes
 
-The experimental interface features the in-frame color effects of Scene3D. When using `//crates/xrack-renderer-wgpu:xrg_renderer`, enable `--define=xrg_live=true`, and then set `XRACK_XRG_EFFECTS`. The regular renderer and the original handwritten WGSL remain unchanged. Existing `rust`, `mlir`, and [`fuse`](EffectFusion.md) can continue to be used as a reference.
+Scene3D can compile filter chains with bounded neighborhoods. The desktop build considers registered image graphs automatically. Use the overrides below to compare explicit implementations.
 
 ## From WGSL to the GPU
 
@@ -28,7 +28,7 @@ For `auto` and `tune`, the per-pixel candidates in a continuous neighborhood cha
 
 - In the first round of selection, prioritize allowing Compute to handle branches that do not require shared memory, or those where the estimated computational load per pixel exceeds 4. The raster passes may overlap. Multiply the number of shared bytes by the number of workgroups, and sum all the results. If the estimated total write volume exceeds the initial threshold for the device, prioritize retaining some of the texture data. If the shallower pixel scheme and Compute have the same number of passes, start from the baseline. 64 MiB is an heuristic initial value for the block device partition of the local machine. Actual calculations also take into account hardware limitations and group usage. Other initial values and feedback from similar work can be found in [Cross-device cost model](ForwardView.md#cost-model).
 - `XRACK_XRG_EFFECT_BUDGET` sets a soft limit in bytes and defaults to unlimited. The planner estimates temporary texture storage over the current graph, prefers a plan within budget and trims idle pooled textures. If every plan exceeds the limit, it picks the smallest feasible one. The estimate excludes external inputs, driver overhead, other viewports and overall device memory. Device limits on shared memory still apply.
-- [Online selection](../bindings/rust/graph/adaptive.rs) requires that all three candidates can be executed, with each candidate having 1 to 8 actual passes. Additionally, device-enabled timestamp queries are required. If any condition is missing, the static selection method will be used. Only one plan can be executed per call. The timestamps for the beginning and end of the entire region are fed back asynchronously. Warm-up is performed first, followed by a maximum of 6 interleaved measurements. If a candidate is slower than the current solution by at least 50% in both forward and reverse order tests in the first two rounds, it will be rejected early in the screening stage. Switching between candidates still requires 4 pairs of independent samples for review. The target values for slice elements and Compute targets can be reused to avoid changing the texture usage of the control group. During optimization, the common and writable target values required by each plan are temporarily retained, and the process continues according to the byte budget. After a decision is made, the regular pool capacity is restored. Regular spot checks are performed after stabilization, and if there is continuous directional drift, re-testing can be carried out in advance.
+- [Standalone timing](../../crates/xrack-renderer-wgpu/src/scene3d/specialization/timing.rs) requires three executable candidates and GPU queries. Only one plan executes per call. The controller compares the complete region on paired inputs and independently verifies a challenger before changing the published choice. See [GPU selection](AdaptiveRendering.md#standalone-bloom-encoders).
 - `XRACK_XRG_COMPILE=async` reuse [Tokio Backend Compilation](Workgroup.md#optional-background-compilation). During the compile process, direct rendering is used. After completion, the entire project is released. `XRACK_XRG_PROFILE_CACHE` allows specifying the cache directory for performance-related decisions. Caches are categorized by device, image signature, size, and format. Parameters that affect the sampling coordinates and intensity being 1 will be included in the compile keys. `XRACK_XRG_DUMP=1` prints images, windows, resource usage, and selected results.
 - Fractional offset, unproven coordinates, different input-output meshes, and unsupported binding reservations for image boundaries. The diagram involves dependencies such as history, depth, clock, and additional uniform factors, which retain the original execution method when time is involved. A candidate that exceeds the budget or fails the device verification will be discarded.
 
@@ -52,8 +52,8 @@ for engine in compute raster; do
 done
 bazel test --config=fast-ui --config=xrs-wgsl \
   --test_env=XRACK_XRG_EFFECTS=tune --test_env=XRACK_XRG_COMPILE=async \
-  //mlir/xrg:plan_test //crates/xrack-renderer-wgpu:xrg_renderer_test
-bin="$(bazel info --config=fast-ui --config=xrs-wgsl bazel-bin)/crates/xrack-renderer-wgpu/xrg_renderer_test"
+  //mlir/xrg:plan_test //crates/xrack-renderer-wgpu:texture_budget_test
+bin="$(bazel info --config=fast-ui --config=xrs-wgsl bazel-bin)/crates/xrack-renderer-wgpu/texture_budget_test"
 for n in 0 1 2 3 4 5 6 7; do
   XRACK_EFFECT_ROUND="$n" "$bin" --ignored --nocapture benchmark_neighborhood > "$out/paths-$n.log"
 done

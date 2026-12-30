@@ -3,11 +3,9 @@ startup:windows --windows_enable_symlinks
 build --compilation_mode=opt
 # Speed up UI iteration without changing the runtime, renderer or host profile.
 build:fast-ui --//bazel:fast_ui=true
-# Select the same renderer throughout an application and its window host.
-build:render-mlir --define=xrack_render=mlir
-build:render-mlir --define=xrg_live=true
-build:render-aot --define=xrack_render=aot
-build:render-aot --define=xrg_live=false
+# Native hosts link the MLIR renderer by default. AOT ships generated plans.
+build:render-mlir --//mlir/bindings/rust:runtime_mlir=true
+build:render-aot --//mlir/bindings/rust:runtime_mlir=false
 # Local Studio executables can shed private symbols in the macOS linker.
 # Keep default builds and general-purpose Rust dependencies unchanged.
 build:studio-local --config=fast-ui
@@ -25,7 +23,7 @@ build:studio-iterate --@rules_rust//rust/settings:per_crate_rustc_flag=//crates/
 build:studio-iterate --@rules_rust//rust/settings:per_crate_rustc_flag=//crates/xrack-game-editor:studio_app_local@-Copt-level=0
 # Opt-in offline writer. Naga 30's dependency-free wgsl-out feature sets
 # cfg(wgsl_out) in build.rs. Keep it out of normal wgpu and SDK builds.
-build:xrs-wgsl --define=xrg_live=true
+build:xrs-wgsl --config=render-mlir
 build:xrs-wgsl --@rules_rust//rust/settings:per_crate_rustc_flag=external/rules_rust++crate+crates__naga-30.0.1/src/lib.rs@--cfg=wgsl_out
 build:xrs-wgsl --@rules_rust//rust/settings:per_crate_rustc_flag=//mlir/bindings/rust:@--cfg=xrs_wgsl
 build:xrs-wgsl --@rules_rust//rust/settings:per_crate_rustc_flag=mlir/tools/xrs-shader/@--cfg=xrs_wgsl

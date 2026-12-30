@@ -4,17 +4,32 @@ XRG plans Scene3D image dependencies, redundant work, draw order and temporary t
 
 ## Application builds
 
-Select a configuration on the application target. The application, XRack and the window host use the same renderer crate and registration table.
+The build mode determines when XRG and XRS run. The application and window host share the same renderer and registration table.
 
 | Bazel build | Runtime |
 |---|---|
-| Default | Native Rust scheduling and ordinary WGSL. Cargo retains this path. |
-| `--config=render-aot` | Build-time MLIR generation of resident-world GI schedules and XRS probe kernels. The application uses the packed tables without linking a live MLIR compiler. Runtime-authored WGSL still uses the ordinary renderer. |
-| `--config=render-mlir` | Live XRG and XRS, including registered image graphs, native plugin scheduling and the forward view planner. |
+| Default desktop or `--config=render-mlir` | Live XRG/XRS on x86-64 and AArch64 Windows, Linux and macOS targets. Authored and registered image graphs, feature plugins, forward views, materials, tone mapping and GI can compile at runtime. |
+| `--config=render-aot` on desktop | Precompiled masks, forward choices, depth reductions, built-in expressions, resident-world GI schedules and XRS probe kernels. No native compiler is linked into the renderer. |
+| Cargo and portable targets | Consume the packaged MLIR schedules and built-in expressions. A runtime-defined effect can supply a precompiled package. Graphs without a matching program execute their declared stages. |
 
-For example, build the public crate with `bazel build --config=render-mlir //crates/xrack:xrack`. Use the same flag with your application's `bazel run` command. The separate `xrg_renderer` target remains available to compiler tests. Its `--define=xrg_live=true` switch alone does not select the application renderer.
+Build with `bazel build //crates/xrack:xrack`. The target platform and [one Bazel setting](../bindings/rust/BUILD.bazel) select the same compiler mode for the renderer and bindings. `--config=render-aot` opts out of the in-process compiler. Non-desktop targets keep using the portable data.
 
-Set `XRACK_RENDER_OPTIMIZER` before creating a renderer or registering plugins. `native` selects the reference schedule, `auto` is the default, `mlir` requests compilation for supported workloads, and `profile` enables the existing adaptive selectors for forward views, effects, bloom and AO. The latter two require a live build for runtime compilation. Per-stage switches take precedence except in native mode. Missing GPU timings leave the static choice in place. Check `RenderOptimizer::configured()`, `live_available()` and `offline_plans_available()` separately.
+Set `XRACK_RENDER_OPTIMIZER` before creating a renderer. `auto` is the default. `native` selects baseline execution and disables adaptive selection. `mlir` requests static XRG choices. `profile` requests GPU comparison. Setting `XRACK_RDG_ADAPTIVE=0` suppresses automatic trials while retaining compiler optimizations. Runtime variables cannot add compiler support to a binary built without it.
+
+### Updating portable plans
+
+[The exporter](../tools/xrg-runtime/main.rs) runs XRG over the real stage declarations, forward configurations, shadow receiver inputs, visibility orders, depth reductions and built-in shader expressions. It writes [portable tables](../../crates/xrack-renderer-wgpu/src/rdg/tables.rs) and the [compiled scalar policies](../../crates/xrack-renderer-wgpu/src/rdg/policy.rs). Regenerate after changing the input contract or compiler policy. CI checks the committed output against a fresh export.
+
+```sh
+bazel run //mlir/xrg:runtime-schedules -- --write
+bazel run //mlir/xrg:runtime-schedules -- --check
+bazel test //mlir/xrg:plan_test
+bazel test --config=render-aot //crates/xrack-renderer-wgpu:texture_budget_test
+```
+
+Edit [Policy.mlir](../lib/Dialect/XRG/Transforms/Policy.mlir) to change the initial workgroup, compute and raster weights, fragment fusion threshold or physical schedule ranking. [The build tool](../tools/xrg-policy/main.cc) verifies the module, eliminates common expressions and lowers its unsigned arithmetic to inline functions. Desktop builds consume the generated module directly. Portable builds and Cargo use its checked-in export. Neither version needs a compiler context to score a candidate.
+
+The live and portable paths share the same graph semantics. Both builds reuse an existing expression plan only when kernel equivalence classes, descriptors, inputs and exports match exactly. Live MLIR compiles a new graph on a miss. The host can bind a plan to different numeric parameters only if their equality relationships are unchanged.
 
 ## Register a RenderFeature from Rust
 
@@ -62,7 +77,7 @@ The renderer resolves native groups once before visibility and attachment select
 | `bloom(bool)` | Override bloom using the view's existing threshold, quality and level settings. |
 | `temporal_reconstruction(RenderQuality)` | Set the reconstruction preset for this view. Native disables it and Auto follows the existing controller. Eligible views of at least 1280 × 720 each retain independent color, depth, motion and jitter history. |
 
-The [forward graph](../../crates/xrack-core/src/forward_view.rs) uses the effective passes after eligibility and cache checks. In an XRG live build, eligible registered groups automatically request MLIR scheduling when `XRACK_XRG_VIEW` and `XRACK_XRG` are unset. Set `XRACK_XRG_VIEW=rust` to compare with the native scheduler. A rejected plan falls back to Rust. Native groups have no fixed image pass count.
+The [forward graph](../../crates/xrack-core/src/forward_view.rs) uses the effective passes after eligibility and cache checks. In a live build, eligible groups automatically request MLIR scheduling. Set `XRACK_XRG_VIEW=offline` to exercise the packaged XRG schedule. Native groups have no fixed image pass count.
 
 ### Image graphs
 
@@ -100,7 +115,7 @@ Call `with_history()` on a pass to append its last submitted output to the sampl
 
 Use `RenderFeature::compose(&[first, second])?` to explicitly combine compatible full-resolution color graphs, including the original stages of offline packages. This creates one graph for live compilation. Use independent registrations to preserve precompiled ranges. `feature.with_parameters(&values)?` returns a new feature with the same shader sources. Values follow the execution order of live passes.
 
-The regular renderer runs the pruned graph directly. In an XRG renderer built with `--define=xrg_live=true`, leaving `XRACK_XRG_EFFECTS` unset automatically selects MLIR planning and device-aware XRS fusion for eligible registered graphs. The optimizer can reuse intermediate storage, fold equivalent passes and fuse compatible shaders. A depth read, an unavailable compiler plan or an unsupported graph retains sequential execution. The optimization does not reorder arbitrary native callbacks. Set `XRACK_XRG_EFFECTS=off` for a sequential comparison or `XRACK_XRG_DUMP=1` to inspect compilation. Subtract successive `scene_draw_stats().custom_effect_passes` values to measure executed passes on a redrawn view.
+The live renderer automatically applies XRG and device-aware XRS fusion to eligible authored effect chains and registered graphs through the same entry point. A depth dependency, unknown side effects or an invalid pipeline keep sequential execution. The offline renderer executes matching compiled packages and otherwise retains the original draws. Set `XRACK_XRG_EFFECTS=off` for a sequential comparison or `XRACK_XRG_DUMP=1` to inspect compilation. Use the change in `scene_draw_stats().custom_effect_passes` to count executed passes.
 
 <a id="offline-point-effect-packages"></a>
 
@@ -230,21 +245,20 @@ let pending = report.poll();
 
 Each sample records a name, route, CPU recording nanoseconds, optional GPU interval, pass count when available and tracked allocation bytes. CPU time excludes queue completion. GPU measurements reuse timestamp pairs and can arrive later. Poll again after device progress if `pending` is positive. A missing GPU interval remains absent. Fused image groups and volumetric fog sharing forward work cannot be attributed to independent draws. Do not sum overlapping intervals.
 
-Run `bazel test --define=xrg_live=true //crates/xrack-renderer-wgpu:render_feature_test` on a supported GPU. The dedicated regression runs the feature readbacks normally marked ignored, including multi-registration fusion, private scratch reuse, native group overrides, feedback boundaries and cache invalidation.
+Run `bazel test //crates/xrack-renderer-wgpu:render_feature_test` on a supported GPU. The dedicated regression runs the feature readbacks normally marked ignored, including multi-registration fusion, private scratch reuse, native group overrides, feedback boundaries and cache invalidation.
 
 ## Configuration
 
-Use targets that depend on `//crates/xrack-renderer-wgpu:xrg_renderer`, along with `--define=xrg_live=true` for compilation. Authored effect chains keep sequential execution by default. Explicit effect modes apply to both authored chains and registered features.
+The following explicit modes apply to both authored graphs and registered features in a live build.
 
 | Settings | Behavior |
 |---|---|
 | `XRACK_XRG_EFFECTS=mlir` | Perform image operations using TableGen, carry out graph optimization, and execute after verifying the plan |
 | `XRACK_XRG_EFFECTS=fuse` | Try to fuse continuous per-pixel effects after image deduplication and before texture allocation |
-| `XRACK_XRG_EFFECTS=rust` | Use the independent Rust reference planner, reusing the same rendering and texture allocation logic |
 | `XRACK_XRG_COMPILE=async` | The missed plans in Tokio’s backend calculations will continue to follow the original rendering order during the initial waiting period |
 | `XRACK_XRG_DUMP=1` | Output the image of the new plan, dispatch, texture slots, and planning time |
 
-The regular Rust renderer does not rely on XRG. Both experimental planners are enabled in the real-time experiment targets, and can be directly compared.
+Only XRG optimizes an image schedule. The Rust runtime checks the returned certificate, allocates device storage and selects from the prepared variants.
 
 ## From effect declarations to a native pipeline
 
@@ -253,7 +267,7 @@ The regular Rust renderer does not rely on XRG. Both experimental planners are e
 [renderer adaptation layer](../../crates/xrack-renderer-wgpu/src/scene3d/custom_effect/graph/mod.rs) converts these inputs for [RenderGraph::plan_images](../bindings/rust/graph/images.rs). Each `Op::Raster` denotes an immutable image version. The graph retains input order and repeated operands. Full equality of the primary input source, shader source, intensity, parameter bit patterns, buffer presence and sampler state defines one group. Dimensions and the actual device format define another. The attachments here are single-sample 2D textures with one mip and identical usage flags.
 
 ```rust
-use xrg_plans::graph::{Backend, Op, RenderGraph, images::ImageDesc};
+use xrg_plans::graph::{Op, RenderGraph, images::ImageDesc};
 
 let mut graph = RenderGraph::default();
 let a = graph.add("left", Op::Raster, &[])?;
@@ -262,7 +276,7 @@ let out = graph.add("join", Op::Raster, &[a, b])?;
 graph.output(out)?;
 let filter = ImageDesc { kernel: 1, storage: 1 };
 let join = ImageDesc { kernel: 2, storage: 1 };
-let (plan, timing) = graph.plan_images(&[filter, filter, join], Backend::Mlir, true)?;
+let (plan, timing) = graph.plan_images(&[filter, filter, join], true)?;
 assert_eq!(plan.bindings[0], plan.bindings[1]);
 assert_eq!(plan.tasks, 2);
 assert_eq!(plan.slots, 2);
@@ -279,7 +293,7 @@ The graph-level API requires that the caller ensures that the same non-zero kern
 3. `xrg-schedule-images` compares the order of declarations and the order of traversal based on dependencies. The arrangement is only done when the peak values of all texture specifications do not increase, and at least one specification decreases. The order is preserved for nodes that have external writes or are not allowed to be shared. Currently, two candidates are compared, without exhaustively listing all topological orders.
 4. `xrg-assign-images` calculates the last read in the final execution order. The same texture cannot be reused for input and output within the same pass. Only after the consumer's execution is completed can the slot be used by subsequent results of the same specification. The exported results are retained until the end of the diagram. `xrg.last` uses an execution position starting from zero, and the exported values use the original number of nodes in the diagram. `xrg.slot` is a reusable physical texture identifier.
 
-[C ABI](../include/xrack-c/Render.h) returns the producer, execution position, last read position, and physical slot. Rust independently calculates reachability, equivalence relations, and slot plans. Only after a consistent comparison is the result passed to wgpu. The verification time is included in the MLIR planning time.
+The [C ABI](../include/xrack-c/Render.h) exports value equivalence before fusion, physical producers, fusion links, draw ranks, last reads and slots. The [host verifier](../bindings/rust/graph/verify.rs) checks the supplied assignments directly. It accepts different legal orders and slot numbers, rejects missing or mutable aliases, checks that every exported value stays live and prevents any overlapping or incompatible slot reuse. A dense renumbering preserves the verified slot classes.
 
 ## Caching and fallback
 
@@ -312,10 +326,10 @@ For the optimized 1080p chain, median CPU recording time rose from 67.73 to 70.9
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
-bazel test --config=fast-ui --define=xrg_live=true --test_output=errors \
+bazel test --config=fast-ui --config=render-mlir --test_output=errors \
   --test_env=XRACK_XRG_EFFECTS=mlir //mlir/xrg:plan_test \
-  //crates/xrack-renderer-wgpu:xrg_renderer_test
-bin="$(bazel info --config=fast-ui --define=xrg_live=true bazel-bin)/crates/xrack-renderer-wgpu/xrg_renderer_test"
+  //crates/xrack-renderer-wgpu:texture_budget_test
+bin="$(bazel info --config=fast-ui bazel-bin)/crates/xrack-renderer-wgpu/texture_budget_test"
 out="$(mktemp -d)"
 XRACK_XRG_DUMP=1 "$bin" --nocapture --test-threads=1 custom_effect::graph > "$out/check.log" 2>&1
 for n in 0 1 2 3 4 5 6 7; do

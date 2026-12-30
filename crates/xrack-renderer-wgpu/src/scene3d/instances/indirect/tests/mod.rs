@@ -1,5 +1,5 @@
 use super::*;
-#[cfg(all(xrg_experiment, xrg_live, not(target_family = "wasm")))]
+#[cfg(all(xrg_live, not(target_family = "wasm")))]
 mod compiler;
 #[cfg(not(target_family = "wasm"))]
 mod dispatch;
@@ -7,7 +7,7 @@ mod dispatch;
 mod frame_graph;
 #[cfg(not(target_family = "wasm"))]
 mod highlights;
-#[cfg(all(xrg_experiment, xrg_live, not(target_family = "wasm")))]
+#[cfg(all(xrg_live, not(target_family = "wasm")))]
 mod mixed;
 #[cfg(not(target_family = "wasm"))]
 mod screen;
@@ -1992,9 +1992,16 @@ fn game_window_handoff_preserves_hud_pixels_and_timing() -> Result<()> {
     let mut renderer = setup()?;
     let mut reference = setup()?;
     renderer.set_render_thread(true)?;
-    if !renderer.supports_window_handoff() {
+    if !renderer.canvas.renderer().has_render_thread()
+        || renderer.canvas.renderer().submission_slicing().is_some()
+        || std::env::var_os("XRACK_XRG_FRAME_BUDGET").is_some()
+    {
         return Ok(());
     }
+    assert!(
+        renderer.supports_window_handoff(),
+        "automatic frame tuning must allow worker submission"
+    );
     let target = renderer.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Certified game window"),
         size: wgpu::Extent3d {
@@ -2065,6 +2072,11 @@ fn game_window_handoff_preserves_hud_pixels_and_timing() -> Result<()> {
     }
     let stats = renderer.scene_draw_stats();
     assert_eq!(stats.direct_underlays, 5);
+    println!(
+        "window handoff verified {} matching frames, live MLIR {}",
+        stats.direct_underlays,
+        crate::RenderOptimizer::live_available()
+    );
     if renderer
         .device
         .features()

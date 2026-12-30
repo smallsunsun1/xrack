@@ -1,4 +1,4 @@
-//! wgpu-backed 2D renderer. No windowing dependency and no compiler/MLIR dependency.
+//! wgpu renderer. Desktop Bazel builds link MLIR. Portable hosts consume generated plans.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod compilation;
 mod frame;
@@ -499,8 +499,6 @@ pub struct Renderer {
     scene_changes: xrack_runtime::SceneChanges,
     scene3d: Box<scene3d::SceneRenderer>,
     specializations: specialization::Service,
-    #[cfg(xrg_experiment)]
-    submission_planner: frame::submission::Planner,
     scene_extensions: scene3d::extensions::RegistrySnapshot,
     native_texture_revision: u64,
     viewport_gpu_timing: viewport_gpu_timing::ViewportGpuTimer,
@@ -634,7 +632,7 @@ impl RenderDevice {
         .using_resolution(supported_limits.clone());
         // Only the optional long XRS reductions require more than the
         // portable shared-memory budget. This limit reserves no allocation.
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         if crate::optimization::setting("XRACK_XRG_BLOOM").as_deref() == Ok("tune") {
             required_limits.max_compute_workgroup_storage_size = supported_limits
                 .max_compute_workgroup_storage_size
@@ -938,7 +936,7 @@ impl Renderer {
         let mut scene3d = scene3d::SceneRenderer::new(&adapter, device.features());
         let specializations = specialization::Service::default();
         scene3d.connect_specializations(&device, &specializations);
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         {
             scene3d.frame_controller = scene3d::xrg_frame::Controller::new(&device);
         }
@@ -1031,8 +1029,6 @@ impl Renderer {
             cache_opaque_layers: false,
             scene3d,
             specializations,
-            #[cfg(xrg_experiment)]
-            submission_planner: frame::submission::Planner::configured(),
             scene_extensions: scene3d::extensions::RegistrySnapshot::current(),
             native_texture_revision: scene3d::item_textures::native_texture_revision(),
             viewport_gpu_timing: viewport_gpu_timing::ViewportGpuTimer::default(),
@@ -1308,12 +1304,13 @@ impl Renderer {
     #[cfg(not(target_family = "wasm"))]
     #[doc(hidden)]
     pub fn supports_window_handoff(&self) -> bool {
-        #[cfg(xrg_experiment)]
-        if self.submission_planner.active() {
-            return false;
-        }
-        #[cfg(all(xrg_experiment, xrg_live))]
-        if self.scene3d.frame_controller.is_some() {
+        #[cfg(xrg_live)]
+        if self
+            .scene3d
+            .frame_controller
+            .as_ref()
+            .is_some_and(|c| c.exclusive() || c.budget.is_some())
+        {
             return false;
         }
         self.canvas.renderer().has_render_thread()
@@ -1382,7 +1379,7 @@ impl Renderer {
             let submit = |batch: render_graph::Submission| {
                 let (ending, token) = tail();
                 if batch.mask() != 0 || ending.iter().any(Option::is_some) {
-                    let order = rdg::submission_order_for(batch.mask(), None);
+                    let order = rdg::submission_order_for(batch.mask());
                     batch.submit_planned_with_tail(&queue, order, ending);
                 }
                 token
@@ -1558,7 +1555,7 @@ impl Renderer {
             .device
             .features()
             .contains(wgpu::Features::TIMESTAMP_QUERY);
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         let supported = supported
             && !self
                 .scene3d
@@ -1999,9 +1996,9 @@ impl Renderer {
         if !self.canvas_tiles.synchronous {
             self.canvas_frame_scale = frame.scale;
         }
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         let mut trace_stages = scene3d::xrg_frame::Stages::start();
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         if let Some(controller) = self.scene3d.frame_controller.as_mut() {
             controller.begin(target, frame.scale);
         }
@@ -2029,7 +2026,7 @@ impl Renderer {
         .then(|| target.clone());
         self.scene3d.bundle_builds = self.detach_composition().then(Default::default);
         let result = self.record_frame(scene, layout, target, frame, transfer, capture_damage);
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         trace_stages.mark("whole-record");
         if result.is_ok()
             && !self.canvas_tiles.synchronous
@@ -2095,9 +2092,9 @@ impl Renderer {
         if let Some(t) = &mut self.scene3d.triangle_calibration {
             t.end(result.is_ok());
         }
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         if let Some(controller) = self.scene3d.frame_controller.as_mut() {
-            controller.end(&self.queue, result.is_ok());
+            controller.end(result.is_ok());
             if result.is_ok() {
                 self.xrg_trim_frame();
             }
@@ -2216,22 +2213,18 @@ impl Renderer {
         {
             self.viewport_gpu_timing.measure_geometry(tx);
         }
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         let reserved = self
             .scene3d
             .frame_controller
             .as_ref()
             .is_some_and(|c| c.exclusive());
-        #[cfg(not(all(xrg_experiment, xrg_live)))]
+        #[cfg(not(xrg_live))]
         let reserved = false;
         let _specializations = self.begin_specializations(reserved);
-        #[cfg(all(xrg_experiment, xrg_live))]
-        let frame_trial = self
-            .scene3d
-            .frame_controller
-            .as_mut()
-            .and_then(|c| c.begin_measurement());
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
+        let frame_trial = self.scene3d.begin_forward_measurement(&self.device);
+        #[cfg(xrg_live)]
         if let Some(tx) = frame_trial {
             self.viewport_gpu_timing.measure(tx);
         }
@@ -2692,26 +2685,11 @@ impl Renderer {
             .set(Stage::Canvas, canvas)
             .set(Stage::Transfer, transfer)
             .set(Stage::Readback, timings);
-        #[cfg(not(xrg_experiment))]
-        let submitted = rdg::submit(batch, &self.queue, None);
-        #[cfg(xrg_experiment)]
-        let submitted = {
-            let mask = batch.mask();
-            let joint = self.submission_planner.active();
-            #[cfg(xrg_live)]
-            let joint = self
-                .scene3d
-                .frame_controller
-                .as_mut()
-                .map_or(joint, |c| c.submission(mask, joint));
-            let plan = if joint {
-                self.submission_planner.plan(mask)
-            } else {
-                None
-            };
-            rdg::submit(batch, &self.queue, plan)
-        };
-        self.offscreen_submission = Some(submitted);
+        #[cfg(xrg_live)]
+        if let Some(controller) = self.scene3d.frame_controller.as_mut() {
+            controller.submission(batch.mask(), false);
+        }
+        self.offscreen_submission = Some(rdg::submit(batch, &self.queue));
     }
 
     fn paint(

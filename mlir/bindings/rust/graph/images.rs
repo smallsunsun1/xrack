@@ -1,68 +1,67 @@
 //! Same-frame raster DAG. Inputs are immutable image versions, in binding
 //! order. External reads, uniforms and sampler state belong to the caller's
 //! kernel identity. The caller explicitly exports every observable result.
-use super::{Backend, Id, Op, RenderGraph, Timing};
-use std::{collections::BTreeMap, time::Instant};
+use super::Id;
+#[cfg(xrg_live)]
+use super::{Op, RenderGraph, Timing};
+#[cfg(xrg_live)]
+use std::time::Instant;
 
 /// Bound the work of compiling one image program. Longer chains keep all
 /// their stages and materialize the intermediate at each batch boundary.
-/// The MLIR FuseImages pass and the reference planner agree on this budget.
-pub const FUSION_BATCH: usize = 32;
+pub use crate::plans::FUSION_BATCH;
 
-/// Per-start optimal width and suffix cost. Each valid input describes the
-/// imported expression count and number of source taps. None is a barrier.
-/// Scores rank legal options only and are not GPU duration estimates.
+/// Obtain legal prefix widths and restart costs from XRG. The host
+/// supplies workload facts and validates returned ranges before slicing.
+#[cfg(xrg_live)]
 pub fn fusion_widths(
     effects: &[Option<(usize, usize)>],
     raster_only: bool,
-    budget: u64,
-) -> (Vec<usize>, Vec<u64>) {
-    // Dynamic programming over legal contiguous intervals. A write/read
-    // has a fixed cost. Replaying expensive prefixes and keeping large
-    // programs live increases the cost of a single combined program.
-    let n = effects.len();
-    let mut suffix = vec![0u64; n + 1];
-    let mut widths = vec![1usize; n];
-    for first in (0..n).rev() {
-        suffix[first] = suffix[first + 1] + 1024;
-        let (mut body, mut replay, mut windows) = (0u64, 0u64, 1);
-        for (i, &(cost, taps)) in effects[first..]
-            .iter()
-            .map_while(Option::as_ref)
-            .take(FUSION_BATCH)
-            .enumerate()
-        {
-            let taps = taps as u64;
-            if i != 0 && taps > 1 {
-                windows += 1;
-            }
-            if windows > 8 {
-                break;
-            }
-            let cost = cost.min(1 << 20) as u64;
-            body += cost;
-            replay = replay.saturating_mul(taps).saturating_add(cost);
-            if i == 0 {
-                continue;
-            }
-            let expansion = replay.saturating_sub(body);
-            let stencil = if raster_only {
-                expansion
-            } else {
-                expansion.min((windows - 1) * 96)
-            };
-            let pressure = body.saturating_sub(budget.clamp(64, 512));
-            let score = suffix[first + i + 1]
-                .saturating_add(768)
-                .saturating_add(stencil)
-                .saturating_add(pressure * pressure / 1024);
-            if score < suffix[first] {
-                suffix[first] = score;
-                widths[first] = i + 1;
-            }
-        }
+    lanes: u64,
+) -> Result<(Vec<usize>, Vec<u64>), String> {
+    use crate::xrg_ffi::{XrgCut, xrackXrgProgramCuts};
+    if effects.is_empty() {
+        return Ok((Vec::new(), vec![0]));
     }
-    (widths, suffix)
+    let n = effects.len();
+    if n > i32::MAX as usize {
+        return Err("too many image stages".into());
+    }
+    super::native::with_session(|session| {
+        let mut module = session.build(|root| {
+            let ops = crate::xrg_ops::Builder(root);
+            for item in effects {
+                let (expressions, samples) = item.unwrap_or_default();
+                ops.program_stage(
+                    u32::try_from(expressions).unwrap_or(u32::MAX),
+                    u32::try_from(samples).map_err(|_| "too many samples")?,
+                    item.is_some(),
+                )?;
+            }
+            ops.program_budget(u32::try_from(lanes).unwrap_or(u32::MAX), raster_only)
+        })?;
+        let mut rows = vec![XrgCut { cost: 0, width: 0 }; n];
+        // SAFETY: The session owns the module and the output slice is live
+        // and writable for the complete, synchronous compiler call.
+        if !unsafe { xrackXrgProgramCuts(module.as_raw_mut(), rows.as_mut_ptr(), n) } {
+            return Err("XRG program partition failed".into());
+        }
+        let mut suffix = Vec::with_capacity(n + 1);
+        let mut widths = Vec::with_capacity(n);
+        for (i, row) in rows.iter().enumerate() {
+            let width = row.width as usize;
+            if !(1..=FUSION_BATCH).contains(&width)
+                || width > n - i
+                || (width > 1 && effects[i..i + width].iter().any(Option::is_none))
+            {
+                return Err("invalid XRG program boundary".into());
+            }
+            widths.push(width);
+            suffix.push(row.cost);
+        }
+        suffix.push(0);
+        Ok((widths, suffix))
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -116,16 +115,16 @@ impl ImagePlan {
     }
 }
 
+#[cfg(xrg_live)]
 impl RenderGraph {
     /// Compile a pure raster region, keeping declaration order unless a dependency traversal reduces peak storage.
     /// This is a separate contract from mutable resources in RenderGraph::access.
     pub fn plan_images(
         &self,
         descs: &[ImageDesc],
-        backend: Backend,
         dump: bool,
     ) -> Result<(ImagePlan, Timing), String> {
-        self.plan_pointwise_images(descs, &vec![false; descs.len()], backend, dump)
+        self.plan_pointwise_images(descs, &vec![false; descs.len()], dump)
     }
 
     /// A true flag certifies an immutable, same-coordinate transform. The
@@ -134,10 +133,9 @@ impl RenderGraph {
         &self,
         descs: &[ImageDesc],
         pointwise: &[bool],
-        backend: Backend,
         dump: bool,
     ) -> Result<(ImagePlan, Timing), String> {
-        self.plan_local_images(descs, pointwise, backend, dump)
+        self.plan_local_images(descs, pointwise, dump)
     }
 
     /// Also accepts compiler-proven bounded neighborhoods. The caller must
@@ -146,7 +144,6 @@ impl RenderGraph {
         &self,
         descs: &[ImageDesc],
         pointwise: &[bool],
-        backend: Backend,
         dump: bool,
     ) -> Result<(ImagePlan, Timing), String> {
         let start = Instant::now();
@@ -160,198 +157,11 @@ impl RenderGraph {
             return Err("invalid raster region or missing outputs".into());
         }
         let mut timing = Timing::default();
-        let plan = match backend {
-            Backend::Rust => {
-                let p = self.reference_images(descs, pointwise);
-                timing.optimize_ns = start.elapsed().as_nanos() as u64;
-                p
-            }
-            #[cfg(xrg_live)]
-            Backend::Mlir => self.native_images(descs, pointwise, dump, &mut timing)?,
-            #[cfg(not(xrg_live))]
-            Backend::Mlir => {
-                let _ = dump;
-                return Err("image graph requires --define=xrg_live=true".into());
-            }
-        };
+        let plan = self.native_images(descs, pointwise, dump, &mut timing)?;
         timing.total_ns = start.elapsed().as_nanos() as u64;
         Ok((plan, timing))
     }
 
-    fn reference_images(&self, descs: &[ImageDesc], pointwise: &[bool]) -> ImagePlan {
-        let n = descs.len();
-        let mut live = vec![false; n];
-        let mut queue = self.outputs.clone();
-        queue.extend(
-            descs
-                .iter()
-                .enumerate()
-                .filter(|(_, d)| d.storage == 0)
-                .map(|(i, _)| Id(i as u32)),
-        );
-        while let Some(id) = queue.pop() {
-            if !std::mem::replace(&mut live[id.index()], true) {
-                queue.extend_from_slice(&self.nodes[id.index()].inputs);
-            }
-        }
-        let mut memo = BTreeMap::new();
-        let mut roots = vec![0; n];
-        for (i, d) in descs.iter().enumerate() {
-            if !live[i] {
-                continue;
-            }
-            let deps: Vec<usize> = self.nodes[i]
-                .inputs
-                .iter()
-                .map(|x| roots[x.index()])
-                .collect();
-            let owner = if d.kernel == 0 || d.storage == 0 {
-                i
-            } else {
-                *memo
-                    .entry((d.kernel, d.storage, pointwise[i], deps))
-                    .or_insert(i)
-            };
-            roots[i] = owner;
-        }
-        let mut original: Vec<_> = (0..n).filter(|&i| live[i] && roots[i] == i).collect();
-        let mut previous = vec![None; n];
-        let mut head: Vec<_> = (0..n).collect();
-        if pointwise.iter().any(|&v| v) {
-            let mut uses = vec![0usize; n];
-            for dep in original
-                .iter()
-                .flat_map(|&i| &self.nodes[i].inputs)
-                .chain(&self.outputs)
-            {
-                uses[roots[dep.index()]] += 1;
-            }
-            let mut depth = vec![1usize; n];
-            let mut begin = 0;
-            for (rank, &b) in original.iter().enumerate() {
-                if !pointwise[b] || descs[b].kernel == 0 || descs[b].storage == 0 {
-                    begin = b + 1;
-                    continue;
-                }
-                let [input] = self.nodes[b].inputs.as_slice() else {
-                    continue;
-                };
-                let a = roots[input.index()];
-                if a < begin
-                    || uses[a] != 1
-                    || !pointwise[a]
-                    || descs[a].kernel == 0
-                    || descs[a].storage != descs[b].storage
-                    || self.nodes[a].inputs.len() > 1
-                    || depth[a] >= FUSION_BATCH
-                {
-                    continue;
-                }
-                if rank > 0
-                    && original[rank - 1] != a
-                    && let Some(base) = self.nodes[head[a]].inputs.first()
-                {
-                    let source = descs[roots[base.index()]].storage;
-                    if source != 0 && source != descs[a].storage {
-                        continue;
-                    }
-                }
-                previous[b] = Some(Id(a as u32));
-                head[b] = head[a];
-                live[a] = false;
-                depth[b] = depth[a] + 1;
-            }
-            original.retain(|&i| live[i]);
-        }
-        let allocate = |order: &[usize]| {
-            let mut last = vec![0; n];
-            for (rank, &i) in order.iter().enumerate() {
-                last[i] = rank;
-                for input in &self.nodes[head[i]].inputs {
-                    last[roots[input.index()]] = rank;
-                }
-            }
-            for id in &self.outputs {
-                last[roots[id.index()]] = n;
-            }
-            let mut release = vec![Vec::new(); n + 1];
-            let mut free = BTreeMap::<u32, Vec<usize>>::new();
-            let mut counts = BTreeMap::<u32, usize>::new();
-            let mut plan = ImagePlan {
-                bindings: vec![None; n],
-                slots: 0,
-                tasks: order.len(),
-                previous: previous.clone(),
-                order: order.iter().map(|&i| Id(i as u32)).collect(),
-            };
-            for (rank, &i) in order.iter().enumerate() {
-                let class = descs[i].storage;
-                let slot = (class != 0).then(|| {
-                    let slot = free.entry(class).or_default().pop().unwrap_or_else(|| {
-                        *counts.entry(class).or_default() += 1;
-                        plan.slots += 1;
-                        plan.slots - 1
-                    });
-                    release[last[i]].push((class, slot));
-                    slot
-                });
-                plan.bindings[i] = Some(Binding {
-                    producer: Id(i as u32),
-                    last_read: last[i],
-                    slot,
-                });
-                for &(k, slot) in &release[rank] {
-                    free.entry(k).or_default().push(slot);
-                }
-            }
-            for i in 0..n {
-                if live[i] {
-                    plan.bindings[i] = plan.bindings[roots[i]];
-                }
-            }
-            (plan, counts)
-        };
-        let (baseline, counts) = allocate(&original);
-        if original
-            .iter()
-            .any(|&i| descs[i].kernel == 0 || descs[i].storage == 0)
-        {
-            return baseline;
-        }
-        let mut seen = vec![false; n];
-        let mut post = Vec::with_capacity(original.len());
-        for output in &self.outputs {
-            let mut stack = vec![(roots[output.index()], false)];
-            while let Some((i, done)) = stack.pop() {
-                if done {
-                    post.push(i);
-                    continue;
-                }
-                if std::mem::replace(&mut seen[i], true) {
-                    continue;
-                }
-                stack.push((i, true));
-                for input in self.nodes[head[i]].inputs.iter().rev() {
-                    stack.push((roots[input.index()], false));
-                }
-            }
-        }
-        if post == original {
-            return baseline;
-        }
-        let (alternative, other) = allocate(&post);
-        if alternative.slots < baseline.slots
-            && counts
-                .iter()
-                .all(|(k, v)| other.get(k).is_some_and(|c| c <= v))
-        {
-            alternative
-        } else {
-            baseline
-        }
-    }
-
-    #[cfg(xrg_live)]
     fn native_images(
         &self,
         descs: &[ImageDesc],
@@ -391,6 +201,7 @@ impl RenderGraph {
                     last: u32::MAX,
                     rank: u32::MAX,
                     previous: u32::MAX,
+                    value: u32::MAX,
                 })
                 .collect();
             t.build_ops_ns = start.elapsed().as_nanos() as u64;
@@ -428,7 +239,11 @@ impl RenderGraph {
                         .ok_or("invalid image position")? = Id(r.producer);
                 }
             }
-            let plan = ImagePlan {
+            let values: Vec<_> = records
+                .iter()
+                .map(|r| (r.value != u32::MAX).then_some(Id(r.value)))
+                .collect();
+            let mut plan = ImagePlan {
                 order,
                 previous: records
                     .iter()
@@ -448,28 +263,27 @@ impl RenderGraph {
                     .collect(),
             };
             // Validate before any slot, consumer or producer can reach wgpu.
-            if plan != self.reference_images(descs, pointwise) {
-                return Err("invalid XRG image lifetimes or aliases".into());
-            }
+            self.verify_images(descs, pointwise, &values, &plan)?;
+            plan.number_for_binding();
             t.decode_ns = start.elapsed().as_nanos() as u64;
             Ok(plan)
         })
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, xrg_live))]
 mod tests {
     use super::*;
     #[test]
     fn fusion_widths_respect_costs_windows_and_opaque_stages() {
         let light = vec![Some((8, 1)); 33];
-        let (w, _) = fusion_widths(&light, false, 256);
+        let (w, _) = fusion_widths(&light, false, 256).unwrap();
         assert!(w[0] > 1 && w[0] + w[w[0]] == 33);
         let mut heavy = vec![Some((600, 1)); 12];
-        assert!(fusion_widths(&heavy, false, 128).0[0] < 12);
+        assert!(fusion_widths(&heavy, false, 128).unwrap().0[0] < 12);
         heavy[1] = None;
-        assert_eq!(fusion_widths(&heavy, false, 256).0[0], 1);
-        assert!(fusion_widths(&[Some((20, 5)); 11], false, 256).0[0] <= 8);
+        assert_eq!(fusion_widths(&heavy, false, 256).unwrap().0[0], 1);
+        assert!(fusion_widths(&[Some((20, 5)); 11], false, 256).unwrap().0[0] <= 8);
     }
     #[test]
     fn fuse_interleaved_branches_only_across_proven_pure_work() {
@@ -487,19 +301,9 @@ mod tests {
         g.output(Id(4)).unwrap();
         let mut d = [1, 2, 3, 4, 5].map(|kernel| ImageDesc { kernel, storage: 1 });
         let check = |g: &RenderGraph, d: &[ImageDesc], flags: &[bool]| {
-            let p = g
-                .plan_pointwise_images(d, flags, Backend::Rust, false)
-                .unwrap()
-                .0;
-            if Backend::Mlir.available() {
-                assert_eq!(
-                    p,
-                    g.plan_pointwise_images(d, flags, Backend::Mlir, true)
-                        .unwrap()
-                        .0
-                );
-            }
-            p
+            let (plan, timing) = g.plan_pointwise_images(d, flags, true).unwrap();
+            assert!(timing.dump.contains("xrg.producers"));
+            plan
         };
         let fused = check(&g, &d, &[true; 5]);
         assert_eq!(fused.tasks, 3);
@@ -535,19 +339,9 @@ mod tests {
                 })
                 .collect();
             let check = |g: &RenderGraph, d: &[ImageDesc], flags: &[bool]| {
-                let reference = g
-                    .plan_pointwise_images(d, flags, Backend::Rust, false)
-                    .unwrap()
-                    .0;
-                if Backend::Mlir.available() {
-                    assert_eq!(
-                        g.plan_pointwise_images(d, flags, Backend::Mlir, true)
-                            .unwrap()
-                            .0,
-                        reference
-                    );
-                }
-                reference
+                let (plan, timing) = g.plan_pointwise_images(d, flags, true).unwrap();
+                assert!(timing.dump.contains("xrg.producers"));
+                plan
             };
             let mut flags = vec![true; n];
             let p = check(&graph, &descs, &flags);
@@ -579,13 +373,9 @@ mod tests {
         for &i in outputs {
             graph.output(Id(i as u32)).unwrap();
         }
-        let (reference, _) = graph.plan_images(&descs, Backend::Rust, false).unwrap();
-        if Backend::Mlir.available() {
-            let (native, t) = graph.plan_images(&descs, Backend::Mlir, true).unwrap();
-            assert_eq!(native, reference);
-            assert!(t.dump.contains("xrg.producers"));
-        }
-        reference
+        let (plan, t) = graph.plan_images(&descs, true).unwrap();
+        assert!(t.dump.contains("xrg.producers"));
+        plan
     }
     #[test]
     fn fold_rewrites_downstream_inputs_but_keeps_exports_and_side_effects() {

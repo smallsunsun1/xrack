@@ -19,30 +19,21 @@ impl FusionCost {
     /// Device-independent pressure heuristic. A wide value frontier must
     /// save proportionally more work to beat a smaller set of shaders.
     pub fn prefer_fused(self, frontier_budget: u32) -> bool {
-        let spill = self.peak_value_words.saturating_sub(frontier_budget);
-        let saved =
-            u64::from(self.saved_expressions) + u64::from(self.saved_texture_sites) * 16 + 64;
-        // A long shader with a narrow live frontier and shared samples
-        // should not pay the same code-size penalty as a saturated one.
-        // Discount at most half of this term. Keep the full spill cost.
-        let excess = u64::from(self.expressions.saturating_sub(1024)) / 8;
-        let relief = if self.saved_texture_sites > 0 && frontier_budget > 0 {
-            excess * u64::from(frontier_budget.saturating_sub(self.peak_value_words))
-                / (2 * u64::from(frontier_budget))
-        } else {
-            0
-        };
-        let pressure = u64::from(spill).pow(2).saturating_add(excess - relief);
-        saved >= pressure
+        super::policy::prefer_fused(
+            self.expressions,
+            self.saved_expressions,
+            self.saved_texture_sites,
+            self.peak_value_words,
+            frontier_budget,
+        )
     }
     pub fn budget_for(device: &wgpu::Device) -> u32 {
         let info = device.adapter_info();
-        match info.device_type {
-            wgpu::DeviceType::Cpu => 32,
-            _ if info.transient_saves_memory == Some(true) => 48,
-            wgpu::DeviceType::DiscreteGpu => 96,
-            _ => 64,
-        }
+        super::policy::frontier_budget(
+            info.device_type == wgpu::DeviceType::Cpu,
+            info.transient_saves_memory == Some(true),
+            info.device_type == wgpu::DeviceType::DiscreteGpu,
+        )
     }
     pub(crate) fn report(self, name: &str, before: usize, after: usize, mlir: bool) {
         super::event(|| {
@@ -226,8 +217,17 @@ fn rdg_shader_pressure_counts_only_live_shared_sites() -> Result<(), String> {
         g.output(active, y)?;
     }
     let _unused = g.call("unknown", &[])?;
-    let cost = g.compile(source, "pair", 2)?.cost;
-    assert_eq!((cost.texture_sites, cost.saved_texture_sites), (1, 1));
+    let fragment = g.compile(source, "pair", 2)?;
+    let cost = fragment.cost;
+    // This runtime-only fixture has no baked entry. A literal execution
+    // evaluates both loads and must never claim a saving it did not realize.
+    let optimized = crate::RenderOptimizer::live_available()
+        && crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native;
+    assert_eq!(fragment.used_mlir, optimized);
+    assert_eq!(
+        (cost.texture_sites, cost.saved_texture_sites),
+        if optimized { (1, 1) } else { (2, 0) }
+    );
     assert!(cost.peak_value_words >= 8 && cost.prefer_fused(32));
     assert!(
         !FusionCost {

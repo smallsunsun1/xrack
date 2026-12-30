@@ -1,5 +1,12 @@
 //! Offscreen forward rendering for the SceneView3D element.
 mod bloom;
+
+#[cfg(xrg_live)]
+pub(crate) fn builtin_expressions() -> Result<Vec<crate::rdg::Frozen>, String> {
+    let mut rows = bloom::bake_expressions()?;
+    rows.push(screen_lighting::pair_description()?.bake()?);
+    Ok(rows)
+}
 mod target;
 use target::{Destination, DrawTarget};
 #[cfg(not(target_arch = "wasm32"))]
@@ -150,11 +157,11 @@ pub(crate) mod viewport_assets;
 mod viewport_statistics;
 #[cfg(all(test, windows))]
 mod windows_test;
-#[cfg(all(xrg_experiment, xrg_live))]
+#[cfg(xrg_live)]
 pub(crate) mod xrg_frame;
-#[cfg(xrg_experiment)]
+#[cfg(xrg_bindings)]
 mod xrg_view;
-#[cfg(xrg_experiment)]
+#[cfg(xrg_bindings)]
 mod xrs_compile;
 mod xrs_profile;
 pub(crate) use viewport_statistics::RenderSampleTarget;
@@ -813,7 +820,7 @@ pub(super) struct SceneRenderer {
     instance_budget: Option<u64>,
     gpu_shadow_fitting: bool,
     pub(super) reconstruction: reconstruct::Reconstruction,
-    #[cfg(all(xrg_experiment, xrg_live))]
+    #[cfg(xrg_live)]
     pub(crate) frame_controller: Option<Box<xrg_frame::Controller>>,
     pub(crate) triangle_path: world::TrianglePath,
     pub(crate) triangle_calibration: Option<render_world::calibration::Calibration>,

@@ -1,6 +1,6 @@
 # Lowering XRS to Naga IR
 
-The standard renderer organizes draw calls in Rust and uses handwritten WGSL. The experimental renderer generates structured Naga IR for XRS shaders and submits it through `wgpu::ShaderSource::Naga`. [Handwritten WGSL and offline export](Authoring.md) uses the Naga frontend and writer. The runtime consumes Naga modules directly. See [Workgroup compilation and optimization](Workgroup.md) for tiled fusion.
+The desktop renderer accepts authored WGSL and structured Naga modules. XRS transforms compatible shader regions through MLIR. The Rust backend validates the generated module and submits it through `wgpu::ShaderSource::Naga`.
 
 [Window optimization](Window.md) supports the import of bounded double-loop structures from Naga. It utilizes MLIR for expansion, edge processing, and local updates, and then writes the optimized regions back into the original Naga module.
 
@@ -10,19 +10,21 @@ The standard renderer organizes draw calls in Rust and uses handwritten WGSL. Th
 
 | Build and runtime configuration | Operation |
 | --- | --- |
-| `//crates/xrack-renderer-wgpu:xrack_renderer_wgpu` | Default direct rendering, retaining handwritten shaders and original device cache |
-| `xrg_renderer`, `XRACK_XRG=mlir-auto`, or `mlir-aligned` | Run MLIR at build time, the program loads structured instructions, using 12-byte and 16-byte RGB for storage |
-| `xrg_renderer` and `XRACK_XRG=live-rust` | Rust schedules the render graph at runtime, and GI uses XRS commands that are optimized at build time |
-| Additionally specify `--define=xrg_live=true` and `XRACK_XRG=live-mlir` | Build the graph, optimize it and generate the Naga GI module in process |
-| Also specify `--define=xrg_live=true` and the following effect settings | Enable the material, per-pixel postprocessing, and Bloom separately, and they can be combined independently |
+| Default desktop build | Live XRG and XRS, including material linking and tone mapping. GPU selection runs where supported. |
+| `XRACK_XRG=mlir-auto` or `mlir-aligned` | Execute compiler-generated GI programs with packed or aligned RGB storage |
+| `XRACK_XRG=live-mlir` | Explicitly request live GI graph and shader generation |
+| `--config=render-aot` | Use packaged MLIR schedules and shader programs without an in-process compiler |
 
 ```sh
-export XRACK_XRG_MATERIAL=mlir
-export XRACK_XRG_POST=mlir
+# Isolate the material and tone mapping transforms for comparison.
+export XRACK_XRG_MATERIAL=off
+export XRACK_XRG_POST=off
 export XRACK_XRG_BLOOM=profile
 ```
 
 In Bloom, the `split` or `tile` can be used to fix the calculation path. `auto` and `profile` are determined based on the [Runtime selection strategy](AdaptiveRendering.md), which selects the handwritten element or Naga for calculation. If effects are not enabled, the device does not meet the requirements, or a recoverable compilation error occurs, the handwritten path will be retained. If a runtime GI compilation is explicitly requested but the compiler is missing, an error will be reported.
+
+The device cache retains generated modules for the built-in mesh, compact mesh, shadow receiver and tone mapping programs. It distinguishes the material link mode and receiver layout. Tone maps also distinguish the selected curve. A custom grade bypasses the built-in key, and material programs with authored WGSL keep their full source and binding identity.
 
 ## Compiler responsibilities
 
@@ -41,11 +43,11 @@ In Bloom, the `split` or `tile` can be used to fix the calculation path. `auto` 
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
-bazel test --config=fast-ui --define=xrg_live=true \
+bazel test --config=fast-ui --config=render-mlir \
   --test_env=XRACK_XRG_MATERIAL=mlir --test_env=XRACK_XRG_POST=mlir \
   --test_env=XRACK_XRG_BLOOM=profile \
   //mlir/xrg:plan_test //mlir/xrg:builder_types_test \
-  //crates/xrack-renderer-wgpu:xrg_renderer_test \
+  //crates/xrack-renderer-wgpu:texture_budget_test \
   //crates/xrack-renderer-wgpu:xrs_shader_test \
   //crates/xrack-renderer-wgpu:xrs_gpu_test \
   //crates/xrack-renderer-wgpu:xrs_pixels_test

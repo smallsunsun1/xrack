@@ -3,8 +3,12 @@
 #include <memory>
 
 namespace xrg {
+// One compile budget for the XRG transform and the exported XRS planner.
+inline constexpr unsigned MaxImageStages = 32;
 std::unique_ptr<mlir::Pass> createSchedulePass();
 std::unique_ptr<mlir::Pass> createSpecializeReceiverPass();
+std::unique_ptr<mlir::Pass> createForwardRowsPass();
+std::unique_ptr<mlir::Pass> createPlanProgramsPass();
 std::unique_ptr<mlir::Pass> createFoldImagesPass();
 std::unique_ptr<mlir::Pass> createFuseImagesPass();
 std::unique_ptr<mlir::Pass> createScheduleImagesPass();

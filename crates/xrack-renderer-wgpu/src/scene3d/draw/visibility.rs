@@ -599,7 +599,7 @@ impl<'a> Batches<'a> {
             )
         });
 
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         input.trace.mark("setup");
         let plans = masks.plan(
             ctx,
@@ -673,7 +673,7 @@ pub(super) struct BatchPlan<'a> {
     pub surface: &'a surfaces::SurfacePlan,
     pub gpu_plan: Option<Arc<ColorPlan>>,
     pub lights: &'a LightSet,
-    #[cfg(all(xrg_experiment, xrg_live))]
+    #[cfg(xrg_live)]
     pub trace: &'a mut xrg_frame::Stages,
 }
 

@@ -32,9 +32,9 @@ fn sample(reverse: bool, mask: u8, bounces: u32) -> RenderGraph {
 fn graph_identity_covers_edges_and_producers() {
     let mut cache = Cache::default();
     let g = sample(false, 5, 3);
-    assert!(!cache.get(g.clone(), Backend::Rust).unwrap().1);
-    assert!(cache.get(g, Backend::Rust).unwrap().1);
-    let (plan, hit) = cache.get(sample(true, 5, 3), Backend::Rust).unwrap();
+    assert!(!cache.get(g.clone()).unwrap().1);
+    assert!(cache.get(g).unwrap().1);
+    let (plan, hit) = cache.get(sample(true, 5, 3)).unwrap();
     assert!(!hit);
     assert_eq!(plan.order[..4], [Id(0), Id(2), Id(1), Id(4)]);
     assert_eq!(plan.slots, [0, 1]);
@@ -56,15 +56,7 @@ fn resource_reads_order_later_writes_and_reject_invalid_phases() {
     g.output(dst).unwrap();
     assert!(g.add("backwards", Op::Task, &[dst]).is_err());
     assert!(g.add("missing", Op::Task, &[Id(99)]).is_err());
-    assert_eq!(
-        g.compile(Backend::Rust, false).unwrap().0.order,
-        [a, b, c, dst]
-    );
-    #[cfg(xrg_live)]
-    assert_eq!(
-        g.compile(Backend::Mlir, false).unwrap().0.order,
-        [a, b, c, dst]
-    );
+    assert_eq!(g.compile(false).unwrap().0.order, [a, b, c, dst]);
 }
 #[cfg(xrg_live)]
 #[test]
@@ -73,9 +65,17 @@ fn mlir_compiles_the_actual_graph_and_prunes_unused_branches() {
         for mask in 0..16 {
             for bounces in 1..=12 {
                 let g = sample(reverse, mask, bounces);
-                let reference = g.compile(Backend::Rust, false).unwrap().0;
-                let (plan, stats) = g.compile(Backend::Mlir, true).unwrap();
-                assert_eq!(reference, plan);
+                let (plan, stats) = g.compile(true).unwrap();
+                assert!(!plan.order.contains(&Id(3)));
+                assert_eq!(plan.order.len(), g.count() - 1);
+                let expected = Shape::new(mask, bounces)
+                    .unwrap()
+                    .mlir(crate::Pipeline::Fused)
+                    .unwrap();
+                assert_eq!(plan.commands, expected);
+                if mask != 0 {
+                    assert_eq!(plan.slots, crate::plans::SCRATCH[bounces as usize - 1]);
+                }
                 let (before, after) = stats.dump.split_once("// Scheduled DAG").unwrap();
                 assert!(before.contains("unused"));
                 assert!(!after.contains("unused"));
@@ -94,8 +94,7 @@ fn malformed_light_graph_is_rejected() {
     let wrong = g.add("skip", Op::Bounce(1), &[light]).unwrap();
     let output = g.add("store", Op::Accumulate, &[wrong]).unwrap();
     g.output(output).unwrap();
-    assert!(g.compile(Backend::Rust, false).is_err());
-    assert!(g.compile(Backend::Mlir, false).is_err());
+    assert!(g.compile(false).is_err());
 }
 
 #[test]
@@ -113,7 +112,7 @@ fn only_adjacent_private_images_may_disappear() {
     graph.output(c).unwrap();
     assert!(graph.add("multi", Op::Filter, &[a, b]).is_err());
     assert!(graph.access("write", Op::Filter, &mut [], &mut []).is_err());
-    let (plan, _) = graph.compile(Backend::Rust, false).unwrap();
+    let (plan, ir) = graph.compile(true).unwrap();
     assert_eq!(
         plan.filters,
         vec![
@@ -136,8 +135,6 @@ fn only_adjacent_private_images_may_disappear() {
     );
     #[cfg(xrg_live)]
     {
-        let (native, ir) = graph.compile(Backend::Mlir, true).unwrap();
-        assert_eq!(native, plan);
         assert!(ir.dump.contains("xrg.filter_depth = 3"));
         assert!(ir.dump.contains("xrg.keep_first = true"));
     }
@@ -145,9 +142,6 @@ fn only_adjacent_private_images_may_disappear() {
 
 #[test]
 fn exported_depth_reductions_stop_at_workgroup_and_kernel_boundaries() {
-    for backend in [Backend::Rust, Backend::Mlir]
-        .into_iter()
-        .filter(|b| b.available())
     {
         for (levels, expected) in [
             (1, vec![1]),
@@ -156,18 +150,18 @@ fn exported_depth_reductions_stop_at_workgroup_and_kernel_boundaries() {
             (12, vec![4, 4, 4]),
             (13, vec![4, 4, 4, 1]),
         ] {
-            let (stages, timing) = RenderGraph::depth_reductions(backend, levels, true).unwrap();
+            let (stages, timing) = RenderGraph::depth_reductions(levels, true).unwrap();
             assert_eq!(stages, expected);
-            if backend == Backend::Mlir && levels >= 4 {
+            if levels >= 4 {
                 assert!(timing.dump.contains("xrg.retain_mips"));
             }
         }
-        assert!(RenderGraph::depth_reductions(backend, 0, false).is_err());
+        assert!(RenderGraph::depth_reductions(0, false).is_err());
         let mut g = RenderGraph::default();
         let a = g.add("initial", Op::Filter, &[]).unwrap();
         let b = g.add("depth", Op::DepthInterval, &[a]).unwrap();
         let c = g.add("other", Op::Filter, &[b]).unwrap();
         g.output(c).unwrap();
-        assert!(g.compile(backend, false).unwrap().0.filters.is_empty());
+        assert!(g.compile(false).unwrap().0.filters.is_empty());
     }
 }

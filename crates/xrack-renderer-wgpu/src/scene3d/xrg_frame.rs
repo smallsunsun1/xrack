@@ -29,11 +29,11 @@ impl Stages {
 
 use super::render_world::Plan;
 use super::xrs_profile::Cache;
+use crate::specialization::timing::{Candidate, Decision, Selector};
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     sync::mpsc,
 };
-use xrg_plans::graph::adaptive::{Candidate, Decision, Selector};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(usize)]
@@ -50,6 +50,27 @@ impl Candidate for Strategy {
     }
 }
 impl Strategy {
+    fn challengers(features: u8) -> (Self, Option<Self>) {
+        // Compare scheduling first when the receiver is specialized. That
+        // trial reuses the current material pipelines. Keep the generic
+        // receiver in the search for a second, independent comparison.
+        if features == 3 {
+            (Self::Receiver, Some(Self::Original))
+        } else {
+            (Self::Original, None)
+        }
+    }
+    fn named(self) -> (&'static str, Self) {
+        (
+            match self {
+                Self::Joint => "joint",
+                Self::Receiver => "receiver",
+                Self::Original => "original",
+            },
+            self,
+        )
+    }
+
     fn apply(self, mut plan: Plan) -> Plan {
         if self != Self::Joint {
             plan.ao_first = false;
@@ -107,7 +128,6 @@ pub(crate) struct Controller {
     namespace: u64,
     size: [u32; 2],
     validation: Option<(u64, crate::specialization::FrameCheck)>,
-    timestamps: bool,
     measurement: Option<mpsc::Receiver<Option<u64>>>,
     trace: bool,
     cache: Option<Cache>,
@@ -116,8 +136,6 @@ pub(crate) struct Controller {
     pending: Option<Pending>,
     current: Option<(u64, Decision<Strategy>)>,
     shape: Signature,
-    host: Option<Instant>,
-    started: Instant,
     choice: Strategy,
     pub(crate) budget: Option<u64>,
     pub(crate) frames: u64,
@@ -129,8 +147,12 @@ impl Controller {
     }
     pub fn new(device: &wgpu::Device) -> Option<Box<Self>> {
         let variable = crate::optimization::setting("XRACK_XRG_VIEW");
-        let tune = variable.as_deref() == Ok("tune");
-        let replay = variable.as_deref() == Ok("auto");
+        // A queue callback also measures host stalls, driver and compositor
+        // latency. Only a GPU interval is evidence for a program change.
+        let measurable =
+            crate::rdg::adaptive() && device.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+        let tune = measurable && variable.as_deref() == Ok("tune");
+        let replay = measurable && variable.as_deref() == Ok("auto");
         let active = tune || replay;
         let budget = std::env::var("XRACK_XRG_FRAME_BUDGET")
             .ok()
@@ -138,14 +160,13 @@ impl Controller {
         if !active && budget.is_none() {
             return None;
         }
-        let timestamps = device.features().contains(wgpu::Features::TIMESTAMP_QUERY);
-        let shared = active && timestamps && crate::rdg::adaptive();
+        let shared = active;
         // An explicit view override requests replay only. The automatic
         // policy can also complete an incomplete or invalidated profile.
         let tune = tune || (shared && replay && std::env::var_os("XRACK_XRG_VIEW").is_none());
         let signature = (
             (
-                "forward-ui-v9",
+                "forward-ui-xrg-v11",
                 (
                     std::env::var("XRACK_LIGHT_FALLOFF").unwrap_or_default(),
                     std::env::var("XRACK_LIGHT_TAIL").unwrap_or_default(),
@@ -155,12 +176,10 @@ impl Controller {
                     std::env::var("XRACK_WINDOW_RESOLVE").unwrap_or_default(),
                     std::env::var("XRACK_LAYER_SCHEDULE").unwrap_or_default(),
                 ),
-                std::env::var("XRACK_XRG_SUBMISSION").unwrap_or_default(),
                 std::env::var("XRACK_LIGHT_GRID").unwrap_or_default(),
                 std::env::var("XRACK_ATLAS_QUADS").unwrap_or_default(),
-                include_str!("../frame/submission.rs"),
+                include_str!("../rdg/tables.rs"),
             ),
-            timestamps,
             // Vertex addressing and occlusion are part of the measured work.
             (
                 include_str!("render_world/triangles.wgsl"),
@@ -195,7 +214,6 @@ impl Controller {
             namespace: digest.finish(),
             size: [0; 2],
             validation: None,
-            timestamps,
             measurement: None,
             budget,
             cache,
@@ -205,8 +223,6 @@ impl Controller {
             current: None,
             pending: None,
             shape: Signature::default(),
-            started: Instant::now(),
-            host: None,
             choice: Strategy::Joint,
             frames: 0,
         }))
@@ -226,11 +242,7 @@ impl Controller {
             _ => None,
         };
         if self.trace {
-            eprintln!(
-                "xrg-frame-sample ticket={} clock={} ns={ns:?}",
-                job.ticket,
-                if self.timestamps { "gpu" } else { "host" }
-            );
+            eprintln!("xrg-frame-sample ticket={} clock=gpu ns={ns:?}", job.ticket);
         }
         if let Some(report) = self.selector.complete(job.ticket, ns) {
             if self.trace {
@@ -245,8 +257,6 @@ impl Controller {
     }
 
     pub fn begin(&mut self, target: &wgpu::Texture, scale: f32) {
-        let start = self.host.take();
-        self.started = start.unwrap_or_else(Instant::now);
         self.frames = self.frames.wrapping_add(1);
         self.poll();
         self.current = None;
@@ -255,14 +265,11 @@ impl Controller {
         self.measurement = None;
         self.choice = Strategy::Joint;
         self.shape = Signature::default();
-        // Host-update and renderer-only intervals are not interchangeable.
         (
             target.width(),
             target.height(),
             target.format(),
             scale.to_bits(),
-            self.timestamps,
-            !self.timestamps && start.is_some(),
         )
             .hash(&mut self.shape.digest);
         let Some(key) = self.previous else {
@@ -300,20 +307,21 @@ impl Controller {
     pub(crate) fn exclusive(&self) -> bool {
         self.tune && !self.shared
     }
-    pub(crate) fn begin_measurement(&mut self) -> Option<mpsc::SyncSender<Option<u64>>> {
+    fn begin_measurement(
+        &mut self,
+        mut prepare_generic: impl FnMut() -> Result<bool, String>,
+    ) -> Option<mpsc::SyncSender<Option<u64>>> {
         if self.shared {
             let previous = self.previous?;
+            let (first, second) = Strategy::challengers(self.forward);
             let mut family = crate::specialization::Family::new(
                 "forward graph",
-                2,
-                ("joint", Strategy::Joint),
-                ("original", Strategy::Original),
+                3,
+                Strategy::Joint.named(),
+                first.named(),
             );
-            // A view with only reorderable geometry or AO can explore
-            // overlap without a specialized shadow receiver (and vice versa).
-            // The middle candidate is distinct only with both rewrites.
-            if self.forward == 3 {
-                family = family.with_third(("receiver", Strategy::Receiver));
+            if let Some(second) = second {
+                family = family.with_third(second.named());
             }
             let key = (previous, self.namespace);
             if self.replay {
@@ -337,6 +345,22 @@ impl Controller {
             }
             let proposal = if self.forward != 0 {
                 let p = family.propose(self.size, key, true)?;
+                if self.forward & 1 != 0 && p.value == Strategy::Original && p.incumbent != p.value
+                {
+                    match prepare_generic() {
+                        Ok(true) => {}
+                        state => {
+                            // Keep drawing the incumbent. A mixed or incomplete
+                            // shader set cannot be used as a GPU observation.
+                            self.choice = p.incumbent;
+                            p.unavailable(state.is_err());
+                            if let Err(error) = state {
+                                tracing::warn!(%error, "XRG receiver preparation failed");
+                            }
+                            return None;
+                        }
+                    }
+                }
                 self.choice = p.value;
                 (!p.stable()).then_some(p)
             } else {
@@ -351,7 +375,7 @@ impl Controller {
             self.validation = Some((previous, check));
             return Some(tx);
         }
-        if !self.timestamps || self.current.as_ref()?.1.ticket.is_none() {
+        if self.current.as_ref()?.1.ticket.is_none() {
             return None;
         }
         let (tx, rx) = mpsc::sync_channel(1);
@@ -361,11 +385,20 @@ impl Controller {
     pub(super) fn view(
         &mut self,
         planner: Option<&mut super::render_world::Planner>,
+        device: &wgpu::Device,
+        pipelines: &mut super::Pipelines,
         plan: Plan,
         shape: impl Hash,
     ) -> Plan {
         use xrg_plans::graph::view::ForwardChoice;
         self.shape.add(plan, shape);
+        // Record the first draw too. Bundles can hide the same demand from
+        // every later frame until the receiver changes.
+        pipelines.begin_receiver_trials(
+            device,
+            self.frames,
+            self.shared && self.tune && plan.receiver_taps != 0,
+        );
         if self.shared {
             crate::specialization::joint::view_signature(self.shape.digest.finish());
         }
@@ -380,15 +413,14 @@ impl Controller {
         planner.measured(choice, self.choice.apply(plan))
     }
 
-    pub(crate) fn submission(&mut self, mask: u16, enabled: bool) -> bool {
+    pub(crate) fn submission(&mut self, mask: u16, worker: bool) {
         // Timestamp readback is diagnostic, not a different scene. Including
         // it would invalidate every measurement on alternating sampling frames.
         let logical = mask & !(1 << crate::render_graph::Stage::Readback as usize);
-        (logical, enabled).hash(&mut self.shape.digest);
-        enabled && self.choice == Strategy::Joint
+        (logical, worker).hash(&mut self.shape.digest);
     }
 
-    pub fn end(&mut self, queue: &wgpu::Queue, submitted: bool) {
+    pub fn end(&mut self, submitted: bool) {
         self.previous = if submitted { self.shape.key() } else { None };
         self.forward = self.shape.choices();
         if self.shared && submitted && self.shape.views > 0 {
@@ -411,33 +443,26 @@ impl Controller {
             return;
         }
         if let Some(ticket) = decision.ticket {
-            if self.timestamps {
-                if let Some(ns) = self.measurement.take() {
-                    self.pending = Some(Pending { ticket, ns, age: 0 });
-                } else {
-                    self.selector.defer(expected, decision);
-                }
-                return;
+            if let Some(ns) = self.measurement.take() {
+                self.pending = Some(Pending { ticket, ns, age: 0 });
+            } else {
+                self.selector.defer(expected, decision);
             }
-            let start = self.started;
-            let (tx, ns) = mpsc::sync_channel(1);
-            queue.on_submitted_work_done(move || {
-                let elapsed = start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-                let _ = tx.try_send(Some(elapsed));
-            });
-            self.pending = Some(Pending { ticket, ns, age: 0 });
         }
     }
 }
 
-impl crate::Renderer {
-    /// Optional timestamp before the host advances simulation and layout.
-    /// One marker is consumed by the next frame. No GPU waits are introduced.
-    #[doc(hidden)]
-    pub fn xrg_frame_start(&mut self, at: Instant) {
-        if let Some(state) = self.scene3d.frame_controller.as_mut() {
-            state.host = Some(at);
-        }
+impl super::SceneRenderer {
+    pub(crate) fn begin_forward_measurement(
+        &mut self,
+        device: &wgpu::Device,
+    ) -> Option<mpsc::SyncSender<Option<u64>>> {
+        let controller = self.frame_controller.as_mut()?;
+        controller.begin_measurement(|| {
+            self.scene
+                .as_mut()
+                .map_or(Ok(true), |s| s.pipelines.prepare_receiver_trials(device))
+        })
     }
 }
 
@@ -508,6 +533,13 @@ mod tests {
             1280,
         );
         assert_eq!(sig.choices(), 3);
+        assert_eq!(Strategy::challengers(1), (Strategy::Original, None));
+        assert_eq!(Strategy::challengers(2), (Strategy::Original, None));
+        let (first, second) = Strategy::challengers(sig.choices());
+        assert_eq!(first.apply(plan).receiver_taps, plan.receiver_taps);
+        assert_eq!(first.apply(plan).single_shadow, plan.single_shadow);
+        assert!(!first.apply(plan).ao_first);
+        assert_eq!(second, Some(Strategy::Original));
         let original = Strategy::Original.apply(plan);
         assert!(!original.ao_first && original.receiver_taps == 0);
         let shader = Strategy::Receiver.apply(plan);

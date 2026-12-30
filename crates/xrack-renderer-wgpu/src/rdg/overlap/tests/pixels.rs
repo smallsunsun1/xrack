@@ -101,18 +101,55 @@ fn rdg_filter_link_preserves_observable_versions_and_subresources() -> Result<()
     } = chain(T::Rgba8Unorm)?;
     assert_eq!(graph.compile(false)?.passes.len(), 9);
     let mut linked = graph.clone();
-    assert_eq!(linked.forward_pixels(), 1);
+    assert_eq!(linked.apply_row_plan()?, 1);
     let plan = linked.compile(false)?;
     assert_eq!(plan.passes.len(), 7);
     assert!(plan.lifetime(temporary).is_none());
     assert_eq!(plan.culled.iter().map(|x| x.0).collect::<Vec<_>>(), [2, 3]);
     let mut pinned = graph.clone();
     pinned.dedicate(temporary)?;
-    assert_eq!(pinned.forward_pixels(), 0);
+    assert_eq!(pinned.apply_row_plan()?, 0);
     assert_eq!(pinned.compile(false)?.passes.len(), 9);
+    let mut retained = graph.clone();
+    retained.export(temporary)?;
+    assert_eq!(retained.apply_row_plan()?, 0);
+    let mut explicit = graph.clone();
+    explicit.depends_on(3, 2)?;
+    assert_eq!(explicit.apply_row_plan()?, 0);
+    let mut retained_write = graph.clone();
+    retained_write.tasks[2].keep = true;
+    assert_eq!(retained_write.apply_row_plan()?, 0);
+    let mut fanout = graph.clone();
+    fanout.pass(
+        "inspect",
+        Pipe::Copy,
+        [temporary.at(PLANE..PLANE + 1, Access::CopySrc)],
+        true,
+    );
+    assert_eq!(fanout.apply_row_plan()?, 1);
+    assert!(fanout.compile(false)?.lifetime(temporary).is_some());
+    let mut other_layer = graph.clone();
+    other_layer.pass(
+        "other layer",
+        Pipe::Graphics,
+        [temporary.at(0..1, Access::Color)],
+        true,
+    );
+    other_layer.tasks[3..].rotate_right(1);
+    assert_eq!(other_layer.apply_row_plan()?, 1);
+    let mut stale = graph.clone();
+    let rows = stale.tasks[2].uses[0].resource;
+    stale.pass(
+        "overwrite rows",
+        Pipe::Copy,
+        [rows.all(Access::CopyDst)],
+        true,
+    );
+    stale.tasks[3..].rotate_right(1);
+    assert_eq!(stale.apply_row_plan()?, 0);
     let mut changed = graph.clone();
     changed.tasks[3].uses[0].range = 1..2;
-    assert_eq!(changed.forward_pixels(), 0);
+    assert_eq!(changed.apply_row_plan()?, 0);
     assert!(changed.compile(false).is_err());
     let mut overwritten = FrameGraph::default();
     let a = overwritten.resource("input", image(T::Rgba8Unorm), true);
@@ -121,7 +158,7 @@ fn rdg_filter_link_preserves_observable_versions_and_subresources() -> Result<()
     overwritten.image_filter("first", a.plane(0, 0), b.plane(0, 0), RIGHT)?;
     overwritten.pass("replace", Pipe::Graphics, [b.at(0..1, Access::Color)], true);
     overwritten.image_filter("second", b.plane(0, 0), c.plane(0, 0), DOWN)?;
-    assert_eq!(overwritten.forward_pixels(), 0);
+    assert_eq!(overwritten.apply_row_plan()?, 0);
     let plan = overwritten.compile(false)?;
     assert!(plan.passes.iter().any(|p| p.name == "replace"));
     assert!(!plan.passes.iter().any(|p| p.name == "first"));

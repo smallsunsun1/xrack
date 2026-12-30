@@ -84,7 +84,7 @@ fn rdg_versions_hazards_culling_and_invalid_ranges() -> Result<(), String> {
 #[test]
 fn rdg_aot_submission_masks_and_imports() -> Result<(), String> {
     for mask in 0..512 {
-        let schedule = submit::order(mask, None);
+        let schedule = submit::order(mask);
         let stages = schedule.map_or_else(|| submission_order(), SubmissionOrder::stages);
         assert_eq!(submit::frame(stages, mask)?.passes.len(), 9);
     }

@@ -187,11 +187,19 @@ jobs:
       - name: Run all remaining game groups on main
         if: inputs.os == 'ubuntu-24.04' && github.event_name != 'pull_request'
         run: bazel test --lockfile_mode=update //tests:ci_games
+      - name: Check the packaged MLIR render schedules
+        if: inputs.os == 'ubuntu-24.04'
+        run: bazel run --lockfile_mode=update //mlir/xrg:runtime-schedules -- --check
       - name: Verify generated GPU passes on Vulkan
         if: inputs.os == 'ubuntu-24.04' && hashFiles('crates/xrack-renderer-wgpu/xrs_pixels_test.rs') != ''
         run: >-
-          bazel test --define=xrg_live=true --lockfile_mode=update --test_output=errors
+          bazel test --lockfile_mode=update --test_output=errors
           --test_env=WGPU_BACKEND=vulkan //tests:ci_gpu_compiler
+      - name: Verify RenderFeature without a runtime compiler
+        if: inputs.os == 'ubuntu-24.04'
+        run: >-
+          bazel test --config=render-aot --lockfile_mode=update --test_output=errors
+          --test_env=WGPU_BACKEND=vulkan //crates/xrack-renderer-wgpu:render_feature_test
       - name: Verify generated source sizes and headless update budgets
         if: runner.os == 'macOS'
         run: |

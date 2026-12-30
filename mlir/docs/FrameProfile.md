@@ -8,35 +8,39 @@ The diagram for [Front view](ForwardView.md) can show various valid execution se
 
 [Native geometry calibration](../../docs/engine-production.md#sharing-the-main-color-pipeline-between-ordinary-models-and-streamed-geometry) reuses viewport GPU timestamps and works in regular builds. With live MLIR and the [shared GPU scheduler](AdaptiveRendering.md#shared-runtime-feedback), geometry calibration and XRG `tune` can run together. They take turns measuring one candidate per frame. Use `auto` to restore the measured forward plan while testing geometry with fixed pass ordering. The independent frame controller still reserves its own measurement stream when shared adaptation is disabled.
 
-With optional MLIR enabled, a large mesh viewport can schedule `geometry.classify`, `geometry.prefix` and `geometry.emit` consecutively before `view.forward`. The joint plan can reorder independent index preparation, shadow and ambient occlusion branches. Inputs that depend on world depth have an explicit `world.pre_color` predecessor. The executor verifies task order, task count and receiver shader selection. It preserves the usual order if a constraint fails. Batches that hit the resident index cache skip all three compute commands. Changing recording order does not guarantee parallel GPU execution. Inspect the graphs and `geometry_first` with `XRACK_XRG_DUMP=1`, then compare actual dispatches using `--profile`.
+In the default desktop build, a large mesh viewport can schedule `geometry.classify`, `geometry.prefix` and `geometry.emit` consecutively before `view.forward`. The joint plan can reorder independent index preparation, shadow and ambient occlusion branches. Inputs that depend on world depth have an explicit `world.pre_color` predecessor. The executor verifies task order, task count and receiver shader selection. It preserves the usual order if a constraint fails. Batches that hit the resident index cache skip all three compute commands. Changing recording order does not guarantee parallel GPU execution. Inspect the graphs and `geometry_first` with `XRACK_XRG_DUMP=1`, then compare actual dispatches using `--profile`.
 
-For the regular rendering target, the Rust planner is used. Runtime optimization is still an option. The experimental paths in the table require `//crates/xrack-renderer-wgpu:xrg_renderer` and `--define=xrg_live=true`. Setting these environment variables alone will not link them to the regular rendering target.
+The [standard desktop build](ImageGraph.md#application-builds) enables live MLIR. The same declarations feed the portable schedule exporter. The following modes control selection in a live build.
 
 | `XRACK_XRG_VIEW` | Behavior |
 |---|---|
 | `joint` | Previous version of MLIR dispatch and fixed PCF sampling, word-level light mask specialization |
 | `prepared` | Add common skinning pipeline warm-up and material specialization and geometric grouping reuse at the joint |
-| `tune` | Only one candidate will be executed during the same draw call. The original order is automatically compared with that of the general shader. Only end-specific optimizations are applied. Combined dispatch and end-specific optimizations are utilized |
+| `tune` | Run one candidate per draw. When both transforms apply, first compare joint scheduling against the same specialized receiver in declaration order. The next comparison includes the generic receiver. |
 | `auto` | Reuse the calibration results of this device. If it does not hit any relevant data, use the static combined approach to skip the online trial selection step |
 
-Candidates share the warm-up and geometric reuse. The baseline can still run independently for regular targets. `XRACK_XRG_PROFILE_CACHE` specifies the optional device configuration directory, while `XRACK_XRG_PROFILE_TAG` can isolate different game or content versions. `XRACK_XRG_TRACE=1` outputs the signature, selection, calibration decisions, recovery records, and budget for each frame. `XRACK_XRG_STAGES=1` works in conjunction with the benchmark `--profile` for view preparation and recording stages. It is recommended to separate diagnostic and formal measurement processes.
+The first comparison reuses the same receiver pipeline and isolates the cost of reordering. Views with only one eligible transform compare it directly to the original. Changes to the candidate list invalidate a previous choice. `XRACK_XRG_PROFILE_CACHE` specifies the optional device configuration directory, while `XRACK_XRG_PROFILE_TAG` can isolate different game or content versions. `XRACK_XRG_TRACE=1` outputs the signature, selection, calibration decisions, recovery records, and budget for each frame. `XRACK_XRG_STAGES=1` works in conjunction with the benchmark `--profile` for view preparation and recording stages. It is recommended to separate diagnostic and formal measurement processes.
 
 ## Execution and feedback
+
+When automatic background compilation is available, the [receiver preparation code](../../crates/xrack-renderer-wgpu/src/scene3d/pipeline/trials.rs) records the first use of each specialized draw, including draws that later replay cached bundles. It retains up to 128 distinct recipes per pipeline set. A recipe includes the surface, render target configuration, deformation mode and immutable material source, texture interface and binding layout. Geometry variants include the exact attachment formats and masks. The worker receives no render targets. Custom attachment blends, injected capture shaders and linked transparency stay on their normal paths.
+
+Before sampling the generic receiver, the controller submits a batch for the missing variants. The foreground keeps the incumbent and defers its GPU measurement until the batch has completed. The worker uses the same device and pipeline builder. Publication requires a matching recipe, and a failed batch cannot become a GPU timing sample. The trace records `xrg-receiver-preparing` and `xrg-receiver-published`. Ordinary cold draws outside the retained set can still create their own pipelines.
 
 [Full-frame controller](../../crates/xrack-renderer-wgpu/src/scene3d/xrg_frame.rs) is held by the Renderer. Before this frame is rendered, the signature prediction candidate from the previous frame is used. The dimensions of each view, the number of lights, the material scope, MSAA, receiver, dependent shapes, and the number of instance levels are recorded in order. The output dimensions, format, scaling, and time start point categories also contribute to the signature. Only samples are accepted if the entire frame is successfully submitted and the actual signature matches. Legal outputs are retained for the first frame or when there are structural changes, while measurements that do not match are skipped. Exploration is not performed if there is only one valid candidate or no comparison conditions are available.
 
 - When the device supports timestamps, the calibration uses the earliest start time to the latest end time of the viewport GPU channel. Only one sample is drawn at a time and needs to be transmitted back. The query and read-back buffers of the viewport are reused, without enabling the command recorder, and no additional frames are submitted for sampling. Channels can be processed in parallel, but adding them directly will result in duplicate calculations for overlapping periods. Timestamps that are not recorded, truncated, invalid, or do not match the signature cannot be used as valid samples.
-- Devices without timestamp support fall back to `Queue::on_submitted_work_done` asynchronously. Hosts can supply the simulation start time through `Renderer::xrg_frame_start`. Otherwise timing begins at the draw entry point. This includes queueing and callback latency. GPU timestamps and the two host timing modes have separate cache keys. The new cache ignores older full-frame timing records.
-- For [Forwarding graph](../bindings/rust/graph/view.rs), generate candidates for the original order, receiver-specific optimization, and combined dispatch. Verify the number of tasks for each result, the AO dependency order, and the receiver qualifications. Only compile the missing candidates for each view. The Rust plan serves as a verification and failure fallback mechanism. Renderers that do not use real-time MLIR do not introduce MLIR runtime dependencies. The `xrg-frame-sample` of `XRACK_XRG_TRACE=1` indicates the source of timing information.
-- [selector](../bindings/rust/graph/adaptive.rs): Interleaved execution candidates, review stability advantages before switching. Discard expired samples due to delayed callbacks and structural changes, and periodically check performance fluctuations. The cache only stores the policy number and time baseline. Devices, backend, drivers, capabilities, program versions, shader sources, and budgets are isolated from each other. Read and write operations are performed through the existing [Tokio backend cache](../../crates/xrack-renderer-wgpu/src/scene3d/xrs_profile.rs).
+- Devices without timestamp queries keep the static MLIR schedule. Host delivery latency includes CPU work and never enters the GPU trial. The frame signature distinguishes worker submissions from immediate submissions.
+- [Forward planning](../bindings/rust/graph/view.rs) produces alternatives for the declared order, receiver specialization and joint scheduling. The runtime checks indivisible regions and actual receiver bindings. A missing plan can use the precompiled XRG entry.
+- The [GPU timing adapter](../../crates/xrack-renderer-wgpu/src/scene3d/specialization/timing.rs) discards late measurements, confirms a new winner on fresh samples and hands comparison decisions to the common runtime controller.
 - A complete comparison can only be made if all three candidates are available. The decision-making process does not change the number of samples or resolution. A change in the view will cause changes in the entire frame signature. Therefore, it is necessary to avoid comparing different numbers or sequences of viewports directly. Low-frequency scenes and scenes with frequent changes may not have enough time to converge.
 
 ### Check GPU feedback in Ironwood
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
-bazel build --define=xrg_live=true //examples/ironwood:xrg_frame_bench
-bench="$(bazel info bazel-bin)/examples/ironwood/xrg_frame_bench"
+bazel build //examples/ironwood:frame_bench
+bench="$(bazel info bazel-bin)/examples/ironwood/frame_bench"
 dir="$(mktemp -d)"
 export XRACK_XRG_DUMP=1 XRACK_XRG_TRACE=1
 export XRACK_XRG_PROFILE_CACHE="$dir/cache"
@@ -69,12 +73,10 @@ This value represents the logical usage of the cache, covering multiple viewport
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
-bazel build --config=fast-ui --define=xrg_live=true \
-  //examples/ironwood:frame_bench //examples/ironwood:xrg_frame_bench
-bin="$(bazel info --config=fast-ui --define=xrg_live=true bazel-bin)/examples/ironwood"
+bazel build --config=fast-ui //examples/ironwood:frame_bench
+bin="$(bazel info --config=fast-ui bazel-bin)/examples/ironwood"
 out="$(mktemp -d)"
-python3 benchmarks/mlir/ironwood.py --plain "$bin/frame_bench" \
-  --experimental "$bin/xrg_frame_bench" --frame-profile \
+python3 benchmarks/mlir/ironwood.py --bench "$bin/frame_bench" --frame-profile \
   --output "$out/runs" --database "$out/frames.sqlite3"
 ```
 

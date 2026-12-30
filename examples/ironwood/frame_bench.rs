@@ -536,8 +536,6 @@ fn main() -> Result<()> {
             continue;
         }
         let meshes = gpu.scene_mesh_uploads();
-        #[cfg(xrg_frame_bench)]
-        gpu.xrg_frame_start(begin);
         let before = gpu.scene_draw_stats();
         let shadow = gpu.scene_shadow_passes();
         let ready = Instant::now();
@@ -620,12 +618,12 @@ fn main() -> Result<()> {
                     .saturating_sub(before.preloaded_meshes)
             );
             let pool = gpu.transient_usage();
-            #[cfg(xrg_frame_bench)]
+            #[cfg(xrg_live)]
             eprintln!(
                 "layout,{tick},{}",
                 after.xrg_layout_hits - before.xrg_layout_hits
             );
-            #[cfg(xrg_frame_bench)]
+            #[cfg(xrg_live)]
             eprintln!(
                 "materials,{tick},{}",
                 after.xrg_material_reuses - before.xrg_material_reuses

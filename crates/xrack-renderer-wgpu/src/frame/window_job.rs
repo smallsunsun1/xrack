@@ -52,6 +52,31 @@ impl Renderer {
         let inline = self.canvas.flush_to_output(target);
         debug_assert!(inline.is_none());
         let canvas = self.canvas.renderer_mut().take_window_packet();
+        // Hash the occupied immutable packets on the owner thread. The
+        // worker still picks the checked table row for the buffers that
+        // actually survive encoding. Never read back timing on this thread.
+        #[cfg(xrg_live)]
+        if let Some(controller) = self.scene3d.frame_controller.as_mut() {
+            let stages = [
+                (Stage::Rounded, rounded.is_some()),
+                (Stage::OpacitySource, source.is_some()),
+                (Stage::Opacity, opacity.is_some()),
+                (
+                    Stage::Scene,
+                    scene.is_some() || !self.window_passes.is_empty(),
+                ),
+                (Stage::Coverage, coverage.is_some()),
+                (Stage::Canvas, canvas.is_some()),
+                (
+                    Stage::Transfer,
+                    transfer.is_some() || self.window_transfer.is_some(),
+                ),
+            ];
+            let mask = stages.into_iter().fold(0u16, |mask, (stage, enabled)| {
+                mask | (u16::from(enabled) << stage as usize)
+            });
+            controller.submission(mask, true);
+        }
         self.window_commands = Some(Box::new(WindowJob {
             timing: timing::snapshot(),
             rounded,

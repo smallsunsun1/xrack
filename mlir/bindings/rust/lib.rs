@@ -1,7 +1,12 @@
-//! Experimental render graph. Native MLIR is linked only with --define=xrg_live=true.
+//! MLIR render plans. The offline library decodes the same compiler artifacts.
 pub mod graph;
 pub mod model;
 mod plans;
+/// Inlined decisions lowered from the render compiler's arithmetic IR.
+pub mod policy;
+#[doc(hidden)]
+#[cfg(xrg_live)]
+pub const PORTABLE_POLICY: &str = include_str!("policy.rs");
 #[cfg(xrg_live)]
 mod schedule_ops;
 #[cfg(xrg_live)]
@@ -103,6 +108,7 @@ impl Pipeline {
         }
     }
 
+    #[cfg(test)]
     fn fuse(self) -> bool {
         matches!(
             self,
@@ -110,19 +116,12 @@ impl Pipeline {
         )
     }
 
+    #[cfg(test)]
     fn cache(self) -> bool {
         matches!(
             self,
             Self::Albedo | Self::Fused | Self::FusedReverse | Self::FusedRepeat
         )
-    }
-
-    fn copies(self) -> bool {
-        !matches!(self, Self::Raw | Self::Merge)
-    }
-
-    fn merges(self) -> bool {
-        !matches!(self, Self::Raw | Self::Copy)
     }
 }
 
@@ -157,42 +156,6 @@ impl Shape {
 
     pub fn aot(self, pipeline: Pipeline) -> &'static [u8] {
         plans::TABLE[(pipeline as usize * 16 + self.mask as usize) * 12 + self.bounces as usize - 1]
-    }
-
-    // Independent, direct Rust implementation of the same optimizations.
-    pub fn rust(self, pipeline: Pipeline) -> Vec<Command> {
-        let mut plan = Vec::new();
-        for level in 0..4 {
-            if self.mask & (1 << level) == 0 {
-                continue;
-            }
-            if level != 0 {
-                plan.push(Command::Copy(level));
-            }
-            if pipeline.merges() {
-                plan.push(Command::Compute {
-                    level,
-                    first: 0,
-                    last: self.bounces + u32::from(!pipeline.fuse()),
-                    albedo: self.bounces > 1 && pipeline.cache(),
-                    finish: pipeline.fuse(),
-                });
-            } else {
-                for step in 0..=self.bounces + 1 {
-                    plan.push(Command::Compute {
-                        level,
-                        first: step,
-                        last: step,
-                        albedo: false,
-                        finish: false,
-                    });
-                }
-            }
-            if level != 0 && (!pipeline.copies() || self.mask >> (level + 1) == 0) {
-                plan.push(Command::Copy(0));
-            }
-        }
-        plan
     }
 
     // Decode once per Work cache miss. Fail closed on a stale table, an
@@ -274,13 +237,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_plan_matches_rust_including_sparse_and_empty_masks() {
+    fn all_offline_plans_cover_the_requested_levels_including_sparse_and_empty_masks() {
         assert_eq!(plans::TABLE.len(), 16 * 12 * Pipeline::ALL.len());
         for mask in 0..16 {
             for n in 1..=12 {
                 let shape = Shape::new(mask, n).unwrap();
                 for p in Pipeline::ALL {
-                    assert_eq!(shape.mlir(p).unwrap(), shape.rust(p), "{mask} {n} {p:?}");
+                    let commands = shape.mlir(p).unwrap();
+                    let actual = commands.iter().fold(0u8, |active, c| match c {
+                        Command::Compute { level, .. } => active | (1 << level),
+                        _ => active,
+                    });
+                    assert_eq!(actual, mask, "{mask} {n} {p:?}");
                 }
                 assert_eq!(shape.aot(Pipeline::Both), shape.aot(Pipeline::Reverse));
                 assert_eq!(shape.aot(Pipeline::Both), shape.aot(Pipeline::Repeat));

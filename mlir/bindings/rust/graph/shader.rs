@@ -50,7 +50,7 @@ pub fn compile(library: &str, aligned: bool, live: bool) -> Result<Program, Stri
     }
     #[cfg(not(xrg_live))]
     if live {
-        return Err("live MLIR requires --define=xrg_live=true".into());
+        return Err("live MLIR requires --config=render-mlir".into());
     }
     let mut module =
         naga::front::wgsl::parse_str(library).map_err(|e| e.emit_to_string(library))?;

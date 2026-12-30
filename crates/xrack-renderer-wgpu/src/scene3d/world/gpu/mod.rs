@@ -20,7 +20,7 @@ pub(crate) mod shadow;
 mod upload;
 mod view;
 mod visibility;
-#[cfg(xrg_experiment)]
+#[cfg(xrg_bindings)]
 pub(super) mod xrg;
 use WorldPass::*;
 use std::collections::BTreeMap;
@@ -280,7 +280,7 @@ pub(super) struct Resources {
     compact: Compute,
     parallel_bins: Option<visibility::Chain>,
     assemble: Option<Compute>,
-    #[cfg(xrg_experiment)]
+    #[cfg(xrg_bindings)]
     xrg_kernels: xrg::Kernels,
     inject: Compute,
     bounce: Compute,
@@ -419,7 +419,7 @@ impl Resources {
                 + occupancy_bytes * (1 + u64::from(catalog.light_group.is_some())),
         )?;
         let fixed = WorldReservation::calculate(b, catalog).buffer_bytes;
-        #[cfg(not(xrg_experiment))]
+        #[cfg(not(xrg_bindings))]
         let fixed = fixed - 3 * probes;
         // The immutable vertex stream is charged once per device after
         // packing. Visibility, poses, materials and history remain private.
@@ -716,15 +716,15 @@ impl Resources {
         }
         let lights = alloc("Point lights", light_bytes, input);
         let solids = alloc("GI blockers and emitters", 128 * 64, input);
-        #[cfg(not(xrg_experiment))]
+        #[cfg(not(xrg_bindings))]
         let [injection, ping, pong] = lease.scratch(d, probes)?;
-        #[cfg(xrg_experiment)]
+        #[cfg(xrg_bindings)]
         let injection = alloc("Probe injection", probes, storage);
-        #[cfg(xrg_experiment)]
+        #[cfg(xrg_bindings)]
         let [ping, pong] = xrg::scratch(d, b.volume.bounces, &injection)?;
-        #[cfg(not(xrg_experiment))]
+        #[cfg(not(xrg_bindings))]
         let history_usage = storage;
-        #[cfg(xrg_experiment)]
+        #[cfg(xrg_bindings)]
         let history_usage = if xrg::capture_path().is_some() {
             storage | Use::COPY_SRC
         } else {
@@ -954,7 +954,7 @@ impl Resources {
             "accumulate",
             &[&[(0, &uniforms), (3, &injection), (4, last), (6, &history)]],
         );
-        #[cfg(xrg_experiment)]
+        #[cfg(xrg_bindings)]
         let xrg_kernels = xrg::Kernels::new(
             d,
             b.volume.bounces,
@@ -1108,7 +1108,7 @@ impl Resources {
             compact,
             parallel_bins,
             assemble,
-            #[cfg(xrg_experiment)]
+            #[cfg(xrg_bindings)]
             xrg_kernels,
             inject,
             bounce,

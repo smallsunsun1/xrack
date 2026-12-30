@@ -1,10 +1,10 @@
 # Choosing XRG and XRS at runtime
 
-The live MLIR renderer can specialize [SSAO workgroups](DynamicWindows.md) and select a Bloom prefix. It compares a raster implementation, two compute dispatches and a fused workgroup-memory kernel. The controller can extend a two-level prefix to a longer legal chain. The regular renderer uses the Rust graph and the programs available in its build.
+XRG schedules passes and XRS generates equivalent kernels. The [runtime controller](../../crates/xrack-renderer-wgpu/src/scene3d/specialization/controller.rs) selects a legal candidate using the device budget and GPU timestamps. A Bloom prefix can use raster work, separate compute dispatches or a fused workgroup-memory kernel.
 
 ## Configuration
 
-Use `--config=render-mlir` for a live application or `--config=render-aot` for precompiled plans. Set any overrides before creating the renderer. The live `auto` policy learns forward, AO and Bloom decisions in memory even without a profile directory. A directory enables persistence. Missing entries can be measured on the current workload. Explicit stage overrides take precedence. Use `XRACK_RDG_ADAPTIVE=0` to disable managed comparisons.
+Bazel enables live MLIR on supported desktop targets by default. Use `--config=render-aot` to ship precompiled plans without the live compiler. See [application builds](ImageGraph.md#application-builds). Set overrides before creating the first renderer. Automatic forward, AO, Bloom and custom effect selection uses in-memory profiles. [MLIR cost policies](../lib/Dialect/XRG/Transforms/Policy.mlir) supply the static choices. A writable `XRACK_XRG_PROFILE_CACHE` directory enables persistence and `XRACK_RDG_ADAPTIVE=0` disables managed comparisons while keeping the static choices. The Bloom path controller suspends its drift probes during workgroup calibration so each sample represents one change.
 
 | Environment variables | Behavior |
 | --- | --- |
@@ -16,7 +16,7 @@ Use `--config=render-mlir` for a live application or `--config=render-aot` for p
 | `XRACK_XRG_EFFECTS=raster` or `tile` | Try recalculating the entire set of elements, or using collaborative computing for comparative measurement |
 | `XRACK_XRG_EFFECT_BUDGET` | Optional special effect texture temporary budget, in bytes |
 | `XRACK_XRG_EFFECTS=fuse` | Add [Cross-Shader Fusion](EffectFusion.md), eliminating the intermediate write-back for supported per-pixel effects |
-| `XRACK_XRG_EFFECTS=mlir` or `rust` | Enable [Image dependency and texture lifecycle planning](ImageGraph.md) for intra-frame color effects |
+| `XRACK_XRG_EFFECTS=mlir` | Apply [XRG image planning](ImageGraph.md) to eligible authored effects without requesting XRS fusion. |
 | `XRACK_XRG_AO=tune` | For SSAO softening, choose 8×8, 16×4, or 32×4 workgroups |
 | `XRACK_XRG_BLOOM=auto` | Only using static cost estimation, no additional queries are requested |
 | `XRACK_XRG_BLOOM=profile` | Using the same estimation as the initial value, adjust using the online GPU timestamp |
@@ -82,13 +82,13 @@ A viewport Hi-Z result can feed triangle visibility and directional shadow deman
 
 ## Standalone Bloom encoders
 
-For [selector](../bindings/rust/graph/adaptive.rs), each Bloom instance within each device can maintain up to 16 workloads. The most recently used entries are prioritized for retention. The keys include input dimensions, high-quality switches, first-level write-back, and channel-by extraction modes. Continuous parameters such as brightness are kept uniform, and no new shaders will be generated when they change. By default, these settings are only saved within the current process. After setting the cache directory, [Cross-process reuse](Workgroup.md#workgroup-search-and-cross-process-caching) can be used.
+Standalone encoders keep up to 16 workload identities per device in the [timing adapter](../../crates/xrack-renderer-wgpu/src/scene3d/specialization/timing.rs). It sends accepted GPU samples to the same [paired comparison](../../crates/xrack-renderer-wgpu/src/scene3d/specialization/race.rs) used by the frame controller and compute queues. Size, quality, first-level writeback and channel mode distinguish workloads. Continuous brightness remains a uniform.
 
-1. Each path is warm-up once, and then six permutations of three schemes are used to collect six rounds of paired samples. During actual rendering, only one scheme is executed at a time, and the current task is not redrawn in the same frame. The current scheme continues to be used during the wait for data period.
-2. The median time of the candidate solution must be more than 5% lower than that of the current solution, and it must win at least four out of six rounds to proceed to the review. Only then will these two solutions be compared. Four new samples will be used, with the AB and BA sequences alternating. The candidate solution must win at least three more rounds and maintain a median time advantage of more than 5% before a switch can occur. The initial evaluation may be affected by cache, frequency changes, or other tasks, so the initial sample will not be reused in the review.
-3. After entering a stable period, the current solution is checked every approximately 60 calls. If the performance is 25% slower than the benchmark for two consecutive times, a new comparison will be performed. Even if there is no significant slowdown, other solutions will be rechecked after approximately 600 calls.
+1. Warm the three candidates before collecting matched pairs. Only one candidate runs per invocation. A deferred pipeline consumes neither its warm-up nor a measured sample.
+2. Each challenger normally needs five of six wins and at least a 5% median improvement. Responsive comparisons can also select a gain above 2% if all six pairs agree. A standalone change needs an independent confirmation against the published winner.
+3. A stable path takes a periodic measurement every 16 eligible calls. Three sustained deviations cause a new trial. Measured confirmations can extend the hold for a stable workload.
 4. [Timer](../../crates/xrack-renderer-wgpu/src/frame/viewport_gpu_timing/profile.rs) is calculated from the first Pass to the last Pass. Adjacent Pases may overlap on the GPU, so each pair of start and end times needs to be verified separately. The CPU submission time is not compared. When viewport statistics are enabled, timestamps from the same batch are read. In other cases, up to three asynchronous readback slots are used. Sampling is skipped when the GPU is busy. The rendering code does not submit additional commands, nor does it wait for the GPU to complete.
-5. Late or eliminated sample numbers will be ignored. If a sample remains unprocessed after 120 polling attempts, the old buffer for that sample will be discarded. Samples with intervals of zero, failures, or durations exceeding one second will be treated as invalid samples. If an invalid sample persists for three consecutive times, sampling will be paused for 60 times.
+5. Reject late, missing, zero and excessively long timestamps. Repeated invalid samples trigger a bounded pause. A provisional winner never replaces the published choice after an invalid confirmation.
 
 [Device cache](../../crates/xrack-renderer-wgpu/src/scene3d/bloom/tiles/mod.rs) stores XRG dispatch, XRS program, Compute pipeline, and texture binding. When exploring a solution for the first time, it may still be necessary to drive the construction of the pipeline. Measure the CPU time spent on pipeline construction, and consider using a static solution when aiming for first-time rendering latency.
 
@@ -100,16 +100,16 @@ For [selector](../bindings/rust/graph/adaptive.rs), each Bloom instance within e
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
-bazel test --config=fast-ui --define=xrg_live=true --test_output=errors \
+bazel test --config=fast-ui --config=render-mlir --test_output=errors \
   --test_env=XRACK_XRG_BLOOM=profile --test_env=XRACK_XRG_MATERIAL=mlir \
   //mlir/xrg:plan_test //mlir/xrg:builder_types_test \
-  //crates/xrack-renderer-wgpu:xrg_renderer_test \
+  //crates/xrack-renderer-wgpu:texture_budget_test \
   //crates/xrack-renderer-wgpu:xrs_pixels_test
 
-bazel build --config=fast-ui --define=xrg_live=true \
-  //crates/xrack-renderer-wgpu:xrg_renderer_test //crates/xrack-renderer-wgpu:xrs_pixels_test
+bazel build --config=fast-ui --config=render-mlir \
+  //crates/xrack-renderer-wgpu:texture_budget_test //crates/xrack-renderer-wgpu:xrs_pixels_test
 bin="$(bazel info --config=fast-ui bazel-bin)/crates/xrack-renderer-wgpu"
-XRACK_XRG_TRACE=1 XRACK_XRG_PROFILE_BENCH=1 "$bin/xrg_renderer_test" \
+XRACK_XRG_TRACE=1 XRACK_XRG_PROFILE_BENCH=1 "$bin/texture_budget_test" \
   --nocapture --test-threads=1 adaptive_bloom
 "$bin/xrs_pixels_test" --nocapture material_fp32_matches_scene_library
 ```

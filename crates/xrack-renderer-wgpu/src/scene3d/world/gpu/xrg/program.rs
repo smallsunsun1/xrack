@@ -16,7 +16,7 @@ fn buffer(d: &Device, name: &str, bytes: u64) -> Buffer {
 pub(super) fn policy() -> Option<Policy> {
     static POLICY: OnceLock<Option<Policy>> = OnceLock::new();
     *POLICY.get_or_init(|| {
-        if crate::optimization::world_backend().is_some() {
+        if crate::optimization::world_live() {
             return Some(Policy::Temporal);
         }
         crate::optimization::setting("XRACK_XRG")
@@ -29,7 +29,7 @@ pub(in super::super) fn scratch(d: &Device, bounces: u32, seed: &Buffer) -> Resu
     let mut slots = 2;
     let mut bytes = seed.size();
     if let Some(policy) = policy() {
-        let layout = Layout::for_graph(bounces, bytes / 16, 1)?.for_policy(policy);
+        let layout = Layout::new(bounces, bytes / 16, 1)?.for_policy(policy);
         slots = layout.slots;
         bytes = layout.rgb_bytes;
     }
@@ -59,7 +59,7 @@ pub(super) struct Engine {
 
 impl Engine {
     pub fn new(d: &Device, policy: Policy, bounces: u32, b: Bindings<'_>) -> Result<Self> {
-        let layout = Layout::for_graph(
+        let layout = Layout::new(
             bounces,
             b.injection.size() / 16,
             (b.history.size() / b.injection.size()) as u8,
@@ -76,10 +76,10 @@ impl Engine {
             "\n",
             include_str!("../../radiance.wgsl")
         );
-        use xrg_plans::graph::{Backend, shader as probes};
+        use xrg_plans::graph::shader as probes;
         static MODULES: [OnceLock<std::result::Result<probes::Program, String>>; 4] =
             [const { OnceLock::new() }; 4];
-        let live = crate::optimization::world_backend() == Some(Backend::Mlir);
+        let live = crate::optimization::world_live();
         let aligned = policy == Policy::Aligned;
         let slot = usize::from(aligned) + 2 * usize::from(live);
         let program = MODULES[slot]

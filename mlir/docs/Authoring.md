@@ -1,6 +1,6 @@
 # Import WGSL, optimize MLIR and export shader source
 
-Humans or code assistants can directly submit WGSL. The default renderer retains the original handwritten paths. For real-time experimental rendering, Naga IR can be directly submitted. Offline tools can export the final module as an editable WGSL.
+Author shader functions in WGSL. On supported desktop builds, the live XRG and XRS compilers plan eligible graphs and lower their shaders to Naga. The offline tool can export portable WGSL and reusable effect packages.
 
 [Cross-Shader Fusion](EffectFusion.md) supports combining multiple independent handwritten `scene_effect` functions into a single entry point, and exporting the source code using `xrs-shader --kind effects`. `--engine compute` or `--engine raster` can be used to export independent calculation or entry points for [Integer neighborhood sampling](Neighborhood.md#export-and-rerun).
 
@@ -22,7 +22,7 @@ fn xrs_grade(color: vec4f) -> vec4f {
 }
 ```
 
-When building an experimental application that depends on `//crates/xrack-renderer-wgpu:xrg_renderer`, pass in `--define=xrg_live=true`. Configure the path before starting the application.
+Use the [default desktop build](ImageGraph.md#application-builds) and set any stage overrides before starting the application.
 
 ```sh
 export XRACK_XRG_POST=mlir
@@ -80,7 +80,7 @@ bazel test --config=fast-ui --config=xrs-wgsl --test_output=errors \
   --test_env=XRACK_XRG_POST=mlir --test_env=XRACK_XRG_MATERIAL=import \
   --test_env=XRACK_XRG_COMPILE=async --test_env=XRACK_XRG_BLOOM=tune \
   //mlir/xrg:plan_test //mlir/xrg:builder_types_test \
-  //crates/xrack-renderer-wgpu:xrg_renderer_test \
+  //crates/xrack-renderer-wgpu:texture_budget_test \
   //crates/xrack-renderer-wgpu:xrs_pixels_test \
   //crates/xrack-renderer-wgpu:xrs_shader_test \
   //crates/xrack-renderer-wgpu:xrs_gpu_test

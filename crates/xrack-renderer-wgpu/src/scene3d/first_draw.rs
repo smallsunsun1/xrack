@@ -1,39 +1,15 @@
 //! Speculative pipeline setup for the first opaque viewport. No scene nodes,
 //! render passes or GPU encoder borrows leave the UI thread.
+#[cfg(test)]
 use super::material::MaterialProgram;
+use super::pipeline::owned::OwnedProgram;
 use super::{ColorOutput, Deformation, MeshCache, MeshColorDraws, Pipelines, mesh_color_surface};
+#[cfg(test)]
 use std::sync::Arc;
 use xrack_assets::AssetPool;
-use xrack_runtime::{SceneScope, scene_effect::ShaderTextureKinds};
-
-// Material program references belong to the draw stack. Retain only their
-// immutable shader source, texture interface and device-local layout.
-#[derive(PartialEq)]
-struct OwnedProgram {
-    source: Arc<str>,
-    slots: usize,
-    kinds: ShaderTextureKinds,
-    layout: Option<wgpu::BindGroupLayout>,
-}
-
-impl OwnedProgram {
-    fn new(p: MaterialProgram<'_>) -> Self {
-        Self {
-            source: p.source.clone(),
-            slots: p.slots,
-            kinds: p.kinds,
-            layout: p.layout.cloned(),
-        }
-    }
-    fn program(&self) -> MaterialProgram<'_> {
-        MaterialProgram {
-            source: &self.source,
-            slots: self.slots,
-            kinds: self.kinds,
-            layout: self.layout.as_ref(),
-        }
-    }
-}
+use xrack_runtime::SceneScope;
+#[cfg(test)]
+use xrack_runtime::scene_effect::ShaderTextureKinds;
 
 fn warm_variant(reflections: bool, indirect: super::screen_lighting::IndirectLayout) -> u8 {
     if cfg!(target_os = "windows") {

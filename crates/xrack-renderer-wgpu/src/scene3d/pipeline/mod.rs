@@ -1,5 +1,14 @@
 use xrack_painter::renderer::programs::DevicePrograms as _;
 mod compact;
+#[cfg(any(
+    xrg_live,
+    target_os = "ios",
+    target_os = "windows",
+    all(test, not(target_arch = "wasm32"))
+))]
+pub(in crate::scene3d) mod owned;
+#[cfg(xrg_live)]
+mod trials;
 
 pub(super) use compact::CompactPipelineKey;
 
@@ -315,7 +324,7 @@ pub(super) fn uses_material_prepass(state: CapturePipelineState) -> bool {
     !state.wireframe && state.depth_compare.is_none() && state.depth_write.is_none()
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ColorPass {
     Opaque,
     Transmission,
@@ -430,7 +439,7 @@ pub(super) enum CompactProjection {
     FlatOrthographic,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct ColorOutput<'a> {
     pub attachment_blends: Option<&'a Arc<[CaptureAttachmentBlend]>>,
     pub hdr: bool,
@@ -573,6 +582,8 @@ pub(super) const INSTANCE_DATA_LAYOUT: Option<wgpu::VertexBufferLayout<'static>>
     });
 
 pub(super) struct Pipelines {
+    #[cfg(xrg_live)]
+    receiver_trials: trials::Trials,
     specialize_materials: bool,
     pub capture_augment: Option<Arc<str>>,
     pub capture_augment_color: bool,
@@ -1024,11 +1035,23 @@ fn material_cubemap_lod(index: u32, direction: vec3<f32>, lod: f32) -> vec4<f32>
     )
 }
 
-#[cfg(all(xrg_experiment, xrg_live))]
-fn use_material_ir() -> bool {
-    matches!(
-        std::env::var("XRACK_XRG_MATERIAL").as_deref(),
-        Ok("mlir" | "import")
+#[cfg(xrg_live)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u64)]
+enum MaterialLink {
+    Builtin = 1,
+    Import = 2,
+}
+
+#[cfg(xrg_live)]
+fn material_link() -> Option<MaterialLink> {
+    static LINK: std::sync::OnceLock<Option<MaterialLink>> = std::sync::OnceLock::new();
+    *LINK.get_or_init(
+        || match crate::optimization::setting("XRACK_XRG_MATERIAL").as_deref() {
+            Ok("mlir") => Some(MaterialLink::Builtin),
+            Ok("import") => Some(MaterialLink::Import),
+            _ => None,
+        },
     )
 }
 
@@ -1036,8 +1059,8 @@ fn use_material_ir() -> bool {
 // after all mesh variants are assembled. Leave the original source intact
 // on an unsupported signature, parse error or validation failure.
 fn link_mesh(source: wgpu::ShaderSource<'_>) -> wgpu::ShaderSource<'_> {
-    #[cfg(all(xrg_experiment, xrg_live))]
-    if use_material_ir()
+    #[cfg(xrg_live)]
+    if let Some(link) = material_link()
         && let wgpu::ShaderSource::Wgsl(text) = &source
     {
         use xrg_plans::graph::naga_ir;
@@ -1046,7 +1069,7 @@ fn link_mesh(source: wgpu::ShaderSource<'_>) -> wgpu::ShaderSource<'_> {
         let linked = wgpu::naga::front::wgsl::parse_str(text)
             .map_err(|error| error.emit_to_string(text))
             .and_then(|m| {
-                if std::env::var("XRACK_XRG_MATERIAL").as_deref() == Ok("import") {
+                if link == MaterialLink::Import {
                     let mut names = vec!["fresnel_edge", "ggx_scale"];
                     if m.functions
                         .iter()
@@ -1070,18 +1093,42 @@ fn link_mesh(source: wgpu::ShaderSource<'_>) -> wgpu::ShaderSource<'_> {
     source
 }
 
-#[cfg(all(test, xrg_experiment, xrg_live))]
+#[cfg(all(test, xrg_live))]
 #[test]
 fn naga_mesh_links_both_real_shader_variants() -> Result<(), Box<dyn std::error::Error>> {
-    if !use_material_ir() {
+    if material_link().is_none() {
         return Ok(());
     }
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
     let (device, _queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
-    let _standard = standard_mesh_shader(&device);
-    let _compact = compact_mesh_shader(&device);
+    let cache = crate::compilation::cache(&device);
+    let standard = standard_mesh_shader(&device);
+    let compact = compact_mesh_shader(&device);
+    let receiver = super::render_world::Receiver {
+        taps: 16,
+        global: true,
+        single: true,
+    };
+    let module = receiver_shader(&device, receiver);
+    if cache.active() {
+        assert_eq!(standard, standard_mesh_shader(&device));
+        assert_eq!(compact, compact_mesh_shader(&device));
+        assert_eq!(module, receiver_shader(&device, receiver));
+        assert_ne!(
+            module,
+            receiver_shader(
+                &device,
+                super::render_world::Receiver {
+                    taps: 8,
+                    ..receiver
+                }
+            )
+        );
+        assert_ne!(standard, compact);
+        assert_ne!(standard, module);
+    }
     let original = "fn other() {}";
     assert!(matches!(
         link_mesh(wgpu::ShaderSource::Wgsl(original.into())),
@@ -1247,8 +1294,8 @@ fn receiver_reuses_the_real_shadow_helper() -> Result<(), String> {
 
 fn mesh_input(source: wgpu::ShaderSource<'_>) -> wgpu::ShaderSource<'_> {
     let linked = link_mesh(source);
-    #[cfg(all(test, xrg_experiment, xrg_live))]
-    if use_material_ir() {
+    #[cfg(all(test, xrg_live))]
+    if material_link().is_some() {
         assert!(
             matches!(linked, wgpu::ShaderSource::Naga(_)),
             "unexpected material fallback"
@@ -1422,10 +1469,6 @@ pub(super) fn receiver_shader(
 ) -> wgpu::ShaderModule {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        #[cfg(all(xrg_experiment, xrg_live))]
-        if use_material_ir() {
-            return build_receiver(device, receiver);
-        }
         let fixed = std::env::var_os("XRACK_SINGLE_PROJECTOR").is_none_or(|v| v != "0");
         let key = u64::from(receiver.taps)
             | (u64::from(receiver.global) << 8)
@@ -1433,9 +1476,11 @@ pub(super) fn receiver_shader(
             | (u64::from(fixed) << 10)
             | (u64::from(std::env::var_os("XRACK_LIGHT_TAIL").is_none_or(|v| v != "0")) << 11)
             | (u64::from(std::env::var_os("XRACK_LIGHT_PAIR").is_none_or(|v| v != "0")) << 12);
+        #[cfg(xrg_live)]
+        let key = key | (material_link().map_or(0, |link| link as u64) << 13);
         xrack_painter::renderer::programs::ProgramCache::builtin_shader(
             device,
-            "xrack.single-projector.v6",
+            "xrack.single-projector.v7",
             key,
             || build_receiver(device, receiver),
         )
@@ -1511,8 +1556,20 @@ fn build_receiver_for(
     })
 }
 
+// Naga modules have no WGSL cache key. Only fixed, engine-owned recipes
+// may share these modules. Custom materials retain their full source identity.
 pub(super) fn standard_mesh_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
-    planar_mesh_shader(device, &MaterialHooks::default().prepare(""))
+    let build = || planar_mesh_shader(device, &MaterialHooks::default().prepare(""));
+    #[cfg(xrg_live)]
+    if let Some(link) = material_link() {
+        return xrack_painter::renderer::programs::ProgramCache::builtin_shader(
+            device,
+            "xrack.mesh.xrs.v1",
+            link as u64,
+            build,
+        );
+    }
+    build()
 }
 
 fn texture_tables(device: &wgpu::Device) -> bool {
@@ -1523,6 +1580,20 @@ fn texture_tables(device: &wgpu::Device) -> bool {
 }
 
 fn compact_mesh_shader(device: &wgpu::Device) -> wgpu::ShaderModule {
+    #[cfg(xrg_live)]
+    if let Some(link) = material_link() {
+        // Descriptor indexing and slot limits are invariant for this device.
+        return xrack_painter::renderer::programs::ProgramCache::builtin_shader(
+            device,
+            "xrack.compact-mesh.xrs.v1",
+            link as u64,
+            || build_compact(device),
+        );
+    }
+    build_compact(device)
+}
+
+fn build_compact(device: &wgpu::Device) -> wgpu::ShaderModule {
     // Only add texture array declarations on supported devices. The other
     // compact variants still build without descriptor indexing.
     let source = concat!(
@@ -1860,6 +1931,8 @@ impl Pipelines {
         let panorama = environment_layout(wgpu::TextureViewDimension::D2);
         let deformations = DeformationLayouts::new(device);
         Self {
+            #[cfg(xrg_live)]
+            receiver_trials: Default::default(),
             specialize_materials: std::env::var_os("XRACK_GENERIC_SCENE_SHADERS")
                 .is_none_or(|value| value != "1"),
             globals,
@@ -2087,6 +2160,16 @@ impl Pipelines {
         custom: Option<MaterialProgram<'_>>,
     ) -> (&wgpu::RenderPipeline, bool, bool) {
         output.raster = output.raster.for_topology(surface.topology);
+        #[cfg(xrg_live)]
+        if self.receiver_trials.active()
+            && self.capture_augment.is_none()
+            && self.capture_shader_constants.is_empty()
+            && let Some(index) = self
+                .receiver_trials
+                .visit(surface, output, deformation, custom)
+        {
+            return self.receiver_trials.ready(index);
+        }
         if self.specialize_materials
             && custom.is_none()
             && let Some(key) = CompactPipelineKey::new(surface, output, deformation)
@@ -2282,10 +2365,24 @@ impl Pipelines {
             }
         };
         let material_layout = custom.and_then(|program| program.layout);
+        #[cfg(xrg_live)]
+        let tracked = self.receiver_trials.active();
         let create = |custom: Option<&wgpu::ShaderModule>,
                       augmented: bool,
                       material_constants: &ShaderValues,
                       augment_constants: &ShaderValues| {
+            #[cfg(xrg_live)]
+            if std::env::var_os("XRACK_XRG_TRACE").is_some() {
+                eprintln!(
+                    "xrg-mesh-build,taps={},tracked={tracked},material={},augmented={augmented},constants={},geometry={},blends={},linked={linked},mode={mode},index={index},xrs_worker={}",
+                    output.receiver.taps,
+                    custom.is_some(),
+                    !self.capture_shader_constants.is_empty(),
+                    output.capture_geometry.is_some(),
+                    output.attachment_blends.is_some(),
+                    std::thread::current().name() == Some("xrack-xrs-compile")
+                );
+            }
             let custom_fragment =
                 custom.filter(|_| augmented || hooks.uses_fragment(writes_material_data));
             let layout = (surface.reflection_map
@@ -2953,7 +3050,8 @@ impl Pipelines {
     }
 
     pub(super) fn cached_draw_pipelines(&self) -> usize {
-        self.variants
+        let programs = self
+            .variants
             .iter()
             .flatten()
             .chain(self.weighted.iter().flatten())
@@ -2967,9 +3065,10 @@ impl Pipelines {
                     .programs
                     .iter()
                     .flat_map(|program| program.pipelines.values()),
-            )
-            .collect::<std::collections::HashSet<_>>()
-            .len()
+            );
+        #[cfg(xrg_live)]
+        let programs = programs.chain(self.receiver_trials.pipelines());
+        programs.collect::<std::collections::HashSet<_>>().len()
     }
 
     pub(super) fn skybox(

@@ -1,9 +1,10 @@
-//! One Rust description and two schedulers. A node ID names a resource
+//! XRG declarations and checked MLIR schedules. A node ID names a resource
 //! version / completion token; imported resources have no producer this frame.
-use crate::{Command, Shape};
-use std::{collections::BTreeMap, time::Instant};
+use crate::Command;
+use std::collections::BTreeMap;
+#[cfg(xrg_live)]
+use {crate::Shape, std::time::Instant};
 
-pub mod adaptive;
 pub mod bloom;
 pub mod cost;
 pub mod images;
@@ -13,36 +14,18 @@ pub mod naga_ir;
 #[cfg(xrg_live)]
 mod native;
 pub mod pixels;
+#[cfg(xrg_live)]
+pub mod rows;
 pub mod shader;
 pub mod tiles;
+#[cfg(any(test, xrg_live))]
+mod verify;
 pub mod view;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Backend {
-    Rust,
-    Mlir,
-}
-
-impl Backend {
-    pub const fn available(self) -> bool {
-        matches!(self, Self::Rust) || cfg!(xrg_live)
-    }
-
-    pub fn selected() -> Option<Self> {
-        static LIVE: std::sync::OnceLock<Option<Backend>> = std::sync::OnceLock::new();
-        *LIVE.get_or_init(|| {
-            std::env::var("XRACK_XRG")
-                .ok()
-                .and_then(|name| Self::parse(&name))
-        })
-    }
-    pub fn parse(name: &str) -> Option<Self> {
-        match name {
-            "live-rust" => Some(Self::Rust),
-            "live-mlir" => Some(Self::Mlir),
-            _ => None,
-        }
-    }
+/// Dynamic optimization requires an MLIR-capable target. Offline targets
+/// consume the compiler's exported artifacts without linking its libraries.
+pub const fn live_available() -> bool {
+    cfg!(xrg_live)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -205,109 +188,27 @@ impl RenderGraph {
         self.nodes.len()
     }
 
-    pub fn compile(&self, backend: Backend, dump: bool) -> Result<(ExecutionPlan, Timing), String> {
-        let start = Instant::now();
+    #[cfg(xrg_live)]
+    pub fn compile(&self, dump: bool) -> Result<(ExecutionPlan, Timing), String> {
         if self.outputs.is_empty() {
             return Err("render graph has no outputs".into());
         }
+        let start = Instant::now();
         let mut timing = Timing::default();
-        let plan = match backend {
-            Backend::Rust => {
-                let plan = self.rust_compile()?;
-                timing.optimize_ns = start.elapsed().as_nanos() as u64;
-                plan
-            }
-            #[cfg(xrg_live)]
-            Backend::Mlir => native::compile(self, dump, &mut timing)?,
-            #[cfg(not(xrg_live))]
-            Backend::Mlir => {
-                let _ = dump;
-                return Err("live MLIR requires --define=xrg_live=true".into());
-            }
-        };
+        let plan = native::compile(self, dump, &mut timing)?;
         timing.total_ns = start.elapsed().as_nanos() as u64;
         Ok((plan, timing))
     }
 
-    fn rust_compile(&self) -> Result<ExecutionPlan, String> {
-        let mut seen = vec![false; self.nodes.len()];
-        let mut stack = Vec::new();
-        let mut order = Vec::new();
-        let mut critical = Vec::<u64>::new();
-        if self.nodes.iter().any(|n| n.weight != 0) {
-            for n in &self.nodes {
-                let dep = n
-                    .inputs
-                    .iter()
-                    .map(|id| critical[id.index()])
-                    .max()
-                    .unwrap_or(0);
-                critical.push(dep.saturating_add(u64::from(n.weight)));
-            }
-        }
-        for &output in &self.outputs {
-            stack.push((output, false));
-            while let Some((id, done)) = stack.pop() {
-                if done {
-                    order.push(id);
-                    continue;
-                }
-                if std::mem::replace(&mut seen[id.index()], true) {
-                    continue;
-                }
-                stack.push((id, true));
-                let inputs = &self.nodes[id.index()].inputs;
-                if !critical.is_empty() && inputs.len() > 1 {
-                    let mut sorted = inputs.clone();
-                    sorted.sort_by_key(|i| std::cmp::Reverse(critical[i.index()]));
-                    stack.extend(sorted.into_iter().rev().map(|i| (i, false)));
-                } else {
-                    stack.extend(inputs.iter().rev().map(|&i| (i, false)));
-                }
-            }
-        }
-        order.sort_by_key(|&id| self.nodes[id.index()].op == Op::Raster);
-        let mut commands = Vec::new();
-        let mut slots = Vec::new();
-        if let Some(shape) = self.region(&order)? {
-            for id in &order {
-                if let Op::Grid(level) = self.nodes[id.index()].op {
-                    if level != 0 {
-                        commands.push(Command::Copy(level));
-                    }
-                    commands.push(Command::Compute {
-                        level,
-                        first: 0,
-                        last: shape.bounces,
-                        albedo: shape.bounces > 1,
-                        finish: true,
-                    });
-                }
-            }
-            if shape.mask > 1 {
-                commands.push(Command::Copy(0));
-            }
-            slots.extend((0..shape.bounces - 1).map(|i| (i % 2) as usize));
-        }
-        Ok(ExecutionPlan {
-            filters: self.filter_runs(&order),
-            receiver_taps: self.receiver_taps(&order),
-            single_shadow: self.single_shadow(&order),
-            order,
-            commands,
-            slots,
-        })
+    #[cfg(not(xrg_live))]
+    pub fn compile(&self, _dump: bool) -> Result<(ExecutionPlan, Timing), String> {
+        Err("dynamic XRG plans require a live compiler".into())
     }
 
-    // Rust reference and independent check on the native execution boundary.
     /// Compile the actual dependency chain for a packed Hi-Z pyramid.
     /// All levels escape into visibility testing. Neither the scheduler
     /// nor the lowering may delete the interior results.
-    pub fn depth_reductions(
-        backend: Backend,
-        levels: usize,
-        dump: bool,
-    ) -> Result<(Vec<usize>, Timing), String> {
+    pub fn depth_reductions(levels: usize, dump: bool) -> Result<(Vec<usize>, Timing), String> {
         if !(1..=32).contains(&levels) {
             return Err("invalid depth level count".into());
         }
@@ -319,7 +220,7 @@ impl RenderGraph {
             graph.output(id)?;
             ids.push(id);
         }
-        let (plan, timing) = graph.compile(backend, dump)?;
+        let (plan, timing) = graph.compile(dump)?;
         if plan.order != ids {
             return Err("incompatible depth order".into());
         }
@@ -340,51 +241,7 @@ impl RenderGraph {
         Ok((stages, timing))
     }
 
-    fn filter_runs(&self, order: &[Id]) -> Vec<FilterRun> {
-        if !order
-            .iter()
-            .any(|id| matches!(self.nodes[id.index()].op, Op::Filter | Op::DepthInterval))
-        {
-            return vec![];
-        }
-        let mut users = vec![0usize; self.nodes.len()];
-        for id in order
-            .iter()
-            .flat_map(|id| &self.nodes[id.index()].inputs)
-            .chain(&self.outputs)
-        {
-            users[id.index()] += 1;
-        }
-        let mut candidates = Vec::new();
-        for (start, &head) in order.iter().enumerate() {
-            let op = self.nodes[head.index()].op;
-            let limit = match op {
-                Op::DepthInterval => 4,
-                Op::Filter => 7,
-                _ => continue,
-            };
-            let mut depth = 1;
-            for edge in order[start..].windows(2).take(limit - 1) {
-                let next = &self.nodes[edge[1].index()];
-                if next.op != op
-                    || next.inputs != [edge[0]]
-                    || (op == Op::Filter && depth > 1 && users[edge[0].index()] != 1)
-                {
-                    break;
-                }
-                depth += 1;
-            }
-            if depth > 1 {
-                candidates.push(FilterRun {
-                    start,
-                    depth,
-                    keep_first: users[head.index()] > 1,
-                });
-            }
-        }
-        candidates
-    }
-
+    #[cfg(xrg_live)]
     // A single contiguous lighting region can share one pair of scratch slots.
     // Reject unfamiliar shapes rather than skipping intervening graph nodes.
     fn region(&self, order: &[Id]) -> Result<Option<Shape>, String> {
@@ -437,29 +294,25 @@ impl RenderGraph {
 /// For callers with dynamic topology. The renderer already has its own
 /// cheaper per-device Work cache and invokes compile only on a miss.
 #[derive(Default)]
-pub struct Cache(BTreeMap<Backend, BTreeMap<RenderGraph, ExecutionPlan>>);
+pub struct Cache(BTreeMap<RenderGraph, ExecutionPlan>);
 impl Cache {
-    pub fn find(&self, graph: &RenderGraph, backend: Backend) -> Option<&ExecutionPlan> {
-        self.0.get(&backend)?.get(graph)
+    pub fn find(&self, graph: &RenderGraph) -> Option<&ExecutionPlan> {
+        self.0.get(graph)
     }
     pub fn clear(&mut self) {
         self.0.clear();
     }
-    pub fn get(
-        &mut self,
-        graph: RenderGraph,
-        backend: Backend,
-    ) -> Result<(&ExecutionPlan, bool), String> {
+    pub fn get(&mut self, graph: RenderGraph) -> Result<(&ExecutionPlan, bool), String> {
         use std::collections::btree_map::Entry;
-        match self.0.entry(backend).or_default().entry(graph) {
+        match self.0.entry(graph) {
             Entry::Occupied(entry) => Ok((entry.into_mut(), true)),
             Entry::Vacant(entry) => {
-                let plan = entry.key().compile(backend, false)?.0;
+                let plan = entry.key().compile(false)?.0;
                 Ok((entry.insert(plan), false))
             }
         }
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, xrg_live))]
 mod tests;

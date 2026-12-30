@@ -72,6 +72,35 @@ pub struct Stages<T> {
 }
 
 impl View {
+    /// The suffix after Forward has no independent producers. All decisions
+    /// before Forward depend on these declarations and the AO cost.
+    pub fn schedule_key(self, overlap: bool) -> (usize, u32) {
+        let bits = [
+            self.geometry,
+            self.world,
+            self.shadow,
+            self.depth,
+            self.evaluate,
+            self.soften,
+            self.clustered(),
+        ];
+        let mask = bits
+            .into_iter()
+            .enumerate()
+            .fold(0, |m, (i, yes)| m | (usize::from(yes) << i));
+        (mask, self.ao_cost(overlap) - 1)
+    }
+    fn ao_cost(self, overlap: bool) -> u32 {
+        if overlap {
+            self.samples.clamp(2, 32)
+        } else {
+            1
+        }
+    }
+    fn clustered(self) -> bool {
+        self.lights > 16
+    }
+
     /// Emit producers before consumers. Edge order breaks equal-cost ties.
     /// Weights guide independent work and never remove a dependency.
     pub fn describe<T: Copy>(
@@ -88,11 +117,7 @@ impl View {
         let evaluate = self
             .evaluate
             .then(|| {
-                let cost = if overlap {
-                    self.samples.clamp(2, 32)
-                } else {
-                    1
-                };
+                let cost = self.ao_cost(overlap);
                 add(Evaluate, depth.as_slice(), cost)
             })
             .transpose()?;
@@ -101,7 +126,8 @@ impl View {
             .then(|| add(Soften, evaluate.as_slice(), 1))
             .transpose()?;
         let ao = soften.or(evaluate);
-        let clusters = (self.lights > 16)
+        let clusters = self
+            .clustered()
             .then(|| add(Clusters, &[], 0))
             .transpose()?;
         let world = self.world.then(|| add(World, &[], 0)).transpose()?;

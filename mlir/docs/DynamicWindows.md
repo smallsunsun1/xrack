@@ -1,10 +1,10 @@
 # Choosing SSAO workgroups as the workload changes
 
-The same [SSAO Shader](../../crates/xrack-renderer-wgpu/src/scene3d/occlusion.wgsl) will end prematurely in the blank area. Even if the resolution, filter radius, and render graph remain unchanged, the distribution of effective pixels may still change the shape of the workgroup that renders the fastest. The experimental renderer can directly measure the GPU time and adjust the selection accordingly.
+The same [SSAO Shader](../../crates/xrack-renderer-wgpu/src/scene3d/occlusion.wgsl) will end prematurely in the blank area. Even if the resolution, filter radius, and render graph remain unchanged, the distribution of effective pixels may still change the shape of the workgroup that renders the fastest. The desktop renderer can measure GPU time and adjust the selection accordingly.
 
 ## Enable the experiment
 
-Use `--define=xrg_live=true` to construct a target that depends on `//crates/xrack-renderer-wgpu:xrg_renderer`. This can be set before execution
+Desktop Bazel builds enable live MLIR by default. To isolate this stage, set its policy before starting the application.
 
 ```sh
 export XRACK_XRG_AO=tune
@@ -31,9 +31,9 @@ For [Tuning logic](../../crates/xrack-renderer-wgpu/src/scene3d/occlusion/window
 
 ## When to switch variants
 
-- [selector](../bindings/rust/graph/adaptive.rs) saves up to 16 groups of records based on the actual AO buffer size and radius. Each real softening process executes only one scheme. The reuse viewport statistics timestamp is used, and an independent asynchronous readback slot is used when statistics are not enabled.
-- Each of the three candidates undergoes a warm-up. There are six rounds of balance rotation. If the median time taken by a candidate is more than 5% lower than the current solution, and it wins at least four rounds, then four new pairs of samples will be tested again. Only if it wins at least three pairs and still has a time advantage of more than 5%, will a switch be considered. If the advantage is between 2% and 5%, then both the initial six rounds and the re-examination of four pairs must result in a win. The advantage in the re-examination must still exceed 2%.
-- After stabilization, a random check is performed every 12 sampling calls. If the time taken changes by more than 25% in two consecutive directions, a re-comparison is required. Even faster times may trigger retesting, as the increase in blank areas may affect the relative performance of different workgroups. Even after stabilization, a recalibration is still necessary after approximately 240 sampling calls. Bloom follows the original 60/600 ratio and 5% threshold.
+- The [timing adapter](../../crates/xrack-renderer-wgpu/src/scene3d/specialization/timing.rs) retains up to 16 identities including AO extent and radius. The viewport timing provider or an independent GPU readback supplies a single sample for each selected dispatch.
+- [Paired comparison](AdaptiveRendering.md#standalone-bloom-encoders) uses the same decision rules as other GPU families. A pending pipeline can defer its turn. The challenger needs independent verification before a switch.
+- Drift probes and bounded retests allow a different workgroup after scene coverage changes.
 - [Shared cache](../../crates/xrack-renderer-wgpu/src/scene3d/xrs_profile.rs) is categorized by device, driver, backend, limitations, version, source code, optimization strategies, and candidate sizes. AO and Bloom use different files. Only the workgroup and time-based baselines are restored upon hit. The comparison is repeated after approximately 24 sampled calls. The cache does not include GPU executable files. Asynchronous reading and writing do not block the rendering process. If there is a read failure, timeout, verification failure, or invalid candidate, the calibration is rechecked. Concurrent writes are based on the last atomic replacement.
 
 ## Measurements on Apple M1 Max
@@ -59,18 +59,18 @@ export CARGO_BAZEL_ISOLATED=false
 bazel test --config=fast-ui --config=xrs-wgsl --test_output=errors \
   --test_env=XRACK_XRG_AO=tune --test_env=XRACK_XRG_COMPILE=async \
   //mlir/xrg:plan_test //crates/xrack-renderer-wgpu:xrs_pixels_test \
-  //crates/xrack-renderer-wgpu:xrg_renderer_test
+  //crates/xrack-renderer-wgpu:texture_budget_test
 bin="$(bazel info --config=fast-ui --config=xrs-wgsl bazel-bin)/crates/xrack-renderer-wgpu"
 out="$(mktemp -d)"
 "$bin/xrs_pixels_test" --nocapture workgroup_variants_keep_output
 "$bin/xrs_pixels_test" --ignored --nocapture benchmark_groups > "$out/groups.log"
 for n in 0 1 2 3 4 5 6 7 8 9; do
-  XRACK_AO_ROUND="$n" "$bin/xrg_renderer_test" --ignored --nocapture \
+  XRACK_AO_ROUND="$n" "$bin/texture_budget_test" --ignored --nocapture \
     benchmark_dynamic_windows > "$out/sequence-$n.log"
 done
 for phase in write read; do
   XRACK_TEST_AO_DIR="$out/cache" XRACK_TEST_AO_PHASE="$phase" \
-    "$bin/xrg_renderer_test" --nocapture tune_real_windows_and_restore
+    "$bin/texture_budget_test" --nocapture tune_real_windows_and_restore
 done
 ```
 

@@ -1,6 +1,6 @@
 //! Dependencies for the forward view. A clean cached image is an import,
 //! never a new write. The executor accepts only contiguous AO subgraphs.
-use super::{Backend, Op, RenderGraph, Timing, cost::Device};
+use super::{Op, RenderGraph, Timing, cost::Device};
 use xrack_core::forward_view::{Pass, View as ForwardView};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -30,65 +30,6 @@ pub(super) enum Role {
     Clusters(u8),
     Forward,
 }
-impl RenderGraph {
-    pub(super) fn single_shadow(&self, order: &[super::Id]) -> bool {
-        if self.receiver_taps(order) == 0 {
-            return false;
-        }
-        let Some(receiver) = order
-            .iter()
-            .map(|id| &self.nodes[id.index()])
-            .find(|n| n.role == Role::Forward)
-        else {
-            return false;
-        };
-        let mut single = false;
-        for input in &receiver.inputs {
-            match self.nodes[input.index()].role {
-                Role::Atlas(_, one) => single = one,
-                Role::Clusters(_) => {}
-                _ => continue,
-            }
-            if self.outputs.contains(input)
-                || order
-                    .iter()
-                    .filter(|id| self.nodes[id.index()].inputs.contains(input))
-                    .count()
-                    != 1
-            {
-                return false;
-            }
-        }
-        single
-    }
-    pub(super) fn receiver_taps(&self, order: &[super::Id]) -> u8 {
-        let mut receivers = order
-            .iter()
-            .map(|id| &self.nodes[id.index()])
-            .filter(|n| n.role == Role::Forward);
-        let Some(receiver) = receivers.next() else {
-            return 0;
-        };
-        if receivers.next().is_some() {
-            return 0;
-        }
-        let mut atlas = None;
-        let mut clusters = None;
-        for dep in &receiver.inputs {
-            match self.nodes[dep.index()].role {
-                Role::Atlas(n, single) if atlas.is_none() => atlas = Some((n, single)),
-                Role::Clusters(n) if clusters.is_none() => clusters = Some(n),
-                Role::Other => {}
-                _ => return 0,
-            }
-        }
-        match (atlas, clusters) {
-            (Some((n @ (4 | 8 | 16), _)), Some(17..=32)) => n,
-            (Some((n @ (4 | 8 | 16), true)), Some(33..=128)) => n,
-            _ => 0,
-        }
-    }
-}
 /// A measured alternative limits scheduling freedom, never resources or dependencies.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ForwardChoice {
@@ -98,22 +39,16 @@ pub enum ForwardChoice {
     Joint,
 }
 impl View {
-    pub fn compile(
-        self,
-        device: Device,
-        backend: Backend,
-        dump: bool,
-    ) -> Result<(Plan, Timing), String> {
-        self.compile_choice(device, backend, dump, ForwardChoice::Joint)
+    pub fn compile(self, device: Device, dump: bool) -> Result<(Plan, Timing), String> {
+        self.compile_choice(device, dump, ForwardChoice::Joint)
     }
     pub fn compile_choice(
         self,
         device: Device,
-        backend: Backend,
         dump: bool,
         choice: ForwardChoice,
     ) -> Result<(Plan, Timing), String> {
-        self.compile_geometry(device, backend, dump, choice, false)
+        self.compile_geometry(device, dump, choice, false)
             .map(|(p, t, _)| (p, t))
     }
 
@@ -123,7 +58,6 @@ impl View {
     pub fn compile_geometry(
         self,
         device: Device,
-        backend: Backend,
         dump: bool,
         choice: ForwardChoice,
         geometry: bool,
@@ -142,7 +76,7 @@ impl View {
             pcf: self.pcf,
             single_shadow: self.single_shadow,
         };
-        compile_forward(view, device, backend, dump, choice)
+        compile_forward(view, device, dump, choice)
     }
 }
 
@@ -151,7 +85,6 @@ impl View {
 pub fn compile_forward(
     view: ForwardView,
     device: Device,
-    backend: Backend,
     dump: bool,
     choice: ForwardChoice,
 ) -> Result<(Plan, Timing, bool), String> {
@@ -194,7 +127,7 @@ pub fn compile_forward(
     }
     graph.nodes[stages.forward.index()].role = Role::Forward;
     graph.output(stages.output)?;
-    let (schedule, timing) = graph.compile(backend, dump)?;
+    let (schedule, timing) = graph.compile(dump)?;
     let (ao_first, geometry_first) = stages.execution_order(&schedule.order)?;
     let receiver_taps = if device.supports_overlap() {
         schedule.receiver_taps
@@ -218,7 +151,6 @@ pub fn visibility_order(
     short: bool,
     long: bool,
     long_first: bool,
-    backend: Backend,
     dump: bool,
 ) -> Result<([Option<usize>; 2], Timing), String> {
     if !short && !long {
@@ -239,7 +171,7 @@ pub fn visibility_order(
     let deps = groups.iter().map(|&(id, _)| id).collect::<Vec<_>>();
     let tail = graph.add("instances.draw_indirect", Op::Raster, &deps)?;
     graph.output(tail)?;
-    let (plan, timing) = graph.compile(backend, dump)?;
+    let (plan, timing) = graph.compile(dump)?;
     if plan.order.last() != Some(&tail) || plan.order.len() != groups.len() + 1 {
         return Err("incomplete visibility schedule".into());
     }
@@ -254,7 +186,7 @@ pub fn visibility_order(
     Ok((dispatches, timing))
 }
 
-#[cfg(test)]
+#[cfg(all(test, xrg_live))]
 mod tests {
     #[test]
     fn render_feature_indirect_stays_between_forward_and_display() -> Result<(), String> {
@@ -283,12 +215,9 @@ mod tests {
                     single_shadow: true,
                     ..Default::default()
                 };
-                for backend in [Backend::Rust, Backend::Mlir]
-                    .into_iter()
-                    .filter(|b| b.available())
                 {
                     let (plan, _, early) =
-                        compile_forward(view, device, backend, false, ForwardChoice::Joint)?;
+                        compile_forward(view, device, false, ForwardChoice::Joint)?;
                     assert_eq!(plan.tasks, 5 + extra + usize::from(resolve));
                     assert!(plan.ao_first && plan.single_shadow && !early);
                     assert_eq!(plan.receiver_taps, 8);
@@ -316,11 +245,8 @@ mod tests {
             if exported {
                 graph.output(atlas)?;
             }
-            for backend in [Backend::Rust, Backend::Mlir]
-                .into_iter()
-                .filter(|b| b.available())
             {
-                let (plan, _) = graph.compile(backend, false)?;
+                let (plan, _) = graph.compile(false)?;
                 assert_eq!(plan.receiver_taps, 16);
                 assert_eq!(plan.single_shadow, !shared && !exported);
             }
@@ -336,17 +262,14 @@ mod tests {
             (true, true, true, [Some(1), Some(0)]),
             (true, true, false, [Some(0), Some(1)]),
         ] {
-            for backend in [Backend::Rust, Backend::Mlir]
-                .into_iter()
-                .filter(|b| b.available())
             {
                 assert_eq!(
-                    visibility_order(short, long, prioritize_long, backend, false)?.0,
+                    visibility_order(short, long, prioritize_long, false)?.0,
                     expected
                 );
             }
         }
-        assert!(visibility_order(false, false, false, Backend::Rust, false).is_err());
+        assert!(visibility_order(false, false, false, false).is_err());
         Ok(())
     }
     use super::super::cost::Memory;
@@ -373,14 +296,12 @@ mod tests {
                     single_shadow: true,
                     resolve: true,
                 };
-                let (plan, _) = view.compile(device, Backend::Rust, false)?;
+                let (plan, t) = view.compile(device, true)?;
                 let supported = (17..=128).contains(&lights) && matches!(pcf, 4 | 8 | 16);
                 assert_eq!(plan.receiver_taps, if supported { pcf } else { 0 });
                 assert_eq!(plan.single_shadow, supported);
                 #[cfg(xrg_live)]
                 {
-                    let (native, t) = view.compile(device, Backend::Mlir, true)?;
-                    assert_eq!(plan, native);
                     assert_eq!(t.dump.contains("xrg.receiver_taps"), supported);
                     assert_eq!(t.dump.contains("xrg.single_shadow"), supported);
                 }
@@ -416,51 +337,24 @@ mod tests {
                 shadow: false,
                 ..view
             };
-            let (simple_plan, _, early) = simple.compile_geometry(
-                device,
-                Backend::Rust,
-                false,
-                ForwardChoice::Joint,
-                true,
-            )?;
+            let (simple_plan, _, early) =
+                simple.compile_geometry(device, false, ForwardChoice::Joint, true)?;
             assert!(!early);
-            #[cfg(xrg_live)]
-            {
-                let (actual, _, early) = simple.compile_geometry(
-                    device,
-                    Backend::Mlir,
-                    false,
-                    ForwardChoice::Joint,
-                    true,
-                )?;
-                assert_eq!(actual, simple_plan);
-                assert!(!early);
-            }
             assert_eq!(
                 simple_plan.tasks,
-                simple.compile(device, Backend::Rust, false)?.0.tasks + 3
+                simple.compile(device, false)?.0.tasks + 3
             );
             for choice in [
                 ForwardChoice::Original,
                 ForwardChoice::Receiver,
                 ForwardChoice::Joint,
             ] {
-                let (plan, _, early) =
-                    view.compile_geometry(device, Backend::Rust, false, choice, true)?;
+                let (plan, _, early) = view.compile_geometry(device, false, choice, true)?;
                 assert_eq!(early, !world && choice == ForwardChoice::Joint);
                 assert_eq!(
                     plan.tasks,
-                    view.compile_choice(device, Backend::Rust, false, choice)?
-                        .0
-                        .tasks
-                        + 3
+                    view.compile_choice(device, false, choice)?.0.tasks + 3
                 );
-                #[cfg(xrg_live)]
-                {
-                    let (actual, _, order) =
-                        view.compile_geometry(device, Backend::Mlir, true, choice, true)?;
-                    assert_eq!((actual, order), (plan, early));
-                }
             }
         }
         Ok(())
@@ -494,9 +388,7 @@ mod tests {
                     single_shadow: mask & 8 == 0,
                     samples: 16,
                 };
-                let a = view.compile(device, Backend::Rust, false).map(|v| v.0);
-                #[cfg(xrg_live)]
-                assert_eq!(a, view.compile(device, Backend::Mlir, false).map(|v| v.0));
+                let a = view.compile(device, false).map(|v| v.0);
                 if let Ok(a) = a {
                     assert_eq!(
                         a.ao_first,

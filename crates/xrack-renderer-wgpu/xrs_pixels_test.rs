@@ -1,4 +1,4 @@
-//! Offscreen comparison. Run with --define=xrg_live=true. The benchmark is
+//! Offscreen comparison. Run with --config=render-mlir. The benchmark is
 //! opt-in and uses GPU timestamps, not wall time around a synchronous readback.
 use std::{error::Error, time::Instant};
 use wgpu::{self as gpu, TextureFormat as Format, TextureUsages as Usage, util::DeviceExt};
@@ -119,7 +119,7 @@ impl Shader {
 }
 
 #[test]
-#[cfg_attr(not(xrg_live), ignore = "requires --define=xrg_live=true")]
+#[cfg_attr(not(xrg_live), ignore = "requires --config=render-mlir")]
 fn reflect_every_stage() {
     use gpu::naga::valid::{Capabilities, ValidationFlags, Validator};
     for mode in 0..8 {
@@ -541,7 +541,7 @@ fn compare(a: &[u8], b: &[u8], name: &str, format: Format) {
 }
 
 #[test]
-#[cfg_attr(not(xrg_live), ignore = "requires --define=xrg_live=true")]
+#[cfg_attr(not(xrg_live), ignore = "requires --config=render-mlir")]
 fn hardware_parity() -> Result<()> {
     let gpu = Gpu::new(false)?;
     for mode in 0..8 {

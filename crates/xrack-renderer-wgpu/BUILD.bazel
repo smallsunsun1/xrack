@@ -155,19 +155,13 @@ _RENDERER_DEPS = [
     "//conditions:default": [],
 })
 
-config_setting(
-    name = "application_mlir",
-    define_values = {"xrack_render": "mlir", "xrg_live": "true"},
-)
-
-config_setting(
-    name = "application_aot",
-    define_values = {"xrack_render": "aot", "xrg_live": "false"},
-)
-
+# Bindings provide the compiled world programs. Live targets additionally
+# expose the MLIR compiler for graphs supplied at runtime.
 _APPLICATION_FLAGS = select({
-    ":application_mlir": ["--cfg=xrg_experiment", "--cfg=xrg_live"],
-    ":application_aot": ["--cfg=xrg_experiment"],
+    "//mlir/bindings/rust:desktop": ["--cfg=xrg_bindings"],
+    "//conditions:default": [],
+}) + select({
+    "//mlir/bindings/rust:live": ["--cfg=xrg_live"],
     "//conditions:default": [],
 })
 
@@ -178,44 +172,22 @@ _XRG_DATA = [
     "//mlir:examples/effects/tint.wgsl",
 ]
 
-_COMPILER_SRCS = [
-    "src/scene3d/bloom/tiles/**",
-    "src/scene3d/xrs_compile.rs",
-    "src/scene3d/xrg_view.rs",
-    "src/scene3d/xrg_frame.rs",
-    "src/scene3d/occlusion/windows/**",
-    "src/scene3d/custom_effect/graph/**",
-    "src/scene3d/world/graph/live.rs",
-    "src/scene3d/world/gpu/xrg/**",
-]
-
 rust_library(
     name = "xrack_renderer_wgpu",
-    srcs = glob(["src/**/*.rs"], exclude = ["src/bin/**"] + _COMPILER_SRCS) + select({
-        ":application_mlir": glob(_COMPILER_SRCS),
-        ":application_aot": glob(_COMPILER_SRCS),
-        "//conditions:default": [],
-    }),
+    srcs = glob(["src/**/*.rs"], exclude = ["src/bin/**"]),
     aliases = aliases(),
     compile_data = [":renderer_data"] + select({
-        ":application_mlir": _XRG_DATA,
-        ":application_aot": _XRG_DATA,
+        "//mlir/bindings/rust:desktop": _XRG_DATA,
         "//conditions:default": [],
     }),
     crate_name = "xrack_renderer_wgpu",
     crate_root = "src/lib.rs",
     edition = "2024",
     rustc_flags = _APPLICATION_FLAGS,
-    rustc_env = select({
-        ":application_mlir": {"XRACK_RENDER_APPLICATION": "mlir"},
-        ":application_aot": {"XRACK_RENDER_APPLICATION": "aot"},
-        "//conditions:default": {},
-    }),
     version = "0.16.0",
     visibility = ["//visibility:public"],
     deps = _RENDERER_DEPS + select({
-        ":application_mlir": ["//mlir/xrg:xrg_plans"],
-        ":application_aot": ["//mlir/xrg:xrg_plans"],
+        "//mlir/bindings/rust:desktop": ["//mlir/xrg:xrg_plans"],
         "//conditions:default": [],
     }),
 )
@@ -237,30 +209,6 @@ rust_binary(
     aliases = aliases(),
     deps = all_crate_deps(normal = True),
     visibility = ["//visibility:public"],
-)
-
-_XRG_FLAGS = ["--cfg=xrg_experiment"] + select({
-    "//mlir/bindings/rust:live": ["--cfg=xrg_live"],
-    "//conditions:default": [],
-})
-
-# This sibling enables the optional MLIR optimizer and profiling experiments.
-rust_library(
-    name = "xrg_renderer",
-    srcs = glob(["src/**/*.rs"], exclude = ["src/bin/**"]),
-    aliases = aliases(),
-    compile_data = [":renderer_data"] + _XRG_DATA,
-    crate_name = "xrack_renderer_wgpu",
-    crate_root = "src/lib.rs",
-    edition = "2024",
-    rustc_flags = _XRG_FLAGS,
-    tags = ["manual"],
-    version = "0.16.0",
-    visibility = [
-        "//benchmarks:__pkg__",
-        "//examples/ironwood:__pkg__",
-    ],
-    deps = _RENDERER_DEPS + ["//mlir/xrg:xrg_plans"],
 )
 
 # Check the generated module independently of the much larger renderer build.
@@ -299,14 +247,6 @@ rust_test(
     ],
 )
 
-rust_test(
-    name = "xrg_renderer_test",
-    compile_data = ["//examples/puzzle3d:blur_shader_for_xrs_test"],
-    crate = ":xrg_renderer",
-    rustc_flags = _XRG_FLAGS,
-    tags = ["manual"],
-)
-
 # Keep device readbacks out of the default CPU suite while running the
 # ignored feature fixtures on the GPU compiler job. Never select benchmarks.
 rust_test(
@@ -321,12 +261,12 @@ rust_test(
         "frame_budget_never",
     ],
     compile_data = ["//examples/puzzle3d:blur_shader_for_xrs_test"],
-    crate = ":xrg_renderer",
-    rustc_flags = _XRG_FLAGS,
+    crate = ":xrack_renderer_wgpu",
+    rustc_flags = _APPLICATION_FLAGS,
     tags = ["manual"],
 )
 
-# --define=xrg_live=true supplies the native pixel compiler.
+# Exercise the native pixel compiler on supported hosts.
 rust_test(
     name = "xrs_pixels_test",
     srcs = [

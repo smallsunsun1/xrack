@@ -10,8 +10,6 @@ pub(crate) mod render_graph;
 pub(crate) mod retained_geometry;
 pub(crate) mod retained_layers;
 pub(crate) mod sprites;
-#[cfg(xrg_experiment)]
-pub(crate) mod submission;
 pub(crate) mod transform;
 pub(crate) mod transient_textures;
 pub(crate) mod viewport_commands;

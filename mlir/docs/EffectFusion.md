@@ -16,7 +16,7 @@ When only [Image planning](ImageGraph.md) is used, the three calculations are di
 
 ## Enable fusion
 
-Use `--define=xrg_live=true` in targets that depend on `//crates/xrack-renderer-wgpu:xrg_renderer`. This can be set before starting the application
+Desktop builds automatically consider eligible registered image graphs. To apply the explicit fusion policy to authored effects, set the following overrides before application startup.
 
 ```sh
 export XRACK_XRG_EFFECTS=fuse
@@ -24,7 +24,7 @@ export XRACK_XRG_COMPILE=async
 export XRACK_XRG_DUMP=1
 ```
 
-The first item is to enable fusion. The second item is optional. It allows for enabling Tokio background compilation. The third item is optional. It outputs IR before and after XRG planning and XRS transformation. Use `XRACK_XRG_EFFECTS=mlir` for image planning only, and use `rust` with the Rust reference planner. The default renderer retains the original rendering path.
+The first variable requests same-pixel fusion. The other two enable background compilation and IR dumps. `XRACK_XRG_EFFECTS=mlir` requests image planning alone. Use `XRACK_XRG_EFFECTS=off` for a sequential control.
 
 In [Compilation slot](../../crates/xrack-renderer-wgpu/src/scene3d/xrs_compile.rs), Tokio's `spawn_blocking` is used, with native-blocking worker threads handling time-consuming synchronization tasks. Each plan is submitted only once. The worker threads analyze dependencies within their own MLIR context, construct the fused Naga IR, and create the device pipeline. The rendering thread does not wait for results. It still renders as declared in the original declaration when the cache is missing. Creating device resources for the first time through the regular path may still incur costs. After the background tasks are completed, subsequent requests read the complete plan and pipeline, bind the parameters of the current frame, and record GPU commands. Explicit waiting for the GPU is only required in test code.
 
@@ -33,7 +33,7 @@ The cache is divided by topology, equivalent groups, and the shader source code 
 ## Conditions for fusion
 
 1. [Naga Importer](../bindings/rust/graph/naga_ir/effects/mod.rs) parses the entire effect module, recognizes `scene_effect(uv: vec2f) -> vec4f` and requires `scene_color` to receive the current UV directly. It permits immutable local values, scalar and vector operations, construction, casts, local conditional branches, `scene_size()` and `scene_effect_parameters()`. Unknown calls, UV offsets or permutations, derivatives, direct texture access, mutable state and discard prevent fusion.
-2. [XRG’s xrg-fuse-images](../lib/Dialect/XRG/Transforms/Images.cc) runs after deduplication and before dispatch and texture allocation. It merges adjacent, compatible nodes when each producer has one user and each draw reads at most one image. Exports, shared reads and external writes end a group. The current scheduling budget is 32 stages per program. Longer chains continue in additional programs. The Rust planner independently checks the fusion links and texture slots. [Offline packages](ImageGraph.md#offline-effect-packages) use the same batch budget.
+2. [XRG image fusion](../lib/Dialect/XRG/Transforms/Images.cc) runs between canonicalization and storage assignment. Single-use chains can cross independent pure work. Exports, fan-out, opaque operations and incompatible storage delimit chains. [MaxImageStages](../include/xrack/Dialect/XRG/Transforms/Passes.h) is exported by the compiler for all consumers. The host checks the plan certificate before executing any program.
 3. [XRS](../include/xrack/Dialect/XRS/IR/XRS.td) uses `xrs.apply_effect` to represent function calls, `xrs.materialize` represents image boundaries, and `xrs.half_color` retains the RGBA16Float storage conversion. [Pixel Fusion Pass](../lib/Dialect/XRS/Transforms/PixelFusion.cc) eliminates the unnecessary image boundaries. Each layer is connected to its independent scope through Naga handles. The intermediate layers still process alpha clipping, pre-multiplying, intensity mixing, half-precision rounding, and anti-pre-multiplying during the next layer's reading in the original order.
 4. [Actual executor](../../crates/xrack-renderer-wgpu/src/scene3d/custom_effect/graph/mod.rs) uses the input route of the upper layer and the output target of the lower layer. The fusion entry continues to use the same binding as before. The 2nd uniform retains a 48-byte host prefix, followed by the addition of `vec4f(parameters.xyz, strength)` in sequence, with 16 bytes per layer, including the upper layer. The strength of the host prefix is based on the strength of the upper layer.
 
@@ -77,11 +77,11 @@ Apple M1 Max. Each process executes three paths. First, it reads back the comple
 In the 6-layer 4K case, the number of attachments has decreased from two to one, and the initial logical allocation has reduced by 63.28 MiB. The image readback covers 72 groups, and the output order, planning, and fusion are consistent across channels. There was no stable additional acceleration during the non-fusion phase. The benchmark uses synthetic input and real Effects::render, with synchronous compilation for each path. The system-driven cache has not been cleared. The results do not represent the entire game frame time. Background switching, parameter changes, and invalid shaders have additional regressions.
 
 ```sh
-bazel test --config=fast-ui --define=xrg_live=true \
+bazel test --config=fast-ui --config=render-mlir \
   --test_env=XRACK_XRG_EFFECTS=fuse --test_env=XRACK_XRG_COMPILE=async \
-  //mlir/xrg:plan_test //crates/xrack-renderer-wgpu:xrg_renderer_test
+  //mlir/xrg:plan_test //crates/xrack-renderer-wgpu:texture_budget_test
 out="$(mktemp -d)"
-bin="$(bazel info --config=fast-ui --define=xrg_live=true bazel-bin)/crates/xrack-renderer-wgpu/xrg_renderer_test"
+bin="$(bazel info --config=fast-ui bazel-bin)/crates/xrack-renderer-wgpu/texture_budget_test"
 XRACK_XRG_DUMP=1 "$bin" --nocapture --test-threads=1 custom_effect::graph::tests::fusion
 for n in 0 1 2 3 4 5; do
   XRACK_EFFECT_ROUND="$n" "$bin" --ignored --nocapture benchmark_point_fusion > "$out/run-$n.log"

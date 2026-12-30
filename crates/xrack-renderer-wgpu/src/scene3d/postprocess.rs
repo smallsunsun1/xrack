@@ -233,7 +233,7 @@ impl<'a> PostSettings<'a> {
             .then_some(self.exposure)
     }
     fn simple_display(&self) -> bool {
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         if authored_grade().is_some() {
             return false;
         }
@@ -256,7 +256,7 @@ impl<'a> PostSettings<'a> {
     }
 
     fn converts_color(&self) -> bool {
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         if authored_grade().is_some() {
             return true;
         }
@@ -923,9 +923,9 @@ impl PostProcess {
         let texture = frame.color.texture();
         // A separate pipeline pays off in large opaque views. The general
         // pipeline handles small views and any display effects.
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         let use_grade = authored_grade().is_some();
-        #[cfg(not(all(xrg_experiment, xrg_live)))]
+        #[cfg(not(xrg_live))]
         let use_grade = false;
         if !packed
             && !use_grade
@@ -1260,7 +1260,10 @@ impl IdentityResolve {
                 false,
                 false,
                 (
-                    wgpu::ShaderSource::Wgsl(DISPLAY_LIBRARY.into()),
+                    device.cached_shader_module(wgpu::ShaderModuleDescriptor {
+                        label: Some("XRack 3D tone mapping"),
+                        source: wgpu::ShaderSource::Wgsl(DISPLAY_LIBRARY.into()),
+                    }),
                     "fragment_identity",
                 ),
             ),
@@ -1327,7 +1330,7 @@ const DISPLAY_LIBRARY: &str = concat!(
     include_str!("tone_map.wgsl")
 );
 
-#[cfg(all(xrg_experiment, xrg_live))]
+#[cfg(xrg_live)]
 fn compile_grade(source: &str, functions: &str) -> Result<wgpu::naga::Module, String> {
     use xrg_plans::graph::naga_ir::grade_library;
     let names: Vec<_> = functions
@@ -1348,14 +1351,11 @@ fn compile_grade(source: &str, functions: &str) -> Result<wgpu::naga::Module, St
     }
 }
 
-#[cfg(all(xrg_experiment, xrg_live))]
+#[cfg(xrg_live)]
 fn authored_grade() -> Option<&'static wgpu::naga::Module> {
     static LIBRARY: std::sync::OnceLock<Option<wgpu::naga::Module>> = std::sync::OnceLock::new();
     LIBRARY
         .get_or_init(|| {
-            if std::env::var("XRACK_XRG_POST").as_deref() != Ok("mlir") {
-                return None;
-            }
             let path = std::path::PathBuf::from(
                 std::env::var_os("XRACK_XRG_GRADE").filter(|s| !s.is_empty())?,
             );
@@ -1371,7 +1371,7 @@ fn authored_grade() -> Option<&'static wgpu::naga::Module> {
         .as_ref()
 }
 
-#[cfg(all(test, xrg_experiment, xrg_live))]
+#[cfg(all(test, xrg_live))]
 #[test]
 fn grade_keeps_unimportable_wgsl_and_rejects_invalid_hooks() {
     use xrg_plans::graph::pixels::{Pipeline, tone_map};
@@ -1392,8 +1392,8 @@ fn display_shader(mode: Option<usize>) -> (wgpu::ShaderSource<'static>, &'static
             "fragment_reinhard",
         );
     };
-    #[cfg(all(xrg_experiment, xrg_live))]
-    if std::env::var("XRACK_XRG_POST").as_deref() == Ok("mlir") {
+    #[cfg(xrg_live)]
+    if crate::optimization::setting("XRACK_XRG_POST").as_deref() == Ok("mlir") {
         use std::sync::OnceLock;
         use xrg_plans::graph::pixels::{Pipeline, tone_map};
         type Module = wgpu::naga::Module;
@@ -1430,10 +1430,34 @@ fn display_shader(mode: Option<usize>) -> (wgpu::ShaderSource<'static>, &'static
     )
 }
 
-#[cfg(all(test, xrg_experiment))]
+#[cfg(all(test, xrg_live))]
+#[test]
+fn display_shader_selection_reuses_only_the_same_builtin_recipe()
+-> Result<(), Box<dyn std::error::Error>> {
+    if crate::optimization::setting("XRACK_XRG_POST").as_deref() != Ok("mlir")
+        || authored_grade().is_some()
+    {
+        return Ok(());
+    }
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
+    let (device, _) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let cache = crate::compilation::cache(&device);
+    if cache.active() {
+        let (first, _) = ToneMap::module(&device, Some(0));
+        assert_eq!(first, ToneMap::module(&device, Some(0)).0);
+        assert_ne!(first, ToneMap::module(&device, Some(1)).0);
+        assert_ne!(first, ToneMap::module(&device, None).0);
+    }
+    Ok(())
+}
+
+#[cfg(all(test, xrg_bindings))]
 #[test]
 fn display_shader_selection() {
-    let enabled = std::env::var("XRACK_XRG_POST").as_deref() == Ok("mlir") && cfg!(xrg_live);
+    let enabled =
+        cfg!(xrg_live) && crate::optimization::setting("XRACK_XRG_POST").as_deref() == Ok("mlir");
     for (mode, manual) in DISPLAY_FRAGMENTS.iter().enumerate() {
         let (source, entry) = display_shader(Some(mode));
         assert_eq!(entry, if enabled { "xrs_pixel_0" } else { *manual });
@@ -1497,22 +1521,41 @@ impl ToneMap {
             format,
             composite_alpha,
             packed,
-            display_shader(mode),
+            Self::module(device, mode),
         )
+    }
+    fn module(device: &wgpu::Device, mode: Option<usize>) -> (wgpu::ShaderModule, &'static str) {
+        let (source, entry) = display_shader(mode);
+        let build = || {
+            device.cached_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("XRack 3D tone mapping"),
+                source: source.clone(),
+            })
+        };
+        #[cfg(xrg_live)]
+        if let Some(index) = mode
+            && matches!(source, wgpu::ShaderSource::Naga(_))
+            && authored_grade().is_none()
+        {
+            let shader = xrack_painter::renderer::programs::ProgramCache::builtin_shader(
+                device,
+                "xrack.display.xrs.v1",
+                index as u64,
+                build,
+            );
+            return (shader, entry);
+        }
+        (build(), entry)
     }
     fn pipeline(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         composite_alpha: bool,
         packed: bool,
-        (source, fragment): (wgpu::ShaderSource<'static>, &'static str),
+        (shader, fragment): (wgpu::ShaderModule, &'static str),
     ) -> Self {
         let linear_output =
             !packed && matches!(format, HDR_FORMAT | wgpu::TextureFormat::Rgba32Float);
-        let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("XRack 3D tone mapping"),
-            source,
-        });
         let pipeline = device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("XRack 3D tone mapping"),
             layout: None,

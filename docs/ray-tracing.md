@@ -415,9 +415,8 @@ renderer recovery.
   to audit GPU counts for primary hits, indirect cache hits and accepted
   temporal and spatial proposals. Exclude these diagnostic readbacks
   from timing runs.
-- A normal build has no dependency on the XRG optimizer. In a separate
-  `--define=xrg_live=true` build of `//examples/ironwood:xrg_frame_bench`,
-  `XRACK_XRG=live-mlir` routes scalar Fresnel and distance attenuation through
+- The default desktop build of `//examples/ironwood:frame_bench` uses
+  `XRACK_XRG=live-mlir`. It routes scalar Fresnel and distance attenuation through
   XRS and links the optimized functions back into Naga. Ray queries and
   resource bindings stay in Naga. The WGSL path remains available on failure.
 

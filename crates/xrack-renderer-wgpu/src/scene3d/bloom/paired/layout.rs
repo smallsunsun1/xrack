@@ -321,7 +321,7 @@ fn shared_highlight_storage_and_sampling() -> Result<(), String> {
             .count(),
         1
     );
-    #[cfg(all(xrg_experiment, xrg_live))]
+    #[cfg(xrg_live)]
     if crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native {
         assert!(shader.used_mlir);
     }

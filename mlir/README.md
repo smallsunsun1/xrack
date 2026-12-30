@@ -1,6 +1,6 @@
 # XRack MLIR
 
-Start with the [UI compiler pipeline](../docs/architecture.md#mlir-pipeline) for code generation and live preview. For 3D work, [unified scenes](docs/UnifiedScene.md) explains the default Rust planner, the optional XRG path and how to compare both in Ironwood.
+Start with the [UI compiler pipeline](../docs/architecture.md#mlir-pipeline) for code generation and live preview. See [renderer builds](docs/ImageGraph.md#application-builds) for live and offline XRG/XRS compilation, and [unified scenes](docs/UnifiedScene.md) for the integration with Ironwood.
 
 XRack follows the LLVM convention of declaring operations and public interfaces under `include/`, implementing them in `lib/`, and placing executables in `tools/`.
 
@@ -29,7 +29,7 @@ Generated C++ headers and TableGen fragments mirror the `include/` tree. Find `x
 export CARGO_BAZEL_ISOLATED=false
 bazel test //mlir:operation_schema_test //tests:mlir_pass_test \
     //tests:mlir_filecheck_test //tests:mlir_lsp_test
-bazel test --define=xrg_live=true //mlir/xrg:plan_test \
+bazel test --config=render-mlir //mlir/xrg:plan_test \
     //mlir/xrg:builder_types_test //crates/xrack-renderer-wgpu:xrs_shader_test
 bazel build //mlir/xrg:xrg-opt //benchmarks:plan_bench
 ```

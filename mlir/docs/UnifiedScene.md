@@ -1,6 +1,6 @@
 # Models, ECS assets and a render graph in one viewport
 
-For gaming, only the data source and camera need to be selected. `SceneView3D` provides the viewport, camera, and existing scene semantics. `RenderWorld` handles the rendering projection using ECS. The instance flow, shaders, and batch resources on the device are managed by the renderer. XRG describes task dependencies, and the use of MLIR optimization still needs to be explicitly enabled.
+For gaming, only the data source and camera need to be selected. `SceneView3D` provides the viewport, camera, and existing scene semantics. `RenderWorld` handles the rendering projection using ECS. The instance flow, shaders, and batch resources on the device are managed by the renderer. XRG describes task dependencies. Desktop Bazel builds use MLIR by default. The AOT build consumes plans from the same compiler.
 
 ## Integrate a game
 
@@ -24,10 +24,10 @@ For gaming, only the data source and camera need to be selected. `SceneView3D` p
 
 ## Default execution and optional compilation
 
-1. [View::describe](../../crates/xrack-core/src/forward_view.rs) declares the forward passes, inputs and weights once. The [native planner](../../crates/xrack-renderer-wgpu/src/scene3d/render_world/mod.rs) feeds them to Rust `PassGraph`. The [XRG adapter](../bindings/rust/graph/view.rs) emits the same edges with compiler roles for shadow specialization. Both check that AO and geometry each stay contiguous, that geometry respects the `world.pre_color` producer when present, and that the forward pass precedes any display resolve. The [resident world](../../crates/xrack-renderer-wgpu/src/scene3d/world/graph/mod.rs) keeps its own subgraph and cache.
+1. [View::describe](../../crates/xrack-core/src/forward_view.rs) declares forward passes and dependencies. The [XRG adapter](../bindings/rust/graph/view.rs) uses those facts to compile live and portable schedules. The runtime enforces contiguous AO and geometry regions and checks the actual selected shadow resources.
 2. The view omits the cached AO in the production stage based on the dirty flag. It determines whether to generate the AO or shadows first, depending on the device capabilities and sampling costs. The general diagram for 17 to 32 lights can be used for fixed PCF-specific scenarios. The applicability of single directional light projection can be extended to 128 lights after actual testing. Both use [Naga IR](../../crates/xrack-renderer-wgpu/src/scene3d/render_world/receiver.rs)-specific receivers. The custom extensions, captured materials, and incompatible materials are subject to their respective limitations.
 3. [Mixed Instance Culling](MixedVisibility.md) retains the original rendering order, only culling the areas that meet the conditions. In the default automatic mode, sufficient instance data and computing power are required. For small scenarios, the original batch processing method can be used directly. `XRACK_XRG_CULL=off` can disable mixed culling, and `XRACK_XRG_VIEW=off` can disable forward graph optimization.
-4. For applications, select [a renderer configuration](ImageGraph.md#application-builds). For the separate test target, build `xrg_renderer` with `--define=xrg_live=true`. The compiler may reorder independent producers. Both routes validate dependencies, indivisible regions, task coverage and shadow receiver compatibility. A failed or incompatible forward schedule falls back to Rust. Use `XRACK_XRG_DUMP=1` to inspect the selected plan.
+4. The [application build](ImageGraph.md#application-builds) controls when MLIR runs. Live plans must preserve dependencies, indivisible regions and receiver contracts. Unsupported plans use the corresponding precompiled schedule. Use `XRACK_XRG_DUMP=1` to inspect compiler IR.
 
 ### Lighting across stages and indirect draws
 
@@ -43,14 +43,14 @@ First, build `//examples/ironwood:frame_bench` with the same configuration befor
 
 ```sh
 export CARGO_BAZEL_ISOLATED=false
-bazel build --config=fast-ui //examples/ironwood:frame_bench
+bazel build --config=fast-ui --config=render-aot //examples/ironwood:frame_bench
 bin=$(bazel info bazel-bin)
 tmp=$(mktemp -d)
-cp "$bin/examples/ironwood/frame_bench" "$tmp/native"
-bazel build --config=fast-ui --define=xrg_live=true //examples/ironwood:xrg_frame_bench
-cp "$(bazel info bazel-bin)/examples/ironwood/xrg_frame_bench" "$tmp/mlir"
-python3 -B benchmarks/mlir/ironwood.py --plain "$BASELINE" --native "$tmp/native" \
-  --experimental "$tmp/mlir" --output "$OUT" --quiet --require-receiver \
+cp "$bin/examples/ironwood/frame_bench" "$tmp/aot-fast"
+bazel build --config=fast-ui //examples/ironwood:frame_bench
+cp "$(bazel info bazel-bin)/examples/ironwood/frame_bench" "$tmp/mlir"
+python3 -B benchmarks/mlir/ironwood.py --plain "$BASELINE" --aot "$tmp/aot-fast" \
+  --bench "$tmp/mlir" --output "$OUT" --quiet --require-receiver \
   --check 16 --frames 48 --database "$OUT/frames.sqlite3"
 ```
 
@@ -59,6 +59,8 @@ The three modes operate in six permutations. Each process skips 110 simulation s
 In `summary.csv`, `saving` compares the median time spent on 48 frames for each group. `p50_ms` and `p95_ms` use all individual frames after the warm-up. `first_ms` reports the first rendered frame separately. This playback covers both regular viewports and ECS updates. The GPU animations, virtual textures, particles, lighting, and occlusions in the resident batch are verified by special cases such as [engine_test](../../tests/game/engine_test.rs).
 
 ### First unified path measurements on 2026-12-17
+
+The measurements below predate removal of the Rust optimizer. The current commands compare precompiled and live MLIR plans.
 
 Apple M1 Max, Metal, `--config=fast-ui`. A total of 1,728 official frames. After warm-up, there are 288 frames per configuration and resolution. Each of the two resolutions has 16 frames for random selection. The RGBA values of the three groups are identical bit by bit. Twelve valid groups passed the load test, and another 3 groups failed due to background tasks.
 
@@ -77,15 +79,16 @@ Both new paths choose six tasks, execute AO first, and use 16 shadow samples for
 
 ### 4K queue throughput
 
-Keep the previous fast build `$BASELINE` and the generated `$tmp/native`. For the official build, `--config=fast-ui` is omitted. This configuration sets the optimization level of the generated UI to 0. The two official versions only differ in the renderer target. The link of the regular renderer still does not include the XRG compiler.
+Keep the saved `$BASELINE` and the generated `$tmp/aot-fast`. Rebuild the same target first with precompiled schedules, then with live MLIR. Both production builds optimize the generated UI. Copy each binary before changing configurations.
 
 ```sh
-bazel build --define=xrg_live=true //examples/ironwood:frame_bench //examples/ironwood:xrg_frame_bench
+bazel build --config=render-aot //examples/ironwood:frame_bench
 bin=$(bazel info bazel-bin)
 cp "$bin/examples/ironwood/frame_bench" "$tmp/prod"
-cp "$bin/examples/ironwood/xrg_frame_bench" "$tmp/optprod"
-python3 -B benchmarks/mlir/ironwood_queue.py --reference "$BASELINE" --fast "$tmp/native" \
-  --native "$tmp/prod" --experimental "$tmp/optprod" --output "$OUT/queue" \
+bazel build //examples/ironwood:frame_bench
+cp "$(bazel info bazel-bin)/examples/ironwood/frame_bench" "$tmp/optprod"
+python3 -B benchmarks/mlir/ironwood_queue.py --reference "$BASELINE" --fast "$tmp/aot-fast" \
+  --aot "$tmp/prod" --bench "$tmp/optprod" --output "$OUT/queue" \
   --quiet --check 16 --frames 144
 ```
 

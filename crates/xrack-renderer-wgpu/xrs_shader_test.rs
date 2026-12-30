@@ -1,5 +1,5 @@
 //! Validate both storage layouts, live and frozen MLIR instructions.
-use xrg_plans::graph::{Backend, shader};
+use xrg_plans::graph::shader;
 const LIBRARY: &str = concat!(
     include_str!("src/scene3d/world/shared.wgsl"),
     "\n",
@@ -13,7 +13,7 @@ fn generated_shader_and_binding_masks_agree() -> Result<(), String> {
     for aligned in [false, true] {
         let p = shader::compile(LIBRARY, aligned, false)?;
         assert_eq!(p.module.entry_points.len(), 15);
-        if Backend::Mlir.available() {
+        if xrg_plans::graph::live_available() {
             let live = shader::compile(LIBRARY, aligned, true)?;
             assert!(live.entries().eq(p.entries()));
         }

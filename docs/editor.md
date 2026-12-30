@@ -32,11 +32,12 @@ Open the repository root and install the recommended Rust Analyzer and CodeLLDB 
 ```sh
 CARGO_BAZEL_ISOLATED=false bazel run //:rust_project -- //... //tests:gpu_test //tests:scene3d_test \
     //tests:engine_test //tests:custom_render_test \
-    //benchmarks:world_gpu_bench //benchmarks:city_gpu_bench //benchmarks:xrg_world_gpu_bench \
+    //benchmarks:world_gpu_bench //benchmarks:city_gpu_bench \
     //crates/xrack-game:room_bench //crates/xrack-game:room_load_test \
     //crates/xrack-game:room_server //crates/xrack-game:secure_test \
     //crates/xrack-game:world_bench //crates/xrack-renderer-wgpu:texture_budget_test \
-    //crates/xrack-renderer-wgpu:xrg_renderer_test //crates/xrack-renderer-wgpu:xrs_gpu_test \
+    //mlir/xrg:runtime-schedules //crates/xrack-renderer-wgpu:render_feature_test \
+    //crates/xrack-renderer-wgpu:xrs_gpu_test \
     //crates/xrack-renderer-wgpu:xrs_shader_test //examples/game-editor:gpu_test \
     //examples/relay-outpost:grid_level_gpu_test //examples/relay-outpost:outpost_play_test \
     //examples/relay-outpost:chain_drill_clock_test //examples/relay-outpost:orbit_lock_gpu_test \

@@ -4,10 +4,11 @@ use super::*;
 use crate::scene3d::xrs_compile::{self, Slot};
 use std::sync::Arc;
 use xrg_plans::graph::{
-    Backend, Op, RenderGraph,
+    Op, RenderGraph,
     images::{ImageDesc, ImagePlan},
 };
 
+mod shape;
 mod spatial;
 use crate::viewport_gpu_timing::profile::Probe;
 use spatial::{Feedback, KernelProgram, Policy, Variants};
@@ -28,7 +29,7 @@ struct Region {
 }
 impl Region {
     fn describe(list: &EffectList<'_>, size: [u32; 2], formats: OutputFormats) -> Option<Self> {
-        let local::Shape(nodes) = local::Shape::describe(list, size, formats)?;
+        let shape::Shape(nodes) = shape::Shape::describe(list, size, formats)?;
         let mut passes = Vec::with_capacity(nodes.len());
         let mut textures = Vec::with_capacity(nodes.len());
         for node in nodes {
@@ -47,16 +48,11 @@ impl Region {
     }
 }
 
-fn compile(passes: &[PassKey], backend: Backend, trace: bool) -> Result<Arc<ImagePlan>, String> {
-    plan(passes, backend, trace, &vec![false; passes.len()])
+fn compile(passes: &[PassKey], trace: bool) -> Result<Arc<ImagePlan>, String> {
+    plan(passes, trace, &vec![false; passes.len()])
 }
 
-fn plan(
-    passes: &[PassKey],
-    backend: Backend,
-    trace: bool,
-    pointwise: &[bool],
-) -> Result<Arc<ImagePlan>, String> {
+fn plan(passes: &[PassKey], trace: bool, pointwise: &[bool]) -> Result<Arc<ImagePlan>, String> {
     let mut graph = RenderGraph::default();
     let mut ids = Vec::with_capacity(passes.len());
     let mut descs = Vec::with_capacity(passes.len());
@@ -70,10 +66,10 @@ fn plan(
         descs.push(p.desc);
     }
     graph.output(*ids.last().ok_or("empty effect graph")?)?;
-    let (plan, t) = graph.plan_local_images(&descs, pointwise, backend, trace)?;
+    let (plan, t) = graph.plan_local_images(&descs, pointwise, trace)?;
     if trace {
         eprintln!(
-            "{}xrg-effects backend={backend:?} declared={} draws={} slots={} ns={}",
+            "{}xrg-effects backend=Mlir declared={} draws={} slots={} ns={}",
             t.dump,
             passes.len(),
             plan.tasks,
@@ -106,12 +102,11 @@ struct Compiled {
 
 // Keep the general DAG planner in charge of fan-out, aliases and exports.
 // For a verified homogeneous linear chain, alternate two storage classes at
-// cost cuts. The Rust and MLIR planners then preserve the same boundaries,
-// and non-overlapping outputs two groups apart can still reuse a slot.
+// the XRG program boundaries. Outputs two groups apart may reuse a slot
+// after their previous owner retires.
 fn budgeted_plan(
     device: &wgpu::Device,
     passes: &[PassKey],
-    backend: Backend,
     trace: bool,
     eligible: &[bool],
     effects: &[Option<&xrg_plans::graph::naga_ir::PointEffect>],
@@ -126,7 +121,7 @@ fn budgeted_plan(
                 || i > 0 && p.inputs.as_slice() != [i - 1]
         })
     {
-        return plan(passes, backend, trace, eligible);
+        return plan(passes, trace, eligible);
     }
     let costs: Vec<_> = effects
         .iter()
@@ -137,9 +132,9 @@ fn budgeted_plan(
         .max_compute_invocations_per_workgroup
         .min(256);
     let (widths, _) =
-        xrg_plans::graph::images::fusion_widths(&costs, raster_only, u64::from(lanes));
+        xrg_plans::graph::images::fusion_widths(&costs, raster_only, u64::from(lanes))?;
     if widths[0] == passes.len() {
-        return plan(passes, backend, trace, eligible);
+        return plan(passes, trace, eligible);
     }
     let mut keys = passes.to_vec();
     let mut first = 0;
@@ -152,18 +147,13 @@ fn budgeted_plan(
         storage = 3 - storage;
         first = end;
     }
-    plan(&keys, backend, trace, eligible)
+    plan(&keys, trace, eligible)
 }
 
-fn prepare(
-    device: &wgpu::Device,
-    passes: &[PassKey],
-    backend: Backend,
-    trace: bool,
-) -> Result<Compiled, String> {
+fn prepare(device: &wgpu::Device, passes: &[PassKey], trace: bool) -> Result<Compiled, String> {
     use xrg_plans::graph::naga_ir::{PointEffect, fuse_effects};
     let plain = || {
-        compile(passes, backend, trace).map(|schedule| Compiled {
+        compile(passes, trace).map(|schedule| Compiled {
             schedule,
             programs: Arc::default(),
         })
@@ -201,7 +191,7 @@ fn prepare(
         })
         .collect();
     let eligible: Vec<_> = parts.iter().map(Option::is_some).collect();
-    let schedule = budgeted_plan(device, passes, backend, trace, &eligible, &parts, true)?;
+    let schedule = budgeted_plan(device, passes, trace, &eligible, &parts, true)?;
     let mut programs = HashMap::new();
     for &id in &schedule.order {
         if schedule.previous[id.index()].is_none() {
@@ -266,8 +256,7 @@ struct Entry {
 }
 
 pub(super) struct Planner {
-    backend: Option<Backend>,
-    automatic_features: bool,
+    enabled: bool,
     fuse: bool,
     policy: Policy,
     budget: u64,
@@ -280,30 +269,25 @@ pub(super) struct Planner {
 impl Default for Planner {
     fn default() -> Self {
         let mode = crate::optimization::setting("XRACK_XRG_EFFECTS");
-        let automatic_features = matches!(mode, Err(std::env::VarError::NotPresent));
         let policy = match mode.as_deref() {
             Ok("raster") => Policy::Raster,
             Ok("tile") => Policy::Tile,
             Ok("auto") => Policy::Auto,
             Ok("tune") => Policy::Tune,
-            _ if automatic_features && crate::rdg::adaptive() => Policy::Tune,
-            _ if automatic_features => Policy::Auto,
             _ => Policy::Point,
         };
         Self {
             policy,
-            automatic_features,
             feedback: Feedback::new(),
             budget: std::env::var("XRACK_XRG_EFFECT_BUDGET")
                 .ok()
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(u64::MAX),
             fuse: mode.as_deref() == Ok("fuse") || policy != Policy::Point,
-            backend: match mode.as_deref() {
-                Ok("mlir" | "fuse" | "raster" | "tile" | "auto" | "tune") => Some(Backend::Mlir),
-                Ok("rust") => Some(Backend::Rust),
-                _ => None,
-            },
+            enabled: matches!(
+                mode.as_deref(),
+                Ok("mlir" | "fuse" | "raster" | "tile" | "auto" | "tune")
+            ),
             background: xrs_compile::background(),
             trace: std::env::var_os("XRACK_XRG_DUMP").is_some(),
             entries: VecDeque::new(),
@@ -312,23 +296,13 @@ impl Default for Planner {
 }
 
 impl Planner {
-    pub(super) fn allow_local(&self) -> bool {
-        self.automatic_features && self.backend.is_none()
-    }
-    pub(super) fn fallback(&self, feature: bool) -> &'static str {
-        if self.backend.is_none() && !(feature && self.automatic_features) {
+    pub(super) fn fallback(&self) -> &'static str {
+        if !self.enabled {
             "sequential policy"
         } else if self.background {
             "background plan unavailable"
         } else {
             "incompatible image graph"
-        }
-    }
-    pub(super) fn route(&self) -> &'static str {
-        if self.backend == Some(Backend::Rust) {
-            "xrg-rust"
-        } else {
-            "xrg-mlir"
         }
     }
     pub(super) fn calibration_slots(&self) -> usize {
@@ -339,7 +313,6 @@ impl Planner {
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        backend: Backend,
         key: Vec<PassKey>,
         textures: &[TextureClass],
         stats: &mut EffectStats,
@@ -367,7 +340,7 @@ impl Planner {
         let result = entry.slot.request(self.background, || {
             let passes = entry.key.clone();
             let device = device.clone();
-            move || Variants::build(&device, &passes, backend, policy, trace)
+            move || Variants::build(&device, &passes, policy, trace)
         })?;
         if !entry.published {
             stats.pipelines += result.pipelines();
@@ -401,9 +374,7 @@ impl Frame {
 
 impl Effects {
     pub(super) fn trim_graph_pool(&mut self) {
-        if (self.graph.backend.is_none() && self.graph.entries.is_empty())
-            || self.graph.budget == u64::MAX
-        {
+        if !self.graph.enabled || self.graph.budget == u64::MAX {
             return;
         }
         let mut room = self.graph.budget;
@@ -426,15 +397,12 @@ impl Effects {
         capacity: usize,
         stats: &mut EffectStats,
     ) -> Option<Frame> {
-        // Opt in only registered, validated image graphs. Existing authored
-        // effects keep their default path and explicit overrides still win.
-        if list.compiled.is_some() {
+        // Both authored chains and registered features enter the same compiler.
+        // Shape::describe rejects impure passes before allocating GPU resources.
+        let chain = list.chain?;
+        if !self.graph.enabled || list.compiled.is_some() {
             return None;
         }
-        let backend = self
-            .graph
-            .backend
-            .or_else(|| (list.feature && self.graph.automatic_features).then_some(Backend::Mlir))?;
         let mut region = Region::describe(list, ctx.size, self.formats)?;
         if let Some(target) = final_target {
             if target.view.texture() == original.texture()
@@ -445,7 +413,6 @@ impl Effects {
             }
             region.passes.last_mut()?.desc.storage = 0;
         }
-        let chain = list.chain?;
         if self.graph.fuse {
             for (i, key) in region.passes.iter_mut().enumerate() {
                 let source = &chain.passes()[i].source;
@@ -484,14 +451,16 @@ impl Effects {
                 }
             }
         }
-        let (Compiled { schedule, programs }, probe) = self.graph.schedule(
-            ctx.device,
-            queue,
-            backend,
-            region.passes,
-            &region.textures,
-            stats,
-        )?;
+        let input_ids = crate::rdg::capturing().then(|| {
+            region
+                .passes
+                .iter()
+                .map(|p| p.inputs.clone())
+                .collect::<Vec<_>>()
+        });
+        let (Compiled { schedule, programs }, probe) =
+            self.graph
+                .schedule(ctx.device, queue, region.passes, &region.textures, stats)?;
         // Validate live programs before recording anything. A rejected shader
         // may change which draw is "previous" in the sequential renderer.
         let mut targets = Vec::with_capacity(schedule.slots);
@@ -573,6 +542,23 @@ impl Effects {
                     })
             })
             .collect();
+        if let Some(input_ids) = input_ids {
+            crate::rdg::event(|| {
+                let producers: Vec<_> = schedule
+                    .bindings
+                    .iter()
+                    .map(|b| b.map(|v| v.producer.index()))
+                    .collect();
+                let reads: Vec<Vec<_>> = input_ids
+                    .iter()
+                    .map(|deps| deps.iter().map(|&id| producers[id]).collect())
+                    .collect();
+                serde_json::json!({"type":"xrg_images","producers":producers, "reads":reads,
+                "order":schedule.order.iter().map(|id|id.index()).collect::<Vec<_>>(),
+                "slots":schedule.slots,
+                "previous":schedule.previous.iter().map(|v|v.map(|id|id.index())).collect::<Vec<_>>()})
+            });
+        }
         Some(Frame {
             probe,
             schedule,

@@ -71,7 +71,7 @@ let plan = values.compile(&[a, b])?;
 assert!(plan.shared(a, b));
 ```
 
-The live renderer interns equal typed keys for the XRG image optimizer. Native builds use structural value numbering. Input order matters. `order()` lists live operations once in dependency order and `producer(id)` resolves an alias to the surviving value. Use `used_mlir()` to identify the selected compiler. The plan is a description only. Its owner provides an implementation that can execute the shared work. Keep callbacks, mutable resources and external side effects outside this graph.
+[The XRG compiler](../lib/Dialect/XRG/Transforms/Images.cc) folds equal expressions and preserves ordered operands. The runtime-only path loads an exact [precompiled graph](../../crates/xrack-renderer-wgpu/src/rdg/tables.rs) or executes the declared inputs individually. `producer(id)` returns the surviving value and `order()` lists operations in dependency order. `used_mlir()` includes both live and precompiled results.
 
 ### Generating a multi-target fragment shader
 
@@ -87,7 +87,9 @@ SSR and SSGI use this generator with a four-target budget. If generation fails t
 
 ## Scheduling to a memory budget
 
-Use `g.compile_packed(false, Some(bytes))` to inspect a single-queue schedule or `rdg::Arena::packed(device, &g, Some(bytes))` to allocate it. A limit of `None` still enables scheduling. The ordinary `compile` and `Arena::new` methods retain declaration order. Native plugin registration uses packing after the Rust or live MLIR planner has supplied a legal starting order, unless `XRACK_RENDER_OPTIMIZER=native` is selected.
+Use `g.compile_packed(false, Some(bytes))` to inspect a single-queue schedule or `rdg::Arena::packed(device, &g, Some(bytes))` to allocate it. A limit of `None` still enables scheduling. The ordinary `compile` and `Arena::new` methods retain declaration order. Native plugin registration uses packing after XRG or the declared dependencies supply a legal starting order, unless `XRACK_RENDER_OPTIMIZER=native` is selected.
+
+[Policy.mlir](../lib/Dialect/XRG/Transforms/Policy.mlir) determines the search strategy, ranking of partial schedules and comparison of verified allocations. The [host implementation](../../crates/xrack-renderer-wgpu/src/rdg/packing.rs) enumerates legal successors, binds physical storage and enforces queue retirement. The same compiled policy applies to live and precompiled graphs.
 
 Up to 64 live passes and 256 declared resources, the beam search retains at most 12 partial schedules. Larger graphs use a [priority queue](../../crates/xrack-renderer-wgpu/src/rdg/packing.rs) of ready passes. Ranking favors a reduction in private live bytes and then the amount of storage that can retire. Estimates come from the initial order. Each candidate goes through exact lifetime placement again. Color callbacks, explicit side effects and writes to imports remain at their original boundaries. The original order wins allocation ties. A budget rejection happens before creating GPU resources.
 
@@ -99,7 +101,7 @@ The four-branch copy regression moves each extraction next to its producer. Four
 
 ### Learning pass costs on the GPU
 
-Use [`rdg::TimedArena`](../../crates/xrack-renderer-wgpu/src/rdg/feedback.rs) for repeated execution of the same graph. Create it once with `TimedArena::new(device, queue, &graph, limit)?`, import resources, then call `encode` using the normal arena callback. Submit encoders in order. Inspect `arena().plan()` and reacquire any exported buffer or texture after encoding because a rewrite may change its backing. Imported resources survive a rewrite.
+Use [`rdg::TimedArena`](../../crates/xrack-renderer-wgpu/src/rdg/feedback/mod.rs) for repeated execution of the same graph. Create it once with `TimedArena::new(device, queue, &graph, limit)?`, import resources, then call `encode` using the normal arena callback. Submit encoders in order. Inspect `arena().plan()` and reacquire any exported buffer or texture after encoding because a rewrite may change its backing. Imported resources survive a rewrite.
 
 Given encoder timestamps and at least two live passes, the executor discards one warm-up and takes five complete per-pass GPU measurements. Longest-path scheduling uses the same dependency-ready queue as large-graph packing. [Query pages](../../crates/xrack-renderer-wgpu/src/frame/viewport_gpu_timing/queries.rs) keep each timestamp pair in a single set, resolve the pages to aligned offsets and map one contiguous buffer. The total readback must fit the device buffer limit. It considers declaration order, memory-oriented orders and a schedule prioritizing the longest downstream paths. Each candidate goes through hazard, barrier, wait and slot placement again. The single-queue cost model ranks allocated bytes and time spent holding transient storage when estimated execution times tie. A caller-supplied budget limits each allocation plan. The original plan sets the ceiling by default. In-flight resources and query storage are outside this payload count.
 
@@ -124,7 +126,7 @@ The executor batches transitions and uses mip and layer selectors on textures. T
 
 Native hosts can call `Arena::record_parallel(workers, callback)`. Private encoders run in a shared bounded pool and return in submission order. A nonzero count caps the number of recording ranges. Zero starts serially and chooses weighted ranges from smoothed CPU costs. A warm-up records one parallel sample before the four alternating pairs. The trials include encoder finalization and worker synchronization. The chosen path runs for 120 calls before the next check. `recording_ranges` exposes the planned cuts. `prepare_parallel` prepares independent PSOs and bindings in order with the same pool. Callbacks must be thread-safe and side-effect free outside their declared work.
 
-The ordinary frame uses a compile-time critical-path schedule for every occupancy mask across nine submission stages. The checked live XRG schedule can override it. Set `XRACK_RENDER_OPTIMIZER=native` to select the original stage order. With `XRACK_RDG_PARALLEL=1`, the window worker can hand off independent image coverage recording while it records scene and canvas packets. Final submission still follows resource order. Existing UI trees and native callbacks are opaque at this boundary.
+All nine stages share one set of [logical edges and weights](../../crates/xrack-painter/src/renderer/graph.rs). The [exporter](../tools/xrg-runtime/main.rs) runs the XRG scheduler for all 512 occupancy masks. Both direct and worker submission decode the same table and reject invalid stage orders. `XRACK_RENDER_OPTIMIZER=native` selects the original stage order. With `XRACK_RDG_PARALLEL=1` the window worker can hand off independent image coverage recording while it records scene and canvas commands.
 
 ## Independent compute producers
 
@@ -185,7 +187,7 @@ graph.image_filter("grade", intermediate.plane(0, 0), result.plane(0, 0), r#"
 graph.export(result)?;
 ```
 
-The [linked image tests](../../crates/xrack-renderer-wgpu/src/rdg/overlap/tests/pixels.rs) cover RGBA8Unorm, BGRA8Unorm, RG16Float, RGBA16Float and R32Float. Depth32Float is input-only. Its GPU test clears mip 1 of array layer 1 to a different depth on each frame, reads the 35 × 17 plane and validates the shifted R32Float output, including its zero border. The filter uses pitched GPU storage with zeroed row padding. A timed arena forwards a private encoded result into a later compatible filter before culling dead transfers. The original format conversion still takes place. Pinned, imported and exported images keep their materialized storage. An intervening write invalidates only the affected ranges.
+The [linked image tests](../../crates/xrack-renderer-wgpu/src/rdg/overlap/tests/pixels.rs) cover RGBA8Unorm, BGRA8Unorm, RG16Float, RGBA16Float and R32Float. Depth32Float is input-only. Its GPU test clears mip 1 of array layer 1 to a different depth on each frame, reads the 35 × 17 plane and validates the shifted R32Float output, including its zero border. The filter uses pitched GPU storage with zeroed row padding. At arena creation, the renderer supplies immutable row versions to [XRG](../bindings/rust/graph/rows.rs). The [forwarding pass](../lib/Dialect/XRG/Transforms/Images.cc) replaces a matching load with its source buffer. Other readers can keep the original image alive. Portable targets use the compiled table of all 64 combinations of import, export, dedication, write and read barriers, and compatible layout. A write to the row buffer also ends the version. The original format conversion still takes place. Pinned, imported and exported images keep their materialized storage. An intervening write invalidates only the affected ranges.
 
 `import_frame(id, &frame)` binds an output of `Renderer::draw_offscreen` for one successful submission. The import must be live and read-only. The executor retains an aliased viewport's reader through GPU retirement and clears the binding on success. Keep a caller-owned fallback texture unchanged until the graph is queued. The [camera regression](../../crates/xrack-renderer-wgpu/src/scene3d/instances/indirect/tests/frame_graph.rs) renders another view after dropping the source frame and checks every filtered pixel.
 

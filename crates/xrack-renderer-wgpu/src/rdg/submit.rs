@@ -4,82 +4,24 @@ use super::*;
 use crate::render_graph::Submission;
 use std::sync::OnceLock;
 
-const STAGES: [Stage; 9] = {
-    use Stage::*;
-    [
-        Upload,
-        Rounded,
-        OpacitySource,
-        Opacity,
-        Scene,
-        Coverage,
-        Canvas,
-        Transfer,
-        Readback,
-    ]
-};
-const MASKS: usize = 1 << STAGES.len();
-
-/// Compile a critical-path order for each possible occupancy mask. Inputs
-/// come from the same declaration used by the live XRG compiler. Vacant
-/// stages propagate dependencies but contribute no recording cost.
-const fn compile_mask(mask: usize) -> [Stage; 9] {
-    let mut dependencies = [0usize; 9];
-    let mut rank = [0u16; 9];
-    let mut i = 9;
-    while i > 0 {
-        i -= 1;
-        let stage = STAGES[i];
-        if mask & (1 << i) != 0 {
-            rank[i] += match stage {
-                Stage::Coverage => 12,
-                Stage::Scene => 6,
-                Stage::Canvas => 4,
-                _ => 1,
-            };
-        }
-        let inputs = stage.inputs();
-        let mut k = 0;
-        while k < inputs.len() {
-            let parent = inputs[k] as usize;
-            assert!(parent < i);
-            dependencies[i] |= 1 << parent;
-            if rank[i] > rank[parent] {
-                rank[parent] = rank[i];
-            }
-            k += 1;
-        }
-    }
-    let mut order = STAGES;
-    let mut completed = 0usize;
-    while i < 9 {
-        let mut best = 9;
-        let mut j = 0;
-        while j < 9 {
-            if completed & (1 << j) == 0
-                && dependencies[j] & !completed == 0
-                && (best == 9 || rank[j] > rank[best])
-            {
-                best = j;
-            }
-            j += 1;
-        }
-        assert!(best < 9);
-        order[i] = STAGES[best];
-        completed |= 1 << best;
-        i += 1;
-    }
-    order
+// Every occupancy mask was scheduled by the XRG pass manager offline.
+// Device-specific command buffers are never part of the artifact.
+const MASKS: usize = tables::MASKS.len();
+fn decode(mask: u16) -> Result<SubmissionOrder, String> {
+    let index = *tables::MASKS
+        .get(usize::from(mask))
+        .ok_or("unknown frame mask")?;
+    let stages = submission_order();
+    let row = tables::SUBMISSION
+        .get(usize::from(index))
+        .ok_or("invalid XRG stage table")?;
+    let sequence = row
+        .iter()
+        .map(|&id| stages.get(usize::from(id)).copied().ok_or("unknown stage"))
+        .collect::<Result<Vec<_>, _>>()?;
+    SubmissionOrder::checked(sequence)
 }
-static ORDERS: [[Stage; 9]; MASKS] = {
-    let mut table = [STAGES; MASKS];
-    let mut mask = 0;
-    while mask < MASKS {
-        table[mask] = compile_mask(mask);
-        mask += 1;
-    }
-    table
-};
+
 pub(super) fn frame(order: &[Stage], mask: u16) -> Result<Plan, String> {
     let mut graph = FrameGraph::default();
     let mut handles = BTreeMap::<Stage, Resource>::new();
@@ -111,21 +53,15 @@ pub(super) fn frame(order: &[Stage], mask: u16) -> Result<Plan, String> {
     graph.export(*handles.get(&Stage::Readback).ok_or("missing output")?)?;
     graph.compile(false)
 }
-pub(crate) fn checked(stages: &[Stage], mask: u16) -> Result<SubmissionOrder, String> {
-    let plan = frame(stages, mask)?;
-    SubmissionOrder::checked(plan.passes.iter().map(|p| stages[p.index]).collect())
-}
-pub(crate) fn order(mask: u16, live: Option<&SubmissionOrder>) -> Option<&SubmissionOrder> {
+pub(crate) fn order(mask: u16) -> Option<&'static SubmissionOrder> {
     static AOT: [OnceLock<Option<SubmissionOrder>>; MASKS] = [const { OnceLock::new() }; MASKS];
-    let plan = live.or_else(|| {
-        if crate::RenderOptimizer::configured() == crate::RenderOptimizer::Native {
-            return None;
-        }
-        let i = usize::from(mask);
-        AOT.get(i)?
-            .get_or_init(|| checked(&ORDERS[i], mask).ok())
+    let plan = if crate::RenderOptimizer::configured() == crate::RenderOptimizer::Native {
+        None
+    } else {
+        AOT.get(usize::from(mask))?
+            .get_or_init(|| decode(mask).ok())
             .as_ref()
-    });
+    };
     if inspect::active()
         && let Ok(graph) = frame(
             plan.map_or_else(|| submission_order(), SubmissionOrder::stages),
@@ -136,11 +72,51 @@ pub(crate) fn order(mask: u16, live: Option<&SubmissionOrder>) -> Option<&Submis
     }
     plan
 }
-pub(crate) fn submit(
-    batch: Submission,
-    queue: &wgpu::Queue,
-    live: Option<&SubmissionOrder>,
-) -> wgpu::SubmissionIndex {
-    let plan = order(batch.mask(), live);
+pub(crate) fn submit(batch: Submission, queue: &wgpu::Queue) -> wgpu::SubmissionIndex {
+    let plan = order(batch.mask());
     batch.submit_planned(queue, plan)
+}
+
+#[test]
+fn checked_frame_order_uses_actual_dependencies() -> Result<(), String> {
+    let expected = submission_order();
+    assert_eq!(MASKS, 1 << expected.len());
+    let mut bad = expected.to_vec();
+    bad.swap(0, 1);
+    assert!(SubmissionOrder::checked(bad).is_err());
+    assert!(SubmissionOrder::checked(vec![Stage::Upload; expected.len()]).is_err());
+    assert!(SubmissionOrder::checked(expected[1..].to_vec()).is_err());
+    assert!(decode(u16::MAX).is_err());
+    for mask in 0..MASKS as u16 {
+        let plan = decode(mask)?;
+        assert_eq!(plan.stages().last(), Some(&Stage::Readback));
+        let pos = |stage| plan.stages().iter().position(|s| *s == stage).unwrap();
+        assert!(pos(Stage::Opacity) < pos(Stage::Canvas));
+        assert!(pos(Stage::Canvas) < pos(Stage::Transfer));
+        if usize::from(mask) == MASKS - 1 {
+            assert!(pos(Stage::Coverage) < pos(Stage::Scene));
+        }
+        #[cfg(xrg_live)]
+        {
+            let mut ids = BTreeMap::new();
+            let mut graph = xrg_plans::graph::RenderGraph::default();
+            for &stage in expected {
+                let inputs = stage.inputs().iter().map(|i| ids[i]).collect::<Vec<_>>();
+                ids.insert(
+                    stage,
+                    graph.weighted(&format!("frame.{stage:?}"), &inputs, stage.weight(mask))?,
+                );
+            }
+            graph.output(ids[&Stage::Readback])?;
+            let (live, _) = graph.compile(false)?;
+            assert!(
+                live.order
+                    .iter()
+                    .map(|id| expected[id.index()])
+                    .eq(plan.stages().iter().copied()),
+                "stale precompiled XRG mask {mask}"
+            );
+        }
+    }
+    Ok(())
 }

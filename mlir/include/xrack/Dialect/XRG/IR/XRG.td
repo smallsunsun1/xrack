@@ -3,7 +3,7 @@ include "mlir/IR/OpBase.td"
 def XRG_Dialect : Dialect {
   let name = "xrg";
   let cppNamespace = "::xrg";
-  let summary = "XRack irradiance subgraph scheduling experiment";
+  let summary = "XRack render graph planning and specialization";
 }
 
 class XRG_Op<string mnemonic> : Op<XRG_Dialect, mnemonic>;
@@ -60,4 +60,29 @@ def XRG_ImageOp : XRG_Op<"image"> {
   let arguments = (ins Variadic<I32>:$inputs, I32Attr:$id, I32Attr:$kernel,
                        I32Attr:$storage, BoolAttr:$fusible);
   let results = (outs I32:$image);
+}
+
+// Linear regions submitted by the packager and by a live feature use
+// identical stage costs. A barrier must remain a one-stage program.
+def XRG_ProgramStageOp : XRG_Op<"program_stage"> {
+  let arguments = (ins I32Attr:$expressions, I32Attr:$samples, BoolAttr:$eligible);
+}
+def XRG_ProgramBudgetOp : XRG_Op<"program_budget"> {
+  let arguments = (ins I32Attr:$lanes, BoolAttr:$raster);
+}
+
+// One immutable row buffer can feed several image readers. A transfer
+// boundary retains host-visible writes, exports and explicit dependencies.
+def XRG_RowsOp : XRG_Op<"rows"> {
+  let arguments = (ins I32Attr:$id);
+  let results = (outs I32:$buffer);
+}
+def XRG_StoreRowsOp : XRG_Op<"store_rows"> {
+  let arguments = (ins I32:$buffer, I32Attr:$layout, BoolAttr:$imported,
+                       BoolAttr:$exported, BoolAttr:$dedicated, BoolAttr:$ordered);
+  let results = (outs I32:$image);
+}
+def XRG_LoadRowsOp : XRG_Op<"load_rows"> {
+  let arguments = (ins I32:$image, I32Attr:$layout, BoolAttr:$ordered);
+  let results = (outs I32:$buffer);
 }

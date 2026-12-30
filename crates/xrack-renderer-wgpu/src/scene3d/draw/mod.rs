@@ -339,7 +339,7 @@ impl SceneRenderer {
             .map_or(object_count, |mask| mask.visible_count())
             != 0;
 
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         let trace_stages = xrg_frame::Stages::start();
 
         let (particle_draw, particle_sampling) =
@@ -457,7 +457,7 @@ impl SceneRenderer {
                 surroundings,
                 plan,
             },
-            #[cfg(all(xrg_experiment, xrg_live))]
+            #[cfg(xrg_live)]
             trace_stages,
         )
     }
@@ -467,9 +467,9 @@ impl SceneRenderer {
         mut ctx: GpuPaintContext<'_>,
         queue: &wgpu::Queue,
         mut frame: Frame<'_>,
-        #[cfg(all(xrg_experiment, xrg_live))] mut trace_stages: xrg_frame::Stages,
+        #[cfg(xrg_live)] mut trace_stages: xrg_frame::Stages,
     ) -> Option<Rc<DisplayFrame>> {
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         trace_stages.mark("visibility");
         self.screen_lighting
             .begin_view(frame.plan.post.single_bloom());
@@ -618,7 +618,7 @@ impl SceneRenderer {
                 surface: &surface,
                 gpu_plan,
                 lights: &illumination.lights,
-                #[cfg(all(xrg_experiment, xrg_live))]
+                #[cfg(xrg_live)]
                 trace: &mut trace_stages,
             },
         );
@@ -676,9 +676,9 @@ impl SceneRenderer {
                 particles,
                 shadow_cameras: &mut self.shadow_cameras,
                 targets: &targets,
-                #[cfg(all(xrg_experiment, xrg_live))]
+                #[cfg(xrg_live)]
                 controller: self.frame_controller.as_deref_mut(),
-                #[cfg(all(xrg_experiment, xrg_live))]
+                #[cfg(xrg_live)]
                 trace: &mut trace_stages,
             },
         );
@@ -711,7 +711,7 @@ impl SceneRenderer {
                     all(test, not(target_arch = "wasm32"))
                 ))]
                 first_draw: self.first_draw.as_mut(),
-                #[cfg(all(xrg_experiment, xrg_live))]
+                #[cfg(xrg_live)]
                 trace: &mut trace_stages,
             },
         )?;
@@ -725,7 +725,7 @@ impl SceneRenderer {
             frame,
             post_target,
             display_particles.map(|sample| sprites::Overlay { sample, output }),
-            #[cfg(all(xrg_experiment, xrg_live))]
+            #[cfg(xrg_live)]
             &mut trace_stages,
         );
         self.screen_lighting.clear_finished();

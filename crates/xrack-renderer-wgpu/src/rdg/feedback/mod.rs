@@ -122,8 +122,9 @@ impl TimedArena {
         limit: Option<u64>,
     ) -> Result<Self, String> {
         let mut graph = graph.clone();
-        if adaptive() {
-            graph.forward_pixels();
+        // A verified producer is sufficient even before the first timing sample.
+        if crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native {
+            graph.apply_row_plan()?;
         }
         let mut arena_plan = graph.compile(false)?;
         let limit = limit.unwrap_or(arena_plan.allocated_bytes);

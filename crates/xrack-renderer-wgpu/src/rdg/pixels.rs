@@ -277,55 +277,190 @@ impl FrameGraph {
         Ok(pass)
     }
 
-    // Replace a private image round trip with a direct storage edge before
-    // liveness. Leave the transfer declarations intact so an explicit consumer
-    // or export can keep the materialized version alive.
-    pub(super) fn forward_pixels(&mut self) -> usize {
+    // Version the physical planes first. Only the XRG result can redirect
+    // a shader input. A surviving texture consumer keeps its original store.
+    pub(super) fn apply_row_plan(&mut self) -> Result<usize, String> {
         if !self
             .tasks
             .iter()
             .any(|p| matches!(p.program, Some(Program::ReadImage(_))))
         {
-            return 0;
+            return Ok(0);
         }
-        let mut current = BTreeMap::<(Resource, u64), (Resource, Layout)>::new();
-        let mut count = 0;
-        for i in 0..self.tasks.len() {
-            let (before, after) = self.tasks.split_at_mut(i + 1);
-            let task = &before[i];
+        let mut versions = BTreeMap::<(Resource, u64), Stored>::new();
+        let mut reads = Vec::new();
+        for (i, task) in self.tasks.iter().enumerate() {
+            let ordered = task.keep || !task.dependencies.is_empty();
             if let Some(Program::ReadImage(layout)) = &task.program
                 && let [source, rows] = task.uses.as_slice()
-                && let Some(&(previous, shape)) =
-                    current.get(&(source.resource, source.range.start))
-                && shape == *layout
-                && task.dependencies.is_empty()
-                && !task.keep
-                && let Some(kernel) = after.first_mut()
+                && let Some(store) = versions.get(&(source.resource, source.range.start))
+                && let Some(kernel) = self.tasks.get(i + 1)
                 && matches!(kernel.program, Some(Program::Compute { .. }))
                 && let Some(binding) = kernel
                     .uses
-                    .iter_mut()
-                    .find(|u| u.access == Access::StorageRead && u.resource == rows.resource)
+                    .iter()
+                    .position(|u| u.access == Access::StorageRead && u.resource == rows.resource)
             {
-                binding.resource = previous;
-                count += 1;
+                let src = &self.resources[source.resource.0];
+                reads.push(UseRows {
+                    shader: i + 1,
+                    binding,
+                    buffer: store.rows,
+                    writer: store.pass,
+                    facts: Facts {
+                        imported: src.imported,
+                        exported: src.exported,
+                        dedicated: src.dedicated,
+                        writer_ordered: store.ordered,
+                        reader_ordered: ordered,
+                        compatible: store.layout == *layout,
+                    },
+                });
             }
-            for u in task.uses.iter().filter(|u| u.access.writes()) {
-                if matches!(self.resources[u.resource.0].kind, Kind::Image { .. }) {
-                    current.retain(|&(id, k), _| id != u.resource || !u.range.contains(&k));
-                }
+            for write in task.uses.iter().filter(|u| u.access.writes()) {
+                // A later write to either representation creates a new
+                // version. An unrelated mip or layer keeps the old version.
+                versions.retain(|&(image, k), v| {
+                    v.rows != write.resource
+                        && (image != write.resource || !write.range.contains(&k))
+                });
             }
             if let Some(Program::WriteImage(layout)) = &task.program
                 && let [rows, target] = task.uses.as_slice()
-                && task.dependencies.is_empty()
-                && !task.keep
             {
-                let r = &self.resources[target.resource.0];
-                if !r.imported && !r.exported && !r.dedicated {
-                    current.insert((r.id, target.range.start), (rows.resource, *layout));
-                }
+                versions.insert(
+                    (target.resource, target.range.start),
+                    Stored {
+                        layout: *layout,
+                        rows: rows.resource,
+                        pass: u32::try_from(i).map_err(|_| "too many graph tasks")?,
+                        ordered,
+                    },
+                );
             }
         }
-        count
+        if reads.is_empty() {
+            return Ok(0);
+        }
+        let decisions = compile_rows(&reads)?;
+        let mut count = 0;
+        for (read, forward) in reads.iter().zip(decisions) {
+            if forward {
+                self.tasks[read.shader].uses[read.binding].resource = read.buffer;
+                count += 1;
+            }
+        }
+        event(|| {
+            serde_json::json!({"type":"xrg_rows", "candidates":reads.len(), "forwarded":count,
+            "live":crate::RenderOptimizer::live_available(), "versions":reads.iter().map(|r|r.writer).collect::<Vec<_>>()})
+        });
+        Ok(count)
     }
+}
+
+struct Stored {
+    pass: u32,
+    layout: Layout,
+    rows: Resource,
+    ordered: bool,
+}
+
+struct UseRows {
+    shader: usize,
+    binding: usize,
+    buffer: Resource,
+    writer: u32,
+    facts: Facts,
+}
+
+// Normalized edge facts. Only equality of the encoded row layouts matters.
+// The host checks byte pitch, extent, mip, layer and format as a single key.
+#[derive(Clone, Copy)]
+struct Facts {
+    imported: bool,
+    exported: bool,
+    dedicated: bool,
+    writer_ordered: bool,
+    reader_ordered: bool,
+    compatible: bool,
+}
+
+impl Facts {
+    fn key(self) -> usize {
+        [
+            self.imported,
+            self.exported,
+            self.dedicated,
+            self.writer_ordered,
+            self.reader_ordered,
+            self.compatible,
+        ]
+        .into_iter()
+        .enumerate()
+        .fold(0, |v, (i, flag)| v | (usize::from(flag) << i))
+    }
+
+    #[cfg(xrg_live)]
+    fn read(self, producer: u32) -> xrg_plans::graph::rows::Read {
+        use xrg_plans::graph::rows::{Read, Store};
+        Read {
+            store: Store {
+                producer,
+                layout: 1,
+                imported: self.imported,
+                exported: self.exported,
+                dedicated: self.dedicated,
+                ordered: self.writer_ordered,
+            },
+            layout: u32::from(self.compatible),
+            ordered: self.reader_ordered,
+        }
+    }
+}
+
+#[cfg(xrg_live)]
+fn compile_rows(reads: &[UseRows]) -> Result<Vec<bool>, String> {
+    let edges = reads
+        .iter()
+        .map(|r| r.facts.read(r.writer))
+        .collect::<Vec<_>>();
+    Ok(xrg_plans::graph::rows::forward(&edges)?
+        .iter()
+        .map(Option::is_some)
+        .collect())
+}
+
+#[cfg(not(xrg_live))]
+fn compile_rows(reads: &[UseRows]) -> Result<Vec<bool>, String> {
+    Ok(reads
+        .iter()
+        .map(|r| tables::FORWARD_ROWS & (1u64 << r.facts.key()) != 0)
+        .collect())
+}
+
+#[cfg(xrg_live)]
+pub(super) fn portable_row_plan() -> Result<u64, String> {
+    let mut edges = Vec::with_capacity(64);
+    for index in 0u32..64 {
+        let facts = Facts {
+            imported: index & 1 != 0,
+            exported: index & 2 != 0,
+            dedicated: index & 4 != 0,
+            writer_ordered: index & 8 != 0,
+            reader_ordered: index & 16 != 0,
+            compatible: index & 32 != 0,
+        };
+        if facts.key() != index as usize {
+            return Err("invalid row key".into());
+        }
+        edges.push(facts.read(index));
+    }
+    let mut mask = 0u64;
+    for id in xrg_plans::graph::rows::forward(&edges)?
+        .into_iter()
+        .flatten()
+    {
+        mask |= 1u64 << id;
+    }
+    Ok(mask)
 }

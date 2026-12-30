@@ -16,12 +16,12 @@ struct Id {
 #[derive(Default)]
 pub(super) struct Pipelines {
     ready: HashMap<Id, PassPipeline>,
-    #[cfg(all(xrg_experiment, not(target_arch = "wasm32")))]
+    #[cfg(all(xrg_bindings, not(target_arch = "wasm32")))]
     pending: HashMap<Id, crate::scene3d::xrs_compile::Slot<PassPipeline>>,
 }
 
 impl ScreenProgram {
-    #[cfg(all(xrg_experiment, not(target_arch = "wasm32")))]
+    #[cfg(all(xrg_bindings, not(target_arch = "wasm32")))]
     pub(super) fn warm(
         &mut self,
         d: &wgpu::Device,
@@ -104,7 +104,7 @@ impl ScreenProgram {
                 v.into_mut()
             }
             std::collections::hash_map::Entry::Vacant(v) => {
-                #[cfg(all(xrg_experiment, not(target_arch = "wasm32")))]
+                #[cfg(all(xrg_bindings, not(target_arch = "wasm32")))]
                 if let Some(slot) = self.pipelines.pending.remove(&id) {
                     if let Some(Some(value)) = slot.get() {
                         stats.prewarmed += 1;

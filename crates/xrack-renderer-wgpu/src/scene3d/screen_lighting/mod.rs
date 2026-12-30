@@ -377,7 +377,7 @@ impl ScreenLighting {
                 screen_depth::Mode::Flat | screen_depth::Mode::FlatReverse
             );
         let mut fixed_trace = false;
-        #[cfg(all(xrg_experiment, not(target_arch = "wasm32")))]
+        #[cfg(all(xrg_bindings, not(target_arch = "wasm32")))]
         let mut can_pair = false;
         let mut combined = false;
         let mut probe = None;
@@ -393,7 +393,7 @@ impl ScreenLighting {
             && device.limits().max_color_attachment_bytes_per_sample >= 32
         {
             if r == i {
-                #[cfg(all(xrg_experiment, not(target_arch = "wasm32")))]
+                #[cfg(all(xrg_bindings, not(target_arch = "wasm32")))]
                 {
                     can_pair = true;
                 }
@@ -444,7 +444,7 @@ impl ScreenLighting {
         if reflection_size.is_none() && indirect_size.is_none() {
             return Ok([0; 3]);
         }
-        #[cfg(all(xrg_experiment, not(target_arch = "wasm32")))]
+        #[cfg(all(xrg_bindings, not(target_arch = "wasm32")))]
         if can_pair && !fixed_trace && device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
             program.warm(device, projection, clip, combined, &mut self.coverage);
         }
@@ -561,7 +561,7 @@ struct ScreenProgram {
     estimate: Option<(crate::rdg::FusionCost, bool)>,
 }
 
-fn generate_pair(source: &str) -> Result<crate::rdg::FusedFragment, String> {
+pub(super) fn pair_description() -> Result<crate::rdg::FragmentGraph, String> {
     let mut g = crate::rdg::FragmentGraph::default();
     for specular in [true, false] {
         let pos = g.position();
@@ -583,7 +583,11 @@ fn generate_pair(source: &str) -> Result<crate::rdg::FusedFragment, String> {
             g.output(guard, result)?;
         }
     }
-    g.compile(source, "trace_shared", 4)
+    Ok(g)
+}
+
+fn generate_pair(source: &str) -> Result<crate::rdg::FusedFragment, String> {
+    pair_description()?.compile(source, "trace_shared", 4)
 }
 
 fn make_shader(
@@ -593,26 +597,29 @@ fn make_shader(
 ) -> Result<ScreenProgram, String> {
     let (depth, texture) = if multisampled {
         (
-            include_str!("screen_reflection_msaa.wgsl"),
+            include_str!("../screen_reflection_msaa.wgsl"),
             "texture_multisampled_2d",
         )
     } else {
-        (include_str!("screen_reflection_single.wgsl"), "texture_2d")
+        (
+            include_str!("../screen_reflection_single.wgsl"),
+            "texture_2d",
+        )
     };
     let (data, indirect) = if packed {
         (
-            include_str!("screen_data_packed.wgsl"),
-            include_str!("screen_indirect.wgsl"),
+            include_str!("../screen_data_packed.wgsl"),
+            include_str!("../screen_indirect.wgsl"),
         )
     } else {
-        (include_str!("screen_data_float.wgsl"), "")
+        (include_str!("../screen_data_float.wgsl"), "")
     };
     let source = [
         screen_depth::SHADER,
-        include_str!("screen_packing.wgsl"),
+        include_str!("../screen_packing.wgsl"),
         depth,
         &data.replace("XRACK_SCREEN_TEXTURE", texture),
-        include_str!("screen_reflection.wgsl"),
+        include_str!("../screen_reflection.wgsl"),
         indirect,
     ]
     .join("\n");

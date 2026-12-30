@@ -1,7 +1,7 @@
 //! Joint XRG/XRS planning. Model each image version explicitly, including
 //! reads of old contents by the reconstruction blend.
 use super::{
-    Backend, Id, Op, RenderGraph,
+    Id, Op, RenderGraph,
     tiles::{Chain, Program},
 };
 
@@ -15,7 +15,7 @@ pub struct Pyramid {
 }
 
 impl Pyramid {
-    pub fn schedule(backend: Backend, levels: usize, mask: u8) -> Result<Self, String> {
+    pub fn schedule(levels: usize, mask: u8) -> Result<Self, String> {
         if !(2..=7).contains(&levels) {
             return Err("expected 2 to 7 bloom levels".into());
         }
@@ -35,7 +35,7 @@ impl Pyramid {
             expansion.push((n, last));
         }
         graph.output(last)?;
-        let (schedule, _) = graph.compile(backend, false)?;
+        let (schedule, _) = graph.compile(false)?;
         // Reject any interleaving that cannot be executed by the multi-stage
         // shader and the existing in-place reconstruction loop.
         let expected = levels_in
@@ -147,14 +147,14 @@ impl Estimate {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, xrg_live))]
 mod tests {
     use super::*;
     #[test]
     fn graph_liveness_includes_sparse_reconstruction() {
         for n in 2..=7 {
             for mask in 0..(1 << n) {
-                let plan = Pyramid::schedule(Backend::Rust, n, mask).unwrap();
+                let plan = Pyramid::schedule(n, mask).unwrap();
                 assert_eq!(plan.keep_first, mask & 1 != 0);
                 let stop = (1..n - 1)
                     .find(|i| mask & (1 << i) != 0)
@@ -165,8 +165,6 @@ mod tests {
                 assert_eq!(plan.fusion_depth([644, 364]), 2);
                 assert_eq!(plan.fusion_depth([639, 359]), 1);
                 assert_eq!(plan.blend_mask, mask & ((1 << (n - 1)) - 1));
-                #[cfg(xrg_live)]
-                assert_eq!(plan, Pyramid::schedule(Backend::Mlir, n, mask).unwrap());
             }
         }
     }

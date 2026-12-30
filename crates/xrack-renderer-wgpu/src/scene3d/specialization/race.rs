@@ -51,6 +51,15 @@ pub(super) enum Outcome {
     Drift,
     Backoff,
 }
+/// Input-specific concessions to the common paired comparison.
+/// Timestamp-only trials have no frame veto and must verify switches on
+/// fresh measurements. Whole-frame trials can eliminate a loser early.
+#[derive(Clone, Copy, Default)]
+struct Criteria {
+    frame: bool,
+    responsive: bool,
+    screen: bool,
+}
 pub(super) struct Race {
     pub measured: Option<[u64; 3]>,
     medians: [u64; 3],
@@ -100,6 +109,39 @@ impl Race {
         race.restart();
         race
     }
+    #[cfg(xrg_bindings)]
+    pub fn prepared_next(&mut self) -> Option<usize> {
+        // The standalone encoder has already warmed each of its candidates.
+        if self.cursor == 0 && !self.settled() {
+            self.cursor = 2;
+        }
+        self.next()
+    }
+
+    #[cfg(xrg_bindings)]
+    pub fn restore_hint(&mut self, nanos: u64) -> bool {
+        let sample = Sample {
+            kernel: nanos,
+            ..Default::default()
+        };
+        if !sample.valid() {
+            return false;
+        }
+        self.baseline = Some(sample);
+        self.remaining = 0;
+        self.hold = PROBE_INTERVAL * 2 - 1;
+        true
+    }
+
+    #[cfg(xrg_bindings)]
+    pub fn resume_all(&mut self, restore: Option<usize>) {
+        self.eligible = 7;
+        if let Some(seed) = restore {
+            self.incumbent = seed;
+            self.baseline = None;
+        }
+    }
+
     pub fn recorded(&self) -> [u64; 3] {
         self.medians
     }
@@ -163,7 +205,7 @@ impl Race {
     pub fn settled(&self) -> bool {
         self.remaining == 0
     }
-    #[cfg(all(xrg_experiment, xrg_live))]
+    #[cfg(xrg_live)]
     pub fn runner_up(&self) -> Option<usize> {
         (0..3)
             .filter(|&i| {
@@ -240,12 +282,32 @@ impl Race {
         Outcome::Invalid
     }
     pub fn accept(&mut self, sample: Sample) -> Outcome {
-        self.observe(sample, false)
+        self.observe(sample, Criteria::default())
     }
     pub fn accept_frame(&mut self, sample: Sample) -> Outcome {
-        self.observe(sample, true)
+        self.observe(
+            sample,
+            Criteria {
+                frame: true,
+                ..Default::default()
+            },
+        )
     }
-    fn observe(&mut self, sample: Sample, whole: bool) -> Outcome {
+    #[cfg(xrg_bindings)]
+    pub fn accept_timestamp(&mut self, ns: u64, responsive: bool, screen: bool) -> Outcome {
+        self.observe(
+            Sample {
+                kernel: ns,
+                ..Default::default()
+            },
+            Criteria {
+                responsive,
+                screen,
+                frame: false,
+            },
+        )
+    }
+    fn observe(&mut self, sample: Sample, rule: Criteria) -> Outcome {
         if !sample.valid() {
             return self.invalid_sample();
         }
@@ -286,16 +348,19 @@ impl Race {
             // Once two pairs have been lost, even winning every remaining
             // pair cannot change the result. Always record at least three
             // pairs for the next drift baseline and finish a complete pair.
-            if !whole
-                || pairs < 3
-                || !self.cursor.is_multiple_of(2)
-                || self.samples[0][..pairs]
+            let frame_lost = rule.frame
+                && pairs >= 3
+                && self.samples[0][..pairs]
                     .iter()
                     .zip(&self.samples[1][..pairs])
                     .filter(|(a, b)| b.frame >= a.frame)
                     .count()
-                    < 2
-            {
+                    >= 2;
+            let outlier = rule.screen
+                && pairs == 2
+                && (0..pairs)
+                    .all(|i| self.samples[1][i].kernel * 2 >= self.samples[0][i].kernel * 3);
+            if !self.cursor.is_multiple_of(2) || (!frame_lost && !outlier) {
                 return Outcome::Sampling;
             }
             self.saved += (SAMPLES - self.cursor) as u32;
@@ -340,7 +405,8 @@ impl Race {
             && frame_wins >= 5
             && other.frame * 100 <= prior.frame * 95
             && (other.kernel <= prior.kernel || trade);
-        if (wins >= 5 && other.kernel * 100 <= prior.kernel * 95) || frame_better {
+        let close = rule.responsive && wins == PAIRS && other.kernel * 100 < prior.kernel * 98;
+        if (wins >= 5 && other.kernel * 100 <= prior.kernel * 95) || frame_better || close {
             // A local win cannot justify a repeatable whole-frame loss.
             let slower = self.samples[0]
                 .iter()
@@ -424,7 +490,7 @@ mod tests {
         assert!(!r.restore_profile(1, baseline, [28000, 21000, 1_000_000_001]));
         assert!(r.restore_profile(1, baseline, [28000, 21000, 30000]));
         assert_eq!(r.recorded(), [28000, 21000, 30000]);
-        #[cfg(all(xrg_experiment, xrg_live))]
+        #[cfg(xrg_live)]
         assert_eq!(r.runner_up(), Some(0));
         assert!(!r.restore_profile(1, baseline, [0; 3]));
         assert_eq!(r.recorded(), [28000, 21000, 30000]);

@@ -8,7 +8,7 @@ repository.workspace = true
 description = "wgpu rendering for XRack UI"
 
 [lints.rust]
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(xrg_experiment)', 'cfg(xrg_live)'] }
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(xrg_bindings)', 'cfg(xrg_live)'] }
 
 [features]
 default = ["trace-cli", "web-3d", "web-formats", "web-shaders"]

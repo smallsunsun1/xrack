@@ -452,7 +452,7 @@ impl ViewportGpuTimer {
             });
         }
     }
-    #[cfg(all(xrg_experiment, xrg_live))]
+    #[cfg(xrg_live)]
     pub(crate) fn measure(&mut self, tx: mpsc::SyncSender<Option<u64>>) {
         self.feedback = Some(Feedback {
             tx,

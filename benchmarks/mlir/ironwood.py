@@ -1,20 +1,21 @@
-"""Replay the unmodified Ironwood game using isolated renderer binaries."""
+"""Replay Ironwood with one renderer and isolated per-process policies."""
 
 import argparse
 import csv
 import hashlib
-from itertools import permutations
 import math
 import os
 import shutil
 import sqlite3
 import subprocess
+from itertools import permutations
 from pathlib import Path
 from statistics import median
 from tempfile import TemporaryDirectory
 
-MODES = ("plain", "off", "order", "receiver", "joint", "rust")
+MODES = ("plain", "off", "order", "receiver", "joint", "offline")
 FRAME_MODES = ("plain", "joint", "prepared", "delta", "tune", "auto")
+OPTIMIZER_MODES = ("baseline", "static", "automatic")
 # Balanced order across six fresh processes per mode and resolution.
 ORDER = (0, 1, 5, 2, 4, 3)
 HEIGHTS = (720, 2160)
@@ -33,17 +34,28 @@ def play(
         k: v
         for k, v in os.environ.items()
         if not k.startswith(
-            ("XRACK_XRG", "XRACK_FRAME_PROFILE", "XRACK_IRONWOOD_INCREMENTAL")
+            (
+                "XRACK_XRG",
+                "XRACK_RENDER_OPTIMIZER",
+                "XRACK_RDG_ADAPTIVE",
+                "XRACK_FRAME_PROFILE",
+                "XRACK_IRONWOOD_INCREMENTAL",
+            )
         )
     }
-    exe = args.plain if mode == "plain" else args.experimental
-    if mode == "native":
-        exe = args.native
+    exe = args.plain if mode == "plain" else args.bench
+    if mode == "baseline":
+        env["XRACK_RENDER_OPTIMIZER"] = "native"
+    elif mode == "static":
+        env["XRACK_RDG_ADAPTIVE"] = "0"
+    elif mode == "aot":
+        exe = args.aot
+        env["XRACK_XRG_VIEW"] = "offline"
     elif mode == "off":
         env["XRACK_XRG_VIEW"] = "off"
-    elif mode != "plain":
+    elif mode not in ("plain", "automatic"):
         env["XRACK_XRG_VIEW"] = "prepared" if mode == "delta" else mode
-    if mode in ("off", "order", "receiver", "joint", "rust", "prepared"):
+    if mode in ("off", "order", "receiver", "joint", "offline", "prepared"):
         env["XRACK_IRONWOOD_INCREMENTAL"] = "0"
     if mode in ("delta", "tune", "auto"):
         env["XRACK_IRONWOOD_INCREMENTAL"] = "1"
@@ -80,7 +92,7 @@ def rows(root: Path) -> list[Frame]:
 def verify(args: argparse.Namespace, height: int) -> None:
     """Keep two captures in memory, retain the full channel hashes and last PNG."""
     with (
-        (args.output / f"pixels-{height}.csv").open("w") as f,
+        (args.output / f"pixels-{height}.csv").open("w", newline="") as f,
         TemporaryDirectory() as tmp,
     ):
         out = csv.writer(f)
@@ -94,25 +106,29 @@ def verify(args: argparse.Namespace, height: int) -> None:
                 in (
                     "joint",
                     "receiver",
-                    "rust",
+                    "offline",
                     "prepared",
                     "delta",
                     "auto",
                     "tune",
-                    "native",
+                    "aot",
                     "mlir",
+                    "static",
+                    "automatic",
                 )
                 and args.require_receiver
                 and "xrg-receiver single-word PCF16" not in log
                 and "xrg-receiver adaptive PCF16" not in log
             ):
                 raise ValueError(f"no specialized receiver in {root}")
-            if mode == "native" and (
-                "xrg-view Rust" not in log or "xrg-view MLIR" in log
+            if mode in ("offline", "aot") and (
+                "xrg-view offline" not in log or "xrg-view MLIR" in log
             ):
-                raise ValueError(f"expected the standard Rust planner in {root}")
-            if mode == "mlir" and (
-                "xrg-view MLIR" not in log or "xrg-view Rust" in log
+                raise ValueError(f"expected a precompiled XRG schedule in {root}")
+            if mode == "baseline" and "xrg-view MLIR" in log:
+                raise ValueError(f"unexpected live optimization in {root}")
+            if mode in ("mlir", "static", "automatic") and (
+                "xrg-view MLIR" not in log or "xrg-view offline" in log
             ):
                 raise ValueError(f"missing MLIR plan or unexpected fallback in {root}")
             if mode in ("joint", "mlir") and "xrg.receiver_taps" not in log:
@@ -122,7 +138,7 @@ def verify(args: argparse.Namespace, height: int) -> None:
                 image = item.read_bytes()
                 if len(image) != (height * 16 // 9) * height * 4:
                     raise ValueError(f"bad capture {item}")
-                same = image == (Path(tmp) / "plain" / item.name).read_bytes()
+                same = image == (Path(tmp) / args.modes[0] / item.name).read_bytes()
                 out.writerow(
                     [
                         mode,
@@ -134,7 +150,7 @@ def verify(args: argparse.Namespace, height: int) -> None:
                 )
                 if not same:
                     raise ValueError(f"pixel mismatch at {height} {mode} {tick}")
-                if mode != "plain":
+                if mode != args.modes[0]:
                     item.unlink()
             shutil.copyfile(sub / f"{126 + args.check}.png", root.with_suffix(".png"))
             print("checked", root.name, flush=True)
@@ -169,7 +185,7 @@ def summarize(out: Path, modes: tuple[str, ...] = MODES) -> None:
                 for x in run
             ]
 
-        reference = identity(samples["plain"][0])
+        reference = identity(samples[modes[0]][0])
         if (
             not reference
             or not any(x[3] for x in reference)
@@ -180,7 +196,7 @@ def summarize(out: Path, modes: tuple[str, ...] = MODES) -> None:
         def totals(runs: list[list[Frame]]) -> list[int]:
             return [sum(x["total_ns"] for x in run if not x["warm"]) for run in runs]
 
-        base = totals(samples["plain"])
+        base = totals(samples[modes[0]])
         for mode, runs in samples.items():
             if len(runs) != len(base) or any(
                 identity(run) != reference for run in runs
@@ -191,32 +207,32 @@ def summarize(out: Path, modes: tuple[str, ...] = MODES) -> None:
             ms = sorted(x["total_ns"] / 1e6 for x in hot)
             per = [100 * (1 - a / b) for a, b in zip(total, base, strict=True)]
             stats.append(
-                dict(
-                    height=height,
-                    mode=mode,
-                    runs=len(runs),
-                    frames=len(hot),
-                    first_ms=median(run[0]["total_ns"] for run in runs) / 1e6,
-                    update_ms=median(x["update_ns"] for x in hot) / 1e6,
-                    record_ms=median(x["record_ns"] for x in hot) / 1e6,
-                    wait_ms=median(x["wait_ns"] for x in hot) / 1e6,
-                    focus_ms=median(x["total_ns"] for x in hot if x["tick"] == 134)
+                {
+                    "height": height,
+                    "mode": mode,
+                    "runs": len(runs),
+                    "frames": len(hot),
+                    "first_ms": median(run[0]["total_ns"] for run in runs) / 1e6,
+                    "update_ms": median(x["update_ns"] for x in hot) / 1e6,
+                    "record_ms": median(x["record_ns"] for x in hot) / 1e6,
+                    "wait_ms": median(x["wait_ns"] for x in hot) / 1e6,
+                    "focus_ms": median(x["total_ns"] for x in hot if x["tick"] == 134)
                     / 1e6,
-                    focus_record_ms=median(
+                    "focus_record_ms": median(
                         x["record_ns"] for x in hot if x["tick"] == 134
                     )
                     / 1e6,
-                    p50_ms=median(ms),
-                    p95_ms=ms[math.ceil(len(ms) * 0.95) - 1],
-                    total_ms=median(total) / 1e6,
-                    saving=100 * (1 - median(total) / median(base)),
-                    paired_pct=median(per),
-                    wins=sum(d > 0 for d in per),
-                    worst_pct=min(per),
-                    best_pct=max(per),
-                )
+                    "p50_ms": median(ms),
+                    "p95_ms": ms[math.ceil(len(ms) * 0.95) - 1],
+                    "total_ms": median(total) / 1e6,
+                    "saving": 100 * (1 - median(total) / median(base)),
+                    "paired_pct": median(per),
+                    "wins": sum(d > 0 for d in per),
+                    "worst_pct": min(per),
+                    "best_pct": max(per),
+                }
             )
-    with (out / "summary.csv").open("w") as f:
+    with (out / "summary.csv").open("w", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=stats[0].keys())
         writer.writeheader()
         writer.writerows(stats)
@@ -277,13 +293,22 @@ def archive(out: Path, database: Path) -> None:
 
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--plain", type=Path, required=True)
-    p.add_argument("--experimental", type=Path, required=True)
+    p.add_argument(
+        "--plain",
+        type=Path,
+        help="Saved baseline. Defaults to --bench with automatic optimization.",
+    )
+    p.add_argument("--bench", type=Path, required=True)
     p.add_argument("--output", type=Path, required=True)
     p.add_argument(
-        "--native",
+        "--optimizer",
+        action="store_true",
+        help="Compare baseline execution, static MLIR and automatic MLIR with the same executable.",
+    )
+    p.add_argument(
+        "--aot",
         type=Path,
-        help="Compare a saved baseline, the new default and opt-in MLIR.",
+        help="Compare a saved baseline, precompiled XRG schedules and the live compiler.",
     )
     p.add_argument(
         "--quiet",
@@ -305,10 +330,15 @@ def main() -> None:
     )
     args = p.parse_args()
     args.modes = FRAME_MODES if args.frame_profile else MODES
-    if args.native:
+    if args.optimizer:
+        if args.aot or args.frame_profile or args.plain:
+            p.error("--optimizer uses one --bench and its own baseline")
+        args.modes = OPTIMIZER_MODES
+    args.plain = args.plain or args.bench
+    if args.aot:
         if args.frame_profile:
-            p.error("--native and --frame-profile select different experiments")
-        args.modes = ("plain", "native", "mlir")
+            p.error("--aot and --frame-profile select different experiments")
+        args.modes = ("plain", "aot", "mlir")
     if args.frames < 16 or args.check < 1:
         p.error("at least 16 timed frames and 1 capture required")
     args.output.mkdir(parents=True, exist_ok=False)
@@ -325,7 +355,7 @@ def main() -> None:
                 if args.require_receiver and expected not in log:
                     raise ValueError(f"Missing frame profile proof in {root}")
                 print(run, root.name, flush=True)
-    if args.native:
+    if len(args.modes) == 3:
         orders = list(permutations(args.modes))
     else:
         orders = [

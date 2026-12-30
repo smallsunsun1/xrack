@@ -228,7 +228,7 @@ fn main() -> Result<(), String> {
             &costs,
             matches!(args.engine, Some(Engine::Raster)),
             u64::from(args.lanes),
-        );
+        )?;
         let n = effects.len();
         let mut runs = Vec::new();
         let mut first = 0;

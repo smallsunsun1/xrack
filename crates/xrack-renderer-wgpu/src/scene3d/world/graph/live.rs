@@ -2,7 +2,7 @@
 //! There are no native handles or draw callbacks in this representation.
 use super::{LightProgram, Plan, Work, WorldPass, WorldPass::*};
 use std::{collections::BTreeMap, time::Instant};
-use xrg_plans::graph::{Backend, Id, Op, RenderGraph};
+use xrg_plans::graph::{Id, Op, RenderGraph};
 
 #[derive(Default)]
 struct Builder {
@@ -81,12 +81,12 @@ impl Builder {
     }
 }
 
-pub(super) fn compile(work: Work, backend: Backend) -> Result<Plan, String> {
+pub(super) fn compile(work: Work) -> Result<Plan, String> {
     let start = Instant::now();
     let builder = Builder::build(work)?;
     let build_ns = start.elapsed().as_nanos();
     let dump = std::env::var_os("XRACK_XRG_DUMP").is_some();
-    let (mut compiled, stats) = builder.graph.compile(backend, dump)?;
+    let (mut compiled, stats) = builder.graph.compile(dump)?;
     let (schedule, region) = builder.region.lower(
         &compiled.order,
         builder.output.ok_or("missing world root")?,
@@ -104,7 +104,7 @@ pub(super) fn compile(work: Work, backend: Backend) -> Result<Plan, String> {
     });
     if std::env::var_os("XRACK_XRG_TRACE").is_some() {
         eprintln!(
-            "xrg-compile,{backend:?},{},{},{build_ns},{},{},{},{},{},{},{}",
+            "xrg-compile,Mlir,{},{},{build_ns},{},{},{},{},{},{},{}",
             builder.graph.count(),
             compiled.order.len(),
             stats.setup_ns,
@@ -132,7 +132,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn schedule_matches_existing_pass_order() {
+    fn schedule_preserves_declared_dependencies_and_offline_lighting() {
         for bits in 0..2048u32 {
             let mask = (bits % 16) as u8;
             let work = Work {
@@ -150,15 +150,18 @@ mod tests {
                 simulate: bits & 128 != 0,
                 particles: bits & 128 != 0,
             };
-            let expected = work.original().unwrap();
-            let actual = compile(work, Backend::Rust).unwrap();
+            let expected = work.declared().unwrap();
+            let actual = compile(work).unwrap();
             assert_eq!(actual.commands, expected.commands, "{work:?}");
             assert_eq!(actual.raster, expected.raster);
-            if Backend::Mlir.available() {
-                let mlir = compile(work, Backend::Mlir).unwrap();
-                assert_eq!(mlir.commands, expected.commands, "{work:?}");
-                assert_eq!(mlir.raster, expected.raster);
-                assert_eq!(mlir.xrg, actual.xrg, "{work:?}");
+            if let Some(light) = actual.xrg {
+                let shape = xrg_plans::Shape::new(work.levels, work.bounces).unwrap();
+                assert_eq!(
+                    light.commands,
+                    shape.mlir(xrg_plans::Pipeline::Fused).unwrap()
+                );
+            } else {
+                assert_eq!(work.levels, 0);
             }
         }
     }

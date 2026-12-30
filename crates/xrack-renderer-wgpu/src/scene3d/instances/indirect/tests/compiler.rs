@@ -197,6 +197,27 @@ fn benchmark_compiled_families() -> Result<()> {
         assert_eq!(engines[0].specializations.reuse_hits(), 0);
     }
     assert!(observed.contains("forward graph"));
+    if !simple
+        && !sparse
+        && std::env::var_os("XRACK_XRG_PROFILE_CACHE").is_none()
+        && let Some((prepared, hits)) = engines[1]
+            .scene3d
+            .scene
+            .as_ref()
+            .and_then(|scene| scene.pipelines.receiver_trial_usage())
+    {
+        let feedback = engines[1].specialization_feedback();
+        assert!(
+            feedback
+                .iter()
+                .any(|e| e.family == "forward graph" && e.deferred > 0)
+        );
+        assert!(
+            prepared > 0 && hits > 0,
+            "cold receiver was never published or used"
+        );
+        println!("receiver trial prepared={prepared} hits={hits}");
+    }
     if sparse {
         assert!(observed.contains("Bloom graph"));
         assert!(lengths.contains(&5), "three-level reduction did not run");

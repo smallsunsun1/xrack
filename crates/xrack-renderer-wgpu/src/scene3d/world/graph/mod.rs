@@ -28,10 +28,10 @@ fn visibility_work_uses_the_larger_live_mask() {
     assert_eq!(visibility_scratch(16_385, 3, 8), 4097 * 8);
 }
 
-#[cfg(xrg_experiment)]
+#[cfg(xrg_live)]
 mod live;
 
-#[cfg(xrg_experiment)]
+#[cfg(xrg_bindings)]
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct LightProgram {
     pub commands: Vec<xrg_plans::Command>,
@@ -74,7 +74,7 @@ pub(super) struct Plan {
     pub region: crate::rdg::Plan,
     pub commands: Vec<WorldPass>,
     pub raster: Vec<WorldPass>,
-    #[cfg(xrg_experiment)]
+    #[cfg(xrg_bindings)]
     pub xrg: Option<LightProgram>,
 }
 impl Graph {
@@ -88,7 +88,7 @@ impl Graph {
             region,
             commands,
             raster,
-            #[cfg(xrg_experiment)]
+            #[cfg(xrg_bindings)]
             xrg: None,
         })
     }
@@ -175,20 +175,22 @@ impl Work {
     }
 
     pub fn compile(self) -> Result<Plan, String> {
-        #[cfg(xrg_experiment)]
-        if let Some(backend) = crate::optimization::world_backend() {
-            return live::compile(self, backend).or_else(|error| {
+        #[cfg(xrg_live)]
+        if crate::optimization::world_live() {
+            // No second solver. If the live plan is unavailable, replay
+            // declarations with the precompiled GI program on the same device.
+            return live::compile(self).or_else(|error| {
                 if std::env::var_os("XRACK_XRG").is_some() {
                     return Err(error);
                 }
-                tracing::warn!(%error, "using Rust world schedule");
-                live::compile(self, xrg_plans::graph::Backend::Rust)
+                tracing::warn!(%error,"using the precompiled world program");
+                self.declared()
             });
         }
-        self.original()
+        self.declared()
     }
 
-    fn original(self) -> Result<Plan, String> {
+    fn declared(self) -> Result<Plan, String> {
         use WorldPass::*;
         let mut g = Graph::default();
         let output = self.describe(|key, deps| g.add(key, deps));
@@ -211,7 +213,7 @@ impl Work {
                     passes.extend_from_slice(&chain);
                 }
             }
-            #[cfg(xrg_experiment)]
+            #[cfg(xrg_bindings)]
             {
                 plan.xrg = super::gpu::xrg::compile(self, &passes)?.map(|commands| LightProgram {
                     commands,
