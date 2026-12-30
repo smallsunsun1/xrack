@@ -104,34 +104,38 @@ All eleven attribute groups matched on 107 of the 112 inputs. A sample can diffe
 
 ## Windows frame results
 
-The 2026-12-30 run compared XRack `dd70cc8b`, the earlier `a2dfe712` tree and Qt Quick 6.12.1 on the same Windows 11 machine with an i7-14700KF, 32 GiB RAM and an RTX 4080 (driver 580.88). Both XRack binaries used Rust 1.99.1 at optimization level 3, separate build directories and the same frame harness. The old binary omitted the separate exchange test and could not load nested tables. The Qt worker used PySide6 6.12.1 to drive a QML TextEdit with QQuickRenderControl. Python calls are included in Qt times. The 800 × 480 offscreen viewport used Segoe UI at 16 logical pixels.
+The 2026-12-30 run compared XRack `93f4914b`, the earlier `a2dfe712` tree and Qt Quick 6.12.1 on the same Windows 11 machine with an i7-14700KF, 32 GiB RAM and an RTX 4080 (driver 580.88). Both XRack binaries used Rust 1.99.1 at optimization level 3, separate build directories and the same frame harness. The old binary omitted the separate exchange test and could not load nested tables or floats. The Qt worker used PySide6 6.12.1 to drive a QML TextEdit with QQuickRenderControl. Python calls are included in Qt times. The 800 × 480 offscreen viewport used Segoe UI at 16 logical pixels.
 
-Each cell gives **median / P95 in milliseconds**. Each of the nine workloads ran six times. Each worker performed 16 warm-up and 48 measured frames for each operation. A separate four-workload stress run used the same frame counts, four process rotations and only the current two engines.
+Each cell gives **median / P95 in milliseconds**. Each of the ten workloads ran six times. Each worker performed 16 warm-up and 48 measured frames for each operation. A separate five-workload stress run used the same frame counts, four process rotations and only the current two engines.
 
 | Workload | Old XRack edit | XRack edit | Qt edit | XRack scroll | Qt scroll | XRack resize | Qt resize |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| English, 128 paragraphs | 11.02 / 18.50 | 0.49 / 0.81 | 0.84 / 1.67 | 0.39 / 0.71 | 0.63 / 1.72 | 0.42 / 0.88 | 4.04 / 8.22 |
-| Mixed scripts, 48 paragraphs | 4.88 / 7.97 | 0.64 / 0.77 | 1.82 / 2.46 | 0.50 / 0.66 | 0.22 / 0.33 | 0.55 / 0.82 | 4.95 / 9.89 |
-| Mixed scripts, 512 paragraphs | 62.30 / 99.84 | 0.77 / 1.48 | 1.13 / 2.60 | 0.56 / 1.06 | 0.77 / 2.11 | 0.75 / 5.06 | 18.56 / 33.68 |
-| Mixed scripts, caret at end, 512 paragraphs | 68.83 / 123.26 | 0.87 / 3.43 | 1.00 / 2.43 | 0.63 / 2.53 | 0.81 / 2.35 | 1.00 / 5.79 | 25.30 / 76.47 |
-| Links and font sizes, 512 paragraphs | 55.64 / 96.01 | 0.73 / 1.07 | 0.90 / 1.83 | 0.40 / 0.66 | 0.63 / 2.23 | 0.48 / 0.73 | 14.52 / 26.03 |
-| Inline image per paragraph, 256 paragraphs | 25.73 / 43.20 | 0.61 / 0.98 | 12.65 / 15.59 | 0.48 / 0.68 | 0.97 / 1.42 | 0.50 / 0.84 | 26.11 / 34.24 |
-| Table, 48 rows | 1.61 / 1.83 | 0.84 / 0.98 | 5.26 / 11.92 | 0.59 / 0.71 | 0.12 / 0.22 | 0.73 / 0.85 | 5.26 / 11.84 |
-| Long wrapped paragraphs, 256 paragraphs | 120.76 / 229.02 | 0.62 / 0.85 | 0.88 / 1.89 | 0.40 / 0.66 | 0.25 / 2.62 | 11.82 / 23.05 | 15.20 / 26.96 |
-| Nested tables, 24 rows | — | 0.88 / 3.55 | 4.07 / 8.76 | 0.55 / 4.99 | 0.15 / 0.24 | 0.76 / 5.57 | 4.01 / 8.63 |
+| English, 128 paragraphs | 8.52 / 9.02 | 0.46 / 1.30 | 0.71 / 1.52 | 0.34 / 0.60 | 0.61 / 1.40 | 0.37 / 0.67 | 3.68 / 4.53 |
+| Mixed scripts, 48 paragraphs | 4.53 / 5.49 | 0.59 / 0.86 | 1.62 / 2.62 | 0.48 / 0.76 | 0.20 / 1.25 | 0.50 / 1.30 | 4.64 / 5.83 |
+| Mixed scripts, 512 paragraphs | 59.90 / 65.34 | 0.72 / 1.70 | 0.99 / 1.92 | 0.51 / 1.36 | 0.76 / 1.55 | 0.61 / 1.93 | 18.00 / 20.39 |
+| Mixed scripts, caret at end, 512 paragraphs | 60.65 / 72.28 | 0.73 / 1.71 | 0.92 / 1.88 | 0.53 / 1.53 | 0.77 / 1.68 | 0.68 / 2.10 | 18.13 / 20.86 |
+| Links and font sizes, 512 paragraphs | 50.63 / 51.71 | 0.66 / 1.58 | 0.80 / 1.48 | 0.37 / 0.82 | 0.57 / 1.38 | 0.45 / 0.72 | 14.07 / 14.92 |
+| Inline image per paragraph, 256 paragraphs | 25.43 / 26.20 | 0.58 / 0.65 | 11.52 / 12.50 | 0.44 / 0.53 | 0.64 / 0.79 | 0.47 / 0.58 | 24.26 / 25.41 |
+| Table, 48 rows | 1.66 / 2.03 | 0.83 / 1.03 | 5.29 / 6.82 | 0.60 / 0.73 | 0.11 / 0.20 | 0.74 / 0.90 | 5.16 / 7.58 |
+| Long wrapped paragraphs, 256 paragraphs | 134.69 / 290.72 | 0.66 / 5.16 | 1.56 / 3.25 | 0.47 / 1.08 | 0.45 / 6.39 | 12.43 / 25.63 | 25.24 / 43.57 |
+| Nested tables, 24 rows | — | 1.53 / 6.18 | 7.78 / 16.29 | 0.87 / 4.37 | 0.20 / 4.61 | 1.33 / 5.33 | 6.99 / 13.89 |
+| Floating pictures, 32 paragraphs | — | 1.20 / 2.24 | 3.04 / 5.37 | 0.80 / 1.83 | 0.25 / 0.45 | 3.83 / 5.25 | 7.86 / 16.99 |
 
 ### Larger documents
 
 | Workload | XRack edit | Qt edit | XRack scroll | Qt scroll | XRack resize | Qt resize |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Mixed scripts, caret at end, 2048 paragraphs | 1.58 / 2.58 | 1.19 / 5.93 | 0.57 / 1.04 | 0.81 / 2.77 | 0.94 / 57.24 | 83.89 / 146.76 |
-| Links and font sizes, 1536 paragraphs | 1.26 / 1.57 | 1.09 / 2.67 | 0.37 / 0.46 | 0.59 / 1.59 | 0.60 / 0.70 | 40.35 / 60.57 |
-| Table, 256 rows | 1.70 / 2.51 | 20.97 / 37.57 | 0.60 / 0.74 | 0.17 / 0.85 | 1.31 / 1.55 | 17.65 / 38.19 |
-| Long wrapped paragraphs, 512 paragraphs | 0.70 / 1.05 | 0.87 / 1.06 | 0.41 / 0.61 | 0.18 / 2.09 | 25.26 / 45.31 | 28.71 / 52.26 |
+| Mixed scripts, caret at end, 2048 paragraphs | 1.14 / 1.53 | 1.09 / 1.44 | 0.53 / 0.65 | 0.68 / 1.69 | 0.87 / 3.56 | 67.01 / 77.32 |
+| Links and font sizes, 1536 paragraphs | 1.56 / 1.95 | 1.08 / 1.31 | 0.40 / 0.49 | 0.60 / 1.46 | 0.65 / 0.81 | 40.48 / 43.48 |
+| Table, 256 rows | 1.55 / 1.74 | 15.94 / 16.68 | 0.57 / 0.68 | 0.10 / 0.16 | 1.24 / 1.39 | 16.22 / 16.93 |
+| Long wrapped paragraphs, 512 paragraphs | 0.65 / 0.76 | 0.86 / 0.97 | 0.39 / 0.49 | 0.16 / 1.78 | 17.78 / 36.05 | 28.00 / 29.51 |
+| Floating pictures, 96 paragraphs | 0.64 / 0.74 | 7.12 / 8.71 | 0.42 / 0.58 | 0.40 / 0.53 | 5.42 / 6.00 | 20.52 / 21.53 |
 
-NVIDIA driver utilization was sampled about once a second. Keep a round together across engines. The comparison repeated a whole round if a sample reached 50% within its time window plus one second on each side, if fewer than two readings were available or if consecutive readings were three or more seconds apart. The first qualifying round for each workload and rotation was used. Timing values were never a rejection criterion. The main test kept 54 rounds from 93 attempts, with 4% median GPU utilization in the retained windows. The stress test kept 16 of 21 rounds, with 2% median utilization. All 27,072 measured frames from the accepted workers are included. Other activity and power management can still affect individual frames.
+NVIDIA driver utilization was sampled about once a second. The comparison repeated a whole round across engines if a sample reached 50% within its time window plus one second on each side, if fewer than two readings were available or if consecutive readings were three or more seconds apart. The first qualifying round for each workload and rotation was used. Timing values were never a rejection criterion. The main test kept 60 rounds from 61 attempts, with 6% median GPU utilization in the retained windows. The stress test kept 20 of 20 rounds, with 2% median utilization. All 29,952 measured frames from the accepted workers are included. Other activity and power management can still affect individual frames.
 
-In the nine-workload set, all 2,592 XRack edit frames completed within 16.67 ms. The most expensive edit took 16.08 ms. Continuous resizing exceeded that budget on 66 frames. Table scrolling cost more in XRack, especially in the tail of the nested case. A scroll in that case took 13.09 ms, with 10.97 ms in the GPU wait. At 2,048 paragraphs, width changes can reuse a previous wrap or cross a break threshold for many paragraphs at once. Check both percentiles before estimating a frame budget. These figures do not include operating system keyboard delivery, candidate selection or display presentation.
+The median XRack edit took less than 1 ms in eight of ten workloads. Two of 2,880 XRack edit frames exceeded 16.67 ms, both in nested tables. All 2,880 scroll frames fit that budget. The most expensive edit took 17.95 ms. Continuous resizing exceeded that budget on 70 frames. These figures do not include operating system keyboard delivery, candidate selection or display presentation.
+
+Table scrolling took 0.60 ms in XRack and 0.11 ms in Qt Quick at the median. With 2,048 mixed paragraphs the P95 resize time was 3.56 ms in XRack and 77.32 ms in Qt Quick. With 512 long wrapping paragraphs the corresponding times were 36.05 and 29.51 ms. The median increase in private committed memory from after warm-up to the end of that latter workload was 21.94 MiB in the XRack process and 7.74 MiB in the Qt process. These figures include renderer and driver allocations.
 
 ### What the cache reuses
 
