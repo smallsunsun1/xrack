@@ -18,7 +18,7 @@ import dbus
 import gi
 
 gi.require_version("Atspi", "2.0")
-from gi.repository import Atspi, GLib  # noqa: E402
+from gi.repository import Atspi, GLib
 
 ALT = "Morning mountains · 清晨"
 TEXT = "06:20 wind 中文 👩‍💻 العربية"
@@ -260,6 +260,7 @@ def activate_pinyin(window: str) -> None:
 def candidate() -> tuple[int, int] | None:
     window = subprocess.run(
         ["xdotool", "search", "--onlyvisible", "--name", "^Fcitx5 Input Window$"],
+        check=False,
         capture_output=True,
         text=True,
         timeout=5,
@@ -454,10 +455,81 @@ def exercise_pinyin(
             check_table(records.resolve(), desktop)
 
 
+def check_rich_notes(executable: Path, desktop: Atspi.Accessible, locale: str) -> None:
+    """Exercise the live table editor using only this child's AT-SPI actions."""
+    if locale == "zh-CN":
+        title, select_all, table, insert = "富文本便笺", "全选", "表格", "插入 2 × 2"
+        cells, merge, split, undo = "单元格", "向右合并", "拆分", "撤销"
+    else:
+        title, select_all, table, insert = (
+            "Rich notes",
+            "Select all",
+            "Table",
+            "Insert 2 × 2",
+        )
+        cells, merge, split, undo = "Cells", "Merge right", "Split", "Undo"
+    with child(str(executable), "--locale", locale, "--rich-demo") as app:
+        nodes = read_window(desktop, app, title)
+        editor = next(
+            n
+            for n in nodes
+            if n.get_name() == title
+            and n.get_state_set().contains(Atspi.StateType.EDITABLE)
+        )
+        original = body(editor)
+        if not original:
+            raise AssertionError("Rich note has no content")
+
+        def invoke(label: str) -> None:
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                for n in read_window(desktop, app, label):
+                    if (
+                        n.get_name() == label
+                        and "Action" in n.get_interfaces()
+                        and n.get_state_set().contains(Atspi.StateType.ENABLED)
+                        and n.do_action(0)
+                    ):
+                        return
+                poll()
+            raise AssertionError(f"Unavailable editor action {label}")
+
+        invoke(select_all)
+        invoke(table)
+        for label, expected in [
+            (insert, "\n" * 5),
+            (cells, "\n" * 5),
+            (merge, "\n" * 4),
+            (split, "\n" * 5),
+            (undo, "\n" * 4),
+            (undo, "\n" * 5),
+            (undo, original),
+        ]:
+            invoke(label)
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                poll()
+                if body(editor) == expected:
+                    break
+            else:
+                raise AssertionError(f"Unexpected document after {label}")
+        print(f"Passed {locale} AT-SPI table creation, merge, split and undo.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
     parser.add_argument("--locale", choices=["en-US", "zh-CN"], default="en-US")
+    parser.add_argument(
+        "--private-display",
+        action="store_true",
+        help="Start a private Xvfb desktop without requiring a Pinyin engine",
+    )
+    parser.add_argument(
+        "--rich-notes",
+        action="store_true",
+        help="Check the editor toolbar and merged cells through AT-SPI",
+    )
     parser.add_argument(
         "--pinyin",
         action="store_true",
@@ -485,7 +557,9 @@ def main() -> None:
             encoding="utf-8",
         )
         with (
-            pinyin_desktop(path) if args.pinyin else nullcontext(),
+            pinyin_desktop(path)
+            if args.pinyin or args.private_display
+            else nullcontext(),
             child("dbus-daemon", "--session", "--nofork", "--print-address=1") as bus,
         ):
             enable_accessibility(bus)
@@ -499,6 +573,8 @@ def main() -> None:
                 print(
                     f"Passed {args.locale} AT-SPI with {len(nodes)} descendants, text ranges, image and action."
                 )
+            if args.rich_notes:
+                check_rich_notes(args.executable.resolve(), desktop, args.locale)
             if args.pinyin:
                 exercise_pinyin(args.executable.resolve(), path, desktop, args.records)
 

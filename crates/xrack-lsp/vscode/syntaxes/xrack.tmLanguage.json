@@ -527,7 +527,7 @@
         },
         {
           "name": "constant.other.enum.xrack",
-          "match": "(?<![A-Za-z_0-9-])(?:space-between|space-around|space-evenly|always-off|stop-at-bounds|drag-over-bounds|overshoot-bounds|drag-and-overshoot-bounds|follow-bounds-behavior|both|always|on-release|none|horizontal|always-on|as-needed|char-wrap|word-wrap|circular|pixelated|smooth|repeat|round|preserve|vertical|columns|contain|no-wrap|stretch|accept|bottom|center|reject|cells|cover|right|start|auto|fill|left|rows|end|top|circle)(?![A-Za-z_0-9-])"
+          "match": "(?<![A-Za-z_0-9-])(?:space-between|space-around|space-evenly|always-off|stop-at-bounds|drag-over-bounds|overshoot-bounds|drag-and-overshoot-bounds|follow-bounds-behavior|both|always|on-release|none|horizontal|always-on|as-needed|char-wrap|word-wrap|circular|pixelated|smooth|repeat|round|preserve|vertical|columns|contain|no-wrap|stretch|accept|bottom|center|justify|reject|cells|cover|right|start|auto|fill|left|rows|end|top|circle)(?![A-Za-z_0-9-])"
         }
       ]
     },

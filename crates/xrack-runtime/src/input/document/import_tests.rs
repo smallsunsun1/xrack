@@ -416,3 +416,64 @@ fn rich_blocks_dynamic_preview_isolates_invalid_or_incomplete_blocks() {
     let lone = "<p><img src='x' onerror='bad'></p>";
     assert_eq!(StyledText::html_or_plain(lone).text(), lone);
 }
+
+#[test]
+fn rich_table_mixed_edits_keep_one_anchor_per_slot_and_valid_selections() {
+    use TableOperation::*;
+    let mut seed = 0x345108u32;
+    let mut choose = |n: usize| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        ((seed >> 8) as usize) % n
+    };
+    let ops = [
+        InsertRow,
+        InsertColumn,
+        RemoveRow,
+        RemoveColumn,
+        ToggleHeader,
+        MergeRight,
+        MergeDown,
+        Split,
+        Width(TableWidth::Percent(8100)),
+        ColumnWidth(TableWidth::Pixels(61)),
+    ];
+    for _ in 0..12 {
+        let mut doc=StyledText::from_html(r##"<p>Pre</p><table><tr><th>A</th><th>北</th></tr><tr><td><a href="#leaf">جيد</a></td><td><i>👩‍💻</i></td></tr></table><p>End</p>"##).unwrap();
+        for _ in 0..24 {
+            let anchors = doc.table_at(4).unwrap();
+            let cell = anchors[choose(anchors.len())];
+            let shape = cell.style.cell.unwrap();
+            let op = ops[choose(ops.len())];
+            if op == RemoveRow && shape.rows == 1 || op == RemoveColumn && shape.columns == 1 {
+                continue;
+            }
+            match doc.edit_table(cell.start, op) {
+                Ok(update) => {
+                    let current = update
+                        .document
+                        .table_cell_at(update.selection.start)
+                        .unwrap();
+                    assert_eq!(current.start..current.end, update.selection);
+                    doc = update.document;
+                }
+                Err(_) if matches!(op, MergeRight | MergeDown | Split) => continue,
+                Err(err) => panic!("{op:?}: {err}"),
+            }
+            let anchors = doc.table_at(4).unwrap();
+            let shape = anchors[0].style.cell.unwrap();
+            let mut coverage = vec![0; usize::from(shape.rows) * usize::from(shape.columns)];
+            for (i, p) in anchors.iter().enumerate() {
+                let c = p.style.cell.unwrap();
+                assert_eq!((c.index(), c.count()), (i, anchors.len()));
+                for r in c.row..c.row + c.row_span {
+                    for col in c.column..c.column + c.column_span {
+                        coverage[(r * c.columns + col) as usize] += 1;
+                    }
+                }
+            }
+            assert!(coverage.iter().all(|n| *n == 1));
+            assert!(doc.text().starts_with("Pre\n") && doc.text().ends_with("\nEnd"));
+            assert_eq!(StyledText::from_html(&doc.to_html()).unwrap(), doc);
+        }
+    }
+}

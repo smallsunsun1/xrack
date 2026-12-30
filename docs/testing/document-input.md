@@ -61,7 +61,7 @@ The shared `TextSurfaceDemo` fixture compares interpreted and generated componen
 
 ## Windows provider checks
 
-Use a Windows desktop with a configured input method. The opt-in [IME test](../../crates/xrack-platform-winit/src/tests/windows_ime.rs) creates two windows on one thread. It submits measured rectangles and reads the composition and candidate forms back from the Windows input context. It checks the scale conversion and window ownership. The test supplies the marked strings itself. Actual candidate selection, prediction and keyboard layout switching need the interactive checks below.
+Use a Windows desktop with a configured input method. Check inline text, an indented quotation and a multiline table cell after a merged header. Verify that the candidate exclusion height follows the line containing the marked text in each window. The opt-in [IME test](../../crates/xrack-platform-winit/src/tests/windows_ime.rs) creates two windows on one thread. It submits measured rectangles and reads the composition and candidate forms back from the Windows input context. It checks the scale conversion and window ownership. The test supplies the marked strings itself. Actual candidate selection, prediction and keyboard layout switching need the interactive checks below.
 
 ```powershell
 bazel test --config=fast-ui //crates/xrack-platform-winit:async_test --test_arg=--ignored --test_arg=windows_ime_rectangles --test_arg=--show-output --test_arg=--test-threads=1 --test_output=all --nocache_test_results
@@ -86,7 +86,7 @@ With `-TextDemo`, the probe reads the accessible name of the source editor and t
 
 With `-RichEditor`, the probe creates a temporary linked paragraph, invokes its exposed link, selects a mixed-format range and verifies both Bold and Undo through the native text pattern.
 
-With `-RichDemo` the probe selects part of the title through UI Automation, toggles bold, inserts an excerpt and exercises undo and redo. It compares the text range geometry after a size change, inline picture insertion, list indentation and return to ordinary text. It creates a 2 × 2 grid, adds a row and column, removes it, then verifies the restored cell counts and original document through undo. It leaves the system clipboard unchanged. This verifies the Windows provider. Use a screen reader separately to check actual speech and navigation, especially for picture descriptions, task state, table coordinates and mixed-direction lines.
+With `-RichDemo` the probe checks the accessible position of an indented quote, the numeric weight of a selected title, cell merge, split and undo. It selects part of the title through UI Automation, toggles bold, inserts an excerpt and exercises undo and redo. It compares the text range geometry after a size change, inline picture insertion, list indentation and return to ordinary text. It creates a 2 × 2 grid, adds a row and column, removes it, then verifies the restored cell counts and original document through undo. It leaves the system clipboard unchanged. This verifies the Windows provider. Use a screen reader separately to check actual speech and navigation, especially for picture descriptions, task state, table coordinates and mixed-direction lines.
 
 The [probe](../../examples/document-editor/check-windows.ps1) uses a temporary document and restricts window discovery to the process it starts. It checks editable and read-only text patterns, bold and italic ranges, format-unit navigation, mixed scripts, a named image and a working counter toggle. It does not send global keystrokes or change system accessibility settings.
 
@@ -100,6 +100,8 @@ app="$(bazel info --config=fast-ui bazel-bin)/examples/document-editor/document-
 python3 examples/document-editor/check-linux.py "$app"
 python3 examples/document-editor/check-linux.py "$app" --locale zh-CN
 ```
+
+Add `--private-display --rich-notes` to run the check on a temporary authenticated Xvfb display and verify the rich toolbar using AT-SPI. The probe creates a 2 × 2 grid, merges two cells, splits them and undoes every operation. It looks up the editor in the child process only.
 
 Both the editable area and read-only preview must expose `06:20` in bold at character offsets `0..5` and `wind` in italics at `6..10`. The provider must expose the image description. Activating the counter through AT-SPI must change the pressed state and the localized description.
 

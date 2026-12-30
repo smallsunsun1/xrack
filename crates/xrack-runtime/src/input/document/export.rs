@@ -203,15 +203,15 @@ impl StyledText {
                 if style.list.is_none() {
                     let _ = write!(out, "</{tag}>");
                 }
-                if let Some(cell) = cell {
-                    if cell.index() + 1 == cell.count() {
-                        out.push_str("</tr>");
-                        for _ in cell.row + 1..cell.rows {
-                            out.push_str("<tr></tr>");
-                        }
-                        out.push_str("</table>");
-                        after_table = true;
+                if let Some(cell) = cell
+                    && cell.index() + 1 == cell.count()
+                {
+                    out.push_str("</tr>");
+                    for _ in cell.row + 1..cell.rows {
+                        out.push_str("<tr></tr>");
                     }
+                    out.push_str("</table>");
+                    after_table = true;
                 }
             }
             lists.close(&mut out, 0);
