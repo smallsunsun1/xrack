@@ -594,7 +594,7 @@ impl StyledText {
             link,
         );
         builder.append(self, replaced.end..text.len());
-        self.preserve_paragraphs(replaced, marked, None, builder.finish()?)
+        builder.finish_typing(self, replaced, marked)
     }
 }
 
@@ -717,7 +717,31 @@ impl ParagraphBuilder {
         })
     }
 
-    fn finish(mut self) -> Result<StyledText, DocumentError> {
+    fn finish_typing(
+        self,
+        source: &StyledText,
+        range: Range<usize>,
+        inserted: &str,
+    ) -> Result<StyledText, DocumentError> {
+        let new_end = range.start + inserted.len();
+        let mut local = true;
+        let mut next = self.finish_observing(|byte| {
+            local &= byte.is_some_and(|n| (range.start..=new_end).contains(&n));
+        })?;
+        if next.rebase_inline_metadata(source, &range, inserted, local) {
+            return Ok(next);
+        }
+        source.preserve_paragraphs(range, inserted, None, next)
+    }
+
+    fn finish(self) -> Result<StyledText, DocumentError> {
+        self.finish_observing(|_| {})
+    }
+
+    fn finish_observing(
+        mut self,
+        mut changed: impl FnMut(Option<usize>),
+    ) -> Result<StyledText, DocumentError> {
         // An inserted combining mark can join the grapheme on either side.
         // The merged grapheme retains the formatting of its first character.
         // Segment once only when a splice formed a cluster across a style
@@ -732,6 +756,7 @@ impl ParagraphBuilder {
                 .iter()
                 .all(|l| boundary(l.start) && boundary(l.end))
         {
+            changed(None);
             let boundaries: Vec<_> = self
                 .text
                 .grapheme_indices(true)
@@ -758,6 +783,7 @@ impl ParagraphBuilder {
             if next.start != previous.end || next.style != previous.style {
                 return false;
             }
+            changed(Some(next.start));
             previous.end = next.end;
             true
         });
@@ -765,6 +791,7 @@ impl ParagraphBuilder {
             if next.start != previous.end || next.href != previous.href {
                 return false;
             }
+            changed(Some(next.start));
             previous.end = next.end;
             true
         });

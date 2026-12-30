@@ -182,7 +182,7 @@ impl StyledText {
             link,
         );
         builder.append(self, range.end..self.text().len());
-        self.preserve_paragraphs(range, value, None, builder.finish()?)
+        builder.finish_typing(self, range, value)
     }
 
     /// A mixed range is enabled on toggle. Do not format paragraph breaks,

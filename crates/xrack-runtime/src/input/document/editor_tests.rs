@@ -1992,3 +1992,102 @@ fn rich_table_actions_move_preserved_annotations_and_keep_other_paragraphs_exact
             .is_err()
     );
 }
+
+#[test]
+fn inline_edit_offsets_and_styles_agree_with_full_paragraph_reconstruction() {
+    use unicode_segmentation::UnicodeSegmentation;
+    let rtl = StyledText::from_plain_text("A\rX\nB\r\nC\u{2029}عرب");
+    let mut plain = rtl
+        .with_paragraph_format(
+            0..rtl.text().len(),
+            ParagraphFormat::Direction(Some(crate::LayoutDirection::RightToLeft)),
+        )
+        .unwrap();
+    for doc in [
+        StyledText::from_html(
+            "<p>AB</p><p style='font-size:23px'><a href='#a'>cd</a></p><p>EF</p>",
+        )
+        .unwrap(),
+        StyledText::from_markdown("1. 北风\n2. Straße\n3. 👩‍💻").unwrap(),
+        StyledText::from_html("<p>One</p><hr><p>Two</p>").unwrap(),
+        StyledText::from_html("<table><tr><td>甲</td><td>Z</td></tr></table>").unwrap(),
+        plain.clone(),
+    ] {
+        let offsets: Vec<_> = doc
+            .text()
+            .grapheme_indices(true)
+            .map(|(i, _)| i)
+            .chain(std::iter::once(doc.text().len()))
+            .collect();
+        for (n, &start) in offsets.iter().enumerate() {
+            for &end in offsets[n..].iter().take(4) {
+                for input in [
+                    "",
+                    "x",
+                    "e\u{301}",
+                    "\u{301}",
+                    "👨‍👩‍👦",
+                    "界",
+                    "\r",
+                    "\n",
+                    "\u{2028}",
+                    "\u{2029}",
+                ] {
+                    if &doc.text()[start..end] == input {
+                        continue;
+                    }
+                    let same = !doc.text()[start..end].contains(['\r', '\n']);
+                    let (style, link) = typing_attributes(&doc, start, same.then_some(end));
+                    let mut builder = ParagraphBuilder::default();
+                    builder.append(&doc, 0..start);
+                    builder.insert(input, style.filter(|s| *s != TextStyle::default()), link);
+                    builder.append(&doc, end..doc.text().len());
+                    let reference = builder
+                        .finish()
+                        .and_then(|value| doc.preserve_paragraphs(start..end, input, None, value));
+                    let edited = doc.with_typed_text(start..end, input, None);
+                    match (edited, reference) {
+                        (Ok(actual), Ok(expected)) => {
+                            assert_eq!(actual, expected, "{start}..{end} {input:?}")
+                        }
+                        (Err(_), Err(_)) => {}
+                        (a, b) => {
+                            panic!("mismatched edit for {start}..{end} {input:?}: {a:?} {b:?}")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let before = plain.clone();
+    plain = plain.with_plain_paste(0..0, "text", None).unwrap();
+    assert_eq!(plain.inline_edit_since(&before), Some(0));
+    let later = plain.with_preedit(2..2, "北").unwrap();
+    assert_eq!(later.inline_edit_since(&plain), Some(2));
+    assert_eq!(later.inline_edit_since(&before), None);
+    let split = later.with_preedit(0..0, "\n").unwrap();
+    assert_eq!(split.inline_edit_since(&later), None);
+    assert_eq!(
+        before
+            .with_typed_text(2..3, "", None)
+            .unwrap()
+            .inline_edit_since(&before),
+        None
+    );
+}
+
+#[test]
+fn adjacent_run_normalization_cannot_certify_unedited_paragraphs() {
+    let run = |start, end| StyledRun {
+        start,
+        end,
+        style: TextStyle {
+            bold: true,
+            ..Default::default()
+        },
+    };
+    let doc = StyledText::from_runs("first\nfin", vec![run(6, 7), run(7, 9)]).unwrap();
+    let merged = doc.with_typed_text(0..0, "a", None).unwrap();
+    assert_eq!(merged.runs().len(), 1);
+    assert_eq!(merged.inline_edit_since(&doc), None);
+}

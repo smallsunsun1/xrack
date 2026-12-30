@@ -3246,18 +3246,15 @@ impl TextSystem {
                 self.advance_node(node, text)
             });
             let styled = editor::StyledEditor::new(self, node, styles);
-            shapes
-                .layout(
-                    styles,
-                    area,
-                    size * 1.4,
-                    wrap,
-                    &lists,
-                    |range| styled.advance(range),
-                    |range| styled.shape(range),
-                )
-                .with_lists(lists)
-                .with_run_metrics(styles, {
+            shapes.layout(
+                styles,
+                area,
+                size * 1.4,
+                wrap,
+                &lists,
+                |range| styled.advance(range),
+                |range| styled.shape(range),
+                {
                     // Font ascents are properties of a style in this node.
                     // Resolving the same face for every repeated run can
                     // otherwise dominate a one-character edit in a large file.
@@ -3272,7 +3269,8 @@ impl TextSystem {
                         }
                         value
                     }
-                })
+                },
+            )
         } else {
             TextAreaLayout::shaped(
                 text,

@@ -122,6 +122,7 @@ enum Storage {
 
 #[derive(Debug, Default)]
 struct TextCache {
+    inline_edit: Option<(Weak<OwnedText>, usize)>,
     tables: std::sync::OnceLock<super::document::TableIndex>,
     highlighted: std::sync::OnceLock<bool>,
     typography: std::sync::OnceLock<bool>,
@@ -153,6 +154,7 @@ impl CompiledStyledText {
             links,
             paragraphs,
             cache: TextCache {
+                inline_edit: None,
                 tables: std::sync::OnceLock::new(),
                 highlighted: std::sync::OnceLock::new(),
                 typography: std::sync::OnceLock::new(),
@@ -392,6 +394,69 @@ impl StyledText {
             Storage::Compiled(doc) => Arc::from(doc.paragraphs),
             Storage::Owned(doc) => doc.paragraphs.clone(),
         }
+    }
+
+    /// Record a verified local edit. Neither the text nor the paragraph
+    /// before or after the edited paragraph needs to be segmented again.
+    /// This is only used for a fresh, validated splice of text and annotations.
+    pub(super) fn rebase_inline_metadata(
+        &mut self,
+        source: &Self,
+        range: &std::ops::Range<usize>,
+        inserted: &str,
+        unchanged_neighbors: bool,
+    ) -> bool {
+        let separators = ['\r', '\n', '\u{2028}', '\u{2029}'];
+        if inserted.contains(separators)
+            || source.text()[range.clone()].contains(separators)
+            || (inserted.is_empty()
+                && source.text()[..range.start].ends_with('\r')
+                && source.text()[range.end..].starts_with('\n'))
+            || source.paragraph_style_at(range.start).rule
+            || source.paragraphs().iter().any(|p| p.style.cell.is_some())
+        {
+            return false;
+        }
+        let Storage::Owned(next) = &mut self.0 else {
+            return false;
+        };
+        let Some(next) = Arc::get_mut(next) else {
+            return false;
+        };
+        if !next.paragraphs.is_empty() {
+            return false;
+        }
+        let mut entries = source.shared_paragraphs();
+        if inserted.len() != range.len() {
+            let first = entries.partition_point(|p| p.end < range.start);
+            if first < entries.len() {
+                let tail = range.start + inserted.len();
+                for p in &mut Arc::make_mut(&mut entries)[first..] {
+                    if p.start > range.start {
+                        p.start = tail + (p.start - range.end);
+                    }
+                    p.end = tail + (p.end - range.end);
+                }
+            }
+        }
+        next.paragraphs = entries;
+        if unchanged_neighbors && let Storage::Owned(old) = &source.0 {
+            // The weak identity cannot alias a recycled allocation and does
+            // not retain an undo chain or the previous contents.
+            next.cache.inline_edit = Some((Arc::downgrade(old), range.start));
+        }
+        true
+    }
+
+    /// If only one paragraph changed, return an offset in that paragraph.
+    /// This proof is valid for the immediately preceding storage only.
+    #[doc(hidden)]
+    pub fn inline_edit_since(&self, previous: &Self) -> Option<usize> {
+        let Storage::Owned(previous) = &previous.0 else {
+            return None;
+        };
+        let (old, at) = self.cache().inline_edit.as_ref()?;
+        (old.as_ptr() == Arc::as_ptr(previous)).then_some(*at)
     }
 
     /// Replace paragraph metadata without changing the string, runs or links.

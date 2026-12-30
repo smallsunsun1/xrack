@@ -2,7 +2,7 @@
 //! geometry live in different spaces. Newlines can shift the entire suffix
 //! without changing a single glyph there.
 use super::table_grid::TableGrid;
-use crate::{ListLayout, Rect, TextAreaLayout, VisualTextLine};
+use crate::{InlineLineMetrics, ListLayout, Rect, TextAreaLayout, VisualTextLine};
 use std::{ops::Range, sync::Arc};
 use xrack_runtime::{StyledText, TextWrap};
 
@@ -16,6 +16,9 @@ pub struct EditorShapeCache {
     parts: Vec<Part>,
     lines: Arc<[Range<usize>]>,
     visual: Arc<[VisualTextLine]>,
+    // Intrinsic metrics only. Table padding, alignment and paragraph gaps
+    // are applied after reuse, and may depend on neighboring rows.
+    metrics: Vec<InlineLineMetrics>,
 }
 
 struct Part {
@@ -67,6 +70,7 @@ impl EditorShapeCache {
         lists: &ListLayout,
         advance: impl Fn(Range<usize>) -> f32,
         shape: impl Fn(Range<usize>) -> VisualTextLine,
+        mut font_metrics: impl FnMut(&xrack_runtime::TextStyle) -> InlineLineMetrics,
     ) -> TextAreaLayout {
         let measure = |r: Range<usize>| lists.gutter(r.start) + advance(r);
         let grid = TableGrid::measure(document, area.width, line_height / 1.4, wrap, &measure);
@@ -84,6 +88,15 @@ impl EditorShapeCache {
         let mut visual = Vec::with_capacity(lines.capacity());
         let compatible = self.geometry == Some((line_height, wrap));
         let same = compatible && self.document == *document;
+        let edit = if compatible && self.parts.len() == count {
+            document.inline_edit_since(&self.document)
+        } else {
+            None
+        };
+        let base = document
+            .has_typography()
+            .then(|| font_metrics(&Default::default()));
+        let mut metrics = Vec::with_capacity(if base.is_some() { lines.capacity() } else { 0 });
         let mut widest = 0f32;
         // Keep a bounded set of exact range measurements across interactive
         // resizes. Neither previous revisions nor prior layouts form a chain.
@@ -103,7 +116,11 @@ impl EditorShapeCache {
                         ))
             };
             let suffix = (index + self.parts.len()).checked_sub(count);
-            let prior = if self.parts.get(index).is_some_and(matches) {
+            // A typed edit with no structural change preserves paragraph
+            // indices, including the entire tail shifted by the byte delta.
+            let unchanged = edit.is_some_and(|at| at < bytes.start || at > bytes.end)
+                && self.parts[index].gutter == gutter;
+            let prior = if unchanged || self.parts.get(index).is_some_and(matches) {
                 Some(index)
             } else {
                 suffix.filter(|&i| i != index && self.parts.get(i).is_some_and(matches))
@@ -163,10 +180,25 @@ impl EditorShapeCache {
                         .binary_search_by_key(&from, |l| l.start)
                         .ok()?;
                     let i = p.lines.start + at;
-                    (line.len() == self.lines[i].len()).then(|| self.visual[i].clone())
+                    (line.len() == self.lines[i].len()).then_some(i)
                 });
                 let relative = line.start - bytes.start..line.end - bytes.start;
+                if let Some(base) = base {
+                    metrics.push(
+                        cached
+                            .and_then(|i| self.metrics.get(i).copied())
+                            .unwrap_or_else(|| {
+                                InlineLineMetrics::for_range(
+                                    document,
+                                    line,
+                                    base,
+                                    &mut font_metrics,
+                                )
+                            }),
+                    );
+                }
                 let shaped = cached
+                    .map(|i| self.visual[i].clone())
                     .or_else(|| {
                         let i = alternates.iter().position(|(r, _)| *r == relative)?;
                         Some(alternates.swap_remove(i).1)
@@ -212,6 +244,11 @@ impl EditorShapeCache {
         let mut layout =
             TextAreaLayout::from_lines(area, line_height, lines, widest, Some(visual.clone()));
         layout.grid = grid;
+        layout = layout.with_lists(lists.clone());
+        if base.is_some() {
+            layout = layout.with_line_metrics(document, metrics.iter().copied());
+        }
+        self.metrics = metrics;
         self.lines = layout.lines.clone();
         self.visual = visual;
         self.parts = parts;
@@ -264,10 +301,23 @@ mod tests {
                 doc.paragraph_style_at(r.start).direction,
             )
         };
-        let cached = cache.layout(doc, area, 14., wrap, &lists, measure, |r| {
-            count.set(count.get() + 1);
-            shape(r)
-        });
+        let font = |s: &xrack_runtime::TextStyle| InlineLineMetrics {
+            above: s.font_size.map_or(8., |size| size.pixels()),
+            below: 6.,
+        };
+        let cached = cache.layout(
+            doc,
+            area,
+            14.,
+            wrap,
+            &lists,
+            measure,
+            |r| {
+                count.set(count.get() + 1);
+                shape(r)
+            },
+            font,
+        );
         let rebuilt = TextAreaLayout::shaped_document(
             doc,
             area,
@@ -275,7 +325,9 @@ mod tests {
             wrap,
             |r| lists.gutter(r.start) + measure(r),
             shape,
-        );
+        )
+        .with_lists(lists)
+        .with_run_metrics(doc, font);
         assert!(
             cached == rebuilt,
             "stale lines at {width} {wrap:?} {:?}",
@@ -304,6 +356,76 @@ mod tests {
                 InlineImage::new(source.clone().into(), "test", width, 32.).unwrap(),
             );
             assert_eq!(checked(&mut cache, &pic, 120., TextWrap::NoWrap), 1);
+        }
+    }
+
+    #[test]
+    fn local_edits_reuse_intrinsic_heights_without_reusing_row_placement() {
+        let doc = StyledText::from_html(
+            &"<p style='margin:0'><span style='font-size:18px'>line</span> of text</p>".repeat(200),
+        )
+        .unwrap();
+        let mut cache = EditorShapeCache::default();
+        let probe = |cache: &mut EditorShapeCache, document: &StyledText| {
+            let calls = Cell::new(0);
+            let plan = cache.layout(
+                document,
+                Rect::new(0., 0., 220., 120.),
+                14.,
+                TextWrap::WordWrap,
+                &ListLayout::default(),
+                |r| r.len() as f32 * 6.,
+                |r| {
+                    let text = &document.text()[r];
+                    VisualTextLine::deferred(text, text.char_indices().map(|(i, _)| (i, 6.)))
+                },
+                |s| {
+                    calls.set(calls.get() + 1);
+                    InlineLineMetrics {
+                        above: s.font_size.map_or(8., |v| v.pixels()),
+                        below: 6.,
+                    }
+                },
+            );
+            (plan, calls.get())
+        };
+        let (before, first) = probe(&mut cache, &doc);
+        assert!(first >= 200);
+        let at = doc.text().match_indices("line").nth(103).unwrap().0 + 2;
+        let next = doc
+            .with_typed_text(
+                at..at,
+                "X",
+                Some(xrack_runtime::TextStyle {
+                    font_size: xrack_runtime::InlineFontSize::from_pixels(33.),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        assert_eq!(next.inline_edit_since(&doc), Some(at));
+        let (after, again) = probe(&mut cache, &next);
+        assert!(
+            again <= 5,
+            "{again} font measurements for a single changed line"
+        );
+        assert!(after.line_top(104) > before.line_top(104));
+        assert_eq!(after.line_top(103), before.line_top(103));
+        let (fresh, _) = probe(&mut EditorShapeCache::default(), &next);
+        assert!(
+            after == fresh,
+            "edited line heights must match a cold layout"
+        );
+        assert!(
+            probe(&mut cache, &doc).0 == before,
+            "undo must restore the previous line geometry"
+        );
+        // Switch to the independent test shaper with a new font context.
+        let mut cache = EditorShapeCache::default();
+        for insert in ["\n", "👩‍💻", "aa", "\u{301}", ""] {
+            let next = doc.with_preedit(at..at + 1, insert).unwrap();
+            checked(&mut cache, &next, 155., TextWrap::WordWrap);
+            checked(&mut cache, &next, 43., TextWrap::WordWrap);
+            checked(&mut cache, &doc, 155., TextWrap::WordWrap);
         }
     }
 

@@ -699,7 +699,7 @@ impl TextAreaLayout {
 
     #[doc(hidden)]
     pub fn with_run_metrics(
-        mut self,
+        self,
         document: &xrack_runtime::StyledText,
         mut measure: impl FnMut(&xrack_runtime::TextStyle) -> InlineLineMetrics,
     ) -> Self {
@@ -707,18 +707,33 @@ impl TextAreaLayout {
             return self;
         }
         let base = measure(&xrack_runtime::TextStyle::default());
+        let ranges = self.lines.clone();
+        self.with_line_metrics(
+            document,
+            ranges
+                .iter()
+                .map(|range| InlineLineMetrics::for_range(document, range, base, &mut measure)),
+        )
+    }
+
+    pub(super) fn with_line_metrics(
+        mut self,
+        document: &xrack_runtime::StyledText,
+        metrics: impl Iterator<Item = InlineLineMetrics>,
+    ) -> Self {
         let mut y = 0.;
         let mut boxes: Vec<_> = self
             .lines
             .iter()
-            .map(|range| {
-                let metrics = InlineLineMetrics::for_range(document, range, base, &mut measure);
+            .zip(metrics)
+            .map(|(range, metrics)| {
                 y += document.paragraph_gap_before(range.start);
                 let line = LineBox { top: y, metrics };
                 y = line.bottom();
                 line
             })
             .collect();
+        debug_assert_eq!(boxes.len(), self.lines.len());
         self.grid.place(document, &self.lines, &mut boxes);
         self.boxes = Some(boxes.into());
         self.max_scroll.y = (self.content_height() - self.area.height).max(0.);
