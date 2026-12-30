@@ -1919,7 +1919,10 @@ impl StyledTextLayout {
             if let Some(band) = crate::ParagraphBand::for_line(
                 document,
                 start,
-                Rect::new(0., line.origin.y, extent, metrics.height()),
+                grid.band_bounds(
+                    index,
+                    Rect::new(0., line.origin.y, extent, metrics.height()),
+                ),
             ) {
                 bands.push(band);
             }

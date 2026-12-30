@@ -19,6 +19,7 @@ pub(super) fn cell_lines(
         })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn measure(
     document: &StyledText,
     table: &[StyledParagraph],
@@ -26,10 +27,11 @@ pub(super) fn measure(
     size: f32,
     wrap: TextWrap,
     advance: &impl Fn(Range<usize>) -> f32,
+    children: &std::collections::BTreeMap<usize, (f32, f32)>,
     cells: &mut Vec<Cell>,
-) {
+) -> (f32, f32) {
     let Some(first) = table.first().and_then(|p| p.style.cell) else {
-        return;
+        return (0., 0.);
     };
     let grid = first.table;
     let spacing = grid.spacing.pixels();
@@ -43,7 +45,9 @@ pub(super) fn measure(
     let mut specified = vec![None; n];
     let mut spanning = Vec::new();
     for p in table {
-        let Some(meta) = p.style.cell else { return };
+        let Some(meta) = p.style.cell else {
+            return (0., 0.);
+        };
         let pad = grid.padding.map_or((size * 0.42).max(1.), |x| x.pixels());
         let vertical = grid.padding.map_or((size * 0.23).max(1.), |x| x.pixels());
         let edges = meta
@@ -73,8 +77,9 @@ pub(super) fn measure(
         } else {
             objects.max(line_width.min(max_face))
         };
-        let floor = hard + space;
-        let natural = line_width + space;
+        let (child_min, child_width) = children.get(&p.start).copied().unwrap_or_default();
+        let floor = hard.max(child_min) + space;
+        let natural = line_width.max(child_width) + space;
         let preferred = meta.format.width.preferred(constraint);
         if span == 1 {
             minimum[col] = minimum[col].max(floor);
@@ -154,4 +159,9 @@ pub(super) fn measure(
             (positions[col + cell.meta.column_span as usize] - positions[col] - spacing).max(1.);
         cell.table_width = x - spacing;
     }
+    let min = target
+        .unwrap_or_default()
+        .min(available)
+        .max(floor + spaces);
+    (min, (x - spacing).max(min))
 }

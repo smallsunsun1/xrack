@@ -948,7 +948,7 @@ impl Import {
 
 fn table_element_allowed(parent: &str, name: &str, in_table: bool, in_cell: bool) -> bool {
     match name {
-        "table" => !in_table,
+        "table" => !in_table || in_cell && matches!(parent, "td" | "th" | "div"),
         "thead" | "tbody" | "tfoot" => parent == "table",
         "tr" => matches!(parent, "table" | "thead" | "tbody" | "tfoot"),
         "th" | "td" => parent == "tr",
@@ -956,6 +956,16 @@ fn table_element_allowed(parent: &str, name: &str, in_table: bool, in_cell: bool
         _ if in_cell => matches!(
             name,
             "p" | "br"
+                | "div"
+                | "h1"
+                | "h2"
+                | "h3"
+                | "h4"
+                | "h5"
+                | "h6"
+                | "ol"
+                | "ul"
+                | "li"
                 | "b"
                 | "strong"
                 | "i"
@@ -1156,6 +1166,9 @@ fn paragraph_tag(
             _ if preview => {}
             _ => return Err(Markup("unsupported paragraph style")),
         }
+    }
+    if cell {
+        result.cell.background = result.style.background.take();
     }
     Ok(result)
 }

@@ -552,11 +552,14 @@ impl TextAreaLayout {
         crate::ParagraphBand::for_line(
             document,
             line.start,
-            Rect::new(
-                0.,
-                self.line_top(i),
-                self.area.width,
-                self.line_height_at(i),
+            self.grid.band_bounds(
+                i,
+                Rect::new(
+                    0.,
+                    self.line_top(i),
+                    self.area.width,
+                    self.line_height_at(i),
+                ),
             ),
         )
     }
@@ -663,10 +666,15 @@ impl TextAreaLayout {
                         .as_ref()
                         .map_or_else(Default::default, |v| v[index]);
                     if let Some(cell) = self.grid.at(index) {
-                        let free = (cell.inner_width() - width - inset.total()).max(0.);
+                        let free = (cell.inner_width()
+                            - width
+                            - inset.total()
+                            - self.lists.gutter(line.start))
+                        .max(0.);
                         return cell.rect.x
                             + cell.padding[3]
                             + inset.left
+                            + self.lists.leading(line.start)
                             + alignment
                                 .at_paragraph(document, line.start)
                                 .offset(free, rtl);

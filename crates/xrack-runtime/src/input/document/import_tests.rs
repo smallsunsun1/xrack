@@ -142,7 +142,10 @@ fn rich_table_span_import_and_portable_copy_use_only_editable_anchors() {
     assert_eq!((first.column_span, first.rows, first.columns), (2, 2, 3));
     let side = anchors[1].style;
     assert_eq!(side.cell.unwrap().row_span, 2);
-    assert_eq!(side.background, Some(crate::Color(0xf9d552ff)));
+    assert_eq!(
+        side.cell.unwrap().format.background,
+        Some(crate::Color(0xf9d552ff))
+    );
     assert_eq!(
         anchors[2].style.cell.unwrap().format.padding.unwrap()[1].pixels(),
         3.
@@ -476,4 +479,122 @@ fn rich_table_mixed_edits_keep_one_anchor_per_slot_and_valid_selections() {
             assert_eq!(StyledText::from_html(&doc.to_html()).unwrap(), doc);
         }
     }
+}
+
+#[test]
+fn nested_grids_round_trip_each_paragraph_and_edit_only_the_target_grid() {
+    use TableOperation::*;
+    let source = r##"<table width="100%"><tr><td bgcolor="#fbe7cd"><p align="center">In</p><table width="75%"><tr><th>nested</th><td><p align="right">特</p><p style="color:blue;line-height:120%;background-color:#ffcccc">last</p></td></tr></table><p align="right">Out</p></td><td>B</td></tr></table>"##;
+    let doc = StyledText::from_html(source).unwrap();
+    assert_eq!(
+        doc.text(),
+        "\nIn\u{2029}nested\u{2029}特\u{2029}last\u{2029}Out\nB\n"
+    );
+    let at = doc.text().find("nested").unwrap();
+    let last = doc.text().find("last").unwrap();
+    let outer = doc.table_at(1).unwrap();
+    assert_eq!(outer.len(), 2);
+    assert_eq!(outer[0].end, doc.text().find("\nB").unwrap());
+    let inner = doc.table_at(last).unwrap();
+    assert_eq!(inner[0].start, at);
+    assert_eq!(inner[1].start, doc.text().find('特').unwrap());
+    assert_eq!(doc.table_cell_at(last), Some(&inner[1]));
+    assert_eq!(doc.tables().count(), 2);
+    assert_eq!(
+        doc.paragraph_style_at(last).background,
+        Some(crate::Color(0xffccccff))
+    );
+    assert_eq!(
+        doc.paragraph_style_at(inner[1].start).alignment,
+        Some(crate::TextHorizontalAlignment::Right)
+    );
+    assert!(doc.with_typed_text(at..last, "x", None).is_err());
+    assert!(doc.with_typed_text(1..outer[0].end, "oops", None).is_err());
+    let formatted = doc.edit_table(last, ToggleHeader).unwrap().document;
+    assert!(formatted.paragraph_style_at(last).cell.unwrap().header);
+    assert_eq!(formatted.table_at(1), doc.table_at(1));
+    let resized = doc.edit_table(1, InsertRow).unwrap();
+    assert_eq!(resized.document.table_at(at), doc.table_at(at));
+    assert_eq!(resized.document.table_at(1).unwrap().len(), 4);
+    let inserted = doc.edit_table(at, InsertColumn).unwrap();
+    assert_eq!(inserted.document.table_at(at).unwrap().len(), 3);
+    assert_eq!(inserted.document.table_at(1).unwrap().len(), 2);
+    assert_eq!(
+        inserted
+            .document
+            .edit_table(inserted.selection.start, RemoveColumn)
+            .unwrap()
+            .document,
+        doc
+    );
+    let merged = doc.edit_table(1, MergeRight).unwrap().document;
+    assert_eq!(merged.table_at(1).unwrap().len(), 1);
+    assert_eq!(merged.table_at(at), doc.table_at(at));
+    let removed = doc.edit_table(at, Remove).unwrap().document;
+    assert_eq!(removed.text(), "\nIn\u{2029}Out\nB\n");
+    let mut model = RichDocument::from_styled_text(doc.clone()).unwrap();
+    model.select_offsets(last, last + 4).unwrap();
+    model
+        .format_paragraphs(ParagraphFormat::Alignment(Some(
+            crate::TextHorizontalAlignment::Center,
+        )))
+        .unwrap();
+    assert_eq!(
+        model
+            .styled_text()
+            .unwrap()
+            .paragraph_style_at(last)
+            .alignment,
+        Some(crate::TextHorizontalAlignment::Center)
+    );
+    assert_eq!(
+        model
+            .styled_text()
+            .unwrap()
+            .paragraph_style_at(inner[1].start),
+        doc.paragraph_style_at(inner[1].start)
+    );
+    model.replace_selection("later").unwrap();
+    assert!(model.styled_text().unwrap().text().contains("later"));
+    assert!(model.undo() && model.undo());
+    assert_eq!(model.styled_text().unwrap(), doc);
+    for d in [
+        &doc,
+        &formatted,
+        &resized.document,
+        &removed,
+        &merged,
+        &inserted.document,
+    ] {
+        let html = d.to_html();
+        assert_eq!(StyledText::from_html(&html).unwrap(), *d, "{html}");
+        let plain = d.text().replace('\u{2029}', "\n");
+        assert_eq!(
+            StyledText::from_clipboard_html(&plain, &html).as_ref(),
+            Some(d)
+        );
+    }
+}
+
+#[test]
+fn inner_table_empty_carriers_and_depth_limit_are_checked_before_images() {
+    let html =
+        "<table><tr><td>In<table><tr><td>nested</td></tr></table></td><td>B</td></tr></table>";
+    let doc = StyledText::from_html(html).unwrap();
+    assert_eq!(doc.text().replace('\u{2029}', "\n"), "\nIn\nnested\n\nB\n");
+    assert_eq!(StyledText::from_html(&doc.to_html()).unwrap(), doc);
+    let mut parts = doc.paragraphs().to_vec();
+    parts[1].style.cell.as_mut().unwrap().depth = 2;
+    assert!(doc.with_paragraphs(parts).is_err());
+    let mut nested = String::from("z");
+    for n in 1..=TableCell::MAX_DEPTH {
+        nested = format!("<table><tr><td>{nested}</td></tr></table>");
+        let doc = StyledText::from_html(&nested).unwrap();
+        assert_eq!(doc.tables().count(), usize::from(n));
+        assert_eq!(StyledText::from_html(&doc.to_html()).unwrap(), doc);
+    }
+    let invalid = format!("<table><tr><td><img src='test'>{nested}</td></tr></table>");
+    assert!(
+        StyledText::from_html_with_inline_images(&invalid, |_| panic!("unexpected read")).is_err()
+    );
 }

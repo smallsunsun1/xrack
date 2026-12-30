@@ -100,6 +100,7 @@ fn list_data(ListItem { depth, kind }: ListItem) -> TokenStream {
 
 fn cell_data(cell: TableCell) -> TokenStream {
     let TableCell {
+        depth,
         row,
         column,
         rows,
@@ -128,6 +129,7 @@ fn cell_data(cell: TableCell) -> TokenStream {
     let table_line = optional(table.border, space);
     let table_ink = optional(table.border_color, tint);
     let cell_width = width(format.width);
+    let fill = optional(format.background, tint);
     let pad = optional(format.padding, |s| {
         let edges = s.into_iter().map(space);
         quote!([#(#edges),*])
@@ -135,10 +137,10 @@ fn cell_data(cell: TableCell) -> TokenStream {
     let border = optional(format.border, space);
     let ink = optional(format.border_color, tint);
     quote! {::xrack_runtime::TableCell {
-        row:#row,column:#column,rows:#rows,columns:#columns,header:#header,
+        depth:#depth,row:#row,column:#column,rows:#rows,columns:#columns,header:#header,
         row_span:#row_span,column_span:#column_span,ordinal:#ordinal,anchors:#anchors,
         table: ::xrack_runtime::TableFormat{width:#table_width,spacing:#spacing,padding:#table_pad,border:#table_line,border_color:#table_ink},
-        format: ::xrack_runtime::TableCellFormat{width:#cell_width,padding:#pad,border:#border,border_color:#ink},
+        format: ::xrack_runtime::TableCellFormat{background:#fill,width:#cell_width,padding:#pad,border:#border,border_color:#ink},
     }}
 }
 

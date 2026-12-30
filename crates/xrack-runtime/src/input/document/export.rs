@@ -39,191 +39,220 @@ impl StyledText {
             });
         if blocks {
             let mut out = String::new();
-            let mut lists = HtmlLists::default();
-            let mut after_table = false;
-            let mut current_row = 0;
-            let mut quotes = 0;
-            for line in super::paragraph_ranges(&self.text()[range.clone()]) {
-                let line = range.start + line.start..range.start + line.end;
-                let style = self.paragraph_style_at(line.start);
-                let complete = |at| {
-                    self.table_range_at(at)
-                        .is_some_and(|grid| range.start <= grid.start && range.end >= grid.end)
-                };
-                // A full table supplies the empty leading and trailing
-                // insertion points. Emit explicit paragraphs only for
-                // authored text or extra blank lines at those edges.
-                if line.is_empty()
-                    && style == crate::ParagraphStyle::default()
-                    && (after_table && line.end == range.end
-                        || line.start == range.start && complete(line.end.saturating_add(1)))
-                {
-                    continue;
-                }
-                after_table = false;
-                if quotes != style.quote_depth {
-                    lists.close(&mut out, 0);
-                    for _ in style.quote_depth..quotes {
-                        out.push_str("</blockquote>");
-                    }
-                    for _ in quotes..style.quote_depth {
-                        out.push_str("<blockquote>");
-                    }
-                    quotes = style.quote_depth;
-                }
-                if style.rule && line.is_empty() {
-                    lists.close(&mut out, 0);
-                    out.push_str("<hr>");
-                    continue;
-                }
-                let cell = style.cell.filter(|_| complete(line.start));
-                let tag = if let Some(cell) = cell {
-                    lists.close(&mut out, 0);
-                    if cell.index() == 0 {
-                        write_table(&mut out, cell.table);
-                        current_row = 0;
-                        out.push_str("<tr>");
-                    }
-                    for _ in current_row..cell.row {
-                        out.push_str("</tr><tr>");
-                    }
-                    current_row = cell.row;
-                    if cell.header { "th" } else { "td" }
-                } else if let Some(item) = style.list {
-                    lists.item(&mut out, item, self.list_marker_at(line.start));
-                    "li"
-                } else {
-                    lists.close(&mut out, 0);
-                    match style.heading.map(|level| level.number()) {
-                        Some(1) => "h1",
-                        Some(2) => "h2",
-                        Some(3) => "h3",
-                        Some(4) => "h4",
-                        Some(5) => "h5",
-                        Some(6) => "h6",
-                        _ => "p",
-                    }
-                };
-                let _ = write!(out, "<{tag}");
-                if let Some(meta) = cell {
-                    if meta.column_span > 1 {
-                        let _ = write!(out, " colspan=\"{}\"", meta.column_span);
-                    }
-                    if meta.row_span > 1 {
-                        let _ = write!(out, " rowspan=\"{}\"", meta.row_span);
-                    }
-                }
-                if let Some(direction) = style.direction {
-                    out.push_str(match direction {
-                        crate::LayoutDirection::LeftToRight => " dir=\"ltr\"",
-                        crate::LayoutDirection::RightToLeft => " dir=\"rtl\"",
-                    });
-                }
-                if let Some(crate::ListItem {
-                    kind: crate::ListKind::Task { checked },
-                    ..
-                }) = style.list
-                {
-                    out.push_str(if checked {
-                        " class=\"checked\""
-                    } else {
-                        " class=\"unchecked\""
-                    });
-                }
-                out.push_str(" style=\"margin:0;white-space:pre-wrap");
-                if let Some(meta) = cell {
-                    let f = meta.format;
-                    table_width(&mut out, f.width);
-                    border_style(&mut out, f.border, f.border_color);
-                    if let Some([t, r, b, l]) = f.padding {
-                        let _ = write!(
-                            out,
-                            ";padding:{}px {}px {}px {}px",
-                            t.pixels(),
-                            r.pixels(),
-                            b.pixels(),
-                            l.pixels()
-                        );
-                    }
-                }
-                for (side, space) in [
-                    ("top", style.space_before),
-                    ("bottom", style.space_after),
-                    ("left", style.margin_left),
-                    ("right", style.margin_right),
-                ] {
-                    if space.pixels() > 0. {
-                        let _ = write!(out, ";margin-{side}:{}px", space.pixels());
-                    }
-                }
-                if style.first_line_indent.pixels() != 0. {
-                    let _ = write!(out, ";text-indent:{}px", style.first_line_indent.pixels());
-                }
-                match style.line_height {
-                    crate::ParagraphLineHeight::Natural => {}
-                    crate::ParagraphLineHeight::Fixed(height) => {
-                        let _ = write!(out, ";line-height:{}px", height.pixels());
-                    }
-                    crate::ParagraphLineHeight::Multiple(scale) => {
-                        let _ = write!(out, ";line-height:{}%", f64::from(scale.units()) / 10.);
-                    }
-                }
-                if let Some(background) = style.background {
-                    out.push_str(";background-color:");
-                    css_color(&mut out, background);
-                }
-                if let Some(alignment) = style.alignment {
-                    use crate::TextHorizontalAlignment::*;
-                    let name = match alignment {
-                        Left => "left",
-                        Center => "center",
-                        Right => "right",
-                        Start => "start",
-                        End => "end",
-                        Justify => "justify",
-                    };
-                    if matches!(alignment, Start | End) {
-                        let _ = write!(out, ";text-align:{name}");
-                    } else {
-                        let _ = write!(out, "\" align=\"{name}");
-                    }
-                }
-                out.push_str("\">");
-                if cell.is_some() && self.text()[line.clone()].contains('\u{2029}') {
-                    let mut start = line.start;
-                    for part in self.text()[line].split('\u{2029}') {
-                        out.push_str("<p>");
-                        self.write_inline(start..start + part.len(), &mut out);
-                        out.push_str("</p>");
-                        start += part.len() + '\u{2029}'.len_utf8();
-                    }
-                } else {
-                    self.write_inline(line, &mut out);
-                }
-                if style.list.is_none() {
-                    let _ = write!(out, "</{tag}>");
-                }
-                if let Some(cell) = cell
-                    && cell.index() + 1 == cell.count()
-                {
-                    out.push_str("</tr>");
-                    for _ in cell.row + 1..cell.rows {
-                        out.push_str("<tr></tr>");
-                    }
-                    out.push_str("</table>");
-                    after_table = true;
-                }
-            }
-            lists.close(&mut out, 0);
-            for _ in 0..quotes {
-                out.push_str("</blockquote>");
-            }
+            self.write_blocks(range, 0, &mut out);
             return out;
         }
         let mut out = String::from("<span style=\"white-space:pre-wrap\">");
         self.write_inline(range, &mut out);
         out.push_str("</span>");
         out
+    }
+
+    fn write_blocks(&self, range: Range<usize>, depth: u8, out: &mut String) {
+        let mut lists = HtmlLists::default();
+        let mut after_table = false;
+        let mut through = None;
+        let mut quotes = 0;
+        for line in super::paragraph_ranges(&self.text()[range.clone()]) {
+            let line = range.start + line.start..range.start + line.end;
+            if through.is_some_and(|end| line.start <= end) {
+                continue;
+            }
+            let style = self.paragraph_style_at(line.start);
+            let complete = |at| {
+                self.table_range_at(at)
+                    .is_some_and(|grid| range.start <= grid.start && range.end >= grid.end)
+            };
+            // A full table supplies the empty leading and trailing
+            // insertion points. Emit explicit paragraphs only for
+            // authored text or extra blank lines at those edges.
+            if depth == 0
+                && line.is_empty()
+                && style == crate::ParagraphStyle::default()
+                && (after_table && line.end == range.end
+                    || line.start == range.start && complete(line.end.saturating_add(1)))
+            {
+                continue;
+            }
+            if style.cell.is_some_and(|c| c.depth >= depth)
+                && complete(line.start)
+                && let Some(cells) = self.table_at(line.start)
+                && let Some(anchor) = cells.last()
+            {
+                lists.close(out, 0);
+                for _ in 0..quotes {
+                    out.push_str("</blockquote>");
+                }
+                quotes = 0;
+                self.write_table_group(cells, out);
+                through = Some(anchor.end);
+                after_table = true;
+                continue;
+            }
+            after_table = false;
+            if quotes != style.quote_depth {
+                lists.close(out, 0);
+                for _ in style.quote_depth..quotes {
+                    out.push_str("</blockquote>");
+                }
+                for _ in quotes..style.quote_depth {
+                    out.push_str("<blockquote>");
+                }
+                quotes = style.quote_depth;
+            }
+            if style.rule && line.is_empty() {
+                lists.close(out, 0);
+                out.push_str("<hr>");
+                continue;
+            }
+            let tag = if let Some(item) = style.list {
+                lists.item(out, item, self.list_marker_at(line.start));
+                "li"
+            } else {
+                lists.close(out, 0);
+                match style.heading.map(|level| level.number()) {
+                    Some(1) => "h1",
+                    Some(2) => "h2",
+                    Some(3) => "h3",
+                    Some(4) => "h4",
+                    Some(5) => "h5",
+                    Some(6) => "h6",
+                    _ => "p",
+                }
+            };
+            Self::open_tag(out, tag, style, None);
+            self.write_inline(line, out);
+            if style.list.is_none() {
+                let _ = write!(out, "</{tag}>");
+            }
+        }
+        lists.close(out, 0);
+        for _ in 0..quotes {
+            out.push_str("</blockquote>");
+        }
+    }
+
+    fn write_table_group(&self, cells: &[crate::StyledParagraph], out: &mut String) {
+        let mut current = 0;
+        for p in cells {
+            let Some(cell) = p.style.cell else { return };
+            if cell.index() == 0 {
+                write_table(out, cell.table);
+                out.push_str("<tr>");
+            }
+            for _ in current..cell.row {
+                out.push_str("</tr><tr>");
+            }
+            current = cell.row;
+            let tag = if cell.header { "th" } else { "td" };
+            let style = crate::ParagraphStyle {
+                background: cell.format.background,
+                ..Default::default()
+            };
+            Self::open_tag(out, tag, style, Some(cell));
+            self.write_blocks(p.start..p.end, cell.depth + 1, out);
+            let _ = write!(out, "</{tag}>");
+            if cell.index() + 1 == cell.count() {
+                out.push_str("</tr>");
+                for _ in cell.row + 1..cell.rows {
+                    out.push_str("<tr></tr>");
+                }
+                out.push_str("</table>");
+            }
+        }
+    }
+
+    fn open_tag(
+        out: &mut String,
+        tag: &str,
+        style: crate::ParagraphStyle,
+        cell: Option<crate::TableCell>,
+    ) {
+        let _ = write!(out, "<{tag}");
+        if let Some(meta) = cell {
+            if meta.column_span > 1 {
+                let _ = write!(out, " colspan=\"{}\"", meta.column_span);
+            }
+            if meta.row_span > 1 {
+                let _ = write!(out, " rowspan=\"{}\"", meta.row_span);
+            }
+        }
+        if let Some(direction) = style.direction {
+            out.push_str(match direction {
+                crate::LayoutDirection::LeftToRight => " dir=\"ltr\"",
+                crate::LayoutDirection::RightToLeft => " dir=\"rtl\"",
+            });
+        }
+        if let Some(crate::ListItem {
+            kind: crate::ListKind::Task { checked },
+            ..
+        }) = style.list
+        {
+            out.push_str(if checked {
+                " class=\"checked\""
+            } else {
+                " class=\"unchecked\""
+            });
+        }
+        out.push_str(" style=\"margin:0;white-space:pre-wrap");
+        if let Some(meta) = cell {
+            let f = meta.format;
+            table_width(out, f.width);
+            border_style(out, f.border, f.border_color);
+            if let Some([t, r, b, l]) = f.padding {
+                let _ = write!(
+                    out,
+                    ";padding:{}px {}px {}px {}px",
+                    t.pixels(),
+                    r.pixels(),
+                    b.pixels(),
+                    l.pixels()
+                );
+            }
+        }
+        for (side, space) in [
+            ("top", style.space_before),
+            ("bottom", style.space_after),
+            ("left", style.margin_left),
+            ("right", style.margin_right),
+        ] {
+            if space.pixels() > 0. {
+                let _ = write!(out, ";margin-{side}:{}px", space.pixels());
+            }
+        }
+        if style.first_line_indent.pixels() != 0. {
+            let _ = write!(out, ";text-indent:{}px", style.first_line_indent.pixels());
+        }
+        match style.line_height {
+            crate::ParagraphLineHeight::Natural => {}
+            crate::ParagraphLineHeight::Fixed(height) => {
+                let _ = write!(out, ";line-height:{}px", height.pixels());
+            }
+            crate::ParagraphLineHeight::Multiple(scale) => {
+                let _ = write!(out, ";line-height:{}%", f64::from(scale.units()) / 10.);
+            }
+        }
+        if let Some(background) = style.background {
+            out.push_str(";background-color:");
+            css_color(out, background);
+        }
+        if let Some(alignment) = style.alignment {
+            use crate::TextHorizontalAlignment::*;
+            let name = match alignment {
+                Left => "left",
+                Center => "center",
+                Right => "right",
+                Start => "start",
+                End => "end",
+                Justify => "justify",
+            };
+            if matches!(alignment, Start | End) {
+                let _ = write!(out, ";text-align:{name}");
+            } else {
+                let _ = write!(out, "\" align=\"{name}");
+            }
+        }
+        out.push_str("\">");
     }
 
     fn write_inline(&self, range: Range<usize>, out: &mut String) {

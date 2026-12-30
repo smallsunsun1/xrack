@@ -43,6 +43,7 @@ struct Anchor {
 impl Anchor {
     fn new(row: u16, column: u16, basis: TableCell, header: bool) -> Self {
         let mut meta = TableCell::single(basis.rows, basis.columns, row, column);
+        meta.depth = basis.depth;
         meta.header = header;
         meta.table = basis.table;
         Self {
@@ -279,17 +280,20 @@ impl StyledText {
                 | Split
         ) {
             let mut paragraphs = self.paragraphs().to_vec();
-            let current = paragraphs.partition_point(|p| p.end < offset);
-            let first = current - cell.index();
-            let selection = paragraphs[current].start..paragraphs[current].end;
-            let all = &mut paragraphs[first..first + cells.len()];
-            let header = !all
+            let first = paragraphs.partition_point(|p| p.start < cells[0].start);
+            let limit = paragraphs.partition_point(|p| p.end <= cells[cells.len() - 1].end);
+            let active = cells[cell.index()];
+            let selection = active.start..active.end;
+            let header = !cells
                 .iter()
                 .filter_map(|p| p.style.cell)
                 .filter(|m| m.row == cell.row)
                 .all(|m| m.header);
-            for p in all {
+            for p in &mut paragraphs[first..limit] {
                 let meta = p.style.cell.as_mut().ok_or(StyledTextError::InvalidTable)?;
+                if meta.depth != cell.depth {
+                    continue;
+                }
                 match operation {
                     ToggleHeader if meta.row == cell.row => meta.header = header,
                     Width(v) => meta.table.width = v,
@@ -313,7 +317,11 @@ impl StyledText {
         let grid = GridEdit::transform(cells, cell, operation)?;
         let mut replaced = cells[0].start..cells[cells.len() - 1].end;
         if grid.cells.is_empty() {
-            self.expand_empty_table(&mut replaced);
+            if cell.depth == 0 {
+                self.expand_empty_table(&mut replaced);
+            } else if self.text()[replaced.end..].starts_with('\u{2029}') {
+                replaced.end += '\u{2029}'.len_utf8();
+            }
         }
         let mut builder = ParagraphBuilder::default();
         builder.append(self, 0..replaced.start);
@@ -326,21 +334,60 @@ impl StyledText {
             .collect::<Vec<_>>();
         for entry in grid.cells {
             if entry.meta.index() != 0 {
-                builder.text.push('\n');
+                builder
+                    .text
+                    .push(if cell.depth == 0 { '\n' } else { '\u{2029}' });
             }
             let start = builder.text.len();
+            if entry.sources.is_empty() {
+                paragraphs.push(StyledParagraph {
+                    start,
+                    end: start,
+                    style: entry.style,
+                });
+            }
             for (i, source) in entry.sources.into_iter().enumerate() {
-                if i != 0 {
-                    builder.text.push('\u{2028}');
+                let first = self
+                    .paragraphs()
+                    .partition_point(|p| p.start < source.start);
+                let first_part = self
+                    .paragraphs()
+                    .get(first)
+                    .ok_or(StyledTextError::InvalidTable)?;
+                let mut style = first_part.style;
+                style.cell = Some(entry.meta);
+                let join = i > 0 && paragraphs.last().is_some_and(|p| p.style == style);
+                if i > 0 {
+                    builder
+                        .text
+                        .push(if join { '\u{2028}' } else { '\u{2029}' });
                 }
-                builder.append(self, source);
+                let base = builder.text.len();
+                builder.append(self, source.clone());
+                for p in self.paragraphs()[first..]
+                    .iter()
+                    .take_while(|p| p.end <= source.end)
+                {
+                    let mut style = p.style;
+                    if style.cell.is_some_and(|m| m.depth == entry.meta.depth) {
+                        style.cell = Some(entry.meta);
+                    }
+                    let end = base + (p.end - source.start);
+                    if join
+                        && p.start == source.start
+                        && let Some(previous) = paragraphs.last_mut()
+                    {
+                        previous.end = end;
+                    } else {
+                        paragraphs.push(StyledParagraph {
+                            start: base + (p.start - source.start),
+                            end,
+                            style,
+                        });
+                    }
+                }
             }
             let end = builder.text.len();
-            paragraphs.push(StyledParagraph {
-                start,
-                end,
-                style: entry.style,
-            });
             if entry.meta.covers(grid.target.0, grid.target.1) {
                 selection = start..end;
             }
@@ -349,7 +396,7 @@ impl StyledText {
         builder.append(self, replaced.end..self.text().len());
         let after = self
             .paragraphs()
-            .partition_point(|p| p.start <= cells[cells.len() - 1].start);
+            .partition_point(|p| p.end <= cells[cells.len() - 1].end);
         for p in &self.paragraphs()[after..] {
             if p.start >= replaced.end {
                 paragraphs.push(StyledParagraph {

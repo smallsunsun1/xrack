@@ -70,7 +70,7 @@ pub struct ParagraphBand {
 impl ParagraphBand {
     pub(super) fn for_line(document: &StyledText, offset: usize, bounds: Rect) -> Option<Self> {
         let p = document.paragraph_style_at(offset);
-        if p.cell.is_some() || (p.background.is_none() && p.quote_depth == 0 && !p.rule) {
+        if p.background.is_none() && p.quote_depth == 0 && !p.rule {
             return None;
         }
         let rtl = p.quote_depth > 0

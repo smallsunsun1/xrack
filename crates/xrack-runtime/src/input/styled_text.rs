@@ -98,6 +98,7 @@ enum Storage {
 
 #[derive(Debug, Default)]
 struct TextCache {
+    tables: std::sync::OnceLock<super::document::TableIndex>,
     highlighted: std::sync::OnceLock<bool>,
     typography: std::sync::OnceLock<bool>,
     numbers: std::sync::OnceLock<Box<[u32]>>,
@@ -128,6 +129,7 @@ impl CompiledStyledText {
             links,
             paragraphs,
             cache: TextCache {
+                tables: std::sync::OnceLock::new(),
                 highlighted: std::sync::OnceLock::new(),
                 typography: std::sync::OnceLock::new(),
                 numbers: std::sync::OnceLock::new(),
@@ -373,28 +375,51 @@ impl StyledText {
         &self,
         paragraphs: Vec<StyledParagraph>,
     ) -> Result<Self, StyledTextError> {
-        if paragraphs.iter().any(|p| p.style.cell.is_some()) {
-            super::document::validate_paragraphs(self.text(), &paragraphs)?;
-        }
-        self.store_paragraphs(paragraphs)
+        let value = self.store_paragraphs(paragraphs)?;
+        value.index_tables(false)?;
+        Ok(value)
     }
 
-    /// Construct a paragraph for RichDocument::from_blocks. The complete
-    /// grid is validated when the blocks are assembled.
+    fn index_tables(&self, isolated: bool) -> Result<(), StyledTextError> {
+        if self.paragraphs().iter().any(|p| p.style.cell.is_some()) {
+            let index =
+                super::document::TableIndex::build(self.text(), self.paragraphs(), isolated)?;
+            let _ = self.cache().tables.set(index);
+        }
+        Ok(())
+    }
+
+    pub(super) fn table_index(&self) -> &super::document::TableIndex {
+        self.cache().tables.get_or_init(|| {
+            super::document::TableIndex::build(self.text(), self.paragraphs(), false)
+                .unwrap_or_default()
+        })
+    }
+
     pub fn with_block_style(&self, style: crate::ParagraphStyle) -> Result<Self, StyledTextError> {
+        self.with_block_paragraphs(
+            super::document::paragraph_ranges(self.text())
+                .map(|p| StyledParagraph {
+                    start: p.start,
+                    end: p.end,
+                    style,
+                })
+                .collect(),
+        )
+    }
+
+    /// One RichDocument block may own several independently styled
+    /// paragraphs in the same cell. Neighboring cells are validated on assembly.
+    pub fn with_block_paragraphs(
+        &self,
+        entries: Vec<StyledParagraph>,
+    ) -> Result<Self, StyledTextError> {
         if self.text().contains(['\r', '\n']) {
             return Err(StyledTextError::InvalidParagraphRange);
         }
-        let entries = if style == crate::ParagraphStyle::default() {
-            Vec::new()
-        } else {
-            vec![StyledParagraph {
-                start: 0,
-                end: self.text().len(),
-                style,
-            }]
-        };
-        self.store_paragraphs(entries)
+        let value = self.store_paragraphs(entries)?;
+        value.index_tables(true)?;
+        Ok(value)
     }
 
     fn store_paragraphs(
@@ -415,9 +440,7 @@ impl StyledText {
             {
                 return Err(StyledTextError::InvalidParagraphRange);
             }
-            if p.style.cell.is_some_and(|cell| {
-                !cell.is_valid() || p.style.heading.is_some() || p.style.list.is_some()
-            }) {
+            if p.style.cell.is_some_and(|cell| !cell.is_valid()) {
                 return Err(StyledTextError::InvalidTable);
             }
             if let Some(item) = p.style.list
@@ -842,7 +865,7 @@ pub(super) struct Markdown {
     trusted_runs: usize,
     trusted_links: usize,
     pub(super) paragraph_break: bool,
-    table: Option<super::document::TableBuilder>,
+    tables: Vec<super::document::TableBuilder>,
     after_table: bool,
     code_start: Option<usize>,
     lists: Vec<ListState>,
@@ -860,23 +883,27 @@ impl Markdown {
     }
 
     pub(super) fn in_table(&self) -> bool {
-        self.table.is_some()
+        !self.tables.is_empty()
     }
     pub(super) fn in_cell(&self) -> bool {
-        self.table.as_ref().is_some_and(|t| t.in_cell())
+        self.tables.last().is_some_and(|t| t.in_cell())
     }
     pub(super) fn begin_table(
         &mut self,
         alignments: Vec<pulldown_cmark::Alignment>,
     ) -> Result<(), StyledTextError> {
-        if self.in_table()
+        if (self.in_table() && !self.in_cell())
             || self.active_link.is_some()
             || !self.lists.is_empty()
             || self.paragraph.heading.is_some()
         {
             return Err(StyledTextError::InvalidTable);
         }
-        self.table = Some(super::document::TableBuilder::new(alignments)?);
+        let table = super::document::TableBuilder::new(self.tables.len(), alignments)?;
+        if let Some(parent) = self.tables.last_mut() {
+            parent.begin_child(&self.text)?;
+        }
+        self.tables.push(table);
         self.paragraph_break = false;
         Ok(())
     }
@@ -884,22 +911,22 @@ impl Markdown {
         &mut self,
         format: crate::TableFormat,
     ) -> Result<(), StyledTextError> {
-        self.table
-            .as_mut()
+        self.tables
+            .last_mut()
             .ok_or(StyledTextError::InvalidTable)?
             .format = format;
         Ok(())
     }
 
     pub(super) fn table_row(&mut self, header: bool) -> Result<(), StyledTextError> {
-        self.table
-            .as_mut()
+        self.tables
+            .last_mut()
             .ok_or(StyledTextError::InvalidTable)?
             .begin_row(header)
     }
     pub(super) fn end_row(&mut self) -> Result<(), StyledTextError> {
-        self.table
-            .as_mut()
+        self.tables
+            .last_mut()
             .ok_or(StyledTextError::InvalidTable)?
             .end_row()
     }
@@ -910,8 +937,8 @@ impl Markdown {
         span: (u16, u16),
         format: crate::TableCellFormat,
     ) -> Result<(), StyledTextError> {
-        self.table
-            .as_mut()
+        self.tables
+            .last_mut()
             .ok_or(StyledTextError::InvalidTable)?
             .begin_cell(&mut self.text, style, header, span, format)
     }
@@ -919,24 +946,27 @@ impl Markdown {
         &mut self,
         style: crate::ParagraphStyle,
     ) -> Result<(), StyledTextError> {
-        self.table
-            .as_mut()
+        self.tables
+            .last_mut()
             .ok_or(StyledTextError::InvalidTable)?
             .paragraph(style, &mut self.text)
     }
     pub(super) fn end_cell(&mut self) -> Result<(), StyledTextError> {
-        self.table
-            .as_mut()
+        self.tables
+            .last_mut()
             .ok_or(StyledTextError::InvalidTable)?
             .end_cell(&self.text)
     }
     pub(super) fn end_table(&mut self) -> Result<(), StyledTextError> {
-        self.paragraphs.extend(
-            self.table
-                .take()
-                .ok_or(StyledTextError::InvalidTable)?
-                .finish()?,
-        );
+        let cells = self
+            .tables
+            .pop()
+            .ok_or(StyledTextError::InvalidTable)?
+            .finish()?;
+        if let Some(parent) = self.tables.last_mut() {
+            return parent.end_child(cells, &mut self.text);
+        }
+        self.paragraphs.extend(cells);
         self.text.push('\n');
         self.paragraph_break = false;
         self.after_table = true;
@@ -1123,7 +1153,9 @@ impl Markdown {
 
     pub(super) fn update_current_paragraph(&mut self, style: crate::ParagraphStyle) {
         self.paragraph = style;
-        if let Some(last) = self.paragraphs.last_mut() {
+        if let Some(table) = self.tables.last_mut() {
+            table.update(style);
+        } else if let Some(last) = self.paragraphs.last_mut() {
             last.style = style;
         }
     }
@@ -1132,9 +1164,7 @@ impl Markdown {
             return Err(StyledTextError::Unsupported("task outside a list"));
         };
         item.kind = crate::ListKind::Task { checked };
-        if let Some(line) = self.paragraphs.last_mut() {
-            line.style = self.paragraph;
-        }
+        self.update_current_paragraph(self.paragraph);
         Ok(())
     }
 
@@ -1172,14 +1202,18 @@ impl Markdown {
             kind,
             depth: list.depth,
         };
-        self.compact_paragraph(
-            crate::ParagraphStyle {
-                list: Some(item),
-                quote_depth: self.paragraph.quote_depth,
-                ..Default::default()
-            },
-            !self.is_empty(),
-        );
+        let style = crate::ParagraphStyle {
+            list: Some(item),
+            quote_depth: self.paragraph.quote_depth,
+            ..Default::default()
+        };
+        if self.in_cell() {
+            self.cell_paragraph(style)?;
+            self.paragraph = style;
+            self.paragraph_break = false;
+        } else {
+            self.compact_paragraph(style, !self.is_empty());
+        }
         Ok(())
     }
 
@@ -1230,7 +1264,11 @@ impl Markdown {
         }
         // A block boundary is one editable separator. Paragraph spacing
         // belongs to layout, not to empty paragraphs inserted into the text.
-        if std::mem::take(&mut self.paragraph_break) && !self.is_empty() && !self.after_table {
+        if std::mem::take(&mut self.paragraph_break)
+            && !self.is_empty()
+            && !self.after_table
+            && !self.in_table()
+        {
             self.text.push('\n');
         }
         self.after_table = false;
@@ -1270,7 +1308,9 @@ impl Markdown {
     }
 
     pub(super) fn has_inline_text(&self) -> bool {
-        !self.paragraph_break && !self.text.is_empty() && !self.text.ends_with('\n')
+        !self.paragraph_break
+            && !self.text.is_empty()
+            && !self.text.ends_with(['\n', '\u{2029}', '\u{2028}'])
     }
 
     /// Finish the text before an image while retaining open emphasis and

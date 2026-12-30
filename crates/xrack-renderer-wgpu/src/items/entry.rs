@@ -1546,6 +1546,11 @@ pub(crate) fn draw_area(
         };
         let y = area.y + layout.line_top(index) - scroll.y;
         let height = layout.line_height_at(index);
+        if let Some(mut frame) = layout.table_frame(index) {
+            frame.bounds.x += origin;
+            frame.bounds.y += area.y - scroll.y;
+            crate::text::styled_text::draw_cell(canvas, frame, color(foreground));
+        }
         if let Some(band) = projected
             .as_ref()
             .and_then(|doc| layout.paragraph_band(doc, index))
@@ -1559,11 +1564,6 @@ pub(crate) fn draw_area(
                 },
                 color(foreground),
             );
-        }
-        if let Some(mut frame) = layout.table_frame(index) {
-            frame.bounds.x += origin;
-            frame.bounds.y += area.y - scroll.y;
-            crate::text::styled_text::draw_cell(canvas, frame, color(foreground));
         }
         if let Some((marker, left)) = layout.list_marker(index) {
             let baseline = layout.line_baseline(index).unwrap_or(size);

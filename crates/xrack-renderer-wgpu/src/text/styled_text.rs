@@ -1562,6 +1562,15 @@ fn draw_document(
     };
     // Backgrounds precede all glyphs so the next run's rectangle cannot
     // obscure an italic overhang. Selection remains on top of the highlight.
+    for mut frame in plan.fragments.table_frames() {
+        let cell = &mut frame.bounds;
+        if prepared_clip.is_some_and(|(start, end)| cell.y + cell.height < start || cell.y > end) {
+            continue;
+        }
+        cell.x += bounds.x;
+        cell.y += bounds.y;
+        draw_cell(canvas, frame, color(tint));
+    }
     for &band in plan.fragments.paragraph_bands() {
         draw_band(
             canvas,
@@ -1572,15 +1581,6 @@ fn draw_document(
             },
             color(tint),
         );
-    }
-    for mut frame in plan.fragments.table_frames() {
-        let cell = &mut frame.bounds;
-        if prepared_clip.is_some_and(|(start, end)| cell.y + cell.height < start || cell.y > end) {
-            continue;
-        }
-        cell.x += bounds.x;
-        cell.y += bounds.y;
-        draw_cell(canvas, frame, color(tint));
     }
     if highlighted {
         for (fragment, offset) in positioned() {

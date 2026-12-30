@@ -2,7 +2,7 @@
 
 /// Compatibility level expected by the Rust code emitted by xrackc.
 #[doc(hidden)]
-pub const CODEGEN_ABI_VERSION: u32 = 130;
+pub const CODEGEN_ABI_VERSION: u32 = 131;
 
 #[doc(hidden)]
 pub use xrack_syntax::builtins::{

@@ -211,9 +211,12 @@ impl ParagraphStyle {
         fallback: crate::LayoutDirection,
     ) -> crate::LayoutDirection {
         let caret = text.floor_char_boundary(offset.min(text.len()));
-        let start = text[..caret].rfind(['\r', '\n']).map_or(0, |i| i + 1);
+        let start = text[..caret]
+            .rmatch_indices(['\r', '\n', '\u{2029}'])
+            .next()
+            .map_or(0, |(i, s)| i + s.len());
         let end = text[caret..]
-            .find(['\r', '\n'])
+            .find(['\r', '\n', '\u{2029}'])
             .map_or(text.len(), |i| caret + i);
         match unicode_bidi::get_base_direction(&text[start..end]) {
             unicode_bidi::Direction::Ltr => crate::LayoutDirection::LeftToRight,
@@ -224,7 +227,6 @@ impl ParagraphStyle {
 
     pub fn changed(mut self, format: ParagraphFormat) -> Self {
         match format {
-            ParagraphFormat::List(_) | ParagraphFormat::Heading(_) if self.cell.is_some() => {}
             ParagraphFormat::Alignment(value) => self.alignment = value,
             ParagraphFormat::Direction(value) => self.direction = value,
             ParagraphFormat::SpaceBefore(value) => self.space_before = value,
@@ -289,7 +291,7 @@ impl ParagraphStyle {
 
 pub(crate) fn paragraph_ranges(text: &str) -> impl Iterator<Item = Range<usize>> + '_ {
     let mut start = 0;
-    text.match_indices(['\r', '\n'])
+    text.match_indices(['\r', '\n', '\u{2029}'])
         .chain(std::iter::once((text.len(), "")))
         .filter_map(move |(end, separator)| {
             if end < start {
@@ -341,7 +343,7 @@ impl StyledText {
         };
         let previous = if let Some(prefix) = prefix.strip_suffix("\r\n") {
             prefix.len()
-        } else if let Some(prefix) = prefix.strip_suffix(['\r', '\n']) {
+        } else if let Some(prefix) = prefix.strip_suffix(['\r', '\n', '\u{2029}']) {
             prefix.len()
         } else {
             return 0.;
@@ -464,6 +466,23 @@ impl StyledText {
         value.with_paragraphs(entries).unwrap_or(value)
     }
 
+    pub(super) fn check_table_edit(&self, range: Range<usize>) -> Result<(), DocumentError> {
+        let Some(cell) = self.table_cell_at(range.start) else {
+            return Ok(());
+        };
+        let end = range.end;
+        if end > cell.end
+            || self.table_cell_at(end) != Some(cell)
+            || self.paragraphs()[self.paragraphs().partition_point(|p| p.end < range.start)..]
+                .iter()
+                .take_while(|p| p.start <= end)
+                .any(|p| p.style.cell != cell.style.cell)
+        {
+            return Err(crate::StyledTextError::InvalidTable.into());
+        }
+        Ok(())
+    }
+
     pub(super) fn preserve_paragraphs(
         &self,
         range: Range<usize>,
@@ -474,6 +493,7 @@ impl StyledText {
         if self.paragraphs().is_empty() && fragment.is_none_or(|f| f.paragraphs().is_empty()) {
             return Ok(value);
         }
+        self.check_table_edit(range.clone())?;
         let before = self.paragraph_style_at(range.start);
         let after = self.paragraph_style_at(range.end);
         if (before.cell.is_some() || after.cell.is_some())
@@ -482,7 +502,7 @@ impl StyledText {
         {
             return Err(crate::StyledTextError::InvalidTable.into());
         }
-        let at_start = |at| at == 0 || self.text()[..at].ends_with(['\r', '\n']);
+        let at_start = |at| at == 0 || self.text()[..at].ends_with(['\r', '\n', '\u{2029}']);
         let tail = range.start + inserted.len();
         let fragment = fragment.filter(|f| !f.paragraphs().is_empty());
         let prepend = fragment.is_none()
@@ -539,7 +559,7 @@ impl RichDocument {
     /// between the endpoint paragraphs keep their identity and contents.
     pub fn format_paragraphs(&mut self, format: ParagraphFormat) -> Result<(), DocumentError> {
         let selection = self.selection();
-        let ((first, _), (last, end)) = self.ordered(selection)?;
+        let ((first, start), (last, end)) = self.ordered(selection)?;
         let limit = if end == 0 && last != first {
             last
         } else {
@@ -548,13 +568,38 @@ impl RichDocument {
         let mut blocks = self.blocks().to_vec();
         let mut changed = false;
         let mut action = format;
-        for block in &mut blocks[first..limit] {
+        for (offset, block) in blocks[first..limit].iter_mut().enumerate() {
             if let DocumentBlockKind::Paragraph(text) = &mut block.kind {
-                let old = text.paragraph_style_at(0);
-                let style = old.changed(action);
-                action = action.following();
-                if old != style {
-                    *text = text.with_block_style(style)?;
+                let begin = if offset == 0 { start } else { 0 };
+                let finish = if first + offset == last {
+                    end
+                } else {
+                    text.text().len()
+                };
+                let mut edited = false;
+                let parts = paragraph_ranges(text.text())
+                    .map(|line| {
+                        let mut style = text.paragraph_style_at(line.start);
+                        if begin <= line.end
+                            && (line.start < finish
+                                || line.start == begin
+                                || first + offset < last && line.start == finish)
+                        {
+                            let next = style.changed(action);
+                            edited |= style != next;
+                            style = next;
+                            action = action.following();
+                        }
+                        StyledParagraph {
+                            start: line.start,
+                            end: line.end,
+                            style,
+                        }
+                    })
+                    .filter(|p| p.style != ParagraphStyle::default())
+                    .collect();
+                if edited {
+                    *text = text.with_block_paragraphs(parts)?;
                     changed = true;
                 }
             }

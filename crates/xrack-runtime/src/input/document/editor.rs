@@ -126,13 +126,11 @@ impl RichDocument {
             let text = paragraph(block)?;
             let start = out.text.len();
             out.append(text, 0..text.text().len());
-            if let Some(p) = text.paragraphs().first() {
-                paragraphs.push(StyledParagraph {
-                    start,
-                    end: out.text.len(),
-                    style: p.style,
-                });
-            }
+            paragraphs.extend(text.paragraphs().iter().map(|p| StyledParagraph {
+                start: start + p.start,
+                end: start + p.end,
+                style: p.style,
+            }));
         }
         Ok(StyledText::from_parts(out.text, out.runs, out.links)?
             .with_paragraphs(paragraphs)?

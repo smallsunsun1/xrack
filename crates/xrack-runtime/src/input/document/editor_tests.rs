@@ -1792,7 +1792,7 @@ fn rich_table_rejects_partial_structure_and_rebases_edits_without_mutating_the_g
 }
 
 #[test]
-fn rich_table_markup_rejects_nested_ragged_or_executable_input_before_resolution() {
+fn rich_table_markup_rejects_misplaced_ragged_or_executable_input_before_resolution() {
     let source = "<p style='margin:0'>Before</p><table><tr><td><img src='leaf' alt='Leaf' width='9'></td><td>East</td></tr></table><p style='margin:0'>After</p>";
     let value = StyledText::from_html_with_inline_images(source, |_| Ok(pixel())).unwrap();
     assert_eq!(
@@ -1813,7 +1813,7 @@ fn rich_table_markup_rejects_nested_ragged_or_executable_input_before_resolution
         "<table><tr><td colspan='65'>X</td></tr></table>",
         "<table><tr><td rowspan='2'>X<br>Y</td></tr></table>",
         "<table><tr><td>X</td><td>Y</td></tr><tr><td>Z</td></tr></table>",
-        "<table><tr><td><table><tr><td>X</td></tr></table></td></tr></table>",
+        "<table><tr><table><tr><td>X</td></tr></table></tr></table>",
         "<table><tr><td onclick='load()'>X</td></tr></table>",
         "<table style='background:url(bad)'><tr><td>X</td></tr></table>",
     ] {

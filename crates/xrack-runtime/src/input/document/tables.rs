@@ -1,6 +1,7 @@
 //! A table holds a sequence of editable anchors in row-major order. Covered
 //! slots never introduce a dummy character, selection stop or extra tab stop.
-//! LF separates cells. U+2028 and U+2029 separate lines inside one cell.
+//! LF separates top-level anchors. U+2028 breaks a line. U+2029 separates
+//! paragraphs and nested anchors inside the same outer cell.
 use super::{
     DocumentBlock, DocumentBlockKind, ParagraphStyle, StyledParagraph, StyledText, StyledTextError,
 };
@@ -72,6 +73,7 @@ pub struct TableFormat {
 /// Cell padding is in top, right, bottom, left order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TableCellFormat {
+    pub background: Option<Color>,
     pub width: TableWidth,
     pub padding: Option<[ParagraphSpace; 4]>,
     pub border: Option<ParagraphSpace>,
@@ -82,6 +84,8 @@ pub struct TableCellFormat {
 /// kept separately to support constant-time lookup of the enclosing grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TableCell {
+    /// Zero for an outer table. Child grids use the parent's depth plus one.
+    pub depth: u8,
     pub rows: u16,
     pub columns: u16,
     pub row: u16,
@@ -96,11 +100,13 @@ pub struct TableCell {
 }
 
 impl TableCell {
+    pub const MAX_DEPTH: u8 = 8;
     pub const MAX_CELLS: usize = 4096;
     pub const MAX_COLUMNS: usize = 64;
 
     pub fn single(rows: u16, columns: u16, row: u16, column: u16) -> Self {
         Self {
+            depth: 0,
             rows,
             columns,
             row,
@@ -124,7 +130,8 @@ impl TableCell {
 
     pub fn is_valid(self) -> bool {
         let slots = usize::from(self.rows) * usize::from(self.columns);
-        self.columns as usize <= Self::MAX_COLUMNS
+        self.depth < Self::MAX_DEPTH
+            && self.columns as usize <= Self::MAX_COLUMNS
             && slots <= Self::MAX_CELLS
             && self.row_span > 0
             && self.column_span > 0
@@ -197,6 +204,9 @@ pub(crate) struct TableBuilder {
     alignments: Vec<pulldown_cmark::Alignment>,
     width: Option<u16>,
     cells: Vec<StyledParagraph>,
+    depth: u8,
+    anchors: u16,
+    base: ParagraphStyle,
     rows: u16,
     in_row: bool,
     header: bool,
@@ -207,11 +217,15 @@ pub(crate) struct TableBuilder {
 }
 
 impl TableBuilder {
-    pub fn new(alignments: Vec<pulldown_cmark::Alignment>) -> Result<Self, StyledTextError> {
-        if alignments.len() > TableCell::MAX_COLUMNS {
+    pub fn new(
+        depth: usize,
+        alignments: Vec<pulldown_cmark::Alignment>,
+    ) -> Result<Self, StyledTextError> {
+        if depth >= usize::from(TableCell::MAX_DEPTH) || alignments.len() > TableCell::MAX_COLUMNS {
             return Err(InvalidTable);
         }
         Ok(Self {
+            depth: depth as u8,
             width: (!alignments.is_empty()).then_some(alignments.len() as u16),
             alignments,
             ..Default::default()
@@ -236,11 +250,14 @@ impl TableBuilder {
         span: (u16, u16),
         format: TableCellFormat,
     ) -> Result<(), StyledTextError> {
-        if !self.in_row || self.in_cell() || self.cells.len() >= TableCell::MAX_CELLS {
+        if !self.in_row || self.in_cell() || usize::from(self.anchors) >= TableCell::MAX_CELLS {
             return Err(InvalidTable);
         }
         let column = self.occupied.used(self.rows).trailing_ones() as u16;
         let mut cell = TableCell::single(0, 0, self.rows, column);
+        cell.depth = self.depth;
+        cell.ordinal = self.anchors;
+        self.anchors += 1;
         cell.header = header || self.header;
         (cell.row_span, cell.column_span) = span;
         cell.format = format;
@@ -259,7 +276,8 @@ impl TableBuilder {
                 A::None => None,
             };
         }
-        text.push('\n');
+        text.push(if self.depth == 0 { '\n' } else { '\u{2029}' });
+        self.base = style;
         self.current = Some((text.len(), style, cell));
         self.paragraph_started = false;
         Ok(())
@@ -270,19 +288,25 @@ impl TableBuilder {
         style: ParagraphStyle,
         text: &mut String,
     ) -> Result<(), StyledTextError> {
-        let (start, current, _) = self.current.as_mut().ok_or(InvalidTable)?;
-        if self.paragraph_started || text.len() != *start {
+        let (start, _, cell) = self.current.ok_or(InvalidTable)?;
+        if self.paragraph_started || text.len() != start {
+            self.finish_part(text)?;
             text.push('\u{2029}');
-        } else {
-            *current = style;
         }
+        self.current = Some((text.len(), style, cell));
         self.paragraph_started = true;
         Ok(())
     }
 
-    pub fn end_cell(&mut self, text: &str) -> Result<(), StyledTextError> {
-        let (start, mut style, cell) = self.current.take().ok_or(InvalidTable)?;
-        if text[start..].contains(['\r', '\n']) || style.heading.is_some() || style.list.is_some() {
+    pub fn update(&mut self, style: ParagraphStyle) {
+        if let Some((_, current, _)) = self.current.as_mut() {
+            *current = style;
+        }
+    }
+
+    fn finish_part(&mut self, text: &str) -> Result<(), StyledTextError> {
+        let (start, mut style, cell) = self.current.ok_or(InvalidTable)?;
+        if text[start..].contains(['\r', '\n', '\u{2029}']) {
             return Err(InvalidTable);
         }
         style.cell = Some(cell);
@@ -291,6 +315,29 @@ impl TableBuilder {
             end: text.len(),
             style,
         });
+        Ok(())
+    }
+
+    pub fn begin_child(&mut self, text: &str) -> Result<(), StyledTextError> {
+        self.finish_part(text)
+    }
+
+    pub fn end_child(
+        &mut self,
+        parts: Vec<StyledParagraph>,
+        text: &mut String,
+    ) -> Result<(), StyledTextError> {
+        let (_, _, cell) = self.current.ok_or(InvalidTable)?;
+        self.cells.extend(parts);
+        text.push('\u{2029}');
+        self.current = Some((text.len(), self.base, cell));
+        self.paragraph_started = false;
+        Ok(())
+    }
+
+    pub fn end_cell(&mut self, text: &str) -> Result<(), StyledTextError> {
+        self.finish_part(text)?;
+        self.current = None;
         Ok(())
     }
 
@@ -319,13 +366,14 @@ impl TableBuilder {
         {
             return Err(InvalidTable);
         }
-        let count = self.cells.len() as u16;
-        for (i, p) in self.cells.iter_mut().enumerate() {
+        for p in &mut self.cells {
             let cell = p.style.cell.as_mut().ok_or(InvalidTable)?;
+            if cell.depth != self.depth {
+                continue;
+            }
             cell.rows = self.rows;
             cell.columns = columns;
-            cell.anchors = count;
-            cell.ordinal = i as u16;
+            cell.anchors = self.anchors;
             if !cell.is_valid() {
                 return Err(InvalidTable);
             }
@@ -385,22 +433,129 @@ impl Sequence {
     }
 }
 
+/// Map authored paragraphs to complete anchors. A parent can contain
+/// another table, so a flat search by end offset cannot find its children.
+/// Each group is stored in row-major order, parents before descendants.
+#[derive(Default, Debug)]
+pub(crate) struct TableIndex {
+    groups: Vec<Vec<StyledParagraph>>,
+    owners: Vec<usize>,
+}
+
+impl TableIndex {
+    pub(crate) fn build(
+        text: &str,
+        lines: &[StyledParagraph],
+        isolated: bool,
+    ) -> Result<Self, StyledTextError> {
+        let mut index = Self::default();
+        if !lines.iter().any(|p| p.style.cell.is_some()) {
+            return Ok(index);
+        }
+        index.owners = vec![usize::MAX; lines.len()];
+        let mut cursor = 0;
+        while let Some(p) = lines.get(cursor) {
+            if p.style.cell.is_none() {
+                cursor += 1;
+                continue;
+            }
+            if p.start != 0
+                && !text
+                    .get(..p.start)
+                    .is_some_and(|s| s.ends_with(['\r', '\n']))
+            {
+                return Err(InvalidTable);
+            }
+            let end = index.group(text, lines, &mut cursor, 0, isolated)?;
+            if end != text.len() && !text.get(end..).is_some_and(|s| s.starts_with(['\r', '\n'])) {
+                return Err(InvalidTable);
+            }
+        }
+        Ok(index)
+    }
+
+    fn group(
+        &mut self,
+        text: &str,
+        lines: &[StyledParagraph],
+        cursor: &mut usize,
+        depth: u8,
+        isolated: bool,
+    ) -> Result<usize, StyledTextError> {
+        if depth >= TableCell::MAX_DEPTH {
+            return Err(InvalidTable);
+        }
+        let group = self.groups.len();
+        self.groups.push(Vec::new());
+        let mut sequence = Sequence::default();
+        let mut end = 0;
+        loop {
+            let mut anchor = lines.get(*cursor).copied().ok_or(InvalidTable)?;
+            let meta = anchor
+                .style
+                .cell
+                .filter(|m| m.is_valid() && m.depth == depth)
+                .ok_or(InvalidTable)?;
+            if !isolated {
+                sequence.accept(Some(meta))?;
+            }
+            if !self.groups[group].is_empty() {
+                let gap = text.get(end..anchor.start);
+                if !(if depth == 0 {
+                    matches!(gap, Some("\n" | "\r" | "\r\n"))
+                } else {
+                    gap == Some("\u{2029}")
+                }) {
+                    return Err(InvalidTable);
+                }
+            }
+            loop {
+                let p = lines
+                    .get(*cursor)
+                    .filter(|p| p.style.cell == Some(meta))
+                    .ok_or(InvalidTable)?;
+                self.owners[*cursor] = group;
+                end = p.end;
+                *cursor += 1;
+                let Some(next) = lines.get(*cursor) else {
+                    break;
+                };
+                if text.get(end..next.start) != Some("\u{2029}") {
+                    break;
+                }
+                match next.style.cell {
+                    Some(child) if child.depth == depth + 1 => {
+                        end = self.group(text, lines, cursor, depth + 1, false)?;
+                        let resume = lines.get(*cursor).ok_or(InvalidTable)?;
+                        if text.get(end..resume.start) != Some("\u{2029}") {
+                            return Err(InvalidTable);
+                        }
+                        // The parent resumes with an independently styled
+                        // paragraph, even when there is no trailing text.
+                    }
+                    Some(other) if other == meta => {}
+                    _ => break,
+                }
+            }
+            anchor.end = end;
+            self.groups[group].push(anchor);
+            if isolated || sequence.pending.is_none() {
+                break;
+            }
+        }
+        Ok(end)
+    }
+
+    fn at(&self, index: usize) -> Option<&[StyledParagraph]> {
+        self.groups.get(*self.owners.get(index)?).map(Vec::as_slice)
+    }
+}
+
 pub(crate) fn validate_paragraphs(
     text: &str,
     lines: &[StyledParagraph],
 ) -> Result<(), StyledTextError> {
-    let mut sequence = Sequence::default();
-    let mut last = 0;
-    for p in lines {
-        if sequence.pending.is_some()
-            && !matches!(text.get(last..p.start), Some("\n" | "\r" | "\r\n"))
-        {
-            return Err(StyledTextError::InvalidTable);
-        }
-        sequence.accept(p.style.cell)?;
-        last = p.end;
-    }
-    sequence.complete()
+    TableIndex::build(text, lines, false).map(|_| ())
 }
 
 pub(super) fn validate_blocks(blocks: &[DocumentBlock]) -> Result<(), StyledTextError> {
@@ -408,7 +563,16 @@ pub(super) fn validate_blocks(blocks: &[DocumentBlock]) -> Result<(), StyledText
     for block in blocks {
         sequence.accept(match &block.kind {
             DocumentBlockKind::Image { .. } => None,
-            DocumentBlockKind::Paragraph(doc) => doc.paragraph_style_at(0).cell,
+            DocumentBlockKind::Paragraph(doc) => {
+                let cell = doc.paragraph_style_at(0).cell;
+                if cell.is_some_and(|m| m.depth != 0)
+                    || doc.paragraphs().iter().any(|p| p.style.cell.is_some())
+                        && doc.table_cell_at(0).is_none()
+                {
+                    return Err(InvalidTable);
+                }
+                cell
+            }
         })?;
     }
     sequence.complete()
@@ -448,22 +612,43 @@ impl StyledText {
         Self::from_plain_text("\n".repeat(cell.count() + 1)).with_paragraphs(cells)
     }
 
+    /// The complete innermost anchor, including all subparagraphs.
     pub fn table_cell_at(&self, offset: usize) -> Option<&StyledParagraph> {
-        let entries = self.paragraphs();
-        let p = entries.get(entries.partition_point(|p| p.end < offset))?;
-        (p.start <= offset && p.style.cell.is_some()).then_some(p)
-    }
-
-    /// All cells of the current table. An isolated block without the
-    /// surrounding table has no neighbors and yields None.
-    pub fn table_at(&self, offset: usize) -> Option<&[StyledParagraph]> {
         let entries = self.paragraphs();
         let index = entries.partition_point(|p| p.end < offset);
         let p = entries.get(index).filter(|p| p.start <= offset)?;
-        let cell = p.style.cell.filter(|cell| cell.is_valid())?;
-        let start = index.checked_sub(cell.index())?;
-        let table = entries.get(start..start.checked_add(cell.count())?)?;
-        Some(table)
+        let meta = p.style.cell?;
+        let group = self.table_index().at(index)?;
+        group.get(if group.len() == 1 { 0 } else { meta.index() })
+    }
+
+    /// All cells of the innermost table. A standalone block without its
+    /// neighboring anchors has no complete outer table.
+    pub fn table_at(&self, offset: usize) -> Option<&[StyledParagraph]> {
+        let entries = self.paragraphs();
+        let index = entries.partition_point(|p| p.end < offset);
+        let meta = entries
+            .get(index)
+            .filter(|p| p.start <= offset)?
+            .style
+            .cell?;
+        self.table_index()
+            .at(index)
+            .filter(|group| group.len() == meta.count())
+    }
+
+    /// One group per complete grid, with parents preceding children.
+    #[doc(hidden)]
+    pub fn tables(&self) -> impl Iterator<Item = &[StyledParagraph]> + '_ {
+        self.table_index()
+            .groups
+            .iter()
+            .filter(|g| {
+                g.first()
+                    .and_then(|p| p.style.cell)
+                    .is_some_and(|c| c.count() == g.len())
+            })
+            .map(Vec::as_slice)
     }
 
     pub fn table_range_at(&self, offset: usize) -> Option<Range<usize>> {

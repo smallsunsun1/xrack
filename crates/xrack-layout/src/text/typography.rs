@@ -557,6 +557,59 @@ mod tests {
     }
 
     #[test]
+    fn nested_cells_hit_the_innermost_row_and_keep_local_bounds_after_resize() {
+        let source = r#"<table width="100%" cellpadding="5"><tr><td>Outer<table width="100%" cellpadding="3"><tr><td rowspan="2">Left</td><td><p align="right">Up</p><p style="margin-top:7px;background-color:red">here</p></td></tr><tr><td>Below</td></tr></table>After</td><td>Far</td></tr></table>"#;
+        for width in [264., 180., 139.] {
+            let (doc, area, label) = formatted_plan(source, width, TextWrap::WordWrap);
+            let frames = label.fragments.table_frames().collect::<Vec<_>>();
+            assert_eq!(frames.len(), 5);
+            assert_eq!(
+                frames,
+                (0..area.lines.len())
+                    .filter_map(|i| area.table_frame(i))
+                    .collect::<Vec<_>>()
+            );
+            near(area.content_height(), label.metrics.height);
+            let parent = frames[0].bounds;
+            let right = frames[4].bounds;
+            near(parent.x + parent.width, right.x);
+            for f in &frames[1..4] {
+                assert!(f.bounds.x >= parent.x + 4.99);
+                assert!(f.bounds.y > parent.y + 5.);
+                assert!(f.bounds.x + f.bounds.width <= right.x - 4.99);
+                assert!(f.bounds.y + f.bounds.height < parent.y + parent.height - 5.);
+            }
+            near(
+                frames[1].bounds.height,
+                frames[2].bounds.height + frames[3].bounds.height,
+            );
+            for (i, range) in area.lines.iter().enumerate().filter(|(_, r)| !r.is_empty()) {
+                let x = area.line_offset(i) + 0.1;
+                assert_eq!(
+                    area.line_at_point(x, area.line_top(i) + 2.),
+                    i,
+                    "{:?}",
+                    &doc.text()[range.clone()]
+                );
+            }
+            let find = |s: &str| {
+                area.lines
+                    .iter()
+                    .position(|r| r.start == doc.text().find(s).unwrap())
+                    .unwrap()
+            };
+            assert!(
+                area.line_top(find("After"))
+                    >= frames[3].bounds.y + frames[3].bounds.height - 0.001
+            );
+            assert!(area.line_top(find("here")) - area.line_top(find("Up")) >= 20.99);
+            let band = area.paragraph_band(&doc, find("here")).unwrap();
+            near(band.bounds.x, frames[2].bounds.x + 3.);
+            near(band.bounds.width, frames[2].bounds.width - 6.);
+        }
+    }
+
+    #[test]
     fn fractional_cell_padding_never_wraps_a_word_that_sized_its_column() {
         let doc = StyledText::table(2, 2)
             .unwrap()

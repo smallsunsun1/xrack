@@ -25,7 +25,7 @@ mod sections;
 mod table_edit;
 pub use table_edit::{TableOperation, TableUpdate};
 mod tables;
-pub(super) use tables::{TableBuilder, validate_paragraphs};
+pub(super) use tables::{TableBuilder, TableIndex};
 pub use tables::{TableCell, TableCellFormat, TableFormat, TableWidth};
 mod typography;
 pub use editor::{DocumentMark, SelectionAttribute};
@@ -240,6 +240,9 @@ impl RichDocument {
             && (first != last || text.contains('\n'))
         {
             return Err(StyledTextError::InvalidTable.into());
+        }
+        if first == last && first_text.paragraph_style_at(0).cell.is_some() {
+            first_text.check_table_edit(start..end)?;
         }
         let (style, link) = typing_attributes(first_text, start, (first == last).then_some(end));
         let mut builder = ParagraphBuilder::default();
@@ -459,7 +462,7 @@ fn typing_attributes(
     end: Option<usize>,
 ) -> (Option<TextStyle>, Option<&StyledLink>) {
     let replaced = end.filter(|end| *end > at);
-    let paragraph_start = at == 0 || text.text().as_bytes().get(at - 1) == Some(&b'\n');
+    let paragraph_start = at == 0 || text.text()[..at].ends_with(['\r', '\n', '\u{2029}']);
     let right = paragraph_start || replaced.is_some();
     let runs = text.runs();
     let index = runs.partition_point(|run| if right { run.end <= at } else { run.end < at });
@@ -584,6 +587,7 @@ struct ParagraphBuilder {
     runs: Vec<StyledRun>,
     links: Vec<StyledLink>,
     paragraph: Option<ParagraphStyle>,
+    subparagraphs: Vec<(usize, ParagraphStyle)>,
 }
 
 impl ParagraphBuilder {
@@ -592,7 +596,15 @@ impl ParagraphBuilder {
         if base == 0 && self.paragraph.is_none() {
             self.paragraph = Some(source.paragraph_style_at(range.start));
         }
-        self.text.push_str(&source.text()[range.clone()]);
+        let content = &source.text()[range.clone()];
+        if !source.paragraphs().is_empty() {
+            self.subparagraphs
+                .extend(content.match_indices('\u{2029}').map(|(at, sep)| {
+                    let start = at + sep.len();
+                    (base + start, source.paragraph_style_at(range.start + start))
+                }));
+        }
+        self.text.push_str(content);
         self.images.extend(
             source
                 .images_in(range.clone())
@@ -658,12 +670,29 @@ impl ParagraphBuilder {
         }
     }
 
-    fn build_block(self, id: DocumentBlockId) -> Result<DocumentBlock, DocumentError> {
+    fn build_block(mut self, id: DocumentBlockId) -> Result<DocumentBlock, DocumentError> {
         let mut style = self.paragraph.unwrap_or_default();
-        style.rule &= self.text.is_empty();
+        let parts = std::mem::take(&mut self.subparagraphs);
+        let mut parts = parts.into_iter().peekable();
+        let metadata = paragraph_ranges(&self.text)
+            .map(|range| {
+                if range.start != 0 {
+                    style = parts
+                        .next_if(|(start, _)| *start == range.start)
+                        .map_or_else(|| style.continuation(), |(_, style)| style);
+                }
+                style.rule &= range.is_empty();
+                StyledParagraph {
+                    start: range.start,
+                    end: range.end,
+                    style,
+                }
+            })
+            .filter(|p| p.style != ParagraphStyle::default())
+            .collect();
         Ok(DocumentBlock {
             id,
-            kind: DocumentBlockKind::Paragraph(self.finish()?.with_block_style(style)?),
+            kind: DocumentBlockKind::Paragraph(self.finish()?.with_block_paragraphs(metadata)?),
         })
     }
 
