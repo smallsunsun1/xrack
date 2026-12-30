@@ -37,7 +37,7 @@ python benchmarks/ui/rich_edit_compare.py \
   --frames 48 --warmup 16 --runs 3 --output .tools/rich-frames
 ```
 
-Choose a fresh output folder each time. A previous executable built with the same frame harness can be supplied with `--before`. Keep the two build directories independent and finish linking each binary before using it. The driver rejects identical binaries, records input and binary SHA-256 values, and checks for a common Direct3D 12 adapter on Windows. The comparison rotates process order across runs. To replay an interrupted round in a fresh folder, set `--first-run` to its zero-based index and `--runs 1`. This preserves the engine order. Keep the entire paired round, including all non-warm-up frames, when evaluating a replay. Each process loads a fresh editor and renders to an 800 × 480 texture. The driver verifies that the first key modified the intended position and checks the restored text after a whole number of 16-key cycles. One cycle inserts eight characters and removes eight. The grid case types inside a cell. The tail case scrolls to the last paragraph and edits there. The nested case edits the first inner grid. Use `--current-only` for workloads that the prior binary cannot read.
+Choose a fresh output folder each time. A previous executable built with the same frame harness can be supplied with `--before`. Keep the two build directories independent and finish linking each binary before using it. The driver rejects identical binaries, records input and binary SHA-256 values, and checks for a common Direct3D 12 adapter on Windows. The comparison rotates process order across runs. To replay an interrupted round in a fresh folder, set `--first-run` to its zero-based index and `--runs 1`. This preserves the engine order. Keep the entire paired round, including all non-warm-up frames, when evaluating a replay. Each process loads a fresh editor and renders to an 800 × 480 texture. The driver records machine-wide CPU utilization and available RAM in `host.csv` alongside the per-process memory observations. The sampler runs in the controller process. The driver verifies that the first key modified the intended position and checks the restored text after a whole number of 16-key cycles. One cycle inserts eight characters and removes eight. The grid case types inside a cell. The tail case scrolls to the last paragraph and edits there. The nested case edits the first inner grid. Use `--current-only` for workloads that the prior binary cannot read.
 
 The picture sample reuses a known 1 × 1 RGBA pixel at a 24 × 18 display size. The float sample uses the same pixel at 88 × 48 and alternates sides in successive paragraphs. XRack pre-registers its pixels. Qt resolves a data URL with the corresponding PNG. The benchmark counts the image color in each of the four readbacks and fails if an image is missing. The initial load times include different resource lookup paths and cannot measure the relative speed of PNG decoding.
 
@@ -104,44 +104,58 @@ All eleven attribute groups matched on 107 of the 112 inputs. A sample can diffe
 
 ## Windows frame results
 
-The 2026-12-30 run compared XRack `93f4914b`, the earlier `a2dfe712` tree and Qt Quick 6.12.1 on the same Windows 11 machine with an i7-14700KF, 32 GiB RAM and an RTX 4080 (driver 580.88). Both XRack binaries used Rust 1.99.1 at optimization level 3, separate build directories and the same frame harness. The old binary omitted the separate exchange test and could not load nested tables or floats. The Qt worker used PySide6 6.12.1 to drive a QML TextEdit with QQuickRenderControl. Python calls are included in Qt times. The 800 × 480 offscreen viewport used Segoe UI at 16 logical pixels.
+The 2026-12-30 run compared XRack `31abdee6`, the earlier `a2dfe712` tree and Qt Quick 6.12.1 on the same Windows 11 machine with an i7-14700KF, 32 GiB RAM and an RTX 4080 (driver 580.88). Both XRack binaries used Rust 1.99.1 at optimization level 3, separate build directories and the same frame harness. The old binary omitted the separate exchange test and could not load nested tables or floats. The Qt worker used PySide6 6.12.1 to drive a QML TextEdit with QQuickRenderControl. Python calls are included in Qt times. The 800 × 480 offscreen viewport used Segoe UI at 16 logical pixels.
 
 Each cell gives **median / P95 in milliseconds**. Each of the ten workloads ran six times. Each worker performed 16 warm-up and 48 measured frames for each operation. A separate five-workload stress run used the same frame counts, four process rotations and only the current two engines.
 
 | Workload | Old XRack edit | XRack edit | Qt edit | XRack scroll | Qt scroll | XRack resize | Qt resize |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| English, 128 paragraphs | 8.52 / 9.02 | 0.46 / 1.30 | 0.71 / 1.52 | 0.34 / 0.60 | 0.61 / 1.40 | 0.37 / 0.67 | 3.68 / 4.53 |
-| Mixed scripts, 48 paragraphs | 4.53 / 5.49 | 0.59 / 0.86 | 1.62 / 2.62 | 0.48 / 0.76 | 0.20 / 1.25 | 0.50 / 1.30 | 4.64 / 5.83 |
-| Mixed scripts, 512 paragraphs | 59.90 / 65.34 | 0.72 / 1.70 | 0.99 / 1.92 | 0.51 / 1.36 | 0.76 / 1.55 | 0.61 / 1.93 | 18.00 / 20.39 |
-| Mixed scripts, caret at end, 512 paragraphs | 60.65 / 72.28 | 0.73 / 1.71 | 0.92 / 1.88 | 0.53 / 1.53 | 0.77 / 1.68 | 0.68 / 2.10 | 18.13 / 20.86 |
-| Links and font sizes, 512 paragraphs | 50.63 / 51.71 | 0.66 / 1.58 | 0.80 / 1.48 | 0.37 / 0.82 | 0.57 / 1.38 | 0.45 / 0.72 | 14.07 / 14.92 |
-| Inline image per paragraph, 256 paragraphs | 25.43 / 26.20 | 0.58 / 0.65 | 11.52 / 12.50 | 0.44 / 0.53 | 0.64 / 0.79 | 0.47 / 0.58 | 24.26 / 25.41 |
-| Table, 48 rows | 1.66 / 2.03 | 0.83 / 1.03 | 5.29 / 6.82 | 0.60 / 0.73 | 0.11 / 0.20 | 0.74 / 0.90 | 5.16 / 7.58 |
-| Long wrapped paragraphs, 256 paragraphs | 134.69 / 290.72 | 0.66 / 5.16 | 1.56 / 3.25 | 0.47 / 1.08 | 0.45 / 6.39 | 12.43 / 25.63 | 25.24 / 43.57 |
-| Nested tables, 24 rows | — | 1.53 / 6.18 | 7.78 / 16.29 | 0.87 / 4.37 | 0.20 / 4.61 | 1.33 / 5.33 | 6.99 / 13.89 |
-| Floating pictures, 32 paragraphs | — | 1.20 / 2.24 | 3.04 / 5.37 | 0.80 / 1.83 | 0.25 / 0.45 | 3.83 / 5.25 | 7.86 / 16.99 |
+| English, 128 paragraphs | 8.62 / 9.42 | 0.45 / 0.70 | 0.73 / 1.73 | 0.34 / 0.63 | 0.61 / 1.56 | 0.36 / 0.54 | 3.68 / 4.61 |
+| Mixed scripts, 48 paragraphs | 4.75 / 5.78 | 0.60 / 1.68 | 1.70 / 2.77 | 0.48 / 1.26 | 0.21 / 1.27 | 0.53 / 1.31 | 4.72 / 6.04 |
+| Mixed scripts, 512 paragraphs | 60.62 / 72.59 | 0.76 / 1.72 | 1.04 / 2.09 | 0.56 / 1.47 | 0.77 / 1.67 | 0.65 / 2.03 | 17.98 / 20.07 |
+| Mixed scripts, caret at end, 512 paragraphs | 61.09 / 70.37 | 0.75 / 1.04 | 0.92 / 1.36 | 0.53 / 0.83 | 0.63 / 0.92 | 0.61 / 1.71 | 17.75 / 20.04 |
+| Links and font sizes, 512 paragraphs | 50.67 / 53.18 | 0.66 / 0.87 | 0.79 / 1.29 | 0.38 / 0.51 | 0.56 / 1.37 | 0.45 / 0.56 | 14.52 / 15.89 |
+| Inline image per paragraph, 256 paragraphs | 25.67 / 33.40 | 0.60 / 0.71 | 12.71 / 16.11 | 0.47 / 0.61 | 0.76 / 1.11 | 0.51 / 0.68 | 25.09 / 31.81 |
+| Table, 48 rows | 1.59 / 2.09 | 0.76 / 0.91 | 5.00 / 5.56 | 0.56 / 0.67 | 0.10 / 0.15 | 0.66 / 0.80 | 4.94 / 5.72 |
+| Long wrapped paragraphs, 256 paragraphs | 112.88 / 149.13 | 0.56 / 0.74 | 0.80 / 1.14 | 0.37 / 0.49 | 0.18 / 1.93 | 7.12 / 15.45 | 14.71 / 17.79 |
+| Nested tables, 24 rows | — | 0.69 / 0.86 | 3.89 / 4.94 | 0.47 / 0.60 | 0.11 / 0.24 | 0.61 / 0.74 | 3.89 / 4.94 |
+| Floating pictures, 32 paragraphs | — | 0.59 / 0.76 | 2.41 / 3.49 | 0.45 / 0.73 | 0.19 / 0.27 | 1.90 / 2.43 | 6.66 / 10.67 |
 
 ### Larger documents
 
 | Workload | XRack edit | Qt edit | XRack scroll | Qt scroll | XRack resize | Qt resize |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Mixed scripts, caret at end, 2048 paragraphs | 1.14 / 1.53 | 1.09 / 1.44 | 0.53 / 0.65 | 0.68 / 1.69 | 0.87 / 3.56 | 67.01 / 77.32 |
-| Links and font sizes, 1536 paragraphs | 1.56 / 1.95 | 1.08 / 1.31 | 0.40 / 0.49 | 0.60 / 1.46 | 0.65 / 0.81 | 40.48 / 43.48 |
-| Table, 256 rows | 1.55 / 1.74 | 15.94 / 16.68 | 0.57 / 0.68 | 0.10 / 0.16 | 1.24 / 1.39 | 16.22 / 16.93 |
-| Long wrapped paragraphs, 512 paragraphs | 0.65 / 0.76 | 0.86 / 0.97 | 0.39 / 0.49 | 0.16 / 1.78 | 17.78 / 36.05 | 28.00 / 29.51 |
-| Floating pictures, 96 paragraphs | 0.64 / 0.74 | 7.12 / 8.71 | 0.42 / 0.58 | 0.40 / 0.53 | 5.42 / 6.00 | 20.52 / 21.53 |
+| Mixed scripts, caret at end, 2048 paragraphs | 1.53 / 1.92 | 1.08 / 1.79 | 0.54 / 0.70 | 0.81 / 1.76 | 0.83 / 1.92 | 66.78 / 69.95 |
+| Links and font sizes, 1536 paragraphs | 1.69 / 2.70 | 1.10 / 2.06 | 0.40 / 1.25 | 0.61 / 1.67 | 0.65 / 1.65 | 41.70 / 43.18 |
+| Table, 256 rows | 1.43 / 2.38 | 16.31 / 17.38 | 0.58 / 1.68 | 0.10 / 0.15 | 1.12 / 2.17 | 16.14 / 17.39 |
+| Long wrapped paragraphs, 512 paragraphs | 0.68 / 1.68 | 0.88 / 1.81 | 0.41 / 1.30 | 0.18 / 1.92 | 15.42 / 35.57 | 28.15 / 29.70 |
+| Floating pictures, 96 paragraphs | 0.70 / 1.83 | 7.32 / 8.44 | 0.46 / 1.24 | 0.44 / 0.71 | 4.98 / 6.12 | 20.98 / 24.24 |
 
-NVIDIA driver utilization was sampled about once a second. The comparison repeated a whole round across engines if a sample reached 50% within its time window plus one second on each side, if fewer than two readings were available or if consecutive readings were three or more seconds apart. The first qualifying round for each workload and rotation was used. Timing values were never a rejection criterion. The main test kept 60 rounds from 61 attempts, with 6% median GPU utilization in the retained windows. The stress test kept 20 of 20 rounds, with 2% median utilization. All 29,952 measured frames from the accepted workers are included. Other activity and power management can still affect individual frames.
+NVIDIA driver utilization was sampled about once a second. Host CPU and available physical memory were sampled every half second. A trial includes all engines in one rotation. The comparison repeated a trial if GPU utilization reached 50%, CPU utilization reached 80%, or free memory fell below 1 GiB within its window plus one second on either side. Fewer than two readings from either monitor or a gap of three or more seconds also triggered a repeat. The first qualifying round for each workload and rotation was used. Timing values were never a rejection criterion.
 
-The median XRack edit took less than 1 ms in eight of ten workloads. Two of 2,880 XRack edit frames exceeded 16.67 ms, both in nested tables. All 2,880 scroll frames fit that budget. The most expensive edit took 17.95 ms. Continuous resizing exceeded that budget on 70 frames. These figures do not include operating system keyboard delivery, candidate selection or display presentation.
+The main test kept 60 rounds from 105 attempts, with 4% median GPU utilization in the retained windows. Of the 60 first attempts, 37 triggered a repeat. The initial rounds were also analyzed separately to check how background load affected the results. For example, the initial median for typing at the end of 512 mixed paragraphs was 1.32 ms in XRack and 1.72 ms in Qt Quick. These initial frames overlap the accepted data and do not add to the total.
 
-Table scrolling took 0.60 ms in XRack and 0.11 ms in Qt Quick at the median. With 2,048 mixed paragraphs the P95 resize time was 3.56 ms in XRack and 77.32 ms in Qt Quick. With 512 long wrapping paragraphs the corresponding times were 36.05 and 29.51 ms. The median increase in private committed memory from after warm-up to the end of that latter workload was 21.94 MiB in the XRack process and 7.74 MiB in the Qt process. These figures include renderer and driver allocations.
+The stress test kept 20 of 20 rounds, with 14% median utilization. Median CPU utilization was approximately 24.4% for both sets. All 29,952 measured frames from the accepted workers are included. Other activity and power management can still affect individual frames.
+
+Median edit time stayed below 1 ms in all ten common workloads. All 2,880 XRack edit frames and all 2,880 scroll frames completed within 16.67 ms. The slowest edit took 2.26 ms. Five resize frames exceeded that budget, all with long wrapping paragraphs. These figures do not include operating system keyboard delivery, candidate selection or display presentation.
+
+Table scrolling took 0.56 ms in XRack and 0.10 ms in Qt Quick at the median. With 2,048 mixed paragraphs the P95 resize time was 1.92 ms in XRack and 69.95 ms in Qt Quick. With 512 long wrapping paragraphs the corresponding times were 35.57 and 29.70 ms. In that workload, 81 of 192 XRack resize frames and all 192 Qt resize frames took longer than 16.67 ms. The median increase in private committed memory from after warm-up to the end of that latter workload was 11.49 MiB in the XRack process and 7.82 MiB in the Qt process. These figures include renderer and driver allocations.
 
 ### What the cache reuses
 
-Typing within one paragraph can shift later UTF-8 offsets without changing their glyphs. A weak reference identifies the immediately preceding document. Structural edits, normalization outside the edit and unrelated documents fall back to exact comparisons. Unchanged lines can reuse shaped advances and intrinsic font metrics. Current paragraph gaps, table insets and vertical alignment are still applied to the new positions. The editor defers detailed caret geometry and only visits visible link ranges when preparing a frame. Width probes and bidi ordering share the painter's word shaper. The editor can request horizontal advances without generating positioned ink rectangles. The scalar width cache follows the run cache's size and font invalidation. If advancing glyph offsets exactly match every Unicode scalar boundary, the cached line can omit the individual indices. A ligature, a combining cluster or a different visual ordering retains an explicit mapping. Each unindented paragraph can retain up to eight intervals of viewport widths that made the same wrapping decisions. Equality belongs to the fitting side of a boundary. A cached alternate line can keep its glyph advances and byte offsets without reserving a caret map. An edit that changes the source, style or font context invalidates the corresponding entries.
+Typing within one paragraph can shift later UTF-8 offsets without changing their glyphs. A weak reference identifies the immediately preceding document. Structural edits, normalization outside the edit and unrelated documents fall back to exact comparisons. Unchanged lines can reuse shaped advances and intrinsic font metrics. Current paragraph gaps, table insets and vertical alignment are still applied to the new positions. The editor defers detailed caret geometry and only visits visible link ranges when preparing a frame.
+
+Width probes and bidi ordering share the painter's word shaper. The editor can request horizontal advances without generating positioned ink rectangles. The scalar width cache follows the run cache's size and font invalidation. If advancing glyph offsets exactly match every Unicode scalar boundary, the cached line can omit the individual indices. Ligatures, combined glyphs and reordered text keep their explicit offsets whenever the one-to-one mapping fails.
+
+Each unindented paragraph can retain up to eight intervals of viewport widths that made the same wrapping decisions. Equality belongs to the fitting side of a boundary. A cached alternate line can keep its glyph advances and byte offsets without reserving a caret map. An edit that changes the source, style or font context invalidates the corresponding entries.
 
 A floating picture can shorten lines in subsequent paragraphs. Independently cached paragraphs must start and end with no active exclusions. A taller picture, a new placement or a different available width causes reflow. Table cells have separate exclusion ranges. Tests exercise oversize pictures, both physical sides, mixed paragraphs, scrolling an anchor offscreen, clickable links and nested tables.
+
+### Render and input checks
+
+A rendering check compared the builds before and after the horizontal advance change (`93f4914b` and `31abdee6`). Each of the 112 exchange samples was rendered with the same short editable prefix. All 448 pairs of readbacks matched byte for byte across load, edit, scroll and resize. Both versions also returned identical text before and after the first input. This compares two XRack builds. The two engines use different font metrics, and the Qt comparison does not assert pixel equality.
+
+Windows UI Automation and Linux AT-SPI checks passed in English and Simplified Chinese. The Windows input test used two hidden windows and supplied 27 marked-text positions to the native IME. The test read the composition and candidate forms back at 100% display scale. The Linux check used Fcitx5 Pinyin on an isolated X11 display in Ubuntu under WSL. It exercised composition while changing focus, windows and table rows. See [the input test instructions](document-input.md) for the platform-specific checks that remain manual.
 
 ## Regression tests
 
