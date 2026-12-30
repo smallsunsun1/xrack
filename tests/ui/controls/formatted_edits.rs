@@ -514,7 +514,22 @@ fn structured_lists_are_typed_and_number_selected_paragraphs_without_changing_by
     command(&mut p, "unlist", |ui| ui.invoke_unlist());
     p.assert_property("depth", Demo::get_depth, 0);
     p.assert_property("marker", Demo::get_marker, String::new());
-    assert_eq!(document(&p), StyledText::from_plain_text(source.text()));
+    let normal = document(&p);
+    assert_eq!(normal.text(), source.text());
+    for at in [0, 4] {
+        assert_eq!(
+            normal.paragraph_style_at(at),
+            xrack_runtime::ParagraphStyle {
+                list: None,
+                ..source.paragraph_style_at(at)
+            }
+        );
+    }
+    assert!(normal.runs().is_empty() && normal.links().is_empty());
+    assert_eq!(normal.paragraph_style_at(0).space_before.pixels(), 12.);
+    assert_eq!(normal.paragraph_style_at(4).space_after.pixels(), 12.);
+    undo(&mut p);
+    assert_eq!(document(&p), renumbered);
 }
 
 #[test]

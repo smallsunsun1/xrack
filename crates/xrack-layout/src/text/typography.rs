@@ -192,9 +192,16 @@ mod tests {
         near(editor.line_offset(0), 36.);
         near(editor.line_offset(1), 24.);
         near(editor.line_height_at(0), 21.);
-        near(editor.line_top(2), 42.);
+        // Each side of the rule borders a paragraph with a 12px margin.
+        near(editor.line_top(2), 54.);
+        near(editor.line_top(3), 80.);
         near(editor.line_height_at(3), 24.);
-        near(editor.content_height(), 80.);
+        near(editor.content_height(), 104.);
+        let compact = html.replace("<p style='", "<p style='margin:0;");
+        let (_, compact_editor, compact_label) = formatted_plan(&compact, 60., TextWrap::CharWrap);
+        near(compact_editor.line_top(2), 42.);
+        near(compact_editor.content_height(), 80.);
+        near(compact_label.metrics.height, 80.);
         near(label.metrics.height, editor.content_height());
         let bands = label.fragments.paragraph_bands();
         assert_eq!(bands.len(), 3);
