@@ -440,7 +440,7 @@ fn paragraph(block: &DocumentBlock) -> Result<&StyledText, DocumentError> {
 }
 
 fn grapheme_ceiling(text: &str, byte: usize) -> usize {
-    if byte == 0 || byte == text.len() {
+    if super::styled_text::local_boundary(text, byte) {
         return byte;
     }
     text.grapheme_indices(true)
@@ -555,7 +555,12 @@ impl StyledText {
         if typing_style.is_none() && text[replaced.clone()] == *marked {
             return Ok(self.clone());
         }
-        let mut builder = ParagraphBuilder::default();
+        let mut builder = ParagraphBuilder {
+            text: String::with_capacity(text.len() - replaced.len() + marked.len()),
+            runs: Vec::with_capacity(self.runs().len() + 2),
+            links: Vec::with_capacity(self.links().len() + 2),
+            ..Default::default()
+        };
         let same_paragraph = !text[replaced.clone()].contains(['\r', '\n']);
         let (style, link) =
             typing_attributes(self, replaced.start, same_paragraph.then_some(replaced.end));
@@ -665,9 +670,18 @@ impl ParagraphBuilder {
     fn finish(mut self) -> Result<StyledText, DocumentError> {
         // An inserted combining mark can join the grapheme on either side.
         // The merged grapheme retains the formatting of its first character.
-        let mut runs: Vec<StyledRun> = Vec::new();
-        let mut links: Vec<StyledLink> = Vec::new();
-        if !self.runs.is_empty() || !self.links.is_empty() {
+        // Segment once only when a splice formed a cluster across a style
+        // boundary, or when an endpoint needs nonlocal context.
+        let boundary = |byte| super::styled_text::local_boundary(&self.text, byte);
+        if !self
+            .runs
+            .iter()
+            .all(|r| boundary(r.start) && boundary(r.end))
+            || !self
+                .links
+                .iter()
+                .all(|l| boundary(l.start) && boundary(l.end))
+        {
             let boundaries: Vec<_> = self
                 .text
                 .grapheme_indices(true)
@@ -679,38 +693,33 @@ impl ParagraphBuilder {
                     .copied()
                     .unwrap_or(self.text.len())
             };
-            for mut run in self.runs.drain(..) {
+            self.runs.retain_mut(|run| {
                 run.start = ceiling(run.start);
                 run.end = ceiling(run.end);
-                if run.start == run.end {
-                    continue;
-                }
-                if let Some(previous) = runs
-                    .last_mut()
-                    .filter(|previous| previous.end == run.start && previous.style == run.style)
-                {
-                    previous.end = run.end;
-                } else {
-                    runs.push(run);
-                }
-            }
-            for mut link in self.links.drain(..) {
+                run.start < run.end
+            });
+            self.links.retain_mut(|link| {
                 link.start = ceiling(link.start);
                 link.end = ceiling(link.end);
-                if link.start == link.end {
-                    continue;
-                }
-                if let Some(previous) = links
-                    .last_mut()
-                    .filter(|previous| previous.end == link.start && previous.href == link.href)
-                {
-                    previous.end = link.end;
-                } else {
-                    links.push(link);
-                }
-            }
+                link.start < link.end
+            });
         }
-        Ok(StyledText::from_parts(self.text, runs, links)?.with_inline_images(self.images)?)
+        self.runs.dedup_by(|next, previous| {
+            if next.start != previous.end || next.style != previous.style {
+                return false;
+            }
+            previous.end = next.end;
+            true
+        });
+        self.links.dedup_by(|next, previous| {
+            if next.start != previous.end || next.href != previous.href {
+                return false;
+            }
+            previous.end = next.end;
+            true
+        });
+        Ok(StyledText::from_parts(self.text, self.runs, self.links)?
+            .with_inline_images(self.images)?)
     }
 }
 

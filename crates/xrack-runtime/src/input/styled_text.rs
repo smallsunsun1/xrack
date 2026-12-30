@@ -781,6 +781,27 @@ impl PartialEq for StyledText {
 
 impl Eq for StyledText {}
 
+/// A fast positive test. A negative result also includes a request for
+/// earlier context (e.g. the parity of a run of regional indicators).
+pub(super) fn local_boundary(text: &str, offset: usize) -> bool {
+    if !text.is_char_boundary(offset) {
+        return false;
+    }
+    if offset == 0 || offset == text.len() {
+        return true;
+    }
+    let bytes = text.as_bytes();
+    let (before, after) = (bytes[offset - 1], bytes[offset]);
+    // The only joined ASCII pair in the grapheme rules is CRLF.
+    if before.is_ascii() && after.is_ascii() {
+        return (before, after) != (b'\r', b'\n');
+    }
+    let context = char::MAX.len_utf8();
+    let start = text.floor_char_boundary(offset.saturating_sub(context));
+    let end = text.ceil_char_boundary((offset + context).min(text.len()));
+    GraphemeCursor::new(offset, text.len(), true).is_boundary(&text[start..end], start) == Ok(true)
+}
+
 pub(super) fn valid_ranges(text: &str, ranges: impl Iterator<Item = (usize, usize)>) -> bool {
     let mut boundaries = text
         .grapheme_indices(true)
@@ -789,10 +810,13 @@ pub(super) fn valid_ranges(text: &str, ranges: impl Iterator<Item = (usize, usiz
         .peekable();
     let mut previous_end = 0;
     for (start, end) in ranges {
-        if start < previous_end || start >= end {
+        if start < previous_end || start >= end || end > text.len() {
             return false;
         }
         for offset in [start, end] {
+            if local_boundary(text, offset) {
+                continue;
+            }
             while boundaries.peek().is_some_and(|&index| index < offset) {
                 boundaries.next();
             }
@@ -1273,27 +1297,7 @@ impl Markdown {
         // if every endpoint is already a grapheme boundary. A single UTF-8
         // scalar on each side is sufficient for common boundaries. If the
         // cursor needs more context, segment the document once below.
-        let boundary = |offset: usize| {
-            if offset == 0 || offset == self.text.len() {
-                return true;
-            }
-            let bytes = self.text.as_bytes();
-            let (before, after) = (bytes[offset - 1], bytes[offset]);
-            // The only joined ASCII pair in the grapheme rules is CRLF.
-            if before.is_ascii() && after.is_ascii() {
-                return (before, after) != (b'\r', b'\n');
-            }
-            let context = char::MAX.len_utf8();
-            let start = self
-                .text
-                .floor_char_boundary(offset.saturating_sub(context));
-            let end = self
-                .text
-                .ceil_char_boundary((offset + context).min(self.text.len()));
-            GraphemeCursor::new(offset, self.text.len(), true)
-                .is_boundary(&self.text[start..end], start)
-                == Ok(true)
-        };
+        let boundary = |offset| local_boundary(&self.text, offset);
         let preserve_ranges = self.runs[self.trusted_runs..]
             .iter()
             .all(|run| boundary(run.start) && boundary(run.end))

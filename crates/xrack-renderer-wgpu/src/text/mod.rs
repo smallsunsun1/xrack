@@ -2072,6 +2072,8 @@ impl FontContext {
 }
 
 struct EditLayout {
+    shapes: xrack_layout::EditorShapeCache,
+    family: String,
     styles: Option<xrack_runtime::StyledText>,
     text: String,
     size: f32,
@@ -3188,7 +3190,9 @@ impl TextSystem {
         let size = self.font_size(node);
         let face = self.face(Some(node), TextStyle::default());
         let wrap = node.text_wrap();
+        let family = self.font_attributes(Some(node)).0;
         if let Some(last) = &*self.edit_layout.borrow()
+            && last.family == family
             && last.styles.as_ref() == styles
             && last.layout.area.width == area.width
             && last.size == size
@@ -3200,6 +3204,15 @@ impl TextSystem {
             return last.layout.clone().with_viewport(area);
         }
         let paint = self.paint_face(face, size, Color::white(), false);
+        let mut shapes = self
+            .edit_layout
+            .borrow_mut()
+            .take()
+            .filter(|last| {
+                styles.is_some() && last.family == family && last.face == face && last.size == size
+            })
+            .map(|last| last.shapes)
+            .unwrap_or_default();
         let layout = if let Some(styles) = styles {
             let projected = self.styled_projection(node, styles);
             let styles = &projected;
@@ -3211,16 +3224,18 @@ impl TextSystem {
                 node,
                 styles,
             };
-            TextAreaLayout::shaped_document(
-                styles,
-                area,
-                size * 1.4,
-                wrap,
-                |range| lists.gutter(range.start) + styled.advance(range),
-                |range| styled.shape(range),
-            )
-            .with_lists(lists)
-            .with_run_metrics(styles, |style| self.inline_line(node, style))
+            shapes
+                .layout(
+                    styles,
+                    area,
+                    size * 1.4,
+                    wrap,
+                    &lists,
+                    |range| styled.advance(range),
+                    |range| styled.shape(range),
+                )
+                .with_lists(lists)
+                .with_run_metrics(styles, |style| self.inline_line(node, style))
         } else {
             TextAreaLayout::shaped(
                 text,
@@ -3240,6 +3255,8 @@ impl TextSystem {
             self.advance_painted(text, &paint)
         });
         self.edit_layout.replace(Some(EditLayout {
+            shapes,
+            family: family.to_owned(),
             styles: styles.cloned(),
             text: text.into(),
             size,

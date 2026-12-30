@@ -188,7 +188,7 @@ pub struct TextAreaLayout {
     offsets: Option<Arc<[f32]>>,
     boxes: Option<Arc<[LineBox]>>,
     lists: crate::ListLayout,
-    grid: super::table_grid::TableGrid,
+    pub(super) grid: super::table_grid::TableGrid,
     insets: Option<Arc<[super::paragraph_layout::Insets]>>,
 }
 
@@ -390,74 +390,113 @@ impl TextAreaLayout {
         document: Option<(&xrack_runtime::StyledText, &super::table_grid::TableGrid)>,
     ) -> Vec<Range<usize>> {
         let mut lines = Vec::new();
-        let mut paragraph = |range: Range<usize>| {
-            let content = &text[range.clone()];
-            let width = document
-                .and_then(|(_, grid)| grid.inner_width(range.start))
-                // Adding and subtracting fractional cell padding can leave
-                // the measured content a few ULPs wider than its own column.
-                .map(|inner| inner + 4. * f32::EPSILON * inner)
-                .unwrap_or(width);
-            if content.is_empty() || wrap == TextWrap::NoWrap || width <= 0. {
-                lines.push(range);
-                return;
-            }
-            let breaks = grapheme_boundaries(content);
-            let mut start = 0;
-            while start < breaks.len() - 1 {
-                let width = document.map_or(width, |(doc, _)| {
-                    let inset =
-                        super::paragraph_layout::Insets::at(doc, range.start + breaks[start]);
-                    (width - inset.total()).max(0.)
-                });
-                let next = match wrap {
-                    TextWrap::CharWrap => fitting_prefix(start, breaks.len() - 1, |index| {
-                        advance(range.start + breaks[start]..range.start + breaks[index]) <= width
-                    })
-                    .max(start + 1),
-                    TextWrap::WordWrap => {
-                        let tail = &content[breaks[start]..];
-                        let prefix = if logical_breaks {
-                            let first = range.start + breaks[start];
-                            logical_word_prefix(tail, width, |part| {
-                                advance(first..first + part.len())
-                            })
-                        } else {
-                            word_break(tail)
-                        };
-                        if prefix == 0 && logical_breaks {
-                            fitting_prefix(start, breaks.len() - 1, |index| {
-                                advance(range.start + breaks[start]..range.start + breaks[index])
-                                    <= width
-                            })
-                            .max(start + 1)
-                        } else {
-                            let end = breaks[start].saturating_add(prefix);
-                            breaks
-                                .partition_point(|&byte| byte <= end)
-                                .saturating_sub(1)
-                                .max(start + 1)
-                        }
-                    }
-                    TextWrap::NoWrap => unreachable!(),
-                };
-                lines.push(range.start + breaks[start]..range.start + breaks[next]);
-                start = next;
-            }
-        };
-        for range in paragraphs(text) {
-            if document.is_some_and(|(_, grid)| grid.inner_width(range.start).is_some()) {
-                for part in super::table_columns::cell_lines(text, range) {
-                    paragraph(part);
-                }
-            } else {
-                paragraph(range);
-            }
-        }
+        Self::hard_lines(text, width, document, |range, width| {
+            Self::wrap_hard_line(
+                text,
+                range,
+                width,
+                wrap,
+                &advance,
+                &word_break,
+                logical_breaks,
+                document.map(|d| d.0),
+                &mut lines,
+            )
+        });
         lines
     }
 
-    fn from_lines(
+    pub(super) fn hard_lines(
+        text: &str,
+        width: f32,
+        document: Option<(&xrack_runtime::StyledText, &super::table_grid::TableGrid)>,
+        mut visit: impl FnMut(Range<usize>, f32),
+    ) {
+        for range in paragraphs(text) {
+            if let Some((_, grid)) =
+                document.filter(|(_, grid)| grid.inner_width(range.start).is_some())
+            {
+                for part in super::table_columns::cell_lines(text, range) {
+                    let inner = grid.inner_width(part.start).unwrap_or(width);
+                    // Padding can put a column a few ULPs below its measured content.
+                    visit(part, inner + 4. * f32::EPSILON * inner);
+                }
+            } else {
+                visit(range, width);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn wrap_hard_line(
+        text: &str,
+        range: Range<usize>,
+        width: f32,
+        wrap: TextWrap,
+        mut advance: impl FnMut(Range<usize>) -> f32,
+        word_break: impl Fn(&str) -> usize,
+        logical_breaks: bool,
+        document: Option<&xrack_runtime::StyledText>,
+        lines: &mut Vec<Range<usize>>,
+    ) {
+        let content = &text[range.clone()];
+        if content.is_empty() || wrap == TextWrap::NoWrap || width <= 0. {
+            lines.push(range);
+            return;
+        }
+        // Most short paragraphs need neither segmentation nor prefix probes.
+        // Bound the lookahead on long lines so each wrap stays local.
+        if logical_breaks && content.len() <= 512 {
+            let inset = document.map_or(0., |doc| {
+                super::paragraph_layout::Insets::at(doc, range.start).total()
+            });
+            if advance(range.clone()) <= (width - inset).max(0.) {
+                lines.push(range);
+                return;
+            }
+        }
+        let breaks = grapheme_boundaries(content);
+        let mut start = 0;
+        while start < breaks.len() - 1 {
+            let width = document.map_or(width, |doc| {
+                let inset = super::paragraph_layout::Insets::at(doc, range.start + breaks[start]);
+                (width - inset.total()).max(0.)
+            });
+            let next = match wrap {
+                TextWrap::CharWrap => fitting_prefix(start, breaks.len() - 1, |index| {
+                    advance(range.start + breaks[start]..range.start + breaks[index]) <= width
+                })
+                .max(start + 1),
+                TextWrap::WordWrap => {
+                    let tail = &content[breaks[start]..];
+                    let prefix = if logical_breaks {
+                        let first = range.start + breaks[start];
+                        logical_word_prefix(tail, width, |part| advance(first..first + part.len()))
+                    } else {
+                        word_break(tail)
+                    };
+                    if prefix == 0 && logical_breaks {
+                        fitting_prefix(start, breaks.len() - 1, |index| {
+                            advance(range.start + breaks[start]..range.start + breaks[index])
+                                <= width
+                        })
+                        .max(start + 1)
+                    } else {
+                        let end = breaks[start].saturating_add(prefix);
+                        breaks
+                            .partition_point(|&byte| byte <= end)
+                            .saturating_sub(1)
+                            .max(start + 1)
+                    }
+                }
+                TextWrap::NoWrap => unreachable!(),
+            };
+            lines.push(range.start + breaks[start]..range.start + breaks[next]);
+            start = next;
+        }
+    }
+
+    pub(super) fn from_lines(
         area: Rect,
         line_height: f32,
         lines: Vec<Range<usize>>,
@@ -1093,12 +1132,35 @@ fn line_offset(mut position: TextPosition, start: usize) -> TextPosition {
     position
 }
 
-fn logical_word_prefix(text: &str, width: f32, advance: impl Fn(&str) -> f32) -> usize {
-    text.split_word_bound_indices()
-        .map(|(index, word)| index + word.len())
-        .take_while(|&end| advance(&text[..end]) <= width)
-        .last()
-        .unwrap_or(0)
+fn logical_word_prefix(text: &str, width: f32, mut advance: impl FnMut(&str) -> f32) -> usize {
+    // Probe whole word boundaries. Keep shaping the actual candidate so
+    // kerning, ligatures and context-dependent scripts survive a line break.
+    let mut boundaries = text
+        .split_word_bound_indices()
+        .map(|(index, word)| index + word.len());
+    let mut ends = vec![0];
+    let mut probe = 8;
+    loop {
+        ends.extend(boundaries.by_ref().take(probe));
+        let last = ends.len() - 1;
+        if advance(&text[..ends[last]]) > width {
+            let mut lo = last.saturating_sub(probe);
+            let mut hi = last;
+            while lo + 1 < hi {
+                let mid = lo + (hi - lo) / 2;
+                if advance(&text[..ends[mid]]) <= width {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            return ends[lo];
+        }
+        if ends[last] == text.len() {
+            return text.len();
+        }
+        probe *= 2;
+    }
 }
 
 #[cfg(test)]

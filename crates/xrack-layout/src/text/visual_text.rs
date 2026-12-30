@@ -38,7 +38,7 @@ pub struct VisualTextLine(VisualLineStorage);
 
 #[derive(Clone, Debug)]
 enum VisualLineStorage {
-    Ready(VisualLineGeometry),
+    Ready(Arc<VisualLineGeometry>),
     Deferred(Arc<DeferredVisualLine>),
 }
 
@@ -125,13 +125,13 @@ impl VisualTextLine {
                 .start
                 .total_cmp(&cells[right].span().start)
         });
-        Self(VisualLineStorage::Ready(VisualLineGeometry {
+        Self(VisualLineStorage::Ready(Arc::new(VisualLineGeometry {
             cells,
             visual,
             expanded: Vec::new(),
             width,
             rtl,
-        }))
+        })))
     }
 
     /// Retain shaped advances and build the caret geometry when it is used.
@@ -157,7 +157,8 @@ impl VisualTextLine {
     pub fn allocated_bytes(&self) -> usize {
         let bytes = match &self.0 {
             VisualLineStorage::Ready(geometry) => {
-                geometry.cells.capacity() * std::mem::size_of::<VisualGrapheme>()
+                std::mem::size_of::<VisualLineGeometry>()
+                    + geometry.cells.capacity() * std::mem::size_of::<VisualGrapheme>()
                     + geometry.visual.capacity() * std::mem::size_of::<usize>()
                     + geometry.expanded.capacity() * std::mem::size_of::<Range<usize>>()
             }
@@ -177,7 +178,9 @@ impl VisualTextLine {
 
     /// Each glyph supplies its source byte index and horizontal advance in drawing order.
     pub fn new(text: &str, glyphs: impl IntoIterator<Item = (usize, f32)>) -> Self {
-        Self(VisualLineStorage::Ready(Self::build_geometry(text, glyphs)))
+        Self(VisualLineStorage::Ready(Arc::new(Self::build_geometry(
+            text, glyphs,
+        ))))
     }
 
     fn build_geometry(
@@ -316,7 +319,7 @@ impl VisualTextLine {
         }
         ready.width += shift;
         ready.expanded = gaps;
-        self.0 = VisualLineStorage::Ready(ready);
+        self.0 = VisualLineStorage::Ready(Arc::new(ready));
         true
     }
 

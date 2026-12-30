@@ -108,6 +108,8 @@ pub use styled_text::{
 pub use swipe_delegate::SwipeDelegateGeometry;
 pub use swipe_gesture::SwipeDelivery;
 pub use table::{TableGeometry, table_heading_font_size};
+#[doc(hidden)]
+pub use text::editor_cache::EditorShapeCache;
 pub use text::font_scale::FontScale;
 #[doc(hidden)]
 pub use text::list_layout::ListLayout;
@@ -120,7 +122,6 @@ pub use text::presentation::{DisplayText, display_text, editor_styles, entry_ori
 pub use text::table_grid::TableCellFrame;
 pub use text::typography::{InlineFontMetrics, InlineLineMetrics};
 use text::{label, password, styled_fragments, styled_text, text_area, visual_text};
-#[doc(hidden)]
 pub use text_area::is_basic_han_text;
 pub use text_area::{
     TextAreaLayout, TextAreaMotion, text_editor_line_bounds, text_editor_viewport,

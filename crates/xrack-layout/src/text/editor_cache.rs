@@ -1,0 +1,288 @@
+//! Reuse local shaping across document revisions. Byte offsets and visual
+//! geometry live in different spaces. Newlines can shift the entire suffix
+//! without changing a single glyph there.
+use super::table_grid::TableGrid;
+use crate::{ListLayout, Rect, TextAreaLayout, VisualTextLine};
+use std::{ops::Range, sync::Arc};
+use xrack_runtime::{StyledText, TextWrap};
+
+/// Single-generation editor cache. The renderer must reset this when the
+/// underlying font selection or shaping context changes.
+#[derive(Default)]
+#[doc(hidden)]
+pub struct EditorShapeCache {
+    document: StyledText,
+    geometry: Option<(f32, TextWrap)>,
+    parts: Vec<Part>,
+    lines: Arc<[Range<usize>]>,
+    visual: Arc<[VisualTextLine]>,
+}
+
+struct Part {
+    bytes: Range<usize>,
+    width: f32,
+    gutter: f32,
+    lines: Range<usize>,
+    measures: Vec<((usize, usize), f32)>,
+}
+
+fn same_contents(left: &StyledText, a: Range<usize>, right: &StyledText, b: Range<usize>) -> bool {
+    if left.text()[a.clone()] != right.text()[b.clone()]
+        || left.paragraph_style_at(a.start) != right.paragraph_style_at(b.start)
+        || super::paragraph_layout::Insets::at(left, a.start)
+            != super::paragraph_layout::Insets::at(right, b.start)
+    {
+        return false;
+    }
+    let images = |d: &StyledText, r: &Range<usize>| d.images_in(r.clone()).len();
+    if images(left, &a) != images(right, &b)
+        || !left
+            .images_in(a.clone())
+            .iter()
+            .zip(right.images_in(b.clone()))
+            .all(|(l, r)| l.start - a.start == r.start - b.start && l.image == r.image)
+    {
+        return false;
+    }
+    // Spans are contiguous and include gaps. Link destinations do not
+    // affect glyphs, but the boundaries between text and links do.
+    left.spans(a)
+        .map(|(r, s, l)| (r.len(), s, l.is_some()))
+        .eq(right.spans(b).map(|(r, s, l)| (r.len(), s, l.is_some())))
+}
+
+impl EditorShapeCache {
+    /// Advances exclude the marker gutter, which can change even when a
+    /// list item's own text and formatting are unchanged.
+    #[allow(clippy::too_many_arguments)]
+    pub fn layout(
+        &mut self,
+        document: &StyledText,
+        area: Rect,
+        line_height: f32,
+        wrap: TextWrap,
+        lists: &ListLayout,
+        advance: impl Fn(Range<usize>) -> f32,
+        shape: impl Fn(Range<usize>) -> VisualTextLine,
+    ) -> TextAreaLayout {
+        let measure = |r: Range<usize>| lists.gutter(r.start) + advance(r);
+        let grid = TableGrid::measure(document, area.width, line_height / 1.4, wrap, &measure);
+        let mut inputs = Vec::with_capacity(self.parts.len());
+        TextAreaLayout::hard_lines(
+            document.text(),
+            area.width,
+            Some((document, &grid)),
+            |r, w| inputs.push((r, w)),
+        );
+        let count = inputs.len();
+        let mut parts = Vec::with_capacity(count);
+        let mut lines =
+            Vec::with_capacity(count.max(self.lines.len().min(count.saturating_mul(2))));
+        let mut visual = Vec::with_capacity(lines.capacity());
+        let compatible = self.geometry == Some((line_height, wrap));
+        let same = compatible && self.document == *document;
+        let mut widest = 0f32;
+        // Keep a bounded set of exact range measurements across interactive
+        // resizes. Neither previous revisions nor prior layouts form a chain.
+        let mut budget = 65536usize;
+        for (index, (bytes, width)) in inputs.into_iter().enumerate() {
+            let gutter = lists.gutter(bytes.start);
+            let matches = |old: &Part| {
+                compatible
+                    && gutter == old.gutter
+                    && (same && old.bytes == bytes
+                        || same_contents(
+                            &self.document,
+                            old.bytes.clone(),
+                            document,
+                            bytes.clone(),
+                        ))
+            };
+            let suffix = (index + self.parts.len()).checked_sub(count);
+            let prior = if self.parts.get(index).is_some_and(matches) {
+                Some(index)
+            } else {
+                suffix.filter(|&i| i != index && self.parts.get(i).is_some_and(matches))
+            };
+            let old = prior.map(|i| &mut self.parts[i]);
+            let mut measures = old
+                .map(|part| std::mem::take(&mut part.measures))
+                .unwrap_or_default();
+            let previous = prior.map(|i| &self.parts[i]);
+            let start = lines.len();
+            measures.truncate(budget);
+            budget -= measures.len();
+            if let Some(p) = previous.filter(|p| {
+                p.width == width
+                    || wrap == TextWrap::NoWrap
+                    || (p.lines.len() == 1 && width > p.width && p.width > 0.)
+            }) {
+                lines.extend(self.lines[p.lines.clone()].iter().map(|line| {
+                    bytes.start + (line.start - p.bytes.start)
+                        ..bytes.start + (line.end - p.bytes.start)
+                }));
+            } else {
+                TextAreaLayout::wrap_hard_line(
+                    document.text(),
+                    bytes.clone(),
+                    width,
+                    wrap,
+                    |r| {
+                        let key = (r.start - bytes.start, r.end - bytes.start);
+                        match measures.binary_search_by_key(&key, |&(key, _)| key) {
+                            Ok(i) => measures[i].1,
+                            Err(i) => {
+                                let value = measure(r);
+                                if budget > 0 && measures.len() < 128 {
+                                    measures.insert(i, (key, value));
+                                    budget -= 1;
+                                }
+                                value
+                            }
+                        }
+                    },
+                    |_| 0,
+                    true,
+                    Some(document),
+                    &mut lines,
+                );
+            }
+            for line in &lines[start..] {
+                let cached = previous.and_then(|p| {
+                    let from = p.bytes.start + (line.start - bytes.start);
+                    let at = self.lines[p.lines.clone()]
+                        .binary_search_by_key(&from, |l| l.start)
+                        .ok()?;
+                    let i = p.lines.start + at;
+                    (line.len() == self.lines[i].len()).then(|| self.visual[i].clone())
+                });
+                let shaped = cached.unwrap_or_else(|| shape(line.clone()));
+                widest = widest.max(shaped.width());
+                visual.push(shaped);
+            }
+            parts.push(Part {
+                bytes,
+                width,
+                gutter,
+                lines: start..lines.len(),
+                measures,
+            });
+        }
+        let visual: Arc<[_]> = visual.into();
+        let mut layout =
+            TextAreaLayout::from_lines(area, line_height, lines, widest, Some(visual.clone()));
+        layout.grid = grid;
+        self.lines = layout.lines.clone();
+        self.visual = visual;
+        self.parts = parts;
+        self.document = document.clone();
+        self.geometry = Some((line_height, wrap));
+        layout
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use xrack_runtime::{ImageAsset, InlineImage, LoadedImage};
+
+    fn checked(
+        cache: &mut EditorShapeCache,
+        doc: &StyledText,
+        width: f32,
+        wrap: TextWrap,
+    ) -> usize {
+        let area = Rect::new(0., 0., width, 120.);
+        let lists = ListLayout::measure(doc, 10., |text| text.len() as f32 * 9.);
+        let count = Cell::new(0);
+        let glyphs = |r: Range<usize>| {
+            let mut glyphs = Vec::new();
+            for (span, style, link) in doc.spans(r.clone()) {
+                let advance = doc.inline_image_at(span.start).map_or(
+                    if style.bold {
+                        9.
+                    } else if link.is_some() {
+                        7.
+                    } else {
+                        5.
+                    },
+                    |image| image.width(),
+                );
+                glyphs.extend(
+                    doc.text()[span.clone()]
+                        .char_indices()
+                        .map(|(i, _)| (span.start - r.start + i, advance)),
+                );
+            }
+            glyphs
+        };
+        let measure = |r: Range<usize>| glyphs(r).iter().map(|g| g.1).sum::<f32>();
+        let shape = |r: Range<usize>| {
+            VisualTextLine::new(&doc.text()[r.clone()], glyphs(r.clone())).with_base_direction(
+                &doc.text()[r.clone()],
+                doc.paragraph_style_at(r.start).direction,
+            )
+        };
+        let cached = cache.layout(doc, area, 14., wrap, &lists, measure, |r| {
+            count.set(count.get() + 1);
+            shape(r)
+        });
+        let rebuilt = TextAreaLayout::shaped_document(
+            doc,
+            area,
+            14.,
+            wrap,
+            |r| lists.gutter(r.start) + measure(r),
+            shape,
+        );
+        assert!(
+            cached == rebuilt,
+            "stale lines at {width} {wrap:?} {:?}",
+            doc.text()
+        );
+        count.get()
+    }
+
+    #[test]
+    fn edits_shift_untouched_lines_and_resolve_new_runs_at_the_same_offsets() {
+        let mut cache = EditorShapeCache::default();
+        let a = StyledText::from_html("<p>start</p><p><b>two</b></p><p>مرحبا 👩‍💻</p>").unwrap();
+        let b = a.with_preedit(0..0, "new\n").unwrap();
+        assert_eq!(checked(&mut cache, &a, 300., TextWrap::WordWrap), 3);
+        assert_eq!(checked(&mut cache, &b, 300., TextWrap::WordWrap), 1);
+        assert_eq!(checked(&mut cache, &a, 300., TextWrap::WordWrap), 0);
+        let c = StyledText::from_html("<p>start</p><p><a href='#x'>two</a></p><p>مرحبا 👩‍💻</p>")
+            .unwrap();
+        assert_eq!(checked(&mut cache, &c, 300., TextWrap::WordWrap), 1);
+        assert_eq!(checked(&mut cache, &c, 280., TextWrap::WordWrap), 0);
+        assert_eq!(checked(&mut cache, &c, 120., TextWrap::NoWrap), 3);
+        let source =
+            ImageAsset::Loaded(LoadedImage::from_rgba8([1, 1], vec![10, 30, 24, 255]).unwrap());
+        for width in [16., 62.] {
+            let pic = StyledText::from_inline_image(
+                InlineImage::new(source.clone().into(), "test", width, 32.).unwrap(),
+            );
+            assert_eq!(checked(&mut cache, &pic, 120., TextWrap::NoWrap), 1);
+        }
+    }
+
+    #[test]
+    fn resizes_lists_tables_and_complex_breaks_match_fresh_geometry() {
+        let mut cache = EditorShapeCache::default();
+        for html in [
+            "<ol start='8'><li>pair of <b>words</b></li><li>second part</li></ol>",
+            "<ol start='9'><li>pair of <b>words</b></li><li>second part</li></ol>",
+            "<p dir='rtl'>مرحبا بكم</p><p>中文👨‍👩‍👧‍👦 and one more word</p>",
+            "<table><tr><td>first <b>word</b><br>last</td><td>next</td></tr></table>",
+            "<p style='text-indent:14px'>text, more words. same</p>",
+        ] {
+            let doc = StyledText::from_html(html).unwrap();
+            for wrap in [TextWrap::WordWrap, TextWrap::CharWrap] {
+                for width in [320., 130., 100., 20., 1., 0., 5., 32., 120., 290., 108.] {
+                    checked(&mut cache, &doc, width, wrap);
+                }
+            }
+        }
+    }
+}
