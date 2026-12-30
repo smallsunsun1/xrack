@@ -1,0 +1,370 @@
+"""Compare matching XRack TextArea and Qt Quick TextEdit offscreen frames.
+
+Run the Bazel-built ui_text_benchmark executable from the repository root.
+Only this driver needs the peer SDK. Timed work ends with a GPU fence.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import os
+import statistics
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+SIZE = (800, 480)
+
+
+def source(count: int, kind: str) -> str:
+    if kind == "grid":
+        rows = "".join(
+            f"<tr><td>R{i:04}</td><td><b>Field</b> {i}</td><td>文字 and <i>notes</i></td></tr>"
+            for i in range(count)
+        )
+        return f'<p style="margin:0">Notes for Thursday</p><table width="100%" cellspacing="2" cellpadding="3" border="1">{rows}</table>'
+    parts: list[str] = []
+    for i in range(count):
+        body = f"Log {i:04} · <b>Track {i % 47}</b> signal {i:06} · <i>North</i> to the river."
+        if kind == "mixed":
+            body += "  清晨的渡口 مرحبا 👩‍💻"
+        if kind == "wrap":
+            body += (
+                f" Plan {i * 103 + 315} changed. We will meet at the ticket counter under the red clock."
+                * 2
+            )
+        parts.append(f'<p style="margin:0">{body}</p>')
+    return "".join(parts)
+
+
+def barrier(folder: Path, phase: str) -> None:
+    (folder / phase).touch()
+    until = time.monotonic() + 20
+    while not (folder / f"{phase}.ack").exists():
+        if time.monotonic() > until:
+            raise TimeoutError(phase)
+        time.sleep(0.002)
+
+
+def qt_run() -> None:
+    import shiboken6
+    from PySide6.QtCore import QSize, QUrl, qVersion
+    from PySide6.QtGui import (
+        QColor,
+        QGuiApplication,
+        QImage,
+        QRhiColorAttachment,
+        QRhiReadbackDescription,
+        QRhiReadbackResult,
+        QRhiRenderBuffer,
+        QRhiTexture,
+        QRhiTextureRenderTargetDescription,
+    )
+    from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from PySide6.QtQuick import (
+        QQuickItem,
+        QQuickRenderControl,
+        QQuickRenderTarget,
+        QQuickWindow,
+        QSGRendererInterface,
+    )
+
+    folder = Path(os.environ["XRACK_RICH_WORKLOAD"])
+    markup = (folder / "source.html").read_text(encoding="utf8")
+    samples = int(os.environ["XRACK_RICH_FRAMES"])
+    warm = int(os.environ["XRACK_RICH_WARMUP"])
+    app = QGuiApplication([])
+    if sys.platform == "win32":
+        QQuickWindow.setGraphicsApi(QSGRendererInterface.GraphicsApi.Direct3D12)
+    ctl = QQuickRenderControl()
+    win = QQuickWindow(ctl)
+    win.setGeometry(0, 0, *SIZE)
+    win.setColor(QColor("white"))
+    if not ctl.initialize():
+        raise RuntimeError("Qt Quick RHI initialization failed")
+    rhi = ctl.rhi()
+    driver = rhi.driverInfo()
+    size = QSize(*SIZE)
+    tex = rhi.newTexture(
+        QRhiTexture.Format.RGBA8,
+        size,
+        1,
+        QRhiTexture.Flag.RenderTarget | QRhiTexture.Flag.UsedAsTransferSource,
+    )
+    depth = rhi.newRenderBuffer(QRhiRenderBuffer.Type.DepthStencil, size, 1)
+    if not tex.create() or not depth.create():
+        raise RuntimeError("Qt render buffers unavailable")
+    target = rhi.newTextureRenderTarget(
+        QRhiTextureRenderTargetDescription(QRhiColorAttachment(tex), depth)
+    )
+    desc = target.newCompatibleRenderPassDescriptor()
+    target.setRenderPassDescriptor(desc)
+    if not target.create():
+        raise RuntimeError("Qt render target unavailable")
+    win.setRenderTarget(QQuickRenderTarget.fromRhiRenderTarget(target))
+    engine = QQmlEngine()
+    component = QQmlComponent(engine)
+    component.setData(
+        b"""import QtQuick
+    Flickable {
+        width: 800; height: 480; clip: true
+        contentWidth: width; contentHeight: body.height
+        function edit(i: int) {
+            if (i < 8) body.insert(4+i,"x")
+            else body.remove(19-i,20-i)
+        }
+        function plain(): string { return body.getText(0,body.length) }
+        TextEdit {
+            id: body; objectName: "body"
+            font.family:"Segoe UI"; font.pixelSize:16; padding:0; color:"#101010"
+            width:800; textFormat:TextEdit.RichText; wrapMode:TextEdit.Wrap
+            cursorVisible:false; readOnly:false
+        }
+    }""",
+        QUrl(),
+    )
+    view = component.create()
+    if not view:
+        raise RuntimeError(component.errorString())
+    view.setParentItem(win.contentItem())
+    field = view.findChild(QQuickItem, "body")
+    field.setProperty("text", "<p>Warm up <b>text</b> with <i>italics</i> and 中文</p>")
+    frames: list[dict[str, Any]] = []
+    geometry: dict[str, Any] = {}
+    last = 0
+    for op, n in (
+        ("prime", 4),
+        ("load", 1),
+        ("edit", samples + warm),
+        ("scroll", samples + warm),
+        ("width", samples + warm),
+    ):
+        for tick in range(n):
+            t0 = time.perf_counter_ns()
+            if op == "load":
+                field.setProperty("text", markup)
+            elif op == "edit":
+                view.edit(tick % 16)
+            elif op == "scroll":
+                p = tick % (2 * last)
+                view.setProperty("contentY", min(p, 2 * last - p) * 12)
+            elif op == "width":
+                field.setWidth(480 + tick * 37 % 300)
+                view.setProperty("contentY", 0)
+            changed = time.perf_counter_ns()
+            ctl.polishItems()
+            ready = time.perf_counter_ns()
+            ctl.beginFrame()
+            ctl.sync()
+            ctl.render()
+            ctl.endFrame()
+            submitted = time.perf_counter_ns()
+            rhi.finish()
+            done = time.perf_counter_ns()
+            if op == "prime" and tick == n - 1:
+                barrier(folder, "ready")
+            if op == "load":
+                text = view.plain()
+                (folder / "text.txt").write_text(text, encoding="utf8", newline="")
+                geometry = {
+                    "rows": field.property("lineCount"),
+                    "height": field.height(),
+                    "utf16": field.property("length"),
+                }
+                last = max(1, min(80, int((field.height() - 480) / 12)))
+                barrier(folder, "loaded")
+            if op != "prime":
+                frames.append(
+                    dict(
+                        op=op,
+                        tick=tick,
+                        warm=tick < warm and op != "load",
+                        change=(changed - t0) / 1e6,
+                        prepare=(ready - changed) / 1e6,
+                        submit=(submitted - ready) / 1e6,
+                        wait=(done - submitted) / 1e6,
+                        total=(done - t0) / 1e6,
+                    )
+                )
+            if op != "prime" and tick + 1 == n:
+                rb = QRhiReadbackResult()
+                ctl.beginFrame()
+                update = rhi.nextResourceUpdateBatch()
+                update.readBackTexture(QRhiReadbackDescription(tex), rb)
+                ctl.commandBuffer().resourceUpdate(update)
+                ctl.endFrame()
+                rhi.finish()
+                image = QImage(rb.data, *SIZE, QImage.Format.Format_RGBA8888)
+                if not image.save(str(folder / (op + ".png"))):
+                    raise RuntimeError("Qt texture readback failed")
+    result = dict(
+        engine="Qt Quick " + qVersion(),
+        gpu=bytes(driver.deviceName).decode(),
+        api=rhi.backend().name,
+        geometry=geometry,
+        frames=frames,
+        textEnd=view.plain(),
+    )
+    (folder / "result.json").write_text(
+        json.dumps(result, ensure_ascii=False), encoding="utf8"
+    )
+    barrier(folder, "complete")
+    view.setParentItem(None)
+    shiboken6.delete(view)
+    ctl.invalidate()
+    for resource in (target, desc, depth, tex):
+        resource.destroy()
+    shiboken6.delete(win)
+    shiboken6.delete(ctl)
+    del app
+
+
+def stats(values: list[float]) -> dict[str, float]:
+    samples = sorted(values)
+    return dict(
+        p50=statistics.median(samples),
+        p95=samples[math.ceil(len(samples) * 0.95) - 1],
+        worst=samples[-1],
+    )
+
+
+def measure(
+    binary: Path | None, folder: Path, markup: str, frames: int, warm: int
+) -> dict[str, Any]:
+    import psutil
+
+    folder.mkdir(parents=True, exist_ok=False)
+    (folder / "source.html").write_text(markup, encoding="utf8")
+    env = dict(
+        os.environ,
+        XRACK_RICH_WORKLOAD=str(folder.resolve()),
+        XRACK_RICH_FRAMES=str(frames),
+        XRACK_RICH_WARMUP=str(warm),
+        QML_DISABLE_DISK_CACHE="1",
+    )
+    if sys.platform == "win32":
+        env.update(WGPU_BACKEND="dx12", QSG_RHI_BACKEND="d3d12", QT_SCALE_FACTOR="1")
+    args = (
+        [
+            str(binary),
+            "--exact",
+            "rich_editor_frames",
+            "--nocapture",
+            "--test-threads=1",
+        ]
+        if binary
+        else [sys.executable, "-B", str(Path(__file__).resolve()), "--qt"]
+    )
+    with (
+        (folder / "run.log").open("wb") as log,
+        subprocess.Popen(
+            args,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ) as child,
+    ):
+        proc = psutil.Process(child.pid)
+        memory: dict[str, int] = {}
+        try:
+            for phase in ("ready", "loaded", "complete"):
+                until = time.monotonic() + 600
+                while not (folder / phase).exists():
+                    if child.poll() is not None or time.monotonic() > until:
+                        raise RuntimeError(f"Worker stopped during {phase} in {folder}")
+                    time.sleep(0.005)
+                info = proc.memory_info()
+                memory[phase] = getattr(info, "private", info.rss)
+                (folder / (phase + ".ack")).touch()
+            if child.wait(timeout=45):
+                raise RuntimeError(f"Worker exited with {child.returncode} in {folder}")
+        finally:
+            if child.poll() is None:
+                child.terminate()
+    result = json.loads((folder / "result.json").read_text(encoding="utf8"))
+    result["memory"] = memory
+    result["summary"] = {
+        op: stats(
+            [x["total"] for x in result["frames"] if x["op"] == op and not x["warm"]]
+        )
+        for op in ("load", "edit", "scroll", "width")
+    }
+    result["folder"] = folder.name
+    return result
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--xrack", required=True, type=Path)
+    parser.add_argument("--before", type=Path)
+    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument(
+        "--cases", nargs="+", default=["mixed:48", "mixed:512", "wrap:256", "grid:48"]
+    )
+    parser.add_argument("--frames", type=int, default=48)
+    parser.add_argument("--warmup", type=int, default=16)
+    parser.add_argument("--runs", type=int, default=3)
+    args = parser.parse_args()
+    if min(args.frames, args.runs) <= 0 or args.warmup < 0:
+        parser.error("Use positive sample counts and nonnegative warm-up.")
+    engines = {"qt": None, "xrack": args.xrack.resolve(strict=True)}
+    if args.before:
+        engines["before"] = args.before.resolve(strict=True)
+    all_results: list[dict[str, Any]] = []
+    args.output.mkdir(parents=True, exist_ok=True)
+    for case in args.cases:
+        kind, amount = case.split(":")
+        if (
+            kind not in {"mixed", "grid", "wrap", "latin"}
+            or not 1 <= int(amount) <= 100000
+        ):
+            raise ValueError(case)
+        content = source(int(amount), kind)
+        for run in range(args.runs):
+            order = list(engines)
+            start = run % len(order)
+            order = order[start:] + order[:start]
+            reference = None
+            for name in order:
+                folder = args.output / f"{kind}-{amount}-{run}-{name}"
+                result = measure(
+                    engines[name], folder, content, args.frames, args.warmup
+                )
+                original = (folder / "text.txt").read_text(encoding="utf8")
+                normalized = original.translate(
+                    str.maketrans({c: "\n" for c in "\u2028\u2029\ufdd0\ufdd1"})
+                )
+                if reference is not None and normalized != reference:
+                    raise ValueError(f"Text differs for {case} in {folder}")
+                reference = normalized
+                if (args.frames + args.warmup) % 16 == 0 and result.pop(
+                    "textEnd"
+                ) != original:
+                    raise ValueError(f"Edit did not restore {folder}")
+                result.pop("textEnd", None)
+                result.update(name=name, case=case, run=run)
+                print(
+                    case,
+                    run,
+                    name,
+                    result["geometry"],
+                    {k: round(v["p50"], 3) for k, v in result["summary"].items()},
+                    flush=True,
+                )
+                all_results.append(result)
+                (args.output / "samples.json").write_text(
+                    json.dumps(all_results, indent=2), encoding="utf8"
+                )
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--qt"]:
+        qt_run()
+    else:
+        main()
