@@ -385,9 +385,15 @@ def main() -> None:
     parser.add_argument("--frames", type=int, default=48)
     parser.add_argument("--warmup", type=int, default=16)
     parser.add_argument("--runs", type=int, default=3)
+    parser.add_argument(
+        "--first-run",
+        type=int,
+        default=0,
+        help="Start at this zero-based rotation to repeat a complete interrupted trial in a new directory.",
+    )
     args = parser.parse_args()
-    if min(args.frames, args.runs) <= 0 or args.warmup < 0:
-        parser.error("Use positive sample counts and nonnegative warm-up.")
+    if min(args.frames, args.runs) <= 0 or min(args.first_run, args.warmup) < 0:
+        parser.error("Use positive counts and nonnegative warm-up and rotation.")
     engines = {"qt": None, "xrack": args.xrack.resolve(strict=True)}
     if args.before:
         engines["before"] = args.before.resolve(strict=True)
@@ -422,7 +428,7 @@ def main() -> None:
         ):
             raise ValueError(case)
         content = source(int(amount), kind)
-        for run in range(args.runs):
+        for run in range(args.first_run, args.first_run + args.runs):
             order = [
                 k for k in engines if k != "before" or case not in args.current_only
             ]
