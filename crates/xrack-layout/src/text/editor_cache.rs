@@ -1,10 +1,12 @@
 //! Reuse local shaping across document revisions. Byte offsets and visual
 //! geometry live in different spaces. Newlines can shift the entire suffix
 //! without changing a single glyph there.
+mod word_shapes;
 use super::table_grid::TableGrid;
 use super::visual_text::SavedLine;
 use crate::{InlineLineMetrics, ListLayout, Rect, TextAreaLayout, VisualTextLine};
 use std::{ops::Range, sync::Arc};
+use word_shapes::WordShapes;
 use xrack_runtime::{StyledText, TextWrap};
 
 /// Single-generation editor cache. The renderer must reset this when the
@@ -12,6 +14,7 @@ use xrack_runtime::{StyledText, TextWrap};
 #[derive(Default)]
 #[doc(hidden)]
 pub struct EditorShapeCache {
+    word_shaped: bool,
     document: StyledText,
     geometry: Option<(f32, TextWrap)>,
     parts: Vec<Part>,
@@ -56,6 +59,7 @@ impl WrapRecord {
 }
 
 struct Part {
+    words: Option<Box<WordShapes>>,
     bytes: Range<usize>,
     width: f32,
     gutter: f32,
@@ -98,6 +102,15 @@ pub(super) fn same_contents(
 }
 
 impl EditorShapeCache {
+    /// Enable reuse for painters that shape Unicode words independently in
+    /// each style span and sum glyph advances by word, then by span.
+    pub fn word_shaped() -> Self {
+        Self {
+            word_shaped: true,
+            ..Self::default()
+        }
+    }
+
     /// Advances exclude the marker gutter, which can change even when a
     /// list item's own text and formatting are unchanged.
     #[allow(clippy::too_many_arguments)]
@@ -115,7 +128,10 @@ impl EditorShapeCache {
         let measure = |r: Range<usize>| lists.gutter(r.start) + advance(r);
         if super::float_layout::needed(document) {
             if self.geometry.is_some() {
-                *self = Self::default();
+                *self = Self {
+                    word_shaped: self.word_shaped,
+                    ..Self::default()
+                };
             }
             let base = font_metrics(&Default::default());
             return super::float_layout::editor(
@@ -193,6 +209,16 @@ impl EditorShapeCache {
                     )
                 })
                 .unwrap_or_default();
+            let words = if let Some(i) = prior {
+                self.parts[i].words.take().filter(|w| w.bytes() <= retained)
+            } else if self.word_shaped && width > 0. && wrap == TextWrap::WordWrap {
+                WordShapes::capture(document, &bytes, &shape, retained)
+            } else {
+                None
+            };
+            if let Some(w) = &words {
+                retained -= w.bytes();
+            }
             let previous = prior.map(|i| &self.parts[i]);
             let start = lines.len();
             measures.truncate(budget);
@@ -229,15 +255,22 @@ impl EditorShapeCache {
                             return measure(r);
                         };
                         let key = (a, b);
-                        let result = match measures.binary_search_by_key(&key, |&(key, _)| key) {
-                            Ok(i) => measures[i].1,
-                            Err(i) => {
-                                let value = measure(r);
-                                if budget > 0 && measures.len() < 128 {
-                                    measures.insert(i, (key, value));
-                                    budget -= 1;
+                        let result = if let Some(w) = words
+                            .as_ref()
+                            .and_then(|w| w.advance(a as usize..b as usize))
+                        {
+                            lists.gutter(r.start) + w
+                        } else {
+                            match measures.binary_search_by_key(&key, |&(key, _)| key) {
+                                Ok(i) => measures[i].1,
+                                Err(i) => {
+                                    let value = measure(r);
+                                    if budget > 0 && measures.len() < 128 {
+                                        measures.insert(i, (key, value));
+                                        budget -= 1;
+                                    }
+                                    value
                                 }
-                                value
                             }
                         };
                         if !result.is_finite() {
@@ -314,13 +347,18 @@ impl EditorShapeCache {
                                 .restore(&document.text()[line.clone()]),
                         )
                     })
+                    .or_else(|| {
+                        words
+                            .as_ref()?
+                            .line(relative, &document.text()[line.clone()])
+                    })
                     .unwrap_or_else(|| shape(line.clone()));
                 widest = widest.max(shaped.width());
                 visual.push(shaped);
             }
-            if let Some(p) =
-                previous.filter(|p| p.width != width && p.lines.len() <= 6 && retained > 0)
-            {
+            if let Some(p) = previous.filter(|p| {
+                words.is_none() && p.width != width && p.lines.len() <= 6 && retained > 0
+            }) {
                 for i in p.lines.clone() {
                     let relative =
                         self.lines[i].start - p.bytes.start..self.lines[i].end - p.bytes.start;
@@ -347,6 +385,7 @@ impl EditorShapeCache {
                 }
             });
             parts.push(Part {
+                words,
                 alternates,
                 wraps,
                 bytes,

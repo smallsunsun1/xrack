@@ -222,3 +222,66 @@ pub(crate) struct LineInk<'a> {
     pub selected: &'a [Range<f32>],
     pub selection_color: Option<Color>,
 }
+
+#[cfg(test)]
+#[test]
+fn word_cache_matches_editor_shaping_with_real_fonts() -> Result<(), String> {
+    use xrack_layout::{EditorShapeCache, ListLayout};
+    use xrack_runtime::{Length, TextWrap};
+
+    let system = TextSystem::system()?;
+    let mut node = Node::new("TextArea", None);
+    node.set_property("font-size", Length(15.625).into());
+    let mut cache = EditorShapeCache::word_shaped();
+    for sample in [
+        "Map for the <b>North station</b> · <a href='#gate'>gate 14</a>. Départ de l'hôtel, 7:35. ",
+        "<span style='letter-spacing:0.15px;word-spacing:2px'>Read or review this line</span> and <b>carry</b> on. ",
+        "An office in the café near 北京 — e\u{301}, 👩‍💻 — <i>finishing</i> the list. ",
+        "A mixed paragraph <i>مصباح</i> with 附件, a 17% share and a long word like acknowledgement. ",
+    ] {
+        let html = format!("<p>Details</p><p>{}</p>", sample.repeat(4));
+        let initial = StyledText::from_html(&html).unwrap();
+        let shifted = initial.with_typed_text(2..2, " more ", None).unwrap();
+        for doc in [&initial, &shifted] {
+            let styled = StyledEditor::new(&system, &node, doc);
+            let lists = ListLayout::default();
+            let layout = |cache: &mut EditorShapeCache, width| {
+                cache.layout(
+                    doc,
+                    Rect::new(0., 0., width, 200.),
+                    21.875,
+                    TextWrap::WordWrap,
+                    &lists,
+                    |r| styled.advance(r),
+                    |r| styled.shape(r),
+                    |s| system.inline_line(&node, s),
+                )
+            };
+            let at = doc.text().find('\n').unwrap() + 1;
+            let boundary =
+                styled.advance(at..at + doc.text()[at..].match_indices(' ').nth(4).unwrap().0);
+            for w in [
+                401.,
+                212.5,
+                90.,
+                345.875,
+                boundary,
+                boundary.next_up(),
+                boundary.next_down(),
+                75.,
+                517.,
+                151.25,
+                300.,
+                401.,
+            ] {
+                let reused = layout(&mut cache, w);
+                let direct = layout(&mut EditorShapeCache::default(), w);
+                assert!(
+                    reused == direct,
+                    "different word or caret geometry at {w} in {sample}"
+                );
+            }
+        }
+    }
+    Ok(())
+}

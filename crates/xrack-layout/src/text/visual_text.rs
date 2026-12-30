@@ -236,6 +236,25 @@ impl VisualTextLine {
         Self::from_advances(text, Advances::new(text, glyphs), width)
     }
 
+    pub(super) fn sequential_advances(&self, text: &str) -> Option<Arc<[f32]>> {
+        if let VisualLineStorage::Deferred(d) = &self.0
+            && d.text.as_ref() == text
+            && let Advances::Sequential(widths) = &d.glyphs
+            && widths.iter().all(|n| n.is_finite())
+        {
+            return Some(widths.clone());
+        }
+        None
+    }
+
+    pub(super) fn from_sequential(text: &str, advances: &[f32]) -> Self {
+        Self::from_advances(
+            text,
+            Advances::Sequential(advances.into()),
+            advances.iter().sum::<f32>().max(0.),
+        )
+    }
+
     fn from_advances(text: &str, glyphs: Advances, width: f32) -> Self {
         Self(VisualLineStorage::Deferred(Arc::new(DeferredVisualLine {
             text: text.into(),

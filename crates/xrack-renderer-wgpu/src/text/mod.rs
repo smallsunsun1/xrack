@@ -3238,7 +3238,7 @@ impl TextSystem {
                 styles.is_some() && last.family == family && last.face == face && last.size == size
             })
             .map(|last| last.shapes)
-            .unwrap_or_default();
+            .unwrap_or_else(xrack_layout::EditorShapeCache::word_shaped);
         let layout = if let Some(styles) = styles {
             let projected = self.styled_projection(node, styles);
             let styles = &projected;
