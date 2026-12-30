@@ -219,8 +219,18 @@ function Test-DraftNoteTable($Root, $Editor, $Language, $Original, $Undo) {
     } else {
         'Cells', 'Merge right', 'Split'
     }
-    $actions = @($insert, $cells, $join, $split, $Undo, $Undo, $table, $row, $column, $remove, $Undo, $Undo, $Undo, $Undo)
-    $expected = @(5, 5, 4, 5, 4, 5, 5, 7, 10, 0, 10, 7, 5, -1)
+    $top, $middle, $bottom = if ($Language -eq 'zh-CN') {
+        '顶端对齐', '垂直居中', '底端对齐'
+    } else {
+        'Top', 'Middle', 'Bottom'
+    }
+    # Each alignment edit changes the accessible name without changing the text.
+    # Undo each edit and the inner grid before merging the outer cells.
+    $actions = @(
+        $insert, $insert, $cells, $top, $middle, $bottom, $Undo, $Undo, $Undo, $Undo,
+        $join, $split, $Undo, $Undo, $table, $row, $column, $remove, $Undo, $Undo, $Undo, $Undo
+    )
+    $expected = @(5, 10, 10, 10, 10, 10, 10, 10, 10, 5, 4, 5, 4, 5, 5, 7, 10, 0, 10, 7, 5, -1)
     for ($index = 0; $index -lt $actions.Count; $index++) {
         Invoke-DraftTool $Root $actions[$index]
         $until = [DateTime]::UtcNow.AddSeconds(8)
@@ -230,7 +240,7 @@ function Test-DraftNoteTable($Root, $Editor, $Language, $Original, $Undo) {
             if ($expected[$index] -lt 0) {
                 $verified = $text -ceq $Original
             } else {
-                $verified = ($text -replace '\r\n?', "`n") -ceq ("`n" * $expected[$index])
+                $verified = ($text -replace '\r\n?|\u2029', "`n") -ceq ("`n" * $expected[$index])
             }
         } while (!$verified -and [DateTime]::UtcNow -lt $until)
         if (!$verified) {
@@ -330,7 +340,7 @@ function Test-DraftRichNotes($Root, $Nodes, $Language) {
     Test-DraftNoteObjects $Root $editor $Language $original $prefix $undo
     Test-DraftNoteTable $Root $editor $Language $original $undo
     Test-DraftTypography $Root $editor $Language $original $undo
-    Write-Output "Passed $Language UI Automation for selection, fonts, lists, pictures, merged cells, quote geometry, undo and redo."
+    Write-Output "Passed $Language UI Automation for selection, fonts, lists, pictures, nested tables, cell alignment, merged cells, quote geometry, undo and redo."
 }
 
 function Test-DraftPreview($Root, $Nodes, $Language) {

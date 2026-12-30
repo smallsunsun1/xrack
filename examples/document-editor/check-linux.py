@@ -475,6 +475,7 @@ def check_rich_notes(
     if locale == "zh-CN":
         title, select_all, table, insert = "富文本便笺", "全选", "表格", "插入 2 × 2"
         cells, merge, split, undo = "单元格", "向右合并", "拆分", "撤销"
+        top, middle, bottom = "顶端对齐", "垂直居中", "底端对齐"
     else:
         title, select_all, table, insert = (
             "Rich notes",
@@ -483,6 +484,7 @@ def check_rich_notes(
             "Insert 2 × 2",
         )
         cells, merge, split, undo = "Cells", "Merge right", "Split", "Undo"
+        top, middle, bottom = "Top", "Middle", "Bottom"
     with child(str(executable), "--locale", locale, "--rich-demo") as app:
         nodes = read_window(desktop, app, title)
         if private_display:
@@ -521,7 +523,16 @@ def check_rich_notes(
         invoke(table)
         for label, expected in [
             (insert, "\n" * 5),
-            (cells, "\n" * 5),
+            (insert, "\n" * 10),
+            (cells, "\n" * 10),
+            # Each successive action requires an updated accessible name.
+            (top, "\n" * 10),
+            (middle, "\n" * 10),
+            (bottom, "\n" * 10),
+            (undo, "\n" * 10),
+            (undo, "\n" * 10),
+            (undo, "\n" * 10),
+            (undo, "\n" * 5),
             (merge, "\n" * 4),
             (split, "\n" * 5),
             (undo, "\n" * 4),
@@ -533,11 +544,15 @@ def check_rich_notes(
             deadline = time.monotonic() + 8
             while time.monotonic() < deadline:
                 poll()
-                if body(editor) == expected:
+                if body(editor).replace("\u2029", "\n") == expected:
                     break
             else:
-                raise AssertionError(f"Unexpected document after {label}")
-        print(f"Passed {locale} AT-SPI table creation, merge, split and undo.")
+                raise AssertionError(
+                    f"Unexpected document after {label} with {len(body(editor))} characters"
+                )
+        print(
+            f"Passed {locale} AT-SPI nested tables, cell alignment, merge, split and undo."
+        )
 
 
 def main() -> None:
