@@ -100,6 +100,39 @@ fn formatted_toolbar_and_undo_preserve_links_reverse_selection_and_event_counts(
 }
 
 #[test]
+fn styled_edits_publish_the_committed_binding_before_text_callbacks_in_both_backends() {
+    let mut pair = make();
+    let initial = document(&pair);
+    let verify = |pair: &Pair, count: i64, expected: &StyledText| {
+        pair.assert_property("styled-edits", Demo::get_styled_edits, count);
+        pair.assert_property("last-styled", Demo::get_last_styled, expected.clone());
+        pair.assert_property("bound-at-event", Demo::get_bound_at_event, expected.clone());
+    };
+    select(&mut pair, 5, 0);
+    pair.assert_property("styled-edits", Demo::get_styled_edits, 0);
+    insert(&mut pair, "<i>North</i>");
+    let italics = document(&pair);
+    assert_eq!(initial.text(), italics.text());
+    assert_ne!(initial, italics);
+    verify(&pair, 1, &italics);
+    pair.assert_property("edits", Demo::get_edits, 0);
+    undo(&mut pair);
+    verify(&pair, 2, &initial);
+    redo(&mut pair);
+    verify(&pair, 3, &italics);
+    insert(&mut pair, "<strong>北</strong>");
+    let changed = document(&pair);
+    assert!(changed.text().contains('北'));
+    verify(&pair, 4, &changed);
+    pair.assert_property("edits", Demo::get_edits, 1);
+    pair.assert_property("styles-at-edit", Demo::get_styles_at_edit, 4);
+    // External replacement does not impersonate a user edit.
+    pair.set("note", initial.clone(), |ui| ui.set_note(initial.clone()));
+    verify(&pair, 4, &changed);
+    pair.assert_property("edits", Demo::get_edits, 1);
+}
+
+#[test]
 fn formatted_same_text_replacement_and_cross_line_insert_share_one_timeline() {
     let mut p = make();
     let original = document(&p);
