@@ -81,12 +81,20 @@ def read_window(
         if app.poll() is not None:
             raise RuntimeError(f"Application exited early with status {app.returncode}")
         poll()
-        for i in range(desktop.get_child_count()):
-            window = desktop.get_child_at_index(i)
-            if window is not None and window.get_process_id() == app.pid:
-                nodes = list(descendants(window))
-                if any(node.get_name() == label for node in nodes):
-                    return nodes
+        try:
+            for i in range(desktop.get_child_count()):
+                window = desktop.get_child_at_index(i)
+                if window is not None and window.get_process_id() == app.pid:
+                    window.clear_cache()
+                    nodes = list(descendants(window))
+                    if any(node.get_name() == label for node in nodes):
+                        return nodes
+        except GLib.Error as error:
+            # An invoked control can disappear while AT-SPI enumerates
+            # a replacement toolbar. Retry against the same process only.
+            if error.domain != "atspi_error":
+                raise
+            desktop.clear_cache()
     raise TimeoutError(f"Missing AT-SPI window or control {label}")
 
 
@@ -438,9 +446,14 @@ def exercise_pinyin(
             activate_pinyin(other)
             compose(other, destination, 2, "zhongguo")
             key(other, "space")
+            deadline = time.monotonic() + 5
+            while (
+                body(destination) == "Other 文档 · 中文" and time.monotonic() < deadline
+            ):
+                poll()
             if body(destination) != "Ot中国her 文档 · 中文" or body(text) != original:
                 raise AssertionError(
-                    "The candidate did not go to the intended document"
+                    f"Unexpected Pinyin commit, first={body(text)!r}, second={body(destination)!r}"
                 )
             attrs, start, end = Atspi.Text.get_attribute_run(destination, 2, False)
             if attrs.get("weight") != "700" or (start, end) != (0, 7):
@@ -455,7 +468,9 @@ def exercise_pinyin(
             check_table(records.resolve(), desktop)
 
 
-def check_rich_notes(executable: Path, desktop: Atspi.Accessible, locale: str) -> None:
+def check_rich_notes(
+    executable: Path, desktop: Atspi.Accessible, locale: str, private_display: bool
+) -> None:
     """Exercise the live table editor using only this child's AT-SPI actions."""
     if locale == "zh-CN":
         title, select_all, table, insert = "富文本便笺", "全选", "表格", "插入 2 × 2"
@@ -470,6 +485,11 @@ def check_rich_notes(executable: Path, desktop: Atspi.Accessible, locale: str) -
         cells, merge, split, undo = "Cells", "Merge right", "Split", "Undo"
     with child(str(executable), "--locale", locale, "--rich-demo") as app:
         nodes = read_window(desktop, app, title)
+        if private_display:
+            # A bare Xvfb server has no window manager to activate the
+            # application. Focus only the window this probe created.
+            run("xdotool", "windowfocus", window_id(app, "Draft"))
+            settle()
         editor = next(
             n
             for n in nodes
@@ -484,9 +504,12 @@ def check_rich_notes(executable: Path, desktop: Atspi.Accessible, locale: str) -
             deadline = time.monotonic() + 8
             while time.monotonic() < deadline:
                 for n in read_window(desktop, app, label):
+                    if n.get_name() != label:
+                        continue
+                    # The same button can become enabled after an edit.
+                    n.clear_cache()
                     if (
-                        n.get_name() == label
-                        and "Action" in n.get_interfaces()
+                        "Action" in n.get_interfaces()
                         and n.get_state_set().contains(Atspi.StateType.ENABLED)
                         and n.do_action(0)
                     ):
@@ -506,6 +529,7 @@ def check_rich_notes(executable: Path, desktop: Atspi.Accessible, locale: str) -
             (undo, original),
         ]:
             invoke(label)
+            settle(0.2)
             deadline = time.monotonic() + 8
             while time.monotonic() < deadline:
                 poll()
@@ -574,7 +598,12 @@ def main() -> None:
                     f"Passed {args.locale} AT-SPI with {len(nodes)} descendants, text ranges, image and action."
                 )
             if args.rich_notes:
-                check_rich_notes(args.executable.resolve(), desktop, args.locale)
+                check_rich_notes(
+                    args.executable.resolve(),
+                    desktop,
+                    args.locale,
+                    args.private_display or args.pinyin,
+                )
             if args.pinyin:
                 exercise_pinyin(args.executable.resolve(), path, desktop, args.records)
 

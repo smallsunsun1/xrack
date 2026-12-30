@@ -458,7 +458,7 @@ impl Import {
             return Err(Markup("invalid image source"));
         }
         if self.preview {
-            if !crate::InlineImage::valid_alt(&alt) {
+            if alt.trim().is_empty() || !crate::InlineImage::valid_alt(&alt) {
                 return Err(Markup("invalid image description"));
             }
             self.space();

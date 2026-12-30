@@ -13418,7 +13418,8 @@ fn styled_text_links_share_pointer_keyboard_and_stale_document_guards() {
     use xrack_runtime::StyledText;
 
     let mut ui = StyledTextDemo::new();
-    let document = "Before [first link](#first) after\n\n[second link](#second)";
+    // The compact view shows two lines. Put the second link on the third.
+    let document = "Before [first link](#first) after\n\nBetween\n\n[second link](#second)";
     ui.set_body(StyledText::from_markdown(document).unwrap());
     let mut input = Interaction::default();
     let frame = |ui: &StyledTextDemo| {

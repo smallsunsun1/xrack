@@ -145,7 +145,7 @@ fn local_geometry_roundtrips_across_wrapping_and_grapheme_boundaries() {
 }
 
 #[test]
-fn reactive_markup_rebases_link_and_style_ranges_and_falls_back_as_one_unit() {
+fn reactive_markup_rebases_link_and_style_ranges_and_isolates_unresolved_images() {
     let mut p = make();
     let markdown = "**[North](#n)** and [South](#s)";
     let html = "<b><a href='#n'>North</a></b> and <a href='#s'>South</a>";
@@ -219,10 +219,7 @@ fn reactive_markup_rebases_link_and_style_ranges_and_falls_back_as_one_unit() {
         p.assert_property("link", Demo::get_link, String::new());
     }
     p.set("use-html", false, |ui| ui.set_use_html(false));
-    for raw in [
-        "[link](javascript:run)",
-        "**title** ![alt](https://example.test/x)",
-    ] {
+    for raw in ["[link](javascript:run)", "![](file:///secret)"] {
         set_markup(&mut p, raw);
         p.assert_property(
             "formatted",
@@ -230,6 +227,12 @@ fn reactive_markup_rebases_link_and_style_ranges_and_falls_back_as_one_unit() {
             StyledText::from_plain_text(raw),
         );
     }
+    set_markup(&mut p, "**title** ![alt](https://example.test/x)");
+    p.assert_property(
+        "formatted",
+        Demo::get_formatted,
+        StyledText::from_markdown("**title** alt").unwrap(),
+    );
 }
 
 #[test]

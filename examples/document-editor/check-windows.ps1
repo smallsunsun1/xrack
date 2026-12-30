@@ -164,7 +164,16 @@ function Test-DraftNoteObjects($Root, $Editor, $Language, $Original, $Prefix, $U
         Start-Sleep -Milliseconds 80
         $range = $Editor.DocumentRange
     } while ($range.GetText(-1) -cne $Original -and [DateTime]::UtcNow -lt $until)
-    $title = Get-DraftRange $range 0 $Prefix.Length
+    # The previous test also turned off bold before inserting the excerpt.
+    # Undo that edit separately so later tests start with the original marks.
+    Invoke-DraftTool $Root $Undo
+    $weight = [System.Windows.Automation.TextPattern]::FontWeightAttribute
+    $until = [DateTime]::UtcNow.AddSeconds(8)
+    do {
+        Start-Sleep -Milliseconds 80
+        $title = Get-DraftRange $Editor.DocumentRange 0 $Prefix.Length
+    } while ($title.GetAttributeValue($weight) -ne 700 -and [DateTime]::UtcNow -lt $until)
+    if ($title.GetAttributeValue($weight) -ne 700) { throw "Original title weight missing in $Language" }
     $title.Select()
     $base = $title.GetBoundingRectangles()[0]
     $objectText = ([char]0xfffc).ToString() + $Original.Substring($Prefix.Length)

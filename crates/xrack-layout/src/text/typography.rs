@@ -463,6 +463,24 @@ mod tests {
     }
 
     #[test]
+    fn fractional_cell_padding_never_wraps_a_word_that_sized_its_column() {
+        let doc = StyledText::table(2, 2)
+            .unwrap()
+            .with_typed_text(1..1, "North", None)
+            .unwrap();
+        for wrap in [TextWrap::WordWrap, TextWrap::CharWrap] {
+            let lines = |width| {
+                crate::TextAreaLayout::wrap_document(&doc, width, 16., wrap, |bytes| {
+                    bytes.len() as f32 * 16. * 0.55
+                })
+                .0
+            };
+            assert_eq!(lines(346.)[1], 1..6);
+            assert!(lines(60.)[1].end < 6);
+        }
+    }
+
+    #[test]
     fn rich_table_wraps_preserve_spanned_hit_targets_and_per_line_placement() {
         let html = r##"<table width="100%" border="2" cellpadding="4" cellspacing="3"><tr><td rowspan="2" bgcolor="red" width="40%">abc def ghi<br>last</td><td>upper</td></tr><tr><td>lower</td></tr><tr><td colspan="2">wide</td></tr></table>"##;
         let (doc, editor, label) = formatted_plan(html, 90., TextWrap::WordWrap);

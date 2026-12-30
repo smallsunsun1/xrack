@@ -394,6 +394,9 @@ impl TextAreaLayout {
             let content = &text[range.clone()];
             let width = document
                 .and_then(|(_, grid)| grid.inner_width(range.start))
+                // Adding and subtracting fractional cell padding can leave
+                // the measured content a few ULPs wider than its own column.
+                .map(|inner| inner + 4. * f32::EPSILON * inner)
                 .unwrap_or(width);
             if content.is_empty() || wrap == TextWrap::NoWrap || width <= 0. {
                 lines.push(range);
