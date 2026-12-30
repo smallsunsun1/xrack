@@ -776,6 +776,30 @@ mod tests {
     }
 
     #[test]
+    fn interior_table_boundaries_keep_an_authored_blank_and_a_following_paragraph() {
+        let grid = "<table width='80%' cellpadding='3'><tr><td>One</td></tr></table>";
+        let (_, single, _) = formatted_plan(grid, 200., TextWrap::WordWrap);
+        let height = single.content_height();
+        let html = format!("{grid}<p style='margin:0'>Body</p>{grid}");
+        let (doc, plan, label) = formatted_plan(&html, 200., TextWrap::WordWrap);
+        assert_eq!(plan.visual_row_count(), 3);
+        assert_eq!(label.metrics.lines, 3);
+        near(plan.content_height(), height * 2. + 14.);
+        near(label.metrics.height, plan.content_height());
+        let body = doc.text().find("Body").unwrap();
+        let i = plan.lines.iter().position(|r| r.start == body).unwrap();
+        near(plan.line_top(i), height);
+        let after = format!(
+            "{grid}<p style='margin:0;-qt-paragraph-type:empty'><br></p><p style='margin:0'>After</p>"
+        );
+        let (doc, plan, label) = formatted_plan(&after, 200., TextWrap::WordWrap);
+        assert!(doc.text().ends_with("\n\nAfter"));
+        near(plan.content_height(), height + 28.);
+        near(label.metrics.height, plan.content_height());
+        assert_eq!(plan.visual_row_count(), 3);
+    }
+
+    #[test]
     fn collapsed_borders_resolve_each_neighbor_on_a_spanning_edge_once() {
         use crate::{CellBorders, CellSide};
         let source = r##"<table cellspacing="12" style="border-collapse:collapse;border:2px dashed #315a2e"><tr><td rowspan="2" style="border-right:4px double red">A</td><td style="border-left:2px dashed blue">B</td></tr><tr><td style="border-left:6px dotted lime">C</td></tr></table>"##;

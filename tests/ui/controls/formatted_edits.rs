@@ -896,7 +896,8 @@ fn rich_table_creation_cell_selection_tab_and_structure_history_match_both_backe
     let empty = StyledText::table(2, 2).unwrap();
     assert_eq!(document(&p), empty);
     table_at(&p, 0, 0, 2, 2);
-    p.assert_property("grid-lines", Demo::get_grid_lines, 4);
+    // The two outside caret positions do not add visible rows.
+    p.assert_property("grid-lines", Demo::get_grid_lines, 2);
     let type_cell = |p: &mut Pair, text: &str| {
         assert!(p.aot.edit_focused(EditAction::Insert(text)));
         assert!(p.interpreter.edit_focused(EditAction::Insert(text)));
@@ -929,9 +930,11 @@ fn rich_table_creation_cell_selection_tab_and_structure_history_match_both_backe
     command(&mut p, "add-row", |ui| ui.invoke_add_row());
     let extra_row = document(&p);
     table_at(&p, 1, 0, 3, 2);
+    p.assert_property("grid-lines", Demo::get_grid_lines, 3);
     command(&mut p, "add-column", |ui| ui.invoke_add_column());
     let expanded = document(&p);
     table_at(&p, 1, 1, 3, 3);
+    p.assert_property("grid-lines", Demo::get_grid_lines, 3);
     command(&mut p, "drop-column", |ui| ui.invoke_drop_column());
     assert_eq!(document(&p), extra_row);
     command(&mut p, "drop-row", |ui| ui.invoke_drop_row());

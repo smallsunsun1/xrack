@@ -14,8 +14,24 @@ pub(super) struct TableGrid(Option<Arc<GridData>>);
 struct GridData {
     cells: Vec<Cell>,
     rows: Vec<Row>,
-    leading: Option<(usize, f32)>,
-    trailing: Option<(usize, f32)>,
+    carets: Vec<TableCaret>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct TableCaret {
+    line: usize,
+    x: f32,
+    before: bool,
+}
+
+impl GridData {
+    fn caret(&self, line: usize) -> Option<&TableCaret> {
+        let i = self
+            .carets
+            .binary_search_by_key(&line, |entry| entry.line)
+            .ok()?;
+        self.carets.get(i)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -320,31 +336,52 @@ impl TableGrid {
         // Empty paragraphs at the boundaries of a table are insertion
         // positions. Their carets share the first and last row rectangles.
         // Authored paragraph formatting and empty cells still take space.
+        let depth = data.cells.first().map_or(0, |cell| cell.meta.depth);
         let empty = |i: usize| {
             let Some(r) = lines.get(i).filter(|r| r.is_empty()) else {
                 return false;
             };
             let mut p = document.paragraph_style_at(r.start);
+            if p.cell.is_some_and(|cell| cell.depth >= depth) {
+                return false;
+            }
             p.cell = None;
             p == xrack_runtime::ParagraphStyle::default()
         };
-        data.leading = data
-            .cells
-            .first()
-            .filter(|first| first.lines.start == range.start + 1 && empty(range.start))
-            .map(|c| (range.start, c.rect.x));
-        data.trailing = data
-            .cells
-            .last()
-            .filter(|last| last.lines.end + 1 == range.end && empty(last.lines.end))
-            .map(|last| {
-                let first = data.cells.len() - last.meta.count();
-                let right = data.cells[first..]
+        data.carets.clear();
+        let mut remaining = &data.cells[..];
+        while let Some(first) = remaining.first() {
+            let Some((table, rest)) = remaining.split_at_checked(first.meta.count()) else {
+                return false;
+            };
+            let Some(last) = table.last() else {
+                return false;
+            };
+            if let Some(line) = first.lines.start.checked_sub(1)
+                && line >= range.start
+                && empty(line)
+                && data.carets.last().is_none_or(|caret| caret.line < line)
+            {
+                data.carets.push(TableCaret {
+                    line,
+                    x: first.rect.x,
+                    before: true,
+                });
+            }
+            let line = last.lines.end;
+            if line < range.end && empty(line) {
+                let x = table
                     .iter()
                     .map(|c| c.rect.x + c.rect.width)
                     .fold(0., f32::max);
-                (last.lines.end, right)
-            });
+                data.carets.push(TableCaret {
+                    line,
+                    x,
+                    before: false,
+                });
+            }
+            remaining = rest;
+        }
         true
     }
 
@@ -352,12 +389,8 @@ impl TableGrid {
     /// also belongs to the containing cell of a larger grid.
     pub fn edge_x(&self, line: usize) -> Option<f32> {
         let data = self.0.as_ref()?;
-        if let Some((_, x)) = data
-            .leading
-            .filter(|(i, _)| *i == line)
-            .or_else(|| data.trailing.filter(|(i, _)| *i == line))
-        {
-            return Some(x);
+        if let Some(caret) = data.caret(line) {
+            return Some(caret.x);
         }
         let i = data.cells.partition_point(|c| c.lines.end <= line);
         data.cells
@@ -383,15 +416,31 @@ impl TableGrid {
         let mut i = range.start;
         let mut cursor = 0;
         let mut top = 0.;
-        let leading = data.as_ref().is_some_and(|d| d.leading.is_some());
-        let trailing = data.as_ref().is_some_and(|d| d.trailing.is_some());
-        if leading {
-            top = padding[0];
-            boxes[i].top = top;
-            i += 1;
-        }
-        let end = range.end - usize::from(trailing);
-        while i < end {
+        let mut edge = 0;
+        let mut before = None;
+        while i < range.end {
+            if let Some(d) = data.as_mut()
+                && let Some(caret) = d.carets.get(edge).filter(|caret| caret.line == i)
+            {
+                if caret.before {
+                    top += if i == range.start {
+                        padding[0]
+                    } else {
+                        gaps[i]
+                    };
+                    boxes[i].top = top;
+                    before = Some(i);
+                } else if let Some(row) = d.rows.last_mut() {
+                    boxes[i].top = (top - boxes[i].metrics.height()).max(0.);
+                    row.lines.end = i + 1;
+                    if i + 1 == range.end {
+                        top += padding[1];
+                    }
+                }
+                edge += 1;
+                i += 1;
+                continue;
+            }
             if i > range.start {
                 top += gaps[i];
             }
@@ -400,6 +449,7 @@ impl TableGrid {
             {
                 let limit = cursor + first.meta.count();
                 let end = d.cells[limit - 1].lines.end;
+                let row_start = d.rows.len();
                 top = layout_table(
                     &mut d.cells[cursor..limit],
                     cursor,
@@ -408,6 +458,11 @@ impl TableGrid {
                     gaps,
                     &mut d.rows,
                 );
+                if let Some(start) = before.take()
+                    && let Some(row) = d.rows.get_mut(row_start)
+                {
+                    row.lines.start = start;
+                }
                 i = end;
                 cursor = limit;
             } else {
@@ -423,18 +478,6 @@ impl TableGrid {
                     });
                 }
                 i += 1;
-            }
-        }
-        if let Some(d) = data.as_mut() {
-            if leading && let Some(row) = d.rows.first_mut() {
-                row.lines.start = range.start;
-            }
-            if trailing && let Some(row) = d.rows.last_mut() {
-                // Keep the insertion point reachable at the lower right,
-                // including when a parent cell supplies a bottom inset.
-                boxes[end].top = (top - boxes[end].metrics.height()).max(0.);
-                row.lines.end = range.end;
-                top += padding[1];
             }
         }
         top
@@ -479,15 +522,6 @@ impl TableGrid {
 
     pub fn line_at(&self, x: f32, y: f32, boxes: &[LineBox]) -> Option<usize> {
         let grid = self.0.as_ref()?;
-        for (line, edge) in [grid.leading, grid.trailing].into_iter().flatten() {
-            if (x - edge).abs() <= 0.5
-                && boxes
-                    .get(line)
-                    .is_some_and(|b| y >= b.top && y < b.bottom())
-            {
-                return Some(line);
-            }
-        }
         let rows = &grid.rows;
         let mut index = rows
             .partition_point(|row| row.bottom <= y)
@@ -496,6 +530,16 @@ impl TableGrid {
             index -= 1;
         }
         let row = &rows[index];
+        for line in [row.lines.start, row.lines.end.saturating_sub(1)] {
+            if let Some(caret) = grid.caret(line)
+                && (x - caret.x).abs() <= 0.5
+                && boxes
+                    .get(line)
+                    .is_some_and(|b| y >= b.top && y < b.bottom())
+            {
+                return Some(line);
+            }
+        }
         let mut candidates = row.cells.iter().map(|i| &grid.cells[*i]);
         let Some(mut cell) = candidates.next() else {
             return Some(row.lines.start);
@@ -611,6 +655,7 @@ impl TableGrid {
                             + c.segments.as_deref().map_or(0, std::mem::size_of_val)
                     })
                     .sum::<usize>()
+                + std::mem::size_of_val(&*data.carets)
                 + std::mem::size_of_val(&*data.rows)
                 + data
                     .rows
@@ -650,19 +695,14 @@ fn layout_table(
         }
         complete[r..end - 1].fill(false);
         if cell.meta.format.vertical == xrack_runtime::TextVerticalAlignment::Top
-            && !cell
-                .children
-                .0
-                .as_ref()
-                .is_some_and(|d| d.leading.is_some())
+            && cell.children.edge_x(cell.lines.start).is_none()
         {
             baselines[r] =
                 baselines[r].max(cell.padding[0] + boxes[cell.lines.start].metrics.above);
         }
     }
     for cell in cells.iter_mut() {
-        let child = cell.children.0.as_ref();
-        if !child.is_some_and(|d| d.leading.is_some()) {
+        if cell.children.edge_x(cell.lines.start).is_none() {
             let line = &mut boxes[cell.lines.start];
             if cell.meta.format.vertical == xrack_runtime::TextVerticalAlignment::Top {
                 line.metrics.above = baselines[usize::from(cell.meta.row)];
@@ -670,7 +710,7 @@ fn layout_table(
                 line.metrics.above += cell.padding[0];
             }
         }
-        if !child.is_some_and(|d| d.trailing.is_some()) {
+        if cell.children.edge_x(cell.lines.end - 1).is_none() {
             boxes[cell.lines.end - 1].metrics.below += cell.padding[2];
         }
         cell.rect.height = cell.children.flow(
