@@ -630,6 +630,50 @@ fn public_properties(instance: &Instance, limit: usize) -> Vec<Json> {
         .collect()
 }
 
+fn describe_material(material: &xrack_runtime::MeshMaterial3D) -> Json {
+    // Build the optical properties separately to bound macro expansion while
+    // preserving the flat property names consumed by live inspectors.
+    let mut out = json!({
+        "valid": material.valid, "source-index": material.source_index,
+        "slot": material.slot, "name": material.name, "workflow": material.workflow,
+        "base-color": format!("#{:08x}", material.base_color.0),
+        "base-color-map": material.base_color_map.is_valid(),
+        "opacity": material.opacity, "alpha-mode": material.alpha_mode,
+        "alpha-cutoff": material.alpha_cutoff, "metalness": material.metalness,
+        "roughness": material.roughness, "glossiness": material.glossiness,
+        "emissive-factor": [material.emissive_factor.x, material.emissive_factor.y, material.emissive_factor.z],
+        "double-sided": material.double_sided,
+        "maps": material.map_names().into_snapshot(),
+        "clearcoat": material.clearcoat(), "clearcoat-roughness": material.clearcoat_roughness(),
+        "transmission": material.transmission(), "index-of-refraction": material.index_of_refraction(),
+        "thickness": material.thickness(), "dispersion": material.dispersion(),
+        "attenuation-color": format!("#{:08x}", material.attenuation_color().0),
+        "attenuation-distance": material.attenuation_distance(),
+        "normal-strength": material.normal_strength(),
+        "clearcoat-normal-strength": material.clearcoat_normal_strength(),
+        "occlusion-amount": material.occlusion_amount(),
+        "specular-amount": material.specular_amount(), "specular-tint": material.specular_tint(),
+        "specular-color": format!("#{:08x}", material.specular_color().0),
+        "anisotropy-strength": material.anisotropy_strength(),
+        "anisotropy-rotation": material.anisotropy_rotation(),
+        "sheen-color": format!("#{:08x}", material.sheen_color().0),
+        "sheen-roughness": material.sheen_roughness(),
+    });
+    let tangent = material.hair_tangent();
+    out["subsurface"] = json!(material.subsurface());
+    out["subsurface-radius"] = json!(material.subsurface_radius());
+    out["hair-strength"] = json!(material.hair_strength());
+    out["hair-tangent"] = json!([tangent.x, tangent.y, tangent.z]);
+    out["diffuse-transmission"] = json!(material.diffuse_transmission());
+    out["diffuse-transmission-color"] =
+        json!(format!("#{:08x}", material.diffuse_transmission_color().0));
+    out["iridescence-factor"] = json!(material.iridescence_factor());
+    out["iridescence-index-of-refraction"] = json!(material.iridescence_index_of_refraction());
+    out["iridescence-thickness-minimum"] = json!(material.iridescence_thickness_minimum());
+    out["iridescence-thickness-maximum"] = json!(material.iridescence_thickness_maximum());
+    out
+}
+
 fn describe_physics_contact(contact: &xrack_runtime::PhysicsContact3D) -> Json {
     json!({
         "body": contact.body,
@@ -737,45 +781,7 @@ fn describe(value: &Value, property: &mut Json, depth: usize, remaining: &mut us
                 "has-mesh": node.has_mesh, "has-camera": node.has_camera, "has-light": node.has_light,
             }),
         ),
-        Value::MeshMaterial3D(material) => (
-            "MeshMaterial3D",
-            json!({
-                "valid": material.valid, "source-index": material.source_index,
-                "slot": material.slot, "name": material.name, "workflow": material.workflow,
-                "base-color": format!("#{:08x}", material.base_color.0),
-                "base-color-map": material.base_color_map.is_valid(),
-                "opacity": material.opacity, "alpha-mode": material.alpha_mode,
-                "alpha-cutoff": material.alpha_cutoff, "metalness": material.metalness,
-                "roughness": material.roughness, "glossiness": material.glossiness,
-                "emissive-factor": [material.emissive_factor.x, material.emissive_factor.y, material.emissive_factor.z],
-                "double-sided": material.double_sided,
-                "maps": material.map_names().into_snapshot(),
-                "clearcoat": material.clearcoat(), "clearcoat-roughness": material.clearcoat_roughness(),
-                "transmission": material.transmission(), "index-of-refraction": material.index_of_refraction(),
-                "thickness": material.thickness(), "dispersion": material.dispersion(),
-                "attenuation-color": format!("#{:08x}", material.attenuation_color().0),
-                "attenuation-distance": material.attenuation_distance(),
-                "normal-strength": material.normal_strength(),
-                "clearcoat-normal-strength": material.clearcoat_normal_strength(),
-                "occlusion-amount": material.occlusion_amount(),
-                "specular-amount": material.specular_amount(), "specular-tint": material.specular_tint(),
-                "specular-color": format!("#{:08x}", material.specular_color().0),
-                "anisotropy-strength": material.anisotropy_strength(),
-                "anisotropy-rotation": material.anisotropy_rotation(),
-                "sheen-color": format!("#{:08x}", material.sheen_color().0),
-                "sheen-roughness": material.sheen_roughness(),
-                "subsurface": material.subsurface(),
-                "subsurface-radius": material.subsurface_radius(),
-                "hair-strength": material.hair_strength(),
-                "hair-tangent": [material.hair_tangent().x,material.hair_tangent().y,material.hair_tangent().z],
-                "diffuse-transmission": material.diffuse_transmission(),
-                "diffuse-transmission-color": format!("#{:08x}", material.diffuse_transmission_color().0),
-                "iridescence-factor": material.iridescence_factor(),
-                "iridescence-index-of-refraction": material.iridescence_index_of_refraction(),
-                "iridescence-thickness-minimum": material.iridescence_thickness_minimum(),
-                "iridescence-thickness-maximum": material.iridescence_thickness_maximum(),
-            }),
-        ),
+        Value::MeshMaterial3D(material) => ("MeshMaterial3D", describe_material(material)),
         Value::TextureData3D(value) => (
             "TextureData3D",
             json!({
@@ -1133,6 +1139,33 @@ mod tests {
         let document = xrack_parser::parse(source).unwrap();
         let module = xrack_mlir::lower_module(&document, SEARCH_PATH).unwrap();
         Program::from_module(&module).unwrap()
+    }
+
+    #[test]
+    fn material_description_keeps_base_and_optical_properties_on_one_object() {
+        let material = xrack_runtime::MeshMaterial3D::default();
+        let mut property = json!({});
+        describe_value(&mut property, &Value::MeshMaterial3D(material.clone()), 2);
+        assert_eq!(property["kind"], "MeshMaterial3D");
+        let shown = &property["value"];
+        assert_eq!(shown["valid"], material.valid);
+        assert_eq!(shown["sheen-roughness"], json!(material.sheen_roughness()));
+        assert_eq!(shown["subsurface"], json!(material.subsurface()));
+        assert_eq!(
+            shown["subsurface-radius"],
+            json!(material.subsurface_radius())
+        );
+        assert_eq!(shown["hair-strength"], json!(material.hair_strength()));
+        let t = material.hair_tangent();
+        assert_eq!(shown["hair-tangent"], json!([t.x, t.y, t.z]));
+        assert_eq!(
+            shown["diffuse-transmission"],
+            json!(material.diffuse_transmission())
+        );
+        assert_eq!(
+            shown["iridescence-thickness-maximum"],
+            json!(material.iridescence_thickness_maximum())
+        );
     }
 
     #[test]
