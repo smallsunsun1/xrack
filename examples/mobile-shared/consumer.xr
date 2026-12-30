@@ -754,6 +754,7 @@ export component TextMenuConsumer inherits Window {
     height <- 300px;
     in-out property <string> source-value: "alpha beta";
     in-out property <string> target-value: "";
+    in-out property <styled-text> rich-value;
 
     source := LineEdit {
         anchor-left: parent.left; anchor-right: parent.right; anchor-margin: 16px;
@@ -775,6 +776,14 @@ export component TextMenuConsumer inherits Window {
         accessible-name <- "Protected editor";
         input-type: password;
         text <- "hidden";
+    }
+    rich := TextArea {
+        anchor-left: parent.left; anchor-right: parent.right; anchor-margin: 16px;
+        y <- 238px; height <- 46px;
+        accessible-name <- "Rich paste destination";
+        styled-content <-> root.rich-value;
+        paste-with-formatting: true;
+        copy-with-formatting: true;
     }
 }
 

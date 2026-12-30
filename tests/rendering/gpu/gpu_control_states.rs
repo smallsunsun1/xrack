@@ -1382,6 +1382,109 @@ fn structured_lists_marker_changes_repaint_a_gutter_outside_the_link_text() {
 }
 
 #[test]
+fn floating_images_paint_and_hit_their_own_rectangle_after_scrolling_and_reflow() {
+    use xrack_runtime::{Color, ImageAsset, Length, LoadedImage, Node, StyledText, TextWrap};
+    let (mut retained, mut clean) = renderers();
+    retained.set_retained_styled_text_enabled(true);
+    clean.set_retained_styled_text_enabled(false);
+    let asset =
+        ImageAsset::Loaded(LoadedImage::from_rgba8([1, 1], vec![222, 36, 24, 255]).unwrap());
+    for kind in ["StyledText", "TextArea", "TextEdit"] {
+        let mut root = Node::new("Window", None);
+        let mut field = Node::new(kind, Some("field"));
+        for (key, value) in [
+            ("width", 248.),
+            ("height", 126.),
+            ("font-size", 15.),
+            ("padding", 0.),
+        ] {
+            field.set_property(key, Length(value).into());
+        }
+        field.set_property("color", Color(0x101010ff).into());
+        field.set_property("background", Color(0xffffffff).into());
+        field.set_property("wrap", TextWrap::WordWrap.into());
+        if kind == "StyledText" {
+            field.set_property("selectable", true.into());
+        }
+        root.children.push(field);
+        for (side, width) in [("left", 248.), ("right", 220.), ("left", 248.)] {
+            let markup = format!(
+                "<p style='margin:0'><a href='#west'><img src='p' alt='Map' width='58' height='76' style='float:{side}'></a>{}</p>",
+                "East side of the bay 北. ".repeat(12)
+            );
+            let doc =
+                StyledText::from_html_with_inline_images(&markup, |_| Ok(asset.clone())).unwrap();
+            let node = &mut root.children[0];
+            node.set_property("width", Length(width).into());
+            if kind == "StyledText" {
+                node.set_property("text", doc.into());
+            } else {
+                node.set_editable_styled_text(doc);
+            }
+            let plan = xrack_layout::layout(&root, Size::new(248., 126.), &mut retained.text);
+            let mut input = Interaction::default();
+            for scroll in [0., 34.] {
+                if scroll > 0. {
+                    if kind == "StyledText" {
+                        continue;
+                    }
+                    let target = input.text_link_target(&root, &plan, &[0], 0).unwrap();
+                    input.set_text_scroll(&target, xrack_layout::Point { x: 0., y: scroll });
+                }
+                let links = input
+                    .visible_text_links(&root.children[0], &plan.children[0], &[0])
+                    .collect::<Vec<_>>();
+                assert_eq!(links.len(), 1, "{kind} {side} {scroll}: {links:?}");
+                let (id, r) = links[0];
+                assert_eq!(id, 0);
+                let expected_x = if side == "left" {
+                    0.
+                } else {
+                    width as f32 - 58.
+                };
+                assert!(
+                    (r.x - expected_x).abs() < 1.5
+                        && (r.width - 58.).abs() < 1.
+                        && (r.height + scroll - 76.).abs() < 1.5,
+                    "{kind} {side} {scroll}: {r:?}"
+                );
+                let p = xrack_layout::Point {
+                    x: r.x + 8.,
+                    y: r.y + r.height - 7.,
+                };
+                let hit = input.target_at(&root, &plan, p).unwrap();
+                assert_eq!(hit.text_link_index(), Some(0), "{kind} {side} {scroll}");
+                let image = retained.snapshot(&root, 248, 126, 1., &input).unwrap();
+                assert_same_pixels(
+                    &image,
+                    &clean.snapshot(&root, 248, 126, 1., &input).unwrap(),
+                );
+                let mut count = 0;
+                for (index, pixel) in image.rgba.as_chunks::<4>().0.iter().enumerate() {
+                    if pixel[0] > 170 && pixel[1] < 75 && pixel[2] < 65 {
+                        let x = (index % 248) as f32;
+                        let y = (index / 248) as f32;
+                        assert!(
+                            x >= r.x - 1.
+                                && x <= r.x + r.width + 1.
+                                && y >= r.y - 1.
+                                && y <= r.y + r.height + 1.,
+                            "{kind} {side} {scroll} pixel outside link {x} {y} {r:?}"
+                        );
+                        count += 1;
+                    }
+                }
+                let expected = r.width * r.height;
+                assert!(
+                    (count as f32 - expected).abs() < expected * 0.08,
+                    "{kind} {side} {scroll}: {count} instead of {expected}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn inline_image_pixels_hit_targets_and_cache_replacement_agree_in_rtl_and_ltr() {
     use xrack_runtime::{
         Color, ImageAsset, InlineImage, Length, LoadedImage, Node, StyledImage, StyledText,
@@ -1632,6 +1735,99 @@ fn rich_table_link_bounds_follow_columns_rows_and_asset_baselines() {
         assert!(below.y > north.y + 18.);
         assert_same_pixels(&added, &draw(&mut clean, &taller).0);
         assert_same_pixels(&normal, &draw(&mut retained, &source).0);
+    }
+}
+
+#[test]
+fn rich_table_nested_cell_link_bounds_and_transformed_runs_survive_reuse() {
+    use xrack_runtime::{Length, Node, StyledText, TextWrap};
+    let (mut retained, mut fresh) = renderers();
+    let source = r##"<table width="100%" border="1" cellpadding="5"><tr><td width="70%" bgcolor="#ecf6fe"><p>First</p><table width="100%" cellpadding="3" cellspacing="2"><tr><td bgcolor="#fce628"><a href="#left"><span style="text-transform:uppercase;text-decoration:overline">Straße</span></a></td><td valign="bottom"><a href="#right">B</a></td></tr></table>end</td><td valign="middle"><a href="#outside">Far</a></td></tr></table>"##;
+    let styled = StyledText::from_html(source).unwrap();
+    let caps = StyledText::from_html(
+        &source
+            .replace("text-transform:uppercase;", "")
+            .replace("Straße", "STRASSE"),
+    )
+    .unwrap();
+    let original = StyledText::from_html(&source.replace("text-transform:uppercase;", "")).unwrap();
+    let undecorated =
+        StyledText::from_html(&source.replace(";text-decoration:overline", "")).unwrap();
+    for kind in ["TextArea", "TextEdit", "StyledText"] {
+        let mut root = Node::new("Window", None);
+        let mut item = Node::new(kind, Some("note"));
+        item.set_property("font-size", Length(16.).into());
+        item.set_property("padding", Length(0.).into());
+        item.set_property("height", Length(384.).into());
+        item.set_property("wrap", TextWrap::WordWrap.into());
+        if kind == "StyledText" {
+            item.set_property("selectable", true.into());
+        }
+        root.children.push(item);
+        let input = Interaction::default();
+        let mut draw = |renderer: &mut Renderer, doc: &StyledText, width: u32| {
+            let field = &mut root.children[0];
+            field.set_property("width", Length(f64::from(width)).into());
+            if kind == "StyledText" {
+                field.set_property("text", doc.clone().into());
+            } else {
+                field.set_editable_styled_text(doc.clone());
+            }
+            let layout =
+                xrack_layout::layout(&root, Size::new(width as f32, 384.), &mut renderer.text);
+            let links = input
+                .visible_text_links(&root.children[0], &layout.children[0], &[0])
+                .collect::<Vec<_>>();
+            let first = |n| links.iter().find(|(i, _)| *i == n).unwrap().1;
+            let (left, right, outer) = (first(0), first(1), first(2));
+            assert!(
+                left.x + left.width <= right.x + 1. && right.x + right.width <= outer.x + 1.,
+                "{kind} {links:?}"
+            );
+            let frame = renderer.snapshot(&root, width, 384, 1., &input).unwrap();
+            for tint in [[236u8, 246, 254], [252, 230, 40]] {
+                assert!(
+                    frame
+                        .rgba
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .filter(|p| p[..3].iter().zip(tint).all(|(a, b)| a.abs_diff(b) < 4))
+                        .count()
+                        > 80,
+                    "{kind} {tint:?}"
+                );
+            }
+            (frame, left)
+        };
+        let painted = StyledText::from_html(&source
+            .replace("cellspacing=\"2\"", "style=\"border-collapse:collapse\"")
+            .replace("bgcolor=\"#fce628\"", "bgcolor=\"#fce628\" style=\"border-right:5px double #ff00ff;border-top:3px dashed #0b46d3\"")
+        ).unwrap();
+        let edges = draw(&mut retained, &painted, 400).0;
+        assert_same_pixels(&edges, &draw(&mut fresh, &painted, 400).0);
+        for ink in [[255u8, 0, 255], [11, 70, 211]] {
+            assert!(
+                edges
+                    .rgba
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|p| p[..3].iter().zip(ink).all(|(a, b)| a.abs_diff(b) < 6))
+                    .count()
+                    > 8,
+                "{kind} {ink:?}"
+            );
+        }
+        let (wide, a) = draw(&mut retained, &styled, 400);
+        assert_ne!(edges.rgba, wide.rgba);
+        let (_, b) = draw(&mut fresh, &caps, 400);
+        assert!((a.width - b.width).abs() < 0.5, "{kind} {a:?} {b:?}");
+        assert_ne!(wide.rgba, draw(&mut retained, &original, 400).0.rgba);
+        assert_ne!(wide.rgba, draw(&mut retained, &undecorated, 400).0.rgba);
+        let (small, _) = draw(&mut retained, &styled, 230);
+        assert_same_pixels(&small, &draw(&mut fresh, &styled, 230).0);
+        assert_same_pixels(&wide, &draw(&mut retained, &styled, 400).0);
     }
 }
 

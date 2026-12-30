@@ -20,6 +20,13 @@ fn run_data(run: &StyledRun) -> TokenStream {
     let monospace = style.monospace;
     let strikethrough = style.strikethrough;
     let underline = style.underline;
+    let overline = style.overline;
+    let transform = style.transform;
+    let transform = format_ident!("{transform:?}");
+    let scale = optional(style.font_scale, |size| {
+        let units = size.units();
+        quote!(::xrack_runtime::LineScale::from_units(#units))
+    });
     let tint = |Color(rgba)| quote!(::xrack_runtime::Color(#rgba));
     let color = optional(style.color, tint);
     let background = optional(style.background, tint);
@@ -72,7 +79,7 @@ fn run_data(run: &StyledRun) -> TokenStream {
                 italic: #italic,
                 monospace: #monospace,
                 strikethrough: #strikethrough,
-                underline: #underline,
+                underline: #underline,overline:#overline,transform: ::xrack_runtime::TextTransform::#transform,font_scale:#scale,
                 color: #color,
                 background: #background,
                 font_family: #family,
@@ -98,8 +105,22 @@ fn list_data(ListItem { depth, kind }: ListItem) -> TokenStream {
     quote!(::xrack_runtime::ListItem { kind: #kind, depth: #depth })
 }
 
+fn width(w: xrack_runtime::TableWidth) -> TokenStream {
+    match w {
+        xrack_runtime::TableWidth::Auto => quote!(::xrack_runtime::TableWidth::Auto),
+        xrack_runtime::TableWidth::Pixels(n) => quote!(::xrack_runtime::TableWidth::Pixels(#n)),
+        xrack_runtime::TableWidth::Percent(n) => quote!(::xrack_runtime::TableWidth::Percent(#n)),
+    }
+}
+
+fn page_breaks(policy: xrack_runtime::PageBreaks) -> TokenStream {
+    let xrack_runtime::PageBreaks { before, after } = policy;
+    quote!(::xrack_runtime::PageBreaks{before:#before, after:#after})
+}
+
 fn cell_data(cell: TableCell) -> TokenStream {
     let TableCell {
+        depth,
         row,
         column,
         rows,
@@ -117,28 +138,40 @@ fn cell_data(cell: TableCell) -> TokenStream {
         let u = s.units();
         quote!(::xrack_runtime::ParagraphSpace::from_units(#u))
     };
-    let width = |w| match w {
-        xrack_runtime::TableWidth::Auto => quote!(::xrack_runtime::TableWidth::Auto),
-        xrack_runtime::TableWidth::Pixels(n) => quote!(::xrack_runtime::TableWidth::Pixels(#n)),
-        xrack_runtime::TableWidth::Percent(n) => quote!(::xrack_runtime::TableWidth::Percent(#n)),
-    };
+
     let table_width = width(table.width);
     let spacing = space(table.spacing);
     let table_pad = optional(table.padding, space);
-    let table_line = optional(table.border, space);
-    let table_ink = optional(table.border_color, tint);
+    let border = |edge: xrack_runtime::TableBorder| {
+        let width = optional(edge.width, space);
+        let color = optional(edge.color, tint);
+        let style = optional(edge.style, |s| {
+            let name = format_ident!("{s:?}");
+            quote!(::xrack_runtime::TableBorderStyle::#name)
+        });
+        quote!(::xrack_runtime::TableBorder { width:#width, color:#color, style:#style })
+    };
+    let table_edge = border(table.border);
+    let collapsed = table.collapsed;
+    let float = optional(table.float, |side| {
+        let side = format_ident!("{side:?}");
+        quote!(::xrack_runtime::FloatSide::#side)
+    });
+    let breaks = page_breaks(table.page_breaks);
     let cell_width = width(format.width);
+    let fill = optional(format.background, tint);
+    let vertical = format.vertical;
+    let vertical = format_ident!("{vertical:?}");
     let pad = optional(format.padding, |s| {
         let edges = s.into_iter().map(space);
         quote!([#(#edges),*])
     });
-    let border = optional(format.border, space);
-    let ink = optional(format.border_color, tint);
+    let edges = format.borders.into_iter().map(border);
     quote! {::xrack_runtime::TableCell {
-        row:#row,column:#column,rows:#rows,columns:#columns,header:#header,
+        depth:#depth,row:#row,column:#column,rows:#rows,columns:#columns,header:#header,
         row_span:#row_span,column_span:#column_span,ordinal:#ordinal,anchors:#anchors,
-        table: ::xrack_runtime::TableFormat{width:#table_width,spacing:#spacing,padding:#table_pad,border:#table_line,border_color:#table_ink},
-        format: ::xrack_runtime::TableCellFormat{width:#cell_width,padding:#pad,border:#border,border_color:#ink},
+        table: ::xrack_runtime::TableFormat{float:#float,page_breaks:#breaks,width:#table_width,spacing:#spacing,padding:#table_pad,border:#table_edge,collapsed:#collapsed},
+        format: ::xrack_runtime::TableCellFormat{vertical: ::xrack_runtime::TextVerticalAlignment::#vertical,background:#fill,width:#cell_width,padding:#pad,borders:[#(#edges),*]},
     }}
 }
 
@@ -162,6 +195,9 @@ fn paragraph_data(p: &StyledParagraph) -> TokenStream {
     let indent = style.first_line_indent.units();
     let quote_depth = style.quote_depth;
     let rule = style.rule;
+    let rule_width = width(style.rule_width);
+    let list_style = style.list_style;
+    let list_style = format_ident!("{list_style:?}");
     let background = optional(
         style.background,
         |Color(rgba)| quote!(::xrack_runtime::Color(#rgba)),
@@ -183,19 +219,21 @@ fn paragraph_data(p: &StyledParagraph) -> TokenStream {
     };
     let before = style.space_before.units();
     let after = style.space_after.units();
+    let breaks = page_breaks(style.page_breaks);
+    let no_wrap = style.no_wrap;
     let cell = optional(style.cell, cell_data);
     quote! {
         ::xrack_runtime::StyledParagraph {
             start: #start, end: #end,
             style: ::xrack_runtime::ParagraphStyle {
                 alignment: #alignment, direction: #direction, heading: #heading,
-                list: #list, cell: #cell,
+                list: #list,list_style: ::xrack_runtime::ListStyle::#list_style, cell: #cell,rule_width:#rule_width,
                 space_before: ::xrack_runtime::ParagraphSpace::from_units(#before),
                 space_after: ::xrack_runtime::ParagraphSpace::from_units(#after),
                 margin_left: ::xrack_runtime::ParagraphSpace::from_units(#left),
                 margin_right: ::xrack_runtime::ParagraphSpace::from_units(#right),
                 first_line_indent: ::xrack_runtime::TextDistance::from_units(#indent),
-                quote_depth: #quote_depth, rule: #rule, line_height: #line_height, background: #background,
+                no_wrap:#no_wrap, page_breaks:#breaks, quote_depth: #quote_depth, rule: #rule, line_height: #line_height, background: #background,
             },
         }
     }

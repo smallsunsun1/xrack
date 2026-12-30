@@ -13,8 +13,8 @@ cc_library(
 
 cc_library(
     name = "xrack_cpp",
-    # The Rust archive does not propagate the framework attributes embedded in
-    # its Rust dependencies to C++ consumers.
+    # Native system libraries used through the Rust archive also need to
+    # reach the final C++ link, including winit's touch and theme APIs.
     linkopts = select({
         "@platforms//os:macos": [
             "-Wl,-framework,AppKit",
@@ -31,6 +31,11 @@ cc_library(
             "-Wl,-framework,Metal",
             "-Wl,-framework,QuartzCore",
             "-Wl,-framework,UniformTypeIdentifiers",
+        ],
+        "@platforms//os:windows": [
+            "dwmapi.lib",
+            "user32.lib",
+            "uxtheme.lib",
         ],
         "//conditions:default": [],
     }),

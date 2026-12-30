@@ -1113,7 +1113,7 @@ pub(crate) fn paint_run(
                 )
             })?;
             for (enabled, [offset, thickness]) in [
-                (style.underline || fragment.link().is_some(), run.underline),
+                (style.underline, run.underline),
                 (style.strikethrough, run.strikethrough),
             ] {
                 if enabled {

@@ -4887,9 +4887,8 @@ impl PreviewScene {
         match edit {
             ClipboardEdit::Text { context, cut } if context.is_current(&self.input, scene) => {
                 if !cut
-                    && context.wants_formatted_paste(scene)
-                    && let Some(fragment) = html
-                        .and_then(|html| xrack_runtime::StyledText::from_clipboard_html(text, html))
+                    && let Some(fragment) =
+                        html.and_then(|html| context.formatted_paste(scene, text, html))
                 {
                     let _scroll = self.scroll.enter();
                     let _focus = self.focus.enter();

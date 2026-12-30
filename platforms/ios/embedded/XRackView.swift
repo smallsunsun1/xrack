@@ -1733,18 +1733,39 @@ public final class XRackView: UIView {
         guard acceptsWindowInput else { return }
         var request = xrack_clipboard_request()
         guard xrack_view_take_clipboard(view, &request) == 1 else { return }
-        let result: String?
+        let pasteboard = UIPasteboard.general
+        var result: String?
+        var markup = ""
         if let text = request.text {
-            defer { xrack_value_drop(text) }
+            defer {
+                xrack_value_drop(text)
+                if let html = request.html { xrack_value_drop(html) }
+            }
             var bytes = xrack_bytes()
             if xrack_read_string(text, &bytes) == 0 {
-                UIPasteboard.general.string = decodeBytes(bytes)
+                let plain = decodeBytes(bytes)
+                if let html = request.html, xrack_read_string(html, &bytes) == 0 {
+                    pasteboard.items = [["public.utf8-plain-text": Data(plain.utf8),
+                                         "public.html": Data(decodeBytes(bytes).utf8)]]
+                } else {
+                    pasteboard.string = plain
+                }
                 result = ""
-            } else { result = nil }
+            }
         } else {
-            result = UIPasteboard.general.string
+            let revision = pasteboard.changeCount
+            result = pasteboard.string
+            if request.wants_html != 0, result != nil,
+               let data = pasteboard.data(forPasteboardType: "public.html"), data.count <= 1024 * 1024,
+               pasteboard.changeCount == revision {
+                markup = String(data: data, encoding: .utf8) ?? ""
+            }
         }
-        let changed = withBytes(result ?? "") { xrack_view_finish_clipboard(view, request.id, result == nil ? 0 : 1, $0) }
+        let changed = withBytes(result ?? "") { plain in
+            withBytes(markup) { html in
+                xrack_view_finish_clipboard(view, request.id, result == nil ? 0 : 1, plain, html)
+            }
+        }
         if changed == 1 { requestFrame() }
     }
 }

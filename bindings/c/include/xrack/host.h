@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define XRACK_HOST_ABI_VERSION 1u
+#define XRACK_HOST_ABI_VERSION 2u
 
 #ifdef __cplusplus
 extern "C" {
@@ -317,10 +317,14 @@ int xrack_view_dismiss_text_menu(xrack_view *view, uint64_t session);
 typedef struct xrack_clipboard_request {
     uint64_t id;
     xrack_value *text;
+    xrack_value *html;
+    uint8_t wants_html;
 } xrack_clipboard_request;
-/* A null text requests a clipboard read. A non-null text is an owned value to write. */
+/* For writes, publish text and optional HTML together and drop both owned values.
+ * A null text requests a read. Only retrieve HTML if wants_html is nonzero.
+ * Report the plain representation from the same item and empty bytes for absent HTML. */
 int xrack_view_take_clipboard(xrack_view *view, xrack_clipboard_request *out);
-int xrack_view_finish_clipboard(xrack_view *view, uint64_t id, uint8_t success, xrack_bytes text);
+int xrack_view_finish_clipboard(xrack_view *view, uint64_t id, uint8_t success, xrack_bytes text, xrack_bytes html);
 int xrack_view_wheel(xrack_view *view, float x, float y, double delta_x, double delta_y);
 /* Modifier bits are shift=1, control=2, alt=4, meta=8. */
 int xrack_view_key(xrack_view *view, xrack_bytes key, xrack_bytes text, uint32_t modifiers,

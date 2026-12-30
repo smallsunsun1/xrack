@@ -199,7 +199,11 @@ Run `bazel run //examples/slots:slots` to try content slots, buttons with counts
 
 ## Text and input
 
-`StyledText` accepts a `styled-text` value. The compiler turns ``@markdown("**Bold**, *italic* and `xrackc`")`` into text and style ranges. This literal form supports paragraphs, headings, quotations, thematic breaks, bold, italic, strikethrough, code, links, lists and rectangular pipe tables. It diagnoses images and HTML at compile time. For changing strings, use `Strings.from-markdown(source)` or `Strings.from-html(source)`. Both preserve list membership and task checks as paragraph data. They ignore unsupported decorations during preview and show image descriptions without fetching any content. When an image has no readable description, the preview keeps the source visible. For independent blocks, the preview can display an invalid block as literal text while preserving its neighbors. The file importer still validates the entire document. Rust hosts can supply custom ranges with `StyledText::from_parts`.
+`StyledText` accepts a `styled-text` value. The compiler turns ``@markdown("**Bold**, *italic* and `xrackc`")`` into text and style ranges. This literal form supports paragraphs, headings, quotations, thematic breaks, bold, italic, strikethrough, code, links, lists and rectangular pipe tables. It also accepts the supported HTML subset, including nested tables. Unsafe markup and unresolved images produce a compile-time diagnostic. For changing strings, use `Strings.from-markdown(source)` or `Strings.from-html(source)`. Both preserve list membership and task checks as paragraph data. They ignore unsupported decorations during preview and show image descriptions without fetching any content. When an image has no readable description, the preview keeps the source visible. For independent blocks, the preview can display an invalid block as literal text while preserving its neighbors. The file importer still validates the entire document. Rust hosts can supply custom ranges with `StyledText::from_parts`.
+
+A `table` or an inline `img` can use `float: left` or `float: right`. The text uses the free side until it reaches the lower edge of the object. Cell contents have their own available width. Each floating picture keeps one U+FFFC position in the editing string. Clicking either half selects the corresponding caret edge, and a link on the picture follows its painted rectangle as it scrolls. Use a host image resolver for pictures. The string preview still uses descriptions.
+
+An HTML `pre` element, a paragraph with `white-space:pre` or `white-space:nowrap`, and a fenced Markdown code block suppress soft wrapping. Explicit breaks still start new lines. Use `white-space:pre-wrap` to preserve spaces while allowing wraps. Page break hints are retained for export. The editor uses a continuous viewport.
 
 The following preview renders provisional IME text without changing the document during composition. To wait for commits, bind the preview to `root.source` instead.
 
@@ -241,13 +245,14 @@ Read these values from a named item after its host has prepared a frame. They up
 | Editors and `StyledText` | `get-text(start, end)`, `get-formatted-text(start, end)` | Committed substring as `string` or `styled-text`. Style runs and link ranges are rebased to zero. |
 | Editors and `StyledText` | `is-right-to-left(start, end)` | Whether the first strong character in the range has right-to-left direction |
 | `StyledText`, `TextArea`, `TextEdit` | `link-at(x, y)`, `hovered-link` | Link target at a local point or under the pointer. Both use an empty string outside a link. |
-| Same three controls | `selection-bold`, `selection-italic`, `selection-underline`, `selection-strikethrough`, `selection-monospace`, `selection-superscript`, `selection-subscript` | Read-only `CheckState` for each explicit mark on the committed selection or at the insertion caret |
+| Same three controls | `selection-bold`, `selection-italic`, `selection-underline`, `selection-overline`, `selection-strikethrough`, `selection-monospace`, `selection-superscript`, `selection-subscript` | Read-only `CheckState` for each explicit mark on the committed selection or at the insertion caret |
 | Same three controls | `selection-font-family`, `selection-font-size`, `selection-text-color`, `selection-text-background` | Uniform authored values. Append `-state` to distinguish inherited, uniform and mixed settings. |
 | Same three controls | `selection-font-weight`, `selection-letter-spacing`, `selection-word-spacing`, `selection-font-features`, `selection-font-variations` | Numeric weight, spacing and canonical OpenType settings. Each has a `-state` observation for mixed or inherited attributes. |
 | Same three controls | `selection-link` | Shared destination of the selection, or the link at the caret. Empty for unlinked or mixed text. |
 | Same three controls | `paragraph-alignment`, `paragraph-direction`, `heading-level`, `paragraph-space-before`, `paragraph-space-after` | Paragraph at the active end. A zero heading level denotes body text. |
 | Same three controls | `paragraph-margin-left`, `paragraph-margin-right`, `first-line-indent`, `paragraph-background`, `quote-depth`, `horizontal-rule` | Physical margins, direction-aware first line offset, fill, quotation depth and thematic break at the active end. |
 | Same three controls | `paragraph-line-height`, `paragraph-line-height-factor` | Fixed length and relative factor. Natural lines report 0px and 1.0. Setting either mode clears the other. |
+| Same three controls | `table-depth`, `table-cell-vertical-alignment` | Grid depth from 1 through 8 and the vertical alignment of the current cell. Outside a table these read 0 and top. |
 | Same three controls | `table-row-span`, `table-column-span`, `table-cell-spacing` | Span size and distance between cells. An ordinary cell has two spans of one. |
 | Same three controls | `table-preferred-width`, `table-width-percent`, `table-column-width`, `table-column-width-percent` | Authored widths in pixels or percentages. The inactive mode reads zero. |
 | Same three controls | `list-depth`, `list-marker`, `task-checked` | Current nesting depth, displayed marker and task state. Outside a list these return zero, empty and false. |
@@ -289,7 +294,7 @@ The editor uses the same wrapped glyphs for hit testing and paint. Pass local co
 
 Formatting observations report `CheckState.checked` when all selected characters carry an explicit mark and `CheckState.partially-checked` for a mix. Other selections report `CheckState.unchecked`. Line breaks alone carry no marks. A caret reads the typing style to its left, or the style on its right at the start of a paragraph, including any active typing override. Readback ignores link decoration, the control's base font and provisional IME text. Keep the editor focused with `focus-on-click: false` on toolbar buttons.
 
-Copy and cut send plain text by default. Set `copy-with-formatting: true` to add a `text/html` representation on desktop and in the main-thread browser host. A destination can choose either representation. The plain representation contains the visible selection. The optional HTML can include its link destinations. Passwords, active composition and stale style ranges never produce a formatted copy. A writable styled editor can opt into HTML on paste separately. See [host behavior](desktop.md#formatted-clipboard-output) and [comparison cases](testing/rich-text.md).
+Copy and cut send plain text by default. Set `copy-with-formatting: true` to add a `text/html` representation on desktop, in Android and iOS hosts, and in the main-thread browser host. A destination can choose either representation. The plain representation contains the visible selection. The optional HTML can include its link destinations. Passwords, active composition and stale style ranges never produce a formatted copy. A writable styled editor can opt into HTML on paste separately. See [host behavior](desktop.md#formatted-clipboard-output) and [comparison cases](testing/rich-text.md).
 
 Use `link-hovered(href)` to show a destination without opening it. It fires when the target changes and receives an empty string on leave. A direct transition from one link to the next delivers the next target once. The pointer respects clipping, disabled items and overlapping controls. A geometric `link-at` query is independent of pointer ownership. Anonymous `StyledText` items inside `for` templates can handle both events using their row record. A stale activation is discarded if the row disappears or its link changes.
 
@@ -333,7 +338,7 @@ Formatting commands act on the focused, enabled, writable editor and pause durin
 
 | Command | Effect |
 | --- | --- |
-| `toggle-bold()`, `toggle-italic()`, `toggle-underline()`, `toggle-strikethrough()`, `toggle-monospace()` | Apply the mark to a mixed or unmarked selection. Remove it from a uniformly marked selection. |
+| `toggle-bold()`, `toggle-italic()`, `toggle-underline()`, `toggle-overline()`, `toggle-strikethrough()`, `toggle-monospace()` | Apply the mark to a mixed or unmarked selection. Remove it from a uniformly marked selection. |
 | `set-text-color(color)`, `reset-text-color()` | Set the foreground or restore the inherited color. |
 | `set-text-background(color)`, `reset-text-background()` | Add or remove a highlight. A selection is drawn over the highlight. |
 | `set-font-family(name)`, `reset-font-family()` | Set or reset one local family. A name can contain Unicode letters and digits, spaces, periods, hyphens and underscores, up to 256 UTF-8 bytes. |
@@ -348,19 +353,25 @@ Formatting commands act on the focused, enabled, writable editor and pause durin
 | `clear-formatting()` | Clear inline marks, explicit font, script position and colors. Keep destinations, pictures and paragraph structure. |
 | `insert-formatted-text(fragment)` | Insert a `styled-text` value at the caret or replace the selection with its own marks and links. |
 
-At a caret, inline font, mark and color commands set the style for subsequent input, including IME preedit. Moving the caret or explicitly selecting text clears that override. Undo and redo restore the text, styles, links, inline objects, paragraph metadata and selection together. Replacing the bound value externally invalidates incompatible history even if the text is identical. Use the bound property for style changes. The `edited(value)` event reports changes to the committed string only.
+At a caret, inline font, mark and color commands set the style for subsequent input, including IME preedit. Moving the caret or explicitly selecting text clears that override. Undo and redo restore the text, styles, links, inline objects, paragraph metadata and selection together. Replacing the bound value externally invalidates incompatible history even if the text is identical. Use `styled-edited(value)` to receive the committed `styled-text` after a user edit, including a formatting-only change or a paste of the same text with different marks. It requires a two-way `styled-content` binding. The `edited(value)` event reports changes to the committed string only. Programmatic property writes and IME preedit trigger neither event.
 
 For a toolbar that can take keyboard or accessibility focus, set `persistent-selection: true` on the writable styled editor and call `body.focus()` before the action. The editor retains the selected range or insertion caret, and `can-undo`, `can-redo` and clipboard availability remain tied to that same document. Replacing it, changing its revision or removing the editor invalidates the retained state.
 
-The [rich notes example](../examples/document-editor/README.md#rich-notes) includes toolbar commands, shortcuts and formatted paste. The HTML subset accepts named colors, hexadecimal values and RGB colors. A local stylesheet in the document head can apply simple element, class and ID selectors. Rust callers can apply `RichTextFormat::Background` to a `StyledText` range or call `RichDocument::set_text_background` on an existing document selection.
+The [rich notes example](../examples/document-editor/README.md#rich-notes) includes toolbar commands, shortcuts and formatted paste. HTML supports named colors, hex, RGB and HSL, numeric font weights, local family names, relative sizes, font shorthand, capitalization and overlines. A local stylesheet in the document head can combine element, class and ID selectors using descendant or direct-child relationships. Uppercase expansion keeps selection and IME offsets in the original text. Rust callers can apply `RichTextFormat::Background` to a `StyledText` range or call `RichDocument::set_text_background` on an existing document selection.
 
 A toolbar can use `selection-font-size-state`, `selection-font-family-state`, `selection-text-color-state` and `selection-text-background-state`. Each returns `CheckState.checked` for a uniform explicit value, `CheckState.unchecked` for inherited or absent formatting and `CheckState.partially-checked` for a mixture. Only the checked state carries a uniform value. The other states yield an empty family, 0px or transparent color. These reads describe the author's settings. The layout engine still resolves fallback fonts, headings and the system font scale.
 
 OpenType tags use four ASCII letters or digits. A run accepts at most 32 feature settings and eight axes. A feature uses an integer from 0 to 65535, `on` or `off`. Axes use signed 16.16 coordinates. The last occurrence of a repeated tag wins. Readback uses sorted CSS syntax, for example `'kern' 0, 'tnum' 1`. Invalid commands leave the current edit and undo history alone.
 
+HTML anchors start with an underline. Set `text-decoration:none` to remove it. Markdown and programmatic links carry a destination independently of the underline mark. The toolbar, accessibility provider and glyph painter read the same mark. Removing a decoration leaves the click target intact.
+
+In HTML, `font-kerning` controls the OpenType `kern` feature. `font-variant:small-caps` requests `smcp` from the chosen face. A font must contain the corresponding glyph substitutions. Text transforms affect display and retain the original string and byte positions.
+
 ### Paragraphs, lists and inline content
 
 Adjacent paragraphs use a single LF. An empty paragraph is an authored position. An HTML `br` or Markdown hard break creates an explicit line break. On `Text`, `Label`, `StyledText` and multiline editors, `TextHorizontalAlignment.justify` expands spaces on soft-wrapped lines and uses gaps between adjacent CJK graphemes when there are no word spaces. Set `wrap` on a `Label` to enable wrapping. The final line follows the paragraph direction. Backspace at the start of a quote or Enter on an empty quoted paragraph removes one level.
+
+The HTML importer assigns a 12px vertical margin to a `p`. Headings have level-specific margins. Lists, definition lists and preformatted code put spacing at the edges of the group. Use `margin:0` for compact blocks. Margins never create an extra character or an editable blank paragraph.
 
 Select any part of a paragraph to format it. A selection ending exactly at the start of the following paragraph leaves that paragraph alone. An empty selection affects the paragraph at the caret.
 
@@ -411,27 +422,30 @@ export component FieldLog inherits Window {
 }
 ```
 
-Pass a loaded or embedded `image` to `Strings.inline-image(source, description, width, height)`. It reserves one U+FFFC grapheme, three UTF-8 bytes, at the text baseline. Use logical dimensions from 1px to 4096px. An animation contributes its first frame. The description replaces a missing picture or invalid size. `Strings.plain-text` preserves editing offsets and `Strings.text-with-alternatives` substitutes descriptions. Internal `get-formatted-text` and duplication keep the pictures. External clipboard output uses descriptions and omits asset locations.
+Pass a loaded or embedded `image` to `Strings.inline-image(source, description, width, height)`. It reserves one U+FFFC grapheme, three UTF-8 bytes, at the text baseline. Use logical dimensions from 1px to 4096px. An animation contributes its first frame. The description replaces a missing picture or invalid size. `Strings.plain-text` preserves editing offsets and `Strings.text-with-alternatives` substitutes descriptions. Internal `get-formatted-text` and duplication keep the pictures. The plain clipboard representation uses descriptions. Formatted copies can embed bounded PNG data with logical dimensions, vertical alignment and descriptions. A source path never travels with the picture.
 
 ### Editing tables in rich text
 
-`Strings.table(rows, columns)` creates an empty grid with at most 64 columns and 4096 logical slots. Invalid dimensions yield an empty value. A newly inserted grid places the caret in its first cell. Row-major anchors are separated by LF, with insertion points around the grid. Merged cells have one anchor at their upper left. Enter adds U+2028 inside a cell. Imported paragraph boundaries inside a cell use U+2029.
+`Strings.table(rows, columns)` creates an empty grid with at most 64 columns and 4096 logical slots. Invalid dimensions yield an empty value. A newly inserted grid places the caret in its first cell. LF separates the anchors of an outer grid. Merged cells have one anchor at their upper left. Enter creates a new paragraph within a cell using U+2029. An HTML `<br>` uses U+2028. Each paragraph has its own alignment, line spacing, margins, direction, heading, background and list state.
 
-With word or character wrapping enabled, a narrow editor distributes available space across the columns and wraps cell text. Unbreakable content such as an oversized image may still require horizontal scrolling. With wrapping disabled, columns retain their intrinsic widths. Nested tables are unsupported.
+With word or character wrapping enabled, a narrow editor distributes available space across the columns and wraps cell text. Unbreakable content such as an oversized image may still require horizontal scrolling. With wrapping disabled, columns retain their intrinsic widths. Insert or paste a table inside a cell to nest it. Up to eight table levels are supported. Pointer hits, caret movement and table commands resolve the innermost grid. Each inner table uses the content width of its parent cell. HTML cells can align content to the top, middle or bottom. A table shares its upper left and lower right edges with empty outer insertion positions, including inside another cell. They do not add blank rows to `line-count`. An additional empty paragraph or a genuinely empty cell still occupies space.
 
 | Commands | Effect |
 | --- | --- |
-| `select-next-cell()`, `select-previous-cell()` | Select the next or previous cell in row order. Tab and Shift+Tab also visit cells and leave the editor at the ends. |
+| `select-next-cell()`, `select-previous-cell()` | Select the next or previous cell in row order. Tab and Shift+Tab also visit cells in the active grid. |
 | `insert-table-row()`, `insert-table-column()` | Add a row below or a column to the right. Select the new cell. |
 | `remove-table-row()`, `remove-table-column()` | Delete the current row or column. Deleting the last one removes the table. |
 | `merge-cell-right()`, `merge-cell-down()`, `split-cell()` | Join two adjacent cells sharing a full edge. Both contents stay in reading order. A split keeps the contents in the upper-left cell. Undo recovers the original ranges. |
 | `set-table-width(width)`, `set-column-width(width)`, `reset-table-width()`, `reset-column-width()` | Supply a preferred width in logical pixels, 1–16384, or return to automatic sizing. |
 | `set-table-width-percent(width)`, `set-column-width-percent(width)` | Use 0.01–100 percent of the viewport or grid. A column setting applies to single-column anchors in that column. |
+| `set-cell-vertical-alignment(alignment)` | Align the active cell within its row or row span. Pass `TextVerticalAlignment.top`, `.center` or `.bottom`. |
 | `set-cell-padding(padding)`, `reset-cell-padding()`, `set-cell-spacing(spacing)` | Set table-wide padding or spacing. Explicit cell overrides take precedence. |
 | `set-table-border-width(width)`, `set-table-border-color(color)`, `reset-table-border-color()` | Set grid lines in logical pixels. A zero width hides the lines. |
 | `toggle-table-header()`, `remove-table()` | Toggle the header role of the current row, or delete its table. |
 
-Typing replaces the contents of a cell. An edit cannot leave holes or overlapping spans. Adding a row or column through a merged cell extends it. Deleting a track shortens any span that crosses it. Full-table HTML exports preserve the structure. A partial selection copies its text and inline formatting without manufacturing missing cells. See the [Draft example](../examples/document-editor/README.md#rich-notes) and [desktop import and persistence](desktop.md#edit-rich-documents).
+An HTML table can inherit a border for all cells or set the width, color and line style independently on each cell edge. Separate borders honor cell spacing. With `border-collapse:collapse` the effective gap is zero. Each shared segment has one owner. Wider visible borders win, then line style, then the upper or left cell. This also applies to a merged cell facing several rows. HTML export includes width, cell padding and spacing attributes for readers that do not consume the equivalent CSS.
+
+Typing edits the active cell. An edit cannot leave holes or overlapping spans. Adding a row or column through a merged cell extends it. Deleting a track shortens any span that crosses it. Full-table HTML exports preserve the structure. A partial selection copies its text and inline formatting without manufacturing missing cells. See the [Draft example](../examples/document-editor/README.md#rich-notes) and [desktop import and persistence](desktop.md#edit-rich-documents).
 
 ### Editing text with a separate model
 

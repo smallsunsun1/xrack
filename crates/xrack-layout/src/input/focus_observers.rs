@@ -247,10 +247,10 @@ impl FocusObservers {
             else {
                 continue;
             };
-            let commands = source
+            let mut commands = source
                 .target
                 .node_in(scene)
-                .filter(|node| self.active && source.matches(node))
+                .filter(|node| (self.active || !source.password) && source.matches(node))
                 .map(|node| {
                     input.text_command_availability(
                         scene,
@@ -261,16 +261,41 @@ impl FocusObservers {
                     )
                 })
                 .unwrap_or_default();
+            // UI Automation moves focus to a toolbar button before
+            // invoking it. Losing editor focus must not disable that
+            // action in the middle of the same user gesture.
+            if !self.active {
+                commands.cut = false;
+                commands.copy = false;
+            }
             handle.publish_text_commands(commands);
         }
-        let Some(entry) = self.entries.iter().find(|entry| entry.direct) else {
-            return;
-        };
-        let Some(handle) = entry.focus.resolve() else {
-            return;
+        let (target, handle) = if let Some(entry) = self.entries.iter().find(|entry| entry.direct) {
+            let Some(handle) = entry.focus.resolve() else {
+                return;
+            };
+            (&entry.target, handle)
+        } else {
+            // A native accessibility action can edit a persistent selection
+            // while its window stays inactive. Keep the same editor's history
+            // observable without claiming keyboard focus or clipboard access.
+            let Some(source) = input.persistent_editor.as_ref().filter(|s| {
+                !self.active
+                    && !s.password
+                    && s.document.is_some()
+                    && input.focused.as_ref().is_some_and(|t| s.same_target(t))
+                    && s.target.node_in(scene).is_some_and(|node| s.matches(node))
+            }) else {
+                return;
+            };
+            let Some(handle) = source.handle() else {
+                return;
+            };
+            (&source.target, handle)
         };
         handle.publish_composing(
-            input.focused.as_ref() == Some(&entry.target)
+            self.active
+                && input.focused.as_ref() == Some(target)
                 && input
                     .editor
                     .as_ref()
@@ -282,7 +307,7 @@ impl FocusObservers {
         {
             return;
         }
-        let Some(node) = entry.target.node_in(scene) else {
+        let Some(node) = target.node_in(scene) else {
             handle.clear_text_state();
             return;
         };
@@ -300,13 +325,13 @@ impl FocusObservers {
             |editor| (editor.caret(&text), editor.selection(&text)),
         );
         if handle.observes_text_commands() {
-            handle.publish_text_commands(input.text_command_availability(
-                scene,
-                &entry.target,
-                node,
-                &text,
-                !range.is_empty(),
-            ));
+            let mut availability =
+                input.text_command_availability(scene, target, node, &text, !range.is_empty());
+            if !self.active {
+                availability.cut = false;
+                availability.copy = false;
+            }
+            handle.publish_text_commands(availability);
         }
         if handle.observes_text_selection() {
             let selected = if node.is_password() {
@@ -360,6 +385,45 @@ mod tests {
             self.0.push(path.to_vec());
             true
         }
+    }
+
+    #[test]
+    fn restoring_a_selection_on_a_new_revision_retires_the_previous_handle_state() {
+        let handle = FocusHandle::with_text_selection();
+        let editor = |revision: i64, s: &str| {
+            let mut field = Node::new("TextArea", Some("body"));
+            field.set_focus_handle(&handle);
+            field.set_property("persistent-selection", true.into());
+            field.set_property("document-revision", revision.into());
+            field.set_editable_styled_text(xrack_runtime::StyledText::from_plain_text(s));
+            field
+        };
+        let mut input = Interaction::default();
+        let first = editor(1, "left");
+        input.set_focus(Some(Target::from_node(vec![], &first, true, None)));
+        input.sync_editor(&first);
+        input.clear_focus();
+        assert_eq!(input.retained_selections.len(), 1);
+        let second = editor(2, "right");
+        let target = Target::from_node(vec![], &second, true, None);
+        input.set_focus(Some(target.clone()));
+        input.sync_editor(&second);
+        input.apply_text_selection(
+            &second,
+            xrack_runtime::TextCommand::SetSelection {
+                anchor: 0,
+                focus: 5,
+            },
+        );
+        let mut view = FocusObservers::default();
+        view.entries.push(FocusEntry {
+            target,
+            focus: second.focus_target().unwrap().clone(),
+            direct: true,
+        });
+        view.sync_text_editor(&input, &second);
+        assert_eq!(handle.selected_text(), "right");
+        assert!(input.retained_selections.is_empty());
     }
 
     #[test]

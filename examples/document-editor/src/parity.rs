@@ -30,6 +30,12 @@ fn text_preview_keeps_both_sources_and_never_saves_the_preedit() {
                  expected: &str| {
         assert_eq!(aot.component().get_source(), source);
         assert_eq!(aot.component().get_plain(), expected);
+        let exported = aot.component().get_markdown_output();
+        assert_eq!(
+            live.component().get("markdown-output").unwrap(),
+            Value::String(exported.clone())
+        );
+        assert_eq!(StyledText::markdown_or_plain(&exported).text(), expected);
         assert_eq!(
             live.component().get("source").unwrap(),
             Value::String(source.to_owned())
@@ -168,13 +174,57 @@ fn images_and_description_actions_match_in_both_backends() {
 }
 
 #[test]
+fn draft_paste_preserves_nested_content_in_both_backends() {
+    let _guard = word_meter::register().unwrap();
+    let live = editor_program().create("Editor").unwrap();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let mut editor = Editor::new();
+    let captured = events.clone();
+    editor.on_edit(move |value, _, _| captured.borrow_mut().push(value));
+    let captured = events.clone();
+    live.on(
+        "edit",
+        Rc::new(move |args| {
+            let [Value::StyledText(value), Value::Int(_), Value::Int(_)] = args else {
+                panic!("wrong rich edit type")
+            };
+            captured.borrow_mut().push(value.clone());
+            Ok(None)
+        }),
+    )
+    .unwrap();
+    let mut a = UiDriver::headless(editor, Size::new(920., 600.));
+    let mut b = UiDriver::headless(live, Size::new(920., 600.));
+    a.update(|ui| ui.invoke_select_range(0, 0));
+    b.update(|ui| {
+        ui.invoke("select-range", &[Value::Int(0), Value::Int(0)])
+            .unwrap();
+    });
+    let html =
+        "<table><tr><td>start<table><tr><td><b>内</b></td></tr></table>end</td></tr></table>";
+    let plain = "\nstart\n内\nend\n";
+    assert!(a.paste_html(plain, html) && b.paste_html(plain, html));
+    let value = a.component().get_formatted();
+    assert_eq!(value.tables().count(), 2);
+    assert_eq!(*events.borrow(), vec![value.clone(); 2]);
+    assert_eq!(value, StyledText::from_html(html).unwrap());
+    assert_eq!(
+        b.component().get("formatted").unwrap(),
+        Value::StyledText(value)
+    );
+    assert_eq!(b.component().take_error(), None);
+}
+
+#[test]
 fn identical_document_replacement_cancels_a_pending_composition_in_both_engines() {
     let _guard = word_meter::register().unwrap();
     let live = editor_program().create("Editor").unwrap();
     let mut generated = Editor::new();
     let original = "北🙂e\u{301} العربية";
-    live.set("draft", Value::String(original.into())).unwrap();
-    generated.set_draft(original.into());
+    let formatted = StyledText::from_plain_text(original);
+    live.set("formatted", Value::StyledText(formatted.clone()))
+        .unwrap();
+    generated.set_formatted(formatted);
     let mut a = UiDriver::headless(generated, Size::new(920., 600.));
     let mut b = UiDriver::headless(live, Size::new(920., 600.));
     a.update(|ui| ui.invoke_select_range(0, 0));
@@ -205,10 +255,7 @@ fn identical_document_replacement_cancels_a_pending_composition_in_both_engines(
     assert!(a.finish_composition(8, "中") && b.finish_composition(8, "中"));
     let actual = a.component().get_draft();
     assert_eq!(actual, format!("{original}中"));
-    assert_eq!(
-        b.component().get("draft").unwrap(),
-        Value::String(actual.into())
-    );
+    assert_eq!(b.component().get("draft").unwrap(), Value::String(actual));
 }
 
 #[test]
@@ -323,8 +370,10 @@ fn picker_uses_the_original_selection_and_ignores_stale_drafts_in_both_backends(
     let live = editor_program().create("Editor").unwrap();
     let mut generated = Editor::new();
     let text = "北风\nDraft";
-    live.set("draft", Value::String(text.into())).unwrap();
-    generated.set_draft(text.into());
+    let formatted = StyledText::from_plain_text(text);
+    live.set("formatted", Value::StyledText(formatted.clone()))
+        .unwrap();
+    generated.set_formatted(formatted);
     let calls = Rc::new(RefCell::new(Vec::new()));
     let record = calls.clone();
     generated.on_command(move |command, anchor, caret| {
@@ -354,8 +403,14 @@ fn picker_uses_the_original_selection_and_ignores_stale_drafts_in_both_backends(
         a.click("pick-ink");
         b.click("pick-ink");
         if stale {
-            a.update(|app| app.set_draft("new".into()));
-            b.update(|app| app.set("draft", Value::String("new".into())).unwrap());
+            a.update(|app| app.set_formatted(StyledText::from_plain_text("new")));
+            b.update(|app| {
+                app.set(
+                    "formatted",
+                    Value::StyledText(StyledText::from_plain_text("new")),
+                )
+                .unwrap()
+            });
         }
         assert!(a.component().get_picking_ink(), "AOT stale={stale}");
         assert_eq!(b.component().get("picking-ink").unwrap(), Value::Bool(true));
@@ -636,6 +691,38 @@ fn rich_table_note_toolbar_operates_in_chinese_and_english_with_a_shared_history
             b.component().get("note").unwrap(),
             Value::StyledText(blank.clone())
         );
+        for (action, depth) in [
+            ("table-insert", 2),
+            ("show-cells", 2),
+            ("cell-align", 2),
+            ("undo", 2),
+            ("cells-back", 2),
+            ("undo", 1),
+        ] {
+            a.click(action);
+            b.click(action);
+            let note = a.component().get_note();
+            assert_eq!(a.component().get_grid_depth(), depth, "{action}");
+            assert_eq!(b.component().get("grid-depth").unwrap(), Value::Int(depth));
+            assert_eq!(
+                b.component().get("note").unwrap(),
+                Value::StyledText(note.clone())
+            );
+            if action == "cell-align" {
+                let cell = note.tables().nth(1).unwrap()[0].style.cell.unwrap();
+                assert_eq!(cell.format.vertical, xrack::TextVerticalAlignment::Center);
+                assert_eq!(
+                    note.tables().next().unwrap()[0]
+                        .style
+                        .cell
+                        .unwrap()
+                        .format
+                        .vertical,
+                    xrack::TextVerticalAlignment::Top
+                );
+            }
+        }
+        assert_eq!(a.component().get_note(), blank);
         for (action, count) in [
             ("table-header-tool", 4),
             ("table-add-row", 6),
@@ -721,6 +808,8 @@ fn rich_note_paragraph_font_and_cell_panels_share_focus_and_undo_in_both_locales
         );
         assert_eq!(click("undo"), original);
         click("advanced-type");
+        assert!(click("overline-tool").runs()[0].style.overline);
+        assert_eq!(click("undo"), original);
         assert_eq!(
             click("weight-tool").runs()[0]
                 .style

@@ -226,6 +226,7 @@ impl TextContext {
 pub struct TextContextImpl {
     fonts: SlotMap<DefaultKey, Font>,
     shaping_run_cache: textlayout::ShapingRunCache<fnv::FnvBuildHasher>,
+    advance_cache: Option<textlayout::AdvanceCache<fnv::FnvBuildHasher>>,
     shaped_words_cache: textlayout::ShapedWordsCache<fnv::FnvBuildHasher>,
     swash_scale_context: Rc<RefCell<swash::scale::ScaleContext>>,
 }
@@ -249,6 +250,7 @@ impl Default for TextContextImpl {
 
         Self {
             fonts: SlotMap::default(),
+            advance_cache: None,
             shaping_run_cache: lru::LruCache::with_hasher(
                 std::num::NonZeroUsize::new(DEFAULT_LRU_CACHE_CAPACITY)
                     .expect("The shaping cache capacity is a positive constant."),
@@ -379,6 +381,7 @@ impl TextContextImpl {
 
     fn clear_caches(&mut self) {
         self.shaping_run_cache.clear();
+        self.advance_cache = None;
         self.shaped_words_cache.clear();
     }
 

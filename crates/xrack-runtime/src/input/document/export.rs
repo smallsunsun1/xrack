@@ -3,26 +3,66 @@
 use super::{StyledText, TextStyle};
 use std::{fmt::Write, ops::Range};
 
+#[derive(Clone, Copy, Default)]
+struct HtmlImages<'a> {
+    png: &'a [(usize, String)],
+    missing_alt: &'static str,
+}
+
 impl StyledText {
     /// Export the visible text, inline marks, RGB colors and portable links.
     /// File paths and application actions remain ordinary, inert labels.
     pub fn to_html(&self) -> String {
-        self.serialize_html(0..self.text().len())
+        self.serialize_html(0..self.text().len(), HtmlImages::default())
     }
 
     /// Both endpoints must be committed UTF-8 grapheme boundaries.
     pub fn html_fragment(&self, range: Range<usize>) -> Option<String> {
+        self.checked_fragment(range, HtmlImages::default())
+    }
+
+    /// A host may supply base64 PNG data for selected inline images.
+    /// Keys are absolute byte offsets. No URI from source markup survives.
+    #[doc(hidden)]
+    pub fn html_fragment_with_png(
+        &self,
+        range: Range<usize>,
+        images: &[(usize, String)],
+    ) -> Option<String> {
+        self.checked_fragment(
+            range,
+            HtmlImages {
+                png: images,
+                missing_alt: crate::INLINE_OBJECT,
+            },
+        )
+    }
+
+    fn checked_fragment(&self, range: Range<usize>, pictures: HtmlImages<'_>) -> Option<String> {
         self.text().get(range.clone())?;
+        let images = pictures.png;
+        if images.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+            || images.iter().any(|(at, data)| {
+                !range.contains(at)
+                    || self.inline_image_at(*at).is_none()
+                    || data.is_empty()
+                    || !data
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='))
+            })
+        {
+            return None;
+        }
         if [range.start, range.end]
             .iter()
             .any(|&i| crate::floor_grapheme_boundary(self.text(), i) != i)
         {
             return None;
         }
-        Some(self.serialize_html(range))
+        Some(self.serialize_html(range, pictures))
     }
 
-    fn serialize_html(&self, range: Range<usize>) -> String {
+    fn serialize_html(&self, range: Range<usize>, images: HtmlImages<'_>) -> String {
         if range.is_empty() && self.paragraphs().is_empty() {
             return String::new();
         }
@@ -39,194 +79,278 @@ impl StyledText {
             });
         if blocks {
             let mut out = String::new();
-            let mut lists = HtmlLists::default();
-            let mut after_table = false;
-            let mut current_row = 0;
-            let mut quotes = 0;
-            for line in super::paragraph_ranges(&self.text()[range.clone()]) {
-                let line = range.start + line.start..range.start + line.end;
-                let style = self.paragraph_style_at(line.start);
-                let complete = |at| {
-                    self.table_range_at(at)
-                        .is_some_and(|grid| range.start <= grid.start && range.end >= grid.end)
-                };
-                // A full table supplies the empty leading and trailing
-                // insertion points. Emit explicit paragraphs only for
-                // authored text or extra blank lines at those edges.
-                if line.is_empty()
-                    && style == crate::ParagraphStyle::default()
-                    && (after_table && line.end == range.end
-                        || line.start == range.start && complete(line.end.saturating_add(1)))
-                {
-                    continue;
-                }
-                after_table = false;
-                if quotes != style.quote_depth {
-                    lists.close(&mut out, 0);
-                    for _ in style.quote_depth..quotes {
-                        out.push_str("</blockquote>");
-                    }
-                    for _ in quotes..style.quote_depth {
-                        out.push_str("<blockquote>");
-                    }
-                    quotes = style.quote_depth;
-                }
-                if style.rule && line.is_empty() {
-                    lists.close(&mut out, 0);
-                    out.push_str("<hr>");
-                    continue;
-                }
-                let cell = style.cell.filter(|_| complete(line.start));
-                let tag = if let Some(cell) = cell {
-                    lists.close(&mut out, 0);
-                    if cell.index() == 0 {
-                        write_table(&mut out, cell.table);
-                        current_row = 0;
-                        out.push_str("<tr>");
-                    }
-                    for _ in current_row..cell.row {
-                        out.push_str("</tr><tr>");
-                    }
-                    current_row = cell.row;
-                    if cell.header { "th" } else { "td" }
-                } else if let Some(item) = style.list {
-                    lists.item(&mut out, item, self.list_marker_at(line.start));
-                    "li"
-                } else {
-                    lists.close(&mut out, 0);
-                    match style.heading.map(|level| level.number()) {
-                        Some(1) => "h1",
-                        Some(2) => "h2",
-                        Some(3) => "h3",
-                        Some(4) => "h4",
-                        Some(5) => "h5",
-                        Some(6) => "h6",
-                        _ => "p",
-                    }
-                };
-                let _ = write!(out, "<{tag}");
-                if let Some(meta) = cell {
-                    if meta.column_span > 1 {
-                        let _ = write!(out, " colspan=\"{}\"", meta.column_span);
-                    }
-                    if meta.row_span > 1 {
-                        let _ = write!(out, " rowspan=\"{}\"", meta.row_span);
-                    }
-                }
-                if let Some(direction) = style.direction {
-                    out.push_str(match direction {
-                        crate::LayoutDirection::LeftToRight => " dir=\"ltr\"",
-                        crate::LayoutDirection::RightToLeft => " dir=\"rtl\"",
-                    });
-                }
-                if let Some(crate::ListItem {
-                    kind: crate::ListKind::Task { checked },
-                    ..
-                }) = style.list
-                {
-                    out.push_str(if checked {
-                        " class=\"checked\""
-                    } else {
-                        " class=\"unchecked\""
-                    });
-                }
-                out.push_str(" style=\"margin:0;white-space:pre-wrap");
-                if let Some(meta) = cell {
-                    let f = meta.format;
-                    table_width(&mut out, f.width);
-                    border_style(&mut out, f.border, f.border_color);
-                    if let Some([t, r, b, l]) = f.padding {
-                        let _ = write!(
-                            out,
-                            ";padding:{}px {}px {}px {}px",
-                            t.pixels(),
-                            r.pixels(),
-                            b.pixels(),
-                            l.pixels()
-                        );
-                    }
-                }
-                for (side, space) in [
-                    ("top", style.space_before),
-                    ("bottom", style.space_after),
-                    ("left", style.margin_left),
-                    ("right", style.margin_right),
-                ] {
-                    if space.pixels() > 0. {
-                        let _ = write!(out, ";margin-{side}:{}px", space.pixels());
-                    }
-                }
-                if style.first_line_indent.pixels() != 0. {
-                    let _ = write!(out, ";text-indent:{}px", style.first_line_indent.pixels());
-                }
-                match style.line_height {
-                    crate::ParagraphLineHeight::Natural => {}
-                    crate::ParagraphLineHeight::Fixed(height) => {
-                        let _ = write!(out, ";line-height:{}px", height.pixels());
-                    }
-                    crate::ParagraphLineHeight::Multiple(scale) => {
-                        let _ = write!(out, ";line-height:{}%", f64::from(scale.units()) / 10.);
-                    }
-                }
-                if let Some(background) = style.background {
-                    out.push_str(";background-color:");
-                    css_color(&mut out, background);
-                }
-                if let Some(alignment) = style.alignment {
-                    use crate::TextHorizontalAlignment::*;
-                    let name = match alignment {
-                        Left => "left",
-                        Center => "center",
-                        Right => "right",
-                        Start => "start",
-                        End => "end",
-                        Justify => "justify",
-                    };
-                    if matches!(alignment, Start | End) {
-                        let _ = write!(out, ";text-align:{name}");
-                    } else {
-                        let _ = write!(out, "\" align=\"{name}");
-                    }
-                }
-                out.push_str("\">");
-                if cell.is_some() && self.text()[line.clone()].contains('\u{2029}') {
-                    let mut start = line.start;
-                    for part in self.text()[line].split('\u{2029}') {
-                        out.push_str("<p>");
-                        self.write_inline(start..start + part.len(), &mut out);
-                        out.push_str("</p>");
-                        start += part.len() + '\u{2029}'.len_utf8();
-                    }
-                } else {
-                    self.write_inline(line, &mut out);
-                }
-                if style.list.is_none() {
-                    let _ = write!(out, "</{tag}>");
-                }
-                if let Some(cell) = cell
-                    && cell.index() + 1 == cell.count()
-                {
-                    out.push_str("</tr>");
-                    for _ in cell.row + 1..cell.rows {
-                        out.push_str("<tr></tr>");
-                    }
-                    out.push_str("</table>");
-                    after_table = true;
-                }
-            }
-            lists.close(&mut out, 0);
-            for _ in 0..quotes {
-                out.push_str("</blockquote>");
-            }
+            self.write_blocks(range, 0, &mut out, images);
             return out;
         }
         let mut out = String::from("<span style=\"white-space:pre-wrap\">");
-        self.write_inline(range, &mut out);
+        self.write_inline(range, &mut out, images);
         out.push_str("</span>");
         out
     }
 
-    fn write_inline(&self, range: Range<usize>, out: &mut String) {
+    fn write_blocks(
+        &self,
+        range: Range<usize>,
+        depth: u8,
+        out: &mut String,
+        images: HtmlImages<'_>,
+    ) {
+        let mut lists = HtmlLists::default();
+        let mut after_table = false;
+        let mut through = None;
+        let mut quotes = 0;
+        for line in super::paragraph_ranges(&self.text()[range.clone()]) {
+            let line = range.start + line.start..range.start + line.end;
+            if through.is_some_and(|end| line.start <= end) {
+                continue;
+            }
+            let style = self.paragraph_style_at(line.start);
+            let complete = |at| {
+                self.table_range_at(at)
+                    .is_some_and(|grid| range.start <= grid.start && range.end >= grid.end)
+            };
+            // A full table supplies the empty leading and trailing
+            // insertion points. Emit explicit paragraphs only for
+            // authored text or extra blank lines at those edges.
+            if depth == 0
+                && line.is_empty()
+                && style == crate::ParagraphStyle::default()
+                && line.start == range.start
+                && complete(line.end.saturating_add(1))
+            {
+                continue;
+            }
+            if style.cell.is_some_and(|c| c.depth >= depth)
+                && complete(line.start)
+                && let Some(cells) = self.table_at(line.start)
+                && let Some(anchor) = cells.last()
+            {
+                lists.close(out, 0);
+                for _ in 0..quotes {
+                    out.push_str("</blockquote>");
+                }
+                quotes = 0;
+                self.write_table_group(cells, out, images);
+                through = Some(anchor.end);
+                after_table = true;
+                continue;
+            }
+            if std::mem::take(&mut after_table)
+                && (crate::ParagraphStyle {
+                    cell: style.cell,
+                    ..Default::default()
+                }) == style
+            {
+                if !line.is_empty() {
+                    out.push_str("<span style=\"white-space:pre-wrap\">");
+                    self.write_inline(line, out, images);
+                    out.push_str("</span>");
+                }
+                continue;
+            }
+            if quotes != style.quote_depth {
+                lists.close(out, 0);
+                for _ in style.quote_depth..quotes {
+                    out.push_str("</blockquote>");
+                }
+                for depth in quotes..style.quote_depth {
+                    out.push_str(if depth == 0 {
+                        "<blockquote style=\"margin-top:0px;margin-bottom:0px\">"
+                    } else {
+                        "<blockquote style=\"margin-top:0px;margin-bottom:0px;margin-right:0px\">"
+                    });
+                }
+                quotes = style.quote_depth;
+            }
+            if style.rule && line.is_empty() {
+                lists.close(out, 0);
+                match style.rule_width {
+                    crate::TableWidth::Auto => out.push_str("<hr>"),
+                    crate::TableWidth::Pixels(n) => {
+                        let _ = write!(out, "<hr width=\"{n}\">");
+                    }
+                    crate::TableWidth::Percent(n) => {
+                        let _ = write!(out, "<hr width=\"{}%\">", f64::from(n) / 100.);
+                    }
+                }
+                continue;
+            }
+            let tag = if let Some(item) = style.list {
+                lists.item(out, item, style.list_style, self.list_marker_at(line.start));
+                "li"
+            } else {
+                lists.close(out, 0);
+                match style.heading.map(|level| level.number()) {
+                    Some(1) => "h1",
+                    Some(2) => "h2",
+                    Some(3) => "h3",
+                    Some(4) => "h4",
+                    Some(5) => "h5",
+                    Some(6) => "h6",
+                    _ => "p",
+                }
+            };
+            Self::open_tag(out, tag, style, None, line.is_empty());
+            self.write_inline(line, out, images);
+            if style.list.is_none() {
+                let _ = write!(out, "</{tag}>");
+            }
+        }
+        lists.close(out, 0);
+        for _ in 0..quotes {
+            out.push_str("</blockquote>");
+        }
+    }
+
+    fn write_table_group(
+        &self,
+        cells: &[crate::StyledParagraph],
+        out: &mut String,
+        images: HtmlImages<'_>,
+    ) {
+        let mut current = 0;
+        for p in cells {
+            let Some(cell) = p.style.cell else { return };
+            if cell.index() == 0 {
+                write_table(out, cell.table);
+                out.push_str("<tr>");
+            }
+            for _ in current..cell.row {
+                out.push_str("</tr><tr>");
+            }
+            current = cell.row;
+            let tag = if cell.header { "th" } else { "td" };
+            let style = crate::ParagraphStyle {
+                background: cell.format.background,
+                ..Default::default()
+            };
+            Self::open_tag(out, tag, style, Some(cell), false);
+            self.write_blocks(p.start..p.end, cell.depth + 1, out, images);
+            let _ = write!(out, "</{tag}>");
+            if cell.index() + 1 == cell.count() {
+                out.push_str("</tr>");
+                for _ in cell.row + 1..cell.rows {
+                    out.push_str("<tr></tr>");
+                }
+                out.push_str("</table>");
+            }
+        }
+    }
+
+    fn open_tag(
+        out: &mut String,
+        tag: &str,
+        style: crate::ParagraphStyle,
+        cell: Option<crate::TableCell>,
+        empty: bool,
+    ) {
+        let _ = write!(out, "<{tag}");
+        if let Some(meta) = cell {
+            table_width(out, meta.format.width);
+            if meta.column_span > 1 {
+                let _ = write!(out, " colspan=\"{}\"", meta.column_span);
+            }
+            if meta.row_span > 1 {
+                let _ = write!(out, " rowspan=\"{}\"", meta.row_span);
+            }
+        }
+        if let Some(direction) = style.direction {
+            out.push_str(match direction {
+                crate::LayoutDirection::LeftToRight => " dir=\"ltr\"",
+                crate::LayoutDirection::RightToLeft => " dir=\"rtl\"",
+            });
+        }
+        if let Some(crate::ListItem {
+            kind: crate::ListKind::Task { checked },
+            ..
+        }) = style.list
+        {
+            out.push_str(if checked {
+                " class=\"checked\""
+            } else {
+                " class=\"unchecked\""
+            });
+        }
+        out.push_str(" style=\"margin:0;white-space:pre");
+        if !style.no_wrap {
+            out.push_str("-wrap");
+        }
+        page_policy(out, style.page_breaks);
+        if empty {
+            out.push_str(";-qt-paragraph-type:empty");
+        }
+        if let Some(meta) = cell {
+            let f = meta.format;
+            if f.vertical != crate::TextVerticalAlignment::Top {
+                let _ = write!(out, ";vertical-align:{}", vertical(f.vertical));
+            }
+            if f.borders.iter().all(|edge| *edge == f.borders[0]) {
+                border_style(out, "", f.borders[0]);
+            } else {
+                for (key, edge) in ["-top", "-right", "-bottom", "-left"]
+                    .into_iter()
+                    .zip(f.borders)
+                {
+                    border_style(out, key, edge);
+                }
+            }
+            if let Some([t, r, b, l]) = f.padding {
+                let _ = write!(
+                    out,
+                    ";padding:{}px {}px {}px {}px",
+                    t.pixels(),
+                    r.pixels(),
+                    b.pixels(),
+                    l.pixels()
+                );
+            }
+        }
+        for (side, space) in [
+            ("top", style.space_before),
+            ("bottom", style.space_after),
+            ("left", style.margin_left),
+            ("right", style.margin_right),
+        ] {
+            if space.pixels() > 0. {
+                let _ = write!(out, ";margin-{side}:{}px", space.pixels());
+            }
+        }
+        if style.first_line_indent.pixels() != 0. {
+            let _ = write!(out, ";text-indent:{}px", style.first_line_indent.pixels());
+        }
+        match style.line_height {
+            crate::ParagraphLineHeight::Natural => {}
+            crate::ParagraphLineHeight::Fixed(height) => {
+                let _ = write!(out, ";line-height:{}px", height.pixels());
+            }
+            crate::ParagraphLineHeight::Multiple(scale) => {
+                let _ = write!(out, ";line-height:{}%", f64::from(scale.units()) / 10.);
+            }
+        }
+        if let Some(background) = style.background {
+            out.push_str(";background-color:");
+            css_color(out, background);
+        }
+        if let Some(alignment) = style.alignment {
+            use crate::TextHorizontalAlignment::*;
+            let name = match alignment {
+                Left => "left",
+                Center => "center",
+                Right => "right",
+                Start => "start",
+                End => "end",
+                Justify => "justify",
+            };
+            if matches!(alignment, Start | End) {
+                let _ = write!(out, ";text-align:{name}");
+            } else {
+                let _ = write!(out, "\" align=\"{name}");
+            }
+        }
+        out.push_str("\">");
+    }
+
+    fn write_inline(&self, range: Range<usize>, out: &mut String, images: HtmlImages<'_>) {
         let mut active = None;
         let mut anchor = false;
         for (part, style, link) in self.spans(range) {
@@ -241,14 +365,54 @@ impl StyledText {
                 if let Some(link) = link.filter(|l| portable_href(&l.href)) {
                     out.push_str("<a href=\"");
                     escape(out, &link.href);
-                    out.push_str("\">");
+                    // Marks are explicit per run. Do not let the reader add
+                    // an underline to every span of a mixed or plain link.
+                    out.push_str("\" style=\"text-decoration:none\">");
                     anchor = true;
                 }
             }
-            let text = self
-                .inline_image_at(part.start)
-                .map_or(&self.text()[part], |image| image.alt());
-            write_span(out, text, style);
+            write_span(out, style, |out| {
+                if let Some(image) = self.inline_image_at(part.start) {
+                    if let Ok(i) = images
+                        .png
+                        .binary_search_by_key(&part.start, |entry| entry.0)
+                    {
+                        let _ = write!(
+                            out,
+                            "<img src=\"data:image/png;base64,{}\"",
+                            images.png[i].1
+                        );
+                        let natural = crate::ImageAsset::from(image.source().clone()).size();
+                        if [image.width(), image.height()] != natural.map(|v| v as f32) {
+                            let _ = write!(
+                                out,
+                                " width=\"{}\" height=\"{}\"",
+                                image.width(),
+                                image.height()
+                            );
+                        }
+                        out.push_str(" alt=\"");
+                        escape(out, image.alt());
+                        if image.alignment().is_some() || image.float().is_some() {
+                            out.push_str("\" style=\"");
+                            if let Some(align) = image.alignment() {
+                                let _ = write!(out, "vertical-align:{}", vertical(align));
+                                if image.float().is_some() {
+                                    out.push(';');
+                                }
+                            }
+                            if let Some(side) = image.float() {
+                                let _ = write!(out, "float:{}", side.css());
+                            }
+                        }
+                        out.push_str("\" />");
+                    } else {
+                        escape(out, image.alt_or(images.missing_alt));
+                    }
+                } else {
+                    escape(out, &self.text()[part]);
+                }
+            });
         }
         if anchor {
             out.push_str("</a>");
@@ -259,23 +423,30 @@ impl StyledText {
 /// Keep the parent li open until its nested list is complete. A fragment
 /// cut from the middle of a list begins at its current displayed number.
 #[derive(Default)]
-struct HtmlLists(Vec<(u8, bool)>);
+struct HtmlLists(Vec<(u8, bool, crate::ListStyle)>);
 impl HtmlLists {
     fn close(&mut self, out: &mut String, depth: u8) {
-        while self.0.last().is_some_and(|(level, _)| *level > depth) {
-            if let Some((_, ordered)) = self.0.pop() {
+        while self.0.last().is_some_and(|(level, ..)| *level > depth) {
+            if let Some((_, ordered, _)) = self.0.pop() {
                 out.push_str(if ordered { "</li></ol>" } else { "</li></ul>" });
             }
         }
     }
 
-    fn item(&mut self, out: &mut String, item: crate::ListItem, marker: Option<crate::ListMarker>) {
+    fn item(
+        &mut self,
+        out: &mut String,
+        item: crate::ListItem,
+        style: crate::ListStyle,
+        marker: Option<crate::ListMarker>,
+    ) {
         let ordered = matches!(item.kind, crate::ListKind::Numbered { .. });
         self.close(out, item.depth);
-        if let Some(&(depth, previous)) = self.0.last()
+        if let Some(&(depth, previous, old)) = self.0.last()
             && depth == item.depth
         {
             if previous == ordered
+                && old == style
                 && !matches!(item.kind, crate::ListKind::Numbered { start: Some(_) })
             {
                 out.push_str("</li>");
@@ -283,13 +454,19 @@ impl HtmlLists {
             }
             self.close(out, depth.saturating_sub(1));
         }
-        if let Some(crate::ListMarker::Numbered(number)) = marker {
+        if ordered
+            && let Some(crate::ListMarker::Numbered(number) | crate::ListMarker::Styled(_, number)) =
+                marker
+        {
             let _ = write!(out, "<ol start=\"{number}\"");
         } else {
             out.push_str("<ul");
         }
+        if let Some(name) = style.html() {
+            let _ = write!(out, " type=\"{name}\"");
+        }
         let _ = write!(out, " style=\"margin:0;-qt-list-indent:{}\">", item.depth);
-        self.0.push((item.depth, ordered));
+        self.0.push((item.depth, ordered, style));
     }
 }
 
@@ -331,33 +508,66 @@ fn table_width(out: &mut String, width: crate::TableWidth) {
     match width {
         crate::TableWidth::Auto => {}
         crate::TableWidth::Pixels(px) => {
-            let _ = write!(out, ";width:{px}px");
+            let _ = write!(out, " width=\"{px}\"");
         }
         crate::TableWidth::Percent(v) => {
-            let _ = write!(out, ";width:{}%", f64::from(v) / 100.);
+            let _ = write!(out, " width=\"{}%\"", f64::from(v) / 100.);
         }
     }
 }
 
-fn border_style(out: &mut String, width: Option<crate::ParagraphSpace>, ink: Option<crate::Color>) {
-    if let Some(width) = width {
-        let _ = write!(out, ";border-width:{}px;border-style:solid", width.pixels());
+fn border_style(out: &mut String, side: &str, border: crate::TableBorder) {
+    if let Some(width) = border.width {
+        let _ = write!(out, ";border{side}-width:{}px", width.pixels());
     }
-    if let Some(ink) = ink {
-        out.push_str(";border-color:");
+    if let Some(style) = border.style {
+        let _ = write!(out, ";border{side}-style:{}", style.css());
+    }
+    if let Some(ink) = border.color {
+        let _ = write!(out, ";border{side}-color:");
         css_color(out, ink);
     }
 }
 
+fn vertical(v: crate::TextVerticalAlignment) -> &'static str {
+    match v {
+        crate::TextVerticalAlignment::Top => "top",
+        crate::TextVerticalAlignment::Center => "middle",
+        crate::TextVerticalAlignment::Bottom => "bottom",
+    }
+}
+
+fn page_policy(out: &mut String, policy: crate::PageBreaks) {
+    if policy.before {
+        out.push_str(";page-break-before:always");
+    }
+    if policy.after {
+        out.push_str(";page-break-after:always");
+    }
+}
+
 fn write_table(out: &mut String, table: crate::TableFormat) {
-    let mode = if table.spacing.pixels() > 0. {
-        "separate"
-    } else {
+    let mode = if table.collapsed {
         "collapse"
+    } else {
+        "separate"
     };
-    let _ = write!(out, "<table style=\"border-collapse:{mode}");
+    out.push_str("<table");
+    // Rich text consumers read table dimensions from the HTML attributes.
+    // The CSS alone is not sufficient, including for percentage widths.
     table_width(out, table.width);
-    border_style(out, table.border, table.border_color);
+    if table.spacing.pixels() > 0. || table.collapsed {
+        let _ = write!(out, " cellspacing=\"{}\"", table.spacing.pixels());
+    }
+    if let Some(pad) = table.padding {
+        let _ = write!(out, " cellpadding=\"{}\"", pad.pixels());
+    }
+    let _ = write!(out, " style=\"border-collapse:{mode}");
+    if let Some(side) = table.float {
+        let _ = write!(out, ";float:{}", side.css());
+    }
+    page_policy(out, table.page_breaks);
+    border_style(out, "", table.border);
     if table.spacing.pixels() > 0. {
         let _ = write!(out, ";border-spacing:{}px", table.spacing.pixels());
     }
@@ -375,7 +585,7 @@ fn css_color(out: &mut String, color: crate::Color) {
     }
 }
 
-fn write_span(out: &mut String, value: &str, style: TextStyle) {
+fn write_span(out: &mut String, style: TextStyle, content: impl FnOnce(&mut String)) {
     let marks = [
         (style.bold && style.font_weight.is_none(), "<b>", "</b>"),
         (style.italic, "<i>", "</i>"),
@@ -406,7 +616,10 @@ fn write_span(out: &mut String, value: &str, style: TextStyle) {
         || style.letter_spacing.is_some()
         || style.font_weight.is_some()
         || style.font_features.is_some()
-        || style.font_variations.is_some();
+        || style.font_variations.is_some()
+        || style.font_scale.is_some()
+        || style.overline
+        || style.transform != crate::TextTransform::None;
     if has_css {
         out.push_str("<span style=\"");
         if let Some(color) = style.color {
@@ -446,6 +659,32 @@ fn write_span(out: &mut String, value: &str, style: TextStyle) {
                 escape(out, &text);
             }
         };
+        if style.overline {
+            let mut lines = String::from("overline");
+            if style.underline {
+                lines.push_str(" underline");
+            }
+            if style.strikethrough {
+                lines.push_str(" line-through");
+            }
+            write_css("text-decoration", lines);
+        }
+        if style.transform != crate::TextTransform::None {
+            write_css("text-transform", style.transform.css().into());
+        }
+        if let Some(v) = style.font_scale {
+            // Preserve the relative size in consumers that understand named
+            // steps but ignore a percentage font size.
+            let size = match v.units() {
+                833 => "small".into(),
+                1000 => "medium".into(),
+                1200 => "large".into(),
+                1500 => "x-large".into(),
+                2000 => "xx-large".into(),
+                _ => format!("{}%", f64::from(v.units()) / 10.),
+            };
+            write_css("font-size", size);
+        }
         if let Some(v) = style.font_weight {
             write_css("font-weight", v.value().to_string());
         }
@@ -456,6 +695,20 @@ fn write_span(out: &mut String, value: &str, style: TextStyle) {
             write_css("word-spacing", format!("{}px", v.pixels()));
         }
         if let Some(settings) = style.font_features.as_ref() {
+            for (key, flag) in settings.settings() {
+                let enabled = *flag != 0;
+                match key {
+                    b"kern" => write_css(
+                        "font-kerning",
+                        if enabled { "normal" } else { "none" }.into(),
+                    ),
+                    b"smcp" => write_css(
+                        "font-variant",
+                        if enabled { "small-caps" } else { "normal" }.into(),
+                    ),
+                    _ => {}
+                }
+            }
             write_css("font-feature-settings", settings.to_string());
         }
         if let Some(axes) = style.font_variations.as_ref() {
@@ -463,7 +716,7 @@ fn write_span(out: &mut String, value: &str, style: TextStyle) {
         }
         out.push_str("\">");
     }
-    escape(out, value);
+    content(out);
     if has_css {
         out.push_str("</span>");
     }

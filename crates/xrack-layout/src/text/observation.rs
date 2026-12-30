@@ -65,53 +65,53 @@ impl EditorMeasure<'_> {
                     super::typography::spaced_advance(value, style, width)
                 };
                 let lists = crate::ListLayout::measure(styles, size, width);
-                return TextAreaLayout::shaped_document(
-                    styles,
-                    area,
-                    size * 1.4,
-                    node.text_wrap(),
-                    |range| {
-                        lists.gutter(range.start)
-                            + styles
+                return crate::EditorShapeCache::default()
+                    .layout(
+                        styles,
+                        area,
+                        size * 1.4,
+                        node.text_wrap(),
+                        &lists,
+                        |range| {
+                            styles
                                 .spans(range)
                                 .map(|(part, s, _)| {
                                     styles.inline_image_at(part.start).map_or_else(
                                         || measure(&self.value[part], &s),
-                                        |image| image.width(),
+                                        |image| image.advance(),
                                     )
                                 })
                                 .sum::<f32>()
-                    },
-                    |range| {
-                        let start = range.start;
-                        let value = &self.value[range.clone()];
-                        VisualTextLine::new(
-                            value,
-                            styles.spans(range).flat_map(|(part, s, _)| {
-                                self.value[part.clone()].grapheme_indices(true).map(
-                                    move |(i, g)| {
-                                        (
-                                            part.start - start + i,
-                                            styles.inline_image_at(part.start + i).map_or_else(
-                                                || measure(g, &s),
-                                                |image| image.width(),
-                                            ),
-                                        )
-                                    },
-                                )
-                            }),
-                        )
-                        .with_base_direction(value, styles.paragraph_style_at(start).direction)
-                    },
-                )
-                .with_lists(lists)
-                .with_run_metrics(styles, |style| font(style).estimated_line())
-                .aligned_paragraphs(
-                    self.value,
-                    Some(styles),
-                    TextAlignment::editor(node, self.direction),
-                    width,
-                );
+                        },
+                        |range| {
+                            let start = range.start;
+                            let value = &self.value[range.clone()];
+                            VisualTextLine::new(
+                                value,
+                                styles.spans(range).flat_map(|(part, s, _)| {
+                                    self.value[part.clone()].grapheme_indices(true).map(
+                                        move |(i, g)| {
+                                            (
+                                                part.start - start + i,
+                                                styles.inline_image_at(part.start + i).map_or_else(
+                                                    || measure(g, &s),
+                                                    |image| image.advance(),
+                                                ),
+                                            )
+                                        },
+                                    )
+                                }),
+                            )
+                            .with_base_direction(value, styles.paragraph_style_at(start).direction)
+                        },
+                        |style| font(style).estimated_line(),
+                    )
+                    .aligned_paragraphs(
+                        self.value,
+                        Some(styles),
+                        TextAlignment::editor(node, self.direction),
+                        width,
+                    );
             }
             return TextAreaLayout::shaped_ranges(
                 self.value,

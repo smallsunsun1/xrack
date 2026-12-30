@@ -440,6 +440,7 @@ builtin_item!(
     events {
         "link-activated"(String),
         "link-hovered"(String),
+        "styled-edited"(StyledText),
         "edited"(String),
         "editing-finished"(String, Bool),
     }
@@ -456,6 +457,7 @@ builtin_item!(
     events {
         "link-activated"(String),
         "link-hovered"(String),
+        "styled-edited"(StyledText),
         "edited"(String),
         "editing-finished"(String, Bool),
     }

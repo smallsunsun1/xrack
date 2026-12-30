@@ -2793,7 +2793,7 @@ operations!(StringFunction {
 
     InlineImage => "inline-image", TextWithAlternatives => "text-with-alternatives",
     Table => "table",
-    ToHtml => "to-html",
+    ToHtml => "to-html", ToMarkdown => "to-markdown",
     IsInt => "is-int", IsFloat => "is-float", ToInt => "to-int", ToFloat => "to-float",
 });
 
@@ -2830,7 +2830,8 @@ impl StringFunction {
             | Self::Join
             | Self::PlainText
             | Self::TextWithAlternatives
-            | Self::ToHtml => Type::String,
+            | Self::ToHtml
+            | Self::ToMarkdown => Type::String,
             Self::Split => Type::StringList,
             Self::CharacterCount | Self::ToInt => Type::Int,
             Self::ToFloat => Type::Float,
@@ -8597,6 +8598,15 @@ const STANDARD_FUNCTIONS: &[Function] = &[
         &[TEXT],
         "styled-text",
         "Formats a supported HTML fragment. Invalid or unsupported markup is displayed literally. No scripts or external resources are loaded.",
+    ),
+    string(
+        StringFunction::ToMarkdown,
+        &[Parameter::with_type(
+            "value: styled-text",
+            &Type::StyledText,
+        )],
+        "string",
+        "Exports Markdown with styled HTML blocks for rich formatting. Images contribute their descriptions.",
     ),
     string(
         StringFunction::ToHtml,

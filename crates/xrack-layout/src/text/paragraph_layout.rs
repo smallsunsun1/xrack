@@ -70,18 +70,23 @@ pub struct ParagraphBand {
 impl ParagraphBand {
     pub(super) fn for_line(document: &StyledText, offset: usize, bounds: Rect) -> Option<Self> {
         let p = document.paragraph_style_at(offset);
-        if p.cell.is_some() || (p.background.is_none() && p.quote_depth == 0 && !p.rule) {
+        if p.background.is_none() && p.quote_depth == 0 && !p.rule {
             return None;
         }
         let rtl = p.quote_depth > 0
             && document.paragraph_direction_at(offset, LayoutDirection::LeftToRight)
                 == LayoutDirection::RightToLeft;
         let width = (bounds.width - p.margin_left.pixels() - p.margin_right.pixels()).max(0.);
+        let rule = if p.rule {
+            p.rule_width.preferred(width).unwrap_or(width).min(width)
+        } else {
+            width
+        };
         Some(Self {
             bounds: Rect::new(
-                bounds.x + p.margin_left.pixels(),
+                bounds.x + p.margin_left.pixels() + (width - rule) * 0.5,
                 bounds.y,
-                width,
+                rule,
                 bounds.height,
             ),
             background: p.background,

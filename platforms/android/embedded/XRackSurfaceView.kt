@@ -1328,8 +1328,8 @@ class XRackSurfaceView @JvmOverloads constructor(
     private fun syncClipboard(token: Long) {
         if (!surfaceAttached || token != handle || !hasWindowFocus()) return
         val request = nativeTakeClipboard(token) ?: return
-        val text = textEditing.clipboard(request)
-        nativeFinishClipboard(token, request.id, text != null, text.orEmpty())
+        val content = textEditing.clipboard(request)
+        nativeFinishClipboard(token, request.id, content != null, content?.text.orEmpty(), content?.html)
     }
 
     private fun scheduleFrame(delay: Long = 0, force: Boolean = true) {
@@ -1412,7 +1412,7 @@ class XRackSurfaceView @JvmOverloads constructor(
     private external fun nativeTextMenuAction(handle: Long, session: Long, command: Int): Boolean
     private external fun nativeDismissTextMenu(handle: Long, session: Long)
     private external fun nativeTakeClipboard(handle: Long): XRackClipboardRequest?
-    private external fun nativeFinishClipboard(handle: Long, id: Long, success: Boolean, text: String)
+    private external fun nativeFinishClipboard(handle: Long, id: Long, success: Boolean, text: String, html: String?)
     private external fun nativeBackMode(handle: Long): Int
     private external fun nativeBackGesture(handle: Long, phase: Int, progress: Float)
     private external fun nativeHandleBack(handle: Long): Boolean

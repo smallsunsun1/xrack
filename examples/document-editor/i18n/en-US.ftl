@@ -49,6 +49,7 @@ status = { $state ->
     [editing] Editing
     [opened] Opened
     [saved] Saved
+    [exported] Exported a copy
     [undo] Undo
     [redo] Redo
     [not-found] No matches
@@ -179,3 +180,7 @@ pad-edge = Grid lines
 pad-span = { $rows } × { $cols } span
 pad-try-axis = The weight axis changes only when the selected face supplies it.
 pad-flow-hint = Enter starts a new line in this cell. Tab moves to the next cell.
+pad-overline = Overline
+pad-cell-top = Top
+pad-cell-middle = Middle
+pad-cell-bottom = Bottom

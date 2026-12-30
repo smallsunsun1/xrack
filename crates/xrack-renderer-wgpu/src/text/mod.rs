@@ -12,6 +12,7 @@ pub(crate) mod label_glyphs;
 pub(crate) mod retained_text;
 pub(crate) mod styled_ink;
 pub(crate) mod styled_text;
+mod table_borders;
 use fontdb::{Database, Family, Query, Style, Weight};
 use std::{
     cell::{Cell, OnceCell, RefCell},
@@ -2072,6 +2073,8 @@ impl FontContext {
 }
 
 struct EditLayout {
+    shapes: xrack_layout::EditorShapeCache,
+    family: String,
     styles: Option<xrack_runtime::StyledText>,
     text: String,
     size: f32,
@@ -3004,7 +3007,7 @@ impl TextSystem {
             self.system_bold_text || style.bold,
         );
         paint.set_text_baseline(Baseline::Alphabetic);
-        if let Some(features) = &style.font_features {
+        if let Some(features) = style.shaping_features() {
             paint.set_font_features(features.settings());
         }
         if let Some(axes) = &style.font_variations {
@@ -3021,7 +3024,7 @@ impl TextSystem {
         paint.set_text_decoration(TextDecoration {
             underline: style.underline,
             strikethrough: style.strikethrough,
-            ..Default::default()
+            overline: style.overline,
         });
         CellPaint { paint, fonts }
     }
@@ -3101,6 +3104,31 @@ impl TextSystem {
                 .measure_text(0.0, 0.0, text, paint)
                 .map_or(0.0, |metrics| metrics.width())
         }
+    }
+
+    pub(crate) fn shape_display_text(
+        &self,
+        text: &str,
+        paint: &Paint,
+        transform: xrack_runtime::TextTransform,
+    ) -> VisualTextLine {
+        if transform == xrack_runtime::TextTransform::None {
+            return self.shape_visual_line(text, paint, false);
+        }
+        let (display, offsets) = transform.shape_text(text);
+        let metrics = self
+            .context()
+            .measure_text(0., 0., &display, paint)
+            .unwrap_or_default();
+        VisualTextLine::new(
+            text,
+            metrics.glyphs.into_iter().map(|g| {
+                (
+                    offsets.get(g.byte_index).copied().unwrap_or(g.byte_index),
+                    g.advance_x,
+                )
+            }),
+        )
     }
 
     pub(crate) fn shape_visual_line(
@@ -3188,7 +3216,9 @@ impl TextSystem {
         let size = self.font_size(node);
         let face = self.face(Some(node), TextStyle::default());
         let wrap = node.text_wrap();
+        let family = self.font_attributes(Some(node)).0;
         if let Some(last) = &*self.edit_layout.borrow()
+            && last.family == family
             && last.styles.as_ref() == styles
             && last.layout.area.width == area.width
             && last.size == size
@@ -3200,27 +3230,47 @@ impl TextSystem {
             return last.layout.clone().with_viewport(area);
         }
         let paint = self.paint_face(face, size, Color::white(), false);
+        let mut shapes = self
+            .edit_layout
+            .borrow_mut()
+            .take()
+            .filter(|last| {
+                styles.is_some() && last.family == family && last.face == face && last.size == size
+            })
+            .map(|last| last.shapes)
+            .unwrap_or_default();
         let layout = if let Some(styles) = styles {
             let projected = self.styled_projection(node, styles);
             let styles = &projected;
             let lists = xrack_layout::ListLayout::measure(styles, size, |text| {
                 self.advance_node(node, text)
             });
-            let styled = editor::StyledEditor {
-                system: self,
-                node,
-                styles,
-            };
-            TextAreaLayout::shaped_document(
+            let styled = editor::StyledEditor::new(self, node, styles);
+            shapes.layout(
                 styles,
                 area,
                 size * 1.4,
                 wrap,
-                |range| lists.gutter(range.start) + styled.advance(range),
+                &lists,
+                |range| styled.advance(range),
                 |range| styled.shape(range),
+                {
+                    // Font ascents are properties of a style in this node.
+                    // Resolving the same face for every repeated run can
+                    // otherwise dominate a one-character edit in a large file.
+                    let mut metrics = std::collections::HashMap::<TextStyle, _>::new();
+                    move |style| {
+                        if let Some(value) = metrics.get(style) {
+                            return *value;
+                        }
+                        let value = self.inline_line(node, style);
+                        if metrics.len() < 64 {
+                            metrics.insert(style.clone(), value);
+                        }
+                        value
+                    }
+                },
             )
-            .with_lists(lists)
-            .with_run_metrics(styles, |style| self.inline_line(node, style))
         } else {
             TextAreaLayout::shaped(
                 text,
@@ -3240,6 +3290,8 @@ impl TextSystem {
             self.advance_painted(text, &paint)
         });
         self.edit_layout.replace(Some(EditLayout {
+            shapes,
+            family: family.to_owned(),
             styles: styles.cloned(),
             text: text.into(),
             size,

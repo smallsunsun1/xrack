@@ -152,7 +152,7 @@ impl StyledFragments {
     pub fn table_cells(&self) -> impl Iterator<Item = (crate::Rect, bool)> + '_ {
         self.grid.frames().map(|c| (c.bounds, c.header))
     }
-    pub fn table_frames(&self) -> impl Iterator<Item = crate::TableCellFrame> + '_ {
+    pub fn table_frames(&self) -> impl Iterator<Item = crate::TableCellFrame<'_>> + '_ {
         self.grid.frames()
     }
     #[doc(hidden)]

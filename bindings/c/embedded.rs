@@ -112,6 +112,8 @@ impl From<EmbeddedTextMenu> for TextMenu {
 pub struct ClipboardRequest {
     id: u64,
     text: *mut Handle<Value>,
+    html: *mut Handle<Value>,
+    wants_html: u8,
 }
 
 #[unsafe(no_mangle)]
@@ -624,18 +626,22 @@ pub unsafe extern "C" fn xrack_view_take_clipboard(
             if out.is_null() {
                 return Err("missing XRack clipboard output".into());
             }
-            let Some(request) = view.take_clipboard_request() else {
+            let Some((request, html)) = view.take_clipboard_request_with_html() else {
                 return Ok(0);
             };
-            let text = request
-                .text
-                .map_or(ptr::null_mut(), |text| Handle::new(Value::String(text)));
+            let wants_html =
+                u8::from(request.text.is_none() && view.wants_formatted_paste(request.id));
+            let own = |s| Handle::new(Value::String(s));
+            let text = request.text.map_or(ptr::null_mut(), own);
+            let html = html.map_or(ptr::null_mut(), own);
             unsafe {
                 write(
                     out,
                     ClipboardRequest {
                         id: request.id,
                         text,
+                        html,
+                        wants_html,
                     },
                 )?;
             }
@@ -650,12 +656,21 @@ pub unsafe extern "C" fn xrack_view_finish_clipboard(
     id: u64,
     success: u8,
     value: Bytes,
+    html: Bytes,
 ) -> i32 {
     ffi(-1, || {
         with_view(view, |view| {
-            Ok(i32::from(view.finish_clipboard(id, success != 0, unsafe {
-                text(value)
-            }?)))
+            let rich = if success != 0 && view.wants_formatted_paste(id) {
+                unsafe { text(html) }.ok().filter(|s| !s.is_empty())
+            } else {
+                None
+            };
+            Ok(i32::from(view.finish_clipboard_with_html(
+                id,
+                success != 0,
+                unsafe { text(value) }?,
+                rich,
+            )))
         })
     })
 }

@@ -166,6 +166,7 @@ impl<'a> Generator<'a> {
             kind,
             StringFunction::PlainText
                 | StringFunction::ToHtml
+                | StringFunction::ToMarkdown
                 | StringFunction::InlineImage
                 | StringFunction::Table
                 | StringFunction::TextWithAlternatives
@@ -192,6 +193,7 @@ impl<'a> Generator<'a> {
             }
             StringFunction::PlainText => quote!((#a).text().to_owned()),
             StringFunction::ToHtml => quote!((#a).to_html()),
+            StringFunction::ToMarkdown => quote!((#a).to_markdown()),
             StringFunction::Trim => quote!((#a).as_ref().trim().to_owned()),
             StringFunction::IsEmpty => quote!((#a).as_ref().is_empty()),
             StringFunction::Contains => {

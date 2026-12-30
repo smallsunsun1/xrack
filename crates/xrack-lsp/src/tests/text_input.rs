@@ -649,6 +649,7 @@ fn rich_text_marks_and_clipboard_are_scoped_to_rich_surfaces() {
             "selection-italic",
             "selection-underline",
             "selection-strikethrough",
+            "selection-overline",
             "selection-monospace",
             "selection-superscript",
             "selection-subscript",
@@ -682,6 +683,10 @@ fn rich_text_marks_and_clipboard_are_scoped_to_rich_surfaces() {
 fn text_view_live_markup_has_typed_signatures_and_diagnostics() {
     for (member, signature) in [
         ("to-html", "Strings.to-html(value: styled-text) -> string"),
+        (
+            "to-markdown",
+            "Strings.to-markdown(value: styled-text) -> string",
+        ),
         (
             "table",
             "Strings.table(rows: int, columns: int) -> styled-text",
@@ -818,6 +823,7 @@ fn formatted_commands_require_a_writable_styled_owner_and_typed_arguments() {
                 ("text", !enabled),
                 ("input-mask", false),
                 ("paste-with-formatting", enabled),
+                ("styled-edited", enabled),
             ] {
                 assert_eq!(
                     bindings.iter().any(|i| i["label"] == name),
@@ -832,6 +838,7 @@ fn formatted_commands_require_a_writable_styled_owner_and_typed_arguments() {
                 "toggle-italic",
                 "toggle-underline",
                 "toggle-strikethrough",
+                "toggle-overline",
                 "toggle-monospace",
                 "set-text-color",
                 "reset-text-color",
@@ -879,6 +886,7 @@ fn formatted_commands_require_a_writable_styled_owner_and_typed_arguments() {
                 "set-cell-padding",
                 "reset-cell-padding",
                 "set-cell-spacing",
+                "set-cell-vertical-alignment",
                 "set-table-border-width",
                 "set-table-border-color",
                 "reset-table-border-color",

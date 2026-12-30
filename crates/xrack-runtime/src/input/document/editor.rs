@@ -9,6 +9,7 @@ pub enum DocumentMark {
     Italic,
     Underline,
     Strikethrough,
+    Overline,
     Monospace,
 }
 
@@ -39,6 +40,7 @@ impl DocumentMark {
             Self::Italic => &mut style.italic,
             Self::Underline => &mut style.underline,
             Self::Strikethrough => &mut style.strikethrough,
+            Self::Overline => &mut style.overline,
             Self::Monospace => &mut style.monospace,
         }
     }
@@ -97,7 +99,7 @@ impl RichDocument {
         Self::plain_blocks(self.blocks())
     }
 
-    fn plain_blocks(blocks: &[DocumentBlock]) -> Result<String, DocumentError> {
+    pub(super) fn plain_blocks(blocks: &[DocumentBlock]) -> Result<String, DocumentError> {
         let mut text = String::new();
         for (i, block) in blocks.iter().enumerate() {
             if i != 0 {
@@ -126,13 +128,11 @@ impl RichDocument {
             let text = paragraph(block)?;
             let start = out.text.len();
             out.append(text, 0..text.text().len());
-            if let Some(p) = text.paragraphs().first() {
-                paragraphs.push(StyledParagraph {
-                    start,
-                    end: out.text.len(),
-                    style: p.style,
-                });
-            }
+            paragraphs.extend(text.paragraphs().iter().map(|p| StyledParagraph {
+                start: start + p.start,
+                end: start + p.end,
+                style: p.style,
+            }));
         }
         Ok(StyledText::from_parts(out.text, out.runs, out.links)?
             .with_paragraphs(paragraphs)?
@@ -411,7 +411,11 @@ impl RichDocument {
         &mut self,
         font_size: Option<InlineFontSize>,
     ) -> Result<(), DocumentError> {
-        self.format_selection(|style| TextStyle { font_size, ..style })
+        self.format_selection(|style| TextStyle {
+            font_size,
+            font_scale: None,
+            ..style
+        })
     }
 
     pub fn set_font_family(

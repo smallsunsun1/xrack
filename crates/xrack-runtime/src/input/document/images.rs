@@ -10,8 +10,10 @@ pub const INLINE_OBJECT: &str = "\u{fffc}";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InlineImage(Arc<Picture>);
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Picture {
+    float: Option<super::FloatSide>,
+    alignment: Option<crate::TextVerticalAlignment>,
     source: Image,
     alt: String,
     width: u32,
@@ -50,14 +52,56 @@ impl InlineImage {
             return Err(StyledTextError::InvalidImage);
         }
         Ok(Self(Arc::new(Picture {
+            float: None,
+            alignment: None,
             source,
             alt,
             width: (width * 64.).round() as u32,
             height: (height * 64.).round() as u32,
         })))
     }
+    /// Floating pictures still occupy a document position. Only their
+    /// visible bounds and the space available for surrounding lines change.
+    pub fn with_float(mut self, side: Option<super::FloatSide>) -> Self {
+        Arc::make_mut(&mut self.0).float = side;
+        self
+    }
+    pub fn float(&self) -> Option<super::FloatSide> {
+        self.0.float
+    }
+    pub fn advance(&self) -> f32 {
+        if self.float().is_some() {
+            0.
+        } else {
+            self.width()
+        }
+    }
+
+    /// By default the object rests on the text baseline.
+    pub fn with_alignment(mut self, alignment: Option<crate::TextVerticalAlignment>) -> Self {
+        Arc::make_mut(&mut self.0).alignment = alignment;
+        self
+    }
+    pub fn alignment(&self) -> Option<crate::TextVerticalAlignment> {
+        self.0.alignment
+    }
+    pub fn bottom(&self, baseline: f32, height: f32) -> f32 {
+        match self.alignment() {
+            Some(crate::TextVerticalAlignment::Top) => self.height(),
+            Some(crate::TextVerticalAlignment::Bottom) => height,
+            Some(crate::TextVerticalAlignment::Center) => (height + self.height()) * 0.5,
+            None => baseline,
+        }
+    }
     pub fn source(&self) -> &Image {
         &self.0.source
+    }
+    pub(super) fn alt_or<'a>(&'a self, missing: &'a str) -> &'a str {
+        if self.alt().is_empty() {
+            missing
+        } else {
+            self.alt()
+        }
     }
     pub fn width(&self) -> f32 {
         self.0.width as f32 / 64.
@@ -138,6 +182,16 @@ impl StyledText {
     /// Text for external consumers, distinct from the offset-preserving
     /// editing string. A literal U+FFFC without an image is ordinary text.
     pub fn text_with_alternatives(&self, range: Range<usize>) -> Option<Cow<'_, str>> {
+        self.replace_image_text(range, "")
+    }
+
+    /// The plain part of a clipboard pair needs evidence of each picture.
+    /// An unlabelled object keeps its U+FFFC, even when selected alone.
+    pub fn clipboard_text(&self, range: Range<usize>) -> Option<Cow<'_, str>> {
+        self.replace_image_text(range, INLINE_OBJECT)
+    }
+
+    fn replace_image_text(&self, range: Range<usize>, missing: &str) -> Option<Cow<'_, str>> {
         let plain = self.text().get(range.clone())?;
         let images = self.images_in(range.clone());
         if images.is_empty() {
@@ -147,7 +201,7 @@ impl StyledText {
         let mut from = range.start;
         for item in images {
             result.push_str(&self.text()[from..item.start]);
-            result.push_str(item.image.alt());
+            result.push_str(item.image.alt_or(missing));
             from = item.end();
         }
         result.push_str(&self.text()[from..range.end]);

@@ -81,8 +81,57 @@ impl ShapingId {
 
 pub(super) type ShapedWordsCache<H> = LruCache<ShapingId, Result<ShapedWord, ErrorKind>, H>;
 pub(super) type ShapingRunCache<H> = LruCache<ShapingId, TextMetrics, H>;
+pub(super) type AdvanceCache<H> = LruCache<ShapingId, f32, H>;
 
 impl super::TextContext {
+    /// Probe the same unwrapped glyphs as measure_text. Line breaking needs
+    /// widths and caret geometry needs advances, but neither needs the ink
+    /// rectangles, vertical font metrics or positioned glyph copies.
+    /// If requested, append (source byte, advance) in drawing order.
+    #[doc(hidden)]
+    pub fn horizontal_advance(
+        &self,
+        text: &str,
+        paint: &Paint,
+        glyphs: Option<&mut Vec<(usize, f32)>>,
+    ) -> f32 {
+        if text.is_empty() {
+            return 0.;
+        }
+        let mut context = self.0.borrow_mut();
+        let id = ShapingId::new(&paint.text, text, None, None);
+        if let Some(measured) = context.shaping_run_cache.get(&id) {
+            if let Some(out) = glyphs {
+                out.extend(measured.glyphs.iter().map(|g| (g.byte_index, g.advance_x)));
+            }
+            return measured.width;
+        }
+        if glyphs.is_none()
+            && let Some(width) = context
+                .advance_cache
+                .as_mut()
+                .and_then(|cache| cache.get(&id))
+        {
+            return *width;
+        }
+        let width = shape_run(
+            &mut context,
+            &paint.text,
+            text,
+            None,
+            RunOutput::Horizontal(glyphs),
+        )
+        .width;
+        // A resize probes many prefixes that will never be painted.
+        // Keep their scalar widths separately from complete shaping runs.
+        let capacity = context.shaping_run_cache.cap();
+        context
+            .advance_cache
+            .get_or_insert_with(|| LruCache::with_hasher(capacity, fnv::FnvBuildHasher::default()))
+            .put(id, width);
+        width
+    }
+
     /// Returns information on how the provided text will be drawn with the specified paint.
     pub fn measure_text<S: AsRef<str>>(
         &self,
@@ -135,6 +184,9 @@ impl super::TextContext {
 impl super::TextContextImpl {
     pub fn resize_shaping_run_cache(&mut self, capacity: std::num::NonZeroUsize) {
         self.shaping_run_cache.resize(capacity);
+        if let Some(widths) = self.advance_cache.as_mut() {
+            widths.resize(capacity);
+        }
     }
 
     pub fn resize_shaped_words_cache(&mut self, capacity: std::num::NonZeroUsize) {
@@ -261,7 +313,7 @@ pub fn shape(
 ) -> Result<TextMetrics, ErrorKind> {
     let id = ShapingId::new(text_settings, text, max_width, None);
     if !context.shaping_run_cache.contains(&id) {
-        let metrics = shape_run(context, text_settings, text, max_width);
+        let metrics = shape_run(context, text_settings, text, max_width, RunOutput::Full);
         context.shaping_run_cache.put(id, metrics);
     }
 
@@ -274,11 +326,32 @@ pub fn shape(
     Err(ErrorKind::UnknownError)
 }
 
+enum RunOutput<'a> {
+    Full,
+    Horizontal(Option<&'a mut Vec<(usize, f32)>>),
+}
+
+impl RunOutput<'_> {
+    fn append(&mut self, result: &mut TextMetrics, glyphs: &[ShapedGlyph], base: usize) {
+        match self {
+            Self::Full => result.glyphs.extend(glyphs.iter().map(|g| ShapedGlyph {
+                byte_index: g.byte_index + base,
+                ..*g
+            })),
+            Self::Horizontal(Some(to)) => {
+                to.extend(glyphs.iter().map(|g| (g.byte_index + base, g.advance_x)))
+            }
+            Self::Horizontal(None) => {}
+        }
+    }
+}
+
 fn shape_run(
     context: &mut super::TextContextImpl,
     settings: &TextSettings,
     text: &str,
     max_width: Option<f32>,
+    mut output: RunOutput<'_>,
 ) -> TextMetrics {
     let mut result = TextMetrics {
         x: 0.0,
@@ -286,7 +359,11 @@ fn shape_run(
         width: 0.0,
         height: 0.0,
         baseline: 0.0,
-        glyphs: Vec::with_capacity(text.len()),
+        glyphs: if matches!(output, RunOutput::Full) {
+            Vec::with_capacity(text.len())
+        } else {
+            Vec::new()
+        },
         final_byte_index: 0,
     };
 
@@ -339,14 +416,11 @@ fn shape_run(
             if let Some(Ok(word)) = context.shaped_words_cache.get(&id) {
                 // Unbroken LTR text can append straight from the cache.
                 // RTL needs reversed word order and wrapping can edit a word.
-                if !is_rtl_run && max_width.is_none() {
+                if max_width.is_none()
+                    && (!is_rtl_run || matches!(output, RunOutput::Horizontal(None)))
+                {
                     result.width += word.width;
-                    result
-                        .glyphs
-                        .extend(word.glyphs.iter().map(|g| ShapedGlyph {
-                            byte_index: g.byte_index + byte_index,
-                            ..*g
-                        }));
+                    output.append(&mut result, &word.glyphs, byte_index);
                     byte_index += word_txt.len();
                     first_word_in_paragraph = false;
                     continue;
@@ -428,7 +502,7 @@ fn shape_run(
         }
 
         for word in words {
-            result.glyphs.extend(word.glyphs);
+            output.append(&mut result, &word.glyphs, 0);
         }
 
         result.final_byte_index = byte_index;
@@ -703,6 +777,63 @@ mod opentype_tests {
         }
     }
 
+    #[test]
+    fn opentype_editor_advances_share_fallback_bidi_and_word_spacing_with_full_layout() {
+        let context = crate::TextContext::default();
+        let mut paint = Paint::default();
+        assert_eq!(context.horizontal_advance("Cache", &paint, None), 0.);
+        let paths = [
+            std::env::var_os("WINDIR")
+                .map(|root| std::path::PathBuf::from(root).join("Fonts/segoeui.ttf")),
+            Some("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf".into()),
+            Some("/System/Library/Fonts/Supplemental/Arial.ttf".into()),
+        ];
+        let Some(path) = paths.into_iter().flatten().find(|p| p.is_file()) else {
+            return;
+        };
+        let id = context.add_font_file(path).unwrap();
+        assert!(context.0.borrow().advance_cache.is_none());
+        paint.set_font(&[id]);
+        paint.set_font_size(16.);
+        let mut offsets = Vec::new();
+        for space in [0., 1.25, -0.75] {
+            paint.set_letter_spacing(space);
+            paint.set_word_spacing(space * 2.);
+            for source in [
+                "",
+                "Cache",
+                "AV ffi",
+                "two  words",
+                "e\u{301}x",
+                "אבג 12 / xyz",
+                "مرحبا · north",
+                "北👩‍💻",
+                "abc\nnext",
+            ] {
+                let probe = context.horizontal_advance(source, &paint, None);
+                assert_eq!(context.horizontal_advance(source, &paint, None), probe);
+                let start = offsets.len();
+                assert_eq!(
+                    context.horizontal_advance(source, &paint, Some(&mut offsets)),
+                    probe
+                );
+                let metrics = context.measure_text(10., 82., source, &paint).unwrap();
+                assert_eq!(probe, metrics.width(), "{source:?}");
+                let full = metrics
+                    .glyphs
+                    .iter()
+                    .map(|g| (g.byte_index, g.advance_x))
+                    .collect::<Vec<_>>();
+                assert_eq!(&offsets[start..], full);
+                let start = offsets.len();
+                context.horizontal_advance(source, &paint, Some(&mut offsets));
+                assert_eq!(&offsets[start..], full);
+            }
+        }
+        context.resize_shaping_run_cache(std::num::NonZeroUsize::new(1).unwrap());
+        assert!(context.0.borrow().advance_cache.as_ref().unwrap().len() <= 1);
+    }
+
     #[cfg(target_os = "windows")]
     #[test]
     fn opentype_windows_typefaces_shape_kern_gaps_and_weight_on_the_same_context() {
@@ -721,7 +852,9 @@ mod opentype_tests {
         paint.set_font(&[id]);
         paint.set_font_size(56.);
         let width = |p: &Paint, text: &str| {
+            let probe = context.horizontal_advance(text, p, None);
             let m = context.measure_text(0., 0., text, p).unwrap();
+            assert_eq!(probe, m.width());
             let sum = m.glyphs.iter().map(|g| g.advance_x).sum::<f32>();
             assert!((m.width() - sum).abs() < 0.005, "{sum} != {}", m.width());
             m.width()

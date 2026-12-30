@@ -186,13 +186,17 @@ pub struct TextAreaLayout {
     pub max_scroll: Point,
     visual: Option<Arc<[VisualTextLine]>>,
     offsets: Option<Arc<[f32]>>,
-    boxes: Option<Arc<[LineBox]>>,
+    pub(super) boxes: Option<Arc<[LineBox]>>,
     lists: crate::ListLayout,
-    grid: super::table_grid::TableGrid,
+    pub(super) grid: super::table_grid::TableGrid,
     insets: Option<Arc<[super::paragraph_layout::Insets]>>,
 }
 
 pub(crate) fn grapheme_boundaries(text: &str) -> Vec<usize> {
+    // CRLF is the only possible multi-byte ASCII grapheme.
+    if text.is_ascii() && !text.as_bytes().contains(&b'\r') {
+        return (0..=text.len()).collect();
+    }
     text.grapheme_indices(true)
         .map(|(byte, _)| byte)
         .chain(std::iter::once(text.len()))
@@ -390,74 +394,131 @@ impl TextAreaLayout {
         document: Option<(&xrack_runtime::StyledText, &super::table_grid::TableGrid)>,
     ) -> Vec<Range<usize>> {
         let mut lines = Vec::new();
-        let mut paragraph = |range: Range<usize>| {
-            let content = &text[range.clone()];
-            let width = document
-                .and_then(|(_, grid)| grid.inner_width(range.start))
-                // Adding and subtracting fractional cell padding can leave
-                // the measured content a few ULPs wider than its own column.
-                .map(|inner| inner + 4. * f32::EPSILON * inner)
-                .unwrap_or(width);
-            if content.is_empty() || wrap == TextWrap::NoWrap || width <= 0. {
-                lines.push(range);
-                return;
-            }
-            let breaks = grapheme_boundaries(content);
-            let mut start = 0;
-            while start < breaks.len() - 1 {
-                let width = document.map_or(width, |(doc, _)| {
-                    let inset =
-                        super::paragraph_layout::Insets::at(doc, range.start + breaks[start]);
-                    (width - inset.total()).max(0.)
-                });
-                let next = match wrap {
-                    TextWrap::CharWrap => fitting_prefix(start, breaks.len() - 1, |index| {
-                        advance(range.start + breaks[start]..range.start + breaks[index]) <= width
-                    })
-                    .max(start + 1),
-                    TextWrap::WordWrap => {
-                        let tail = &content[breaks[start]..];
-                        let prefix = if logical_breaks {
-                            let first = range.start + breaks[start];
-                            logical_word_prefix(tail, width, |part| {
-                                advance(first..first + part.len())
-                            })
-                        } else {
-                            word_break(tail)
-                        };
-                        if prefix == 0 && logical_breaks {
-                            fitting_prefix(start, breaks.len() - 1, |index| {
-                                advance(range.start + breaks[start]..range.start + breaks[index])
-                                    <= width
-                            })
-                            .max(start + 1)
-                        } else {
-                            let end = breaks[start].saturating_add(prefix);
-                            breaks
-                                .partition_point(|&byte| byte <= end)
-                                .saturating_sub(1)
-                                .max(start + 1)
-                        }
-                    }
-                    TextWrap::NoWrap => unreachable!(),
-                };
-                lines.push(range.start + breaks[start]..range.start + breaks[next]);
-                start = next;
-            }
-        };
-        for range in paragraphs(text) {
-            if document.is_some_and(|(_, grid)| grid.inner_width(range.start).is_some()) {
-                for part in super::table_columns::cell_lines(text, range) {
-                    paragraph(part);
-                }
-            } else {
-                paragraph(range);
-            }
-        }
+        Self::hard_lines(text, width, document, |range, width| {
+            Self::wrap_hard_line(
+                text,
+                range,
+                width,
+                wrap,
+                &advance,
+                &word_break,
+                logical_breaks,
+                document.map(|d| d.0),
+                &mut lines,
+            )
+        });
         lines
     }
 
-    fn from_lines(
+    pub(super) fn hard_lines(
+        text: &str,
+        width: f32,
+        document: Option<(&xrack_runtime::StyledText, &super::table_grid::TableGrid)>,
+        mut visit: impl FnMut(Range<usize>, f32),
+    ) {
+        for range in paragraphs(text) {
+            if let Some((_, grid)) =
+                document.filter(|(_, grid)| grid.inner_width(range.start).is_some())
+            {
+                for part in super::table_columns::cell_lines(text, range) {
+                    let inner = grid.inner_width(part.start).unwrap_or(width);
+                    // Padding can put a column a few ULPs below its measured content.
+                    visit(part, inner + 4. * f32::EPSILON * inner);
+                }
+            } else {
+                visit(range, width);
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn wrap_hard_line(
+        text: &str,
+        range: Range<usize>,
+        width: f32,
+        wrap: TextWrap,
+        mut advance: impl FnMut(Range<usize>) -> f32,
+        word_break: impl Fn(&str) -> usize,
+        logical_breaks: bool,
+        document: Option<&xrack_runtime::StyledText>,
+        lines: &mut Vec<Range<usize>>,
+    ) {
+        let content = &text[range.clone()];
+        if content.is_empty()
+            || wrap == TextWrap::NoWrap
+            || width <= 0.
+            || document.is_some_and(|doc| doc.paragraph_style_at(range.start).no_wrap)
+        {
+            lines.push(range);
+            return;
+        }
+        // Most short paragraphs need neither segmentation nor prefix probes.
+        // Bound the lookahead on long lines so each wrap stays local.
+        if logical_breaks && content.len() <= 512 {
+            let inset = document.map_or(0., |doc| {
+                super::paragraph_layout::Insets::at(doc, range.start).total()
+            });
+            if advance(range.clone()) <= (width - inset).max(0.) {
+                lines.push(range);
+                return;
+            }
+        }
+        let breaks = grapheme_boundaries(content);
+        let mut start = 0;
+        while start < breaks.len() - 1 {
+            let width = document.map_or(width, |doc| {
+                let inset = super::paragraph_layout::Insets::at(doc, range.start + breaks[start]);
+                (width - inset.total()).max(0.)
+            });
+            let next = next_soft_break(
+                content,
+                range.start,
+                &breaks,
+                start,
+                width,
+                wrap,
+                &mut advance,
+                (!logical_breaks).then_some(&word_break as &dyn Fn(&str) -> usize),
+            );
+            lines.push(range.start + breaks[start]..range.start + breaks[next]);
+            start = next;
+        }
+    }
+
+    pub(super) fn from_flow(
+        area: Rect,
+        line_height: f32,
+        placed: super::float_layout::Placed,
+        visual: Arc<[VisualTextLine]>,
+    ) -> Self {
+        let mut plan = Self::from_lines(area, line_height, placed.ranges, 0., Some(visual));
+        plan.grid = placed.grid;
+        plan.boxes = Some(placed.boxes.into());
+        let width = (0..plan.lines.len())
+            .map(|i| plan.content_line_width(i))
+            .fold(0., f32::max);
+        plan.max_scroll = Point {
+            x: (width + 1. - area.width).max(0.),
+            y: (plan.content_height() - area.height).max(0.),
+        };
+        plan
+    }
+
+    /// Image offsets and rectangles are in unscrolled content coordinates.
+    /// A tall picture can remain visible after its anchor line has scrolled away.
+    pub fn floating_image_at(&self, offset: usize) -> Option<Rect> {
+        self.grid.picture(offset)
+    }
+
+    /// All floating images in document order, including offscreen anchors.
+    pub fn floating_images(&self) -> impl Iterator<Item = (usize, Rect)> + '_ {
+        self.grid
+            .pictures()
+            .iter()
+            .map(|item| (item.at, item.bounds))
+    }
+
+    pub(super) fn from_lines(
         area: Rect,
         line_height: f32,
         lines: Vec<Range<usize>>,
@@ -500,6 +561,7 @@ impl TextAreaLayout {
             return cell.table_width;
         }
         self.visual_line(i).map_or(0., VisualTextLine::width)
+            + self.grid.band(i).width()
             + self.lists.gutter(self.lines[i].start)
             + self.insets.as_ref().map_or(0., |v| v[i].total())
     }
@@ -513,11 +575,14 @@ impl TextAreaLayout {
         crate::ParagraphBand::for_line(
             document,
             line.start,
-            Rect::new(
-                0.,
-                self.line_top(i),
-                self.area.width,
-                self.line_height_at(i),
+            self.grid.band_bounds(
+                i,
+                Rect::new(
+                    0.,
+                    self.line_top(i),
+                    self.area.width,
+                    self.line_height_at(i),
+                ),
             ),
         )
     }
@@ -527,7 +592,7 @@ impl TextAreaLayout {
     }
 
     /// Return a frame only for the first visual line of each cell.
-    pub fn table_frame(&self, i: usize) -> Option<crate::TableCellFrame> {
+    pub fn table_frame(&self, i: usize) -> Option<crate::TableCellFrame<'_>> {
         self.grid
             .at(i)
             .filter(|cell| cell.lines.start == i)
@@ -539,6 +604,14 @@ impl TextAreaLayout {
     }
 
     pub fn line_at_point(&self, x: f32, y: f32) -> usize {
+        if let Some(pic) = self
+            .grid
+            .pictures()
+            .iter()
+            .find(|item| item.bounds.contains(Point { x, y }))
+        {
+            return pic.line;
+        }
         self.grid
             .line_at(x, y, self.boxes.as_deref().unwrap_or_default())
             .unwrap_or_else(|| self.line_at_y(y))
@@ -597,7 +670,8 @@ impl TextAreaLayout {
                     .at(index)
                     .map_or(self.area.width - 1., |c| c.inner_width());
                 let inset = self.insets.as_ref().map_or(0., |v| v[index].total());
-                let target = space - inset - self.lists.gutter(line.start);
+                let target =
+                    space - self.grid.band(index).width() - inset - self.lists.gutter(line.start);
                 Arc::make_mut(visual)[index].justify(&text[line.clone()], target);
             }
         }
@@ -608,34 +682,53 @@ impl TextAreaLayout {
             self.max_scroll.x = (width + 1. - self.area.width).max(0.);
         }
         self.offsets = (alignment.has_offset()
+            || !self.grid.pictures().is_empty()
             || document.is_some_and(|d| !d.paragraphs().is_empty()))
         .then(|| {
             self.lines
                 .iter()
                 .enumerate()
                 .map(|(index, line)| {
+                    if line.is_empty()
+                        && let Some(x) = self.grid.edge_x(index)
+                    {
+                        return x;
+                    }
                     let value = &text[line.clone()];
+                    let alignment = alignment.at_paragraph(document, line.start);
+                    let natural = alignment.needs_natural_direction();
                     let (width, rtl) = self.visual_line(index).map_or_else(
-                        || (advance(value), get_base_direction(value) == Direction::Rtl),
-                        |line| (line.width(), line.is_rtl()),
+                        || {
+                            (
+                                advance(value),
+                                natural && get_base_direction(value) == Direction::Rtl,
+                            )
+                        },
+                        |line| (line.width(), natural && line.is_rtl()),
                     );
-                    let inset = self
+                    let mut inset = self
                         .insets
                         .as_ref()
                         .map_or_else(Default::default, |v| v[index]);
+                    let band = self.grid.band(index);
+                    inset.left += band.left;
+                    inset.right += band.right;
                     if let Some(cell) = self.grid.at(index) {
-                        let free = (cell.inner_width() - width - inset.total()).max(0.);
+                        let free = (cell.inner_width()
+                            - width
+                            - inset.total()
+                            - self.lists.gutter(line.start))
+                        .max(0.);
                         return cell.rect.x
                             + cell.padding[3]
                             + inset.left
-                            + alignment
-                                .at_paragraph(document, line.start)
-                                .offset(free, rtl);
+                            + self.lists.leading(line.start)
+                            + alignment.offset(free, rtl);
                     }
                     let gutter = self.lists.gutter(line.start);
                     self.lists.leading(line.start)
                         + inset.left
-                        + alignment.at_paragraph(document, line.start).offset(
+                        + alignment.offset(
                             (self.area.width - width - 1.0 - gutter - inset.total()).max(0.0),
                             rtl,
                         )
@@ -647,7 +740,7 @@ impl TextAreaLayout {
 
     #[doc(hidden)]
     pub fn with_run_metrics(
-        mut self,
+        self,
         document: &xrack_runtime::StyledText,
         mut measure: impl FnMut(&xrack_runtime::TextStyle) -> InlineLineMetrics,
     ) -> Self {
@@ -655,19 +748,34 @@ impl TextAreaLayout {
             return self;
         }
         let base = measure(&xrack_runtime::TextStyle::default());
+        let ranges = self.lines.clone();
+        self.with_line_metrics(
+            document,
+            ranges
+                .iter()
+                .map(|range| InlineLineMetrics::for_range(document, range, base, &mut measure)),
+        )
+    }
+
+    pub(super) fn with_line_metrics(
+        mut self,
+        document: &xrack_runtime::StyledText,
+        metrics: impl Iterator<Item = InlineLineMetrics>,
+    ) -> Self {
         let mut y = 0.;
         let mut boxes: Vec<_> = self
             .lines
             .iter()
-            .map(|range| {
-                let metrics = InlineLineMetrics::for_range(document, range, base, &mut measure);
+            .zip(metrics)
+            .map(|(range, metrics)| {
                 y += document.paragraph_gap_before(range.start);
                 let line = LineBox { top: y, metrics };
                 y = line.bottom();
                 line
             })
             .collect();
-        self.grid.place(&self.lines, &mut boxes);
+        debug_assert_eq!(boxes.len(), self.lines.len());
+        self.grid.place(document, &self.lines, &mut boxes);
         self.boxes = Some(boxes.into());
         self.max_scroll.y = (self.content_height() - self.area.height).max(0.);
         if !self.grid.is_empty() {
@@ -897,10 +1005,23 @@ impl TextAreaLayout {
         scroll: Point,
         advance: impl Fn(&str) -> f32,
     ) -> TextPosition {
-        let line = self.line_at_point(
-            point.x - self.area.x + scroll.x,
-            point.y - self.area.y + scroll.y,
-        );
+        let local = Point {
+            x: point.x - self.area.x + scroll.x,
+            y: point.y - self.area.y + scroll.y,
+        };
+        if let Some((at, bounds)) = self.floating_images().find(|(_, r)| r.contains(local)) {
+            let after = local.x >= bounds.x + bounds.width * 0.5;
+            return TextPosition {
+                offset: at
+                    + if after {
+                        xrack_runtime::INLINE_OBJECT.len()
+                    } else {
+                        0
+                    },
+                trailing: after,
+            };
+        }
+        let line = self.line_at_point(local.x, local.y);
         self.position_on_line(
             text,
             line.min(self.lines.len() - 1),
@@ -1064,11 +1185,8 @@ impl TextAreaLayout {
                                         r.y + r.height
                                     })
                             };
-                            let amount = 0.1
-                                + self
-                                    .grid
-                                    .at(line)
-                                    .map_or(0., |c| c.meta.table.spacing.pixels());
+                            let amount =
+                                0.1 + self.grid.at(line).map_or(0., |c| c.meta.table.gap());
                             let mut next =
                                 self.line_at_point(x, edge + if up { -amount } else { amount });
                             if next == line && step != line && bounds.is_none() {
@@ -1093,12 +1211,82 @@ fn line_offset(mut position: TextPosition, start: usize) -> TextPosition {
     position
 }
 
-fn logical_word_prefix(text: &str, width: f32, advance: impl Fn(&str) -> f32) -> usize {
-    text.split_word_bound_indices()
+/// Shared prefix selection for uniform lines and the variable widths
+/// beside floats. All indices into breaks refer to complete graphemes.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn next_soft_break(
+    content: &str,
+    base: usize,
+    breaks: &[usize],
+    start: usize,
+    width: f32,
+    wrap: TextWrap,
+    mut advance: impl FnMut(Range<usize>) -> f32,
+    word_break: Option<&dyn Fn(&str) -> usize>,
+) -> usize {
+    match wrap {
+        TextWrap::CharWrap => fitting_prefix(start, breaks.len() - 1, |index| {
+            advance(base + breaks[start]..base + breaks[index]) <= width
+        })
+        .max(start + 1),
+        TextWrap::WordWrap => {
+            let tail = &content[breaks[start]..];
+            let prefix = if let Some(word_break) = word_break {
+                word_break(tail)
+            } else {
+                let first = base + breaks[start];
+                logical_word_prefix(tail, width, |part| advance(first..first + part.len()))
+            };
+            if prefix == 0 && word_break.is_none() {
+                fitting_prefix(start, breaks.len() - 1, |index| {
+                    advance(base + breaks[start]..base + breaks[index]) <= width
+                })
+                .max(start + 1)
+            } else {
+                let end = breaks[start].saturating_add(prefix);
+                breaks
+                    .partition_point(|&byte| byte <= end)
+                    .saturating_sub(1)
+                    .max(start + 1)
+            }
+        }
+        TextWrap::NoWrap => breaks.len() - 1,
+    }
+}
+
+fn logical_word_prefix(text: &str, width: f32, mut advance: impl FnMut(&str) -> f32) -> usize {
+    // Probe whole word boundaries. Keep shaping the actual candidate so
+    // kerning, ligatures and context-dependent scripts survive a line break.
+    let mut boundaries = text
+        .split_word_bound_indices()
         .map(|(index, word)| index + word.len())
-        .take_while(|&end| advance(&text[..end]) <= width)
-        .last()
-        .unwrap_or(0)
+        .filter(|&end| {
+            end == text.len()
+                || !(text[..end].ends_with('\u{a0}') || text[end..].starts_with('\u{a0}'))
+        });
+    let mut ends = vec![0];
+    let mut probe = 8;
+    loop {
+        ends.extend(boundaries.by_ref().take(probe));
+        let last = ends.len() - 1;
+        if advance(&text[..ends[last]]) > width {
+            let mut lo = last.saturating_sub(probe);
+            let mut hi = last;
+            while lo + 1 < hi {
+                let mid = lo + (hi - lo) / 2;
+                if advance(&text[..ends[mid]]) <= width {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            return ends[lo];
+        }
+        if ends[last] == text.len() {
+            return text.len();
+        }
+        probe *= 2;
+    }
 }
 
 #[cfg(test)]

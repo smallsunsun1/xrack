@@ -20,7 +20,7 @@ const CACHE_BYTES: usize = 16 * 1024 * 1024;
 const MIN_FRAGMENTS: usize = 128;
 const MIN_COVERAGE_FRAGMENTS: usize = 4096;
 const MAX_COVERED_RUNS: usize = 65_536;
-const RUN_OFFSET_BITS: u32 = 29;
+const RUN_OFFSET_BITS: u32 = 28;
 const _: () = assert!(CACHE_BYTES < (1 << RUN_OFFSET_BITS));
 
 #[derive(PartialEq, Eq)]
@@ -410,7 +410,6 @@ fn ink_style(fragment: &StyledFragment) -> TextStyle {
     let mut style = fragment.style();
     style.color = None;
     style.background = None;
-    style.underline |= fragment.link().is_some();
     style
 }
 
@@ -421,6 +420,7 @@ fn paint_slot(style: &TextStyle) -> usize {
         monospace,
         underline,
         strikethrough,
+        overline,
         ..
     } = *style;
     usize::from(bold)
@@ -428,6 +428,7 @@ fn paint_slot(style: &TextStyle) -> usize {
         | (usize::from(monospace) << 2)
         | (usize::from(underline) << 3)
         | (usize::from(strikethrough) << 4)
+        | (usize::from(overline) << 5)
 }
 
 // Admitted documents fit both offsets. The empty span identifies an ellipsis.
@@ -541,7 +542,7 @@ fn measure_ink_runs<'a>(
     mut spans: Option<&mut InkSpans>,
 ) -> Option<Ink> {
     let mut ink = Ink::default();
-    let mut paints: [Option<(TextStyle, Paint)>; 32] = std::array::from_fn(|_| None);
+    let mut paints: [Option<(TextStyle, Paint)>; 64] = std::array::from_fn(|_| None);
     let registered_fonts = spans.as_ref().map(|_| system.registered_font_counts());
     // Preserve first-use order when the paints register fallback fonts.
     for fragment in fragments.clone() {
@@ -607,9 +608,10 @@ fn measure_ink_runs<'a>(
         seen.insert(key, (text, style));
     }
     for (style, paint) in paints.iter().flatten() {
-        if style.underline || style.strikethrough {
+        if style.underline || style.strikethrough || style.overline {
             let font = system.context().measure_font(paint).ok()?;
             for (enabled, position, thickness) in [
+                (style.overline, font.ascender(), font.underline_thickness()),
                 (
                     style.underline,
                     font.underline_position(),

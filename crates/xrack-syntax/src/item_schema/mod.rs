@@ -245,18 +245,19 @@ impl EventDecl {
             &types[..min]
         })
     }
+    fn argument_type(ty: &Type) -> std::borrow::Cow<'static, str> {
+        match ty {
+            Type::StyledText => "styled-text".into(),
+            Type::PhysicsContact3DList => "[physicscontact3d]".into(),
+            Type::StringList => "[string]".into(),
+            _ => ty.name(),
+        }
+    }
     pub fn parameter_labels(&self, types: &[Type]) -> Vec<String> {
         self.labels
             .iter()
             .zip(types)
-            .map(|(name, ty)| {
-                let ty = match ty {
-                    Type::PhysicsContact3DList => "[physicscontact3d]".into(),
-                    Type::StringList => "[string]".into(),
-                    _ => ty.name(),
-                };
-                format!("{name}: {ty}")
-            })
+            .map(|(name, ty)| format!("{name}: {}", Self::argument_type(ty)))
             .collect()
     }
 
@@ -264,7 +265,7 @@ impl EventDecl {
     pub fn signature(&self, types: &[Type]) -> String {
         let mut args = self.parameter_labels(types);
         if args.is_empty() {
-            args.extend(types.iter().map(|ty| ty.name().into_owned()));
+            args.extend(types.iter().map(|ty| Self::argument_type(ty).into_owned()));
         }
         for arg in args.iter_mut().rev().take(self.optional_tail) {
             *arg = arg.replacen(':', "?:", 1);

@@ -12,9 +12,14 @@ pub struct InlineFontMetrics {
 
 impl InlineFontMetrics {
     pub fn resolve(style: &TextStyle, default_size: f32, scale: &FontScale) -> Self {
-        let nominal = style
-            .font_size
-            .map_or(default_size, |size| scale.layout_size(size.pixels()));
+        let nominal = style.font_size.map_or_else(
+            || {
+                style.font_scale.map_or(default_size, |v| {
+                    (default_size * v.factor()).clamp(1., 512.)
+                })
+            },
+            |size| scale.layout_size(size.pixels()),
+        );
         let (factor, offset) = match style.baseline {
             TextBaseline::Normal => (1.0, 0.0),
             TextBaseline::Subscript => (2.0 / 3.0, 0.2),
@@ -81,9 +86,18 @@ impl InlineLineMetrics {
         measure: &mut impl FnMut(&TextStyle) -> Self,
     ) -> Self {
         let mut line = base;
+        let mut baseline_min = 0.0f32;
+        let mut box_min = 0.0f32;
         for item in document.images_in(range.clone()) {
-            line.above = line.above.max(item.image.height());
+            if item.image.float().is_some() {
+                continue;
+            }
+            if item.image.alignment().is_none() {
+                baseline_min = baseline_min.max(item.image.height());
+            }
+            box_min = box_min.max(item.image.height());
         }
+        line.above = line.above.max(baseline_min);
         let runs = document.runs();
         let first = runs.partition_point(|run| run.end <= range.start);
         for run in runs[first..].iter().take_while(|run| run.start < range.end) {
@@ -97,13 +111,10 @@ impl InlineLineMetrics {
             .resolve(line.height());
         // Split leading on both sides of the common baseline. Inline
         // objects must still fit when the requested line height is small.
-        let object_height = document
-            .images_in(range.clone())
-            .iter()
-            .map(|i| i.image.height())
-            .fold(0., f32::max);
-        let height = height.max(object_height);
-        let above = (line.above + (height - line.height()) * 0.5).clamp(object_height, height);
+        // A centered or edge-aligned object expands the line box but
+        // does not push the text baseline down to the object's bottom.
+        let height = height.max(box_min);
+        let above = (line.above + (height - line.height()) * 0.5).clamp(baseline_min, height);
         Self {
             above,
             below: height - above,
@@ -140,6 +151,7 @@ mod tests {
         }
     }
 
+    #[track_caller]
     fn near(a: f32, b: f32) {
         assert!((a - b).abs() < 0.005, "{a} vs {b}")
     }
@@ -176,6 +188,27 @@ mod tests {
     }
 
     #[test]
+    fn no_wrap_obeys_hard_breaks_and_allows_horizontal_scroll_in_labels_and_editors() {
+        for style in ["pre", "nowrap"] {
+            let html = format!(
+                "<p style='white-space:{style}'>abcdefghij</p><p style='white-space:pre-wrap'>abcdefghij</p>"
+            );
+            for wrap in [TextWrap::WordWrap, TextWrap::CharWrap] {
+                let (doc, editor, label) = formatted_plan(&html, 26., wrap);
+                assert_eq!(editor.lines[0], 0..10);
+                assert!(editor.lines.len() >= 3 && editor.max_scroll.x > 0.);
+                let head = &label.fragments[0];
+                assert_eq!(head.text(&doc), "abcdefghij");
+                assert!(head.bounds.width > 26.);
+                assert!(editor.lines.iter().skip(1).all(|line| line.len() < 10));
+                let plain = html.replace("pre-wrap", "pre").replace("nowrap", "pre");
+                let (_, fixed, _) = formatted_plan(&plain, 26., wrap);
+                assert_eq!(fixed.lines.as_ref(), &[0..10, 11..21]);
+            }
+        }
+    }
+
+    #[test]
     fn paragraph_insets_line_height_decorations_and_caret_share_one_plan() {
         let html = "<blockquote><p style='margin-left:6px;margin-right:4px;text-indent:12px;line-height:150%;background-color:red'>abcdefghi</p></blockquote><hr><p style='line-height:24px'>End</p>";
         let (doc, editor, label) = formatted_plan(html, 60., TextWrap::CharWrap);
@@ -184,9 +217,16 @@ mod tests {
         near(editor.line_offset(0), 36.);
         near(editor.line_offset(1), 24.);
         near(editor.line_height_at(0), 21.);
-        near(editor.line_top(2), 42.);
+        // Each side of the rule borders a paragraph with a 12px margin.
+        near(editor.line_top(2), 54.);
+        near(editor.line_top(3), 80.);
         near(editor.line_height_at(3), 24.);
-        near(editor.content_height(), 80.);
+        near(editor.content_height(), 104.);
+        let compact = html.replace("<p style='", "<p style='margin:0;");
+        let (_, compact_editor, compact_label) = formatted_plan(&compact, 60., TextWrap::CharWrap);
+        near(compact_editor.line_top(2), 42.);
+        near(compact_editor.content_height(), 80.);
+        near(compact_label.metrics.height, 80.);
         near(label.metrics.height, editor.content_height());
         let bands = label.fragments.paragraph_bands();
         assert_eq!(bands.len(), 3);
@@ -485,6 +525,173 @@ mod tests {
         }
     }
 
+    fn flow_pair(
+        html: &str,
+        width: f32,
+    ) -> (StyledText, crate::TextAreaLayout, crate::StyledTextLayout) {
+        let doc = StyledText::from_html_with_inline_images(html, |_| {
+            Ok(xrack_runtime::ImageAsset::Loaded(
+                xrack_runtime::LoadedImage::from_rgba8([1, 1], vec![255; 4]).unwrap(),
+            ))
+        })
+        .unwrap();
+        let mut field = Node::new("TextArea", None);
+        field.set_editable_styled_text(doc.clone());
+        field.set_property("wrap", TextWrap::CharWrap.into());
+        field.set_property("padding", xrack_runtime::Length(0.).into());
+        let editor = Cells.measure_editor(
+            &field,
+            EditorMeasure {
+                value: doc.text(),
+                styles: Some(&doc),
+                bounds: Rect::new(0., 0., width, 1000.),
+                direction: None,
+                caret: None,
+                drag_scroll: None,
+                completion: None,
+            },
+        );
+        let mut label = Node::new("StyledText", None);
+        label.set_property("text", doc.clone().into());
+        label.set_property("wrap", TextWrap::CharWrap.into());
+        let label = Cells
+            .layout_styled_text(&label, Size::new(width, 1000.))
+            .unwrap();
+        (doc, editor, label)
+    }
+
+    #[test]
+    fn floating_images_reserve_only_the_lines_they_intersect() {
+        for (side, x, left) in [("left", 0., 30.), ("right", 70., 0.)] {
+            let html = format!(
+                "<p style='margin:0'><a href='#x'><img src='p' width='30' height='36' align='{side}' alt='Photo'></a>{}</p>",
+                "s".repeat(66)
+            );
+            let (doc, plan, label) = flow_pair(&html, 100.);
+            let rect = plan.floating_image_at(0).unwrap();
+            assert_eq!(rect, Rect::new(x, 0., 30., 36.));
+            assert_eq!(
+                plan.lines.as_ref(),
+                &[0..17, 17..31, 31..45, 45..65, 65..69]
+            );
+            near(plan.content_height(), 70.);
+            near(label.metrics.height, 70.);
+            for i in 0..5 {
+                near(plan.line_offset(i), if i < 3 { left } else { 0. });
+                near(plan.line_top(i), 14. * i as f32);
+            }
+            let image = label
+                .fragments
+                .iter()
+                .find(|f| f.source_span().0 == Some(0..3))
+                .unwrap();
+            assert_eq!(image.bounds, rect);
+            assert_eq!(image.link(), Some(0));
+            for (dx, offset) in [(2., 0), (24., 3)] {
+                let point = Point { x: x + dx, y: 31. };
+                assert_eq!(
+                    plan.hit(doc.text(), point, Point::default(), |_| 0.).offset,
+                    offset
+                );
+                assert_eq!(plan.line_at_point(point.x, point.y), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn floating_object_height_survives_the_last_line_and_narrow_widths() {
+        let (doc, plan, label) =
+            flow_pair("<img src='p' width=60 height=88 align=right alt=Map>", 96.);
+        assert_eq!(plan.lines.len(), 1);
+        assert_eq!(plan.lines[0], 0..doc.text().len());
+        near(plan.content_height(), 88.);
+        near(label.metrics.height, 88.);
+        let (_, plan, _) = flow_pair("<img src='p' width=64 height=50 align=left>abc", 50.);
+        assert_eq!(plan.lines[0], 0..3);
+        assert!(plan.line_top(1) >= 50.);
+        assert!(plan.max_scroll.x >= 14.);
+    }
+
+    #[test]
+    fn adjacent_float_bands_survive_paragraph_edges_and_expire_independently() {
+        let (_, plan, _) = flow_pair(
+            "<p style='margin:0'><img src='a' width=20 height=36 align=left><img src='b' width=30 height=16 align=right>123</p><p style='margin:0'>abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ</p>",
+            100.,
+        );
+        let pictures = plan.floating_images().collect::<Vec<_>>();
+        assert_eq!(
+            pictures,
+            vec![
+                (0, Rect::new(0., 0., 20., 36.)),
+                (3, Rect::new(70., 0., 30., 16.))
+            ]
+        );
+        assert_eq!(plan.lines[1].len(), 10);
+        assert_eq!(plan.lines[2].len(), 16);
+        assert_eq!(plan.lines[3].len(), 20);
+        near(plan.line_offset(2), 20.);
+        near(plan.line_offset(3), 0.);
+    }
+
+    #[test]
+    fn left_and_right_tables_wrap_text_without_stealing_its_hit_regions() {
+        for (side, x, left) in [("left", 0., 40.), ("right", 80., 0.)] {
+            let source = format!(
+                "<table width='40' cellpadding='0' style='float:{side}'><tr><td>A</td></tr><tr><td>B</td></tr></table><p style='margin:0'>{}</p>",
+                "z".repeat(80)
+            );
+            let (doc, plan, label) = flow_pair(&source, 120.);
+            let start = doc.text().find('z').unwrap();
+            let body = plan.line_index(TextPosition {
+                offset: start,
+                trailing: false,
+            });
+            let cell_index = plan.line_index(TextPosition {
+                offset: doc.text().find('A').unwrap(),
+                trailing: false,
+            });
+            let (cell, _) = plan.table_cell_rect(cell_index).unwrap();
+            near(cell.x, x);
+            near(cell.width, 40.);
+            near(plan.line_top(body), 0.);
+            near(plan.line_offset(body), left);
+            // The two bordered rows occupy 32px. Three 14px lines touch them.
+            near(cell.height, 16.);
+            near(plan.line_offset(body + 2), left);
+            near(plan.line_offset(body + 3), 0.);
+            assert_eq!(plan.lines[body].len(), 16);
+            assert_eq!(plan.lines[body + 2].len(), 16);
+            assert_eq!(plan.lines[body + 3].len(), 24);
+            assert_eq!(plan.line_at_point(x + 2., 17.), cell_index + 1);
+            assert_eq!(plan.line_at_point(left + 4., 17.), body + 1);
+            near(plan.content_height(), label.metrics.height);
+            near(label.fragments.table_frames().next().unwrap().bounds.x, x);
+        }
+    }
+
+    #[test]
+    fn floating_content_in_table_cells_uses_an_independent_coordinate_system() {
+        let source = "<table width='200' cellpadding='3'><tr><td>First</td><td><p style='margin:0'><img src='a' alt='A' width='32' height='52' style='float:right'>Go</p></td></tr></table><p style='margin:0'>Done</p>";
+        let (doc, plan, label) = flow_pair(source, 200.);
+        let at = doc.text().find('\u{fffc}').unwrap();
+        let picture = plan.floating_image_at(at).unwrap();
+        let line = plan.line_index(TextPosition {
+            offset: at,
+            trailing: false,
+        });
+        let (cell, _) = plan.table_cell_rect(line).unwrap();
+        near(picture.x + picture.width, cell.x + cell.width - 3.);
+        near(picture.y, cell.y + 3.);
+        assert!(cell.height >= 58.);
+        let next = plan.line_index(TextPosition {
+            offset: doc.text().find("Done").unwrap(),
+            trailing: false,
+        });
+        near(plan.line_top(next), cell.y + cell.height);
+        near(plan.line_offset(next), 0.);
+        near(plan.content_height(), label.metrics.height);
+    }
+
     #[test]
     fn inline_image_width_height_caret_and_bidi_share_one_geometry() {
         let value = StyledText::from_html_with_inline_images(
@@ -557,6 +764,136 @@ mod tests {
     }
 
     #[test]
+    fn vertical_object_alignment_separates_the_text_baseline_from_the_object_bottom() {
+        use xrack_runtime::{InlineImage, LoadedImage, TextVerticalAlignment::*};
+        let pixel = LoadedImage::from_rgba8([1, 1], vec![255; 4]).unwrap();
+        let base = InlineLineMetrics {
+            above: 10.,
+            below: 4.,
+        };
+        for (alignment, expected) in [
+            (None, 40.),
+            (Some(Top), 23.),
+            (Some(Center), 23.),
+            (Some(Bottom), 23.),
+        ] {
+            let picture =
+                InlineImage::new(xrack_runtime::Image::Loaded(pixel.clone()), "", 40., 40.)
+                    .unwrap()
+                    .with_alignment(alignment);
+            let doc = StyledText::from_inline_image(picture.clone());
+            let line =
+                InlineLineMetrics::for_range(&doc, &(0..doc.text().len()), base, &mut |_| base);
+            near(line.above, expected);
+            near(picture.bottom(line.above, line.height()), 40.);
+        }
+        for (alignment, expected) in [
+            (None, 10.),
+            (Some(Top), 8.),
+            (Some(Center), 11.),
+            (Some(Bottom), 14.),
+        ] {
+            let picture = InlineImage::new(xrack_runtime::Image::Loaded(pixel.clone()), "", 8., 8.)
+                .unwrap()
+                .with_alignment(alignment);
+            near(picture.bottom(base.above, base.height()), expected);
+        }
+    }
+
+    #[test]
+    fn cell_alignment_paragraph_rules_and_relative_sizes_match_editor_and_label() {
+        let html = "<p>A</p><hr width='50%'><table width='100%' cellpadding='2'><tr bgcolor='#bada55'><td>top<br>two<br>three</td><td valign='middle'>Mid</td><td style='vertical-align:bottom'>End</td></tr></table>";
+        let (doc, editor, label) = formatted_plan(html, 240., TextWrap::WordWrap);
+        let line = |s: &str| {
+            editor
+                .lines
+                .iter()
+                .position(|r| r.start == doc.text().find(s).unwrap())
+                .unwrap()
+        };
+        near(
+            editor.line_top(line("Mid")),
+            editor.line_top(line("two")) - 2.,
+        );
+        near(
+            editor.line_top(line("End")),
+            editor.line_top(line("three")) - 2.,
+        );
+        let frames = label.fragments.table_frames().collect::<Vec<_>>();
+        assert!(
+            frames
+                .iter()
+                .all(|frame| frame.background == Some(xrack_runtime::Color(0xbada55ff)))
+        );
+        let rule = editor.paragraph_band(&doc, 1).unwrap().separator().unwrap();
+        near(rule.x, 60.);
+        near(rule.width, 120.);
+        let value = StyledText::from_html("<big>larger</big>").unwrap();
+        let style = &value.runs()[0].style;
+        near(
+            InlineFontMetrics::resolve(style, 20., &FontScale::default()).size,
+            24.,
+        );
+        near(
+            InlineFontMetrics::resolve(style, 15., &FontScale::default()).size,
+            18.,
+        );
+    }
+
+    #[test]
+    fn nested_cells_hit_the_innermost_row_and_keep_local_bounds_after_resize() {
+        let source = r#"<table width="100%" cellpadding="5"><tr><td>Outer<table width="100%" cellpadding="3"><tr><td rowspan="2">Left</td><td><p align="right">Up</p><p style="margin-top:7px;background-color:red">here</p></td></tr><tr><td>Below</td></tr></table>After</td><td>Far</td></tr></table>"#;
+        for width in [264., 180., 139.] {
+            let (doc, area, label) = formatted_plan(source, width, TextWrap::WordWrap);
+            let frames = label.fragments.table_frames().collect::<Vec<_>>();
+            assert_eq!(frames.len(), 5);
+            assert_eq!(
+                frames,
+                (0..area.lines.len())
+                    .filter_map(|i| area.table_frame(i))
+                    .collect::<Vec<_>>()
+            );
+            near(area.content_height(), label.metrics.height);
+            let parent = frames[0].bounds;
+            let right = frames[4].bounds;
+            near(parent.x + parent.width, right.x);
+            for f in &frames[1..4] {
+                assert!(f.bounds.x >= parent.x + 4.99);
+                assert!(f.bounds.y > parent.y + 5.);
+                assert!(f.bounds.x + f.bounds.width <= right.x - 4.99);
+                assert!(f.bounds.y + f.bounds.height < parent.y + parent.height - 5.);
+            }
+            near(
+                frames[1].bounds.height,
+                frames[2].bounds.height + frames[3].bounds.height,
+            );
+            for (i, range) in area.lines.iter().enumerate().filter(|(_, r)| !r.is_empty()) {
+                let x = area.line_offset(i) + 0.1;
+                assert_eq!(
+                    area.line_at_point(x, area.line_top(i) + 2.),
+                    i,
+                    "{:?}",
+                    &doc.text()[range.clone()]
+                );
+            }
+            let find = |s: &str| {
+                area.lines
+                    .iter()
+                    .position(|r| r.start == doc.text().find(s).unwrap())
+                    .unwrap()
+            };
+            assert!(
+                area.line_top(find("After"))
+                    >= frames[3].bounds.y + frames[3].bounds.height - 0.001
+            );
+            assert!(area.line_top(find("here")) - area.line_top(find("Up")) >= 20.99);
+            let band = area.paragraph_band(&doc, find("here")).unwrap();
+            near(band.bounds.x, frames[2].bounds.x + 3.);
+            near(band.bounds.width, frames[2].bounds.width - 6.);
+        }
+    }
+
+    #[test]
     fn fractional_cell_padding_never_wraps_a_word_that_sized_its_column() {
         let doc = StyledText::table(2, 2)
             .unwrap()
@@ -572,6 +909,126 @@ mod tests {
             assert_eq!(lines(346.)[1], 1..6);
             assert!(lines(60.)[1].end < 6);
         }
+    }
+
+    #[test]
+    fn table_boundaries_keep_hit_and_caret_positions_without_extra_empty_rows() {
+        let html = r#"<table width="100%" cellpadding="4"><tr><td><table width="100%" cellpadding="3"><tr><td>X</td></tr></table></td><td>Y</td></tr></table>"#;
+        let (doc, area, label) = formatted_plan(html, 220., TextWrap::WordWrap);
+        let cells = label.fragments.table_frames().collect::<Vec<_>>();
+        let (outer, inner, right) = (cells[0].bounds, cells[1].bounds, cells[2].bounds);
+        near(outer.y, 0.);
+        near(inner.y, 4.);
+        near(inner.x, 4.);
+        near(outer.height, inner.height + 8.);
+        near(outer.height, area.content_height());
+        near(outer.height, label.metrics.height);
+        assert_eq!(area.visual_row_count(), 1);
+        assert_eq!(label.metrics.lines, 1);
+        assert!(!label.metrics.truncated);
+        let byte = doc.text().find('X').unwrap();
+        let before_inner = byte - '\u{2029}'.len_utf8();
+        let after_inner = byte + 1 + '\u{2029}'.len_utf8();
+        for (pos, x, y) in [
+            (0, 0., 0.),
+            (before_inner, inner.x, inner.y),
+            (
+                after_inner,
+                inner.x + inner.width,
+                inner.y + inner.height - 14.,
+            ),
+            (
+                doc.text().len(),
+                right.x + right.width,
+                right.y + right.height - 14.,
+            ),
+        ] {
+            let at = TextPosition {
+                offset: pos,
+                trailing: false,
+            };
+            let point = area.caret_point(doc.text(), at, |_| 0.);
+            near(point.x, x);
+            near(point.y, y);
+            let hit = area.hit(doc.text(), Point { x, y: y + 1. }, Point::default(), |_| 0.);
+            assert_eq!(hit.offset, pos, "boundary at {point:?}");
+        }
+        // A genuinely empty cell and an authored blank line still need a
+        // normal line box. Typing before or after the grid is independent.
+        let (_, blank, _) = formatted_plan(
+            "<table><tr><td></td></tr></table>",
+            160.,
+            TextWrap::WordWrap,
+        );
+        assert!(blank.content_height() >= 14.);
+        for value in [format!("Before{html}"), format!("{html}After")] {
+            let (_, placed, _) = formatted_plan(&value, 220., TextWrap::WordWrap);
+            near(placed.content_height(), area.content_height() + 14.);
+        }
+    }
+
+    #[test]
+    fn interior_table_boundaries_keep_an_authored_blank_and_a_following_paragraph() {
+        let grid = "<table width='80%' cellpadding='3'><tr><td>One</td></tr></table>";
+        let (_, single, _) = formatted_plan(grid, 200., TextWrap::WordWrap);
+        let height = single.content_height();
+        let html = format!("{grid}<p style='margin:0'>Body</p>{grid}");
+        let (doc, plan, label) = formatted_plan(&html, 200., TextWrap::WordWrap);
+        assert_eq!(plan.visual_row_count(), 3);
+        assert_eq!(label.metrics.lines, 3);
+        near(plan.content_height(), height * 2. + 14.);
+        near(label.metrics.height, plan.content_height());
+        let body = doc.text().find("Body").unwrap();
+        let i = plan.lines.iter().position(|r| r.start == body).unwrap();
+        near(plan.line_top(i), height);
+        let after = format!(
+            "{grid}<p style='margin:0;-qt-paragraph-type:empty'><br></p><p style='margin:0'>After</p>"
+        );
+        let (doc, plan, label) = formatted_plan(&after, 200., TextWrap::WordWrap);
+        assert!(doc.text().ends_with("\n\nAfter"));
+        near(plan.content_height(), height + 28.);
+        near(label.metrics.height, plan.content_height());
+        assert_eq!(plan.visual_row_count(), 3);
+    }
+
+    #[test]
+    fn collapsed_borders_resolve_each_neighbor_on_a_spanning_edge_once() {
+        use crate::{CellBorders, CellSide};
+        let source = r##"<table cellspacing="12" style="border-collapse:collapse;border:2px dashed #315a2e"><tr><td rowspan="2" style="border-right:4px double red">A</td><td style="border-left:2px dashed blue">B</td></tr><tr><td style="border-left:6px dotted lime">C</td></tr></table>"##;
+        let (_, editor, label) = formatted_plan(source, 250., TextWrap::WordWrap);
+        let frames = label.fragments.table_frames().collect::<Vec<_>>();
+        assert_eq!(frames.len(), 3);
+        assert_eq!(
+            editor
+                .lines
+                .iter()
+                .enumerate()
+                .filter_map(|(i, _)| editor.table_frame(i))
+                .collect::<Vec<_>>(),
+            frames
+        );
+        let [a, b, c] = [frames[0], frames[1], frames[2]];
+        near(a.bounds.x + a.bounds.width, b.bounds.x);
+        near(b.bounds.y + b.bounds.height, c.bounds.y);
+        let CellBorders::Segments(aa) = a.borders else {
+            panic!("missing shared lines")
+        };
+        let CellBorders::Segments(bb) = b.borders else {
+            panic!("missing shared lines")
+        };
+        let CellBorders::Segments(cc) = c.borders else {
+            panic!("missing shared lines")
+        };
+        let right = aa.iter().find(|s| s.side == CellSide::Right).unwrap();
+        near(right.start, 0.);
+        near(right.end, b.bounds.height);
+        assert_eq!(right.border.color, Some(xrack_runtime::Color(0xff0000ff)));
+        assert!(!bb.iter().any(|s| s.side == CellSide::Left));
+        assert!(bb.iter().any(|s| s.side == CellSide::Bottom));
+        assert!(!cc.iter().any(|s| s.side == CellSide::Top));
+        let left = cc.iter().find(|s| s.side == CellSide::Left).unwrap();
+        near(left.border.pixels(), 6.);
+        near(left.end, c.bounds.height);
     }
 
     #[test]
@@ -593,8 +1050,11 @@ mod tests {
             left.bounds.y + left.bounds.height,
         );
         assert_eq!(left.background, Some(xrack_runtime::Color(0xff0000ff)));
-        near(left.border, 2.);
-        assert_eq!(editor.visual_row_count(), 5);
+        let crate::CellBorders::Uniform(edge) = left.borders else {
+            panic!("expected uniform border")
+        };
+        near(edge.pixels(), 2.);
+        assert_eq!(editor.visual_row_count(), 3);
         assert!(editor.lines.len() > 7);
         assert_eq!(
             editor
@@ -671,7 +1131,7 @@ mod tests {
             )
         };
         let plan = measure(280.);
-        assert_eq!(plan.visual_row_count(), 4);
+        assert_eq!(plan.visual_row_count(), 2);
         assert_eq!(plan.lines.len(), 6);
         let cells = (1..=4)
             .map(|i| plan.table_cell_rect(i).unwrap())
@@ -752,13 +1212,13 @@ mod tests {
             |_| 0.,
         );
         assert_eq!(hit.offset, plan.lines[4].start);
-        label.set_property("max-lines", 2_i64.into());
+        label.set_property("max-lines", 1_i64.into());
         let clipped = Cells
             .layout_styled_text(&label, Size::new(280., 200.))
             .unwrap();
         assert!(clipped.metrics.truncated);
         assert_eq!(clipped.fragments.table_cells().count(), 2);
-        assert_eq!(clipped.metrics.lines, 2);
+        assert_eq!(clipped.metrics.lines, 1);
     }
 
     #[test]

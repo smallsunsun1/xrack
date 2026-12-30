@@ -201,3 +201,384 @@ fn benchmark_document(
     println!("{report}");
     Ok(glyph_batches)
 }
+
+/// Offscreen rich editing with one GPU completion per sample. The comparison
+/// driver supplies the same UTF-8 file, geometry and operations to Qt Quick.
+struct RichEditor(xrack_runtime::StyledText);
+impl Component for RichEditor {
+    fn render(&self) -> Node {
+        Node::hidden()
+    }
+    fn dispatch(&mut self, _: &str, _: &str) -> bool {
+        false
+    }
+    fn route_input(
+        &mut self,
+        scene: &Node,
+        path: &[usize],
+        input: xrack_runtime::InputRoute<'_>,
+    ) -> bool {
+        let Some(node) = scene.interactive_at_path(path) else {
+            return false;
+        };
+        let Some(doc) = input.event().styled_update(node, &self.0, 0) else {
+            return false;
+        };
+        self.0 = doc;
+        true
+    }
+}
+
+#[test]
+fn rich_editor_frames() -> Result<(), Box<dyn std::error::Error>> {
+    use xrack_layout::Point;
+    use xrack_runtime::StyledText;
+    let Some(path) = env::var_os("XRACK_RICH_WORKLOAD") else {
+        return Ok(());
+    };
+    let dir = PathBuf::from(path);
+    let markup = fs::read_to_string(dir.join("source.html"))?;
+    let image = if let Ok(src) = env::var("XRACK_RICH_ICON") {
+        let pixel = xrack_runtime::LoadedImage::from_rgba8([1, 1], vec![8, 178, 175, 255])
+            .ok_or("cannot construct inline fixture")?;
+        Some((src, xrack_runtime::ImageAsset::Loaded(pixel)))
+    } else {
+        None
+    };
+    let count: usize = env::var("XRACK_RICH_FRAMES")?.parse()?;
+    let warm: usize = env::var("XRACK_RICH_WARMUP")?.parse()?;
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let info = renderer.adapter.get_info();
+    let viewport = Size::new(800., 480.);
+    let target = renderer.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Rich editor frame"),
+        size: wgpu::Extent3d {
+            width: 800,
+            height: 480,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let stride = (target.width() * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+        * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let readback = renderer.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Rich editor verification"),
+        size: u64::from(stride) * u64::from(target.height()),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut input = Interaction::default();
+    let mut body = Node::new("TextArea", Some("body"));
+    for (name, size) in [
+        ("width", 800.),
+        ("height", 480.),
+        ("font-size", 16.),
+        ("padding", 0.),
+        ("border-width", 0.),
+    ] {
+        body.set_property(name, Length(size).into());
+    }
+    body.set_property("font-family", "Segoe UI".to_owned().into());
+    body.set_property("wrap", TextWrap::WordWrap.into());
+    body.set_property("background", Color(0xffffffff).into());
+    body.set_property("color", Color(0x101010ff).into());
+    let mut doc = StyledText::from_html("<p>Warm up <b>text</b> with <i>italics</i> and 中文</p>")?;
+    body.set_editable_styled_text(doc.clone());
+    let mut window = Node::new("Window", None);
+    window.set_property("background", Color(0xffffffff).into());
+    window.children.push(body);
+    let mut scene = Rc::new(window.into_shared());
+    let mut cache = FrameCache::default();
+    let mut scroll_target = None;
+    let mut frames = Vec::new();
+    let mut geometry = serde_json::Value::Null;
+    let mut limit = 0.;
+    let tail = env::var_os("XRACK_RICH_TAIL").is_some();
+    let mut position = 0usize;
+    for (operation, n) in [
+        ("prime", 4),
+        ("load", 1),
+        ("edit", count + warm),
+        ("scroll", count + warm),
+        ("width", count + warm),
+    ] {
+        if operation == "edit" {
+            let target = scroll_target.clone().ok_or("unmounted text area")?;
+            input.accessibility_focus(target);
+            input.sync_editor(&scene);
+            input.apply_text_selection(
+                &scene,
+                xrack_runtime::TextCommand::SetSelection {
+                    anchor: position as i64,
+                    focus: position as i64,
+                },
+            );
+            if tail {
+                input.set_text_scroll(
+                    scroll_target.as_ref().ok_or("unmounted text area")?,
+                    Point { x: 0., y: limit },
+                );
+            }
+        } else if operation == "scroll" {
+            input.clear_focus();
+            input.sync_editor(&scene);
+        }
+        for tick in 0..n {
+            let t0 = Instant::now();
+            match operation {
+                "load" => {
+                    doc = match &image {
+                        Some((key, asset)) => {
+                            StyledText::from_html_with_inline_images(&markup, |s| {
+                                if s == key {
+                                    Ok(asset.clone())
+                                } else {
+                                    Err("unknown inline fixture".into())
+                                }
+                            })?
+                        }
+                        None => StyledText::from_html(&markup)?,
+                    };
+                    Rc::make_mut(&mut scene).children[0].set_editable_styled_text(doc.clone());
+                }
+                "edit" => {
+                    // Include the focused control, UTF-8 selection, change
+                    // notification and undo history in every input sample.
+                    let mut component = RichEditor(doc);
+                    input.sync_editor(&scene);
+                    let action = if tick % 16 < 8 {
+                        xrack_layout::EditAction::Insert("x")
+                    } else {
+                        xrack_layout::EditAction::Backspace
+                    };
+                    if !input.edit_text(
+                        &mut component,
+                        &scene,
+                        action,
+                        xrack_layout::EditSource::Keyboard,
+                        t0,
+                    ) {
+                        return Err("focused editor did not handle a keystroke".into());
+                    }
+                    doc = component.0;
+                    Rc::make_mut(&mut scene).children[0].set_editable_styled_text(doc.clone());
+                }
+                "scroll" => {
+                    let y = rich_scroll(tick, limit);
+                    input.set_text_scroll(
+                        scroll_target.as_ref().ok_or("editor must be mounted")?,
+                        Point { x: 0., y },
+                    );
+                }
+                "width" => {
+                    let width = 480. + (tick * 37 % 300) as f64;
+                    Rc::make_mut(&mut scene).children[0]
+                        .set_property("width", Length(width).into());
+                    input.set_text_scroll(
+                        scroll_target.as_ref().ok_or("editor must be mounted")?,
+                        Point::default(),
+                    );
+                }
+                _ => {}
+            }
+            let changed = Instant::now();
+            let (shown, layout) = cache
+                .prepare_reusing(scene.clone(), viewport, &input, |source, prev| {
+                    renderer.prepare_scene_recycling(&Document, source, viewport, &input, prev)
+                })
+                .into_parts();
+            let ready = Instant::now();
+            let fence = renderer.submit_with_layout(&shown, &layout, &target, 1., &input)?;
+            let submitted = Instant::now();
+            renderer.device.poll(wgpu::PollType::Wait {
+                submission_index: fence.clone(),
+                timeout: Some(Duration::from_secs(30)),
+            })?;
+            let done = Instant::now();
+            if operation == "load" {
+                let part = &layout.children[0];
+                let (area, _) =
+                    renderer
+                        .text
+                        .text_area_caret(&shown.children[0], part.bounds, None);
+                limit = area.max_scroll.y;
+                let (pattern, offset) = if doc.text().contains("R0000") {
+                    ("R0000", 2)
+                } else {
+                    ("Log ", 4)
+                };
+                position = if tail {
+                    doc.text().rfind(pattern)
+                } else {
+                    doc.text().find(pattern)
+                }
+                .ok_or("missing editable text")?
+                    + offset;
+                scroll_target = input.accessibility_target(&shown, &layout, &[0]);
+                geometry = serde_json::json!({"rows":area.lines.len(),"height":area.content_height(),"utf16":doc.text().encode_utf16().count()});
+                fs::write(dir.join("text.txt"), doc.text())?;
+                rich_barrier(&dir, "loaded")?;
+            }
+            if operation == "edit" && tick == 0 {
+                fs::write(dir.join("first-edit.txt"), doc.text())?;
+            }
+            if operation != "prime" {
+                frames.push(serde_json::json!({
+                    "op":operation,"tick":tick,"warm":tick<warm && operation!="load",
+                    "change":milliseconds(changed-t0),"prepare":milliseconds(ready-changed),
+                    "submit":milliseconds(submitted-ready),"wait":milliseconds(done-submitted),
+                    "total":milliseconds(done-t0),"submitted":fence.is_some()
+                }));
+            }
+            if tick + 1 == n {
+                // Read the timed texture itself. Repainting to take a snapshot
+                // would prime the next phase with a different output target.
+                let mut encoder = renderer.device.create_command_encoder(&Default::default());
+                encoder.copy_texture_to_buffer(
+                    target.as_image_copy(),
+                    wgpu::TexelCopyBufferInfo {
+                        buffer: &readback,
+                        layout: wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(stride),
+                            rows_per_image: Some(target.height()),
+                        },
+                    },
+                    target.size(),
+                );
+                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                encoder.map_buffer_on_submit(&readback, wgpu::MapMode::Read, .., move |status| {
+                    let _ = tx.send(status);
+                });
+                let index = renderer.queue.submit([encoder.finish()]);
+                renderer.device.poll(wgpu::PollType::Wait {
+                    submission_index: Some(index),
+                    timeout: Some(Duration::from_secs(30)),
+                })?;
+                rx.recv_timeout(Duration::from_secs(3))??;
+                let rgba = readback
+                    .slice(..)
+                    .get_mapped_range()?
+                    .chunks_exact(stride as usize)
+                    .flat_map(|row| row[..(target.width() * 4) as usize].iter().copied())
+                    .collect();
+                readback.unmap();
+                xrack_renderer_wgpu::Snapshot {
+                    width: target.width(),
+                    height: target.height(),
+                    rgba,
+                    layout: layout.as_ref().clone(),
+                }
+                .save_png(dir.join(format!("{operation}.png")))?;
+                if operation == "prime" {
+                    rich_barrier(&dir, "ready")?;
+                }
+                if operation == "edit" || operation == "scroll" {
+                    rich_barrier(&dir, operation)?;
+                }
+            }
+        }
+    }
+    let result = serde_json::json!({"engine":"XRack","gpu":info.name,"api":format!("{:?}",info.backend),"geometry":geometry,"frames":frames,"textEnd":doc.text()});
+    fs::write(dir.join("result.json"), serde_json::to_vec(&result)?)?;
+    rich_barrier(&dir, "complete")?;
+    Ok(())
+}
+
+fn rich_scroll(tick: usize, max: f32) -> f32 {
+    let last = ((max / 12.) as usize).clamp(1, 80);
+    let phase = tick % (last * 2);
+    ((phase.min(2 * last - phase) * 12) as f32).min(max)
+}
+
+fn rich_barrier(dir: &std::path::Path, phase: &str) -> Result<(), Box<dyn std::error::Error>> {
+    fs::write(dir.join(phase), b"")?;
+    let until = Instant::now() + Duration::from_secs(20);
+    while !dir.join(format!("{phase}.ack")).exists() {
+        if Instant::now() >= until {
+            return Err("comparison driver stopped".into());
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    Ok(())
+}
+
+/// Read the offscreen peer's real clipboard flavors. This runs in the
+/// benchmark binary so the peer SDK stays out of framework tests.
+#[test]
+fn rich_editor_exchange() -> Result<(), Box<dyn std::error::Error>> {
+    use xrack_runtime::{ImageAsset, LoadedImage, StyledText};
+    let Some(path) = env::var_os("XRACK_RICH_EXCHANGE") else {
+        return Ok(());
+    };
+    let dir = PathBuf::from(path);
+    let cases: Vec<serde_json::Value> = serde_json::from_slice(&fs::read(dir.join("peer.json"))?)?;
+    let image = ImageAsset::Loaded(
+        LoadedImage::from_rgba8([1, 1], vec![14, 119, 109, 255]).ok_or("invalid pixel")?,
+    );
+    let pixel = fs::read_to_string(dir.join("pixel.txt"))?;
+    let approved = std::collections::HashMap::from([
+        ("landscape.png".to_owned(), image.clone()),
+        (format!("data:image/png;base64,{pixel}"), image),
+    ]);
+    let export = |doc: &StyledText| {
+        let payloads = doc
+            .inline_images()
+            .iter()
+            .map(|i| (i.start, pixel.clone()))
+            .collect::<Vec<_>>();
+        doc.html_fragment_with_png(0..doc.text().len(), &payloads)
+    };
+    let resolve = |name: &str| {
+        approved
+            .get(name)
+            .cloned()
+            .ok_or_else(|| "unknown image".to_owned())
+    };
+    let describe = |doc: &StyledText| {
+        serde_json::json!({
+            "text":doc.text(),"html":export(doc),"paragraphs":doc.paragraphs().len(),
+            "tables":doc.tables().map(<[_]>::len).collect::<Vec<_>>(),
+            "images":doc.inline_images().len(),
+            "links":doc.links().iter().map(|l|l.href.as_ref()).collect::<Vec<_>>(),
+            "marks":doc.runs().iter().map(|r|serde_json::json!({"s":r.start,"e":r.end,"bold":r.style.bold,"italic":r.style.italic,"underline":r.style.underline})).collect::<Vec<_>>(),
+        })
+    };
+    let mut results = Vec::new();
+    for case in cases {
+        let get = |key: &str| case[key].as_str().ok_or("missing exchange field");
+        let markup = get("markup")?;
+        let source = if get("kind")? == "md" {
+            StyledText::from_markdown_with_inline_images(markup, resolve)
+        } else {
+            StyledText::from_html_with_inline_images(markup, resolve)
+        };
+        let pasted = StyledText::from_clipboard_html_with_inline_images(
+            get("plain")?,
+            get("clipboard")?,
+            &approved,
+        );
+        let own = source.as_ref().ok().and_then(|value| {
+            StyledText::from_html_with_inline_images(&export(value)?, resolve)
+                .ok()
+                .map(|doc| *value == doc)
+        });
+        results.push(serde_json::json!({
+            "id": get("id")?,
+            "source": source.as_ref().ok().map(describe),
+            "error": source.err().map(|e| e.to_string()),
+            "paste": pasted.as_ref().map(describe),
+            "exact": own
+        }));
+    }
+    fs::write(dir.join("exchange.json"), serde_json::to_vec(&results)?)?;
+    Ok(())
+}

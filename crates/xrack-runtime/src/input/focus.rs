@@ -498,6 +498,7 @@ pub enum FocusCommandMethod {
     ToggleItalic,
     ToggleUnderline,
     ToggleStrikethrough,
+    ToggleOverline,
     ToggleMonospace,
     SetTextColor,
     ResetTextColor,
@@ -540,6 +541,7 @@ pub enum FocusCommandMethod {
     SetCellSpacing,
     SetTableBorderWidth,
     SetTableBorderColor,
+    SetCellVerticalAlignment,
     ResetTableBorderColor,
     SetParagraphMarginLeft,
     SetParagraphMarginRight,
@@ -600,6 +602,7 @@ impl FocusCommandMethod {
             "toggle-italic" => Self::ToggleItalic,
             "toggle-underline" => Self::ToggleUnderline,
             "toggle-strikethrough" => Self::ToggleStrikethrough,
+            "toggle-overline" => Self::ToggleOverline,
             "toggle-monospace" => Self::ToggleMonospace,
             "set-text-color" => Self::SetTextColor,
             "reset-text-color" => Self::ResetTextColor,
@@ -642,6 +645,7 @@ impl FocusCommandMethod {
             "set-cell-spacing" => Self::SetCellSpacing,
             "set-table-border-width" => Self::SetTableBorderWidth,
             "set-table-border-color" => Self::SetTableBorderColor,
+            "set-cell-vertical-alignment" => Self::SetCellVerticalAlignment,
             "reset-table-border-color" => Self::ResetTableBorderColor,
             "set-paragraph-margin-left" => Self::SetParagraphMarginLeft,
             "set-paragraph-margin-right" => Self::SetParagraphMarginRight,
@@ -715,6 +719,7 @@ impl FocusCommandMethod {
                 | Self::ToggleItalic
                 | Self::ToggleUnderline
                 | Self::ToggleStrikethrough
+                | Self::ToggleOverline
                 | Self::ToggleMonospace
                 | Self::SetTextColor
                 | Self::ResetTextColor
@@ -757,6 +762,7 @@ impl FocusCommandMethod {
                 | Self::SetCellSpacing
                 | Self::SetTableBorderWidth
                 | Self::SetTableBorderColor
+                | Self::SetCellVerticalAlignment
                 | Self::ResetTableBorderColor
                 | Self::SetParagraphMarginLeft
                 | Self::SetParagraphMarginRight
@@ -820,6 +826,7 @@ impl FocusCommandMethod {
             (Self::ToggleBold, None) => RichTextFormat::Toggle(DocumentMark::Bold),
             (Self::ToggleItalic, None) => RichTextFormat::Toggle(DocumentMark::Italic),
             (Self::ToggleUnderline, None) => RichTextFormat::Toggle(DocumentMark::Underline),
+            (Self::ToggleOverline, None) => RichTextFormat::Toggle(DocumentMark::Overline),
             (Self::ToggleStrikethrough, None) => {
                 RichTextFormat::Toggle(DocumentMark::Strikethrough)
             }
@@ -990,6 +997,11 @@ impl FocusCommandMethod {
                 return Some(RichTextCommand::Table(crate::TableOperation::Border(Some(
                     crate::ParagraphSpace::from_pixels(v.0)?,
                 ))));
+            }
+            (Self::SetCellVerticalAlignment, Some(Value::TextVerticalAlignment(value))) => {
+                return Some(RichTextCommand::Table(
+                    crate::TableOperation::CellVerticalAlignment(value),
+                ));
             }
             (Self::SetTableBorderColor, Some(Value::Color(v))) => {
                 return Some(RichTextCommand::Table(crate::TableOperation::BorderColor(

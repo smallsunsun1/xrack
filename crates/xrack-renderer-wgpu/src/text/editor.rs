@@ -10,27 +10,43 @@ use xrack_runtime::{Node, StyledText};
 pub(crate) use xrack_layout::editor_styles as content;
 
 pub(crate) struct StyledEditor<'a> {
-    pub system: &'a TextSystem,
-    pub node: &'a Node,
-    pub styles: &'a StyledText,
+    system: &'a TextSystem,
+    node: &'a Node,
+    styles: &'a StyledText,
+    paints: std::cell::RefCell<Vec<(TextStyle, Paint)>>,
 }
 
-impl StyledEditor<'_> {
+impl<'a> StyledEditor<'a> {
+    pub(crate) fn new(system: &'a TextSystem, node: &'a Node, styles: &'a StyledText) -> Self {
+        Self {
+            system,
+            node,
+            styles,
+            paints: Default::default(),
+        }
+    }
     /// Intersect runs and links, including unstyled gaps. For scrolled
     /// documents start directly at the first range that overlaps this line.
     fn segments(
         &self,
         line: Range<usize>,
     ) -> impl Iterator<Item = (Range<usize>, TextStyle, bool)> + '_ {
-        self.styles.spans(line).map(|(range, mut style, link)| {
-            style.underline |= link.is_some();
-            (range, style, link.is_some())
-        })
+        self.styles
+            .spans(line)
+            .map(|(range, style, link)| (range, style, link.is_some()))
     }
 
     fn paint(&self, style: TextStyle, tint: Color) -> Paint {
-        let mut paint = self.system.paint_styled(self.node, tint, style);
+        // Resolve the small set of repeated styles once per editor pass.
+        // Recolor a local paint so links and selected ink remain independent.
+        if let Some((_, paint)) = self.paints.borrow().iter().find(|(s, _)| *s == style) {
+            return paint.clone().with_color(tint);
+        }
+        let mut paint = self.system.paint_styled(self.node, tint, style.clone());
         paint.set_text_baseline(Baseline::Top);
+        if self.paints.borrow().len() < 12 {
+            self.paints.borrow_mut().push((style, paint.clone()));
+        }
         paint
     }
 
@@ -38,11 +54,12 @@ impl StyledEditor<'_> {
         self.segments(line)
             .map(|(range, style, _)| {
                 if let Some(image) = self.styles.inline_image_at(range.start) {
-                    return image.width();
+                    return image.advance();
                 }
-                self.system.advance_painted(
-                    &self.styles.text()[range],
+                self.system.context().horizontal_advance(
+                    &style.transform.display(&self.styles.text()[range]),
                     &self.paint(style, Color::white()),
+                    None,
                 )
             })
             .sum()
@@ -50,38 +67,47 @@ impl StyledEditor<'_> {
 
     pub(super) fn shape(&self, line: Range<usize>) -> VisualTextLine {
         let text = &self.styles.text()[line.clone()];
-        let base = self.system.paint_node(self.node, Color::white(), false);
         let direction = self.styles.paragraph_style_at(line.start).direction;
-        let order = self
-            .system
-            .shape_visual_line(text, &base, false)
-            .with_base_direction(text, direction);
-        let mut glyphs = Vec::new();
+        let mut glyphs = Vec::with_capacity(text.len().min(1024));
+        let mut measure = |range: Range<usize>, style: TextStyle| {
+            if let Some(image) = self.styles.inline_image_at(line.start + range.start) {
+                glyphs.push((range.start, image.advance()));
+                return;
+            }
+            let (display, source) = style.transform.shape_text(&text[range.clone()]);
+            let paint = self.paint(style, Color::white());
+            let first = glyphs.len();
+            self.system
+                .context()
+                .horizontal_advance(&display, &paint, Some(&mut glyphs));
+            for (at, _) in &mut glyphs[first..] {
+                *at = range.start + source.get(*at).copied().unwrap_or(*at);
+            }
+        };
+        if direction != Some(xrack_runtime::LayoutDirection::RightToLeft)
+            && VisualTextLine::is_simple_ltr(text)
+        {
+            // There are no reordered fragments. Shape each styled run once
+            // and leave grapheme geometry until this line is actually used.
+            for (r, style, _) in self.segments(line.clone()) {
+                measure(r.start - line.start..r.end - line.start, style);
+            }
+            return VisualTextLine::deferred(text, glyphs);
+        }
+        let base = self.system.paint_node(self.node, Color::white(), false);
+        // Bidi needs the unstyled visual order before we shape each
+        // styled fragment. Avoid retaining positioned copies of both.
+        let mut order_glyphs = Vec::with_capacity(text.len().min(1024));
+        self.system
+            .context()
+            .horizontal_advance(text, &base, Some(&mut order_glyphs));
+        let order = VisualTextLine::new(text, order_glyphs).with_base_direction(text, direction);
         let mut fragments = self.fragments(&line, &order);
         fragments.sort_by(|a, b| a.x.total_cmp(&b.x));
         for fragment in fragments {
-            if let Some(image) = self
-                .styles
-                .inline_image_at(line.start + fragment.range.start)
-            {
-                glyphs.push((fragment.range.start, image.width()));
-                continue;
-            }
-            let part = &text[fragment.range.clone()];
-            let paint = self.paint(fragment.style, Color::white());
-            let metrics = self
-                .system
-                .context()
-                .measure_text(0., 0., part, &paint)
-                .unwrap_or_default();
-            glyphs.extend(
-                metrics
-                    .glyphs
-                    .into_iter()
-                    .map(|glyph| (fragment.range.start + glyph.byte_index, glyph.advance_x)),
-            );
+            measure(fragment.range, fragment.style);
         }
-        VisualTextLine::new(text, glyphs).with_base_direction(text, direction)
+        VisualTextLine::deferred(text, glyphs).with_base_direction(text, direction)
     }
 
     /// One logical run may occupy disjoint visual intervals in a bidi line.
@@ -113,6 +139,9 @@ impl StyledEditor<'_> {
         let text = &self.styles.text()[line.clone()];
         for part in fragments {
             if let Some(image) = self.styles.inline_image_at(line.start + part.range.start) {
+                if image.float().is_some() {
+                    continue;
+                }
                 let selected = ink
                     .selected
                     .iter()
@@ -122,7 +151,8 @@ impl StyledEditor<'_> {
                     image,
                     Point {
                         x: ink.origin.x + part.x,
-                        y: ink.origin.y + ink.baseline.unwrap_or(image.height()),
+                        y: ink.origin.y
+                            + image.bottom(ink.baseline.unwrap_or(image.height()), ink.height),
                     },
                     selected.then_some(ink.selection_fill),
                 )?;
@@ -145,6 +175,7 @@ impl StyledEditor<'_> {
             } else {
                 ink.origin.y
             };
+            let display = part.style.transform.display(&text[part.range.clone()]);
             fill_with_selection(
                 canvas,
                 ink.clip,
@@ -153,13 +184,8 @@ impl StyledEditor<'_> {
                 ink.selected,
                 ink.selection_color,
                 |canvas, paint| {
-                    self.system.fill_editor_run(
-                        canvas,
-                        ink.origin.x + part.x,
-                        y,
-                        &text[part.range.clone()],
-                        paint,
-                    )
+                    self.system
+                        .fill_editor_run(canvas, ink.origin.x + part.x, y, &display, paint)
                 },
             )
             .map_err(|error| error.to_string())?;
@@ -189,6 +215,7 @@ pub(crate) struct LineInk<'a> {
     pub clip: Rect,
     pub origin: Point,
     pub baseline: Option<f32>,
+    pub height: f32,
     pub tint: Color,
     pub link_tint: Color,
     pub enabled: bool,

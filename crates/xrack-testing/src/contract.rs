@@ -83,6 +83,33 @@ impl<C: Component, T: TextMeasurer> UiDriver<C, T> {
             .unwrap_or_else(|| panic!("no interaction state for {id}"))
     }
 
+    /// Paste a supplied HTML and plain-text pair through the editor's
+    /// clipboard policy. Respects read-only fields and never uses the OS.
+    pub fn paste_html(&mut self, plain: &str, html: &str) -> bool {
+        let scene = self.scene();
+        if !plain.is_empty()
+            && self
+                .input()
+                .allows_text_clipboard(scene, TextCommand::Paste)
+            && let Some(context) =
+                TextEditContext::for_clipboard(self.input(), scene, TextCommand::Paste)
+            && context.is_current(self.input(), scene)
+            && let Some(fragment) = context.formatted_paste(scene, plain, html)
+        {
+            let _focus = self.focus_requests.enter();
+            let _scroll = self.scroll_requests.enter();
+            let changed = self.input.insert_formatted_text(
+                &mut self.component,
+                self.frame.scene(),
+                &fragment,
+                self.now,
+            );
+            self.refresh();
+            return changed;
+        }
+        self.text_clipboard(TextCommand::Paste, &mut plain.to_owned())
+    }
+
     /// The validators are the same as those used for native clipboard replies.
     /// The clipboard is supplied by the test and never touches the system.
     pub fn text_clipboard(&mut self, command: TextCommand, clipboard: &mut String) -> bool {

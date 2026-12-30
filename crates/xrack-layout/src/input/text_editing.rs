@@ -42,12 +42,23 @@ impl Interaction {
                         source.target.path.clone_from(&target.path);
                     }
                 } else {
-                    if self.editor.is_none()
-                        && let Some(index) = self.retained_selections.iter().position(|selection| {
-                            selection.source.same_target(target) && selection.source.matches(node)
-                        })
+                    // Retire a saved selection for this control even if
+                    // its document changed. A subsequent reconciliation of
+                    // that stale entry must not clear the freshly published
+                    // selection on the same focus handle.
+                    if let Some(index) = self
+                        .retained_selections
+                        .iter()
+                        .position(|s| s.source.same_target(target))
                     {
-                        self.editor = Some(self.retained_selections.remove(index).editor);
+                        let saved = self.retained_selections.remove(index);
+                        if saved.source.matches(node) {
+                            if self.editor.is_none() {
+                                self.editor = Some(saved.editor);
+                            }
+                        } else if let Some(handle) = saved.source.handle() {
+                            handle.clear_text_state();
+                        }
                     }
                     self.persistent_editor = Some(PersistentEditor::new(target, node));
                 }
@@ -218,10 +229,11 @@ impl Interaction {
         {
             return changed;
         }
-        // LF separates logical cells. Enter inside one anchor inserts a
-        // visual line separator and cannot invalidate the surrounding grid.
-        let action = if source == EditSource::Keyboard
-            && matches!(action, EditAction::Insert("\r" | "\n" | "\r\n"))
+        // LF separates outer anchors. A paragraph typed or pasted into
+        // a cell stays inside that anchor, also with a native IME.
+        let local;
+        let action = if let EditAction::Insert(value) = action
+            && value.contains(['\r', '\n'])
             && let Some(target) = self.focused.as_ref()
             && let Some(node) = target.node_in(scene)
             && let Some(doc) = crate::editor_styles(node, text_input_value(node))
@@ -231,7 +243,10 @@ impl Interaction {
                 .table_cell_at(selected.start)
                 .is_some_and(|p| selected.end <= p.end)
         {
-            EditAction::Insert("\u{2028}")
+            local = value
+                .replace("\r\n", "\n")
+                .replace(['\n', '\r'], "\u{2029}");
+            EditAction::Insert(&local)
         } else {
             action
         };

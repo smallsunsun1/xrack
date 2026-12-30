@@ -826,25 +826,35 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeTakeClipbo
         let request = jni_result(
             env,
             with_view(token, |_, view| {
-                Ok(view
-                    .as_mut()
-                    .and_then(|view| view.input().take_clipboard_request()))
+                Ok(view.as_mut().and_then(|view| {
+                    let input = view.input();
+                    let (request, html) = input.take_clipboard_request_with_html()?;
+                    let wants = request.text.is_none() && input.wants_formatted_paste(request.id);
+                    Some((request, html, wants))
+                }))
             }),
         )?;
-        let Some(request) = request else {
+        let Some((request, html, wants)) = request else {
             return Ok(std::ptr::null_mut());
         };
+        let html = html.map(|v| env.new_string(v)).transpose()?;
         let text = request
             .text
             .map(|value| env.new_string(value))
             .transpose()?;
         let null = JObject::null();
         let value = text.as_ref().map_or(&null, |text| text.as_ref());
+        let markup = html.as_ref().map_or(&null, |s| s.as_ref());
         Ok(env
             .new_object(
                 jni_str!("dev/xrack/platform/XRackClipboardRequest"),
-                jni_sig!("(JLjava/lang/String;)V"),
-                &[JValue::Long(request.id as i64), JValue::Object(value)],
+                jni_sig!("(JLjava/lang/String;Ljava/lang/String;Z)V"),
+                &[
+                    JValue::Long(request.id as i64),
+                    JValue::Object(value),
+                    JValue::Object(markup),
+                    JValue::Bool(wants),
+                ],
             )?
             .into_raw())
     })
@@ -859,14 +869,23 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeFinishClip
     id: i64,
     success: bool,
     text: JString<'local>,
+    html: JString<'local>,
 ) {
     env.with_env(|env| {
         let text = text.try_to_string(env)?;
+        let html = (!html.is_null())
+            .then(|| html.try_to_string(env))
+            .transpose()?;
         jni_result(
             env,
             with_view(token, |_, view| {
                 if let Some(view) = view {
-                    view.input().finish_clipboard(id as u64, success, &text);
+                    view.input().finish_clipboard_with_html(
+                        id as u64,
+                        success,
+                        &text,
+                        html.as_deref(),
+                    );
                 }
                 Ok(())
             }),

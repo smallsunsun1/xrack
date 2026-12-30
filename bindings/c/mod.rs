@@ -132,7 +132,7 @@ impl Posted {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn xrack_host_abi_version() -> u32 {
-    1
+    2
 }
 
 #[unsafe(no_mangle)]

@@ -5,6 +5,7 @@ use unicode_segmentation::UnicodeSegmentation;
 mod css;
 mod editor;
 mod export;
+mod font_css;
 mod font_options;
 mod images;
 pub use font_options::{FontVariations, InlineFontWeight, OpenTypeFeatures};
@@ -15,28 +16,32 @@ mod inline;
 mod links;
 mod lists;
 pub(super) use lists::list_numbers;
-pub use lists::{ListItem, ListKind, ListMarker};
+pub use lists::{ListItem, ListKind, ListMarker, ListStyle};
+mod markdown_export;
 mod markup;
 mod model;
 mod paragraphs;
 mod preview_blocks;
 pub(super) use paragraphs::paragraph_ranges;
 mod sections;
+mod selectors;
 mod table_edit;
 pub use table_edit::{TableOperation, TableUpdate};
 mod tables;
-pub(super) use tables::{TableBuilder, validate_paragraphs};
-pub use tables::{TableCell, TableCellFormat, TableFormat, TableWidth};
+pub use tables::{
+    TableBorder, TableBorderStyle, TableCell, TableCellFormat, TableFormat, TableWidth,
+};
+pub(super) use tables::{TableBuilder, TableIndex};
 mod typography;
 pub use editor::{DocumentMark, SelectionAttribute};
 pub use inline::RichTextFormat;
 pub use model::{DocumentChange, DocumentModel, TextDocument};
 pub use paragraphs::{
-    HeadingLevel, LineScale, ParagraphFormat, ParagraphLineHeight, ParagraphSpace, ParagraphStyle,
-    StyledParagraph, TextDistance,
+    FloatSide, HeadingLevel, LineScale, PageBreaks, ParagraphFormat, ParagraphLineHeight,
+    ParagraphSpace, ParagraphStyle, StyledParagraph, TextDistance,
 };
 pub use sections::DocumentSection;
-pub use typography::{FontFamilyName, InlineFontSize, TextBaseline};
+pub use typography::{FontFamilyName, InlineFontSize, TextBaseline, TextTransform};
 
 const HISTORY_LIMIT: usize = 64;
 
@@ -235,11 +240,27 @@ impl RichDocument {
                 byte: end,
             }));
         }
+        if first == last
+            && first_text.table_cell_at(start).is_some()
+            && let Some(fragment) = fragment
+        {
+            let update = first_text.insert_cell_fragment(start..end, fragment)?;
+            let caret = DocumentPosition {
+                block: first_block.id,
+                byte: update.selection.end,
+            };
+            let mut blocks = self.blocks().to_vec();
+            blocks[first].kind = DocumentBlockKind::Paragraph(update.document);
+            return self.commit(blocks, DocumentSelection::caret(caret));
+        }
         if (first_text.paragraph_style_at(0).cell.is_some()
             || last_text.paragraph_style_at(0).cell.is_some())
             && (first != last || text.contains('\n'))
         {
             return Err(StyledTextError::InvalidTable.into());
+        }
+        if first == last && first_text.paragraph_style_at(0).cell.is_some() {
+            first_text.check_table_edit(start..end)?;
         }
         let (style, link) = typing_attributes(first_text, start, (first == last).then_some(end));
         let mut builder = ParagraphBuilder::default();
@@ -440,7 +461,7 @@ fn paragraph(block: &DocumentBlock) -> Result<&StyledText, DocumentError> {
 }
 
 fn grapheme_ceiling(text: &str, byte: usize) -> usize {
-    if byte == 0 || byte == text.len() {
+    if super::styled_text::local_boundary(text, byte) {
         return byte;
     }
     text.grapheme_indices(true)
@@ -459,7 +480,7 @@ fn typing_attributes(
     end: Option<usize>,
 ) -> (Option<TextStyle>, Option<&StyledLink>) {
     let replaced = end.filter(|end| *end > at);
-    let paragraph_start = at == 0 || text.text().as_bytes().get(at - 1) == Some(&b'\n');
+    let paragraph_start = at == 0 || text.text()[..at].ends_with(['\r', '\n', '\u{2029}']);
     let right = paragraph_start || replaced.is_some();
     let runs = text.runs();
     let index = runs.partition_point(|run| if right { run.end <= at } else { run.end < at });
@@ -555,7 +576,12 @@ impl StyledText {
         if typing_style.is_none() && text[replaced.clone()] == *marked {
             return Ok(self.clone());
         }
-        let mut builder = ParagraphBuilder::default();
+        let mut builder = ParagraphBuilder {
+            text: String::with_capacity(text.len() - replaced.len() + marked.len()),
+            runs: Vec::with_capacity(self.runs().len() + 2),
+            links: Vec::with_capacity(self.links().len() + 2),
+            ..Default::default()
+        };
         let same_paragraph = !text[replaced.clone()].contains(['\r', '\n']);
         let (style, link) =
             typing_attributes(self, replaced.start, same_paragraph.then_some(replaced.end));
@@ -568,7 +594,7 @@ impl StyledText {
             link,
         );
         builder.append(self, replaced.end..text.len());
-        self.preserve_paragraphs(replaced, marked, None, builder.finish()?)
+        builder.finish_typing(self, replaced, marked)
     }
 }
 
@@ -579,6 +605,7 @@ struct ParagraphBuilder {
     runs: Vec<StyledRun>,
     links: Vec<StyledLink>,
     paragraph: Option<ParagraphStyle>,
+    subparagraphs: Vec<(usize, ParagraphStyle)>,
 }
 
 impl ParagraphBuilder {
@@ -587,7 +614,15 @@ impl ParagraphBuilder {
         if base == 0 && self.paragraph.is_none() {
             self.paragraph = Some(source.paragraph_style_at(range.start));
         }
-        self.text.push_str(&source.text()[range.clone()]);
+        let content = &source.text()[range.clone()];
+        if !source.paragraphs().is_empty() {
+            self.subparagraphs
+                .extend(content.match_indices('\u{2029}').map(|(at, sep)| {
+                    let start = at + sep.len();
+                    (base + start, source.paragraph_style_at(range.start + start))
+                }));
+        }
+        self.text.push_str(content);
         self.images.extend(
             source
                 .images_in(range.clone())
@@ -653,21 +688,75 @@ impl ParagraphBuilder {
         }
     }
 
-    fn build_block(self, id: DocumentBlockId) -> Result<DocumentBlock, DocumentError> {
+    fn build_block(mut self, id: DocumentBlockId) -> Result<DocumentBlock, DocumentError> {
         let mut style = self.paragraph.unwrap_or_default();
-        style.rule &= self.text.is_empty();
+        let parts = std::mem::take(&mut self.subparagraphs);
+        let mut parts = parts.into_iter().peekable();
+        let metadata = paragraph_ranges(&self.text)
+            .map(|range| {
+                if range.start != 0 {
+                    style = parts
+                        .next_if(|(start, _)| *start == range.start)
+                        .map_or_else(|| style.continuation(), |(_, style)| style);
+                }
+                style.rule &= range.is_empty();
+                if !style.rule {
+                    style.rule_width = Default::default();
+                }
+                StyledParagraph {
+                    start: range.start,
+                    end: range.end,
+                    style,
+                }
+            })
+            .filter(|p| p.style != ParagraphStyle::default())
+            .collect();
         Ok(DocumentBlock {
             id,
-            kind: DocumentBlockKind::Paragraph(self.finish()?.with_block_style(style)?),
+            kind: DocumentBlockKind::Paragraph(self.finish()?.with_block_paragraphs(metadata)?),
         })
     }
 
-    fn finish(mut self) -> Result<StyledText, DocumentError> {
+    fn finish_typing(
+        self,
+        source: &StyledText,
+        range: Range<usize>,
+        inserted: &str,
+    ) -> Result<StyledText, DocumentError> {
+        let new_end = range.start + inserted.len();
+        let mut local = true;
+        let mut next = self.finish_observing(|byte| {
+            local &= byte.is_some_and(|n| (range.start..=new_end).contains(&n));
+        })?;
+        if next.rebase_inline_metadata(source, &range, inserted, local) {
+            return Ok(next);
+        }
+        source.preserve_paragraphs(range, inserted, None, next)
+    }
+
+    fn finish(self) -> Result<StyledText, DocumentError> {
+        self.finish_observing(|_| {})
+    }
+
+    fn finish_observing(
+        mut self,
+        mut changed: impl FnMut(Option<usize>),
+    ) -> Result<StyledText, DocumentError> {
         // An inserted combining mark can join the grapheme on either side.
         // The merged grapheme retains the formatting of its first character.
-        let mut runs: Vec<StyledRun> = Vec::new();
-        let mut links: Vec<StyledLink> = Vec::new();
-        if !self.runs.is_empty() || !self.links.is_empty() {
+        // Segment once only when a splice formed a cluster across a style
+        // boundary, or when an endpoint needs nonlocal context.
+        let boundary = |byte| super::styled_text::local_boundary(&self.text, byte);
+        if !self
+            .runs
+            .iter()
+            .all(|r| boundary(r.start) && boundary(r.end))
+            || !self
+                .links
+                .iter()
+                .all(|l| boundary(l.start) && boundary(l.end))
+        {
+            changed(None);
             let boundaries: Vec<_> = self
                 .text
                 .grapheme_indices(true)
@@ -679,38 +768,35 @@ impl ParagraphBuilder {
                     .copied()
                     .unwrap_or(self.text.len())
             };
-            for mut run in self.runs.drain(..) {
+            self.runs.retain_mut(|run| {
                 run.start = ceiling(run.start);
                 run.end = ceiling(run.end);
-                if run.start == run.end {
-                    continue;
-                }
-                if let Some(previous) = runs
-                    .last_mut()
-                    .filter(|previous| previous.end == run.start && previous.style == run.style)
-                {
-                    previous.end = run.end;
-                } else {
-                    runs.push(run);
-                }
-            }
-            for mut link in self.links.drain(..) {
+                run.start < run.end
+            });
+            self.links.retain_mut(|link| {
                 link.start = ceiling(link.start);
                 link.end = ceiling(link.end);
-                if link.start == link.end {
-                    continue;
-                }
-                if let Some(previous) = links
-                    .last_mut()
-                    .filter(|previous| previous.end == link.start && previous.href == link.href)
-                {
-                    previous.end = link.end;
-                } else {
-                    links.push(link);
-                }
-            }
+                link.start < link.end
+            });
         }
-        Ok(StyledText::from_parts(self.text, runs, links)?.with_inline_images(self.images)?)
+        self.runs.dedup_by(|next, previous| {
+            if next.start != previous.end || next.style != previous.style {
+                return false;
+            }
+            changed(Some(next.start));
+            previous.end = next.end;
+            true
+        });
+        self.links.dedup_by(|next, previous| {
+            if next.start != previous.end || next.href != previous.href {
+                return false;
+            }
+            changed(Some(next.start));
+            previous.end = next.end;
+            true
+        });
+        Ok(StyledText::from_parts(self.text, self.runs, self.links)?
+            .with_inline_images(self.images)?)
     }
 }
 

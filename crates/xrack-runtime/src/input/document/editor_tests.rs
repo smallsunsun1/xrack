@@ -138,6 +138,43 @@ fn images_split_editable_sections_without_hidden_offsets_or_extra_history() {
 }
 
 #[test]
+fn rich_section_sync_preserves_ids_images_and_same_string_pastes() {
+    let part = |text: &str| DocumentBlockKind::Paragraph(StyledText::from_plain_text(text));
+    let mut doc = RichDocument::from_blocks([
+        part("A"),
+        DocumentBlockKind::Image {
+            source: pixel(),
+            alt: "leaf".into(),
+        },
+        part("B"),
+        part("C"),
+    ])
+    .unwrap();
+    let ids = doc.blocks().iter().map(|b| b.id).collect::<Vec<_>>();
+    let rich = StyledText::from_html("<p><b>B</b></p><p>C</p>").unwrap();
+    assert!(doc.sync_styled_section(ids[2], &rich).is_err());
+    doc.select_section(ids[2], 1, 0).unwrap();
+    assert!(doc.sync_styled_section(ids[2], &rich).unwrap());
+    assert!(!doc.sync_styled_section(ids[2], &rich).unwrap());
+    assert_eq!(doc.blocks().iter().map(|b| b.id).collect::<Vec<_>>(), ids);
+    assert!(paragraph(&doc.blocks()[2]).unwrap().runs()[0].style.bold);
+    let original = doc.sections().unwrap();
+    let after =
+        StyledText::from_html("<p><b>B</b></p><table><tr><td>cell</td></tr></table><p>C</p>")
+            .unwrap();
+    assert!(doc.sync_styled_section(ids[2], &after).unwrap());
+    assert_eq!(doc.blocks().last().unwrap().id, ids[3]);
+    assert_eq!(doc.blocks()[1].id, ids[1]);
+    assert!(doc.undo());
+    assert_eq!(doc.sections().unwrap(), original);
+    assert!(doc.undo());
+    assert!(paragraph(&doc.blocks()[2]).unwrap().runs().is_empty());
+    assert_eq!(doc.section_selection().unwrap(), (ids[2], 1, 0));
+    assert!(doc.redo());
+    assert_eq!(doc.sections().unwrap(), original);
+}
+
+#[test]
 fn section_offsets_and_search_stay_local_between_adjacent_pictures() {
     let image = || DocumentBlockKind::Image {
         source: pixel(),
@@ -521,8 +558,16 @@ fn formatted_mixed_range_toggles_skip_line_breaks_and_keep_link_targets() {
     let off = bold
         .with_format(all.clone(), Toggle(DocumentMark::Bold))
         .unwrap();
-    assert_eq!(off.runs().len(), 1);
-    assert!(off.runs()[0].style.italic);
+    assert_eq!(off.runs().len(), 2);
+    assert!(
+        off.runs()
+            .iter()
+            .all(|run| !run.style.bold && run.style.underline)
+    );
+    assert_eq!(off.runs()[0].start..off.runs()[0].end, 0..3);
+    assert!(!off.runs()[0].style.italic);
+    assert_eq!(off.runs()[1].start..off.runs()[1].end, 3..6);
+    assert!(off.runs()[1].style.italic);
     let cleared = off.with_format(all, Clear).unwrap();
     assert!(cleared.runs().is_empty());
     assert_eq!(cleared.links(), source.links());
@@ -798,15 +843,15 @@ fn typography_strict_font_inputs_do_not_resolve_resources_or_keep_partial_styles
         "font-size:0px",
         "font-size:513px",
         "font-size:-2pt",
-        "font-size:100%",
-        "font-size:1em",
+        "font-size:1001%",
+        "font-size:-1em",
         "font-size:NaNpx",
         "font-size:infpt",
         "font-size:calc(4px)",
         "font-family:",
         "font-family:url(foo)",
         "font-family:../x",
-        "font-family:Arial, serif",
+        "font-family:Arial, ../serif",
         "font-family:'missing",
         "vertical-align:middle",
         "vertical-align:-2px",
@@ -904,20 +949,25 @@ fn typography_document_and_preedit_preserve_directed_selection_links_and_typing(
 #[test]
 fn paragraph_formats_round_trip_headings_empty_lines_and_links_without_changing_text() {
     use crate::TextHorizontalAlignment::*;
-    let html = r##"<h2 align="right">北<span style="font-size:18px">风</span></h2><p></p><p style="text-align:center"><a href="#map">South</a></p>"##;
+    let html = r##"<h2 align="right">北<span style="font-size:18px">风</span></h2><p style="-qt-paragraph-type:empty"></p><p style="text-align:center"><a href="#map">South</a></p>"##;
     let value = StyledText::from_html(html).unwrap();
     assert_eq!(value.text(), "北风\n\nSouth");
-    assert_eq!(value.paragraphs().len(), 2);
+    assert_eq!(value.paragraphs().len(), 3);
+    let paragraph = ParagraphStyle {
+        space_before: ParagraphSpace::from_pixels(12.).unwrap(),
+        space_after: ParagraphSpace::from_pixels(12.).unwrap(),
+        ..Default::default()
+    };
     assert_eq!(
         value.paragraph_style_at(0),
         ParagraphStyle {
-            list: None,
             alignment: Some(Right),
             heading: Some(HeadingLevel::H2),
-            ..Default::default()
+            space_before: ParagraphSpace::from_pixels(16.).unwrap(),
+            ..paragraph
         }
     );
-    assert_eq!(value.paragraph_style_at(7), ParagraphStyle::default());
+    assert_eq!(value.paragraph_style_at(7), paragraph);
     assert_eq!(value.paragraph_style_at(8).alignment, Some(Center));
     let shown = value.resolve_headings(16.);
     assert_eq!(shown.text(), value.text());
@@ -925,7 +975,10 @@ fn paragraph_formats_round_trip_headings_empty_lines_and_links_without_changing_
     assert_eq!(shown.runs()[0].style.font_size.unwrap().pixels(), 24.);
     assert!(shown.runs()[0].style.bold);
     assert_eq!(shown.runs()[1].style.font_size.unwrap().pixels(), 18.);
-    assert_eq!(value.runs().len(), 1);
+    assert_eq!(value.runs().len(), 2);
+    assert_eq!(value.runs()[1].start..value.runs()[1].end, 8..13);
+    assert!(value.runs()[1].style.underline);
+    assert!(value.runs()[1].style.font_size.is_none());
     let encoded = value.to_html();
     assert_eq!(StyledText::from_html(&encoded).unwrap(), value, "{encoded}");
     assert_eq!(
@@ -1671,7 +1724,16 @@ fn paragraph_direction_uses_block_markup_and_survives_splits_paste_and_clear() {
     doc.select_offsets(3, 0).unwrap();
     doc.format_paragraphs(ParagraphFormat::Direction(None))
         .unwrap();
-    assert!(doc.styled_text().unwrap().paragraphs().is_empty());
+    let cleared = doc.styled_text().unwrap();
+    for at in [0, 2] {
+        assert_eq!(
+            cleared.paragraph_style_at(at),
+            ParagraphStyle {
+                direction: None,
+                ..pasted.paragraph_style_at(at)
+            }
+        );
+    }
     assert!(doc.undo());
     assert_eq!(doc.styled_text().unwrap(), pasted);
 }
@@ -1792,12 +1854,12 @@ fn rich_table_rejects_partial_structure_and_rebases_edits_without_mutating_the_g
 }
 
 #[test]
-fn rich_table_markup_rejects_nested_ragged_or_executable_input_before_resolution() {
+fn rich_table_markup_rejects_misplaced_ragged_or_executable_input_before_resolution() {
     let source = "<p style='margin:0'>Before</p><table><tr><td><img src='leaf' alt='Leaf' width='9'></td><td>East</td></tr></table><p style='margin:0'>After</p>";
     let value = StyledText::from_html_with_inline_images(source, |_| Ok(pixel())).unwrap();
     assert_eq!(
         value.plain_text_with_alternatives(),
-        "Before\nLeaf\nEast\nAfter"
+        "Before\nLeaf\nEast\n\nAfter"
     );
     assert_eq!(value.table_at(7).unwrap().len(), 2);
     let html = value.to_html();
@@ -1813,7 +1875,7 @@ fn rich_table_markup_rejects_nested_ragged_or_executable_input_before_resolution
         "<table><tr><td colspan='65'>X</td></tr></table>",
         "<table><tr><td rowspan='2'>X<br>Y</td></tr></table>",
         "<table><tr><td>X</td><td>Y</td></tr><tr><td>Z</td></tr></table>",
-        "<table><tr><td><table><tr><td>X</td></tr></table></td></tr></table>",
+        "<table><tr><table><tr><td>X</td></tr></table></tr></table>",
         "<table><tr><td onclick='load()'>X</td></tr></table>",
         "<table style='background:url(bad)'><tr><td>X</td></tr></table>",
     ] {
@@ -1844,7 +1906,7 @@ fn rich_table_actions_move_preserved_annotations_and_keep_other_paragraphs_exact
     assert_eq!(rows.document.table_at(start).unwrap().len(), 6);
     assert_eq!(
         rows.document.plain_text_with_alternatives(),
-        "Before\nItem\nQty\n\n\nLeaf\n北\nAfter"
+        "Before\nItem\nQty\n\n\nLeaf\n北\n\nAfter"
     );
     assert!(rows.selection.is_empty());
     let cell = rows
@@ -1929,4 +1991,103 @@ fn rich_table_actions_move_preserved_annotations_and_keep_other_paragraphs_exact
             .edit_table(1, InsertRow)
             .is_err()
     );
+}
+
+#[test]
+fn inline_edit_offsets_and_styles_agree_with_full_paragraph_reconstruction() {
+    use unicode_segmentation::UnicodeSegmentation;
+    let rtl = StyledText::from_plain_text("A\rX\nB\r\nC\u{2029}عرب");
+    let mut plain = rtl
+        .with_paragraph_format(
+            0..rtl.text().len(),
+            ParagraphFormat::Direction(Some(crate::LayoutDirection::RightToLeft)),
+        )
+        .unwrap();
+    for doc in [
+        StyledText::from_html(
+            "<p>AB</p><p style='font-size:23px'><a href='#a'>cd</a></p><p>EF</p>",
+        )
+        .unwrap(),
+        StyledText::from_markdown("1. 北风\n2. Straße\n3. 👩‍💻").unwrap(),
+        StyledText::from_html("<p>One</p><hr><p>Two</p>").unwrap(),
+        StyledText::from_html("<table><tr><td>甲</td><td>Z</td></tr></table>").unwrap(),
+        plain.clone(),
+    ] {
+        let offsets: Vec<_> = doc
+            .text()
+            .grapheme_indices(true)
+            .map(|(i, _)| i)
+            .chain(std::iter::once(doc.text().len()))
+            .collect();
+        for (n, &start) in offsets.iter().enumerate() {
+            for &end in offsets[n..].iter().take(4) {
+                for input in [
+                    "",
+                    "x",
+                    "e\u{301}",
+                    "\u{301}",
+                    "👨‍👩‍👦",
+                    "界",
+                    "\r",
+                    "\n",
+                    "\u{2028}",
+                    "\u{2029}",
+                ] {
+                    if &doc.text()[start..end] == input {
+                        continue;
+                    }
+                    let same = !doc.text()[start..end].contains(['\r', '\n']);
+                    let (style, link) = typing_attributes(&doc, start, same.then_some(end));
+                    let mut builder = ParagraphBuilder::default();
+                    builder.append(&doc, 0..start);
+                    builder.insert(input, style.filter(|s| *s != TextStyle::default()), link);
+                    builder.append(&doc, end..doc.text().len());
+                    let reference = builder
+                        .finish()
+                        .and_then(|value| doc.preserve_paragraphs(start..end, input, None, value));
+                    let edited = doc.with_typed_text(start..end, input, None);
+                    match (edited, reference) {
+                        (Ok(actual), Ok(expected)) => {
+                            assert_eq!(actual, expected, "{start}..{end} {input:?}")
+                        }
+                        (Err(_), Err(_)) => {}
+                        (a, b) => {
+                            panic!("mismatched edit for {start}..{end} {input:?}: {a:?} {b:?}")
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let before = plain.clone();
+    plain = plain.with_plain_paste(0..0, "text", None).unwrap();
+    assert_eq!(plain.inline_edit_since(&before), Some(0));
+    let later = plain.with_preedit(2..2, "北").unwrap();
+    assert_eq!(later.inline_edit_since(&plain), Some(2));
+    assert_eq!(later.inline_edit_since(&before), None);
+    let split = later.with_preedit(0..0, "\n").unwrap();
+    assert_eq!(split.inline_edit_since(&later), None);
+    assert_eq!(
+        before
+            .with_typed_text(2..3, "", None)
+            .unwrap()
+            .inline_edit_since(&before),
+        None
+    );
+}
+
+#[test]
+fn adjacent_run_normalization_cannot_certify_unedited_paragraphs() {
+    let run = |start, end| StyledRun {
+        start,
+        end,
+        style: TextStyle {
+            bold: true,
+            ..Default::default()
+        },
+    };
+    let doc = StyledText::from_runs("first\nfin", vec![run(6, 7), run(7, 9)]).unwrap();
+    let merged = doc.with_typed_text(0..0, "a", None).unwrap();
+    assert_eq!(merged.runs().len(), 1);
+    assert_eq!(merged.inline_edit_since(&doc), None);
 }

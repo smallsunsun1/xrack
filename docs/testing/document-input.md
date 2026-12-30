@@ -86,7 +86,7 @@ With `-TextDemo`, the probe reads the accessible name of the source editor and t
 
 With `-RichEditor`, the probe creates a temporary linked paragraph, invokes its exposed link, selects a mixed-format range and verifies both Bold and Undo through the native text pattern.
 
-With `-RichDemo` the probe checks the accessible position of an indented quote, the numeric weight of a selected title, cell merge, split and undo. It selects part of the title through UI Automation, toggles bold, inserts an excerpt and exercises undo and redo. It compares the text range geometry after a size change, inline picture insertion, list indentation and return to ordinary text. It creates a 2 × 2 grid, adds a row and column, removes it, then verifies the restored cell counts and original document through undo. It leaves the system clipboard unchanged. This verifies the Windows provider. Use a screen reader separately to check actual speech and navigation, especially for picture descriptions, task state, table coordinates and mixed-direction lines.
+With `-RichDemo` the probe checks the accessible position of an indented quote, the numeric weight of a selected title, cell merge, split and undo. It selects part of the title through UI Automation, toggles bold, inserts an excerpt and exercises undo and redo. It compares the text range geometry after a size change, inline picture insertion, list indentation and return to ordinary text. It inserts a 2 × 2 grid into the first cell of another grid. The check finds the alignment button by its changing accessible name, cycles through top, middle and bottom alignment, then undoes the three commands and the inner grid. It merges and splits the outer cells, adds a row and column, removes the table and verifies the original document through undo. It leaves the system clipboard unchanged. This verifies the Windows provider. Use a screen reader separately to check actual speech and navigation, especially for picture descriptions, task state, table coordinates and mixed-direction lines.
 
 The [probe](../../examples/document-editor/check-windows.ps1) uses a temporary document and restricts window discovery to the process it starts. It checks editable and read-only text patterns, bold and italic ranges, format-unit navigation, mixed scripts, a named image and a working counter toggle. It does not send global keystrokes or change system accessibility settings.
 
@@ -101,7 +101,7 @@ python3 examples/document-editor/check-linux.py "$app"
 python3 examples/document-editor/check-linux.py "$app" --locale zh-CN
 ```
 
-Add `--private-display --rich-notes` to run the check on a temporary authenticated Xvfb display and verify the rich toolbar using AT-SPI. The probe creates a 2 × 2 grid, merges two cells, splits them and undoes every operation. It looks up the editor in the child process only.
+Add `--private-display --rich-notes` to run the check on a temporary authenticated Xvfb display and verify the rich toolbar using AT-SPI. The probe inserts a second 2 × 2 grid into the first one, changes the inner cell's alignment and undoes each edit. It then merges and splits two outer cells and restores the source text. It looks up the editor in the child process only.
 
 Both the editable area and read-only preview must expose `06:20` in bold at character offsets `0..5` and `wind` in italics at `6..10`. The provider must expose the image description. Activating the counter through AT-SPI must change the pressed state and the localized description.
 

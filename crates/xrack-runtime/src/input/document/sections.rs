@@ -182,6 +182,78 @@ impl RichDocument {
         Ok(true)
     }
 
+    /// Accept the editor's committed rich value, including a paste that
+    /// changes only marks. Unaffected blocks retain their IDs and storage.
+    /// The entire change occupies a single document undo entry.
+    pub fn sync_styled_section(
+        &mut self,
+        first: DocumentBlockId,
+        draft: &StyledText,
+    ) -> Result<bool, DocumentError> {
+        let (active, anchor, focus) = self.section_selection()?;
+        if first != active {
+            return Err(DocumentError::InvalidPosition);
+        }
+        let range = self.text_range(first)?;
+        let old = &self.blocks()[range.clone()];
+        let draft = draft.normalized_lines()?;
+        let plain = Self::plain_blocks(old)?;
+        let (removed, inserted) = StyledText::draft_change(
+            &plain,
+            draft.text(),
+            Some(anchor.min(focus)..anchor.max(focus)),
+        );
+        let same_text = plain == draft.text();
+        let mut next = Self::from_styled_text(draft)?.state.blocks;
+        if next.len() == old.len() && next.iter().zip(old).all(|(a, b)| a.kind == b.kind) {
+            return Ok(false);
+        }
+        let mut id = self.next_id;
+        let prefix = plain[..removed.start]
+            .bytes()
+            .filter(|b| *b == b'\n')
+            .count()
+            .min(old.len())
+            .min(next.len());
+        let mut suffix = 0;
+        // Match from the tail only up to the changed paragraph. Repeated
+        // identical paragraphs must retain the IDs selected before the edit.
+        if !same_text {
+            while suffix < old.len().min(next.len()) - prefix
+                && old[old.len() - 1 - suffix].kind == next[next.len() - 1 - suffix].kind
+            {
+                suffix += 1;
+            }
+        }
+        let count = next.len();
+        for (i, block) in next.iter_mut().enumerate() {
+            let source = if i >= count - suffix {
+                Some(&old[old.len() - (count - i)])
+            } else {
+                old.get(i).filter(|_| i < old.len() - suffix)
+            };
+            if let Some(existing) = source {
+                if block.kind == existing.kind {
+                    *block = existing.clone();
+                } else {
+                    block.id = existing.id;
+                }
+            } else {
+                block.id = take_id(&mut id)?;
+            }
+        }
+        let selection = if same_text {
+            self.selection()
+        } else {
+            DocumentSelection::caret(Self::position_in(&next, inserted.end)?)
+        };
+        let mut blocks = self.blocks().to_vec();
+        blocks.splice(range, next);
+        self.commit(blocks, selection)?;
+        self.next_id = id;
+        Ok(true)
+    }
+
     /// Insert a picture at the selection as one undoable operation. Both
     /// sides have a valid paragraph and the caret follows the picture.
     pub fn insert_image_at_selection(

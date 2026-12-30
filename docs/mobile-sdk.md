@@ -1205,6 +1205,12 @@ When the word is long, you can drag the handle at either end of the selection an
 
 The SDK consumption example `TextMenuConsumer` shows the process from one input box to another to paste. Android started the Example Fax `--ez xrack-edit-menu true`, iOS `XRackConsumer` scheme use `--edit-menu`.
 
+### Formatted text in embedded editors
+
+Bind `styled-content` two ways on a `TextArea` or `TextEdit`. Enable `copy-with-formatting` for HTML output and `paste-with-formatting` for input. The plain text and HTML belong to the same item. Android uses [ClipData](https://developer.android.com/reference/android/content/ClipData) and UIKit uses [UIPasteboard](https://developer.apple.com/documentation/uikit/uipasteboard/items). The host checks the editor and document revision again on completion. A paste whose HTML disagrees with its plain text uses the plain representation. Embedded PNG data is subject to the [clipboard limits](desktop.md#formatted-paste).
+
+The C host ABI is version 2. For a write, release both non-null value handles in `xrack_clipboard_request` after reading them. For a read, retrieve HTML only if `wants_html` is set. Pass both byte ranges to `xrack_view_finish_clipboard`, using an empty HTML range if unavailable. The request ID is single-use.
+
 ### Picture Clipboard
 
 Kotlin can call `XRackImageClipboard.copy(activity, file)` and `XRackImageClipboard.paste(activity)` in the back of the foreground `Activity`. Copy will temporarily save the picture to the application cache and then distribute the read-only URI by Android clipboard. Paste back `XRackOpenedDocuments`, keep it until the canvas is loaded and call `close()` after use. [Android Clipboard Content URI](https://developer.android.com/develop/ui/views/touch-and-input/copy-paste)

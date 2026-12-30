@@ -1,7 +1,8 @@
-//! Bounded, local CSS for document imports. Only simple selectors participate.
+//! Bounded, local CSS for document imports. Match local selectors against the open HTML ancestors.
 //! There is no external lookup, URL evaluation or script execution.
 use super::DocumentError;
 use super::DocumentError::Markup;
+use super::selectors::{self, Matches, Rule};
 use crate::{Color, InlineFontSize, LineScale, ParagraphLineHeight, ParagraphSpace, TextDistance};
 use std::borrow::Cow;
 
@@ -31,10 +32,12 @@ pub(super) fn pixels(value: &str) -> Result<f64> {
     }
     let (number, scale) = if let Some(number) = value.strip_suffix("px") {
         (number, 1.)
+    } else if let Some(number) = value.strip_suffix("cm") {
+        (number, 96. / 2.54)
     } else if let Some(number) = value.strip_suffix("pt") {
         (number, 96. / 72.)
     } else {
-        return Err(Markup("expected an absolute size in px or pt"));
+        return Err(Markup("expected an absolute size in px, pt or cm"));
     };
     let n = number
         .trim()
@@ -72,7 +75,7 @@ pub(super) fn line_height(value: &str) -> Result<ParagraphLineHeight> {
     if value.eq_ignore_ascii_case("normal") {
         return Ok(ParagraphLineHeight::Natural);
     }
-    if value.ends_with("px") || value.ends_with("pt") {
+    if value.ends_with("px") || value.ends_with("pt") || value.ends_with("cm") {
         return InlineFontSize::from_pixels(pixels(value)?)
             .map(ParagraphLineHeight::Fixed)
             .ok_or(Markup("line height outside 1..512 logical pixels"));
@@ -90,7 +93,11 @@ pub(super) fn line_height(value: &str) -> Result<ParagraphLineHeight> {
 pub(super) fn inline_property(name: &str) -> bool {
     matches!(
         name,
-        "font-weight"
+        "font"
+            | "text-transform"
+            | "font-variant"
+            | "font-kerning"
+            | "font-weight"
             | "font-style"
             | "font-family"
             | "font-size"
@@ -106,54 +113,10 @@ pub(super) fn inline_property(name: &str) -> bool {
 #[derive(Default)]
 pub(super) struct StyleSheet {
     rules: Vec<Rule>,
+    levels: Vec<Vec<Matches>>,
+    probes: usize,
     bytes: usize,
     expanded: usize,
-}
-
-struct Rule {
-    element: String,
-    class: Option<String>,
-    id: Option<String>,
-    declarations: std::sync::Arc<str>,
-}
-
-impl Rule {
-    fn parse(selector: &str, declarations: std::sync::Arc<str>) -> Result<Self> {
-        fn valid(name: &str) -> bool {
-            !name.is_empty()
-                && name
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
-        }
-        let (head, id) = selector
-            .split_once('#')
-            .map_or((selector, None), |(h, id)| (h, Some(id)));
-        let (element, class) = head
-            .split_once('.')
-            .map_or((head, None), |(e, c)| (e, Some(c)));
-        if selector.is_empty()
-            || selector.len() > 160
-            || (!element.is_empty() && !valid(element))
-            || id.is_some_and(|s| !valid(s))
-            || class.is_some_and(|s| !valid(s))
-        {
-            return Err(Markup("unsupported stylesheet selector"));
-        }
-        Ok(Self {
-            element: element.to_ascii_lowercase(),
-            class: class.map(Into::into),
-            id: id.map(Into::into),
-            declarations,
-        })
-    }
-    fn matches(&self, tag: &str, classes: &str, id: &str) -> bool {
-        (self.element.is_empty() || self.element == tag)
-            && self.id.as_ref().is_none_or(|v| v == id)
-            && self
-                .class
-                .as_ref()
-                .is_none_or(|v| classes.split_ascii_whitespace().any(|s| s == v))
-    }
 }
 
 // Parse only local declarations. Disallow resource-bearing syntax even in an
@@ -193,7 +156,7 @@ impl StyleSheet {
                 .ok_or(Markup("unclosed stylesheet rule"))?;
             check_local(css)?;
             let declarations: std::sync::Arc<str> = css.trim().into();
-            for selector in selectors.split(',') {
+            for selector in selectors::groups(selectors) {
                 if self.rules.len() >= RULE_LIMIT {
                     return Err(Markup("too many stylesheet selectors"));
                 }
@@ -203,28 +166,58 @@ impl StyleSheet {
             input = tail;
         }
         // Stable ordering preserves the last declaration at equal specificity.
-        self.rules
-            .sort_by_key(|r| (r.id.is_some(), r.class.is_some(), !r.element.is_empty()));
+        self.rules.sort_by_key(|r| r.specificity);
+        self.levels.clear();
         Ok(())
     }
 
-    pub(super) fn resolve<'a>(
+    fn advance(&mut self, tag: &html5gum::StartTag<()>, depth: usize) -> Result<()> {
+        for (key, limit) in [("class", 1024), ("id", 256)] {
+            if tag
+                .attributes
+                .get(key.as_bytes())
+                .is_some_and(|v| v.value.len() > limit)
+            {
+                return Err(Markup("stylesheet identifier limit exceeded"));
+            }
+        }
+        // Successful declarations and unsuccessful selector probes both
+        // consume a bounded budget when parsing clipboard data.
+        self.probes = self.probes.saturating_add(self.rules.len());
+        if self.probes > 16 * 1024 * 1024 {
+            return Err(Markup("stylesheet match limit exceeded"));
+        }
+        self.levels.truncate(depth + 1);
+        if self.levels.len() == depth {
+            self.levels.push(vec![Matches::default(); self.rules.len()]);
+        }
+        let (above, current) = self.levels.split_at_mut(depth);
+        for (index, (rule, state)) in self.rules.iter().zip(current[0].iter_mut()).enumerate() {
+            let parent = above.last().map_or_else(Default::default, |v| v[index]);
+            rule.advance(tag, parent, state);
+        }
+        Ok(())
+    }
+
+    pub(super) fn resolve<'a, 'p>(
         &mut self,
-        name: &str,
-        class: &str,
-        id: &str,
+        tag: &html5gum::StartTag<()>,
         inline: &'a str,
+        parents: impl ExactSizeIterator<Item = &'p html5gum::StartTag<()>>,
     ) -> Result<Cow<'a, str>> {
         check_local(inline)?;
         if self.rules.is_empty() {
             return Ok(Cow::Borrowed(inline));
         }
-        if class.len() > 1024 || id.len() > 256 {
-            return Err(Markup("stylesheet identifier limit exceeded"));
+        let depth = parents.len();
+        // A style block in <head> can mention the already open <html>.
+        for (i, p) in parents.enumerate().skip(self.levels.len()) {
+            self.advance(p, i)?;
         }
+        self.advance(tag, depth)?;
         let mut css = String::new();
-        for rule in &self.rules {
-            if !rule.matches(name, class, id) {
+        for (rule, state) in self.rules.iter().zip(&self.levels[depth]) {
+            if !rule.selected(*state) {
                 continue;
             }
             self.expanded = self.expanded.saturating_add(1 + rule.declarations.len());
@@ -279,28 +272,121 @@ pub(super) fn table_distance(value: &str) -> Result<ParagraphSpace> {
     }
 }
 
-pub(super) fn border(
-    value: &str,
-    thickness: &mut Option<ParagraphSpace>,
-    ink: &mut Option<Color>,
-) -> Result<()> {
-    let mut parts = value.split_ascii_whitespace();
-    let first = parts.next().ok_or(Markup("empty border"))?;
-    if first == "none" || first == "0" {
-        *thickness = Some(ParagraphSpace::default());
-    } else {
-        *thickness = Some(margin(first)?);
-        if let Some(style) = parts.next() {
-            if style != "solid" {
-                return Err(Markup("expected solid border"));
+/// Split border shorthand on whitespace outside color functions. CSS
+/// functions are parsed by the color reader and never evaluated as URLs.
+fn border_values(value: &str) -> Result<Vec<&str>> {
+    let mut level = 0u8;
+    let mut words = Vec::new();
+    let mut start = None;
+    for (at, ch) in value.char_indices() {
+        if ch.is_ascii_whitespace() && level == 0 {
+            if let Some(from) = start.take() {
+                words.push(&value[from..at]);
+                if words.len() > 4 {
+                    return Err(Markup("too many border values"));
+                }
             }
-            if let Some(tint) = parts.next() {
-                *ink = Some(color(tint)?);
+            continue;
+        }
+        start.get_or_insert(at);
+        match ch {
+            '(' if level == 0 => level = 1,
+            ')' if level == 1 => level = 0,
+            '(' | ')' => return Err(Markup("invalid border color")),
+            _ => {}
+        }
+    }
+    if let Some(from) = start {
+        words.push(&value[from..]);
+    }
+    if level != 0 || words.is_empty() || words.len() > 4 {
+        return Err(Markup("invalid border declaration"));
+    }
+    Ok(words)
+}
+
+fn border_width(value: &str) -> Result<ParagraphSpace> {
+    margin(match value {
+        "thin" => "1px",
+        "medium" => "3px",
+        "thick" => "5px",
+        v => v,
+    })
+}
+
+fn border_shorthand(words: &[&str]) -> Result<crate::TableBorder> {
+    let mut edge = crate::TableBorder::default();
+    for word in words {
+        if let Some(style) = crate::TableBorderStyle::parse(word) {
+            if edge.style.replace(style).is_some() {
+                return Err(Markup("duplicate border style"));
+            }
+        } else if let Ok(width) = border_width(word) {
+            if edge.width.replace(width).is_some() {
+                return Err(Markup("duplicate border width"));
+            }
+        } else if edge.color.replace(color(word)?).is_some() {
+            return Err(Markup("duplicate border color"));
+        }
+    }
+    Ok(edge)
+}
+
+pub(super) fn border(key: &str, value: &str, all: &mut [crate::TableBorder]) -> Result<()> {
+    let mut property = key
+        .strip_prefix("border")
+        .ok_or(Markup("invalid border key"))?;
+    let mut selected = &mut *all;
+    if selected.len() == 4 {
+        for (i, side) in ["-top", "-right", "-bottom", "-left"].iter().enumerate() {
+            if let Some(key) = property.strip_prefix(side) {
+                selected = &mut selected[i..=i];
+                property = key;
+                break;
             }
         }
     }
-    if parts.next().is_some() {
-        return Err(Markup("invalid border"));
+    let words = border_values(value)?;
+    if property.is_empty() {
+        selected.fill(border_shorthand(&words)?);
+        return Ok(());
+    }
+    if words.len() > selected.len() {
+        return Err(Markup("too many values for one border"));
+    }
+    let indices = match words.len() {
+        1 => [0, 0, 0, 0],
+        2 => [0, 1, 0, 1],
+        3 => [0, 1, 2, 1],
+        _ => [0, 1, 2, 3],
+    };
+    for (edge, i) in selected.iter_mut().zip(indices) {
+        let part = words[i];
+        match property {
+            "-color" => edge.color = Some(color(part)?),
+            "-width" => edge.width = Some(border_width(part)?),
+            "-style" => {
+                edge.style = Some(
+                    crate::TableBorderStyle::parse(part)
+                        .ok_or(Markup("unsupported border style"))?,
+                )
+            }
+            _ => return Err(Markup("unsupported border property")),
+        }
     }
     Ok(())
+}
+
+pub(super) fn pairs(input: &str) -> Result<Vec<(&str, &str)>> {
+    input
+        .split(';')
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|entry| {
+            entry
+                .split_once(':')
+                .map(|(k, v)| (k.trim(), v.trim()))
+                .ok_or(Markup("invalid style attribute"))
+        })
+        .collect()
 }

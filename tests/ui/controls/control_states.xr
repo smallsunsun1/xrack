@@ -236,6 +236,10 @@ export component FormattedEditorDemo inherits Window {
     in property <bool> persistent: false;
     in property <int> limit: 2048;
     out property <int> edits: 0;
+    out property <int> styled-edits: 0;
+    out property <int> styles-at-edit: 0;
+    out property <styled-text> last-styled: @markdown("Initial");
+    out property <styled-text> bound-at-event: @markdown("Initial");
     out property <string> last: "";
     out property <string> opened: "";
     out property <string> selected <- field.selected-text;
@@ -359,6 +363,7 @@ export component FormattedEditorDemo inherits Window {
         field.reset-table-border-color();
     }
     out property <int> grid-lines <- field.line-count;
+    out property <styled-text> nested-grid: @markdown("<table style='border-collapse:collapse;float:right;page-break-after:always'><tr><td style='border-left:5px double green'><p style='white-space:nowrap;page-break-before:always'>North</p><p><u>Mid</u></p><table><tr><td valign=bottom>East</td></tr></table></td></tr></table>");
     out property <styled-text> markdown-grid: @markdown("| Item | Count |\n|---|---:|\n| Water | 7 |");
     public function make-grid(r:int, c:int) { field.insert-formatted-text(Strings.table(r,c)); }
     public function next-cell() { field.select-next-cell(); }
@@ -430,7 +435,16 @@ export component FormattedEditorDemo inherits Window {
         document-revision <- root.revision;
         maximum-length <- root.limit;
         link-activated(href) => { root.opened = href; }
-        edited(value) => { root.edits += 1; root.last = value; }
+        styled-edited(value) => {
+            root.styled-edits += 1;
+            root.last-styled = value;
+            root.bound-at-event = root.note;
+        }
+        edited(value) => {
+            root.styles-at-edit = root.styled-edits;
+            root.edits += 1;
+            root.last = value;
+        }
     }
     other := TextEdit {
         x: 16px; y: 135px; width: 360px; height: 44px;

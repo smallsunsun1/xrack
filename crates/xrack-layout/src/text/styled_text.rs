@@ -698,6 +698,9 @@ impl RetainedWidths {
 /// overrides share the same immutable data across repeated line placements.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RunTypography {
+    font_scale: Option<xrack_runtime::LineScale>,
+    transform: xrack_runtime::TextTransform,
+    overline: bool,
     family: Option<xrack_runtime::FontFamilyName>,
     size: Option<xrack_runtime::InlineFontSize>,
     baseline: xrack_runtime::TextBaseline,
@@ -713,12 +716,15 @@ impl RunTypography {
         style.has_typography().then(|| {
             Arc::new(Self {
                 family: style.font_family.clone(),
+                font_scale: style.font_scale,
+                transform: style.transform,
+                overline: style.overline,
                 size: style.font_size,
                 baseline: style.baseline,
                 weight: style.font_weight,
                 word_spacing: style.word_spacing,
                 letter_spacing: style.letter_spacing,
-                features: style.font_features.clone(),
+                features: style.shaping_features().cloned(),
                 variations: style.font_variations.clone(),
             })
         })
@@ -1236,6 +1242,12 @@ impl StyledFragment {
             monospace: self.flags & Self::MONOSPACE != 0,
             strikethrough: self.flags & Self::STRIKETHROUGH != 0,
             underline: self.flags & Self::UNDERLINE != 0,
+            overline: self.typography.as_ref().is_some_and(|v| v.overline),
+            transform: self
+                .typography
+                .as_ref()
+                .map_or_else(Default::default, |v| v.transform),
+            font_scale: self.typography.as_ref().and_then(|v| v.font_scale),
             color: (self.flags & Self::COLOR != 0).then_some(self.color),
             background: (self.flags & Self::BACKGROUND != 0).then_some(self.background),
             font_family: self
@@ -1841,10 +1853,13 @@ impl StyledTextLayout {
             if !piece.range.is_empty()
                 && let Some(image) = document.inline_image_at(piece.range.start)
             {
-                return image.width();
+                return image.advance();
             }
             advance(
-                &piece_text(document, &piece.range, piece.rtl_mark),
+                &piece
+                    .style
+                    .transform
+                    .display(&piece_text(document, &piece.range, piece.rtl_mark)),
                 piece.style.clone(),
             )
         };
@@ -1853,6 +1868,8 @@ impl StyledTextLayout {
         // The ordinary label pipeline can trim a trailing break space.
         // Justified text needs the same selectable gaps as an editor.
         let shared_wrap = document.paragraphs().iter().any(|p| p.style.cell.is_some())
+            || super::float_layout::needed(document)
+            || !label_style.elide && document.text().contains('\u{a0}')
             || !label_style.elide
                 && (label_style.horizontal.is_justified()
                     || document
@@ -1919,7 +1936,10 @@ impl StyledTextLayout {
             if let Some(band) = crate::ParagraphBand::for_line(
                 document,
                 start,
-                Rect::new(0., line.origin.y, extent, metrics.height()),
+                grid.band_bounds(
+                    index,
+                    Rect::new(0., line.origin.y, extent, metrics.height()),
+                ),
             ) {
                 bands.push(band);
             }
@@ -1949,14 +1969,17 @@ impl StyledTextLayout {
             if !gaps.is_empty() {
                 split_adjusted_pieces(document, &mut pieces, start, &gaps);
                 let cell = grid.at(index);
-                let space = cell.map_or(available.width, |cell| cell.inner_width());
+                let band = grid.band(index);
+                let space = cell.map_or(available.width, |cell| cell.inner_width()) - band.width();
                 let total = pieces.iter().map(&mut width).sum::<f32>()
                     + inset.total()
                     + lists.gutter(start);
                 extra = (space - total).max(0.) / gaps.len() as f32;
                 if extra > 0. {
                     expanded |= cell.is_none();
-                    origin = cell.map_or(0., |cell| cell.rect.x + cell.padding[3]) + inset.left;
+                    origin = cell.map_or(0., |cell| cell.rect.x + cell.padding[3])
+                        + inset.left
+                        + band.left;
                 }
             }
             let mut x = origin + lists.leading(start);
@@ -1968,9 +1991,11 @@ impl StyledTextLayout {
                         })
                         .is_ok();
                 let span = width(&piece) + if stretch { extra } else { 0. };
-                let bounds = Rect::new(x, line.origin.y, span, metrics.height());
+                let floating = grid.picture(piece.range.start);
+                let bounds =
+                    floating.unwrap_or_else(|| Rect::new(x, line.origin.y, span, metrics.height()));
                 let mut fragment = StyledFragment::from_piece(piece, bounds);
-                fragment.line_baseline = Some(metrics.above);
+                fragment.line_baseline = Some(floating.map_or(metrics.above, |rect| rect.height));
                 fragments.push(fragment);
                 x += span;
             }
@@ -3054,11 +3079,7 @@ mod tests {
                         .replayed_widths
                         .get()
                 );
-                let key = |fragment: &StyledFragment| {
-                    let mut style = fragment.style();
-                    style.underline |= fragment.link().is_some();
-                    (fragment.text(&document), style)
-                };
+                let key = |fragment: &StyledFragment| (fragment.text(&document), fragment.style());
                 let expected: HashSet<_> = retained.fragments.iter().map(key).collect();
                 let representatives = retained.fragments.ink_representatives().unwrap();
                 assert!(representatives.clone().count() < retained.fragments.len() / 2);

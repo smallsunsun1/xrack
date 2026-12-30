@@ -100,6 +100,39 @@ fn formatted_toolbar_and_undo_preserve_links_reverse_selection_and_event_counts(
 }
 
 #[test]
+fn styled_edits_publish_the_committed_binding_before_text_callbacks_in_both_backends() {
+    let mut pair = make();
+    let initial = document(&pair);
+    let verify = |pair: &Pair, count: i64, expected: &StyledText| {
+        pair.assert_property("styled-edits", Demo::get_styled_edits, count);
+        pair.assert_property("last-styled", Demo::get_last_styled, expected.clone());
+        pair.assert_property("bound-at-event", Demo::get_bound_at_event, expected.clone());
+    };
+    select(&mut pair, 5, 0);
+    pair.assert_property("styled-edits", Demo::get_styled_edits, 0);
+    insert(&mut pair, "<i>North</i>");
+    let italics = document(&pair);
+    assert_eq!(initial.text(), italics.text());
+    assert_ne!(initial, italics);
+    verify(&pair, 1, &italics);
+    pair.assert_property("edits", Demo::get_edits, 0);
+    undo(&mut pair);
+    verify(&pair, 2, &initial);
+    redo(&mut pair);
+    verify(&pair, 3, &italics);
+    insert(&mut pair, "<strong>北</strong>");
+    let changed = document(&pair);
+    assert!(changed.text().contains('北'));
+    verify(&pair, 4, &changed);
+    pair.assert_property("edits", Demo::get_edits, 1);
+    pair.assert_property("styles-at-edit", Demo::get_styles_at_edit, 4);
+    // External replacement does not impersonate a user edit.
+    pair.set("note", initial.clone(), |ui| ui.set_note(initial.clone()));
+    verify(&pair, 4, &changed);
+    pair.assert_property("edits", Demo::get_edits, 1);
+}
+
+#[test]
 fn formatted_same_text_replacement_and_cross_line_insert_share_one_timeline() {
     let mut p = make();
     let original = document(&p);
@@ -514,7 +547,22 @@ fn structured_lists_are_typed_and_number_selected_paragraphs_without_changing_by
     command(&mut p, "unlist", |ui| ui.invoke_unlist());
     p.assert_property("depth", Demo::get_depth, 0);
     p.assert_property("marker", Demo::get_marker, String::new());
-    assert_eq!(document(&p), StyledText::from_plain_text(source.text()));
+    let normal = document(&p);
+    assert_eq!(normal.text(), source.text());
+    for at in [0, 4] {
+        assert_eq!(
+            normal.paragraph_style_at(at),
+            xrack_runtime::ParagraphStyle {
+                list: None,
+                ..source.paragraph_style_at(at)
+            }
+        );
+    }
+    assert!(normal.runs().is_empty() && normal.links().is_empty());
+    assert_eq!(normal.paragraph_style_at(0).space_before.pixels(), 12.);
+    assert_eq!(normal.paragraph_style_at(4).space_after.pixels(), 12.);
+    undo(&mut p);
+    assert_eq!(document(&p), renumbered);
 }
 
 #[test]
@@ -881,7 +929,8 @@ fn rich_table_creation_cell_selection_tab_and_structure_history_match_both_backe
     let empty = StyledText::table(2, 2).unwrap();
     assert_eq!(document(&p), empty);
     table_at(&p, 0, 0, 2, 2);
-    p.assert_property("grid-lines", Demo::get_grid_lines, 4);
+    // The two outside caret positions do not add visible rows.
+    p.assert_property("grid-lines", Demo::get_grid_lines, 2);
     let type_cell = |p: &mut Pair, text: &str| {
         assert!(p.aot.edit_focused(EditAction::Insert(text)));
         assert!(p.interpreter.edit_focused(EditAction::Insert(text)));
@@ -914,9 +963,11 @@ fn rich_table_creation_cell_selection_tab_and_structure_history_match_both_backe
     command(&mut p, "add-row", |ui| ui.invoke_add_row());
     let extra_row = document(&p);
     table_at(&p, 1, 0, 3, 2);
+    p.assert_property("grid-lines", Demo::get_grid_lines, 3);
     command(&mut p, "add-column", |ui| ui.invoke_add_column());
     let expanded = document(&p);
     table_at(&p, 1, 1, 3, 3);
+    p.assert_property("grid-lines", Demo::get_grid_lines, 3);
     command(&mut p, "drop-column", |ui| ui.invoke_drop_column());
     assert_eq!(document(&p), extra_row);
     command(&mut p, "drop-row", |ui| ui.invoke_drop_row());
@@ -941,6 +992,32 @@ fn rich_table_creation_cell_selection_tab_and_structure_history_match_both_backe
 }
 
 #[test]
+fn markdown_literal_preserves_inner_table_and_independent_cell_styles() {
+    let p = make();
+    let source = StyledText::from_markdown("<table style='border-collapse:collapse;float:right;page-break-after:always'><tr><td style='border-left:5px double green'><p style='white-space:nowrap;page-break-before:always'>North</p><p><u>Mid</u></p><table><tr><td valign=bottom>East</td></tr></table></td></tr></table>").unwrap();
+    let outer = source.tables().next().unwrap()[0];
+    let table = outer.style.cell.unwrap().table;
+    assert_eq!(table.float, Some(xrack_runtime::FloatSide::Right));
+    assert!(table.page_breaks.after);
+    let first = source.paragraph_style_at(outer.start);
+    assert!(first.no_wrap && first.page_breaks.before);
+    let inner = source.tables().nth(1).unwrap();
+    let cell = inner[0].style.cell.unwrap();
+    assert_eq!(cell.depth, 1);
+    assert_eq!(
+        cell.format.vertical,
+        xrack_runtime::TextVerticalAlignment::Bottom
+    );
+    assert!(
+        source
+            .runs()
+            .iter()
+            .any(|run| run.style.underline && &source.text()[run.start..run.end] == "Mid")
+    );
+    p.assert_property("nested-grid", Demo::get_nested_grid, source);
+}
+
+#[test]
 fn rich_table_markdown_literal_cell_edit_and_rejection_keep_markup_and_revision() {
     let mut p = make();
     let source = StyledText::from_markdown("| Item | Count |\n|---|---:|\n| Water | 7 |").unwrap();
@@ -949,11 +1026,27 @@ fn rich_table_markdown_literal_cell_edit_and_rejection_keep_markup_and_revision(
     select(&mut p, 1, 1);
     table_at(&p, 0, 0, 2, 2);
     p.assert_property("grid-header", Demo::get_grid_header, true);
-    for action in [EditAction::Insert("\n"), EditAction::Backspace] {
-        assert!(!p.aot.edit_focused(action));
-        assert!(!p.interpreter.edit_focused(action));
-        assert_eq!(document(&p), source);
-    }
+    assert!(!p.aot.edit_focused(EditAction::Backspace));
+    assert!(!p.interpreter.edit_focused(EditAction::Backspace));
+    assert_eq!(document(&p), source);
+    assert!(p.aot.edit_focused(EditAction::Insert("\n")));
+    assert!(p.interpreter.edit_focused(EditAction::Insert("\n")));
+    let split = document(&p);
+    let mut expected = source.text().to_owned();
+    expected.insert(1, '\u{2029}');
+    assert_eq!(split.text(), expected);
+    assert_eq!(
+        split.paragraph_style_at(1).cell,
+        split.paragraph_style_at(4).cell
+    );
+    table_at(&p, 0, 0, 2, 2);
+    undo(&mut p);
+    assert_eq!(document(&p), source);
+    redo(&mut p);
+    assert_eq!(document(&p), split);
+    assert!(p.aot.edit_focused(EditAction::Backspace));
+    assert!(p.interpreter.edit_focused(EditAction::Backspace));
+    assert_eq!(document(&p), source);
     assert!(p.aot.begin_composition(91) && p.interpreter.begin_composition(91));
     command(&mut p, "add-row", |ui| ui.invoke_add_row());
     assert_eq!(document(&p), source);
@@ -1034,7 +1127,7 @@ fn rich_table_merge_split_resize_and_undo_have_identical_typed_results() {
     p.assert_property("grid-width", Demo::get_grid_width, Length(270.));
     p.assert_property("track-width", Demo::get_track_width, Length(140.));
     let meta = document(&p).paragraph_style_at(1).cell.unwrap();
-    assert_eq!(meta.table.border_color, Some(Color(0x458871ff)));
+    assert_eq!(meta.table.border.color, Some(Color(0x458871ff)));
     command(&mut p, "grid-fluid", |ui| ui.invoke_grid_fluid());
     p.assert_property("grid-percent", Demo::get_grid_percent, 85.);
     p.assert_property("track-percent", Demo::get_track_percent, 67.5);

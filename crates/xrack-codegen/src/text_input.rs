@@ -199,13 +199,20 @@ impl<'a> Generator<'a> {
             let guard = self.live_editor_guard(element)?;
             let current = self.control_value(element, "styled-content", Type::StyledText)?;
             let revision = self.binding_value_or(element, "document-revision", quote!(0_i64))?;
-            let set = self.set_control_property(element, "styled-content", &quote!(__xr_value))?;
+            let styled_edited = self.typed_event(element, "styled-edited", &quote!(__xr_value))?;
+            let assign = if styled_edited.is_empty() {
+                quote!(__xr_value)
+            } else {
+                quote!(__xr_value.clone())
+            };
+            let set = self.set_control_property(element, "styled-content", &assign)?;
             let edited = self.typed_event(element, "edited", &quote!(text))?;
             out.extend(quote!([#(#path),*] => {
                 #guard
                 let Some(__xr_value)=input.event().styled_update(node,&(#current),#revision) else {return false;};
                 if !input.is_current() {return false;}
                 #set
+                #styled_edited
                 if ::xrack_runtime::text_input_value(node) != text {
                     #track #edited
                 }

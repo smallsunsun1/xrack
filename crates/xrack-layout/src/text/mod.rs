@@ -1,4 +1,6 @@
+pub(crate) mod editor_cache;
 pub(crate) mod editor_links;
+pub(crate) mod float_layout;
 pub(crate) mod font_scale;
 pub(crate) mod label;
 pub(crate) mod list_layout;
@@ -8,6 +10,7 @@ pub(crate) mod password;
 pub(crate) mod presentation;
 pub(crate) mod styled_fragments;
 pub(crate) mod styled_text;
+pub(crate) mod table_borders;
 pub(crate) mod table_columns;
 pub(crate) mod table_grid;
 pub(crate) mod text_area;

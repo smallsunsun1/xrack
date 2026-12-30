@@ -31,6 +31,7 @@ struct SelectionMarks {
     italic: CheckState,
     underline: CheckState,
     strikethrough: CheckState,
+    overline: CheckState,
     monospace: CheckState,
     superscript: CheckState,
     subscript: CheckState,
@@ -67,7 +68,7 @@ impl SelectionMarks {
         range: std::ops::Range<usize>,
         typing: Option<crate::TextStyle>,
     ) -> Self {
-        let mut marks = [SelectionAttribute::Empty; 7];
+        let mut marks = [SelectionAttribute::Empty; 8];
         let mut weight = SelectionAttribute::Empty;
         let mut tracking = SelectionAttribute::Empty;
         let mut words = SelectionAttribute::Empty;
@@ -92,6 +93,7 @@ impl SelectionMarks {
                 style.italic,
                 style.underline,
                 style.strikethrough,
+                style.overline,
                 style.monospace,
                 style.baseline == crate::TextBaseline::Superscript,
                 style.baseline == crate::TextBaseline::Subscript,
@@ -110,6 +112,7 @@ impl SelectionMarks {
             italic,
             underline,
             strikethrough,
+            overline,
             monospace,
             superscript,
             subscript,
@@ -132,6 +135,7 @@ impl SelectionMarks {
             italic,
             underline,
             strikethrough,
+            overline,
             monospace,
             superscript,
             subscript,
@@ -402,6 +406,18 @@ impl TextView {
         let p = self.paragraph.get(Default::default);
         p.rule
     }
+    pub fn table_depth(&self) -> i64 {
+        self.paragraph
+            .get(Default::default)
+            .cell
+            .map_or(0, |c| i64::from(c.depth) + 1)
+    }
+    pub fn table_cell_vertical_alignment(&self) -> crate::TextVerticalAlignment {
+        self.paragraph
+            .get(Default::default)
+            .cell
+            .map_or_else(Default::default, |c| c.format.vertical)
+    }
     pub fn table_row_span(&self) -> i64 {
         let p = self.paragraph.get(Default::default);
         p.cell.map_or(0, |c| i64::from(c.row_span))
@@ -428,7 +444,7 @@ impl TextView {
     }
     pub fn table_cell_spacing(&self) -> crate::Length {
         let p = self.paragraph.get(Default::default);
-        crate::Length(p.cell.map_or(0., |c| f64::from(c.table.spacing.pixels())))
+        crate::Length(p.cell.map_or(0., |c| f64::from(c.table.gap())))
     }
     pub fn selection_font_weight(&self) -> i64 {
         uniform(self.marks.get(Default::default).weight).map_or(0, |n| i64::from(n.value()))
@@ -484,6 +500,9 @@ impl TextView {
     }
     pub fn selection_underline(&self) -> CheckState {
         self.marks.get(Default::default).underline
+    }
+    pub fn selection_overline(&self) -> CheckState {
+        self.marks.get(Default::default).overline
     }
     pub fn selection_strikethrough(&self) -> CheckState {
         self.marks.get(Default::default).strikethrough

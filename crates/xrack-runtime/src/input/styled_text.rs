@@ -31,6 +31,10 @@ pub struct TextStyle {
     pub monospace: bool,
     pub strikethrough: bool,
     pub underline: bool,
+    pub overline: bool,
+    pub transform: crate::TextTransform,
+    /// A factor of the editor body size, resolved after font scaling.
+    pub font_scale: Option<crate::LineScale>,
     pub color: Option<Color>,
     /// Inline highlight drawn behind the text, below an active selection.
     pub background: Option<Color>,
@@ -45,6 +49,13 @@ pub struct TextStyle {
 }
 
 impl TextStyle {
+    pub(super) fn markdown_code(&mut self) {
+        const KERN: &[([u8; 4], u16)] = &[(*b"kern", 1)];
+        self.monospace = true;
+        self.font_features
+            .get_or_insert_with(|| crate::OpenTypeFeatures::from_compiled(KERN));
+    }
+
     pub fn set_font_weight(&mut self, weight: Option<crate::InlineFontWeight>) {
         self.font_weight = weight;
         self.bold = weight.is_some_and(|w| w.value() >= 600);
@@ -61,13 +72,26 @@ impl TextStyle {
         }
     }
 
+    /// Kerning already defaults to on. Retain the author's setting in the
+    /// document and HTML, but do not disable the uniform text layout cache
+    /// or create a second shaping key for the default feature set.
+    #[doc(hidden)]
+    pub fn shaping_features(&self) -> Option<&crate::OpenTypeFeatures> {
+        self.font_features.as_ref().filter(|features| {
+            !features.settings().is_empty() && features.settings() != [(*b"kern", 1)]
+        })
+    }
+
     #[doc(hidden)]
     pub fn has_typography(&self) -> bool {
         self.font_size.is_some()
+            || self.font_scale.is_some()
+            || self.transform != crate::TextTransform::None
+            || self.overline
             || self.font_weight.is_some()
             || self.word_spacing.is_some()
             || self.letter_spacing.is_some()
-            || self.font_features.is_some()
+            || self.shaping_features().is_some()
             || self.font_variations.is_some()
             || self.font_family.is_some()
             || self.baseline != crate::TextBaseline::Normal
@@ -98,6 +122,8 @@ enum Storage {
 
 #[derive(Debug, Default)]
 struct TextCache {
+    inline_edit: Option<(Weak<OwnedText>, usize)>,
+    tables: std::sync::OnceLock<super::document::TableIndex>,
     highlighted: std::sync::OnceLock<bool>,
     typography: std::sync::OnceLock<bool>,
     numbers: std::sync::OnceLock<Box<[u32]>>,
@@ -128,6 +154,8 @@ impl CompiledStyledText {
             links,
             paragraphs,
             cache: TextCache {
+                inline_edit: None,
+                tables: std::sync::OnceLock::new(),
                 highlighted: std::sync::OnceLock::new(),
                 typography: std::sync::OnceLock::new(),
                 numbers: std::sync::OnceLock::new(),
@@ -368,33 +396,124 @@ impl StyledText {
         }
     }
 
+    /// Record a verified local edit. Neither the text nor the paragraph
+    /// before or after the edited paragraph needs to be segmented again.
+    /// This is only used for a fresh, validated splice of text and annotations.
+    pub(super) fn rebase_inline_metadata(
+        &mut self,
+        source: &Self,
+        range: &std::ops::Range<usize>,
+        inserted: &str,
+        unchanged_neighbors: bool,
+    ) -> bool {
+        let separators = ['\r', '\n', '\u{2028}', '\u{2029}'];
+        if inserted.contains(separators)
+            || source.text()[range.clone()].contains(separators)
+            || (inserted.is_empty()
+                && source.text()[..range.start].ends_with('\r')
+                && source.text()[range.end..].starts_with('\n'))
+            || source.paragraph_style_at(range.start).rule
+            || source.paragraphs().iter().any(|p| p.style.cell.is_some())
+        {
+            return false;
+        }
+        let Storage::Owned(next) = &mut self.0 else {
+            return false;
+        };
+        let Some(next) = Arc::get_mut(next) else {
+            return false;
+        };
+        if !next.paragraphs.is_empty() {
+            return false;
+        }
+        let mut entries = source.shared_paragraphs();
+        if inserted.len() != range.len() {
+            let first = entries.partition_point(|p| p.end < range.start);
+            if first < entries.len() {
+                let tail = range.start + inserted.len();
+                for p in &mut Arc::make_mut(&mut entries)[first..] {
+                    if p.start > range.start {
+                        p.start = tail + (p.start - range.end);
+                    }
+                    p.end = tail + (p.end - range.end);
+                }
+            }
+        }
+        next.paragraphs = entries;
+        if unchanged_neighbors && let Storage::Owned(old) = &source.0 {
+            // The weak identity cannot alias a recycled allocation and does
+            // not retain an undo chain or the previous contents.
+            next.cache.inline_edit = Some((Arc::downgrade(old), range.start));
+        }
+        true
+    }
+
+    /// If only one paragraph changed, return an offset in that paragraph.
+    /// This proof is valid for the immediately preceding storage only.
+    #[doc(hidden)]
+    pub fn inline_edit_since(&self, previous: &Self) -> Option<usize> {
+        let Storage::Owned(previous) = &previous.0 else {
+            return None;
+        };
+        let (old, at) = self.cache().inline_edit.as_ref()?;
+        (old.as_ptr() == Arc::as_ptr(previous)).then_some(*at)
+    }
+
     /// Replace paragraph metadata without changing the string, runs or links.
     pub fn with_paragraphs(
         &self,
         paragraphs: Vec<StyledParagraph>,
     ) -> Result<Self, StyledTextError> {
-        if paragraphs.iter().any(|p| p.style.cell.is_some()) {
-            super::document::validate_paragraphs(self.text(), &paragraphs)?;
-        }
-        self.store_paragraphs(paragraphs)
+        let value = self.store_paragraphs(paragraphs)?;
+        value.index_tables(false)?;
+        Ok(value)
     }
 
-    /// Construct a paragraph for RichDocument::from_blocks. The complete
-    /// grid is validated when the blocks are assembled.
+    fn index_tables(&self, isolated: bool) -> Result<(), StyledTextError> {
+        if self.paragraphs().iter().any(|p| p.style.cell.is_some()) {
+            let index =
+                super::document::TableIndex::build(self.text(), self.paragraphs(), isolated)?;
+            let _ = self.cache().tables.set(index);
+        }
+        Ok(())
+    }
+
+    pub(super) fn table_index(&self) -> &super::document::TableIndex {
+        self.cache().tables.get_or_init(|| {
+            let isolated = self
+                .paragraphs()
+                .first()
+                .is_some_and(|p| p.start == 0 && p.style.cell.is_some())
+                && !self.text().contains(['\r', '\n']);
+            super::document::TableIndex::build(self.text(), self.paragraphs(), isolated)
+                .unwrap_or_default()
+        })
+    }
+
     pub fn with_block_style(&self, style: crate::ParagraphStyle) -> Result<Self, StyledTextError> {
+        self.with_block_paragraphs(
+            super::document::paragraph_ranges(self.text())
+                .map(|p| StyledParagraph {
+                    start: p.start,
+                    end: p.end,
+                    style,
+                })
+                .collect(),
+        )
+    }
+
+    /// One RichDocument block may own several independently styled
+    /// paragraphs in the same cell. Neighboring cells are validated on assembly.
+    pub fn with_block_paragraphs(
+        &self,
+        entries: Vec<StyledParagraph>,
+    ) -> Result<Self, StyledTextError> {
         if self.text().contains(['\r', '\n']) {
             return Err(StyledTextError::InvalidParagraphRange);
         }
-        let entries = if style == crate::ParagraphStyle::default() {
-            Vec::new()
-        } else {
-            vec![StyledParagraph {
-                start: 0,
-                end: self.text().len(),
-                style,
-            }]
-        };
-        self.store_paragraphs(entries)
+        let value = self.store_paragraphs(entries)?;
+        value.index_tables(true)?;
+        Ok(value)
     }
 
     fn store_paragraphs(
@@ -406,7 +525,16 @@ impl StyledText {
         }
         let mut lines = super::document::paragraph_ranges(self.text());
         for p in &paragraphs {
-            if p.style.quote_depth > crate::ParagraphStyle::MAX_QUOTE_DEPTH
+            if !p.style.rule_width.is_valid()
+                || !p.style.rule && p.style.rule_width != crate::TableWidth::Auto
+                || p.style.list_style != crate::ListStyle::Default
+                    && !p.style.list.is_some_and(|l| {
+                        p.style
+                            .list_style
+                            .accepts(matches!(l.kind, crate::ListKind::Numbered { .. }))
+                            && !matches!(l.kind, crate::ListKind::Task { .. })
+                    })
+                || p.style.quote_depth > crate::ParagraphStyle::MAX_QUOTE_DEPTH
                 || p.style.rule
                     && (p.start != p.end
                         || p.style.list.is_some()
@@ -415,9 +543,7 @@ impl StyledText {
             {
                 return Err(StyledTextError::InvalidParagraphRange);
             }
-            if p.style.cell.is_some_and(|cell| {
-                !cell.is_valid() || p.style.heading.is_some() || p.style.list.is_some()
-            }) {
+            if p.style.cell.is_some_and(|cell| !cell.is_valid()) {
                 return Err(StyledTextError::InvalidTable);
             }
             if let Some(item) = p.style.list
@@ -625,6 +751,15 @@ impl StyledText {
     pub fn from_markdown(source: &str) -> Result<Self, StyledTextError> {
         let mut builder = Markdown::default();
         for event in Parser::new_ext(source, Markdown::options()) {
+            if matches!(
+                event,
+                Event::Start(Tag::HtmlBlock) | Event::Html(_) | Event::InlineHtml(_)
+            ) {
+                return Self::from_markdown_with_inline_images(source, |_| {
+                    Err("unresolved image".into())
+                })
+                .map_err(|_| StyledTextError::Unsupported("unsafe or invalid Markdown fragment"));
+            }
             builder.push_event(event)?;
         }
         Ok(builder.finish())
@@ -705,6 +840,14 @@ impl MarkdownStream {
             Some((Arc::downgrade(document), prefix.text_end))
         });
         for (event, range) in parser.into_offset_iter() {
+            if matches!(
+                event,
+                Event::Start(Tag::HtmlBlock) | Event::Html(_) | Event::InlineHtml(_)
+            ) {
+                let value = StyledText::from_markdown(source)?;
+                *self = Self::default();
+                return Ok(value);
+            }
             let paragraph = matches!(event, Event::End(TagEnd::Paragraph));
             builder.push_event(event)?;
             if reference_free
@@ -781,6 +924,27 @@ impl PartialEq for StyledText {
 
 impl Eq for StyledText {}
 
+/// A fast positive test. A negative result also includes a request for
+/// earlier context (e.g. the parity of a run of regional indicators).
+pub(super) fn local_boundary(text: &str, offset: usize) -> bool {
+    if !text.is_char_boundary(offset) {
+        return false;
+    }
+    if offset == 0 || offset == text.len() {
+        return true;
+    }
+    let bytes = text.as_bytes();
+    let (before, after) = (bytes[offset - 1], bytes[offset]);
+    // The only joined ASCII pair in the grapheme rules is CRLF.
+    if before.is_ascii() && after.is_ascii() {
+        return (before, after) != (b'\r', b'\n');
+    }
+    let context = char::MAX.len_utf8();
+    let start = text.floor_char_boundary(offset.saturating_sub(context));
+    let end = text.ceil_char_boundary((offset + context).min(text.len()));
+    GraphemeCursor::new(offset, text.len(), true).is_boundary(&text[start..end], start) == Ok(true)
+}
+
 pub(super) fn valid_ranges(text: &str, ranges: impl Iterator<Item = (usize, usize)>) -> bool {
     let mut boundaries = text
         .grapheme_indices(true)
@@ -789,10 +953,13 @@ pub(super) fn valid_ranges(text: &str, ranges: impl Iterator<Item = (usize, usiz
         .peekable();
     let mut previous_end = 0;
     for (start, end) in ranges {
-        if start < previous_end || start >= end {
+        if start < previous_end || start >= end || end > text.len() {
             return false;
         }
         for offset in [start, end] {
+            if local_boundary(text, offset) {
+                continue;
+            }
             while boundaries.peek().is_some_and(|&index| index < offset) {
                 boundaries.next();
             }
@@ -818,9 +985,9 @@ pub(super) struct Markdown {
     trusted_runs: usize,
     trusted_links: usize,
     pub(super) paragraph_break: bool,
-    table: Option<super::document::TableBuilder>,
+    tables: Vec<super::document::TableBuilder>,
     after_table: bool,
-    code_start: Option<usize>,
+    code_start: Option<(usize, bool)>,
     lists: Vec<ListState>,
 }
 
@@ -836,23 +1003,27 @@ impl Markdown {
     }
 
     pub(super) fn in_table(&self) -> bool {
-        self.table.is_some()
+        !self.tables.is_empty()
     }
     pub(super) fn in_cell(&self) -> bool {
-        self.table.as_ref().is_some_and(|t| t.in_cell())
+        self.tables.last().is_some_and(|t| t.in_cell())
     }
     pub(super) fn begin_table(
         &mut self,
         alignments: Vec<pulldown_cmark::Alignment>,
     ) -> Result<(), StyledTextError> {
-        if self.in_table()
+        if (self.in_table() && !self.in_cell())
             || self.active_link.is_some()
             || !self.lists.is_empty()
             || self.paragraph.heading.is_some()
         {
             return Err(StyledTextError::InvalidTable);
         }
-        self.table = Some(super::document::TableBuilder::new(alignments)?);
+        let table = super::document::TableBuilder::new(self.tables.len(), alignments)?;
+        if let Some(parent) = self.tables.last_mut() {
+            parent.begin_child(&self.text)?;
+        }
+        self.tables.push(table);
         self.paragraph_break = false;
         Ok(())
     }
@@ -860,22 +1031,22 @@ impl Markdown {
         &mut self,
         format: crate::TableFormat,
     ) -> Result<(), StyledTextError> {
-        self.table
-            .as_mut()
+        self.tables
+            .last_mut()
             .ok_or(StyledTextError::InvalidTable)?
             .format = format;
         Ok(())
     }
 
     pub(super) fn table_row(&mut self, header: bool) -> Result<(), StyledTextError> {
-        self.table
-            .as_mut()
+        self.tables
+            .last_mut()
             .ok_or(StyledTextError::InvalidTable)?
             .begin_row(header)
     }
     pub(super) fn end_row(&mut self) -> Result<(), StyledTextError> {
-        self.table
-            .as_mut()
+        self.tables
+            .last_mut()
             .ok_or(StyledTextError::InvalidTable)?
             .end_row()
     }
@@ -886,8 +1057,8 @@ impl Markdown {
         span: (u16, u16),
         format: crate::TableCellFormat,
     ) -> Result<(), StyledTextError> {
-        self.table
-            .as_mut()
+        self.tables
+            .last_mut()
             .ok_or(StyledTextError::InvalidTable)?
             .begin_cell(&mut self.text, style, header, span, format)
     }
@@ -895,28 +1066,40 @@ impl Markdown {
         &mut self,
         style: crate::ParagraphStyle,
     ) -> Result<(), StyledTextError> {
-        self.table
-            .as_mut()
+        self.tables
+            .last_mut()
             .ok_or(StyledTextError::InvalidTable)?
             .paragraph(style, &mut self.text)
     }
     pub(super) fn end_cell(&mut self) -> Result<(), StyledTextError> {
-        self.table
-            .as_mut()
+        self.tables
+            .last_mut()
             .ok_or(StyledTextError::InvalidTable)?
             .end_cell(&self.text)
     }
     pub(super) fn end_table(&mut self) -> Result<(), StyledTextError> {
-        self.paragraphs.extend(
-            self.table
-                .take()
-                .ok_or(StyledTextError::InvalidTable)?
-                .finish()?,
-        );
+        let cells = self
+            .tables
+            .pop()
+            .ok_or(StyledTextError::InvalidTable)?
+            .finish()?;
+        if let Some(parent) = self.tables.last_mut() {
+            return parent.end_child(cells, &mut self.text);
+        }
+        self.paragraphs.extend(cells);
         self.text.push('\n');
         self.paragraph_break = false;
         self.after_table = true;
         Ok(())
+    }
+
+    /// Qt represents the table's closing insertion point separately from
+    /// the following explicit paragraph. Retain both for clipboard offsets.
+    pub(super) fn keep_table_break(&mut self) {
+        if let Some(parent) = self.tables.last_mut() {
+            parent.keep_child_break();
+        }
+        self.after_table = false;
     }
 
     fn from_prefix(document: &StyledText, end: usize) -> Self {
@@ -958,9 +1141,11 @@ impl Markdown {
                         self.paragraph.heading = crate::HeadingLevel::new(level as i64)
                     }
                     Tag::Emphasis => self.style.italic = true,
-                    Tag::CodeBlock(_) => {
-                        self.code_start = Some(self.text.len());
-                        self.style.monospace = true;
+                    Tag::CodeBlock(kind) => {
+                        self.code_start = Some((self.text.len(), self.paragraph.no_wrap));
+                        self.paragraph.no_wrap |=
+                            matches!(kind, pulldown_cmark::CodeBlockKind::Fenced(_));
+                        self.style.markdown_code();
                     }
                     Tag::BlockQuote(_) => self.begin_quote()?,
                     Tag::Strikethrough => self.style.strikethrough = true,
@@ -1011,13 +1196,11 @@ impl Markdown {
             Event::Rule => self.thematic_break()?,
             Event::TaskListMarker(checked) => self.set_task(checked)?,
             Event::Text(text) => self.append(&text, self.style.clone()),
-            Event::Code(text) => self.append(
-                &text,
-                TextStyle {
-                    monospace: true,
-                    ..self.style.clone()
-                },
-            ),
+            Event::Code(text) => {
+                let mut style = self.style.clone();
+                style.markdown_code();
+                self.append(&text, style);
+            }
             Event::SoftBreak => self.append(" ", self.style.clone()),
             Event::HardBreak => self.append("\n", self.style.clone()),
             Event::Html(_) | Event::InlineHtml(_) => {
@@ -1038,6 +1221,9 @@ impl Markdown {
     }
 
     pub(super) fn thematic_break(&mut self) -> Result<(), StyledTextError> {
+        self.rule(Default::default())
+    }
+    pub(super) fn rule(&mut self, width: crate::TableWidth) -> Result<(), StyledTextError> {
         if self.in_table() || self.active_link.is_some() {
             return Err(StyledTextError::Unsupported("rule inside a cell or link"));
         }
@@ -1046,6 +1232,7 @@ impl Markdown {
             crate::ParagraphStyle {
                 quote_depth: previous.quote_depth,
                 rule: true,
+                rule_width: width,
                 ..Default::default()
             },
             !self.is_empty(),
@@ -1058,10 +1245,11 @@ impl Markdown {
     fn end_code_block(&mut self) {
         // The parser includes the LF before the closing fence. It is a
         // delimiter, unlike any earlier blank lines authored inside the block.
-        if let Some(start) = self.code_start.take()
-            && self.text.len() > start
-            && self.text.ends_with('\n')
-        {
+        let Some((start, no_wrap)) = self.code_start.take() else {
+            return;
+        };
+        self.paragraph.no_wrap = no_wrap;
+        if self.text.len() > start && self.text.ends_with('\n') {
             self.text.pop();
             let end = self.text.len();
             if self.paragraphs.last().is_some_and(|p| p.start > end) {
@@ -1099,7 +1287,9 @@ impl Markdown {
 
     pub(super) fn update_current_paragraph(&mut self, style: crate::ParagraphStyle) {
         self.paragraph = style;
-        if let Some(last) = self.paragraphs.last_mut() {
+        if let Some(table) = self.tables.last_mut() {
+            table.update(style);
+        } else if let Some(last) = self.paragraphs.last_mut() {
             last.style = style;
         }
     }
@@ -1108,14 +1298,58 @@ impl Markdown {
             return Err(StyledTextError::Unsupported("task outside a list"));
         };
         item.kind = crate::ListKind::Task { checked };
-        if let Some(line) = self.paragraphs.last_mut() {
-            line.style = self.paragraph;
-        }
+        self.paragraph.list_style = Default::default();
+        self.update_current_paragraph(self.paragraph);
         Ok(())
     }
 
     pub(super) fn is_empty(&self) -> bool {
         self.text.is_empty() && self.paragraphs.is_empty()
+    }
+
+    pub(super) fn content(&self) -> &str {
+        &self.text
+    }
+
+    /// Complete an outer list or preformatted block without changing the
+    /// text or assigning margins to every line of a long block.
+    pub(super) fn outer_margin(&mut self, at: usize, before: bool, amount: crate::ParagraphSpace) {
+        if amount == crate::ParagraphSpace::default() {
+            return;
+        }
+        let style = if let Some(table) = self.tables.last_mut() {
+            let Some(style) = table.style_at_mut(at) else {
+                return;
+            };
+            style
+        } else {
+            let Some(rest) = self.text.get(at..) else {
+                return;
+            };
+            match self.paragraphs.binary_search_by_key(&at, |p| p.start) {
+                Ok(i) => &mut self.paragraphs[i].style,
+                Err(i) => {
+                    if rest.is_empty() || (at > 0 && !self.text[..at].ends_with(['\r', '\n'])) {
+                        return;
+                    }
+                    let end = at + rest.find(['\r', '\n']).unwrap_or(rest.len());
+                    self.paragraphs.insert(
+                        i,
+                        StyledParagraph {
+                            start: at,
+                            end,
+                            style: Default::default(),
+                        },
+                    );
+                    &mut self.paragraphs[i].style
+                }
+            }
+        };
+        if before {
+            style.space_before = style.space_before.max(amount);
+        } else {
+            style.space_after = style.space_after.max(amount);
+        }
     }
 
     pub(super) fn append_object(&mut self) -> usize {
@@ -1148,14 +1382,18 @@ impl Markdown {
             kind,
             depth: list.depth,
         };
-        self.compact_paragraph(
-            crate::ParagraphStyle {
-                list: Some(item),
-                quote_depth: self.paragraph.quote_depth,
-                ..Default::default()
-            },
-            !self.is_empty(),
-        );
+        let style = crate::ParagraphStyle {
+            list: Some(item),
+            quote_depth: self.paragraph.quote_depth,
+            ..Default::default()
+        };
+        if self.in_cell() {
+            self.cell_paragraph(style)?;
+            self.paragraph = style;
+            self.paragraph_break = false;
+        } else {
+            self.compact_paragraph(style, !self.is_empty());
+        }
         Ok(())
     }
 
@@ -1201,12 +1439,24 @@ impl Markdown {
     }
 
     pub(super) fn append(&mut self, text: &str, style: TextStyle) {
+        self.append_inner(text, style, self.code_start.is_some());
+    }
+
+    pub(super) fn append_preformatted(&mut self, text: &str, style: TextStyle) {
+        self.append_inner(text, style, true);
+    }
+
+    fn append_inner(&mut self, text: &str, style: TextStyle, separate_lines: bool) {
         if text.is_empty() {
             return;
         }
         // A block boundary is one editable separator. Paragraph spacing
         // belongs to layout, not to empty paragraphs inserted into the text.
-        if std::mem::take(&mut self.paragraph_break) && !self.is_empty() && !self.after_table {
+        if std::mem::take(&mut self.paragraph_break)
+            && !self.is_empty()
+            && !self.after_table
+            && !self.in_table()
+        {
             self.text.push('\n');
         }
         self.after_table = false;
@@ -1223,7 +1473,7 @@ impl Markdown {
             }
             link.end = self.text.len();
         }
-        if self.code_start.is_some() && text.contains(['\r', '\n']) {
+        if separate_lines && text.contains(['\r', '\n']) {
             // Match the block editor: marks belong to the code on each
             // line, never to the delimiters separating editable paragraphs.
             for range in super::document::paragraph_ranges(text) {
@@ -1246,7 +1496,9 @@ impl Markdown {
     }
 
     pub(super) fn has_inline_text(&self) -> bool {
-        !self.paragraph_break && !self.text.is_empty() && !self.text.ends_with('\n')
+        !self.paragraph_break
+            && !self.text.is_empty()
+            && !self.text.ends_with(['\n', '\u{2029}', '\u{2028}'])
     }
 
     /// Finish the text before an image while retaining open emphasis and
@@ -1273,27 +1525,7 @@ impl Markdown {
         // if every endpoint is already a grapheme boundary. A single UTF-8
         // scalar on each side is sufficient for common boundaries. If the
         // cursor needs more context, segment the document once below.
-        let boundary = |offset: usize| {
-            if offset == 0 || offset == self.text.len() {
-                return true;
-            }
-            let bytes = self.text.as_bytes();
-            let (before, after) = (bytes[offset - 1], bytes[offset]);
-            // The only joined ASCII pair in the grapheme rules is CRLF.
-            if before.is_ascii() && after.is_ascii() {
-                return (before, after) != (b'\r', b'\n');
-            }
-            let context = char::MAX.len_utf8();
-            let start = self
-                .text
-                .floor_char_boundary(offset.saturating_sub(context));
-            let end = self
-                .text
-                .ceil_char_boundary((offset + context).min(self.text.len()));
-            GraphemeCursor::new(offset, self.text.len(), true)
-                .is_boundary(&self.text[start..end], start)
-                == Ok(true)
-        };
+        let boundary = |offset| local_boundary(&self.text, offset);
         let preserve_ranges = self.runs[self.trusted_runs..]
             .iter()
             .all(|run| boundary(run.start) && boundary(run.end))
@@ -1460,6 +1692,13 @@ mod tests {
                     alignment: None,
                     direction: None,
                     heading: None,
+                    list_style: crate::ListStyle::Default,
+                    rule_width: crate::TableWidth::Auto,
+                    no_wrap: false,
+                    page_breaks: crate::PageBreaks {
+                        before: false,
+                        after: false,
+                    },
                     cell: None,
                     list: Some(crate::ListItem::new(crate::ListKind::Numbered {
                         start: number,

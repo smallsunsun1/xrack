@@ -59,6 +59,15 @@ impl TextAlignment {
     pub(crate) fn is_justified(self) -> bool {
         self.mode == TextHorizontalAlignment::Justify
     }
+    pub(crate) fn needs_natural_direction(self) -> bool {
+        self.direction.is_none()
+            && matches!(
+                self.mode,
+                TextHorizontalAlignment::Start
+                    | TextHorizontalAlignment::End
+                    | TextHorizontalAlignment::Justify
+            )
+    }
     pub(crate) fn has_offset(self) -> bool {
         self.mode != TextHorizontalAlignment::Left
     }
@@ -1186,7 +1195,12 @@ impl LabelPlan {
             if horizontal.is_justified() || horizontal.factor(rtl) != 0.0 {
                 reusable = None;
             }
-            if wrap == TextWrap::NoWrap || content.is_empty() {
+            if wrap == TextWrap::NoWrap
+                || content.is_empty()
+                || heights
+                    .document
+                    .is_some_and(|doc| doc.paragraph_style_at(range.start).no_wrap)
+            {
                 raw.push(RawLine::new(range, rtl));
                 if raw.len() > limit {
                     break;

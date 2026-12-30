@@ -1,7 +1,7 @@
 //! Restrictions depending on the surrounding document, shared by lowering
 //! and editing. Unknown denotes an expression still being typed, never an
 //! absent model in a complete document.
-use super::{EventParameters, MethodSpec};
+use super::{EventParameters, EventSpec, MethodSpec};
 use xrack_syntax::{builtins::ItemKind, item_schema::Capability};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -36,8 +36,11 @@ impl ItemContext {
             ..Self::default()
         }
     }
-    pub fn permits_event(self, parameters: EventParameters) -> bool {
-        !matches!(parameters, EventParameters::ChoiceValue)
+    pub fn permits_event(self, event: &EventSpec) -> bool {
+        if event.name == "styled-edited" {
+            return self.writable_styled_content;
+        }
+        !matches!(event.parameters, EventParameters::ChoiceValue)
             || matches!(self.model, ChoiceModel::Records | ChoiceModel::Unknown)
     }
     fn wheel_without_records(self, kind: ItemKind) -> bool {

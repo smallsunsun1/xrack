@@ -430,7 +430,29 @@ pub(crate) fn project_text(
                 previous.set_next_on_line(id);
                 run.set_previous_on_line(*previous_id);
             }
-            if let Some(positions) = &positions {
+            if let Some(bounds) = layout
+                .as_ref()
+                .and_then(|plan| plan.floating_image_at(start_byte))
+                && editor.is_none_or(|e| !e.is_composing())
+                && origin.y + bounds.y + bounds.height > viewport.y
+                && origin.y + bounds.y < viewport.y + viewport.height
+            {
+                publish_geometry(
+                    &mut run,
+                    &[CharacterGeometry {
+                        leading: 0.,
+                        trailing: bounds.width,
+                        rtl: false,
+                    }],
+                    Point {
+                        x: origin.x + bounds.x,
+                        y: origin.y + bounds.y,
+                    },
+                    bounds.height,
+                    scale,
+                    transform,
+                );
+            } else if let Some(positions) = &positions {
                 publish_geometry(
                     &mut run,
                     &positions[first..end],
@@ -613,6 +635,9 @@ fn annotate_paragraph(run: &mut AccessibleNode, document: Option<&StyledText>, s
     if let Some(cell) = style.cell {
         // Keep the text run role and source byte mapping used for selecting
         // across cells. The parent editor remains one text surface.
+        if style.heading.is_none() && style.quote_depth == 0 {
+            run.set_level(usize::from(cell.depth) + 1);
+        }
         run.set_row_index(cell.row.into());
         run.set_column_index(cell.column.into());
         run.set_row_count(cell.rows.into());
@@ -624,7 +649,14 @@ fn annotate_paragraph(run: &mut AccessibleNode, document: Option<&StyledText>, s
         use xrack_runtime::ListKind;
         run.set_level(item.depth.into());
         let list_style = match item.kind {
-            ListKind::Bullet => accesskit::ListStyle::Disc,
+            ListKind::Bullet => match style.list_style {
+                xrack_runtime::ListStyle::Square => accesskit::ListStyle::Square,
+                xrack_runtime::ListStyle::Circle => accesskit::ListStyle::Circle,
+                _ => accesskit::ListStyle::Disc,
+            },
+            ListKind::Numbered { .. } if style.list_style != xrack_runtime::ListStyle::Default => {
+                accesskit::ListStyle::Other
+            }
             ListKind::Numbered { .. } => accesskit::ListStyle::Numeric,
             ListKind::Task { checked } => {
                 run.set_toggled(if checked {
@@ -712,7 +744,7 @@ fn annotate_run(
     if let Some(href) = link {
         run.set_url(href);
     }
-    if style.underline || link.is_some() || style.strikethrough {
+    if style.underline || style.strikethrough || style.overline {
         let tint = style
             .color
             .or_else(|| node.color("color"))
@@ -721,8 +753,11 @@ fn annotate_run(
             style: accesskit::TextDecorationStyle::Solid,
             color: color(tint),
         };
-        if style.underline || link.is_some() {
+        if style.underline {
             run.set_underline(line);
+        }
+        if style.overline {
+            run.set_overline(line);
         }
         if style.strikethrough {
             run.set_strikethrough(line);
@@ -994,6 +1029,33 @@ mod tests {
     }
 
     #[test]
+    fn nested_table_levels_and_marker_styles_keep_original_text_for_selection() {
+        let doc=StyledText::from_html("<ul type='circle'><li>Point</li></ul><ol type='I'><li>Plan</li></ol><table><tr><td>Top<table><tr><td><span style='text-transform:uppercase;text-decoration:overline'>Straße</span></td></tr></table></td></tr></table>").unwrap();
+        let mut field = Node::new("TextArea", Some("document"));
+        field.set_editable_styled_text(doc.clone());
+        let (_, runs) = runs_for(&field);
+        let text = runs
+            .iter()
+            .filter_map(|(_, run)| run.value())
+            .collect::<String>();
+        assert_eq!(text, doc.text());
+        let at = |s: &str| {
+            &runs
+                .iter()
+                .find(|(_, r)| r.value().is_some_and(|text| text.contains(s)))
+                .unwrap()
+                .1
+        };
+        assert_eq!(at("Point").list_style(), Some(accesskit::ListStyle::Circle));
+        assert_eq!(at("Plan").list_style(), Some(accesskit::ListStyle::Other));
+        assert_eq!(at("Top").level(), Some(1));
+        let inner = at("Straße");
+        assert_eq!(inner.level(), Some(2));
+        assert_eq!(inner.column_index(), Some(0));
+        assert!(inner.overline().is_some());
+    }
+
+    #[test]
     fn formatting_boundaries_keep_accessible_text_and_reverse_selection_intact() {
         use xrack_runtime::{StyledLink, StyledRun};
         let value = "北e\u{301}👩‍💻عرب";
@@ -1014,11 +1076,21 @@ mod tests {
         };
         let rich = StyledText::from_parts(
             value,
-            vec![StyledRun {
-                start: bold_start,
-                end: bold_end,
-                style,
-            }],
+            vec![
+                StyledRun {
+                    start: bold_start,
+                    end: link_start,
+                    style: style.clone(),
+                },
+                StyledRun {
+                    start: link_start,
+                    end: bold_end,
+                    style: TextStyle {
+                        underline: true,
+                        ..style
+                    },
+                },
+            ],
             vec![StyledLink {
                 start: link_start,
                 end: value.len(),
@@ -1049,7 +1121,8 @@ mod tests {
         assert!(runs[3].1.background_color().is_none());
         assert_eq!(runs[2].1.url(), Some("https://example.com/field"));
         assert_eq!(runs[2].1.character_lengths(), &["👩‍💻".len() as u8]);
-        assert!(runs[3].1.underline().is_some());
+        assert_eq!(runs[3].1.url(), Some("https://example.com/field"));
+        assert!(runs[3].1.underline().is_none());
         assert_eq!(runs[3].1.font_weight(), None);
         let position = TextPosition {
             offset: link_start,

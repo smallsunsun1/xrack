@@ -26,11 +26,13 @@ Pass `--locale en-US` or `--locale zh-CN` for a specific interface language. Add
 
 Pass `--inline-images` with a Markdown or HTML path to keep pictures in the text flow and preserve editable lists. The default file importer places pictures in standalone blocks. Both paths accept rectangular tables.
 
-Use `--export-xrdoc` to import a file without opening a window. This command requires a new destination and refuses to overwrite an existing file.
+Use `--export` to convert without opening a window. Choose `.xrdoc`, `.md` or `.html` by the destination extension. The command requires a new file. In the window, **Save as…** can also export Markdown or HTML. Only saving the editable `.xrdoc` marks the current document as saved.
 
 ```sh
 bazel run --config=fast-ui //examples/document-editor:document-editor -- \
-  --export-xrdoc "$PWD/notes.xrdoc" "$PWD/notes.md"
+  --export "$PWD/notes.xrdoc" "$PWD/notes.md"
+bazel run --config=fast-ui //examples/document-editor:document-editor -- \
+  --export "$PWD/notes.html" "$PWD/notes.xrdoc"
 ```
 
 For Cargo, build the compiler from the same checkout. The example uses local path dependencies. Use the Bazel build for the [native provider checks](../../docs/testing/document-input.md), which depend on the workspace's AccessKit patches.
@@ -61,9 +63,11 @@ Select several words and toggle Bold, Italic or Underline. Use Ctrl+B, Ctrl+I or
 
 Use **Insert excerpt** to replace the selection with a styled quotation. Undo once to recover the selection, original text, formatting and links. Copy and paste between two windows to try the [formatted clipboard](../../docs/desktop.md#formatted-paste). This in-memory scratchpad never opens or saves a file.
 
+In the rich notes demo, choose **Table**, insert a grid, then choose **Insert 2 × 2** inside a cell to nest a grid. The **Cells** panel cycles through top, middle and bottom alignment for the active cell. Edit a paragraph within the cell and undo each operation separately. In the typography panel, **Overline** applies to the selection or subsequent typing.
+
 The main Draft window has separate **Insert image…** and **Inline image…** file actions. Both use the selection captured before the file dialog opened. For an inline picture, Draft preserves its proportions inside a 96 × 64 logical pixel box and takes the initial description from the filename.
 
-`RichPad` in [editor.xr](editor.xr) uses a single `styled-content <-> root.note` binding. Its toolbar and shortcuts call the editor directly. The main Draft window uses a separate `RichDocument` model to manage image blocks and files.
+`RichPad` in [editor.xr](editor.xr) uses a single `styled-content <-> root.note` binding. Its toolbar and shortcuts call the editor directly. The main window also accepts formatted paste. It sends the new styled value through `styled-edited` to `RichDocument::sync_styled_section`. Each change occupies a single entry in the document history, including a paste that changes only the marks.
 
 ## Live text preview
 
@@ -82,7 +86,7 @@ While an input method is composing, the preview uses the displayed string. The l
 
 Select the bold phrase and a few plain words in the first paragraph. A minus sign marks a mixed selection. Click Bold to format it uniformly, then Undo to restore the mix. All five toolbar marks follow selection changes independently. At a collapsed caret the toolbar displays the insertion style. Draft still applies formatting commands to explicit selections.
 
-Hover over the bird index link in the main editor. Its destination appears in the footer. A click shows the destination without launching an external application. Drag across a link to select its text. The editor and live preview opt into formatted copying, so a compatible destination can preserve marks and links. Paste into Draft currently inserts the plain representation. See [compatibility notes](../../docs/testing/rich-text.md).
+Hover over the bird index link in the main editor. Its destination appears in the footer. A click shows the destination without launching an external application. Drag across a link to select its text. The editor and live preview opt into formatted copying, so a compatible destination can preserve marks and links. Paste a matching pair of plain text and HTML to import formatting and supported inline images. If the two disagree or the markup fails validation, Draft inserts the plain text. See [rich text checks](../../docs/testing/rich-text.md).
 
 1. Select text across a paragraph break. Toggle **Bold** and **Italic**, then undo once to keep only the bold change. **Code** uses a monospace font. **Color…** changes the foreground and **Auto color** restores the inherited color. Canceling the picker restores the original anchor and caret. A replaced draft invalidates the picker's old selection.
 2. With the default sample, find `kite`, replace all matches and undo once. The original formatting should return with the words.
@@ -99,21 +103,23 @@ Draft imports UTF-8 text, Markdown (`.md`, `.markdown`) and a subset of HTML (`.
 
 ```sh
 bazel run --config=fast-ui //examples/document-editor:document-editor -- \
-  --inline-images --export-xrdoc "$PWD/illustrated.xrdoc" "$PWD/notes.md"
+  --inline-images --export "$PWD/illustrated.xrdoc" "$PWD/notes.md"
 ```
 
 - Heading levels 1–6, lists, quotes, thematic breaks, inline images and tables retain their structure. Adjacent paragraphs have a single separator. Paragraphs support explicit direction, alignment including justification, line height, margins, first-line indentation and background.
-- Supported inline styles include local font family, pixel or point size, numeric weight, foreground and background colors, decorations, baseline shifts, letter spacing, word spacing, OpenType features and variable font axes. Draft accepts a bounded stylesheet in the document head. Simple element, class and ID rules cascade by specificity, then source order, with inline declarations last.
-- HTML tables accept rowspan, colspan, fixed or percentage widths, spacing, padding, background and borders. The grid must tile a rectangle of at most 64 columns and 4096 slots. An anchor can contain multiple lines. Soft wrapping and in-cell breaks leave the row and column counts intact. Nested tables are unsupported.
-- The host loads PNG or JPEG files under the source directory. Use relative paths with forward slashes. Absolute paths, parent traversal, symbolic links, network addresses and data URLs are rejected. The file picker can explicitly select an image from elsewhere.
+- Supported inline styles include local font family, pixel or point size, numeric weight, foreground and background colors, decorations, baseline shifts, letter spacing, word spacing, OpenType features and variable font axes. Draft accepts a bounded stylesheet in the document head. Element, class, ID and attribute selectors can match descendants, direct children and adjacent or later siblings. Rules cascade by specificity, then source order, with inline declarations last. Font shorthand, relative sizes, overlines, case transforms, kerning and OpenType small caps are also available. HTML links have an editable underline by default. Markdown links start without one.
+- HTML tables accept rowspan, colspan, fixed or percentage widths, spacing, padding, backgrounds, and independent borders on the four cell edges. In collapsed mode a merged edge can have several different neighbors. The grid must tile a rectangle of at most 64 columns and 4096 slots. Each cell can contain independently formatted paragraphs, lists and nested tables up to eight grid levels. Use Enter for a new paragraph. Top, middle and bottom alignment apply to the contents of a cell.
+- With `--inline-images`, an image can use `align="left"`, `align="right"` or the CSS `float` property. A table can float on either side as well. Resize the window to follow adjacent text across the object's lower edge.
+- Fenced Markdown code, HTML `pre` and paragraphs with `white-space:nowrap` keep their hard line boundaries even when the editor wraps. Page break hints on paragraphs and tables survive save and export. Draft scrolls continuously.
+- The host loads PNG or JPEG files under the source directory. Use relative paths with forward slashes. Self-contained PNG data is supported. Absolute paths, parent traversal, symbolic links, network addresses and other data URLs are rejected. The file picker can explicitly select an image from elsewhere.
 - Scripts, event handlers, external stylesheets, unknown HTML elements and unsupported style declarations fail the import. A linked image requires the inline importer. The preview displays link destinations without launching them. Failed imports leave the active document intact.
 - Imported text is limited to 8 MiB and each imported picture to 16 MiB. A document supports 128 images, at most 4096 pixels per edge and 16,777,216 pixels in total. A description can use up to 4096 UTF-8 bytes. An encoded document can use up to 64 MiB.
 
 [Storage](src/storage.rs) validates the complete document and saves through a temporary file in the destination directory. The example JSON format uses UTF-8 byte offsets. Missing optional style fields inherit their defaults.
 
-Draft reads and writes one document format, version 4. Every document has an ordered `blocks` array. A paragraph holds text, run and link ranges, optional paragraph properties and inline image records. Table anchors store their top-left coordinates, span, ordinal, sizing and appearance. Each anchor owns its text. U+2028 separates explicit lines and U+2029 separates paragraphs in a cell. The loader checks that each grid slot has one owner. Both standalone and inline images reference a shared array of base64-encoded PNG assets. The loader rejects other versions.
+The editable `.xrdoc` format is version 5. Every document has an ordered `blocks` array. Each text block holds text, run and link ranges, an optional `paragraphs` array with start and end byte offsets, and inline image records. Table anchors store their depth, top-left coordinates, span, ordinal, sizing and appearance. Each anchor owns its text. U+2028 separates explicit lines and U+2029 separates paragraphs in a cell. The loader checks that each grid slot has one owner. Both standalone and inline images reference a shared array of base64-encoded PNG assets. The loader rejects other versions.
 
-The document can be reopened without the original assets. Saving omits the undo stack, caret and source markup. Page layout, floating objects, arbitrary HTML/CSS and exact source round trips are outside this format.
+HTML and Markdown copies embed the pictures as PNG. Standalone pictures become inline pictures in their own paragraph. The Markdown writer uses HTML for complex formatting and nested grids. The document can be reopened without the original assets. Saving omits the undo stack, caret and source markup. Page layout, floating objects, arbitrary HTML/CSS and exact source round trips are outside this format.
 
 ## How it works
 

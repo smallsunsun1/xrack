@@ -143,7 +143,7 @@ pub(super) fn handlers(
     let context = index.item_context(scope);
     for event in &spec.events {
         let name = event.name;
-        if !context.permits_event(event.parameters) {
+        if !context.permits_event(event) {
             continue;
         }
         if index

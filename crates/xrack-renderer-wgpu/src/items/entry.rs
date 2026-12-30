@@ -1533,11 +1533,7 @@ pub(crate) fn draw_area(
         });
     let styled = projected
         .as_ref()
-        .map(|styles| crate::text::editor::StyledEditor {
-            system: text_system,
-            node,
-            styles,
-        });
+        .map(|styles| crate::text::editor::StyledEditor::new(text_system, node, styles));
     for index in layout.visible_lines(scroll) {
         let x = origin + layout.line_offset(index);
         let line = &layout.lines[index];
@@ -1546,6 +1542,11 @@ pub(crate) fn draw_area(
         };
         let y = area.y + layout.line_top(index) - scroll.y;
         let height = layout.line_height_at(index);
+        if let Some(mut frame) = layout.table_frame(index) {
+            frame.bounds.x += origin;
+            frame.bounds.y += area.y - scroll.y;
+            crate::text::styled_text::draw_cell(canvas, frame, color(foreground));
+        }
         if let Some(band) = projected
             .as_ref()
             .and_then(|doc| layout.paragraph_band(doc, index))
@@ -1559,11 +1560,6 @@ pub(crate) fn draw_area(
                 },
                 color(foreground),
             );
-        }
-        if let Some(mut frame) = layout.table_frame(index) {
-            frame.bounds.x += origin;
-            frame.bounds.y += area.y - scroll.y;
-            crate::text::styled_text::draw_cell(canvas, frame, color(foreground));
         }
         if let Some((marker, left)) = layout.list_marker(index) {
             let baseline = layout.line_baseline(index).unwrap_or(size);
@@ -1630,6 +1626,7 @@ pub(crate) fn draw_area(
                         clip: area,
                         origin: Point { x, y },
                         baseline: layout.line_baseline(index),
+                        height: layout.line_height_at(index),
                         tint: color(foreground),
                         link_tint: color(node.color("link-color").unwrap_or(theme.focus)),
                         enabled,
@@ -1657,6 +1654,27 @@ pub(crate) fn draw_area(
                 Rect::new(x + span.start, y + height - 2.0, span.end - span.start, 1.0),
                 color(theme.focus),
             );
+        }
+    }
+    // Paint floats independently. Their text anchors can be above the
+    // viewport while the lower part of the object is still visible.
+    if let Some(doc) = projected.as_ref() {
+        for (at, rect) in layout.floating_images() {
+            let y = area.y + rect.y - scroll.y;
+            if y >= area.y + area.height || y + rect.height <= area.y {
+                continue;
+            }
+            if let Some(image) = doc.inline_image_at(at) {
+                painter.draw_image(
+                    canvas,
+                    image,
+                    Point {
+                        x: origin + rect.x,
+                        y: y + rect.height,
+                    },
+                    display.selection.contains(&at).then_some(highlight),
+                )?;
+            }
         }
     }
     if text.active

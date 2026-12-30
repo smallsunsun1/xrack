@@ -250,17 +250,40 @@ def focus(window: str, node: Atspi.Accessible) -> None:
     )
 
 
+def wait_for_input_method(engine: subprocess.Popen[bytes]) -> None:
+    """Wait for the private Fcitx process to own its bus name and handle requests."""
+    bus = dbus.bus.BusConnection(os.environ["DBUS_SESSION_BUS_ADDRESS"])
+    deadline = time.monotonic() + 24
+    while time.monotonic() < deadline:
+        if engine.poll() is not None:
+            raise RuntimeError("Fcitx exited during initialization")
+        if bus.name_has_owner("org.fcitx.Fcitx5"):
+            try:
+                if run("fcitx5-remote") in ("0", "1", "2"):
+                    return
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                pass
+        poll()
+    raise RuntimeError("Fcitx did not respond on the private session bus")
+
+
 def activate_pinyin(window: str) -> None:
-    if run("fcitx5-remote", "-n") != "pinyin" or run("fcitx5-remote") != "2":
-        key(window, "ctrl+space")
+    toggled = False
     deadline = time.monotonic() + 12
     while time.monotonic() < deadline:
-        # Loading the language model can delay the first D-Bus reply.
+        # Language model loading can delay even the first status request.
         try:
-            if run("fcitx5-remote", "-n") == "pinyin" and run("fcitx5-remote") == "2":
-                return
-        except subprocess.CalledProcessError:
-            pass
+            active = (
+                run("fcitx5-remote", "-n") == "pinyin" and run("fcitx5-remote") == "2"
+            )
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            poll()
+            continue
+        if active:
+            return
+        if not toggled:
+            key(window, "ctrl+space")
+            toggled = True
         poll()
     raise AssertionError("Fcitx did not activate the Pinyin input method")
 
@@ -404,9 +427,7 @@ def exercise_pinyin(
         "--disable",
         "wayland,waylandim,clipboard,notifications,notificationitem,kimpanel,spell",
     ) as engine:
-        settle(0.8)
-        if engine.poll() is not None:
-            raise RuntimeError("Fcitx exited early")
+        wait_for_input_method(engine)
         with (
             child(str(executable), "--locale", "en-US", str(first)) as one,
             child(str(executable), "--locale", "en-US", str(second)) as two,
@@ -475,6 +496,7 @@ def check_rich_notes(
     if locale == "zh-CN":
         title, select_all, table, insert = "富文本便笺", "全选", "表格", "插入 2 × 2"
         cells, merge, split, undo = "单元格", "向右合并", "拆分", "撤销"
+        top, middle, bottom = "顶端对齐", "垂直居中", "底端对齐"
     else:
         title, select_all, table, insert = (
             "Rich notes",
@@ -483,6 +505,7 @@ def check_rich_notes(
             "Insert 2 × 2",
         )
         cells, merge, split, undo = "Cells", "Merge right", "Split", "Undo"
+        top, middle, bottom = "Top", "Middle", "Bottom"
     with child(str(executable), "--locale", locale, "--rich-demo") as app:
         nodes = read_window(desktop, app, title)
         if private_display:
@@ -521,7 +544,16 @@ def check_rich_notes(
         invoke(table)
         for label, expected in [
             (insert, "\n" * 5),
-            (cells, "\n" * 5),
+            (insert, "\n" * 10),
+            (cells, "\n" * 10),
+            # Each successive action requires an updated accessible name.
+            (top, "\n" * 10),
+            (middle, "\n" * 10),
+            (bottom, "\n" * 10),
+            (undo, "\n" * 10),
+            (undo, "\n" * 10),
+            (undo, "\n" * 10),
+            (undo, "\n" * 5),
             (merge, "\n" * 4),
             (split, "\n" * 5),
             (undo, "\n" * 4),
@@ -533,11 +565,15 @@ def check_rich_notes(
             deadline = time.monotonic() + 8
             while time.monotonic() < deadline:
                 poll()
-                if body(editor) == expected:
+                if body(editor).replace("\u2029", "\n") == expected:
                     break
             else:
-                raise AssertionError(f"Unexpected document after {label}")
-        print(f"Passed {locale} AT-SPI table creation, merge, split and undo.")
+                raise AssertionError(
+                    f"Unexpected document after {label} with {len(body(editor))} characters"
+                )
+        print(
+            f"Passed {locale} AT-SPI nested tables, cell alignment, merge, split and undo."
+        )
 
 
 def main() -> None:

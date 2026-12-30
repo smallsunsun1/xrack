@@ -101,7 +101,7 @@ pub(crate) fn draw_band(
 /// theme tint on editable surfaces and labels, including dark themes.
 pub(crate) fn draw_cell(
     canvas: &mut Canvas<WGPURenderer>,
-    frame: xrack_layout::TableCellFrame,
+    frame: xrack_layout::TableCellFrame<'_>,
     mut tint: xrack_painter::Color,
 ) {
     let rect = frame.bounds;
@@ -115,7 +115,17 @@ pub(crate) fn draw_cell(
             &Paint::color(frame.background.map(color).unwrap_or(bg)),
         );
     }
-    let stroke = frame.border.min(rect.width * 0.5).min(rect.height * 0.5);
+    tint.a *= 0.24;
+    let border = match frame.borders {
+        xrack_layout::CellBorders::Uniform(border) => border,
+        xrack_layout::CellBorders::Segments(segments) => {
+            for part in segments {
+                super::table_borders::draw(canvas, rect, part, tint);
+            }
+            return;
+        }
+    };
+    let stroke = border.pixels().min(rect.width * 0.5).min(rect.height * 0.5);
     if stroke <= 0. {
         return;
     }
@@ -126,8 +136,7 @@ pub(crate) fn draw_cell(
         rect.width - stroke,
         rect.height - stroke,
     );
-    tint.a *= 0.24;
-    let mut paint = Paint::color(frame.border_color.map(color).unwrap_or(tint));
+    let mut paint = Paint::color(border.color.map(color).unwrap_or(tint));
     paint.set_line_width(stroke);
     canvas.stroke_path(&path, &paint);
 }
@@ -645,10 +654,11 @@ impl LayoutCache {
                     document,
                     0,
                     |text, style| {
+                        let transform = style.transform;
                         let paint = paints.entry(style).or_insert_with_key(|style| {
                             system.paint_styled(node, xrack_painter::Color::white(), style.clone())
                         });
-                        Arc::new(system.shape_visual_line(text, paint, false))
+                        Arc::new(system.shape_display_text(text, paint, transform))
                     },
                     |first_fragment, n| {
                         bytes += n;
@@ -1562,6 +1572,15 @@ fn draw_document(
     };
     // Backgrounds precede all glyphs so the next run's rectangle cannot
     // obscure an italic overhang. Selection remains on top of the highlight.
+    for mut frame in plan.fragments.table_frames() {
+        let cell = &mut frame.bounds;
+        if prepared_clip.is_some_and(|(start, end)| cell.y + cell.height < start || cell.y > end) {
+            continue;
+        }
+        cell.x += bounds.x;
+        cell.y += bounds.y;
+        draw_cell(canvas, frame, color(tint));
+    }
     for &band in plan.fragments.paragraph_bands() {
         draw_band(
             canvas,
@@ -1572,15 +1591,6 @@ fn draw_document(
             },
             color(tint),
         );
-    }
-    for mut frame in plan.fragments.table_frames() {
-        let cell = &mut frame.bounds;
-        if prepared_clip.is_some_and(|(start, end)| cell.y + cell.height < start || cell.y > end) {
-            continue;
-        }
-        cell.x += bounds.x;
-        cell.y += bounds.y;
-        draw_cell(canvas, frame, color(tint));
     }
     if highlighted {
         for (fragment, offset) in positioned() {
@@ -1632,13 +1642,16 @@ fn draw_document(
                 image,
                 Point {
                     x,
-                    y: y + fragment.line_baseline().unwrap_or(baseline),
+                    y: y + image.bottom(
+                        fragment.line_baseline().unwrap_or(baseline),
+                        fragment.bounds.height,
+                    ),
                 },
                 (!spans.is_empty()).then(|| color(theme.text_selection(node))),
             )?;
             continue;
         }
-        let mut style = fragment.style();
+        let style = fragment.style();
         let tint = if !layout.enabled {
             theme.disabled_text
         } else {
@@ -1658,7 +1671,6 @@ fn draw_document(
             .map_err(|error| format!("styled glyph drawing failed: {error}"))?;
             continue;
         }
-        style.underline |= link;
         let baseline = fragment.line_baseline().map_or(baseline, |above| {
             above + system.inline_font(node, &style).shift
         });
@@ -1672,6 +1684,7 @@ fn draw_document(
             )?;
             continue;
         }
+        let transform = style.transform;
         let paint = paints
             .entry((style.clone(), tint))
             .or_insert_with(|| system.paint_styled(node, color(tint), style));
@@ -1680,7 +1693,7 @@ fn draw_document(
             system,
             bounds,
             Point { x, y: y + baseline },
-            &fragment.text(document),
+            &transform.display(&fragment.text(document)),
             paint,
             &spans,
             selected_color,

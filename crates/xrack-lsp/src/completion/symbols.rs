@@ -1097,7 +1097,7 @@ impl<'a, 'w> Symbols<'a, 'w> {
             if call
                 && spec
                     .event(name)
-                    .is_some_and(|event| context.permits_event(event.parameters))
+                    .is_some_and(|event| context.permits_event(event))
             {
                 return Some(Symbol::builtin(Kind::Event, None));
             }

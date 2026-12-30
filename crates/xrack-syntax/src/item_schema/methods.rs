@@ -158,6 +158,12 @@ pub(crate) const RICH_TEXT_EDITING: &[BuiltinSignature] = &[
         "Toggle underline on the selection or for future input. Requires a two-way styled-content binding."
     ),
     method!(
+        "toggle-overline",
+        [],
+        None,
+        "Toggle an overline on the selection or for subsequent typing. Requires two-way styled-content."
+    ),
+    method!(
         "toggle-strikethrough",
         [],
         None,
@@ -390,6 +396,12 @@ pub(crate) const RICH_TEXT_EDITING: &[BuiltinSignature] = &[
         [],
         None,
         "Use font-relative default cell padding."
+    ),
+    method!(
+        "set-cell-vertical-alignment",
+        ["alignment: TextVerticalAlignment"],
+        None,
+        "Align the contents of the current cell to the top, center or bottom."
     ),
     method!(
         "set-cell-spacing",

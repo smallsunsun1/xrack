@@ -637,12 +637,36 @@ fn native_text_menus_edit_once_and_keep_passwords_off_the_clipboard()
         view.touch(1, End, source);
         view.snapshot()?;
         assert!(!view.finish_clipboard(request.id, true, "stale"));
+
+        let rich = EmbeddedPoint { x: 35., y: 254. };
+        let opened = menu(view, rich).ok_or("missing rich paste menu")?;
+        assert!(view.text_menu_command(opened.session, Paste));
+        let request = view
+            .take_clipboard_request()
+            .ok_or("missing rich paste request")?;
+        assert!(view.wants_formatted_paste(request.id));
+        let html = "<b>North</b> <a href='#east'>East</a>";
+        assert!(view.finish_clipboard_with_html(request.id, true, "North East", Some(html)));
+        assert!(!view.finish_clipboard_with_html(request.id, true, "North East", Some(html)));
+        view.snapshot()?;
+        let opened = menu(view, rich).ok_or("missing rich copy menu")?;
+        assert!(view.text_menu_command(opened.session, Copy));
+        let (request, html) = view
+            .take_clipboard_request_with_html()
+            .ok_or("missing rich reply")?;
+        assert_eq!(request.text.as_deref(), Some("North"));
+        assert!(html.is_some_and(|value| value.contains("<b>North</b>")));
     }
     let generated = handle
         .upgrade()
         .ok_or("missing generated text menu component")?;
     assert_eq!(generated.get_source_value(), " beta");
     assert_eq!(generated.get_target_value(), "alpha");
+    let rich = generated.get_rich_value();
+    assert_eq!(rich.text(), "North East");
+    assert!(rich.runs()[0].style.bold);
+    assert_eq!(rich.links()[0].href, "#east");
+    assert_eq!(interpreted.get("rich-value")?, Value::StyledText(rich));
     assert_eq!(
         interpreted.get("source-value")?,
         Value::String(" beta".into())

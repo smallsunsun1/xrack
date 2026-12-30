@@ -42,7 +42,9 @@ pub fn requirements(name: &str) -> Option<Requirements> {
         | "quote-depth"
         | "paragraph-background"
         | "horizontal-rule" => PARAGRAPH,
-        "table-row-span"
+        "table-depth"
+        | "table-cell-vertical-alignment"
+        | "table-row-span"
         | "table-column-span"
         | "table-width-percent"
         | "table-preferred-width"
@@ -84,6 +86,7 @@ pub fn requirements(name: &str) -> Option<Requirements> {
         | "selection-italic"
         | "selection-underline"
         | "selection-strikethrough"
+        | "selection-overline"
         | "selection-monospace"
         | "selection-superscript"
         | "selection-subscript" => FORMATTING,

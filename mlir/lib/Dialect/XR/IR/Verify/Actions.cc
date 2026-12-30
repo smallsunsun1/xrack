@@ -641,6 +641,9 @@ LogicalResult TextCommandOp::verify() {
   if ((method == "set-heading-level" || method == "set-numbered-list") && args.size() == 1 &&
       isa<IntType>(args[0].getType()))
     return success();
+  if (method == "set-cell-vertical-alignment" && args.size() == 1 &&
+      isa<TextVerticalAlignmentType>(args[0].getType()))
+    return success();
   if (method == "set-paragraph-alignment" && args.size() == 1 &&
       isa<TextHorizontalAlignmentType>(args[0].getType()))
     return success();
@@ -664,7 +667,7 @@ LogicalResult TextCommandOp::verify() {
   if (args.empty() &&
       llvm::StringSwitch<bool>(method)
           .Cases({"toggle-bold", "toggle-italic", "toggle-underline",
-                  "toggle-strikethrough", "toggle-monospace",
+                  "toggle-strikethrough", "toggle-overline", "toggle-monospace",
                   "reset-text-color", "reset-text-background",
                   "reset-font-size", "reset-font-family",
                   "toggle-superscript", "toggle-subscript",

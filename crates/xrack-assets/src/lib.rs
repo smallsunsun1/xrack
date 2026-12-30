@@ -17,6 +17,9 @@ pub mod shader_uniforms;
 pub const MAX_ASSET_BYTES: u64 = 16 * 1024 * 1024;
 
 #[cfg(feature = "render")]
+pub mod rich_clipboard;
+
+#[cfg(feature = "render")]
 mod image;
 #[cfg(feature = "render")]
 pub use image::*;
