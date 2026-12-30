@@ -458,12 +458,7 @@ fn shape_word(
     // until a font capable of shaping the word is found
     context.find_font(font_ids, |(font_id, font)| {
         let font_face = font.face_ref_with_variations(variations);
-        let normalized_coords: Vec<_> = font_face
-            .0
-            .variation_coordinates()
-            .iter()
-            .map(|coord| coord.get())
-            .collect();
+        let normalized_coords = font_face.normalized_coords();
         let default_axes = variations.is_empty() || !font_face.0.is_variable();
         let adjusted;
         let face = if default_axes {
@@ -664,6 +659,48 @@ mod opentype_tests {
         assert!(key(&a) == key(&b));
         b.set_word_spacing(5.);
         assert!(key(&a) != key(&b));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn opentype_fallback_rasterizes_the_axes_of_the_face_that_shaped_the_run() {
+        let Some(windows) = std::env::var_os("WINDIR") else {
+            return;
+        };
+        let fonts = std::path::PathBuf::from(windows).join("Fonts");
+        let icons = fonts.join("segmdl2.ttf");
+        let variable = fonts.join("SegUIVar.ttf");
+        if !icons.is_file() || !variable.is_file() {
+            return;
+        }
+        let render = |fallback, weight, size| {
+            let mut canvas = crate::Canvas::new(crate::renderer::Void).unwrap();
+            canvas.set_size(512, 224, 1.);
+            let first = canvas.add_font(&icons).unwrap();
+            let second = canvas.add_font(&variable).unwrap();
+            let mut paint = Paint::default().with_font_size(size).with_anti_alias(false);
+            if fallback {
+                paint.set_font(&[first, second]);
+            } else {
+                paint.set_font(&[second]);
+            }
+            paint.set_font_variation(b"wght", weight);
+            let m = canvas.fill_text(16., 155., "W", &paint).unwrap();
+            assert_eq!(m.glyphs[0].font_id, second);
+            assert!(!canvas.verts.is_empty());
+            canvas.verts.clone()
+        };
+        for size in [115., 56.] {
+            let heavy = render(false, 850., size);
+            assert!(
+                render(true, 850., size) == heavy,
+                "fallback lost wght at {size}px"
+            );
+            assert!(
+                render(false, 200., size) != heavy,
+                "identical weights at {size}px"
+            );
+        }
     }
 
     #[cfg(target_os = "windows")]

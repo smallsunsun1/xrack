@@ -1098,30 +1098,11 @@ impl GlyphAtlas {
     }
 }
 
-/// Converts design-space font variation settings (tag/value pairs from Paint)
-/// into normalized coordinates for the first font in the font list.
-/// Used by the high-level `fill_text`/`stroke_text` path, which stores
-/// variations on Paint but needs normalized coords for `draw_glyph_run`.
-pub(crate) fn normalize_variations(
-    text_context: &TextContextImpl,
-    font_ids: &[Option<FontId>; 8],
-    variations: &FontVariations,
-) -> Vec<i16> {
-    if variations.is_empty() {
-        return Vec::new();
-    }
-    if let Some(Some(id)) = font_ids.first() {
-        if let Some(font) = text_context.font(*id) {
-            return font.normalize_variations(variations);
-        }
-    }
-    Vec::new()
-}
-
 #[allow(clippy::too_many_arguments)]
-pub fn render_direct<T: Renderer>(
+pub(crate) fn render_direct<T: Renderer>(
     canvas: &mut Canvas<T>,
     font: &Font,
+    face: &font::FontFaceRef<'_>,
     glyphs: impl Iterator<Item = PositionedGlyph>,
     paint_flavor: &PaintFlavor,
     anti_alias: bool,
@@ -1130,11 +1111,9 @@ pub fn render_direct<T: Renderer>(
     mode: RenderMode,
     normalized_coords: &[i16],
 ) -> Result<(), ErrorKind> {
-    let face = font.face_ref_with_normalized_coords(normalized_coords);
-
     let scale = font.scale(font_size);
     for glyph in glyphs {
-        let Some(path) = font.glyph_path(&face, glyph.glyph_id, normalized_coords) else {
+        let Some(path) = font.glyph_path(face, glyph.glyph_id, normalized_coords) else {
             continue;
         };
 

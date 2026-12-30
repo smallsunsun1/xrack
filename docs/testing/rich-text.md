@@ -57,10 +57,10 @@ Run the same input through Qt Quick TextEdit, the Draft file importer with inlin
 | A Markdown reply with bold, a nested quote, a rule and a link | Both marks and the link survive. A break has an empty editable line. A quoted caret reports its depth. |
 | A paragraph with left and right margins, a negative indent and percentage line height | The first line can use the leading margin. Wrapped lines retain the margins. An RTL paragraph mirrors the indent. |
 | Two cells merged across the first row and a wrapped second row | Tab visits each anchor once. After editing the width, links, selection, keyboard navigation and the IME cursor follow the new line boxes. |
-| A font supporting kerning and a variable weight axis | Disable kerning on AV, change the weight axis, then restore each value. Check advances before and after a cache hit. |
+| A font supporting kerning and a variable weight axis | Disable kerning on AV, change the weight axis, then restore each value. Check advances before and after a cache hit. Put an icon face before the variable font and compare both atlas quads and large outlines against the variable font alone. |
 | A malformed grid or a stylesheet with a URL | Strict import fails without calling an image resolver. A mismatched clipboard payload cannot grant access to an asset. |
 
-The expanded Windows sample used 40 deliberately selected inputs. The file importer and the preloaded clipboard path accepted 39, with one nested table rejected. Text agreed with the Qt readback after normalizing in-cell separators. External HTML substituted descriptions for two pictures. These are test inputs chosen to exercise boundaries, not a coverage percentage.
+The expanded Windows sample used 40 deliberately selected inputs. The file importer and the preloaded clipboard path accepted 39, with one nested table rejected. Text agreed with the Qt readback after normalizing in-cell separators. External HTML substituted descriptions for two pictures. These inputs exercise specific boundaries. The result does not estimate overall format coverage.
 
 ## Regression tests
 
@@ -69,8 +69,12 @@ bazel test --config=fast-ui //crates/xrack-runtime:property_test //crates/xrack-
   //tests:control_states_test //crates/xrack-platform-winit:async_test \
   //tests:compiler_test //crates/xrack-lsp:xrack_lsp_test //examples/document-editor:editor_test
 bazel test --config=fast-ui //tests:gpu_test --test_arg=formatted_ --test_arg=typography_ \
-  --test_arg=paragraph_ --test_arg=structured_lists_ --test_arg=inline_image_ --test_arg=rich_table_ --test_arg=opentype_
+  --test_arg=paragraph_ --test_arg=structured_lists_ --test_arg=inline_image_ --test_arg=rich_table_ --test_arg=opentype_ \
+  --test_arg=label_justification --test_arg=clipped_long_styled_text
+cargo test --locked -p xrack-painter --lib -- opentype_
 ```
+
+On Windows the painter tests also use Segoe UI Variable and Segoe MDL2 Assets when present. Other hosts run the platform-independent shaping cache checks.
 
 The [control fixture](../../tests/ui/controls/control_states.xr) tests generated and interpreted execution together. The [GPU cases](../../tests/rendering/gpu/gpu_control_states.rs) compare retained and clean draws, link regions, caret and IME geometry. Native provider checks are in [document input and accessibility](document-input.md). Automated clipboard tests use private data and leave the desktop clipboard alone.
 

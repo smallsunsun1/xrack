@@ -11,6 +11,16 @@ use crate::{ErrorKind, Path, paint::FontVariations};
 /// Otherwise, this is a zero-sized type.
 pub(crate) struct FontFaceRef<'a>(pub(crate) ttf_parser::Face<'a>);
 
+impl FontFaceRef<'_> {
+    pub(crate) fn normalized_coords(&self) -> Vec<i16> {
+        self.0
+            .variation_coordinates()
+            .iter()
+            .map(|c| c.get())
+            .collect()
+    }
+}
+
 /// Information about a font variation axis (e.g. weight, width, optical size).
 ///
 /// Returned by [`Canvas::font_variation_axes`](crate::Canvas::font_variation_axes)
@@ -620,15 +630,6 @@ impl Font {
             }
         }
         axes
-    }
-
-    pub(crate) fn normalize_variations(&self, variations: &FontVariations) -> Vec<i16> {
-        let face = self.face_ref_with_variations(variations);
-        face.0
-            .variation_coordinates()
-            .iter()
-            .map(|c| c.get())
-            .collect()
     }
 
     fn hash_normalized_coords(coords: &[i16]) -> u64 {

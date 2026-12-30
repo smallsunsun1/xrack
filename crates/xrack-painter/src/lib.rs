@@ -2457,7 +2457,13 @@ where
         glyphs: impl IntoIterator<Item = PositionedGlyph>,
         paint: &Paint,
     ) -> Result<(), ErrorKind> {
-        self.draw_glyph_run(glyphs, paint, font_id, normalized_coords, RenderMode::Fill)
+        self.draw_glyph_run(
+            glyphs,
+            paint,
+            font_id,
+            Some(normalized_coords),
+            RenderMode::Fill,
+        )
     }
 
     /// Strokes the provided glyphs with the specified Paint.
@@ -2480,7 +2486,7 @@ where
             glyphs,
             paint,
             font_id,
-            normalized_coords,
+            Some(normalized_coords),
             RenderMode::Stroke,
         )
     }
@@ -2653,15 +2659,6 @@ where
             None,
         )?;
 
-        let normalized_coords = {
-            let text_context = self.text_context.borrow();
-            text::normalize_variations(
-                &text_context,
-                &paint.text.font_ids,
-                &paint.text.font_variations,
-            )
-        };
-
         // Whether anything will actually be painted; decorations and shadows
         // hang off the run only when it has at least one drawable glyph.
         let has_drawable_glyphs = layout
@@ -2783,7 +2780,7 @@ where
                 }),
                 paint,
                 font_id,
-                &normalized_coords,
+                None,
                 render_mode,
             );
             if glyph_run_result.is_err() {
@@ -2871,7 +2868,7 @@ where
         glyphs: impl IntoIterator<Item = PositionedGlyph>,
         paint: &Paint,
         font_id: FontId,
-        normalized_coords: &[i16],
+        explicit_coords: Option<&[i16]>,
         render_mode: RenderMode,
     ) -> Result<(), ErrorKind> {
         // TODO: Early out if text is outside the canvas bounds, or maybe even check for each character in layout.
@@ -2944,7 +2941,22 @@ where
             return Err(ErrorKind::NoFontFound);
         };
 
-        let font_face = font.face_ref_with_normalized_coords(normalized_coords);
+        // A fallback face has its own axes, order and design ranges. Resolve
+        // tagged values on the font chosen by shaping. A pre-shaped run
+        // supplies its own coordinates, including [] for its default face.
+        let resolved;
+        let (font_face, normalized_coords) = match explicit_coords {
+            Some(coords) => (font.face_ref_with_normalized_coords(coords), coords),
+            None => {
+                let face = font.face_ref_with_variations(&paint.text.font_variations);
+                resolved = if paint.text.font_variations.is_empty() {
+                    Vec::new()
+                } else {
+                    face.normalized_coords()
+                };
+                (face, resolved.as_slice())
+            }
+        };
 
         // TODO: create on demand
 
@@ -3015,13 +3027,8 @@ where
             if self.shadow_could_be_visible(device) {
                 self.render_shadow(device, |canvas| {
                     let glyphs = non_color_glyphs.iter().chain(&color_glyphs).cloned();
-                    let _ = canvas.draw_glyph_run(
-                        glyphs,
-                        paint,
-                        font_id,
-                        normalized_coords,
-                        render_mode,
-                    );
+                    let _ =
+                        canvas.draw_glyph_run(glyphs, paint, font_id, explicit_coords, render_mode);
                 });
             }
         }
@@ -3044,6 +3051,7 @@ where
             let result = text::render_direct(
                 self,
                 font,
+                &font_face,
                 non_color_glyphs.into_iter(),
                 &paint.flavor,
                 paint.shape_anti_alias,
