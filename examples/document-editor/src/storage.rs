@@ -22,7 +22,7 @@ const MAX_PIXELS: u64 = 16 << 20;
 const MAX_IMAGES: usize = 128;
 const MAX_ALT: usize = 4096;
 
-const DOCUMENT_VERSION: u32 = 4;
+const DOCUMENT_VERSION: u32 = 5;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -45,8 +45,8 @@ struct Formatted {
     text: String,
     runs: Vec<Run>,
     links: Vec<(usize, usize, String)>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    style: Option<ParagraphEntry>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    paragraphs: Vec<ParagraphRange>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     inline_images: Vec<InlineEntry>,
 }
@@ -109,6 +109,14 @@ impl DocumentAssets {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct ParagraphRange {
+    start: usize,
+    end: usize,
+    style: ParagraphEntry,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct ParagraphEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     alignment: Option<String>,
@@ -145,6 +153,9 @@ struct ParagraphEntry {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CellEntry {
+    depth: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    background: Option<u32>,
     row: u16,
     column: u16,
     rows: u16,
@@ -203,6 +214,7 @@ impl CellEntry {
                 .ok_or_else(|| io::Error::other("Invalid cell dimension"))
         };
         let meta = xrack::TableCell {
+            depth: self.depth,
             row: self.row,
             column: self.column,
             rows: self.rows,
@@ -220,6 +232,7 @@ impl CellEntry {
                 border_color: self.table_border_color.map(xrack::Color),
             },
             format: xrack::TableCellFormat {
+                background: self.background.map(xrack::Color),
                 width: WidthEntry::decode(self.width),
                 padding: match self.padding {
                     Some([t, r, b, l]) => Some([space(t)?, space(r)?, space(b)?, space(l)?]),
@@ -237,6 +250,8 @@ impl CellEntry {
     fn encode(c: xrack::TableCell) -> Self {
         let space = |p: xrack::ParagraphSpace| f64::from(p.pixels());
         Self {
+            depth: c.depth,
+            background: c.format.background.map(|v| v.0),
             row: c.row,
             column: c.column,
             rows: c.rows,
@@ -519,13 +534,19 @@ impl Formatted {
                 href: href.into(),
             })
             .collect();
-        let style = self
-            .style
-            .map(ParagraphEntry::decode)
-            .transpose()?
-            .unwrap_or_default();
+        let paragraphs = self
+            .paragraphs
+            .into_iter()
+            .map(|p| {
+                Ok(xrack::StyledParagraph {
+                    start: p.start,
+                    end: p.end,
+                    style: p.style.decode()?,
+                })
+            })
+            .collect::<io::Result<_>>()?;
         StyledText::from_parts(self.text, runs, links)
-            .and_then(|value| value.with_block_style(style))
+            .and_then(|value| value.with_block_paragraphs(paragraphs))
             .and_then(|value| value.with_inline_images(images))
             .map_err(io::Error::other)
     }
@@ -537,10 +558,15 @@ impl Formatted {
                 .iter()
                 .map(|item| assets.record(item))
                 .collect::<io::Result<_>>()?,
-            style: styled
+            paragraphs: styled
                 .paragraphs()
-                .first()
-                .map(|p| ParagraphEntry::encode(p.style)),
+                .iter()
+                .map(|p| ParagraphRange {
+                    start: p.start,
+                    end: p.end,
+                    style: ParagraphEntry::encode(p.style),
+                })
+                .collect(),
             runs: styled
                 .runs()
                 .iter()
@@ -977,7 +1003,7 @@ mod tests {
         let mut broken = data.clone();
         broken["blocks"][1]["asset"] = 1.into();
         assert!(decode_document(&broken.to_string()).is_err());
-        for invalid in [0, 1, 2, 3, 5] {
+        for invalid in [0, 1, 2, 3, 4, 6] {
             let mut wrong = data.clone();
             wrong["version"] = invalid.into();
             assert!(decode_document(&wrong.to_string()).is_err());
@@ -1012,11 +1038,29 @@ mod tests {
                 .as_array_mut()
                 .unwrap()
                 .iter_mut()
-                .find(|b| b["style"]["cell"].is_object())
+                .find(|b| b["paragraphs"][0]["style"]["cell"].is_object())
                 .unwrap();
-            first["style"]["cell"][name] = value.into();
+            first["paragraphs"][0]["style"]["cell"][name] = value.into();
             assert!(decode_document(&invalid.to_string()).is_err(), "{name}");
         }
+    }
+
+    #[test]
+    fn nested_table_paragraphs_round_trip_and_invalid_ownership_is_rejected() {
+        let doc=StyledText::from_html("<table><tr><td bgcolor='red'><p align='right'>Hi</p><table><tr><td>左</td><td>右</td></tr></table><p style='margin-left:4px'>End</p></td></tr></table>").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested.xrdoc");
+        save(&path, &RichDocument::from_styled_text(doc.clone()).unwrap()).unwrap();
+        assert_eq!(read(&path).unwrap().styled_text().unwrap(), doc);
+        let data: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(data["blocks"][1]["paragraphs"].as_array().unwrap().len(), 4);
+        let mut broken = data.clone();
+        broken["blocks"][1]["paragraphs"][1]["style"]["cell"]["depth"] = 3.into();
+        assert!(decode_document(&broken.to_string()).is_err());
+        let mut broken = data;
+        broken["blocks"][1]["paragraphs"][1]["end"] = 7.into();
+        assert!(decode_document(&broken.to_string()).is_err());
     }
 
     #[test]
@@ -1031,10 +1075,13 @@ mod tests {
         let data: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
         assert_eq!(data["version"], DOCUMENT_VERSION);
-        assert_eq!(data["blocks"][1]["style"]["cell"]["header"], true);
+        assert_eq!(
+            data["blocks"][1]["paragraphs"][0]["style"]["cell"]["header"],
+            true
+        );
         for (key, n) in [("row", 3), ("column", 1), ("columns", 0), ("rows", 32)] {
             let mut broken = data.clone();
-            broken["blocks"][1]["style"]["cell"][key] = n.into();
+            broken["blocks"][1]["paragraphs"][0]["style"]["cell"][key] = n.into();
             assert!(decode_document(&broken.to_string()).is_err(), "{key}");
         }
         let mut missing = data.clone();
@@ -1198,9 +1245,15 @@ mod tests {
         assert_eq!(read(&path).unwrap().styled_text().unwrap(), source);
         let file: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(file["blocks"][0]["style"]["heading"], 2);
-        assert_eq!(file["blocks"][0]["style"]["direction"], "rtl");
-        assert_eq!(file["blocks"][0]["style"]["space_after"], 8.5);
+        assert_eq!(file["blocks"][0]["paragraphs"][0]["style"]["heading"], 2);
+        assert_eq!(
+            file["blocks"][0]["paragraphs"][0]["style"]["direction"],
+            "rtl"
+        );
+        assert_eq!(
+            file["blocks"][0]["paragraphs"][0]["style"]["space_after"],
+            8.5
+        );
         for (name, value) in [
             ("unexpected", serde_json::json!(1)),
             ("alignment", serde_json::json!("up")),
@@ -1210,7 +1263,7 @@ mod tests {
             ("space_after", serde_json::json!(530)),
         ] {
             let mut invalid = file.clone();
-            invalid["blocks"][0]["style"][name] = value;
+            invalid["blocks"][0]["paragraphs"][0]["style"][name] = value;
             fs::write(&path, invalid.to_string()).unwrap();
             assert!(read(&path).is_err(), "{name}");
         }
@@ -1229,8 +1282,14 @@ mod tests {
         assert_eq!(read(&path).unwrap().styled_text().unwrap(), value);
         let file: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(file["blocks"][0]["style"]["list"]["start"], 8);
-        assert_eq!(file["blocks"][1]["style"]["list"]["checked"], true);
+        assert_eq!(
+            file["blocks"][0]["paragraphs"][0]["style"]["list"]["start"],
+            8
+        );
+        assert_eq!(
+            file["blocks"][1]["paragraphs"][0]["style"]["list"]["checked"],
+            true
+        );
         for entry in [
             serde_json::json!({"kind":"numbered","start":-1,"depth":1}),
             serde_json::json!({"kind":"bullet","depth":0}),
@@ -1239,7 +1298,7 @@ mod tests {
             serde_json::json!({"kind":"numbered","depth":1,"unexpected":"discard"}),
         ] {
             let mut invalid = file.clone();
-            invalid["blocks"][0]["style"]["list"] = entry;
+            invalid["blocks"][0]["paragraphs"][0]["style"]["list"] = entry;
             fs::write(&path, invalid.to_string()).unwrap();
             assert!(read(&path).is_err());
         }
@@ -1324,7 +1383,7 @@ mod tests {
         );
         fs::write(
             &path,
-            r#"{"version":4,"assets":[],"blocks":[{"kind":"paragraph","text":"北","runs":[],"links":[[0,1,"a"]]}]}"#,
+            r#"{"version":5,"assets":[],"blocks":[{"kind":"paragraph","text":"北","runs":[],"links":[[0,1,"a"]]}]}"#,
         )
         .unwrap();
         assert!(read(&path).is_err());

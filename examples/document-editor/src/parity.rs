@@ -168,13 +168,40 @@ fn images_and_description_actions_match_in_both_backends() {
 }
 
 #[test]
+fn draft_paste_preserves_nested_content_in_both_backends() {
+    let _guard = word_meter::register().unwrap();
+    let live = editor_program().create("Editor").unwrap();
+    let mut a = UiDriver::headless(Editor::new(), Size::new(920., 600.));
+    let mut b = UiDriver::headless(live, Size::new(920., 600.));
+    a.update(|ui| ui.invoke_select_range(0, 0));
+    b.update(|ui| {
+        ui.invoke("select-range", &[Value::Int(0), Value::Int(0)])
+            .unwrap();
+    });
+    let html =
+        "<table><tr><td>start<table><tr><td><b>内</b></td></tr></table>end</td></tr></table>";
+    let plain = "\nstart\n内\nend\n";
+    assert!(a.paste_html(plain, html) && b.paste_html(plain, html));
+    let value = a.component().get_formatted();
+    assert_eq!(value.tables().count(), 2);
+    assert_eq!(value, StyledText::from_html(html).unwrap());
+    assert_eq!(
+        b.component().get("formatted").unwrap(),
+        Value::StyledText(value)
+    );
+    assert_eq!(b.component().take_error(), None);
+}
+
+#[test]
 fn identical_document_replacement_cancels_a_pending_composition_in_both_engines() {
     let _guard = word_meter::register().unwrap();
     let live = editor_program().create("Editor").unwrap();
     let mut generated = Editor::new();
     let original = "北🙂e\u{301} العربية";
-    live.set("draft", Value::String(original.into())).unwrap();
-    generated.set_draft(original.into());
+    let formatted = StyledText::from_plain_text(original);
+    live.set("formatted", Value::StyledText(formatted.clone()))
+        .unwrap();
+    generated.set_formatted(formatted);
     let mut a = UiDriver::headless(generated, Size::new(920., 600.));
     let mut b = UiDriver::headless(live, Size::new(920., 600.));
     a.update(|ui| ui.invoke_select_range(0, 0));
@@ -323,8 +350,10 @@ fn picker_uses_the_original_selection_and_ignores_stale_drafts_in_both_backends(
     let live = editor_program().create("Editor").unwrap();
     let mut generated = Editor::new();
     let text = "北风\nDraft";
-    live.set("draft", Value::String(text.into())).unwrap();
-    generated.set_draft(text.into());
+    let formatted = StyledText::from_plain_text(text);
+    live.set("formatted", Value::StyledText(formatted.clone()))
+        .unwrap();
+    generated.set_formatted(formatted);
     let calls = Rc::new(RefCell::new(Vec::new()));
     let record = calls.clone();
     generated.on_command(move |command, anchor, caret| {
@@ -354,8 +383,14 @@ fn picker_uses_the_original_selection_and_ignores_stale_drafts_in_both_backends(
         a.click("pick-ink");
         b.click("pick-ink");
         if stale {
-            a.update(|app| app.set_draft("new".into()));
-            b.update(|app| app.set("draft", Value::String("new".into())).unwrap());
+            a.update(|app| app.set_formatted(StyledText::from_plain_text("new")));
+            b.update(|app| {
+                app.set(
+                    "formatted",
+                    Value::StyledText(StyledText::from_plain_text("new")),
+                )
+                .unwrap()
+            });
         }
         assert!(a.component().get_picking_ink(), "AOT stale={stale}");
         assert_eq!(b.component().get("picking-ink").unwrap(), Value::Bool(true));

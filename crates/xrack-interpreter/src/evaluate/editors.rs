@@ -288,16 +288,13 @@ impl Instance {
                 return Ok(false);
             };
             let text_changed = current.text() != updated.text();
+            let formatted = Value::StyledText(updated);
             if !input.is_current()
-                || !self.update_control(
-                    element,
-                    node,
-                    "styled-content",
-                    Value::StyledText(updated),
-                )?
+                || !self.update_control(element, node, "styled-content", formatted.clone())?
             {
                 return Ok(false);
             }
+            self.handler(element, "styled-edited", std::slice::from_ref(&formatted))?;
             if !text_changed {
                 return Ok(true);
             }

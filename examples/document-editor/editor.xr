@@ -146,9 +146,9 @@ export component Editor inherits Window {
     background: #f3f5f2;
     color-scheme: light;
     accent-color: #16664e;
-    in-out property <string> draft: "";
+    out property <string> draft <- Strings.plain-text(root.formatted);
     in property <int> document-revision: 0;
-    in property <styled-text> formatted;
+    in-out property <styled-text> formatted;
     in property <int> words;
     in property <int> characters;
     in property <bool> undo-ready;
@@ -170,7 +170,7 @@ export component Editor inherits Window {
     private property <int> ink-revision: 0;
     private property <int> ink-anchor: 0;
     private property <int> ink-caret: 0;
-    callback edit(string, int, int);
+    callback edit(styled-text, int, int);
     callback command(EditCommand, int, int);
     public function select-range(anchor: int, caret: int) {
         body.focus();
@@ -271,15 +271,15 @@ export component Editor inherits Window {
                 border-radius: 10px;
                 border-color: #d8e1dc;
                 border-width: 1px;
-                text <-> root.draft;
                 document-revision <- root.document-revision;
-                styled-content <- root.formatted;
+                styled-content <-> root.formatted;
+                paste-with-formatting: true;
                 link-color: #006d57;
                 copy-with-formatting: true;
                 link-activated(href) => { root.show-link(href); }
                 persistent-selection: true;
                 wrap: word-wrap;
-                edited(value) => { root.edit(value, root.anchor, root.caret); }
+                styled-edited(value) => { root.edit(value, root.anchor, root.caret); }
             }
             if root.illustrated: page := Rectangle {
                 horizontal-stretch: 1; min-width: 0px; preferred-width: 0px;

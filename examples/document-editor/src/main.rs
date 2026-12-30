@@ -75,10 +75,9 @@ impl EditorState {
                     words += text.unicode_words().count();
                     characters += text.graphemes(true).count();
                     if id == first {
-                        if ui.get_draft() != text {
-                            ui.set_draft(text.to_owned());
+                        if ui.get_formatted() != content {
+                            ui.set_formatted(content.clone());
                         }
-                        ui.set_formatted(content.clone());
                         ui.set_active_section(texts);
                     }
                     if illustrated {
@@ -238,7 +237,7 @@ fn editor(doc: RichDocument) -> Result<Editor, DocumentError> {
         // actual pre-edit selection for both the replacement and undo.
         if let Err(err) = state
             .select(anchor, caret)
-            .and_then(|_| state.doc.sync_section(id, &value))
+            .and_then(|_| state.doc.sync_styled_section(id, &value))
             .and_then(|_| state.publish(&mut ui, SelectionUpdate::Keep, "editing"))
         {
             let _ = state.publish(&mut ui, SelectionUpdate::Restore, &err.to_string());
@@ -487,6 +486,34 @@ mod tests {
             path.insert(0, index);
             Some(path)
         })
+    }
+
+    #[test]
+    fn draft_paste_preserves_nested_tables_links_and_same_text_marks_in_document_history() {
+        let _registration = word_meter::register().unwrap();
+        let mut ui = UiDriver::headless(
+            editor(RichDocument::from_text("Test")).unwrap(),
+            Size::new(920., 700.),
+        );
+        ui.update(|app| app.invoke_select_range(4, 0));
+        assert!(ui.paste_html("Test", "<b>Test</b>"));
+        let marked = ui.component().get_formatted();
+        assert!(marked.runs()[0].style.bold);
+        ui.click("undo");
+        assert!(ui.component().get_formatted().runs().is_empty());
+        ui.click("redo");
+        assert_eq!(ui.component().get_formatted(), marked);
+        ui.update(|app| app.invoke_select_range(0, 4));
+        let html = "<table><tr><td>A<table><tr><td><a href='#b'>B</a></td></tr></table></td><td>C</td></tr></table>";
+        assert!(ui.paste_html("\nA\nB\n\nC\n", html));
+        let doc = ui.component().get_formatted();
+        assert_eq!(doc.tables().count(), 2);
+        assert_eq!(doc.links()[0].href, "#b");
+        ui.click("undo");
+        assert_eq!(ui.component().get_formatted(), marked);
+        ui.update(|app| app.invoke_select_range(0, 4));
+        assert!(ui.paste_html("safe", "<b>different</b>"));
+        assert_eq!(ui.component().get_draft(), "safe");
     }
 
     #[test]

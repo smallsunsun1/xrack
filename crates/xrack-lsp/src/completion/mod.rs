@@ -3638,7 +3638,7 @@ fn qualified<'a>(
             && let Some(spec) = xrack_ir::builtin_schema::named(kind)
         {
             for event in &spec.events {
-                if context.permits_event(event.parameters) {
+                if context.permits_event(event) {
                     items.add(event.name, FUNCTION, "event");
                 }
             }

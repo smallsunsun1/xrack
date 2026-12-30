@@ -818,6 +818,7 @@ fn formatted_commands_require_a_writable_styled_owner_and_typed_arguments() {
                 ("text", !enabled),
                 ("input-mask", false),
                 ("paste-with-formatting", enabled),
+                ("styled-edited", enabled),
             ] {
                 assert_eq!(
                     bindings.iter().any(|i| i["label"] == name),

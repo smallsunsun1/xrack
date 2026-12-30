@@ -136,6 +136,14 @@ impl<'a> MemberContext<'a, '_> {
         else {
             return fail(h.span, format!("unknown event `{kind}.{}`", h.name));
         };
+        if h.name == "styled-edited"
+            && !named_binding(members, "styled-content").is_some_and(|b| b.two_way)
+        {
+            return fail(
+                h.span,
+                "styled-edited requires a two-way styled-content binding",
+            );
+        }
         let close_requested = is_window(kind) && h.name == "close-requested";
         let gamepad_changed = is_window(kind) && h.name == builtins::GAMEPAD_CHANGED;
         let application_state_changed =
