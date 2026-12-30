@@ -250,17 +250,40 @@ def focus(window: str, node: Atspi.Accessible) -> None:
     )
 
 
+def wait_for_input_method(engine: subprocess.Popen[bytes]) -> None:
+    """Wait for the private Fcitx process to own its bus name and handle requests."""
+    bus = dbus.bus.BusConnection(os.environ["DBUS_SESSION_BUS_ADDRESS"])
+    deadline = time.monotonic() + 24
+    while time.monotonic() < deadline:
+        if engine.poll() is not None:
+            raise RuntimeError("Fcitx exited during initialization")
+        if bus.name_has_owner("org.fcitx.Fcitx5"):
+            try:
+                if run("fcitx5-remote") in ("0", "1", "2"):
+                    return
+            except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+                pass
+        poll()
+    raise RuntimeError("Fcitx did not respond on the private session bus")
+
+
 def activate_pinyin(window: str) -> None:
-    if run("fcitx5-remote", "-n") != "pinyin" or run("fcitx5-remote") != "2":
-        key(window, "ctrl+space")
+    toggled = False
     deadline = time.monotonic() + 12
     while time.monotonic() < deadline:
-        # Loading the language model can delay the first D-Bus reply.
+        # Language model loading can delay even the first status request.
         try:
-            if run("fcitx5-remote", "-n") == "pinyin" and run("fcitx5-remote") == "2":
-                return
-        except subprocess.CalledProcessError:
-            pass
+            active = (
+                run("fcitx5-remote", "-n") == "pinyin" and run("fcitx5-remote") == "2"
+            )
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            poll()
+            continue
+        if active:
+            return
+        if not toggled:
+            key(window, "ctrl+space")
+            toggled = True
         poll()
     raise AssertionError("Fcitx did not activate the Pinyin input method")
 
@@ -404,9 +427,7 @@ def exercise_pinyin(
         "--disable",
         "wayland,waylandim,clipboard,notifications,notificationitem,kimpanel,spell",
     ) as engine:
-        settle(0.8)
-        if engine.poll() is not None:
-            raise RuntimeError("Fcitx exited early")
+        wait_for_input_method(engine)
         with (
             child(str(executable), "--locale", "en-US", str(first)) as one,
             child(str(executable), "--locale", "en-US", str(second)) as two,
