@@ -34,8 +34,14 @@ python benchmarks/ui/rich_edit_compare.py \
   --xrack bazel-bin/benchmarks/ui_text_benchmark \
   --cases latin:128 mixed:48 mixed:512 mixed_tail:512 styled:512 picture:256 grid:48 wrap:256 \
   --current-only nested:24 float:32 \
-  --frames 48 --warmup 16 --runs 3 --output .tools/rich-frames
+  --frames 48 --warmup 16 --runs 6 --output .tools/rich-frames
+python benchmarks/ui/rich_edit_compare.py \
+  --xrack bazel-bin/benchmarks/ui_text_benchmark \
+  --cases mixed_tail:2048 styled:1536 grid:256 wrap:512 float:96 \
+  --frames 48 --warmup 16 --runs 4 --output .tools/rich-large
 ```
+
+The `mixed_tail` scenario scrolls to the bottom and inserts text just after the `Log ` prefix in the last paragraph. Ordinary mixed text uses the first paragraph. Table scenarios edit the first cell. To run the separate comparison under background load, use all 15 cases in one call, omit `--before`, and run four rotations. Log whole-device GPU utilization independently during each batch. The Python controller samples CPU and available memory.
 
 Choose a fresh output folder each time. A previous executable built with the same frame harness can be supplied with `--before`. Keep the two build directories independent and finish linking each binary before using it. The driver rejects identical binaries, records input and binary SHA-256 values, and checks for a common Direct3D 12 adapter on Windows. The comparison rotates process order across runs. To replay an interrupted round in a fresh folder, set `--first-run` to its zero-based index and `--runs 1`. This preserves the engine order. Keep the entire paired round, including all non-warm-up frames, when evaluating a replay. Each process loads a fresh editor and renders to an 800 × 480 texture. The driver records machine-wide CPU utilization and available RAM in `host.csv` alongside the per-process memory observations. The sampler runs in the controller process. The driver verifies that the first key modified the intended position and checks the restored text after a whole number of 16-key cycles. One cycle inserts eight characters and removes eight. The grid case types inside a cell. The tail case scrolls to the last paragraph and edits there. The nested case edits the first inner grid. Use `--current-only` for workloads that the prior binary cannot read.
 
@@ -106,14 +112,14 @@ All eleven attribute groups matched on 107 of the 112 inputs. A sample can diffe
 
 The December 30–31, 2026 run (UTC+8) compared XRack `b3192863`, the earlier `a2dfe712` tree and Qt Quick 6.12.1 on the same Windows 11 machine with an i7-14700KF, 32 GiB RAM and an RTX 4080 (driver 580.88). Both XRack binaries used Rust 1.99.1 at optimization level 3, separate build directories and the same frame harness. The old binary omitted the separate exchange test and could not load nested tables or floats. The Qt worker used PySide6 6.12.1 to drive a QML TextEdit with QQuickRenderControl. Python calls are included in Qt times. The 800 × 480 offscreen viewport used Segoe UI at 16 logical pixels.
 
-Each cell gives **median / P95 in milliseconds**. Each of the ten workloads ran six times. Each worker performed 16 warm-up and 48 measured frames for each operation. A separate five-workload stress run used the same frame counts, four process rotations and only the current two engines.
+Each cell gives **median / P95 in milliseconds**. Each of the ten workloads ran six times. Each worker performed 16 warm-up and 48 measured frames for input, scrolling and resizing, plus one document load. A separate five-workload stress run used the same frame counts, four process rotations and only the current two engines.
 
 | Workload | Old XRack edit | XRack edit | Qt edit | XRack scroll | Qt scroll | XRack resize | Qt resize |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | English, 128 paragraphs | 8.83 / 14.95 | 0.47 / 0.72 | 0.75 / 1.72 | 0.37 / 0.64 | 0.62 / 1.75 | 0.39 / 0.63 | 3.87 / 6.59 |
 | Mixed scripts, 48 paragraphs | 4.75 / 8.47 | 0.62 / 0.99 | 1.63 / 2.15 | 0.51 / 0.90 | 0.20 / 0.47 | 0.54 / 0.98 | 4.60 / 10.21 |
 | Mixed scripts, 512 paragraphs | 60.57 / 70.96 | 0.72 / 0.88 | 1.04 / 1.90 | 0.50 / 0.73 | 0.76 / 1.58 | 0.59 / 3.44 | 18.07 / 24.66 |
-| Mixed scripts, caret at end, 512 paragraphs | 61.04 / 70.19 | 0.72 / 1.01 | 0.89 / 1.32 | 0.51 / 0.82 | 0.60 / 0.90 | 0.60 / 1.24 | 17.84 / 19.40 |
+| Mixed scripts, caret in the last paragraph, 512 paragraphs | 61.04 / 70.19 | 0.72 / 1.01 | 0.89 / 1.32 | 0.51 / 0.82 | 0.60 / 0.90 | 0.60 / 1.24 | 17.84 / 19.40 |
 | Links and font sizes, 512 paragraphs | 51.35 / 56.43 | 0.73 / 1.41 | 0.81 / 1.40 | 0.42 / 0.76 | 0.57 / 1.56 | 0.49 / 0.86 | 14.50 / 25.60 |
 | Inline image per paragraph, 256 paragraphs | 25.98 / 43.95 | 0.59 / 0.73 | 12.44 / 13.53 | 0.47 / 0.66 | 0.73 / 1.13 | 0.51 / 0.64 | 25.30 / 27.30 |
 | Table, 48 rows | 1.59 / 1.83 | 0.77 / 1.26 | 4.93 / 5.35 | 0.56 / 0.66 | 0.09 / 0.16 | 0.67 / 0.80 | 4.91 / 5.44 |
@@ -125,7 +131,7 @@ Each cell gives **median / P95 in milliseconds**. Each of the ten workloads ran 
 
 | Workload | XRack edit | Qt edit | XRack scroll | Qt scroll | XRack resize | Qt resize |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Mixed scripts, caret at end, 2048 paragraphs | 1.49 / 1.97 | 1.08 / 1.60 | 0.55 / 0.88 | 0.67 / 1.52 | 0.85 / 1.85 | 69.47 / 89.16 |
+| Mixed scripts, caret in the last paragraph, 2048 paragraphs | 1.49 / 1.97 | 1.08 / 1.60 | 0.55 / 0.88 | 0.67 / 1.52 | 0.85 / 1.85 | 69.47 / 89.16 |
 | Links and font sizes, 1536 paragraphs | 1.73 / 2.29 | 1.13 / 1.78 | 0.42 / 0.74 | 0.63 / 1.91 | 0.71 / 1.31 | 42.29 / 49.09 |
 | Table, 256 rows | 1.44 / 1.97 | 16.07 / 20.55 | 0.59 / 1.06 | 0.10 / 0.20 | 1.10 / 1.37 | 16.61 / 28.86 |
 | Long wrapped paragraphs, 512 paragraphs | 0.67 / 0.91 | 0.86 / 1.50 | 0.40 / 0.71 | 0.19 / 2.14 | 2.00 / 9.52 | 30.28 / 45.66 |
