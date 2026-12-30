@@ -317,6 +317,10 @@ struct InstanceBinding {
 
 #[derive(Clone)]
 pub(crate) struct ImageDraw {
+    #[cfg(not(target_family = "wasm"))]
+    source: wgpu::Texture,
+    #[cfg(not(target_family = "wasm"))]
+    stride: u64,
     pipeline: wgpu::RenderPipeline,
     binding: wgpu::BindGroup,
     instances: InstanceBinding,
@@ -327,6 +331,15 @@ pub(crate) struct ImageDraw {
 }
 
 impl ImageDraw {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn resources(&self) -> (&wgpu::Texture, &wgpu::Buffer, std::ops::Range<u64>) {
+        let end = self.instances.offset + u64::from(self.count) * self.stride;
+        (
+            &self.source,
+            &self.instances.buffer,
+            self.instances.offset..end,
+        )
+    }
     pub(crate) fn draw(&self, pass: &mut wgpu::RenderPass<'_>, target: &wgpu::Texture) {
         pass.set_pipeline(&self.pipeline);
         let [width, height] = [target.width(), target.height()];
@@ -839,6 +852,10 @@ impl LayerCompositor {
                 .pipeline(device, target.format(), LayerShader::FractionalImage)
                 .clone();
             return Ok(Some(ImageDraw {
+                #[cfg(not(target_family = "wasm"))]
+                source: source.clone(),
+                #[cfg(not(target_family = "wasm"))]
+                stride: LAYER_INSTANCE_STRIDE as u64,
                 binding,
                 pipeline,
                 instances,
@@ -896,6 +913,10 @@ impl LayerCompositor {
             upload
         };
         Ok(Some(ImageDraw {
+            #[cfg(not(target_family = "wasm"))]
+            source: source.clone(),
+            #[cfg(not(target_family = "wasm"))]
+            stride: IMAGE_INSTANCE_STRIDE as u64,
             binding,
             pipeline,
             instances,
@@ -1093,7 +1114,11 @@ impl Renderer {
             if !layers.is_empty()
                 && let Some((instances, _)) = &instances
             {
-                pass.vertices(&instances.buffer, instances.offset);
+                let base = instances.offset;
+                let stride = LAYER_INSTANCE_STRIDE as u64;
+                let begin = base + u64::from(index) * stride;
+                let limit = base + (end as u64) * stride;
+                pass.vertices(&instances.buffer, base, begin..limit);
             }
             let mut current_shader = None;
             for run in layers.chunk_by(same_material) {
@@ -1111,7 +1136,7 @@ impl Renderer {
                     let bind_group = image
                         .binding
                         .get_or_init(|| compositor.bind_source(&self.device, &image.texture));
-                    pass.bind(0, bind_group);
+                    pass.bind(0, bind_group, &image.texture);
                 }
                 if let Some(clip) = &layer.mask {
                     let masks = [
@@ -1133,7 +1158,7 @@ impl Renderer {
                                 }],
                             })
                         });
-                        pass.bind(index as u32 + 1, binding);
+                        pass.bind(index as u32 + 1, binding, &mask.texture);
                     }
                 }
                 pass.draw(index..end);

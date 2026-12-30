@@ -693,6 +693,25 @@ impl SceneRenderer {
                 trace: &mut trace_stages,
             },
         );
+        #[cfg(not(target_family = "wasm"))]
+        let direct = if self.postprocess.window_target.is_some()
+            && targets.screen.is_none()
+            && targets.capture.is_none()
+            && !weighted
+            && passes.known_inputs
+            && passes.frame.view.inline_origin.is_none()
+        {
+            self.screen_lighting
+                .direct_prefix(
+                    target,
+                    targets.allocated.depth,
+                    targets.allocated.multisampled,
+                    passes.frame.source.load_color(),
+                )
+                .map(|prefix| (target.texture().clone(), prefix))
+        } else {
+            None
+        };
         let fog_marker = (!passes.frame.surroundings.fog_volumes.is_empty())
             .then(|| crate::feature_profile::begin("volumetric-fog"))
             .flatten();
@@ -739,6 +758,10 @@ impl SceneRenderer {
             #[cfg(xrg_live)]
             &mut trace_stages,
         );
+        #[cfg(not(target_family = "wasm"))]
+        if let Some((source, prefix)) = direct {
+            self.postprocess.link_forward(source, prefix);
+        }
         self.screen_lighting.clear_finished();
         display
     }

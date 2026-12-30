@@ -2,13 +2,13 @@
 
 import argparse
 import json
-from itertools import count
+from itertools import count, pairwise
 from pathlib import Path
 
 
 def interval(start: int, end: int) -> tuple[int, int]:
     if type(start) is not int or type(end) is not int or not 0 <= start <= end:
-        raise ValueError(f"invalid GPU interval [{start!r}, {end!r}]")
+        raise ValueError(f"invalid trace interval [{start!r}, {end!r}]")
     return start, end
 
 
@@ -126,11 +126,15 @@ class Trace:
                 "screen_pso",
                 "joint_trial",
                 "joint_replay",
+                "pending_workers",
+                "pending_timings",
             )
             if frame.get(key)
         }
         summary["events"] = [
-            event for event in frame["events"] if event["type"] != "queues"
+            event
+            for event in frame["events"]
+            if event["type"] not in ("queues", "recording", "preparation")
         ]
         summary["timed_graph"] = bool(passes)
         self.span("Capture", "Frame metadata", "xrack.report", 0, 0, summary)
@@ -144,25 +148,293 @@ class Trace:
         for target in recorded.values():
             for predecessor in target["args"]["predecessors"]:
                 self.dependency(recorded[predecessor], target)
-        submissions = [event for event in frame["events"] if event["type"] == "queues"]
-        for index, sample in enumerate(submissions, 1):
-            self.process(f"Frame {number} · queue sample {index} · {sample['policy']}")
-            for name, key in (
-                ("Compute", "compute_range"),
-                ("Graphics", "graphics_range"),
-                ("Join window", "join_range"),
+        plans = {}
+        for event in frame["events"]:
+            ticket = event.get("timing_id")
+            if event["type"] != "queue_plan" or ticket is None:
+                continue
+            if type(ticket) is not int or ticket < 1 or ticket in plans:
+                raise ValueError("invalid or repeated queue timing ID")
+            plans[ticket] = event
+        submitted = {}
+        for graph in frame["graphs"]:
+            ticket = graph["plan"].get("timing_id")
+            if ticket is None:
+                continue
+            if (
+                type(ticket) is not int
+                or ticket not in plans
+                or ticket in submitted
+                or graph["scope"] not in ("queue submission", "worker/queue submission")
             ):
-                start, end = interval(*sample[key])
-                if end > sample["gpu_ns"]:
-                    raise ValueError("queue range exceeds submission")
-                if end == start:
+                raise ValueError("invalid graph for queue timing")
+            submitted[ticket] = graph["plan"]
+        for sample in frame["events"]:
+            if sample["type"] not in ("queues", "rejected_clock"):
+                continue
+            ticket = sample.get("timing_id")
+            if type(ticket) is not int or ticket not in plans:
+                raise ValueError("queue timing does not belong to this frame")
+            plan = plans.pop(ticket)
+            if sample["type"] == "rejected_clock":
+                reason = sample.get("reason")
+                if not isinstance(reason, str) or not reason.strip():
+                    raise ValueError("missing queue timestamp rejection reason")
+                continue
+            if (
+                sample["policy"] != plan["policy"]
+                or type(sample["independent"]) is not bool
+                or sample["independent"] != plan["independent"]
+            ):
+                raise ValueError("wrong policy for queue timing")
+            self.process(f"Frame {number} · submission {ticket} · {sample['policy']}")
+            self.queues(sample, plan)
+            if sample["commands"]:
+                if sample["command_error"] or ticket not in submitted:
+                    raise ValueError("unmatched command timing")
+                self.commands(sample, submitted[ticket])
+            elif sample["command_error"]:
+                self.span(
+                    "Diagnostics",
+                    "Rejected command timestamps",
+                    "xrack.report",
+                    0,
+                    0,
+                    {"timing_id": ticket, "reason": sample["command_error"]},
+                )
+        pending = frame.get("pending_timings", 0)
+        if type(pending) is not int or pending != len(plans):
+            raise ValueError(
+                "pending timestamp count differs from unmeasured submissions"
+            )
+
+        groups = [
+            event
+            for event in frame["events"]
+            if event["type"] in ("recording", "preparation")
+        ]
+        for index, group in enumerate(groups, 1):
+            self.process(f"Frame {number} · CPU {index} · {group['mode']}")
+            self.recording(group)
+
+    def recording(self, group: dict) -> None:
+        """Record observed CPU activity only, on each group's own clock."""
+        _, limit = interval(0, group["elapsed_ns"])
+        spans = group["spans"]
+        threads = group["threads"]
+        if (
+            type(threads) is not int
+            or not 0 <= threads <= len(spans)
+            or len(spans) != len(group["ranges"])
+        ):
+            raise ValueError("inconsistent recording dimensions")
+        ordered = []
+        for index, (job, span) in enumerate(zip(group["ranges"], spans, strict=True)):
+            lo, hi = interval(*job)
+            start, end = interval(span["start_ns"], span["end_ns"])
+            worker = span["worker"]
+            if (
+                type(worker) is not int
+                or not 0 <= worker < threads
+                or lo == hi
+                or end > limit
+            ):
+                raise ValueError("invalid recording span")
+            ordered.append((start, end, index, worker, lo, hi))
+        previous = {}
+        for start, end, index, worker, lo, hi in sorted(ordered):
+            if start < previous.get(worker, 0):
+                raise ValueError("overlapping work on one CPU thread")
+            previous[worker] = end
+            self.span(
+                f"Thread {worker + 1}",
+                spans[index].get("name") or f"Chunk {index + 1}",
+                "xrack.cpu",
+                start,
+                end,
+                {
+                    "start": lo,
+                    "end_exclusive": hi,
+                    "group_ns": limit,
+                    "mode": group["mode"],
+                    "origin": group.get("thread", "caller"),
+                },
+            )
+        if len(previous) != threads:
+            raise ValueError("unobserved recording thread")
+
+    def queues(self, sample: dict, plan: dict) -> None:
+        """Preserve individual fork/join windows in the submission clock."""
+        windows = sample["intervals"]
+        if not isinstance(windows, list) or not windows:
+            raise ValueError("expected at least one queue interval")
+        if len(windows) != len(plan["segments"]):
+            raise ValueError("timing does not cover all queue intervals")
+        _, limit = interval(0, sample["gpu_ns"])
+        boundary = 0
+        total = {"compute_ns": 0, "graphics_ns": 0, "overlap_ns": 0}
+        for i, window in enumerate(windows, 1):
+            compute = interval(*window["compute"])
+            draw = interval(*window["graphics"])
+            join = interval(*window["join"])
+            if (
+                min(compute[0], draw[0]) < boundary
+                or draw[1] != join[0]
+                or compute[1] > join[1]
+                or join[1] > limit
+                or (not sample["independent"] and compute[1] > draw[0])
+            ):
+                raise ValueError("inconsistent GPU fork/join intervals")
+            boundary = join[1]
+            overlap = max(0, min(compute[1], draw[1]) - max(compute[0], draw[0]))
+            total["overlap_ns"] += overlap
+            total["compute_ns"] += compute[1] - compute[0]
+            total["graphics_ns"] += draw[1] - draw[0]
+            args = {
+                "timing_id": sample["timing_id"],
+                "passes": plan["segments"][i - 1],
+                "interval": i,
+                "interval_count": len(windows),
+                "overlap_ns": overlap,
+                "submission_ns": limit,
+                "policy": sample["policy"],
+                "independent": sample["independent"],
+            }
+            for name, (start, end) in (
+                ("Compute", compute),
+                ("Graphics", draw),
+                ("Join window", join),
+            ):
+                if start == end:
                     continue
                 track = (
                     "Compute"
                     if name == "Compute" and sample["independent"]
                     else "Graphics"
                 )
-                self.span(track, name, "xrack.queue", start, end, sample)
+                self.span(track, name, "xrack.queue", start, end, args)
+        if any(sample[key] != value for key, value in total.items()):
+            raise ValueError("queue duration disagrees with recorded intervals")
+
+    def commands(self, sample: dict, graph: dict) -> None:
+        """Show measured physical groups and their observed resource uses."""
+        ticket = sample["timing_id"]
+        tasks = {task["id"]: task for task in graph["tasks"]}
+        resources = {r["id"]: r for r in graph["resources"]}
+        if len(tasks) != len(graph["tasks"]) or len(resources) != len(
+            graph["resources"]
+        ):
+            raise ValueError("duplicate declaration in timed submission")
+        path = graph["metrics"]["path"]
+        order = path["groups"]
+        hot = set(order)
+        groups = sample["commands"]
+        if len(hot) != len(order) or any(
+            type(i) is not int or not 1 <= i <= len(groups) for i in order
+        ):
+            raise ValueError("invalid weighted command path")
+        recorded = {}
+        dependencies = []
+        uses = {}
+        positions = {key: i for i, key in enumerate(tasks)}
+        for i, group in enumerate(groups, 1):
+            start, end = interval(group["start_ns"], group["end_ns"])
+            ids = group["passes"]
+            labels = group["labels"]
+            lane = group["queue"]
+            if (
+                end > sample["gpu_ns"]
+                or not isinstance(ids, list)
+                or not ids
+                or not isinstance(labels, list)
+                or len(ids) != len(labels)
+                or lane not in ("Primary", "Compute")
+                or (lane == "Compute" and not sample["independent"])
+            ):
+                raise ValueError("invalid physical command group")
+            predecessors = set()
+            bindings = []
+            for key, name in zip(ids, labels):
+                if type(key) is not int or key not in tasks or key in recorded:
+                    raise ValueError("unmatched or repeated timed pass")
+                task = tasks[key]
+                if (
+                    task["label"] != name
+                    or task["pipe"] != group["pipe"]
+                    or task["queue"] != lane
+                ):
+                    raise ValueError("command does not match the submitted graph")
+                recorded[key] = None
+                predecessors.update(task["dependencies"])
+                for u in task["uses"]:
+                    rid = u["resource"]
+                    if rid not in resources:
+                        raise ValueError("unknown timed resource")
+                    interval(u["start"], u["end"])
+                    bindings.append(dict(u, task=key, label=resources[rid]["label"]))
+                    uses.setdefault(rid, []).append((start, end, key))
+            if any(positions[b] != positions[a] + 1 for a, b in pairwise(ids)):
+                raise ValueError("a merged command crosses a pass boundary")
+            if not predecessors.issubset(tasks):
+                raise ValueError("unknown timed dependency")
+            predecessors.difference_update(ids)
+            item = self.span(
+                f"{lane} commands",
+                " + ".join(labels),
+                "xrack.command",
+                start,
+                end,
+                {
+                    "timing_id": ticket,
+                    "group": i,
+                    "weighted_path": i in hot,
+                    "passes": ids,
+                    "pipeline": group["pipe"],
+                    "predecessors": sorted(predecessors),
+                    "bindings": bindings,
+                },
+            )
+            for key in ids:
+                recorded[key] = item
+            dependencies.append((predecessors, item))
+        if order:
+            chain = [groups[i - 1] for i in order]
+            if (
+                len(recorded) != len(tasks)
+                or [key for g in chain for key in g["passes"]] != path["tasks"]
+                or any(g["end_ns"] <= g["start_ns"] for g in groups)
+                or sum(g["end_ns"] - g["start_ns"] for g in chain) != path["work_ns"]
+            ):
+                raise ValueError(
+                    "weighted path does not match measured physical groups"
+                )
+        # A merged command can have several edges from one predecessor group.
+        for ids, target in dependencies:
+            sources = {
+                recorded[k]["args"]["group"]: recorded[k]
+                for k in sorted(ids)
+                if k in recorded
+            }
+            for source in sources.values():
+                self.dependency(source, target)
+        for rid, accesses in uses.items():
+            resource = resources[rid]
+            if not resource["bytes"]:
+                continue
+            slot = resource["slot"]
+            track = f"Slot {slot}" if slot is not None else f"Resource {rid}"
+            self.span(
+                f"{track} · observed uses",
+                resource["label"],
+                "xrack.resource",
+                min(a for a, _, _ in accesses),
+                max(b for _, b, _ in accesses),
+                {
+                    "timing_id": ticket,
+                    "resource": resource,
+                    "observed_passes": sorted({key for _, _, key in accesses}),
+                },
+            )
 
     def dependency(self, source: dict, target: dict) -> None:
         if source["ts"] >= target["ts"] or "dur" not in source or "dur" not in target:
@@ -180,17 +452,17 @@ class Trace:
 
 
 def export(capture: dict, selected: int | None = None) -> dict:
-    if capture["format"] == "xrack.rdg.v2":
+    if capture["format"] == "xrack.rdg.v3":
         frames = [capture]
-    elif capture["format"] == "xrack.history.v2":
+    elif capture["format"] == "xrack.history.v3":
         frames = capture["frames"]
     else:
-        raise ValueError("expected xrack.rdg.v2 or xrack.history.v2")
+        raise ValueError("expected xrack.rdg.v3 or xrack.history.v3")
     trace = Trace()
     seen = set()
     for frame in frames:
-        if frame["format"] != "xrack.rdg.v2":
-            raise ValueError("expected xrack.rdg.v2 frame")
+        if frame["format"] != "xrack.rdg.v3":
+            raise ValueError("expected xrack.rdg.v3 frame")
         number = frame.get("id", 1) if frame is capture else frame["id"]
         if type(number) is not int or number < 0 or number in seen:
             raise ValueError("invalid or duplicate frame ID")

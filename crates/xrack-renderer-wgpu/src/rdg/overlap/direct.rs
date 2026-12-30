@@ -1,6 +1,7 @@
 //! Direct hand-off from queue 1 into a sealed, read-only fullscreen draw.
 //! The callback interface never receives the private buffer or its encoder.
 use super::*;
+use xrack_painter::renderer::programs::DevicePrograms;
 
 pub(super) struct Draw {
     source: Resource,
@@ -123,11 +124,11 @@ impl Draw {
         {
             return Err("storage draw exceeds the device binding limit".into());
         }
-        let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let shader = d.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("RDG storage reader"),
             source: wgpu::ShaderSource::Wgsl(module.into()),
         });
-        let pipeline = d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let pipeline = d.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("RDG storage reader"),
             layout: None,
             vertex: wgpu::VertexState {
@@ -153,16 +154,27 @@ impl Draw {
             target_arch = "x86_64",
             any(target_os = "windows", target_os = "linux")
         ))]
-        let native = if position >= executor.region.end
-            && executor.independent()
-            && let Some(&slot) = executor.region.direct.get(&input.resource)
+        let native = if executor.independent()
+            && let Some(r) = executor
+                .intervals
+                .iter()
+                .find(|r| r.range.contains(&position))
+            && position >= r.region.end
+            && r.region.direct.contains_key(&input.resource)
         {
-            Some(
-                executor
-                    .slots
-                    .read_group(slot, d, &pipeline.get_bind_group_layout(0))
-                    .ok_or("missing private storage group")?,
-            )
+            let buffer = r
+                .private
+                .get(&input.resource)
+                .ok_or("missing private storage group")?
+                .buffer()?;
+            Some(d.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("RDG private read"),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                }],
+            }))
         } else {
             None
         };
@@ -200,7 +212,7 @@ impl Draw {
                 layout: &self.pipeline.get_bind_group_layout(0),
                 entries: &[wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: arena.buffer(self.source)?.as_entire_binding(),
+                    resource: arena.shader_binding(self.source)?,
                 }],
             }));
         }

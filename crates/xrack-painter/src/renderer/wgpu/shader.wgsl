@@ -314,6 +314,17 @@ fn fs_mask_layer(vertex: VertexOutput) -> @location(0) vec4<f32> {
     return layer * params.paint_mat[2].w * scissorMask(vertex.fpos, params);
 }
 
+// Resolve normalized Canvas edge colors to the destination UNORM8 grid.
+// Rounding before the scissor loses half-step values at fractional edges.
+@fragment
+fn fs_canvas_resolve(vertex: VertexOutput) -> @location(0) vec4f {
+    let stroke = strokeMask(vertex, params);
+    if stroke < params.stroke_thr { discard; }
+    let coverage = stroke * scissorMask(vertex.fpos, params);
+    let color = renderImage(vertex, params) * coverage;
+    return round(clamp(color, vec4f(0.), vec4f(1.)) * 255.) / 255.;
+}
+
 // The viewport has already passed through the sRGB attachment. Keep
 // the exact image filter, sample position, edge coverage and scissor.
 @fragment

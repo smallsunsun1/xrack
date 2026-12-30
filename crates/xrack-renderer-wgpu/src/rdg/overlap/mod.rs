@@ -1,19 +1,43 @@
 //! Independent private producers overlap a graphics prefix. Each output
 //! joins at its earliest consumer. Record everything before submission.
 use super::*;
+use xrack_painter::renderer::programs::DevicePrograms;
 pub(super) mod automatic;
+mod clock;
+mod commands;
 mod direct;
 #[cfg(all(
     target_arch = "x86_64",
     any(target_os = "windows", target_os = "linux")
 ))]
+pub(in crate::rdg) mod image;
+mod intervals;
+#[cfg(not(target_family = "wasm"))]
+mod recording;
+use clock::{Pending, Tracked};
+pub use clock::{QueueMeasurement, QueueTiming};
+pub use commands::QueueCommand;
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "windows", target_os = "linux")
+))]
+pub(super) use commands::Reporter;
+use intervals::Interval;
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "windows", target_os = "linux")
+))]
 mod lanes;
+mod routes;
 pub(super) mod schedule;
+mod sessions;
 #[cfg(all(
     target_arch = "x86_64",
     any(target_os = "windows", target_os = "linux")
 ))]
 pub(super) use lanes::{Join, NativeBatch};
+pub(super) use routes::Routes;
+pub(super) use sessions::Sessions;
 #[cfg(test)]
 mod tests;
 use std::sync::mpsc;
@@ -47,126 +71,19 @@ pub struct QueueSample {
     pub join_range: [u64; 2],
 }
 
-fn sample(values: &[u64], native: Option<[u64; 3]>, period: f32) -> Option<QueueSample> {
-    if let [start, end] = *values {
-        if native.is_some() || !period.is_finite() || period <= 0. || start == 0 || end <= start {
-            return None;
-        }
-        let span = ((end - start) as f64 * f64::from(period)).round() as u64;
-        return (1..=1_000_000_000).contains(&span).then_some(QueueSample {
-            policy: QueuePolicy::Serial,
-            independent: false,
-            gpu_ns: span,
-            compute_ns: 0,
-            graphics_ns: span,
-            overlap_ns: 0,
-            compute_range: [0, 0],
-            graphics_range: [0, span],
-            join_range: [span, span],
-        });
-    }
-    let (front, values) = match values {
-        [start, upload, a, ..]
-            if values.len() == 6 && *start != 0 && start <= upload && upload <= a =>
-        {
-            (Some(*start), &values[2..])
-        }
-        _ => (None, values),
-    };
-    let &[a, b, c, d] = values else { return None };
-    if !period.is_finite() || period <= 0. || a == 0 || b < a || c < b || d < c {
-        return None;
-    }
-    let (start, compute, graphics, overlap) = if let Some([first, x, y]) = native {
-        #[cfg(test)]
-        if std::env::var_os("XRACK_TEST_QUEUE_TRACE").is_some() {
-            println!("clock,{a},{b},{c},{d},{first},{x},{y}");
-        }
-        if first == 0 || first > x || y <= x || y > c {
-            return None;
-        }
-        (
-            a.min(first),
-            y - x,
-            b - a,
-            b.min(y).saturating_sub(a.max(x)),
-        )
-    } else {
-        (a, b - a, c - b, 0)
-    };
-    let ns = |n| (n as f64 * f64::from(period)).round() as u64;
-    let origin = front.map_or(start, |v| v.min(start));
-    let gpu_ns = ns(d - origin);
-    let range = |x, y| [ns(x - origin), ns(y - origin)];
-    let (compute_range, graphics_range, join_range) = if let Some([_, x, y]) = native {
-        (range(x, y), range(a, b), range(b, c))
-    } else {
-        (range(a, b), range(b, c), range(c, c))
-    };
-    if compute == 0 || graphics == 0 || !(1..=1_000_000_000).contains(&gpu_ns) {
-        return None;
-    }
-    Some(QueueSample {
-        policy: if native.is_some() {
-            QueuePolicy::Overlap
-        } else {
-            QueuePolicy::Serial
-        },
-        compute_range,
-        graphics_range,
-        join_range,
-        independent: native.is_some(),
-        gpu_ns,
-        compute_ns: ns(compute),
-        graphics_ns: ns(graphics),
-        overlap_ns: ns(overlap),
-    })
-}
-
-struct Pending {
-    policy: QueuePolicy,
-    auto: bool,
-    age: u8,
-    primary: mpsc::Receiver<Option<Vec<u64>>>,
-    native: Option<mpsc::Receiver<Option<[u64; 3]>>>,
-    times: Option<Vec<u64>>,
-}
-impl Pending {
-    fn read(&mut self, period: f32) -> Result<Option<QueueSample>, mpsc::TryRecvError> {
-        if self.times.is_none() {
-            self.times = self.primary.try_recv()?;
-        }
-        let Some(times) = &self.times else {
-            return Ok(None);
-        };
-        let native = if let Some(rx) = &self.native {
-            let Some(t) = rx.try_recv()? else {
-                return Ok(None);
-            };
-            Some(t)
-        } else {
-            None
-        };
-        Ok(sample(times, native, period).map(|s| QueueSample {
-            policy: self.policy,
-            ..s
-        }))
-    }
-}
-
 #[derive(Clone, Copy)]
 pub struct ProducerSpec<'a> {
     pub pass: usize,
     pub wgsl: &'a str,
-    pub groups: [u32; 3],
+    pub grid: Grid,
 }
 struct Prepared {
     pass: usize,
     group: Option<wgpu::BindGroup>,
     inputs: Vec<Resource>,
     in_place: bool,
-    pipeline: wgpu::ComputePipeline,
-    groups: [u32; 3],
+    pipeline: Option<wgpu::ComputePipeline>,
+    grid: Grid,
     output: Resource,
 }
 impl Prepared {
@@ -177,35 +94,44 @@ impl Prepared {
         label: &str,
     ) -> Result<(), String> {
         if !self.in_place {
-            encoder.clear_buffer(arena.buffer(self.output)?, 0, None);
+            encoder.clear_buffer(
+                arena.buffer(self.output)?,
+                arena.offset(self.output),
+                Some(arena.byte_count(self.output)?),
+            );
         }
         let group = self.group.as_ref().ok_or("missing primary binding")?;
         dispatches(
             encoder,
             label,
             [Dispatch {
-                pipeline: &self.pipeline,
+                pipeline: self.pipeline.as_ref().ok_or("missing storage pipeline")?,
                 groups: std::slice::from_ref(group),
-                grid: self.groups,
+                grid: match self.grid {
+                    Grid::Direct(n) => n,
+                    _ => return Err("indirect work requires a reflected dispatch".into()),
+                },
             }],
         );
         Ok(())
     }
     fn bind(&mut self, device: &wgpu::Device, arena: &Arena) -> Result<(), String> {
-        if self.group.is_none() {
+        if self.group.is_none()
+            && let Some(pipeline) = &self.pipeline
+        {
             let entries = std::iter::once(self.output)
                 .chain(self.inputs.iter().copied())
                 .enumerate()
                 .map(|(i, id)| {
                     Ok(wgpu::BindGroupEntry {
                         binding: i as u32,
-                        resource: arena.buffer(id)?.as_entire_binding(),
+                        resource: arena.shader_binding(id)?,
                     })
                 })
                 .collect::<Result<Vec<_>, String>>()?;
             self.group = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("RDG serial storage"),
-                layout: &self.pipeline.get_bind_group_layout(0),
+                layout: &pipeline.get_bind_group_layout(0),
                 entries: &entries,
             }));
         }
@@ -222,72 +148,144 @@ pub struct OverlapArena {
     transfers: BTreeMap<usize, pixels::Copy>,
     direct: bool,
     #[cfg(test)]
-    bridge: bool,
+    pub(super) bridge: bool,
     #[cfg(test)]
     separate: bool,
     arena: Arena,
     lane: ComputeLane,
-    producers: Vec<Prepared>,
+    timeline: Option<std::sync::Arc<heap::Ownership>>,
+    heap_report: HeapReport,
+    io: transfer::Transfers,
+    programs: managed::Programs,
+    #[cfg(not(target_family = "wasm"))]
+    recorder: recording::Recorder,
+    ranges: usize,
+    readback: Option<Readback>,
+    intervals: Vec<Interval>,
     primary: BTreeMap<usize, Prepared>,
-    cut: usize,
-    region: schedule::Fork,
-    #[cfg(all(
-        target_arch = "x86_64",
-        any(target_os = "windows", target_os = "linux")
-    ))]
-    slots: lanes::Slots,
-    #[cfg(all(
-        target_arch = "x86_64",
-        any(target_os = "windows", target_os = "linux")
-    ))]
-    private: BTreeMap<Resource, wgpu::Buffer>,
+    details: Vec<QueueSample>,
     signature: u64,
+    ephemeral: bool,
+    serial_lease: Option<Box<sessions::Lease>>,
+    skipped_setup: bool,
     trial: crate::specialization::QueueTrial,
     queries: Option<crate::viewport_gpu_timing::QueryPages>,
-    pending: Option<Pending>,
+    pending: Option<Tracked>,
+    submitted_timing: Option<QueueTiming>,
     last: Option<QueueSample>,
     used: bool,
     timed: bool,
     private_bytes: u64,
+    #[cfg(all(
+        target_arch = "x86_64",
+        any(target_os = "windows", target_os = "linux")
+    ))]
+    initialize: Vec<wgpu::Buffer>,
 }
 
 impl OverlapArena {
+    /// Compile once, then allocate only the selected graph. Native placement
+    /// is restricted to a one-shot execution with no caller-controlled encoder.
+    pub(super) fn compile(
+        lane: &ComputeLane,
+        graph: &FrameGraph,
+        limit: Option<u64>,
+        staging: u64,
+        one_shot: Option<QueuePolicy>,
+    ) -> Result<Self, String> {
+        let optimize = crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native;
+        let graph = graph.lower(&lane.device, optimize)?;
+        let build = |staging| {
+            let selection = lane.routes.select(
+                &graph,
+                routes::Options {
+                    limit,
+                    staging,
+                    independent: lane.independent(),
+                    optimize,
+                },
+            )?;
+            if one_shot.is_none() && limit.is_some_and(|cap| selection.plan.allocated_bytes > cap) {
+                return Err(format!(
+                    "transient payload requires {} bytes",
+                    selection.plan.allocated_bytes
+                ));
+            }
+            Self::prepare(
+                lane.clone(),
+                None,
+                &graph,
+                selection,
+                staging,
+                one_shot.map(|policy| (limit, policy)),
+            )
+        };
+        match build(staging) {
+            // A multi-queue lifetime can exclude a physical alias. With a
+            // hard cap, try the serial allocation before failing the frame.
+            Err(error)
+                if one_shot.is_some() && limit.is_some() && staging != 0 && lane.independent() =>
+            {
+                event(|| serde_json::json!({"type":"queue_fallback","reason":error}));
+                build(0).map_err(|serial| format!("{error} (primary retry: {serial})"))
+            }
+            result => result,
+        }
+    }
+    pub fn heap_report(&self) -> &HeapReport {
+        &self.heap_report
+    }
     pub(super) fn prepare(
         lane: ComputeLane,
-        mut arena: Arena,
+        prior: Option<Arena>,
         graph: &FrameGraph,
-        schedule: Plan,
-        native: bool,
-        programs: &[ProducerSpec<'_>],
-        primary: &[ProducerSpec<'_>],
+        selection: automatic::Selection<'_>,
         staging_limit: u64,
+        placement: Option<(Option<u64>, QueuePolicy)>,
     ) -> Result<Self, String> {
+        let automatic::Selection {
+            plan: schedule,
+            async_kernels,
+            primary,
+        } = selection;
+        let programs = async_kernels.as_slice();
+        let primary = primary.as_slice();
+        let native = !programs.is_empty() && staging_limit != 0;
         let plan = &schedule;
         let count = programs.len();
         if count > 0 && count >= plan.passes.len() {
             return Err("missing producer batch or consumer".into());
         }
         let mut compiled = Vec::with_capacity(count);
-        let region = schedule::Fork::inspect(graph, plan, programs)?;
-        let fork = region.start;
-        let from = region.end;
-        let cut = region.window(plan);
+        let mut regions = schedule::Fork::windows(graph, plan, programs)?;
+        let scratch = schedule::Scratch::new(graph, &regions)?;
         let mut copies = Vec::new();
-        let prefix = plan.passes[fork..from].iter().map(|stage| {
-            programs
+        let prefix = regions.iter().enumerate().flat_map(|(i, r)| {
+            plan.passes[r.start..r.end]
                 .iter()
-                .find(|p| p.pass == stage.index)
-                .ok_or("producers must form one live region")
+                .map(move |p| (Some(i), p.index))
         });
-        for job in prefix.chain(primary.iter().map(Ok)) {
-            let spec = job?;
-            let stage = plan
-                .passes
-                .iter()
-                .find(|s| s.index == spec.pass)
-                .ok_or("managed kernel was culled")?;
-            let offload = compiled.len() < count;
-            let task = &graph.tasks[stage.index];
+        let jobs = prefix.chain(primary.iter().map(|p| (None, p.pass)));
+        let mut catalog = programs
+            .iter()
+            .chain(primary)
+            .map(|p| (p.pass, (p, None)))
+            .collect::<BTreeMap<_, _>>();
+        if catalog.len() != programs.len() + primary.len() {
+            return Err("duplicate compute kernel".into());
+        }
+        if !catalog.is_empty() {
+            for (position, pass) in plan.passes.iter().enumerate() {
+                if let Some((_, slot)) = catalog.get_mut(&pass.index) {
+                    *slot = Some(position);
+                }
+            }
+        }
+        for (which, id) in jobs {
+            let (spec, position) = *catalog.get(&id).ok_or("missing compiled kernel")?;
+            let position = position.ok_or("managed kernel was culled")?;
+            let offload = which.is_some();
+            let task = &graph.tasks[id];
             let dst = task
                 .uses
                 .iter()
@@ -295,25 +293,25 @@ impl OverlapArena {
                 .ok_or("missing compute output")?;
             let output = dst.resource;
             let in_place = dst.access == Access::StorageReadWrite;
+            if matches!(task.program, Some(Program::Shader(_))) {
+                if !offload || task.kernel() != Some((spec.wgsl, spec.grid)) || task.keep {
+                    return Err("invalid typed producer".into());
+                }
+                copies.extend(
+                    task.uses
+                        .iter()
+                        .filter(|u| !graph.resources[u.resource.0].imported)
+                        .map(|u| u.resource),
+                );
+                compiled.push((which, *spec, position, output, in_place, Vec::new()));
+                continue;
+            }
             let inputs = task
                 .uses
                 .iter()
                 .filter(|u| u.access == Access::StorageRead)
                 .map(|u| u.resource)
                 .collect::<Vec<_>>();
-            let sizes = inputs
-                .iter()
-                .map(|id| graph.resources[id.0].kind.bytes())
-                .collect::<Vec<_>>();
-            let (_, words) = lane.compile(
-                plan,
-                spec.pass,
-                spec.wgsl,
-                spec.groups,
-                in_place,
-                &sizes,
-                offload,
-            )?;
             if task.uses.len() != 1 + inputs.len()
                 || (offload && task.keep)
                 || task.uses.iter().any(|u| {
@@ -337,68 +335,245 @@ impl OverlapArena {
                         .copied(),
                 );
             }
-            compiled.push((*spec, output, words, in_place, inputs));
+            compiled.push((which, *spec, position, output, in_place, inputs));
         }
-        arena.replace_with_copy(graph, plan.clone(), &copies)?;
+        let (arena, timeline, heap_report) = if let Some((budget, _)) = placement {
+            heap::managed(&lane.device, graph, schedule, &copies, budget)?
+        } else {
+            let arena = if let Some(mut previous) = prior {
+                previous.replace_with_copy(graph, schedule, &copies)?;
+                previous
+            } else {
+                Arena::allocate_images(
+                    &lane.device,
+                    graph,
+                    schedule,
+                    &copies,
+                    BTreeMap::new(),
+                    &[],
+                )?
+            };
+            let total_bytes = arena.plan().allocated_bytes;
+            (
+                arena,
+                None,
+                HeapReport {
+                    total_bytes,
+                    ..Default::default()
+                },
+            )
+        };
+        let plan = arena.plan();
+        if timeline.is_some() {
+            // The image read may carry a release marker. Keep that copy on
+            // its scheduled boundary and fork from the populated row buffer.
+            for interval in &mut regions {
+                interval.image_sources.clear();
+            }
+        }
         let d = &lane.device;
         let timed = d.features().contains(
             wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS,
         );
-        let mut producers = Vec::with_capacity(count);
         let mut local = BTreeMap::new();
+        let starts = regions
+            .iter()
+            .enumerate()
+            .map(|(i, r)| if i == 0 { 0 } else { r.upload_at() })
+            .chain(std::iter::once(plan.passes.len()))
+            .collect::<Vec<_>>();
+        let (signature, complete) = automatic::identity(graph, plan, programs, primary);
+        let signature = crate::scene3d::xrs_profile::hash((
+            signature,
+            lane.vulkan_families(),
+            &starts,
+            &scratch.kinds,
+            heap_report.total_bytes,
+            heap_report.switches.len(),
+            heap_report.buffers.len(),
+            "reflected queue consumers v4",
+        ));
+
+        let serial_lease =
+            if native && complete && matches!(placement, Some((_, QueuePolicy::Auto))) {
+                lane.sessions.serial(signature)
+            } else {
+                None
+            };
+        let skipped_setup = serial_lease.is_some();
         #[cfg(all(
             target_arch = "x86_64",
             any(target_os = "windows", target_os = "linux")
         ))]
-        let mut slots = lanes::Slots::default();
-        #[cfg(all(
-            target_arch = "x86_64",
-            any(target_os = "windows", target_os = "linux")
-        ))]
-        let mut private = lanes::storage(d, &region, native && region.bytes <= staging_limit);
-        for (spec, output, _words, in_place, inputs) in compiled {
-            let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("RDG producer"),
-                source: wgpu::ShaderSource::Wgsl(spec.wgsl.into()),
-            });
-            let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("RDG producer"),
-                layout: None,
-                module: &module,
-                entry_point: Some("main"),
-                compilation_options: Default::default(),
-                cache: None,
-            });
+        let physical = lanes::storage(
+            &lane,
+            &scratch,
+            !skipped_setup && native && scratch.bytes <= staging_limit,
+        )
+        .unwrap_or_else(|error| {
+            event(|| serde_json::json!({"type":"queue_fallback","reason":error}));
+            tracing::warn!(%error,"using serial storage for compute kernels");
+            Vec::new()
+        });
+        let mut intervals = regions
+            .into_iter()
+            .enumerate()
+            .map(|(i, region)| {
+                let mapping = scratch.slots[i].clone();
+                #[cfg(all(
+                    target_arch = "x86_64",
+                    any(target_os = "windows", target_os = "linux")
+                ))]
+                let private = if physical.is_empty() {
+                    BTreeMap::new()
+                } else {
+                    region
+                        .slots
+                        .iter()
+                        .map(|(&r, &j)| (r, physical[mapping[j]].clone()))
+                        .collect()
+                };
+                Ok(Interval {
+                    #[cfg(all(
+                        target_arch = "x86_64",
+                        any(target_os = "windows", target_os = "linux")
+                    ))]
+                    checks: lanes::ArgumentChecks::new(d, &private, &region)?,
+                    #[cfg(all(
+                        target_arch = "x86_64",
+                        any(target_os = "windows", target_os = "linux")
+                    ))]
+                    images: if private.is_empty() {
+                        image::Images::default()
+                    } else {
+                        image::Images::plan(&lane, &region, plan)
+                    },
+                    range: starts[i]..starts[i + 1],
+                    cut: region.window(plan),
+                    region,
+                    mapping,
+                    producers: Vec::new(),
+                    #[cfg(all(
+                        target_arch = "x86_64",
+                        any(target_os = "windows", target_os = "linux")
+                    ))]
+                    slots: lanes::Slots::default(),
+                    #[cfg(all(
+                        target_arch = "x86_64",
+                        any(target_os = "windows", target_os = "linux")
+                    ))]
+                    private,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        for (which, spec, position, output, in_place, inputs) in compiled {
+            let mut _code = None;
+            let task = &graph.tasks[spec.pass];
+            let pipeline = if matches!(task.program, Some(Program::Shader(_))) {
+                None
+            } else {
+                let sizes = inputs
+                    .iter()
+                    .map(|id| graph.resources[id.0].kind.bytes())
+                    .collect::<Vec<_>>();
+                let Grid::Direct(groups) = spec.grid else {
+                    return Err("indirect work requires declared arguments".into());
+                };
+                _code = Some(
+                    lane.compile(
+                        plan,
+                        &plan.passes[position],
+                        spec.wgsl,
+                        groups,
+                        in_place,
+                        &sizes,
+                    )?
+                    .1,
+                );
+                let module = d.cached_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("RDG producer"),
+                    source: wgpu::ShaderSource::Wgsl(spec.wgsl.into()),
+                });
+                let pipeline = d.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                    label: Some("RDG producer"),
+                    layout: None,
+                    module: &module,
+                    entry_point: Some("main"),
+                    compilation_options: Default::default(),
+                    cache: None,
+                });
+
+                Some(pipeline)
+            };
             let prepared = Prepared {
                 pass: spec.pass,
                 pipeline,
                 group: None,
                 inputs,
                 in_place,
-                groups: spec.groups,
+                grid: spec.grid,
                 output,
             };
-            if producers.len() < count {
+            if let Some(which) = which {
+                let interval = &mut intervals[which];
                 #[cfg(all(
                     target_arch = "x86_64",
                     any(target_os = "windows", target_os = "linux")
                 ))]
-                if !private.is_empty()
-                    && slots.len() == producers.len()
+                if !interval.private.is_empty()
+                    && interval.slots.len() == interval.producers.len()
                     && let Err(error) =
-                        slots.add(&lane, &private, &prepared, &_words, spec, timed, &region)
+                        interval.add_kernel(&lane, &prepared, task, _code.as_deref(), timed)
                 {
+                    event(
+                        || serde_json::json!({"type":"queue_fallback","pass":spec.pass,"reason":error}),
+                    );
                     tracing::warn!(%error,"using serial producer batch");
-                    private.clear();
-                    slots = lanes::Slots::default();
+                    interval.private.clear();
+                    interval.slots = lanes::Slots::default();
                 }
-                producers.push(prepared);
+                interval.producers.push(prepared);
             } else {
                 local.insert(spec.pass, prepared);
             }
         }
-        let (signature, complete) = automatic::identity(graph, plan, programs, primary);
+        #[cfg(all(
+            target_arch = "x86_64",
+            any(target_os = "windows", target_os = "linux")
+        ))]
+        if intervals.iter().any(|r| r.slots.len() != r.producers.len()) {
+            for r in &mut intervals {
+                r.private.clear();
+                r.checks = None;
+                r.slots = lanes::Slots::default();
+            }
+        }
+        let mut cuts = BTreeSet::new();
+        if let Some(t) = &timeline {
+            cuts.extend(t.cuts());
+        }
+        for interval in &intervals {
+            cuts.extend([
+                interval.range.start,
+                interval.region.start,
+                interval.region.end,
+            ]);
+            cuts.extend(interval.region.joins.iter().map(|v| v.0));
+        }
+        let programs = managed::Programs::new(
+            &arena,
+            &cuts,
+            crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native,
+        )?;
         let mut executor = Self {
+            timeline,
+            heap_report,
+            #[cfg(not(target_family = "wasm"))]
+            recorder: recording::Recorder::new(&arena, &intervals, &programs, signature),
+            programs,
+            ranges: 0,
+            io: transfer::Transfers::new(&arena)?,
+            readback: None,
             frames: BTreeMap::new(),
             draws: BTreeMap::new(),
             transfers: BTreeMap::new(),
@@ -409,35 +584,91 @@ impl OverlapArena {
             separate: false,
             arena,
             lane,
-            producers,
+            intervals,
             primary: local,
-            cut,
-            region,
-            #[cfg(all(
-                target_arch = "x86_64",
-                any(target_os = "windows", target_os = "linux")
-            ))]
-            slots: if slots.len() == count {
-                slots
-            } else {
-                lanes::Slots::default()
-            },
-            #[cfg(all(
-                target_arch = "x86_64",
-                any(target_os = "windows", target_os = "linux")
-            ))]
-            private,
+            details: Vec::new(),
             signature,
+            ephemeral: placement.is_some() && complete,
+            serial_lease,
+            skipped_setup,
             trial: crate::specialization::QueueTrial::new(),
             queries: None,
             pending: None,
+            submitted_timing: None,
             last: None,
             used: false,
             timed,
             private_bytes: 0,
+            #[cfg(all(
+                target_arch = "x86_64",
+                any(target_os = "windows", target_os = "linux")
+            ))]
+            initialize: Vec::new(),
         };
         if executor.independent() {
-            executor.private_bytes = executor.region.bytes;
+            executor.private_bytes = scratch.bytes;
+            #[cfg(all(
+                target_arch = "x86_64",
+                any(target_os = "windows", target_os = "linux")
+            ))]
+            if executor.lane.sharing_lane().is_none() {
+                executor.initialize = physical
+                    .into_iter()
+                    .filter_map(|item| match item {
+                        Physical::Buffer(b) => Some(b),
+                        _ => None,
+                    })
+                    .collect();
+            }
+        }
+        #[cfg(all(
+            target_arch = "x86_64",
+            any(target_os = "windows", target_os = "linux")
+        ))]
+        if executor.independent() {
+            for interval in &executor.intervals {
+                let fork = &interval.region;
+                for (&id, &pass) in &fork.uploads {
+                    let target = interval
+                        .private
+                        .get(&id)
+                        .ok_or("missing private upload target")?;
+                    executor.io.forward(pass, target, 0)?;
+                }
+                if fork.direct.is_empty() {
+                    continue;
+                }
+                for p in &executor.arena.plan().passes[fork.end..interval.range.end] {
+                    let shader = executor.programs.has(p.index);
+                    if !shader && !executor.io.has(p.index) {
+                        continue;
+                    }
+                    for (operand, u) in p.uses.iter().enumerate() {
+                        if fork.direct.contains_key(&u.resource) {
+                            let span = &fork.slices[&u.resource].span;
+                            if span.start > u.range.start || span.end < u.range.end {
+                                continue;
+                            }
+                            let source = interval
+                                .private
+                                .get(&u.resource)
+                                .ok_or("missing forwarded result")?;
+                            if shader {
+                                executor.programs.forward(
+                                    p.index,
+                                    operand,
+                                    source,
+                                    u.range.start - span.start,
+                                )?;
+                            } else {
+                                executor
+                                    .io
+                                    .forward(p.index, source, u.range.start - span.start)?;
+                            }
+                        }
+                    }
+                }
+            }
         }
         for (position, p) in executor.arena.plan().passes.iter().enumerate() {
             if let Some(Program::StorageDraw(shader)) = &graph.tasks[p.index].program {
@@ -447,20 +678,53 @@ impl OverlapArena {
                 executor.transfers.insert(p.index, copy);
             }
         }
-        if complete {
+        if complete && !executor.ephemeral {
             executor.set_workload(());
         }
         Ok(executor)
+    }
+    /// Replace a live upload without invalidating the compiled layout.
+    pub fn update_upload(
+        &mut self,
+        pass: usize,
+        data: impl Into<std::sync::Arc<[u8]>>,
+    ) -> Result<(), String> {
+        self.io.update(pass, data.into())
+    }
+
+    /// Total GPU staging bytes for uploads and readbacks, including row pitch.
+    pub fn transfer_storage(&self) -> (u64, u64) {
+        // Includes only live staging work.
+        self.io.sizes()
+    }
+
+    /// Take the last successful submission's readbacks before reusing the graph.
+    pub fn take_readback(&mut self) -> Option<Readback> {
+        self.readback.take()
+    }
+
+    /// Physical shader groups after attachment and queue checks.
+    pub fn shader_batches(&self) -> BatchStats {
+        self.programs.stats()
+    }
+    pub fn recording_ranges(&self) -> usize {
+        self.ranges
     }
     pub fn arena(&self) -> &Arena {
         &self.arena
     }
     pub fn import_buffer(&mut self, id: Resource, b: &wgpu::Buffer) -> Result<(), String> {
         self.arena.import_buffer(id, b)?;
+        self.programs.invalidate(&self.arena, id);
         for draw in self.draws.values_mut() {
             draw.invalidate(id);
         }
-        for p in self.producers.iter_mut().chain(self.primary.values_mut()) {
+        for p in self
+            .intervals
+            .iter_mut()
+            .flat_map(|w| &mut w.producers)
+            .chain(self.primary.values_mut())
+        {
             if p.inputs.contains(&id) {
                 p.group = None;
             }
@@ -469,6 +733,7 @@ impl OverlapArena {
     }
     pub fn import_texture(&mut self, id: Resource, t: &wgpu::Texture) -> Result<(), String> {
         self.arena.import_texture(id, t)?;
+        self.programs.invalidate(&self.arena, id);
         self.frames.remove(&id);
         for draw in self.draws.values_mut() {
             draw.invalidate(id);
@@ -497,6 +762,7 @@ impl OverlapArena {
         let frames = std::mem::take(&mut self.frames);
         for &id in frames.keys() {
             self.arena.release_image(id);
+            self.programs.invalidate(&self.arena, id);
             for draw in self.draws.values_mut() {
                 draw.invalidate(id);
             }
@@ -511,7 +777,7 @@ impl OverlapArena {
             any(target_os = "windows", target_os = "linux")
         ))]
         {
-            self.slots.len() != 0
+            self.intervals.iter().all(|r| r.slots.len() != 0)
         }
         #[cfg(not(all(
             target_arch = "x86_64",
@@ -523,22 +789,38 @@ impl OverlapArena {
     }
     /// (First consumer pass index, producer count) in primary queue order.
     pub fn join_points(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
-        self.region
-            .joins
+        self.intervals
             .iter()
+            .flat_map(|r| &r.region.joins)
             .map(|(pos, slots)| (self.arena.plan().passes[*pos].index, slots.len()))
     }
     pub fn compute_candidates(&self) -> impl Iterator<Item = usize> + '_ {
-        self.producers.iter().map(|p| p.pass)
+        self.intervals
+            .iter()
+            .flat_map(|r| &r.producers)
+            .map(|p| p.pass)
     }
     pub fn primary_kernels(&self) -> impl Iterator<Item = usize> + '_ {
         self.primary.keys().copied()
     }
     pub fn fork_after(&self) -> Option<usize> {
-        self.region
-            .start
-            .checked_sub(1)
-            .map(|i| self.arena.plan().passes[i].index)
+        self.forks().next().flatten()
+    }
+    /// The pass immediately before each fork, or None for a graph root.
+    pub fn forks(&self) -> impl Iterator<Item = Option<usize>> + '_ {
+        self.intervals
+            .iter()
+            .filter(|r| !r.producers.is_empty())
+            .map(|r| {
+                r.region
+                    .start
+                    .checked_sub(1)
+                    .map(|i| self.arena.plan().passes[i].index)
+            })
+    }
+    /// Per-fork time ranges relative to the first timestamp in the submission.
+    pub fn interval_samples(&self) -> &[QueueSample] {
+        &self.details
     }
     /// Input snapshots and primary copies for the selected independent path.
     /// A direct consumer reads private storage without an output copy.
@@ -546,10 +828,12 @@ impl OverlapArena {
         if !self.independent() {
             return (0, 0);
         }
-        (
-            self.region.upload_bytes,
-            self.region.return_bytes - self.region.direct_bytes,
-        )
+        self.intervals.iter().fold((0u64, 0u64), |(up, down), r| {
+            (
+                up.saturating_add(r.region.upload_bytes),
+                down.saturating_add(r.region.return_bytes - r.region.direct_bytes),
+            )
+        })
     }
     pub fn private_bytes(&self) -> u64 {
         self.private_bytes
@@ -558,7 +842,7 @@ impl OverlapArena {
         self.used
     }
     /// Whether the last submission read the producer in place, without
-    /// transferring its contents into the ordinary arena buffer.
+    /// transferring its contents into the ordinary arena allocation.
     pub fn used_direct(&self) -> bool {
         self.direct
     }
@@ -571,6 +855,7 @@ impl OverlapArena {
             self.pending = None;
             self.queries = None;
             self.last = None;
+            self.details.clear();
         }
     }
 
@@ -611,6 +896,10 @@ impl OverlapArena {
     pub fn settled(&self) -> bool {
         !self.can_compare() || self.trial.settled()
     }
+    /// Timing for the most recently submitted batch, when measured.
+    pub fn submitted_timing(&self) -> Option<&QueueTiming> {
+        self.submitted_timing.as_ref()
+    }
     pub fn last_sample(&self) -> Option<QueueSample> {
         self.last
     }
@@ -620,7 +909,7 @@ impl OverlapArena {
             any(target_os = "windows", target_os = "linux")
         ))]
         {
-            adaptive() && self.independent() && self.slots.timed()
+            adaptive() && self.independent() && self.intervals.iter().all(|r| r.slots.timed())
         }
         #[cfg(not(all(
             target_arch = "x86_64",
@@ -637,12 +926,20 @@ impl OverlapArena {
         ))]
         {
             self.independent()
-                && self.slots.available()
-                && self.region.snapshots.iter().all(|&id| {
-                    self.arena
-                        .buffer(id)
-                        .is_ok_and(|b| b.usage().contains(wgpu::BufferUsages::COPY_SRC))
-                })
+                && self.intervals.iter().all(|r| r.slots.available())
+                && self
+                    .intervals
+                    .iter()
+                    .flat_map(|r| &r.region.snapshots)
+                    .all(|&id| {
+                        self.arena
+                            .buffer(id)
+                            .is_ok_and(|b| b.usage().contains(wgpu::BufferUsages::COPY_SRC))
+                            || self
+                                .arena
+                                .texture(id)
+                                .is_ok_and(|t| t.usage().contains(wgpu::TextureUsages::COPY_SRC))
+                    })
         }
         #[cfg(not(all(
             target_arch = "x86_64",
@@ -656,27 +953,25 @@ impl OverlapArena {
     pub fn poll(&mut self) -> Option<QueueSample> {
         let _ = self.lane.device.poll(wgpu::PollType::Poll);
         let p = self.pending.as_mut()?;
-        let result = match p.read(self.lane.queue.get_timestamp_period()) {
-            Ok(value) => value,
-            Err(mpsc::TryRecvError::Empty) if p.age < 120 => {
+        let result = match p.receipt.poll() {
+            Ok(Some(measured)) => {
+                self.details.clone_from(&measured.intervals);
+                Some(measured.summary)
+            }
+            Ok(None) if p.age < 120 => {
                 p.age += 1;
                 return None;
             }
-            Err(_) => {
+            _ => {
                 self.queries = None;
                 None
             }
         };
         if p.auto {
-            self.trial.complete(result.map(|t| t.gpu_ns));
+            self.trial.complete(result.map(|v| v.gpu_ns));
         }
-        if let Some(v) = result {
-            event(|| {
-                serde_json::json!({"type":"queues","policy":format!("{:?}",v.policy),"independent":v.independent,"gpu_ns":v.gpu_ns,
-                "compute_ns":v.compute_ns,"graphics_ns":v.graphics_ns,"overlap_ns":v.overlap_ns,
-                "compute_range":v.compute_range,"graphics_range":v.graphics_range,"join_range":v.join_range,
-                "fork":self.fork_after(),"joins":self.join_points().collect::<Vec<_>>() })
-            });
+        if result.is_none() {
+            self.details.clear();
         }
         self.last = result;
         self.pending = None;
@@ -687,12 +982,30 @@ impl OverlapArena {
     pub fn submit(
         &mut self,
         policy: QueuePolicy,
+        record: impl FnMut(&Scheduled, Bindings<'_>, &mut wgpu::CommandEncoder) -> Result<(), String>,
+    ) -> Result<wgpu::SubmissionIndex, String> {
+        self.submit_inner(policy, None, record)
+    }
+    pub(super) fn submit_registered(
+        &mut self,
+        policy: QueuePolicy,
+        width: Option<usize>,
+    ) -> Result<wgpu::SubmissionIndex, String> {
+        self.submit_inner(policy, width, |p, _, _| {
+            Err(format!("missing registered command for {}", p.name))
+        })
+    }
+    fn submit_inner(
+        &mut self,
+        policy: QueuePolicy,
+        width: Option<usize>,
         mut record: impl FnMut(
             &Scheduled,
             Bindings<'_>,
             &mut wgpu::CommandEncoder,
         ) -> Result<(), String>,
     ) -> Result<wgpu::SubmissionIndex, String> {
+        self.submitted_timing = None;
         let boundary = inspect::frame::begin_submission();
         if self.pending.is_some() || (self.independent() && !self.available()) {
             self.poll();
@@ -712,215 +1025,188 @@ impl OverlapArena {
             policy
         };
         let split = selected != QueuePolicy::Serial;
+        // Additional queries change the workload. Never mix a diagnostic
+        // recording with the automatic controller's samples.
+        let detailed = capturing() && turn.is_none() && (!auto || self.settled());
         let measure = self.timed
             && self.pending.is_none()
-            && (!auto || turn.is_some())
+            && (!auto || turn.is_some() || detailed)
             && (!split || self.can_compare());
         let d = &self.lane.device;
-        let mut first = d.create_command_encoder(&Default::default());
-        let passes = &self.arena.plan().passes;
+
+        if !split {
+            for p in self.intervals.iter_mut().flat_map(|r| &mut r.producers) {
+                p.bind(d, &self.arena)?;
+            }
+        }
         for job in self.primary.values_mut() {
             job.bind(d, &self.arena)?;
         }
         for draw in self.draws.values_mut() {
             draw.bind(d, &self.arena)?;
         }
+        #[cfg(not(test))]
+        let (allow_direct, separate) = (true, false);
+        #[cfg(test)]
+        let (allow_direct, separate) = (!self.bridge, self.separate);
+        let direct =
+            allow_direct && split && self.intervals.iter().any(|r| !r.region.direct.is_empty());
+        self.programs.bind(&self.arena, direct)?;
+        let programs = &self.programs;
+        let output = self.io.begin(d)?;
+        let io = &self.io;
         let draws = &self.draws;
         let transfers = &self.transfers;
         let primary = &self.primary;
         let arena = &self.arena;
-        let mut record = |stage: &Scheduled, b: Bindings<'_>, e: &mut wgpu::CommandEncoder| {
-            if let Some(job) = primary.get(&stage.index) {
-                job.record(arena, e, &stage.name)
-            } else if let Some(draw) = draws.get(&stage.index) {
-                draw.record(e, false)
-            } else if let Some(copy) = transfers.get(&stage.index) {
-                copy.record(arena, e, None)
-            } else {
-                record(stage, b, e)
-            }
+        let has = |i| {
+            programs.has(i)
+                || io.has(i)
+                || primary.contains_key(&i)
+                || draws.contains_key(&i)
+                || transfers.contains_key(&i)
         };
-        let seeded = self.region.seeded();
-        let offset = if seeded { 2 } else { 0 };
-        let primary_only = self.producers.is_empty();
-        let queries = measure.then(|| {
-            self.queries.get_or_insert_with(|| {
-                crate::viewport_gpu_timing::QueryPages::new(
-                    d,
-                    if primary_only {
-                        1
-                    } else if seeded {
-                        3
-                    } else {
-                        2
-                    },
-                )
+        let pairs = self.intervals.iter().map(Interval::pairs).sum::<usize>();
+        let layout = if measure && detailed {
+            commands::Layout::new(self, split, pairs)
+        } else {
+            None
+        };
+        // A captured frame can have a different number of physical passes.
+        // Its query set must never be reused by a normal scheduling trial.
+        let extra = layout
+            .as_ref()
+            .map(|l| crate::viewport_gpu_timing::QueryPages::new(d, pairs + l.extra()));
+        let queries = extra.as_ref().or_else(|| {
+            measure.then(|| {
+                &*self
+                    .queries
+                    .get_or_insert_with(|| crate::viewport_gpu_timing::QueryPages::new(d, pairs))
             })
         });
-        let stamp = |enc: &mut wgpu::CommandEncoder, i: usize| {
-            if let Some(q) = queries.as_ref() {
-                if !primary_only {
-                    q.stamp(enc, i + offset);
-                } else if matches!(i, 0 | 3) {
-                    q.stamp(enc, usize::from(i == 3));
+        let stamps = commands::Stamps(layout.as_deref().zip(queries));
+        let registered = |stage: &Scheduled, b: Bindings<'_>, e: &mut wgpu::CommandEncoder| {
+            stamps.record(stage.index, e, |e| {
+                if programs.has(stage.index) {
+                    programs.record(arena, stage, direct, e)
+                } else if io.has(stage.index) {
+                    io.record(stage, b, e, output.as_ref(), split, direct)
+                } else if let Some(job) = primary.get(&stage.index) {
+                    job.record(arena, e, &stage.name)
+                } else if let Some(draw) = draws.get(&stage.index) {
+                    draw.record(e, false)
+                } else if let Some(copy) = transfers.get(&stage.index) {
+                    copy.record(arena, e, None)
+                } else {
+                    Err(format!("missing registered command for {}", stage.name))
                 }
+            })
+        };
+        let mut callback = |p: &Scheduled, b: Bindings<'_>, e: &mut wgpu::CommandEncoder| {
+            if has(p.index) {
+                registered(p, b, e)
+            } else {
+                record(p, b, e)
             }
         };
-        #[cfg(all(
-            target_arch = "x86_64",
-            any(target_os = "windows", target_os = "linux")
-        ))]
-        let mut prelude = Vec::new();
-        if seeded {
-            if let Some(q) = queries.as_ref() {
-                q.stamp(&mut first, 0);
-            }
-            let stop = if split {
-                self.region.start - self.region.image_sources.len()
-            } else {
-                self.region.start
-            };
-            self.arena
-                .record(&passes[..stop], &mut first, &mut record)?;
-            #[cfg(all(
-                target_arch = "x86_64",
-                any(target_os = "windows", target_os = "linux")
-            ))]
-            if split {
-                prelude.push(first.finish());
-                first = d.create_command_encoder(&Default::default());
-                lanes::upload(
-                    &mut first,
-                    &self.arena,
-                    &self.private,
-                    &self.region,
-                    transfers,
-                )?;
-            }
-            if let Some(q) = queries.as_ref() {
-                q.stamp(&mut first, 1);
-            }
-            #[cfg(all(
-                target_arch = "x86_64",
-                any(target_os = "windows", target_os = "linux")
-            ))]
-            if split {
-                prelude.push(first.finish());
-                first = d.create_command_encoder(&Default::default());
-            }
-        }
-        stamp(&mut first, 0);
-        if !split {
-            for p in &mut self.producers {
-                p.bind(d, &self.arena)?;
-                p.record(&self.arena, &mut first, "RDG serial producer")?;
-            }
-        }
-        if !split {
-            stamp(&mut first, 1);
-        }
-        self.arena
-            .record(&passes[self.region.end..self.cut], &mut first, &mut record)?;
-        stamp(&mut first, if split { 1 } else { 2 });
-        let direct = split && !self.region.direct.is_empty();
-        #[cfg(test)]
-        let direct = direct && !self.bridge;
-        let (index, native, primary) = if split {
+        // All callbacks and all consumer bind groups are recorded before
+        // the first enqueue, including callbacks after the last join.
+        let mut windows = Vec::new();
+        let mut offset = 0;
+        let offsets = self
+            .intervals
+            .iter()
+            .map(|r| {
+                let base = offset;
+                offset += r.pairs() * 2;
+                if measure {
+                    windows.push((r.pairs() * 2, None));
+                }
+                base
+            })
+            .collect::<Vec<_>>();
+        let timeline = self.timeline.as_ref();
+        let frame = intervals::Recording {
+            arena,
+            timeline,
+            draws,
+            transfers,
+            split,
+            allow_direct,
+            separate,
+            queries,
+            stamps,
+            offsets: &offsets,
+        };
+        let mut serial = || {
+            self.intervals
+                .iter()
+                .enumerate()
+                .map(|(i, r)| r.record(frame, i, &mut callback))
+                .collect::<Result<Vec<_>, String>>()
+        };
+        #[cfg(not(target_family = "wasm"))]
+        let (mut packets, ranges) = if let Some(n) = width {
+            let all = &self.intervals;
+            self.recorder
+                .run(n, arena, timeline, queries, registered, |i| {
+                    all[i].record(frame, i, registered)
+                })?
+        } else {
+            (serial()?, 1)
+        };
+        #[cfg(target_family = "wasm")]
+        let (mut packets, ranges) = {
+            let _ = width;
+            (serial()?, 1)
+        };
+        let resolved = packets.last_mut().and_then(|p| p.primary.take());
+        let index = if split {
             #[cfg(all(
                 target_arch = "x86_64",
                 any(target_os = "windows", target_os = "linux")
             ))]
             {
-                let prefix = first.finish();
-                let mut groups = Vec::with_capacity(self.region.joins.len());
-                let mut primary = None;
-                for (i, (start, indices)) in self.region.joins.iter().enumerate() {
-                    let end = self.region.joins.get(i + 1).map_or(passes.len(), |v| v.0);
-                    let mut tail = d.create_command_encoder(&Default::default());
-                    for &slot in indices {
-                        let id = self.producers[slot].output;
-                        if self.region.publish.contains(&slot)
-                            && !(direct && self.region.direct.contains_key(&id))
-                        {
-                            self.slots.copy(slot, &mut tail, self.arena.buffer(id)?)?;
-                        }
+                // A single tracked clear initializes each distinct allocation
+                // before its first native use. It participates in the normal
+                // input semaphore instead of a CPU wait during construction.
+                if !self.initialize.is_empty() {
+                    let mut init = heap::Encoder::new(d, self.timeline.as_ref());
+                    for buffer in &self.initialize {
+                        init.clear_buffer(buffer, 0, None);
                     }
-                    let last = i + 1 == self.region.joins.len();
-                    if last {
-                        stamp(&mut tail, 2);
-                    }
-                    let mut next = *start;
-                    let mut buffers = Vec::with_capacity(2);
-                    if direct {
-                        for (pos, p) in passes.iter().enumerate().take(end).skip(*start) {
-                            let draw = draws.get(&p.index).filter(|d| d.reads_private());
-                            let copy = transfers.get(&p.index).filter(|c| {
-                                c.to_image && self.region.direct.contains_key(&c.buffer)
-                            });
-                            if draw.is_none() && copy.is_none() {
-                                continue;
-                            }
-                            if next < pos {
-                                // A user callback can retain its encoder. Flush private
-                                // commands on both sides of every untrusted interval.
-                                buffers.push(tail.finish());
-                                let mut ordinary = d.create_command_encoder(&Default::default());
-                                self.arena.record(
-                                    &passes[next..pos],
-                                    &mut ordinary,
-                                    &mut record,
-                                )?;
-                                buffers.push(ordinary.finish());
-                                tail = d.create_command_encoder(&Default::default());
-                            }
-                            if let Some(draw) = draw {
-                                draw.record(&mut tail, true)?;
-                            } else if let Some(copy) = copy {
-                                let source = self
-                                    .private
-                                    .get(&copy.buffer)
-                                    .ok_or("missing native image source")?;
-                                copy.record(arena, &mut tail, Some(source))?;
-                            }
-                            next = pos + 1;
-                        }
-                    }
-                    if next < end {
-                        buffers.push(tail.finish());
-                        tail = d.create_command_encoder(&Default::default());
-                        self.arena
-                            .record(&passes[next..end], &mut tail, &mut record)?;
-                    }
-                    if last {
-                        stamp(&mut tail, 3);
-                        primary = queries.as_ref().map(|q| q.finish(&mut tail));
-                    }
-                    buffers.push(tail.finish());
-                    groups.push(Join {
-                        slots: indices.clone(),
-                        #[cfg(test)]
-                        separate: self.separate,
-                        buffers,
-                    });
+                    packets[0].prelude.insert(0, init.finish());
                 }
-                let (tx, rx) = if measure {
-                    let (tx, rx) = mpsc::sync_channel(1);
-                    (Some(tx), Some(rx))
-                } else {
-                    (None, None)
-                };
-                (
-                    self.slots.submit(
+                let mut last = None;
+                for (i, (r, packet)) in self.intervals.iter_mut().zip(packets).enumerate() {
+                    let tx = if measure {
+                        let (tx, rx) = mpsc::sync_channel(1);
+                        windows[i].1 = Some(rx);
+                        Some(Reporter::new(tx, layout.as_deref(), i))
+                    } else {
+                        None
+                    };
+                    let result = r.slots.submit(
                         &self.lane.queue,
-                        prelude,
-                        prefix,
-                        groups,
+                        packet.prelude,
+                        packet.first,
+                        packet.joins,
                         tx,
                         selected == QueuePolicy::GraphicsFirst,
-                    )?,
-                    rx,
-                    primary,
-                )
+                    );
+                    match result {
+                        Ok(idx) => last = Some(idx),
+                        Err(e) => {
+                            // A native device failure can occur after an earlier
+                            // interval was submitted. Retire its imports too.
+                            self.retire_frames();
+                            self.queries = None;
+                            return Err(e);
+                        }
+                    }
+                }
+                self.initialize.clear();
+                last.ok_or("missing compute intervals")?
             }
             #[cfg(not(all(
                 target_arch = "x86_64",
@@ -930,56 +1216,108 @@ impl OverlapArena {
                 return Err("unexpected native submission".into());
             }
         } else {
-            self.arena
-                .record(&passes[self.cut..], &mut first, &mut record)?;
-            stamp(&mut first, 3);
-            let primary = queries.map(|q| q.finish(&mut first));
-            (self.lane.queue.submit([first.finish()]), None, primary)
+            heap::Commands::submit_many(&self.lane.queue, packets.into_iter().map(|p| p.first))?
         };
-        if let Some(primary) = primary {
-            self.pending = Some(Pending {
-                policy: selected,
-                auto,
-                age: 0,
-                primary,
-                native,
-                times: None,
-            });
+        if let Some(primary) = resolved {
+            let receipt = QueueTiming::new(
+                Pending {
+                    policy: selected,
+                    commands: layout,
+                    primary,
+                    windows,
+                    times: None,
+                    ready: Vec::new(),
+                },
+                self.lane.queue.get_timestamp_period(),
+            );
+            inspect::frame::queue(&receipt);
+            self.submitted_timing = Some(receipt.clone());
+            if !auto || turn.is_some() {
+                self.pending = Some(Tracked {
+                    auto,
+                    age: 0,
+                    receipt,
+                });
+            }
         }
         event(|| {
-            serde_json::json!({"type":"queue_plan","policy":format!("{selected:?}"),"independent":split,
+            let sum = |f: fn(&schedule::Fork) -> u64| {
+                self.intervals
+                    .iter()
+                    .map(|r| f(&r.region))
+                    .fold(0u64, u64::saturating_add)
+            };
+            let passes = &self.arena.plan().passes;
+            let segments = self
+                .intervals
+                .iter()
+                .map(|interval| {
+                    let fork = &interval.region;
+                    let ids = |a, b| passes[a..b].iter().map(|p| p.index).collect::<Vec<_>>();
+                    let joins = if split {
+                        fork.joins
+                            .iter()
+                            .map(|(pos, _)| passes[*pos].index)
+                            .collect::<Vec<_>>()
+                    } else {
+                        Vec::new()
+                    };
+                    serde_json::json!({
+                        "prelude":ids(interval.range.start,fork.start),
+                        "producers":ids(fork.start,fork.end),
+                        "graphics":ids(fork.end,interval.cut),
+                        "joins":joins,
+                        "tail":ids(interval.cut,interval.range.end)
+                    })
+                })
+                .collect::<Vec<_>>();
+            let returns = sum(|r| r.return_bytes);
+            let bypass = if direct { sum(|r| r.direct_bytes) } else { 0 };
+            serde_json::json!({"type":"queue_plan","timing_id":self.submitted_timing.as_ref().map(QueueTiming::id),"policy":format!("{selected:?}"),"independent":split,
+            "vulkan_families":self.lane.vulkan_families(),"segments":segments,
             "compute_candidates":self.compute_candidates().collect::<Vec<_>>(),"primary":self.primary_kernels().collect::<Vec<_>>(),
-            "staging_bytes":self.private_bytes,"uses_direct":direct,
-            "compute_submissions":if split{self.region.joins.len()}else{0},
+            "staging_bytes":self.private_bytes,"uses_direct":direct,"skipped_setup":self.skipped_setup,
+            "compute_submissions":if split{sum(|r|r.joins.len() as u64)}else{0},
             "workload":self.trial.key().map(|v|format!("{v:016x}")),
             "restored":self.trial.restored(),"settled":self.settled(),
             "medians_ns":self.medians_ns(),"preferred":format!("{:?}",self.preferred()),
-            "logical_staging_bytes":self.region.logical_bytes,
-            "private_slots":self.region.slots.iter().map(|(id,slot)|[id.0,*slot]).collect::<Vec<_>>(),
-            "input_bytes":if split{self.region.upload_bytes}else{0},
-            "return_bytes":if !split{0}else if direct{self.region.return_bytes-self.region.direct_bytes}else{self.region.return_bytes},
-            "direct_bytes":if direct{self.region.direct_bytes}else{0},
-            "internal_reads":if split{self.region.internal_reads}else{0},
+            "logical_staging_bytes":sum(|r|r.logical_bytes),
+            "private_views":self.intervals.iter().enumerate().flat_map(|(i,r)|r.region.slices.iter().map(move |(id,s)|serde_json::json!({"interval":i,"resource":id.0,"start":s.span.start,"end":s.span.end,"bytes":s.kind.bytes()}))).collect::<Vec<_>>(),
+            "private_slots":self.intervals.iter().flat_map(|r|r.region.slots.iter().map(|(id,slot)|[id.0,r.mapping[*slot]])).collect::<Vec<_>>(),
+            "input_bytes":if split{sum(|r|r.upload_bytes)}else{0},
+            "return_bytes":if split{returns-bypass}else{0},
+            "published":if split{self.intervals.iter().flat_map(|r|r.region.publish.values().flatten().map(|id|id.0)).collect::<Vec<_>>()}else{Vec::new()},
+            "direct_bytes":bypass,
+            "direct_results":if direct{self.intervals.iter().flat_map(|r|r.region.direct.keys().map(|id|id.0)).collect::<Vec<_>>()}else{Vec::new()},
+            "internal_reads":if split{sum(|r|r.internal_reads as u64)}else{0},
+            "image_edges":if split{self.intervals.iter().flat_map(|r|r.image_edges()).collect::<Vec<_>>()}else{Vec::new()},
+            "native_images":if split{self.intervals.iter().map(|r|r.region.kinds.iter().filter(|k|!matches!(k,Kind::Buffer{..})).count()).sum::<usize>()}else{0},
             "texture_reads":transfers.values().filter(|transfer|!transfer.to_image).count(),
             "texture_writes":transfers.values().filter(|transfer|transfer.to_image).count(),
-            "direct_uploads":if split{self.region.image_sources.len()}else{0},
+            "indirect_checks":if split{sum(|r|r.indirect.len() as u64)}else{0},
+            "direct_uploads":if split{sum(|r|(r.image_sources.len()+r.uploads.len()) as u64)}else{0},
+            "staged_direct_bytes":if split{sum(|r|r.staged_bytes)}else{0},
+            "forks":self.forks().collect::<Vec<_>>(),
             "fork":self.fork_after(),"joins":self.join_points().collect::<Vec<_>>()})
         });
         if let Some(boundary) = boundary {
-            if split {
-                boundary.finish(&self.arena, self.arena.plan());
-                observe("queue submission", self.arena.plan());
-            } else {
-                let mut primary = self.arena.plan().clone();
-                for p in &mut primary.passes {
+            let mut submitted = self.arena.plan().clone();
+            submitted.timing_id = self.submitted_timing.as_ref().map(QueueTiming::id);
+            if !split {
+                for p in &mut submitted.passes {
                     p.on_compute = false;
                     p.waits.clear();
                 }
-                boundary.finish(&self.arena, &primary);
-                observe("queue submission", &primary);
             }
+            boundary.finish(&self.arena, &submitted);
+            inspect::observe_submission(submitted);
         }
+        if self.timeline.is_some() || !self.heap_report.buffers.is_empty() {
+            self.heap_report.emit(&self.lane.device);
+        }
+        self.readback = self.io.finish(&self.lane.device, &index, output);
         self.retire_frames();
+        self.ranges = ranges;
         self.used = split;
         self.direct = direct;
         Ok(index)

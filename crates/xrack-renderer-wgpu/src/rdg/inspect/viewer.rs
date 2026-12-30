@@ -24,6 +24,7 @@ table{border-spacing:0;width:100%;text-align:left;min-width:620px;font-size:13px
 .track{display:block;position:relative;width:100%;height:13px;border-radius:3px;background:repeating-linear-gradient(90deg,#ffffff0c,#ffffff0c 1px,transparent 1px,transparent 10%),#0e1621}.track i{position:absolute;top:0;height:100%;border-radius:3px;min-width:2px;background:var(--green)}
 .good{color:var(--green)}.warn{color:var(--orange)}.bad{color:var(--red)}pre{font:12px/1.6 ui-monospace,Consolas,monospace;white-space:pre-wrap;word-break:break-word;max-height:360px;overflow:auto;padding:12px;margin:8px 0;background:#101823}summary{cursor:pointer}#focus{border-left:3px solid var(--blue);margin:12px 0;padding:10px 14px;background:#162334}.chip{font:12px ui-monospace,Consolas,monospace;background:#23334a;padding:4px 7px;border-radius:5px;color:var(--blue)}
 [hidden]{display:none!important}#map{max-height:338px;overflow:auto;background:#101922}#path{margin:10px 0}#path button{border-color:#365e57;color:var(--green)}.field{position:relative;min-width:100%}.field svg{position:absolute;inset:0;pointer-events:none}.field .wave{position:absolute;top:1px;transform:translateX(-50%);font:11px ui-monospace,monospace}.field button{position:absolute;transform:translate(-50%,-50%);width:37px;height:31px;padding:0;font-size:12px;color:#d7e3f5;border-radius:7px;border-color:#446787;background:#1e344b}.field button.compute{border-color:#9070b4;background:#322743}.field button.copy{border-color:#687685;background:#28313d}.field button.route{border-color:var(--green)}.field button.chosen{background:var(--orange);border-color:var(--orange);color:#111b26;opacity:1!important;font-weight:700}.field button:hover{border-color:#fff}.pass:focus-visible{outline:2px solid var(--orange)}nav input[type=search]{width:244px}#graph,#memory,#timeline,#changes{max-height:510px}th{top:-14px;position:sticky;background:var(--card);z-index:1}#focus{max-height:360px;overflow:auto}#focus h3{margin-top:0}.legend{display:flex;gap:14px;flex-wrap:wrap}.legend b{font-weight:500;color:var(--green)}#cards{margin-bottom:15px}#regionInfo{font-size:13px}.one nav{justify-content:space-between}.one #prev,.one #next,.one #scrub,.one #base-label,.one #slow,.one #plot,.one #comparison{display:none}
+.words{max-height:315px;overflow:auto}.words td{font-family:ui-monospace,Consolas,monospace}.words th{top:0}.pixels{display:flex;gap:24px;align-items:flex-start;flex-wrap:wrap}.surface{position:relative;max-width:100%;flex:1 1 360px;min-width:0;overflow:hidden;background:#101823}.surface canvas{display:block;width:100%;max-height:384px;image-rendering:pixelated;cursor:crosshair}.surface canvas:focus-visible{outline:3px solid var(--orange);outline-offset:-3px}.cursor{position:absolute;border-radius:50%;transform:translate(-50%,-50%);width:13px;height:13px;pointer-events:none;border:2px solid #fff;box-shadow:0 0 0 1px #000,inset 0 0 0 1px #000}.sample{display:grid;gap:8px;flex:1 1 200px;max-width:360px;min-width:0}.sample pre{font-size:13px;line-height:1.5}.sample input{width:100%;padding:0}.sample output{color:var(--green)}#previews p{margin:8px 0 14px}#lanes>div{overflow:auto}
 @media(max-width:750px){main{padding:15px}nav{position:static}section{padding:6px}table{font-size:12px}#cards{grid-template-columns:1fr 1fr}article{padding:10px}article strong{font-size:17px}}
 </style></head><body><main id="page">
 <header><h1><span>XRack</span> · Render Graph Insights</h1><small id="summary"></small></header>
@@ -34,6 +35,7 @@ table{border-spacing:0;width:100%;text-align:left;min-width:620px;font-size:13px
 <div id="timed"><h2>GPU timeline</h2><small>All times are in microseconds. Overlapping intervals count once. Gaps may include synchronization, timestamp overhead or uninstrumented work.</small>
 <section id="timeline"></section></div>
 <div id="comparison"><h2>Frame comparison</h2><small>Passes match by domain, name and occurrence. Missing timings are shown as dashes.</small><section id="changes"></section></div>
+<div id="previews" hidden></div>
 <div id="lanes"></div>
 <h2>Resource dependencies</h2><div class="row"><select id="region" aria-label="Select a graph"></select><span id="regionInfo" class="muted"></span></div>
 <small>Graphs can share commands, so their memory totals overlap. The frame attachments graph includes observed attachments and registered reads and writes.</small>
@@ -55,9 +57,10 @@ const bar=(cell,a,b,n,c="var(--green)")=>{const tr=el(cell,"span",null,"track"),
 function details(parent,name,value){const box=el(parent,"details");el(box,"summary",name);el(box,"pre",JSON.stringify(value,null,2))}
 const counter=$("counter"),scrub=$("scrub"),baseline=$("base"),pick=$("region");
 $("page").classList.toggle("one",frames.length===1);
+const queueCount=frames.reduce((n,f)=>n+f.events.filter(v=>v.type==="queues").length,0);
 const valid=frames.filter(f=>f.gpu?.elapsed_ns>0).map(f=>f.gpu.elapsed_ns).sort((a,b)=>a-b);
 const quantile=q=>valid[Math.max(0,Math.ceil(valid.length*q)-1)];
-$("summary").textContent=(frames.length===1?"Single frame":frames.length+" frames")+(valid.length?" · "+valid.length+" timed · P50 "+us(quantile(.5))+" µs · P95 "+us(quantile(.95))+" µs":" · GPU timings unavailable");
+$("summary").textContent=(frames.length===1?"Single frame":frames.length+" frames")+(valid.length?" · "+valid.length+" timed · P50 "+us(quantile(.5))+" µs · P95 "+us(quantile(.95))+" µs":queueCount?" · "+queueCount+(queueCount===1?" queue sample":" queue samples"):" · GPU timings unavailable");
 scrub.max=Math.max(0,frames.length-1);scrub.value=scrub.max;
 el(baseline,"option","Previous frame").value="-1";
 const maximum=quantile(1);
@@ -75,16 +78,32 @@ function compare(f,b,match){
  const row=table("changes",["Domain","Pass","Baseline µs","Current µs","Change µs"]);
  changes.filter(v=>match(v.t.name)).forEach(v=>{const cells=row([v.t.domain,v.t.name+" #"+v.t.i,us(v.a),us(v.c),v.d==null?(v.a==null?"Added":"Removed"):(v.d>0?"+":"")+us(v.d)]);cells[4].className=v.d==null?"muted":v.d>0?"warn":v.d<0?"good":""})
 }
+function defaultGraph(f){
+ const hasView=f.graphs.findIndex(g=>g.scope==="planned submission"&&g.plan.tasks.some(p=>/^view( [0-9]+)?\//.test(p.label)));
+ if(hasView>=0)return hasView;
+ for(const scope of ["queue submission","native heap",f.events.find(v=>v.type==="display_plan")?.name,"frame attachments","planned submission"]){
+    const i=f.graphs.findIndex(g=>g.scope===scope);if(i>=0)return i
+ }
+ return 0
+}
+function graphNames(graphs){
+ const totals=new Map(),n=new Map();
+ for(const g of graphs)totals.set(g.scope,(totals.get(g.scope)||0)+1);
+ return graphs.map(g=>{
+    const i=(n.get(g.scope)||0)+1;n.set(g.scope,i);
+    return totals.get(g.scope)>1?g.scope+" · "+i+"/"+totals.get(g.scope):g.scope
+ })
+}
 let focusKey="",focusId;
 function dependencyMap(p,choose,match){
  const host=$("map"),title=$("path"),hot=p.metrics.path;
  host.replaceChildren();title.replaceChildren();
  if(!p.tasks.length)return ()=>{};
  const route=new Map(hot.tasks.map((k,i)=>[k,i]));
- const label=hot.work_ns==null?"Longest chain · "+route.size+" passes":"Heaviest chain · "+us(hot.work_ns)+" µs";
+ const label=hot.work_ns==null?"Longest chain · "+route.size+" passes":(hot.groups.length?"Heaviest group chain · ":"Heaviest chain · ")+us(hot.work_ns)+" µs";
  const jump=el(title,"button",label);
  jump.onclick=()=>choose(hot.tasks.at(-1),true);
- el(title,"small",hot.work_ns==null?"Ranked by pass count. A complete matching timeline is unavailable.":"Sum of pass durations on the highlighted dependency chain. Overlapping work can count twice.");
+ el(title,"small",hot.work_ns==null?"Ranked by pass count. A complete matching timeline is unavailable.":hot.groups.length?"GPU groups "+hot.groups.join(" → ")+". A merged duration counts once. This sum can include overlapping work.":"Sum of pass durations on the highlighted dependency chain. Overlapping work can count twice.");
  if(p.tasks.length>512||p.tasks.reduce((s,a)=>s+a.dependencies.length,0)>4096){
    el(host,"small","Use the searchable task table for this large graph.");return ()=>{}
  }
@@ -111,7 +130,7 @@ function dependencyMap(p,choose,match){
     pt.x=(pt.level+.5)*space;pt.y=33+54*(pt.order+.5);
     const btn=el(field,"button",t.id,"pass "+t.pipe.toLowerCase()+(route.has(t.id)?" route":""));
     btn.style.left=pt.x+"px";btn.style.top=pt.y+"px";btn.title=t.id+" · "+t.pipe+" on "+t.queue+" · "+t.label;
-    if(hot.work_ns!=null)btn.title+=" · "+us(t.gpu_ns)+" µs";
+    if(t.gpu_ns!=null)btn.title+=" · "+us(t.gpu_ns)+" µs";
     btn.setAttribute("aria-label",btn.title);
     if(!match(t))btn.style.opacity=".38";
     btn.onclick=()=>choose(t.id,true);nodes.set(t.id,btn);
@@ -151,6 +170,12 @@ function graph(f,match){
  for(const id of ["graph","memory","slots","focus","regionInfo","map","path"])$(id).replaceChildren();
  if(!p){$("regionInfo").textContent="No graph recorded for this frame";return}
  const n=p.tasks.length,stats=p.metrics;
+ const observed=new Map(),timing=f.events.find(v=>v.type==="queues"&&v.timing_id===p.timing_id);
+ if(timing)timing.commands.forEach((group,i)=>group.passes.forEach(id=>observed.set(id,[group,i+1])));
+ const gpuTime=(t)=>{
+    const measured=observed.get(t.id);if(!measured)return us(t.gpu_ns);
+    const [v,i]=measured;return v.passes.length>1?"Group "+i:commandTime(v)
+ };
  const phase={planned:"Before recording",observed:"Reconstructed from capture",submitted:"Submitted",region:"Region"}[g.phase];
  const groups=stats.recording_groups==null?"":" · "+stats.recording_groups+" possible recording groups";
  $("regionInfo").textContent=phase+" · "+n+" passes"+groups+" · "+p.culled.length+" culled · "+stats.transitions+" transitions · "+stats.waits+" waits · "+stats.aliases+" alias changes";
@@ -160,8 +185,12 @@ function graph(f,match){
  const link=(element,id)=>{const b=el(element,"button",id+" · "+(names.get(id)||""));b.onclick=()=>inspect(id,true)};
  function inspect(id,scroll){
     const item=p.tasks.find(t=>t.id===id);if(!item)return;
-    mark(id,scroll);focusId=id;focusKey=g.scope;
+    mark(id,scroll);focusId=id;focusKey=pick.selectedOptions[0]?.textContent;
     const panel=$("focus");panel.replaceChildren();el(panel,"h3",id+" · "+item.label+(item.gpu_ns==null?"":" · "+us(item.gpu_ns)+" µs"));
+    if(observed.has(id)){
+       const [v,number]=observed.get(id);
+       el(panel,"small","GPU group "+number+" · "+v.queue+" queue · "+commandTime(v)+" µs"+(v.passes.length>1?" shared by passes "+v.passes.join(", "):""))
+    }
     for(const [title,ids] of [["Dependencies",item.dependencies],["Consumers",p.tasks.filter(t=>t.dependencies.includes(id)).map(t=>t.id)],["Waits",item.waits]]){
         const row=el(panel,"div",null,"row");el(row,"span",title,"muted");ids.forEach(v=>link(row,v));if(!ids.length)el(row,"span","—")
     }
@@ -171,7 +200,7 @@ function graph(f,match){
  }
  const pass=table("graph",["Pass","Pipeline","Queue","Wave","GPU µs","Dependencies","Waits","Uses","Transitions"]);
  p.tasks.filter(visible).forEach(t=>{
-    const cells=pass(["",t.pipe,t.queue,t.wave,us(t.gpu_ns),t.dependencies.join(", "),t.waits.join(", "),t.uses.length,t.transitions.length]);link(cells[0],t.id)
+    const cells=pass(["",t.pipe,t.queue,t.wave,gpuTime(t),t.dependencies.join(", "),t.waits.join(", "),t.uses.length,t.transitions.length]);link(cells[0],t.id)
  });
  if(p.culled.length)details($("graph"),"Culled "+p.culled.length+" passes",p.culled);
  const mem=table("memory",["Resource","Slot","Payload","Lifetime"]);
@@ -182,24 +211,145 @@ function graph(f,match){
  el($("slots"),"span","Allocated "+bytes(p.allocated_bytes)+" · Logical "+bytes(p.logical_bytes)+" · Peak live "+bytes(stats.peak_live_bytes)+" · Baseline "+bytes(p.baseline_bytes),"chip");
  if(stats.slots.length){const row=table("slots",["Slot","Bytes","Resources in execution order"],true);
  stats.slots.forEach(v=>row([v.id,bytes(v.bytes),v.resources.map(i=>resources.get(i)?.label).join(" → ")]))}
- const current=p.tasks.find(t=>g.scope===focusKey&&t.id===focusId&&visible(t))||p.tasks.find(visible);
+ const current=p.tasks.find(t=>pick.selectedOptions[0]?.textContent===focusKey&&t.id===focusId&&visible(t))||p.tasks.find(visible);
  if(current)inspect(current.id,false);else el($("focus"),"small","No matching pass in this graph.");
 }
-function events(f){
+// Texture previews are sampled bytes. Color controls never change the raw readout.
+function texelReader(format,view){
+ const u32=p=>view.getUint32(p,true);
+ const fp=(v,m)=>{const e=v>>>m,f=v&((1<<m)-1);return e===31?(f?NaN:Infinity):((e?1:0)+f/(1<<m))*2**((e||1)-15)};
+ if(format==="Rg11b10Ufloat")return p=>{const w=u32(p);return [fp(w&2047,6),fp(w>>>11&2047,6),fp(w>>>22,5)]};
+ if(format==="Rgb9e5Ufloat")return p=>{const w=u32(p);return [0,9,18].map(b=>(w>>>b&511)*2**((w>>>27)-24))};
+ if(format==="Rgb10a2Unorm"||format==="Rgb10a2Uint")return p=>{const w=u32(p);return [0,10,20,30].map(b=>{const max=b===30?3:1023;return (w>>>b&max)/(format.endsWith("Uint")?1:max)})};
+ const parts=/^(R|Rg|Rgba|Bgra|Depth)(8|16|32)(Unorm|Snorm|Uint|Sint|Float)(?:Srgb)?$/.exec(format);
+ if(!parts)return null;
+ const [,order,bits,type]=parts,n=order==="Depth"?1:order.length;
+ const scalar=p=>{
+    if(type==="Float"){
+       if(bits==="32")return view.getFloat32(p,true);
+       const v=view.getUint16(p,true);return (v&32768?-1:1)*fp(v&32767,10)
+    }
+    const v=view[(type.startsWith("S")?"getInt":"getUint")+bits](p,true);
+    return type==="Unorm"?v/(2**bits-1):type==="Snorm"?Math.max(-1,v/(2**(bits-1)-1)):v
+ };
+ return p=>Array.from({length:n},(_,i)=>scalar(p+(order==="Bgra"?[2,1,0,3][i]:i)*bits/8));
+}
+function previewBuffer(node,v,view){
+ el(node,"p",bytes(view.byteLength)+" shown of "+bytes(v.bytes)+" · Little-endian words","muted");
+ const list=el(node,"div",null,"words"),row=table(list,["Byte offset","Memory order","u32","i32","f32"]);
+ for(let i=0;i<view.byteLength;i+=4){
+    const complete=i+4<=view.byteLength;
+    row([v.offset+i,v.hex.slice(i*2,i*2+8).match(/../g).join(" "),complete?view.getUint32(i,true):"—",complete?view.getInt32(i,true):"—",complete?view.getFloat32(i,true).toPrecision(7):"—"])
+ }
+}
+function previewTexture(node,v,view){
+ const read=texelReader(v.format,view),w=Math.ceil(v.width/v.step),h=Math.ceil(v.height/v.step);
+ el(node,"p",v.format+" · "+v.width+" × "+v.height+" · Mip "+v.mip+" · Layer "+v.layer+(v.step>1?" · Step "+v.step+" pixels":" · Full resolution"),"muted");
+ if(!read||w*h*v.texel!==view.byteLength||w>256||h>256){el(node,"small","No decoder available. Showing up to 256 bytes in memory order.");el(node,"pre",v.hex.slice(0,512));return}
+ const content=el(node,"div",null,"pixels"),frame=el(content,"div",null,"surface"),canvas=el(frame,"canvas"),cursor=el(frame,"span",null,"cursor");
+ frame.style.maxWidth="min(100%, "+Math.round(384*w/h)+"px)";canvas.width=w;canvas.height=h;canvas.tabIndex=0;canvas.setAttribute("aria-label","Pixel values. Use arrow keys to inspect neighboring samples.");
+ const ctx=canvas.getContext("2d"),image=ctx.createImageData(w,h),controls=el(content,"div",null,"sample");
+ const channel=el(controls,"select");channel.setAttribute("aria-label","View channel");
+ el(channel,"option","Composite").value=-1;
+ read(0).forEach((_,i)=>el(channel,"option","RGBA"[i]+" channel").value=i);
+ const label=el(controls,"label","Exposure "),ev=el(label,"output","0 EV"),gain=el(controls,"input");gain.type="range";gain.min=-32;gain.max=12;gain.step=1;gain.value=0;gain.setAttribute("aria-label","Exposure in stops");
+ const reset=el(controls,"button","Reset view"),info=el(controls,"pre");
+ el(controls,"small","Move the pointer or use the arrow keys. Readouts use the original data. Magenta marks non-finite values.");
+ function paint(){
+   ev.textContent=gain.value+" EV";
+   for(let i=0;i<w*h;i++){
+     const a=read(i*v.texel);
+     const c=+channel.value,color=c>=0?[a[c],a[c],a[c]]:a.length===1?[a[0],a[0],a[0]]:[a[0],a[1],a[2]??0];
+     const ok=color.every(Number.isFinite);
+     for(let k=0;k<3;k++)image.data[4*i+k]=ok?255*color[k]*2**(+gain.value):(k===1?0:255);
+     image.data[4*i+3]=255
+   }
+   ctx.putImageData(image,0,0)
+ }
+ let x=w>>1,y=h>>1;
+ function point(a,b){
+   x=Math.max(0,Math.min(w-1,Math.floor(a)));y=Math.max(0,Math.min(h-1,Math.floor(b)));
+   cursor.style.left=100*(x+.5)/w+"%";cursor.style.top=100*(y+.5)/h+"%";
+   const index=(y*w+x)*v.texel,lines=read(index).map((n,i)=>"RGBA"[i]+"   "+(Number.isFinite(n)?+n.toPrecision(8):String(n)));
+   info.textContent="("+x*v.step+", "+y*v.step+")\n"+lines.join("\n")+"\n"+v.hex.slice(2*index,2*(index+v.texel)).match(/../g).join(" ");
+   canvas.setAttribute("aria-description",info.textContent);
+ }
+ const hover=e=>{const r=canvas.getBoundingClientRect();point((e.clientX-r.left)*w/r.width,(e.clientY-r.top)*h/r.height)};
+ canvas.onpointermove=hover;canvas.onpointerdown=hover;
+ canvas.onkeydown=e=>{const dir={ArrowLeft:[-1,0],ArrowUp:[0,-1],ArrowRight:[1,0],ArrowDown:[0,1]}[e.key];if(dir){e.preventDefault();e.stopPropagation();point(x+dir[0],y+dir[1])}};
+ channel.onchange=paint;gain.oninput=paint;reset.onclick=()=>{gain.value=0;channel.value=-1;paint();point(w>>1,h>>1)};paint();point(x,y)
+}
+let currentPreview;
+function previews(f){
+ const panel=$("previews"),items=f.previews;
+ panel.replaceChildren();panel.hidden=!items?.length;if(panel.hidden)return;
+ el(panel,"h2","Resource versions");
+ const section=el(panel,"section"),picker=el(section,"select");picker.setAttribute("aria-label","Resource and producing pass");
+ const body=el(section,"div");
+ items.forEach((v,i)=>el(picker,"option",v.label+" · after "+v.after+" "+v.pass).value=i);
+ picker.selectedIndex=Math.max(0,items.findIndex(v=>v.download===currentPreview));
+ picker.onchange=()=>{
+    const v=items[+picker.value];currentPreview=v.download;body.replaceChildren();
+    const view=new DataView(Uint8Array.from(v.hex.match(/../g)||[],s=>parseInt(s,16)).buffer);
+    if(v.kind==="buffer")previewBuffer(body,v,view);else previewTexture(body,v,view)
+ };picker.onchange()
+}
+function commandTime(v){return v.end_ns===v.start_ns?"< tick":us(v.end_ns-v.start_ns)}
+function commandGroups(section,f,timing,match){
+ if(timing.command_error)el(section,"p","Command timing unavailable · "+timing.command_error,"warn");
+ if(!timing.commands.length)return;
+ const index=f.graphs.findIndex(g=>g.plan.timing_id===timing.timing_id);
+ if(index<0){el(section,"p","Unmatched submission · "+timing.timing_id,"warn");return}
+ const row=table(section,["GPU group","Queue","Logical passes","Start µs","Group µs","Timeline"],true);
+ const groups=section.lastElementChild;groups.classList.add("commands");
+ for(const [i,group] of timing.commands.entries()){
+    if(!group.labels.some(match)&&!match(group.queue)&&!match(group.pipe))continue;
+    const cells=row([i+1,group.queue,"",us(group.start_ns),commandTime(group),""]);
+    const links=el(cells[2],"div",null,"row");
+    for(const [j,id] of group.passes.entries()){
+       const b=el(links,"button",id+" · "+group.labels[j]);
+       b.onclick=()=>{
+         pick.selectedIndex=index;focusId=id;focusKey=pick.selectedOptions[0].textContent;
+         $("search").value="";show();$("focus").scrollIntoView({block:"center"})
+       };
+    }
+    if(group.end_ns>group.start_ns)bar(cells[5],group.start_ns,group.end_ns,timing.gpu_ns,group.queue==="Compute"?"var(--blue)":"var(--green)")
+ }
+ el(section,"small","One duration per physical group. Merged passes share a timestamp pair. Uninstrumented callbacks are omitted.")
+}
+function events(f,match){
  const lanes=$("lanes"),panel=$("events");lanes.replaceChildren();panel.replaceChildren();
  if(!f.events.length)el(panel,"small","No execution events");
  for(const v of f.events){
     if(v.type==="queues"){
-       el(lanes,"h2","Queue timing · "+(v.independent?"Asynchronous":"Serial"));const s=el(lanes,"section");
-       el(s,"small","Span "+us(v.gpu_ns)+" µs · Overlap "+us(v.overlap_ns)+" µs. Overlap can include stalls.");
-       const row=table(s,["Queue or phase","Time µs","Timeline"],true);
-       for(const [name,span,duration] of [["Compute",v.compute_range,v.compute_ns],["Graphics prefix",v.graphics_range,v.graphics_ns],["Join",v.join_range,null]]){
-          if(span)bar(row([name,us(duration??span[1]-span[0]),""])[2],span[0],span[1],v.gpu_ns,name==="Compute"?"var(--blue)":name==="Join"?"var(--orange)":"var(--green)")
+       el(lanes,"h2","Queue timing · "+v.policy+" · #"+v.timing_id);const s=el(lanes,"section");
+       const plan=f.events.find(p=>p.type==="queue_plan"&&p.timing_id===v.timing_id);
+       if(plan){
+          const row=table(s,["Interval","Prelude","Producers","Graphics","Join at","Tail"],true);
+          for(const [i,phase] of plan.segments.entries())row([i+1,...["prelude","producers","graphics","joins","tail"].map(k=>phase[k].join(", ")||"—")]);
        }
+       el(s,"small","Span "+us(v.gpu_ns)+" µs · Overlap "+us(v.overlap_ns)+" µs. Overlap can include stalls.");
+       const row=table(s,["Interval","Queue or phase","Time µs","Timeline"],true);
+       for(const [i,window] of v.intervals.entries()){
+          for(const [name,span,color] of [["Compute",window.compute,"--blue"],["Graphics prefix",window.graphics,"--green"],["Join window",window.join,"--orange"]]){
+             if(span[1]>span[0])bar(row([i+1,name,us(span[1]-span[0]),""])[3],span[0],span[1],v.gpu_ns,"var("+color+")")
+          }
+       }
+       commandGroups(s,f,v,match)
     }
     let title=v.type;
     if(v.type==="heap"){
        title=v.backend+" · Native heap "+bytes(v.before)+" → "+bytes(v.after)+" · "+v.switches.filter(x=>x.split).length+" split barriers";
+       if(v.buffers.length){
+          const buffers=el(lanes,"section");
+          el(buffers,"h3","Buffer packing · "+bytes(v.buffer_before)+" → "+bytes(v.buffer_after));
+          const row=table(buffers,["Backing","Slot","Lifetime","Alignment","Offset","Size","Memory range"],true);
+          const cap=new Map();for(const b of v.buffers)cap.set(b.backing,Math.max(cap.get(b.backing)||0,b.offset+b.bytes));
+          for(const b of v.buffers){
+             const c=row([b.backing,b.slot,b.first+" – "+b.last,bytes(b.alignment),bytes(b.offset),bytes(b.bytes),""]);
+             bar(c[6],b.offset,b.offset+b.bytes,cap.get(b.backing),b.offset?"var(--blue)":"var(--green)")
+          }
+       }
        if(v.slots.length){
           el(lanes,"h2",title);
           const group=new Map();
@@ -215,12 +365,42 @@ function events(f){
        }
     }
     if(v.type==="queue_plan"){
-       title=v.policy+" · "+v.compute_candidates.length+" compute candidates · "+bytes(v.staging_bytes)+" private";
+       title=v.policy+(v.timing_id?" · #"+v.timing_id:"")+" · "+v.compute_candidates.length+" compute candidates · "+bytes(v.staging_bytes)+" private"+(v.skipped_setup?" · Stable primary schedule":"");
        const panel=el(lanes,"div");el(panel,"h2",title);
+       if(v.independent&&v.private_views.length){
+          const view=table(panel,["Interval","Resource","Start","End (exclusive)","Private payload"],true);
+          for(const s of v.private_views)view([s.interval+1,s.resource,s.start,s.end,bytes(s.bytes)]);
+       }
+       if(v.independent&&v.indirect_checks)el(panel,"p",v.indirect_checks+" validated indirect argument blocks");
+       if(v.independent&&v.published.length)el(panel,"p","Published resource IDs · "+v.published.join(", "));
+       if(v.image_edges.length){
+          const edge=table(panel,["Private image","Producer","Next use","Transition"],true);
+          for(const [id,src,dst,needed,split] of v.image_edges)edge([id,src,dst,split?"Split":needed?"Immediate":"Read layout retained"]);
+       }
+       if(v.vulkan_families)el(panel,"small","Vulkan families · graphics "+v.vulkan_families[0]+" / compute "+v.vulkan_families[1]);
+       if(v.independent)el(panel,"p","Fork after · "+v.forks.map(id=>id??"start").join(", ")+" · Private slot reuse "+bytes(v.logical_staging_bytes-v.staging_bytes));
        const row=table(panel,["Primary → compute","Compute → primary","Read directly","Internal reads","Join points"],true);
        row([bytes(v.input_bytes),bytes(v.return_bytes),bytes(v.direct_bytes),v.internal_reads,v.independent?v.joins.map(item=>item[0]+" ("+item[1]+")").join(", ")||"—":"—"]);
     }
-    if(v.type==="recording")title="Parallel recording · "+v.ranges.length+" ranges";
+    if(v.type==="queue_search")title="Graph schedule · "+(v.cached?"Reused":"Compiled")+" · "+us(v.elapsed_ns)+" µs CPU · "+v.chosen.length+" of "+v.candidates.length+" selected · "+bytes(v.serial_bytes)+" → "+bytes(v.selected_bytes);
+    if(v.type==="rejected_clock")title="Timing rejected · #"+v.timing_id+" · "+v.reason;
+    if(v.type==="queue_fallback")title="Primary queue fallback · "+v.reason;
+    if(v.type==="recording"||v.type==="preparation"){
+       title="CPU · "+v.mode+" · "+v.threads+(v.threads===1?" thread":" threads")+" · "+us(v.elapsed_ns)+" µs";
+       const group=el(lanes,"section");el(group,"h3",title);
+       el(group,"small","Times are relative to this group. Thread numbers are local. Command ranges exclude their end.");
+       const row=table(group,["Job","Thread","Range","Start µs","Time µs","CPU timeline"],true);
+       for(const [i,span] of v.spans.entries()){
+          const [a,b]=v.ranges[i];
+          bar(row([span.name??i+1,span.worker+1,a+" – "+b,us(span.start_ns),us(span.end_ns-span.start_ns),""])[5],
+            span.start_ns,span.end_ns,v.elapsed_ns,span.worker%2?"var(--blue)":"var(--green)")
+       }
+    }
+    if(v.type==="shader_ir")title="Compute IR · "+(v.ready?v.hit?"Cache hit":"Validated":"Invalid")+" · "+bytes(v.bytes)+" source";
+    if(v.type==="native_sampler")title="Sampler state · "+(v.ready?v.hit?"Cache hit":"Built":"Unavailable")+" · "+v.bindings+" bindings";
+    if(v.type==="native_pipeline")title="Compute pipeline · "+(v.ready?v.hit?"Cache hit":"Built":"Unavailable")+" · "+v.bindings+" bindings";
+    if(v.type==="inspection")title="Resource probes · "+v.copies+" copies · "+v.fills+" fills"+(v.isolated?" · Aliasing disabled":"");
+    if(v.type==="transfer_batch")title="Transfers · "+v.uploads+" uploads ("+bytes(v.upload_bytes)+") · "+v.downloads+" downloads ("+bytes(v.download_bytes)+")";
     if(v.type==="batch")title="Pass batching · "+v.logical+" → "+v.physical;
     if(v.type==="decision")title=v.family+" · "+v.outcome;
     if(v.type==="fusion")title=v.name+" · "+v.before+" → "+v.after+(v.row_bytes?" · "+bytes(v.row_bytes)+" intermediate rows removed":"");
@@ -228,6 +408,8 @@ function events(f){
     if(v.type==="forward_plan")title="Forward · "+(v.cached?"Reused":"Compiled")+(v.geometry_first?" · geometry first":"")+(v.ao_first?" · early AO":"");
     if(v.type==="shadow_bindings")title="Shadow atlas · "+v.layers+" layers · "+v.writes+" updated ranges · "+bytes(v.packed_bytes)+" packed";
     if(v.type==="highlight_plans")title="Bloom and flare · "+v.variants+" prepared layouts";
+    if(v.type==="display_handoff")title="Display · "+(v.deferred?"Deferred to window worker":v.tracked?"Recorded in viewport":"Opaque boundary")+(v.timing?" · Timed scope":"");
+    if(v.type==="submission_error")title="Submission validation · "+v.reason;
     if(v.type==="display_plan")title=v.name+" · "+(v.cached?"Reused":"Compiled")+" · "+bytes(v.bytes)+" planned reuse";
     if(v.type==="handoff")title=v.name+" · "+bytes(v.bytes)+" reused";
     if(v.type==="coverage_recording")title=(v.parallel?"Parallel":"Serial")+" atlas recording · "+us(v.total_cpu_ns)+" µs CPU";
@@ -248,25 +430,25 @@ function show(){
  $("features").hidden=!f.samples.length;
  const cards=$("cards");cards.replaceChildren();
  if(!f.gpu){
-    const main=f.graphs.find(g=>g.scope==="native heap")||f.graphs.find(g=>g.scope==="frame attachments")||f.graphs[0];
+    const main=f.graphs[defaultGraph(f)];
     const ps=f.events.find(v=>v.type==="pso"),heap=f.events.find(v=>v.type==="heap");
-    if(main)for(const [name,value] of [["Graphs",f.graphs.length],["Passes · "+main.scope,main.plan.tasks.length],["Resources",main.plan.resources.length],["Pipeline creations",ps?.creations??"—"],[heap?"Heap saved":"Transitions",heap?bytes(heap.before-heap.after):main.plan.metrics.transitions]]){
+    if(main)for(const [name,value] of [["Graphs",f.graphs.length],["Passes · "+main.scope,main.plan.tasks.length],["Resources",main.plan.resources.length],["Pipeline creations",ps?.creations??"—"],[heap?"Heap saved":"Transitions",heap?bytes(heap.before-heap.after+heap.buffer_before-heap.buffer_after):main.plan.metrics.transitions]]){
        const card=el(cards,"article");el(card,"small",name);el(card,"strong",value)
     }
  }else
  for(const [name,value] of [["GPU span µs",us(f.gpu?.elapsed_ns)],["Change from baseline µs",(d>0?"+":"")+us(d)],["Unlabelled µs",us(f.gpu?.unlabelled_ns)],["Longest gap µs",us(f.gpu?.largest_gap_ns)],["Lighting PSO hits",p?p.cached+" / "+p.draws:"—"],["Cold / late lighting PSOs",p?p.cold+" / "+p.late:"—"]]){
    if(value==="—")continue;const card=el(cards,"article");el(card,"small",name);el(card,"strong",value)
  }
- $("issues").replaceChildren();for(const msg of f.issues)el($("issues"),"p",msg,"bad");
+ $("issues").replaceChildren();if(f.pending_timings)el($("issues"),"p","Queue samples pending · "+f.pending_timings,"warn");if(f.pending_workers)el($("issues"),"p","Unreported window jobs · "+f.pending_workers,"warn");for(const msg of f.issues)el($("issues"),"p",msg,"bad");
  const row=table("timeline",["Domain","Pass","Duration µs","Timeline"]);
  const end=Math.max(1,...f.timeline.map(t=>t.end_ns));
  f.timeline.filter(t=>match(t.name)||match(t.domain)).forEach(t=>bar(row([t.domain,t.name,us(t.end_ns-t.start_ns),""])[3],t.start_ns,t.end_ns,end));
- compare(f,b,match);events(f);
+ compare(f,b,match);events(f,match);previews(f);
  const prior=pick.selectedOptions[0]?.textContent;pick.replaceChildren();
- f.graphs.forEach((g,k)=>el(pick,"option",g.scope).value=k);
- const selected=f.graphs.findIndex(g=>g.scope===prior);
- const preferred=f.events.some(v=>v.type==="heap")?"native heap":f.events.find(v=>v.type==="display_plan")?.name??"frame attachments";
- pick.selectedIndex=selected>=0?selected:Math.max(0,f.graphs.findIndex(g=>g.scope===preferred));
+ const labels=graphNames(f.graphs);
+ labels.forEach((label,k)=>el(pick,"option",label).value=k);
+ const selected=labels.indexOf(prior);
+ pick.selectedIndex=selected>=0?selected:defaultGraph(f);
  graph(f,match);
  const fb=table("feedback",["Family","Variant","State","Kernel / frame µs","Accepted / rejected / vetoed / retested"]);
  f.feedback.filter(v=>match(v.family)||match(v.program)).forEach(v=>{const cells=fb([v.family,v.program,v.warming?"Warming up":v.restored?"Restored":v.settled?"Settled":"Measuring",us(v.kernel_ns)+" / "+us(v.frame_ns),[v.samples,v.rejected,v.frame_vetoes,v.retests].join(" / ")]);cells[0].title=v.workload});

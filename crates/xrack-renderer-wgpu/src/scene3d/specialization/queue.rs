@@ -32,7 +32,7 @@ impl QueueTrial {
         }
         self.cache.get_or_insert_with(|| {
             let identity = (
-                "rdg-queue-v1",
+                "rdg-queue-v2",
                 std::env::var("XRACK_XRG_PROFILE_TAG").unwrap_or_default(),
             );
             std::env::var_os("XRACK_XRG_PROFILE_CACHE")
@@ -113,6 +113,12 @@ impl QueueTrial {
             self.restored = false;
         }
         next
+    }
+    pub fn can_reuse_serial(&self) -> bool {
+        self.checked && self.winner() == 0 && self.race.can_reuse()
+    }
+    pub fn reuse_serial(&mut self) -> bool {
+        self.can_reuse_serial() && self.race.reuse()
     }
     pub fn settled(&self) -> bool {
         self.race.settled() && self.race.baseline.is_some()
@@ -199,4 +205,42 @@ fn rdg_queue_profiles_validate_all_candidates_and_retest_drift()
         assert!(!b.restored());
     }
     Ok(())
+}
+
+#[test]
+fn rdg_serial_replay_preserves_probes_and_restarts_the_same_trials() {
+    let mut full = QueueTrial::new();
+    let mut replay = QueueTrial::new();
+    full.checked = true;
+    replay.checked = true;
+    let mut skips = 0;
+    let mut probes = 0;
+    for i in 0..800 {
+        let expected = full.next();
+        let choice = if replay.can_reuse_serial() {
+            skips += 1;
+            assert!(replay.reuse_serial());
+            None
+        } else {
+            replay.next()
+        };
+        assert_eq!(choice, expected);
+        if let Some(arm) = choice {
+            probes += 1;
+            let ns = if i < 300 {
+                [20_000, 70_000, 90_000]
+            } else {
+                [200_000, 40_000, 90_000]
+            }[arm];
+            replay.complete(Some(ns));
+            full.complete(Some(ns));
+        }
+        assert_eq!(
+            (full.winner(), full.medians(), full.settled()),
+            (replay.winner(), replay.medians(), replay.settled())
+        );
+    }
+    assert!(skips > 100 && probes > 20);
+    assert_eq!(replay.winner(), 1);
+    assert!(!replay.can_reuse_serial());
 }

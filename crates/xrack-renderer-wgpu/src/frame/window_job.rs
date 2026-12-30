@@ -14,6 +14,7 @@ use std::sync::{
 use xrack_painter::renderer::{CanvasPacket, RenderBackend, timing};
 
 pub(crate) struct WindowJob {
+    trace: Option<crate::rdg::WindowReceipt>,
     timing: timing::Snapshot,
     plan: crate::rdg::PreparedSubmission,
     rounded: Option<CanvasPacket>,
@@ -31,6 +32,11 @@ pub(crate) struct WindowJob {
 }
 
 impl Renderer {
+    /// The verified command and resource order for the next window handoff.
+    /// The returned layout owns no drawable or per-frame device handles.
+    pub fn pending_window_graph(&self) -> Option<&crate::rdg::Plan> {
+        self.window_commands.as_ref()?.plan.planned()
+    }
     pub(crate) fn capture_window_job(
         &mut self,
         target: &wgpu::Texture,
@@ -44,7 +50,7 @@ impl Renderer {
             .rectangle_batches
             .take_rounded_packet(self.canvas.renderer());
         let (source, opacity) = self.take_opacity_packet();
-        let (scene, display) = self.custom_encoder.handoff();
+        let (scene, display, recorded) = self.custom_encoder.handoff();
         if let Some(encoder) = scene.as_ref() {
             self.scene3d.finish_uploads(encoder);
         }
@@ -54,6 +60,19 @@ impl Renderer {
         debug_assert!(inline.is_none());
         let canvas = self.canvas.renderer_mut().take_window_packet();
         let resolve = self.viewport_gpu_timing.take_ui_resolve();
+        let scene_shape = crate::rdg::WindowShape::describe(
+            target,
+            display.as_ref(),
+            &recorded,
+            &self.window_passes,
+            [rounded.as_ref(), opacity.as_ref(), canvas.as_ref()]
+                .map(|p| p.map(CanvasPacket::attachments)),
+            [
+                source.as_ref().map(CoverageDraw::target),
+                coverage.as_ref().map(CoverageDraw::target),
+            ],
+            None,
+        );
         let plan = self.submissions.prepare(
             &[
                 (Stage::Rounded, rounded.is_some()),
@@ -92,12 +111,14 @@ impl Renderer {
                 coverage: coverage.as_ref().map(CoverageDraw::atlas),
             },
             true,
+            scene_shape,
         );
         #[cfg(xrg_live)]
         if let Some(controller) = self.scene3d.frame_controller.as_mut() {
             controller.submission(plan.mask, true);
         }
         self.window_commands = Some(Box::new(WindowJob {
+            trace: crate::rdg::window_receipt(),
             plan,
             timing: timing::snapshot(),
             rounded,
@@ -131,46 +152,94 @@ impl WindowJob {
         submit: impl FnOnce(Submission, crate::rdg::PreparedSubmission) -> T,
     ) -> T {
         let _scope = self.timing.enter();
-        let coverage = self.coverage.map(|p| {
-            crate::rdg::start_coverage(
-                p,
-                device,
-                queue,
-                self.scene.is_some() || self.canvas.is_some(),
-                &self.plan,
-            )
-        });
-        let rounded = self.rounded.and_then(|p| backend.encode(p));
-        let source = self.source.map(|p| p.encode(device, queue));
-        let opacity = self.opacity.and_then(|p| backend.encode(p));
-        let mut scene = self.scene;
-        if let (Some(encoder), Some(draw)) = (&mut scene, self.display) {
-            draw.encode(encoder);
-        }
-        for pass in self.passes {
-            pass.encode(
-                device,
-                scene.get_or_insert_with(|| device.create_command_encoder(&Default::default())),
-            );
-        }
-        let scene = scene.map(wgpu::CommandEncoder::finish);
-        let canvas = self.canvas.and_then(|p| backend.encode(p));
-        let coverage = coverage.map(|p| p.finish());
-        let transfer = transfer.map(|t| t.encode(device, queue)).or(self.transfer);
-        let mut resolve = None;
-        if let Some(queries) = self.resolve {
-            queries.encode(device, &mut resolve);
-        }
-        let batch = Submission::default()
-            .set(Stage::Rounded, rounded)
-            .set(Stage::OpacitySource, source)
-            .set(Stage::Opacity, opacity)
-            .set(Stage::Scene, scene)
-            .with_prefix(Stage::Scene, self.prefix)
-            .set(Stage::Coverage, coverage)
-            .set(Stage::Canvas, canvas)
-            .set(Stage::Transfer, transfer)
-            .set(Stage::Readback, resolve.map(wgpu::CommandEncoder::finish));
+        let work = || {
+            let trace = crate::rdg::capturing()
+                .then(|| crate::rdg::RecordingTimeline::new(std::time::Instant::now(), 9))
+                .flatten();
+            let measure = |i| trace.as_ref().map(|t| t.begin(i));
+            let coverage = self.coverage.map(|p| {
+                let _time = measure(0);
+                crate::rdg::start_coverage(
+                    p,
+                    device,
+                    queue,
+                    self.scene.is_some() || self.canvas.is_some(),
+                    &self.plan,
+                )
+            });
+            let rounded = self.rounded.and_then(|p| {
+                let _time = measure(1);
+                backend.encode(p)
+            });
+            let source = self.source.map(|p| {
+                let _time = measure(2);
+                p.encode(device, queue)
+            });
+            let opacity = self.opacity.and_then(|p| {
+                let _time = measure(3);
+                backend.encode(p)
+            });
+            let (scene, chunks) = {
+                let _time =
+                    (self.scene.is_some() || self.display.is_some() || !self.passes.is_empty())
+                        .then(|| measure(4));
+                self.plan
+                    .record_window(device, self.scene, self.display, self.passes)
+            };
+            let canvas = self.canvas.and_then(|p| {
+                let _time = measure(5);
+                backend.encode(p)
+            });
+            let coverage = coverage.map(|p| {
+                let _time = measure(6);
+                p.finish()
+            });
+            let transfer = transfer
+                .map(|t| {
+                    let _time = measure(7);
+                    t.encode(device, queue)
+                })
+                .or(self.transfer);
+            let mut resolve = None;
+            if let Some(queries) = self.resolve {
+                let _time = measure(8);
+                queries.encode(device, &mut resolve);
+            }
+            let batch = Submission::default()
+                .set(Stage::Rounded, rounded)
+                .set(Stage::OpacitySource, source)
+                .set(Stage::Opacity, opacity)
+                .set(Stage::Scene, scene)
+                .with_prefix(Stage::Scene, self.prefix)
+                .append(Stage::Scene, chunks)
+                .set(Stage::Coverage, coverage)
+                .set(Stage::Canvas, canvas)
+                .set(Stage::Transfer, transfer)
+                .set(Stage::Readback, resolve.map(wgpu::CommandEncoder::finish));
+            if let Some(trace) = trace {
+                trace.report(
+                    "recording",
+                    "window stages",
+                    |i| [i, i + 1],
+                    &[
+                        "Coverage setup",
+                        "Rounded masks",
+                        "Opacity inputs",
+                        "Opacity",
+                        "Scene",
+                        "Canvas",
+                        "Coverage join",
+                        "Transfer",
+                        "Resolve",
+                    ],
+                );
+            }
+            batch
+        };
+        let batch = match self.trace {
+            Some(receipt) => receipt.record(work),
+            None => work(),
+        };
         let result = submit(batch, self.plan);
         if let Some(done) = self.retire {
             queue.on_submitted_work_done(move || done.store(true, Ordering::Release));

@@ -42,6 +42,10 @@ impl Resources {
         let plan_ns = plan_start.elapsed().as_nanos();
         self.plan = Some(work);
         crate::rdg::observe("world resources", &plan.region);
+        ctx.world_regions.push(crate::rdg::RecordedRegion {
+            plan: plan.region.clone(),
+            prepared: plan.commands.len(),
+        });
         stats.passes.clear();
         stats.passes.extend_from_slice(&plan.commands);
         stats.passes.extend_from_slice(&plan.raster);

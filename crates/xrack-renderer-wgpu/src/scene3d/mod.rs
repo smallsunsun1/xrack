@@ -2559,8 +2559,8 @@ impl SceneRenderer {
         self.item_textures = Arc::new(items);
     }
 
-    pub(super) fn arm_window_display(&mut self, target: &wgpu::TextureView) {
-        self.postprocess.window_target = Some(target.clone());
+    pub(super) fn arm_window_display(&mut self, target: &wgpu::TextureView, defer: bool) {
+        self.postprocess.window_target = Some((target.clone(), defer));
     }
 
     pub(super) fn take_window_display(&mut self) -> Option<DisplayDraw> {

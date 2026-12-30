@@ -67,10 +67,10 @@ fn rdg_direct_storage_draw_matches_copy_and_serial() -> Result<(), Box<dyn std::
         [buf.all(Access::CopySrc)],
         true,
     );
-    assert!(create(&extra)?.region.direct.is_empty());
+    assert!(create(&extra)?.intervals[0].region.direct.is_empty());
     let mut export = g.clone();
     export.export(buf)?;
-    assert!(create(&export)?.region.direct.is_empty());
+    assert!(create(&export)?.intervals[0].region.direct.is_empty());
     let mut a = create(&g)?;
     let pipeline = graphics(d, scale);
     d.poll(wgpu::PollType::wait_indefinitely())?;

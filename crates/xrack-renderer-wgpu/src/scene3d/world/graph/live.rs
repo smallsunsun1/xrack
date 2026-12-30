@@ -120,7 +120,7 @@ pub(super) fn compile(work: Work) -> Result<Plan, String> {
         eprintln!("{}// Result {:?} {:?}", stats.dump, commands, raster);
     }
     Ok(Plan {
-        region,
+        region: region.into(),
         commands,
         raster,
         xrg,

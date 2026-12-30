@@ -1,8 +1,132 @@
 //! Compute submissions own private output and read-only input snapshots.
 //! External handles stay on the primary queue until the explicit join.
 use super::*;
+use std::sync::Arc;
+
+/// Device-local, immutable compute IR. Per-frame sizes, offsets, textures,
+/// sampler objects and dispatch grids are checked outside this entry.
+pub(super) struct ComputeCode {
+    #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+    pub key: String,
+    pub module: wgpu::naga::Module,
+    pub info: wgpu::naga::valid::ModuleInfo,
+    layouts: wgpu::naga::proc::Layouter,
+    #[cfg(all(
+        target_arch = "x86_64",
+        any(target_os = "windows", target_os = "linux")
+    ))]
+    words: std::sync::OnceLock<Result<Vec<u32>, String>>,
+}
+
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "windows", target_os = "linux")
+))]
+impl ComputeCode {
+    pub fn spirv(&self) -> Result<&[u32], String> {
+        self.words
+            .get_or_init(|| {
+                use wgpu::naga::{self, back::spv, proc::BoundsCheckPolicy};
+                let mut options = spv::Options::default();
+                options.bounds_check_policies.index = BoundsCheckPolicy::ReadZeroSkipWrite;
+                options.bounds_check_policies.buffer = BoundsCheckPolicy::ReadZeroSkipWrite;
+                options.bounds_check_policies.image_load = BoundsCheckPolicy::ReadZeroSkipWrite;
+                spv::write_vec(
+                    &self.module,
+                    &self.info,
+                    &options,
+                    Some(&spv::PipelineOptions {
+                        shader_stage: naga::ShaderStage::Compute,
+                        entry_point: "main".into(),
+                    }),
+                )
+                .map_err(|e| e.to_string())
+            })
+            .as_deref()
+            .map_err(Clone::clone)
+    }
+}
+
+type Remap<'a> = (&'a str, BTreeMap<(u32, u32), u32>);
+impl ComputeLane {
+    pub(super) fn code(
+        &self,
+        source: &str,
+        remap: Option<Remap<'_>>,
+    ) -> Result<Arc<ComputeCode>, String> {
+        use std::fmt::Write;
+        use wgpu::naga as n;
+        // Distinguish storage programs and compacted entries even when the
+        // original module is identical. Encode every binding position.
+        let mut key = String::with_capacity(source.len() + 64);
+        if let Some((entry, positions)) = &remap {
+            write!(key, "D{}:{entry}:", entry.len()).map_err(|e| e.to_string())?;
+            for ((g, b), i) in positions {
+                write!(key, "{g}/{b}/{i},").map_err(|e| e.to_string())?;
+            }
+            key.push('|');
+        } else {
+            key.push('C');
+        }
+        key.push_str(source);
+        let fields = remap
+            .as_ref()
+            .map_or(0, |(_, bindings)| bindings.len() as u32);
+        self.code_cache
+            .acquire_object("shader_ir", &key, fields, || {
+                let mut module =
+                    n::front::wgsl::parse_str(source).map_err(|e| e.emit_to_string(source))?;
+                if let Some((entry, mut remap)) = remap {
+                    module
+                        .entry_points
+                        .retain(|p| p.stage == n::ShaderStage::Compute && p.name == entry);
+                    let [program] = module.entry_points.as_mut_slice() else {
+                        return Err("missing compute entry".into());
+                    };
+                    program.name = "main".into();
+                    n::compact::compact(&mut module, n::compact::KeepUnused::No);
+                    for (_, v) in module.global_variables.iter_mut() {
+                        if let Some(b) = &mut v.binding {
+                            let binding = remap
+                                .remove(&(b.group, b.binding))
+                                .ok_or("unexpected native descriptor")?;
+                            *b = n::ResourceBinding { group: 0, binding };
+                        }
+                    }
+                    if !remap.is_empty() {
+                        return Err("unused native descriptor".into());
+                    }
+                }
+                let info = n::valid::Validator::new(
+                    n::valid::ValidationFlags::all(),
+                    n::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32,
+                )
+                .validate(&module)
+                .map_err(|e| e.emit_to_string(source))?;
+                let mut layouts = n::proc::Layouter::default();
+                layouts.update(module.to_ctx()).map_err(|e| e.to_string())?;
+                Ok(Arc::new(ComputeCode {
+                    #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+                    key: key.clone(),
+                    module,
+                    info,
+                    layouts,
+                    #[cfg(all(
+                        target_arch = "x86_64",
+                        any(target_os = "windows", target_os = "linux")
+                    ))]
+                    words: std::sync::OnceLock::new(),
+                }))
+            })
+    }
+}
+
+use xrack_painter::renderer::programs::DevicePrograms;
 #[derive(Clone)]
 pub struct ComputeLane {
+    code_cache: super::native_cache::Pipelines<str, Arc<ComputeCode>>,
+    pub(super) sessions: overlap::Sessions,
+    pub(super) routes: overlap::Routes,
     pub(super) device: wgpu::Device,
     pub(super) queue: wgpu::Queue,
     #[cfg(all(
@@ -68,7 +192,40 @@ pub struct Producer {
     queue: wgpu::Queue,
     work: Work,
 }
+/// Hand the actual result to wgpu at the first consumer boundary. The
+/// transition registers the buffer with the primary submission's lifetime
+/// tracker even when the caller immediately drops or destroys the result.
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "windows", target_os = "linux")
+))]
+pub(super) fn publish(d: &wgpu::Device, output: &wgpu::Buffer) -> wgpu::CommandBuffer {
+    let mut enc = d.create_command_encoder(&Default::default());
+    enc.transition_resources(
+        std::iter::once(wgpu::BufferTransition {
+            buffer: output,
+            state: wgpu::BufferUses::COPY_SRC,
+        }),
+        std::iter::empty(),
+    );
+    enc.finish()
+}
+
 impl Producer {
+    #[cfg(all(test, not(target_family = "wasm")))]
+    pub(super) fn allocation(&self) -> Result<&wgpu::Buffer, String> {
+        match &self.work {
+            Work::Serial(buffer) => Ok(buffer),
+            #[cfg(all(
+                target_arch = "x86_64",
+                any(target_os = "windows", target_os = "linux")
+            ))]
+            Work::Async(job) => job.output(),
+            #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+            Work::Dx12(job) => job.output(),
+        }
+    }
+
     pub fn independent(&self) -> bool {
         !matches!(self.work, Work::Serial(_))
     }
@@ -98,8 +255,7 @@ impl crate::Renderer {
         limit: Option<u64>,
         staging: u64,
     ) -> Result<OverlapArena, String> {
-        TimedArena::new(&self.device, &self.queue, graph, limit)?
-            .into_automatic(&self.compute, staging)
+        OverlapArena::compile(&self.compute, graph, limit, staging, None)
     }
 }
 
@@ -111,6 +267,9 @@ impl ComputeLane {
     pub fn serial(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         Self {
             device: device.clone(),
+            code_cache: Default::default(),
+            sessions: Default::default(),
+            routes: Default::default(),
             queue: queue.clone(),
             #[cfg(all(
                 target_arch = "x86_64",
@@ -120,6 +279,53 @@ impl ComputeLane {
             #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
             direct: None,
         }
+    }
+    /// Graphics and compute queue families, when running native Vulkan.
+    pub fn vulkan_families(&self) -> Option<(u32, u32)> {
+        #[cfg(all(
+            target_arch = "x86_64",
+            any(target_os = "windows", target_os = "linux")
+        ))]
+        if let Some(native) = &self.native {
+            return Some(native.families());
+        }
+        None
+    }
+
+    #[cfg(all(
+        target_arch = "x86_64",
+        any(target_os = "windows", target_os = "linux")
+    ))]
+    pub(super) fn sharing_lane(&self) -> Option<&super::vulkan::Lane> {
+        self.native.as_ref().filter(|native| {
+            let (graphics, compute) = native.families();
+            graphics != compute
+        })
+    }
+
+    pub(super) fn private_buffer(
+        &self,
+        size: u64,
+        extra: wgpu::BufferUsages,
+    ) -> Result<wgpu::Buffer, String> {
+        let desc = wgpu::BufferDescriptor {
+            label: Some("RDG private compute slot"),
+            size,
+            mapped_at_creation: false,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::UNIFORM
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST
+                | extra,
+        };
+        #[cfg(all(
+            target_arch = "x86_64",
+            any(target_os = "windows", target_os = "linux")
+        ))]
+        if let Some(native) = self.sharing_lane() {
+            return super::sharing::concurrent(&self.device, native, &desc);
+        }
+        Ok(self.device.create_buffer(&desc))
     }
     pub fn independent(&self) -> bool {
         #[cfg(all(
@@ -144,19 +350,13 @@ impl ComputeLane {
     pub(super) fn compile(
         &self,
         plan: &Plan,
-        producer: usize,
+        stage: &Scheduled,
         source: &str,
         groups: [u32; 3],
         in_place: bool,
         inputs: &[u64],
-        offload: bool,
-    ) -> Result<(u64, Vec<u32>), String> {
-        use wgpu::naga::{self, AddressSpace, ShaderStage, TypeInner};
-        let stage = plan
-            .passes
-            .iter()
-            .find(|p| p.index == producer)
-            .ok_or("producer is not live")?;
+    ) -> Result<(u64, Arc<ComputeCode>), String> {
+        use wgpu::naga::{self, AddressSpace, ShaderStage};
         if stage.pipe != Pipe::Compute
             || (in_place && stage.dependencies.is_empty())
             || stage.uses.len() != 1 + inputs.len()
@@ -204,13 +404,9 @@ impl ComputeLane {
         {
             return Err("invalid independent storage extent".into());
         }
-        let m = naga::front::wgsl::parse_str(source).map_err(|e| e.emit_to_string(source))?;
-        let info = naga::valid::Validator::new(
-            naga::valid::ValidationFlags::all(),
-            naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32,
-        )
-        .validate(&m)
-        .map_err(|e| e.emit_to_string(source))?;
+        let code = self.code(source, None)?;
+        let m = &code.module;
+        let info = &code.info;
         let [entry] = m.entry_points.as_slice() else {
             return Err("expected exactly one main entry".into());
         };
@@ -230,6 +426,7 @@ impl ComputeLane {
             return Err("producer shader and declared bindings differ".into());
         }
         let mut seen = BTreeSet::new();
+        let layouts = &code.layouts;
         for (id, var) in m.global_variables.iter() {
             let b = var.binding.as_ref().ok_or("expected storage binding")?;
             let AddressSpace::Storage { access } = var.space else {
@@ -239,41 +436,24 @@ impl ComputeLane {
                 || b.binding as usize > inputs.len()
                 || !seen.insert(b.binding)
                 || access.contains(naga::StorageAccess::STORE) != (b.binding == 0)
-                || !matches!(m.types[var.ty].inner,TypeInner::Array{base,size:naga::ArraySize::Dynamic,stride:4} if m.types[base].inner==TypeInner::Scalar(naga::Scalar::U32))
+                || u64::from(layouts[var.ty].size)
+                    > if b.binding == 0 {
+                        size
+                    } else {
+                        inputs[b.binding as usize - 1]
+                    }
                 || info.get_entry_point(0)[id].is_empty()
             {
                 return Err(
-                    "expected writable array<u32> at 0 followed by read-only arrays".into(),
+                    "expected compatible storage output at binding 0 and read-only inputs".into(),
                 );
             }
         }
 
-        #[cfg(all(
-            target_arch = "x86_64",
-            any(target_os = "windows", target_os = "linux")
-        ))]
-        if offload && self.native.is_some() {
-            use naga::{back::spv, proc::BoundsCheckPolicy};
-            let mut options = spv::Options::default();
-            options.bounds_check_policies.index = BoundsCheckPolicy::ReadZeroSkipWrite;
-            options.bounds_check_policies.buffer = BoundsCheckPolicy::ReadZeroSkipWrite;
-            let words = spv::write_vec(
-                &m,
-                &info,
-                &options,
-                Some(&spv::PipelineOptions {
-                    shader_stage: ShaderStage::Compute,
-                    entry_point: "main".into(),
-                }),
-            )
-            .map_err(|e| e.to_string())?;
-
-            return Ok((size, words));
-        }
-        Ok((size, Vec::new()))
+        Ok((size, code))
     }
     /// Dispatch an independent WGSL producer with one group-zero binding-zero
-    /// array<u32>. No borrowed resources, external writes, or indirect commands.
+    /// storage binding. No borrowed resources, external writes, or indirect commands.
     /// Device creation and storage initialization are not on the hot draw path.
     pub fn launch(
         &self,
@@ -282,23 +462,17 @@ impl ComputeLane {
         source: &str,
         groups: [u32; 3],
     ) -> Result<Producer, String> {
-        if plan
+        let stage = plan
             .passes
             .iter()
-            .any(|p| p.index == producer && !p.dependencies.is_empty())
-        {
+            .find(|p| p.index == producer)
+            .ok_or("producer is not live")?;
+        if !stage.dependencies.is_empty() {
             return Err("standalone dispatch cannot depend on another pass".into());
         }
-        let (size, _words) = self.compile(plan, producer, source, groups, false, &[], true)?;
+        let (size, _code) = self.compile(plan, stage, source, groups, false, &[])?;
         let d = &self.device;
-        let buffer = d.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("XRG private producer"),
-            size,
-            mapped_at_creation: false,
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_SRC
-                | wgpu::BufferUsages::COPY_DST,
-        });
+        let buffer = self.private_buffer(size, wgpu::BufferUsages::empty())?;
         #[cfg(all(
             target_arch = "x86_64",
             any(target_os = "windows", target_os = "linux")
@@ -306,17 +480,14 @@ impl ComputeLane {
         if let Some(lane) = &self.native
             && plan.passes.iter().any(|p| p.waits.contains(&producer))
         {
-            // Bring wgpu's initialization tracker up to date before lending a
-            // fresh buffer to a foreign command pool. Never race a lazy clear.
-            let mut encoder = d.create_command_encoder(&Default::default());
-            encoder.clear_buffer(&buffer, 0, None);
-            let index = self.queue.submit([encoder.finish()]);
-            d.poll(wgpu::PollType::Wait {
-                submission_index: Some(index),
-                timeout: None,
-            })
-            .map_err(|e| e.to_string())?;
-            let job = super::vulkan::Flight::launch(lane.clone(), d, buffer, &_words, groups)?;
+            let job = super::vulkan::Flight::launch(
+                lane.clone(),
+                d,
+                &self.queue,
+                buffer,
+                _code.spirv()?,
+                groups,
+            )?;
             return Ok(Producer {
                 queue: self.queue.clone(),
                 work: Work::Async(job),
@@ -331,7 +502,7 @@ impl ComputeLane {
                 d,
                 &self.queue,
                 buffer,
-                source,
+                &_code,
                 groups,
             )?;
             return Ok(Producer {
@@ -339,11 +510,11 @@ impl ComputeLane {
                 work: Work::Dx12(job),
             });
         }
-        let module = d.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = d.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRG serial producer"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
         });
-        let pipeline = d.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        let pipeline = d.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: None,
             layout: None,
             module: &module,

@@ -703,6 +703,241 @@ fn shared_ao_filter() -> Result<()> {
     Ok(())
 }
 
+#[cfg(all(xrg_live, not(target_family = "wasm")))]
+#[test]
+#[ignore = "requires native window handoff"]
+fn rdg_forward_view_and_deferred_display_share_the_window_graph() -> Result<()> {
+    check_linked_views(false, false, true)
+}
+#[cfg(all(xrg_live, not(target_family = "wasm")))]
+#[test]
+#[ignore = "requires two native viewports"]
+fn rdg_forward_two_viewports_keep_both_display_versions() -> Result<()> {
+    check_linked_views(true, false, true)
+}
+#[cfg(all(xrg_live, not(target_family = "wasm")))]
+#[test]
+#[ignore = "requires a GPU window"]
+fn rdg_forward_direct_color_and_tone_map_without_screen_lighting() -> Result<()> {
+    check_linked_views(false, true, false)?;
+    check_linked_views(false, true, true)
+}
+#[cfg(all(xrg_live, not(target_family = "wasm")))]
+fn check_linked_views(pair: bool, plain: bool, hdr: bool) -> Result<()> {
+    use std::rc::Rc;
+    use xrack_layout::{Size, StackTransitions};
+    let (w, h) = (640, 360);
+    let mut r = setup()?;
+    let mut direct = setup()?;
+    r.set_render_thread(true)?;
+    if !r.canvas.renderer().has_render_thread() || !r.supports_window_handoff() {
+        return Ok(());
+    }
+    let target = r.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("RDG deferred view"),
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
+    });
+    let mut root = super::screen::lit_scene(w, h, true)?;
+    root.children[0].set_properties([
+        ("lights", super::compiler::scene_lights()),
+        ("shadow-map-size", Value::Int(512)),
+        ("scene-hdr", Value::Bool(true)),
+        ("ssgi-occlusion", Value::Float(0.)),
+        ("ao-softness", Value::Float(10.)),
+        ("scene-brightness", Value::Float(0.86)),
+        ("scene-exposure", Value::Float(1.15)),
+        ("bloom", Value::Bool(true)),
+        ("lens-flare", Value::Bool(false)),
+        ("fxaa", Value::Bool(false)),
+        ("multisampling", Value::Bool(false)),
+    ]);
+    if plain {
+        root.children[0].set_properties([
+            ("screen-space-reflections", Value::Bool(false)),
+            ("screen-space-global-illumination", Value::Bool(false)),
+            ("scene-hdr", Value::Bool(hdr)),
+            ("scene-brightness", Value::Float(if hdr { 0.9 } else { 1. })),
+            ("scene-exposure", Value::Float(1.)),
+            ("bloom", Value::Bool(false)),
+        ]);
+    }
+    if pair {
+        root.children[0].set_property("width", Length(w as f64 * 0.5).into());
+        let mut second = root.children[0].clone();
+        second.set_property("x", Length(w as f64 * 0.5).into());
+        second.set_property("camera-yaw", Value::Float(-8.));
+        second.set_property("scene-exposure", Value::Float(0.85));
+        root.children.push(second);
+    }
+    let mut overlay = Node::new("Rectangle", None);
+    overlay.set_property("width", Length(48.).into());
+    overlay.set_property("height", Length(32.).into());
+    overlay.set_property("color", Value::Color(Color(0x4070d0ff)));
+    root.children.push(overlay);
+    camera(&mut root, 2., true);
+    let input = Interaction::default();
+    let layout = Rc::new(r.layout_with_input(&root, Size::new(w as f32, h as f32), &input));
+    let (expected, snapshot) = crate::rdg::capture(|| {
+        direct.snapshot_prepared(&root, layout.as_ref().clone(), w, h, 1., &input)
+    });
+    let expected = expected?;
+    if pair {
+        let offscreen = snapshot
+            .graphs
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "planned submission")
+            .map(|(_, v)| v)
+            .ok_or("missing snapshot plan")?;
+        let names = offscreen
+            .passes
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>();
+        println!("linked snapshot {names:?}");
+        assert_eq!(
+            names
+                .iter()
+                .filter(|name| name.ends_with("/Forward"))
+                .count(),
+            2
+        );
+        let paints = offscreen
+            .passes
+            .iter()
+            .filter(|p| p.name.ends_with("/recorded display"))
+            .map(|p| p.index)
+            .collect::<Vec<_>>();
+        assert_eq!(paints.len(), 2);
+        let canvas = offscreen
+            .passes
+            .iter()
+            .find(|p| p.name == "Canvas")
+            .ok_or("missing snapshot draw")?;
+        assert!(paints.iter().all(|id| canvas.dependencies.contains(id)));
+        let copy = offscreen
+            .passes
+            .iter()
+            .find(|p| p.name == "Readback")
+            .ok_or("missing snapshot copy")?;
+        assert!(copy.dependencies.contains(&canvas.index));
+        assert!(
+            copy.barriers
+                .iter()
+                .any(|b| b.to == crate::rdg::Access::CopySrc)
+        );
+        assert!(
+            offscreen
+                .resources
+                .iter()
+                .flatten()
+                .any(|l| l.name == "snapshot pixels" && l.bytes == u64::from(w * h * 4))
+        );
+        snapshot.save_test("offscreen-views")?;
+    }
+    r.arm_window_handoff();
+    r.arm_window_underlay(&target);
+    r.draw_window_prepared(
+        &root,
+        &layout,
+        &target,
+        1.,
+        &input,
+        &StackTransitions::default(),
+    )?;
+    let graph = r.pending_window_graph().ok_or("missing pending graph")?;
+    let (_, report) = crate::rdg::capture(|| crate::rdg::observe("planned submission", graph));
+    report.save_test(if plain {
+        if hdr { "plain-hdr" } else { "plain-color" }
+    } else if pair {
+        "two-views"
+    } else {
+        "window-plan"
+    })?;
+    let names = graph
+        .passes
+        .iter()
+        .map(|p| p.name.as_str())
+        .collect::<Vec<_>>();
+    println!(
+        "linked window {:?} {names:?}",
+        r.device.adapter_info().backend
+    );
+    let index = |label: &str| {
+        names
+            .iter()
+            .position(|&n| n == label)
+            .ok_or_else(|| format!("missing {label}"))
+    };
+    if plain {
+        let forward = graph
+            .passes
+            .iter()
+            .find(|p| p.name.ends_with("/Forward"))
+            .ok_or("no direct forward producer")?;
+        let canvas = &graph.passes[index("Canvas")?];
+        if hdr {
+            let transform = &graph.passes[index("display transform")?];
+            assert!(transform.dependencies.contains(&forward.index));
+            assert!(canvas.dependencies.contains(&transform.index));
+        } else {
+            assert!(canvas.dependencies.contains(&forward.index));
+            assert!(!names.contains(&"display transform"));
+        }
+        assert!(!names.iter().any(|v| v.contains("trace_shared")));
+    } else {
+        let display = index("display transform")?;
+        if pair {
+            let earlier = index("view 1/recorded display")?;
+            assert!(index("view 1/Forward")? < earlier && earlier < index("view/Forward")?);
+            assert!(graph.passes[earlier].dependencies.iter().any(|&dep| {
+                graph
+                    .passes
+                    .iter()
+                    .any(|p| p.index == dep && p.name.starts_with("view 1/"))
+            }));
+        }
+        let canvas = index("Canvas")?;
+        if pair {
+            let first = graph.passes[index("view 1/recorded display")?].index;
+            assert!(
+                graph.passes[canvas].dependencies.contains(&first),
+                "the first display is missing from Canvas reads"
+            );
+        }
+        assert!(index("view/Forward")? < display && display < canvas);
+        let pass = &graph.passes[display];
+        assert!(pass.dependencies.iter().any(|&from| {
+            graph
+                .passes
+                .iter()
+                .any(|p| p.index == from && p.name.starts_with("view/"))
+        }));
+        assert!(graph.passes[canvas].dependencies.contains(&pass.index));
+    }
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    r.dispatch_window(move |_, _| {
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(std::time::Duration::from_secs(30))?;
+    let actual = crate::PixelReadback::begin(&r.device, &r.queue, &target).wait(&r.device)?;
+    assert!(
+        actual == expected.rgba,
+        "deferred HDR composite differs from the direct image"
+    );
+    Ok(())
+}
+
 struct ResetLightingLease;
 impl Drop for ResetLightingLease {
     fn drop(&mut self) {
@@ -835,12 +1070,8 @@ fn shared_highlight_single_pyramid_reuses_only_released_view_slots() -> Result<(
                     assert_eq!(allocations, [0, 0]);
                 }
             }
-            if i == 0
-                && let Some(dir) = std::env::var_os("XRACK_RDG_CAPTURE_DIR")
-            {
-                let dir = std::path::PathBuf::from(dir);
-                std::fs::write(dir.join("single-bloom.html"), insight.html())?;
-                std::fs::write(dir.join("single-bloom.json"), insight.json().to_string())?;
+            if i == 0 {
+                insight.save_test("single-bloom")?;
             }
         }
     }
@@ -999,19 +1230,14 @@ fn rdg_display_plan_reuses_full_size_lighting_for_fxaa() -> Result<()> {
                     );
                 }
             }
-            if frame == 4
-                && let Some(dir) = std::env::var_os("XRACK_RDG_CAPTURE_DIR")
-            {
-                let root = std::path::PathBuf::from(dir);
-                std::fs::write(root.join("display.html"), trace.html())?;
-                std::fs::write(root.join("display.json"), trace.json().to_string())?;
+            if frame == 4 {
+                trace.save_test("display")?;
             }
             assert_eq!(plan.baseline_bytes - plan.allocated_bytes, bytes);
             println!("display frame={frame} bytes={bytes} fxaa={expected} max_delta=0");
         }
     }
-    if let Some(dir) = std::env::var_os("XRACK_RDG_CAPTURE_DIR") {
-        let dir = std::path::PathBuf::from(dir);
+    if let Some(dir) = crate::rdg::Insights::test_folder()? {
         histories[1].poll(&mut pair[1]);
         std::fs::write(dir.join("display-history.html"), histories[1].html())?;
         std::fs::write(

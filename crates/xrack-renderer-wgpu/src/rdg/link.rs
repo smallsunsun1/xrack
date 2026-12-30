@@ -3,6 +3,87 @@
 //! from the outer graph extends a private resource to the end of that graph.
 use super::*;
 
+/// Declarations for a prepared producer with a raster suffix inside its
+/// parent's render pass. Resource handles remain on the resident owner.
+#[derive(Clone)]
+pub(crate) struct RecordedRegion {
+    pub plan: std::sync::Arc<Plan>,
+    pub prepared: usize,
+}
+impl PartialEq for RecordedRegion {
+    fn eq(&self, rhs: &Self) -> bool {
+        self.prepared == rhs.prepared && std::sync::Arc::ptr_eq(&self.plan, &rhs.plan)
+    }
+}
+impl Eq for RecordedRegion {}
+
+impl FrameGraph {
+    /// Import already encoded work in its fixed order. Fold the tail's
+    /// buffer bindings into the actual consumer instead of inventing an
+    /// additional render pass for every draw.
+    pub(crate) fn resident_inputs(
+        &mut self,
+        regions: &[RecordedRegion],
+    ) -> Result<(usize, Vec<Use>), String> {
+        let mut draw = Vec::new();
+        let mut fence = None;
+        for (index, region) in regions.iter().enumerate() {
+            let n = index + 1;
+            let plan = &region.plan;
+            if region.prepared > plan.passes.len()
+                || plan
+                    .passes
+                    .iter()
+                    .any(|v| v.on_compute || !v.discard.is_empty() || !v.resolves.is_empty())
+            {
+                return Err("invalid resident producer boundary".into());
+            }
+            let mut ids = BTreeMap::new();
+            for r in plan.resources.iter().flatten() {
+                if !r.imported
+                    || !matches!(
+                        r.kind,
+                        Kind::Buffer { .. } | Kind::Image { .. } | Kind::Attachment { .. }
+                    )
+                {
+                    return Err("expected resident world resources".into());
+                }
+                ids.insert(
+                    r.id,
+                    self.resource(format!("world {n}/{}", r.name), r.kind, true),
+                );
+            }
+            for (i, p) in plan.passes.iter().enumerate() {
+                let bindings = p
+                    .uses
+                    .iter()
+                    .map(|u| {
+                        let id = ids.get(&u.resource).ok_or("missing resident binding")?;
+                        Ok(id.at(u.range.clone(), u.access))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                if i < region.prepared {
+                    let pass = self.pass(format!("world {n}/{}", p.name), p.pipe, bindings, true);
+                    if let Some(start) = fence {
+                        self.depends_on(pass, start)?;
+                    }
+                    fence = Some(pass);
+                } else {
+                    if p.pipe != Pipe::Graphics {
+                        return Err("non-raster world consumer".into());
+                    }
+                    for u in bindings {
+                        if !draw.contains(&u) {
+                            draw.push(u);
+                        }
+                    }
+                }
+            }
+        }
+        Ok((self.tasks.len(), draw))
+    }
+}
+
 /// A schedule-preserving link between two already compiled regions. All
 /// first-region commands must complete in submission order before recording
 /// the successor's consumers. The predecessor owns all shared handles.

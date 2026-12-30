@@ -50,7 +50,67 @@ def filter_fixture() -> str:
     return "\n".join(lines)
 
 
+def sampled_fixture() -> str:
+    lines = [
+        "test sampled ... sampled_device,Vulkan,Test GPU,1280x720,private=7372800,transfers=(3686400, 0)"
+    ]
+    for i in range(8, 32):
+        times = "1000,800,3000,2700" if i < 20 else "2000,1900,4000,4050"
+        lines.append(f"sampled_pair,{i},{times}")
+    for arm, (p50, p95) in enumerate(
+        [(1000, 2000), (800, 1900), (3000, 4000), (2700, 4050)]
+    ):
+        lines.append(
+            f"sampled_ab,arm={arm},samples=24,gpu_p50_ns={p50},gpu_p95_ns={p95}"
+        )
+    lines.append("test result: ok. 1 passed; 0 failed;")
+    return "\n".join(lines)
+
+
 class CompareTest(unittest.TestCase):
+    def test_sampled_output_cli_separates_orders_and_uses_nearest_ranks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "paired.txt"
+            dest = Path(temp) / "report.json"
+            path.write_text(sampled_fixture(), encoding="utf8")
+            rdg_compare.main([str(path), "-o", str(dest)])
+            a, b = json.loads(dest.read_text(encoding="utf8"))["groups"]
+        self.assertEqual(a["mode"], "sampled-compute-first")
+        self.assertEqual(b["mode"], "sampled-graphics-first")
+        self.assertEqual(a["pairs"], 24)
+        self.assertEqual(a["metrics"]["gpu"]["faster_pairs"], 24)
+        self.assertEqual(b["metrics"]["gpu"]["faster_pairs"], 12)
+        self.assertEqual(a["processes"][0]["missing_groups"], 96)
+        self.assertEqual(b["processes"][0]["direct_first"], 12)
+        self.assertEqual(a["processes"][0]["output_copy_bytes_avoided"], 3686400)
+        self.assertEqual(a["median_of_process_quantiles"]["copy_us"]["p50"], 1.0)
+        self.assertAlmostEqual(
+            a["median_of_process_quantiles"]["median_reduction_pct"], 20.0
+        )
+        self.assertEqual(b["metrics"]["gpu"]["direct_us"]["p95"], 4.05)
+        batch = rdg_compare.parse_sampled("logs", sampled_fixture())
+        a, b = rdg_compare.summarize(batch, start=1, count=1)["groups"]
+        self.assertEqual(a["processes"][0]["direct_first"], 0)
+        self.assertEqual(b["processes"][0]["direct_first"], 1)
+        with self.assertRaises(ValueError):
+            rdg_compare.summarize(batch, start=25, count=1)
+
+    def test_sampled_output_rejects_bad_pairs_and_inconsistent_quantiles(self):
+        source = sampled_fixture()
+        for before, after in (
+            ("sampled_pair,9,", "sampled_pair,8,"),
+            ("sampled_pair,8,1000", "sampled_pair,8,0"),
+            ("sampled_pair,8,1000,", "sampled_pair,8,"),
+            ("samples=24", "samples=25"),
+            ("arm=3", "arm=2"),
+            ("p95_ns=2000", "p95_ns=2001"),
+            ("p50_ns=1000", "p50_ns=1500"),
+            ("transfers=(3686400, 0)", "transfers=(3686400, 3686400)"),
+            ("test result: ok.", "test result: FAILED."),
+        ):
+            with self.subTest(replacement=after), self.assertRaises(ValueError):
+                rdg_compare.parse_sampled("bad", source.replace(before, after, 1))
+
     def test_two_arm_log_keeps_the_calibrated_policy_and_its_own_group(self):
         lines = [
             line

@@ -20,13 +20,18 @@ pub use shader_cost::FusionCost;
 mod link;
 mod reflection;
 mod region;
+pub(crate) use link::RecordedRegion;
 pub use link::{Handoff, LinkedRegion};
 pub use reflection::{BindingKind, ShaderBinding, ShaderEntry, ShaderInterface};
 pub(crate) use region::Region;
 mod inspect;
+#[cfg(all(test, not(target_family = "wasm")))]
+mod measurements;
+mod probe;
 #[cfg(xrg_live)]
 pub(crate) use common::Frozen;
 pub use common::{CommonGraph, CommonPlan, ValueId};
+pub use probe::{DebugOptions, InstrumentedGraph, Probe};
 
 // Build-time host tool. Only precompiled data is needed on portable targets.
 #[cfg(xrg_live)]
@@ -77,14 +82,19 @@ pub(crate) use batch::dispatches;
 pub use batch::{BatchPlan, BatchStats, ColorTarget, Command, DepthTarget, Dispatch, Draw};
 pub(crate) use kernels::{Argument, ComputeChain, Kernel, Launch};
 mod heap;
-pub use heap::{HeapArena, HeapReport, HeapSwitch, ImageCommand, ImageInput, PlacedSlot};
+pub use heap::{
+    HeapArena, HeapReport, HeapSwitch, ImageCommand, ImageInput, PlacedBuffer, PlacedSlot,
+};
 mod execute;
 mod feedback;
 #[cfg(xrg_live)]
 mod filter_fusion;
 pub use feedback::TimedArena;
 mod overlap;
-pub use overlap::{OverlapArena, ProducerSpec, QueuePolicy, QueueSample};
+pub use overlap::{
+    OverlapArena, ProducerSpec, QueueCommand, QueueMeasurement, QueuePolicy, QueueSample,
+    QueueTiming,
+};
 mod packing;
 mod pixels;
 // Desktop builds compile the MLIR policy as part of the build. Other targets
@@ -96,10 +106,25 @@ use xrg_plans::policy;
 mod policy;
 pub use pixels::ImagePlane;
 pub(crate) use policy::{prefer_specialization, reject_regression};
+#[cfg(all(test, not(target_family = "wasm")))]
+mod frame_tests;
 #[cfg(test)]
 mod tests;
+use execute::Physical;
 pub use execute::{Arena, Bindings};
+mod external;
+mod managed;
+pub use managed::{
+    ColorOutput, DepthOutput, DrawWork, Grid, IndexStream, Raster, ShaderArgument, ShaderInput,
+    VertexStream,
+};
 mod submit;
+mod transfer;
+mod window;
+pub use external::{Extracted, GraphBudget, GraphSubmission};
+pub use transfer::{Downloads, Readback};
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use window::{FrozenScene, WindowShape};
 pub(crate) mod tables;
 pub(crate) use submit::{Atlas, Attachments, PreparedSubmission, Submissions};
 #[cfg(not(target_family = "wasm"))]
@@ -107,12 +132,22 @@ mod parallel;
 #[cfg(not(target_family = "wasm"))]
 mod workers;
 #[cfg(not(target_family = "wasm"))]
+pub(crate) use inspect::frame::{WindowReceipt, window_receipt};
+#[cfg(not(target_family = "wasm"))]
 pub(crate) use parallel::start_coverage;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use workers::Timeline as RecordingTimeline;
 #[cfg(not(target_family = "wasm"))]
 pub use workers::prepare_parallel;
 mod compute;
 #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
 mod directx;
+mod native_cache;
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "windows", target_os = "linux")
+))]
+mod sharing;
 #[cfg(all(
     target_arch = "x86_64",
     any(target_os = "windows", target_os = "linux")
@@ -271,6 +306,8 @@ enum Program {
         #[cfg(xrg_live)]
         filter: Option<std::sync::Arc<filter_fusion::Source>>,
     },
+    Transfer(transfer::Transfer),
+    Shader(std::sync::Arc<managed::Shader>),
     StorageDraw(std::sync::Arc<str>),
     ReadImage(pixels::Layout),
     WriteImage(pixels::Layout),
@@ -289,9 +326,14 @@ struct Task {
     dependencies: Vec<usize>,
 }
 impl Task {
-    fn kernel(&self) -> Option<(&str, [u32; 3])> {
+    fn kernel(&self) -> Option<(&str, Grid)> {
         match self.program.as_ref()? {
-            Program::Compute { wgsl, groups, .. } => Some((wgsl.as_ref(), *groups)),
+            Program::Compute { wgsl, groups, .. } => Some((wgsl.as_ref(), Grid::Direct(*groups))),
+            #[cfg(all(
+                target_arch = "x86_64",
+                any(target_os = "windows", target_os = "linux")
+            ))]
+            Program::Shader(shader) if self.async_eligible => shader.kernel(&self.uses),
             _ => None,
         }
     }
@@ -345,6 +387,9 @@ pub struct Lifetime {
 }
 #[derive(Debug, Clone)]
 pub struct Plan {
+    /// Set only on captured copies of a submitted queue plan. Cached plans
+    /// have no frame-specific identity.
+    pub timing_id: Option<usize>,
     pub culled: Vec<(usize, String)>,
     /// A necessary minimum under the current descriptor and access contract.
     /// None when no packing search was requested.
@@ -531,11 +576,18 @@ impl FrameGraph {
             }
             keys.push(vec![0, r.kind.units()]);
         }
+        let mut terminal = BTreeSet::new();
         for pass in &self.tasks {
             if pass.name.trim().is_empty() {
                 return Err("empty pass name".into());
             }
             for u in &pass.uses {
+                if terminal.contains(&u.resource) {
+                    return Err(format!(
+                        "{} uses a resource after its final access",
+                        pass.name
+                    ));
+                }
                 let r = self
                     .resources
                     .get(u.resource.0)
@@ -592,6 +644,10 @@ impl FrameGraph {
                         "{}: invalid {:?} of {}",
                         pass.name, u.access, r.name
                     ));
+                }
+                if r.exported && matches!(&pass.program,Some(Program::Transfer(t)) if t.is_final())
+                {
+                    terminal.insert(r.id);
                 }
                 keys[u.resource.0].extend([u.range.start, end]);
             }
@@ -657,7 +713,7 @@ impl FrameGraph {
                 let k = &keys[ri];
                 let start = k.partition_point(|&v| v < u.range.start);
                 let end = k.partition_point(|&v| v < u.range.end).min(k.len() - 1);
-                for j in start..end {
+                for (j, cell) in writes[ri].iter_mut().enumerate().take(end).skip(start) {
                     if let Some(prev) = access.insert((ri, j), u.access) {
                         if prev != u.access || u.access.writes() {
                             return Err(format!("{}: overlapping uses of {}", p.name, r.name));
@@ -672,14 +728,14 @@ impl FrameGraph {
                         return Err(format!("{}: read after discard of {}", p.name, r.name));
                     }
                     if loads {
-                        if let Some(prior) = writes[ri][j] {
+                        if let Some(prior) = *cell {
                             deps.insert(prior);
                         } else if !r.imported {
                             return Err(format!("{}: load of uninitialized {}", p.name, r.name));
                         }
                     }
                     if u.access.writes() {
-                        writes[ri][j] = Some(i);
+                        *cell = Some(i);
                         let drop = p.discard.contains(&r.id)
                             && matches!(
                                 u.access,
@@ -696,7 +752,7 @@ impl FrameGraph {
                                 roots.push(i);
                             }
                         }
-                    } else if let Some(writer) = writes[ri][j] {
+                    } else if let Some(writer) = *cell {
                         deps.insert(writer);
                     } else if !r.imported {
                         return Err(format!("{}: uninitialized read of {}", p.name, r.name));
@@ -1026,6 +1082,7 @@ impl FrameGraph {
                 .collect()
         };
         Ok(Plan {
+            timing_id: None,
             culled,
             lower_bound_bytes: None,
             baseline_bytes: allocated_bytes,

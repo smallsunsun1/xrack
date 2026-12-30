@@ -2,19 +2,67 @@
 //! Only resources entering or leaving the region require a primary copy.
 use super::*;
 
-#[derive(Default, Debug)]
+/// Native descriptors bind the selected range at offset zero. The primary
+/// encoder alone addresses the parent mip, layer or buffer interval.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::rdg) struct Slice {
+    pub span: Range<u64>,
+    pub kind: Kind,
+}
+impl Slice {
+    pub fn new(kind: Kind, u: &Use) -> Option<Self> {
+        let span = u.range.start..u.range.end.min(kind.units());
+        if span.is_empty() {
+            return None;
+        }
+        let n = span.end - span.start;
+        let kind = match kind {
+            Kind::Buffer { .. } if span.start.is_multiple_of(4) && n.is_multiple_of(4) => {
+                Kind::Buffer { bytes: n }
+            }
+            Kind::Image {
+                size, mips, format, ..
+            } if n == 1 && mips != 0 => {
+                let mip = (span.start % u64::from(mips)) as u32;
+                if mip >= 32 {
+                    return None;
+                }
+                Kind::Image {
+                    size: size.map(|v| (v >> mip).max(1)),
+                    mips: 1,
+                    layers: 1,
+                    format,
+                }
+            }
+            Kind::Attachment { samples: 1, .. } => kind,
+            _ => return None,
+        };
+        Some(Self { span, kind })
+    }
+    fn intersects(&self, u: &Use) -> bool {
+        self.span.start < u.range.end && u.range.start < self.span.end
+    }
+}
+#[derive(Clone, Default, Debug)]
 pub(super) struct Fork {
     pub start: usize,
     pub end: usize,
     pub joins: Vec<(usize, Vec<usize>)>,
     pub slots: BTreeMap<Resource, usize>,
-    pub sizes: Vec<u64>,
+    pub kinds: Vec<Kind>,
+    pub slices: BTreeMap<Resource, Slice>,
+    pub image_writes: BTreeSet<Resource>,
+    pub indirect: BTreeSet<Resource>,
     pub logical_bytes: u64,
     pub snapshots: BTreeSet<Resource>,
     pub image_sources: BTreeMap<Resource, usize>,
-    pub publish: BTreeSet<usize>,
+    pub uploads: BTreeMap<Resource, usize>,
+    pub staged_bytes: u64,
+    upload_begin: Option<usize>,
+    pub publish: BTreeMap<usize, Vec<Resource>>,
     pub direct: BTreeMap<Resource, usize>,
     pub direct_bytes: u64,
+    draw_inputs: BTreeMap<Resource, wgpu::BufferUsages>,
     pub after_compute: BTreeSet<usize>,
     pub bytes: u64,
     pub upload_bytes: u64,
@@ -28,7 +76,7 @@ impl Fork {
     }
 
     pub fn seeded(&self) -> bool {
-        self.start != 0 || !self.snapshots.is_empty()
+        self.start != 0 || !self.snapshots.is_empty() || !self.image_writes.is_empty()
     }
 
     /// Snapshot inputs exist at the fork. Published buffers must survive
@@ -46,7 +94,12 @@ impl Fork {
             for u in &p.uses {
                 let input = self.snapshots.contains(&u.resource);
                 let first = if input { 0 } else { i };
-                let end = if u.access.writes() && self.publish.contains(&i) {
+                let end = if u.access.writes()
+                    && self
+                        .publish
+                        .get(&i)
+                        .is_some_and(|ids| ids.contains(&u.resource))
+                {
                     jobs.len()
                 } else {
                     i
@@ -69,8 +122,15 @@ impl Fork {
         let mut available = BTreeMap::<(usize, u64), BTreeSet<(usize, usize)>>::new();
         for (first, id, last, group) in ordered {
             let desc = &graph.resources[id.0];
-            let bytes = desc.kind.bytes();
-            let key = group.filter(|_| !desc.dedicated).map(|g| (g, bytes));
+            let kind = self.slices[&id].kind;
+            let bytes = kind.bytes();
+            let key = group
+                .filter(|_| {
+                    !desc.dedicated
+                        && !self.indirect.contains(&id)
+                        && matches!(desc.kind, Kind::Buffer { .. })
+                })
+                .map(|g| (g, bytes));
             let reuse = key.and_then(|k| {
                 let ranges = available.get_mut(&k)?;
                 if ranges.first().is_some_and(|&(end, _)| end < first) {
@@ -83,8 +143,8 @@ impl Fork {
                 self.after_compute.insert(first);
                 slot
             } else {
-                let slot = self.sizes.len();
-                self.sizes.push(bytes);
+                let slot = self.kinds.len();
+                self.kinds.push(kind);
                 self.bytes += bytes;
                 slot
             };
@@ -134,21 +194,47 @@ impl Fork {
             {
                 return Err("expected a private contiguous compute region".into());
             }
-            let mut output = None;
+            let mut outputs = 0;
             for u in &pass.uses {
                 let desc = &graph.resources[u.resource.0];
                 let id = u.resource;
-                let bytes = desc.kind.bytes();
-                if !matches!(desc.kind, Kind::Buffer { .. })
-                    || desc.sized_binding
-                    || u.range.start != 0
-                    || u.range.end.min(bytes) != bytes
-                    || !matches!(
-                        u.access,
-                        Access::StorageRead | Access::StorageWrite | Access::StorageReadWrite
-                    )
+                let slice = Slice::new(desc.kind, u).ok_or("incompatible native compute view")?;
+                let bytes = slice.kind.bytes();
+                let typed = matches!(graph.tasks[pass.index].program, Some(Program::Shader(_)))
+                    && graph.tasks[pass.index].async_eligible;
+                if u.access == Access::Indirect {
+                    if bytes != 12 || !typed {
+                        return Err("invalid native argument block".into());
+                    }
+                    region.indirect.insert(id);
+                }
+                let valid = match slice.kind {
+                    Kind::Buffer { .. } => {
+                        matches!(
+                            u.access,
+                            Access::StorageRead | Access::StorageWrite | Access::StorageReadWrite
+                        ) || typed && matches!(u.access, Access::Uniform | Access::Indirect)
+                    }
+                    Kind::Image {
+                        mips: 1, layers: 1, ..
+                    }
+                    | Kind::Attachment { samples: 1, .. }
+                        if typed =>
+                    {
+                        if u.access == Access::StorageWrite {
+                            region.image_writes.insert(id);
+                        }
+                        matches!(u.access, Access::Sample | Access::StorageWrite)
+                    }
+                    _ => false,
+                };
+                if !valid || desc.sized_binding || !typed && slice.span != (0..desc.kind.units()) {
+                    return Err("incompatible resource at compute fork".into());
+                }
+                if let Some(other) = region.slices.insert(id, slice.clone())
+                    && other != slice
                 {
-                    return Err("expected complete storage buffers at the compute fork".into());
+                    return Err("conflicting private views in one interval".into());
                 }
                 if resources.insert(id) {
                     region.logical_bytes = region
@@ -162,12 +248,17 @@ impl Fork {
                 } else if u.access != Access::StorageWrite && writers.contains_key(&id) {
                     region.internal_reads += 1;
                 }
-                if u.access.writes() && (desc.imported || output.replace(id).is_some()) {
-                    return Err("each kernel requires exactly one private output".into());
+                if u.access.writes() {
+                    if desc.imported || !typed && outputs != 0 {
+                        return Err("unrepresentable native output".into());
+                    }
+                    outputs += 1;
+                    writers.insert(id, i);
                 }
             }
-            let dst = output.ok_or("missing compute output")?;
-            writers.insert(dst, i);
+            if outputs == 0 {
+                return Err("missing compute output".into());
+            }
             for &dep in &pass.dependencies {
                 if let Some(&producer) = numbers.get(&dep) {
                     // A connected component returns as a whole. An earlier
@@ -179,6 +270,16 @@ impl Fork {
             }
             numbers.insert(pass.index, i);
         }
+        // Validate the fork snapshot before native execution. Any shader
+        // that also accesses the argument bytes would invalidate this proof.
+        if !region.indirect.is_empty()
+            && jobs
+                .iter()
+                .flat_map(|p| &p.uses)
+                .any(|u| region.indirect.contains(&u.resource) && u.access != Access::Indirect)
+        {
+            return Err("indirect arguments must be immutable within one native interval".into());
+        }
         // Fold an adjacent image upload into the sealed fork encoder. A
         // snapshot with any additional consumer still needs its own copy.
         for p in plan.passes[..region.start].iter().rev() {
@@ -188,6 +289,8 @@ impl Fork {
             };
             if copy.to_image
                 || !region.snapshots.contains(&copy.buffer)
+                || region.slices[&copy.buffer].span
+                    != (0..graph.resources[copy.buffer.0].kind.units())
                 || plan
                     .lifetime(copy.buffer)
                     .is_none_or(|r| r.last >= region.end)
@@ -196,25 +299,114 @@ impl Fork {
             }
             region.image_sources.insert(copy.buffer, p.index);
         }
-        // A buffer can bypass the bridge only if all remaining uses are
-        // sealed draws or image copies. A single opaque reader keeps the copy.
+        // Upload an exact, single-use input straight to this interval's
+        // private slot. The upload keeps its pass ID and its original order.
+        // A prior interval must retire before this slot can be populated.
+        if region.image_sources.is_empty() {
+            let mut seen = BTreeSet::new();
+            for (pos, p) in plan.passes[..region.start].iter().enumerate().rev() {
+                let task = &graph.tasks[p.index];
+                let [u] = p.uses.as_slice() else { break };
+                let id = u.resource;
+                if !matches!(&task.program,Some(Program::Transfer(t)) if t.direct_upload())
+                    || task.keep
+                    || !task.dependencies.is_empty()
+                {
+                    break;
+                }
+                if !seen.insert(id)
+                    || graph.resources[id.0].dedicated
+                    || !region.snapshots.contains(&id)
+                    || region.slices[&id].span != u.range
+                    || plan.lifetime(id).is_none_or(|r| {
+                        r.imported
+                            || r.exported
+                            || r.first != pos
+                            || (r.last >= region.end && !writers.contains_key(&id))
+                    })
+                {
+                    continue;
+                }
+                region.upload_begin = Some(pos);
+                region.uploads.insert(id, p.index);
+                let bytes = region.slices[&id].kind.bytes();
+                region.staged_bytes += bytes;
+                region.upload_bytes -= bytes;
+            }
+        }
+        // A callback may take ownership of its encoder. Bind private
+        // results to reflected shaders only inside a wholly managed tail.
+        // Existing dedicated storage draws and copies use isolated encoders.
+        let tail = &plan.passes[region.end..];
+        let sealed = tail.iter().all(|p| graph.tasks[p.index].program.is_some());
         let mut ordinary = BTreeSet::new();
-        for p in &plan.passes[region.end..] {
-            if !matches!(
-                graph.tasks[p.index].program,
-                Some(Program::StorageDraw(_) | Program::WriteImage(_))
-            ) {
-                ordinary.extend(p.uses.iter().map(|u| u.resource));
+        for p in tail {
+            for u in &p.uses {
+                let Some(slice) = region.slices.get(&u.resource) else {
+                    continue;
+                };
+                if !slice.intersects(u) {
+                    continue;
+                }
+                let kind = graph.resources[u.resource.0].kind;
+                let forwarded = match &graph.tasks[p.index].program {
+                    Some(Program::StorageDraw(_) | Program::WriteImage(_)) => {
+                        matches!(kind, Kind::Buffer { .. })
+                            && slice.span == (0..kind.units())
+                            && !u.access.writes()
+                    }
+                    Some(Program::Transfer(t)) if sealed && t.direct_read() => {
+                        u.access == Access::CopySrc
+                            && slice.span.start <= u.range.start
+                            && u.range.end <= slice.span.end
+                    }
+                    Some(Program::Shader(_))
+                        if sealed
+                            && matches!(kind, Kind::Buffer { .. })
+                            && matches!(
+                                u.access,
+                                Access::Vertex | Access::Index | Access::Indirect
+                            )
+                            && slice.span.start <= u.range.start
+                            && u.range.end <= slice.span.end =>
+                    {
+                        *region
+                            .draw_inputs
+                            .entry(u.resource)
+                            .or_insert(wgpu::BufferUsages::empty()) |=
+                            execute::buffer_use(u.access).0;
+                        true
+                    }
+                    Some(Program::Shader(_)) if sealed && slice.span == u.range => match kind {
+                        Kind::Buffer { .. } => {
+                            matches!(u.access, Access::StorageRead | Access::Uniform)
+                        }
+                        Kind::Image { .. } | Kind::Attachment { .. } => u.access == Access::Sample,
+                        _ => false,
+                    },
+                    _ => false,
+                };
+                if !forwarded {
+                    ordinary.insert(u.resource);
+                }
             }
         }
         for (id, i) in writers {
             let life = plan.lifetime(id).ok_or("missing storage lifetime")?;
-            if life.last >= region.end {
-                region.publish.insert(i);
-                region.return_bytes += life.bytes;
-                if !life.exported && !ordinary.contains(&id) {
+            let slice = &region.slices[&id];
+            if life.exported
+                || life.last >= region.end
+                    && plan.passes[region.end..].iter().any(|p| {
+                        p.uses
+                            .iter()
+                            .any(|u| u.resource == id && slice.intersects(u))
+                    })
+            {
+                region.publish.entry(i).or_default().push(id);
+                region.return_bytes += slice.kind.bytes();
+                if !life.exported && !graph.resources[id.0].dedicated && !ordinary.contains(&id) {
                     region.direct.insert(id, i);
-                    region.direct_bytes += life.bytes;
+                    region.direct_bytes += slice.kind.bytes();
                 }
             }
         }
@@ -277,17 +469,17 @@ impl Fork {
         for (pos, p) in plan.passes.iter().enumerate().skip(region.end) {
             if let Ok(i) = region.joins.binary_search_by_key(&pos, |j| j.0) {
                 for &slot in &region.joins[i].1 {
-                    if region.publish.contains(&slot) {
-                        for u in &jobs[slot].uses {
-                            if u.access.writes() {
-                                published.insert(u.resource);
-                            }
-                        }
+                    if let Some(ids) = region.publish.get(&slot) {
+                        published.extend(ids.iter().copied());
                     }
                 }
             }
             for u in &p.uses {
-                if pending.remove(&u.resource) && !published.contains(&u.resource) {
+                if pending.contains(&u.resource)
+                    && region.slices[&u.resource].intersects(u)
+                    && pending.remove(&u.resource)
+                    && !published.contains(&u.resource)
+                {
                     return Err("unfenced compute output".into());
                 }
             }
@@ -300,7 +492,7 @@ impl Fork {
 // Defer a private image store up to its first dependent task. The
 // original dependency list includes explicit edges and all RAW/WAR/WAW
 // hazards, including an overwrite of its scratch buffer.
-fn delayed_stores<'a>(
+pub(super) fn delayed_stores<'a>(
     graph: &FrameGraph,
     plan: &'a Plan,
     selected: &BTreeSet<usize>,
@@ -393,6 +585,160 @@ pub(in crate::rdg) fn lift(
     }
     let mut order = outside;
     order.splice(fork..fork, inside);
+    place_order(graph, plan, programs, &order, parallel, limit)
+}
+
+impl Fork {
+    /// No private handle survives its owning interval. If a later interval
+    /// reads the value, publish once to the primary version at the first join.
+    pub fn windows(
+        graph: &FrameGraph,
+        plan: &Plan,
+        programs: &[ProducerSpec<'_>],
+    ) -> Result<Vec<Self>, String> {
+        if programs.is_empty() {
+            return Ok(vec![Self::default()]);
+        }
+        let registry = programs
+            .iter()
+            .map(|p| (p.pass, *p))
+            .collect::<BTreeMap<_, _>>();
+        let mut regions = Vec::new();
+        let mut covered = 0;
+        for group in groups(plan, &registry) {
+            covered += group.len();
+            regions.push(Self::inspect(graph, plan, &group)?);
+        }
+        if covered != programs.len() {
+            return Err("unknown or duplicate queue kernel".into());
+        }
+        if regions.len() > 1 {
+            let mut next = plan.passes.len();
+            for region in regions.iter_mut().rev() {
+                if !region.joins.last().is_some_and(|(at, _)| *at < next) {
+                    return Err("compute intervals cross an outstanding join".into());
+                }
+                region.direct.retain(|&id, _| {
+                    let slice = &region.slices[&id];
+                    !plan.passes[next..].iter().any(|p| {
+                        p.uses
+                            .iter()
+                            .any(|u| u.resource == id && slice.intersects(u))
+                    })
+                });
+                region.direct_bytes = region
+                    .direct
+                    .keys()
+                    .map(|r| region.slices[r].kind.bytes())
+                    .sum();
+                next = region.upload_at();
+            }
+        }
+        Ok(regions)
+    }
+
+    pub fn upload_at(&self) -> usize {
+        self.upload_begin
+            .unwrap_or(self.start - self.image_sources.len())
+    }
+}
+
+pub(super) fn groups<'a>(
+    plan: &Plan,
+    registry: &BTreeMap<usize, ProducerSpec<'a>>,
+) -> Vec<Vec<ProducerSpec<'a>>> {
+    let mut result = Vec::new();
+    let mut run = Vec::new();
+    for p in &plan.passes {
+        if let Some(&spec) = registry.get(&p.index) {
+            run.push(spec);
+        } else if !run.is_empty() {
+            result.push(std::mem::take(&mut run));
+        }
+    }
+    if !run.is_empty() {
+        result.push(run)
+    }
+    result
+}
+
+#[derive(Default, Debug)]
+pub(super) struct Scratch {
+    pub kinds: Vec<Kind>,
+    pub image_writes: BTreeSet<usize>,
+    pub extra: BTreeMap<usize, wgpu::BufferUsages>,
+    pub slots: Vec<Vec<usize>>,
+    pub bytes: u64,
+}
+impl Scratch {
+    /// Every earlier consumer has joined before a later fork starts.
+    /// Matching descriptors may therefore use the same private allocation.
+    pub fn new(graph: &FrameGraph, regions: &[Fork]) -> Result<Self, String> {
+        let mut result = Self::default();
+        let mut shared = std::collections::HashMap::<(Kind, usize), usize>::new();
+        for r in regions {
+            let dedicated = r
+                .slots
+                .iter()
+                .filter_map(|(id, &slot)| graph.resources[id.0].dedicated.then_some(slot))
+                .collect::<BTreeSet<_>>();
+            let mut counts = std::collections::HashMap::<Kind, usize>::new();
+            let mut slots = Vec::with_capacity(r.kinds.len());
+            for (i, &kind) in r.kinds.iter().enumerate() {
+                let bytes = kind.bytes();
+                let slot = if dedicated.contains(&i) {
+                    result.kinds.len()
+                } else {
+                    let ordinal = counts.entry(kind).or_default();
+                    let slot = *shared.entry((kind, *ordinal)).or_insert(result.kinds.len());
+                    *ordinal += 1;
+                    slot
+                };
+                if slot == result.kinds.len() {
+                    result.bytes = result
+                        .bytes
+                        .checked_add(bytes)
+                        .ok_or("compute scratch overflow")?;
+                    result.kinds.push(kind);
+                }
+                slots.push(slot);
+            }
+            for id in &r.image_writes {
+                result.image_writes.insert(slots[r.slots[id]]);
+            }
+            let mut require = |id: &Resource, usage| {
+                let physical = slots[r.slots[id]];
+                *result
+                    .extra
+                    .entry(physical)
+                    .or_insert(wgpu::BufferUsages::empty()) |= usage;
+            };
+            for id in &r.indirect {
+                require(id, wgpu::BufferUsages::INDIRECT);
+            }
+            for (id, &usage) in &r.draw_inputs {
+                if r.direct.contains_key(id) {
+                    require(id, usage);
+                }
+            }
+            result.slots.push(slots);
+        }
+        Ok(result)
+    }
+}
+
+pub(super) fn place_order(
+    graph: &FrameGraph,
+    plan: &Plan,
+    programs: &[ProducerSpec<'_>],
+    order: &[usize],
+    parallel: bool,
+    limit: u64,
+) -> Result<Plan, String> {
+    let selected = programs
+        .iter()
+        .map(|spec| spec.pass)
+        .collect::<BTreeSet<_>>();
     let mut next = FrameGraph {
         resources: graph.resources.clone(),
         tasks: Vec::with_capacity(order.len()),
@@ -421,25 +767,29 @@ pub(in crate::rdg) fn lift(
         }
     }
     updated.culled.clone_from(&plan.culled);
-    let layout = Fork::inspect(graph, &updated, programs)?;
+    let layouts = Fork::windows(graph, &updated, programs)?;
     if parallel {
-        // Every job signals once. Charge exactly one primary wait at the
-        // earliest outside use of its connected component.
-        for stage in &mut updated.passes[layout.end..] {
-            stage.waits.clear();
-        }
-        for (pos, group) in layout.joins {
-            let ids = group
-                .into_iter()
-                .map(|i| updated.passes[layout.start + i].index)
-                .collect::<Vec<_>>();
-            let stage = &mut updated.passes[pos];
-            for &id in &ids {
-                if !stage.dependencies.contains(&id) {
-                    stage.dependencies.push(id);
-                }
+        // Preserve inbound compute waits. Each primary join waits only
+        // for components whose first outside consumer starts here.
+        for stage in &mut updated.passes {
+            if !stage.on_compute {
+                stage.waits.clear();
             }
-            stage.waits = ids;
+        }
+        for layout in layouts {
+            for (pos, group) in layout.joins {
+                let ids = group
+                    .into_iter()
+                    .map(|i| updated.passes[layout.start + i].index)
+                    .collect::<Vec<_>>();
+                let stage = &mut updated.passes[pos];
+                for &id in &ids {
+                    if !stage.dependencies.contains(&id) {
+                        stage.dependencies.push(id)
+                    }
+                }
+                stage.waits.extend(ids);
+            }
         }
         let mut waves = vec![0; graph.tasks.len()];
         for stage in &mut updated.passes {
@@ -471,7 +821,7 @@ fn rdg_lift_keeps_graph_ids_and_rejects_side_effects() -> Result<(), String> {
     let specs = [ProducerSpec {
         pass: p,
         wgsl: "",
-        groups: [1; 3],
+        grid: Grid::Direct([1; 3]),
     }];
     let plan = lift(&g, &g.compile(true)?, &specs, true, 64)?;
     assert_eq!(

@@ -71,7 +71,7 @@ impl WorldPass {
 struct Graph(Region<WorldPass>);
 #[derive(Debug)]
 pub(super) struct Plan {
-    pub region: crate::rdg::Plan,
+    pub region: std::sync::Arc<crate::rdg::Plan>,
     pub commands: Vec<WorldPass>,
     pub raster: Vec<WorldPass>,
     #[cfg(xrg_bindings)]
@@ -85,7 +85,7 @@ impl Graph {
         let (mut commands, region) = self.0.compile(output, WorldPass::raster)?;
         let raster = commands.split_off(commands.partition_point(|p| !p.raster()));
         Ok(Plan {
-            region,
+            region: region.into(),
             commands,
             raster,
             #[cfg(xrg_bindings)]

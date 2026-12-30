@@ -7,7 +7,7 @@ fn error(e: vk::Result) -> String {
     format!("Vulkan transient placement: {e:?}")
 }
 struct Memory {
-    raw: ash::Device,
+    raw: Arc<ash::Device>,
     memory: vk::DeviceMemory,
 }
 impl Drop for Memory {
@@ -19,7 +19,7 @@ impl Drop for Memory {
     }
 }
 struct Allocation {
-    raw: ash::Device,
+    raw: Arc<ash::Device>,
     handle: vk::Image,
     block: Option<Arc<Memory>>,
 }
@@ -31,19 +31,6 @@ impl Drop for Allocation {
             self.raw.destroy_image(self.handle, None);
         }
     }
-}
-fn format(f: wgpu::TextureFormat) -> Result<vk::Format, String> {
-    use wgpu::TextureFormat as T;
-    Ok(match f {
-        T::Rgba8Unorm => vk::Format::R8G8B8A8_UNORM,
-        T::Bgra8Unorm => vk::Format::B8G8R8A8_UNORM,
-        T::Rgba16Float => vk::Format::R16G16B16A16_SFLOAT,
-        T::Rg16Float => vk::Format::R16G16_SFLOAT,
-        T::R32Float => vk::Format::R32_SFLOAT,
-        T::Depth32Float => vk::Format::D32_SFLOAT,
-        T::Depth16Unorm => vk::Format::D16_UNORM,
-        _ => return Err("unsupported Vulkan heap format".into()),
-    })
 }
 fn usages(image: Image) -> (vk::ImageUsageFlags, wgpu::TextureUses) {
     use vk::ImageUsageFlags as V;
@@ -59,6 +46,11 @@ fn usages(image: Image) -> (vk::ImageUsageFlags, wgpu::TextureUses) {
     };
     for (bit, flag, uses) in [
         (T::TEXTURE_BINDING, V::SAMPLED, U::RESOURCE),
+        (
+            T::STORAGE_BINDING,
+            V::STORAGE,
+            U::STORAGE_WRITE_ONLY | U::STORAGE_READ_ONLY | U::STORAGE_READ_WRITE,
+        ),
         (T::COPY_SRC, V::TRANSFER_SRC, U::COPY_SRC),
         (T::COPY_DST, V::TRANSFER_DST, U::COPY_DST),
     ] {
@@ -84,6 +76,122 @@ fn descriptor(image: Image) -> wgpu::hal::TextureDescriptor<'static> {
     }
 }
 
+/// A compute snapshot may be copied by a different Vulkan family. The
+/// image is never suballocated or exposed outside the two queues.
+pub(in crate::rdg) fn shared_texture(
+    d: &wgpu::Device,
+    lane: &crate::rdg::vulkan::Lane,
+    desc: &wgpu::TextureDescriptor<'_>,
+) -> Result<wgpu::Texture, String> {
+    let image = Image {
+        slot: 0,
+        first: 0,
+        last: 0,
+        last_access: Access::CopyDst,
+        size: desc.size,
+        format: desc.format,
+        samples: 1,
+        mips: 1,
+        usage: desc.usage,
+        payload: 0,
+    };
+    // SAFETY: the descriptor is a non-aliased, single-plane color texture.
+    // The device and both distinct families were opened together.
+    let hal = unsafe { d.as_hal::<Vulkan>() }.ok_or("missing Vulkan compute device")?;
+    let raw = lane.shared_device(hal.raw_device())?;
+    let (graphics, compute) = lane.families();
+    let families = [graphics, compute];
+    let instance = hal.shared_instance().raw_instance();
+    let physical = hal.raw_physical_device();
+    if hal.shared_instance().instance_api_version() < vk::API_VERSION_1_1
+        || unsafe { instance.get_physical_device_properties(physical) }.api_version
+            < vk::API_VERSION_1_1
+    {
+        return Err("concurrent images require dedicated allocation".into());
+    }
+    let format = formats::vulkan(desc.format)?;
+    let create = vk::ImageCreateInfo::default()
+        .image_type(vk::ImageType::TYPE_2D)
+        .extent(vk::Extent3D {
+            width: desc.size.width,
+            height: desc.size.height,
+            depth: 1,
+        })
+        .format(format)
+        .mip_levels(1)
+        .array_layers(1)
+        .samples(vk::SampleCountFlags::TYPE_1)
+        .tiling(vk::ImageTiling::OPTIMAL)
+        .usage(usages(image).0)
+        .sharing_mode(vk::SharingMode::CONCURRENT)
+        .queue_family_indices(&families);
+    // SAFETY: on every error path Allocation destroys the image before
+    // releasing its memory. The callback owns it after HAL wrapping.
+    let native = unsafe {
+        let support = instance
+            .get_physical_device_image_format_properties(
+                physical,
+                format,
+                create.image_type,
+                create.tiling,
+                create.usage,
+                create.flags,
+            )
+            .map_err(error)?;
+        if support.max_extent.width < desc.size.width
+            || support.max_extent.height < desc.size.height
+            || !support.sample_counts.contains(vk::SampleCountFlags::TYPE_1)
+        {
+            return Err("unsupported native compute dimensions".into());
+        }
+        let handle = raw.create_image(&create, None).map_err(error)?;
+        let mut allocation = Allocation {
+            raw: raw.clone(),
+            handle,
+            block: None,
+        };
+        let req = raw.get_image_memory_requirements(handle);
+        let props = instance.get_physical_device_memory_properties(physical);
+        let memory_type = props
+            .memory_types_as_slice()
+            .iter()
+            .enumerate()
+            .position(|(i, m)| {
+                let flags = m.property_flags;
+                req.memory_type_bits & (1 << i) != 0
+                    && flags.contains(vk::MemoryPropertyFlags::DEVICE_LOCAL)
+                    && !flags.intersects(
+                        vk::MemoryPropertyFlags::PROTECTED
+                            | vk::MemoryPropertyFlags::LAZILY_ALLOCATED,
+                    )
+            })
+            .ok_or("missing compute image memory")?;
+        let mut owner = vk::MemoryDedicatedAllocateInfo::default().image(handle);
+        let info = vk::MemoryAllocateInfo::default()
+            .memory_type_index(memory_type as u32)
+            .allocation_size(req.size)
+            .push_next(&mut owner);
+        let memory = raw.allocate_memory(&info, None).map_err(error)?;
+        allocation.block = Some(Arc::new(Memory {
+            raw: raw.clone(),
+            memory,
+        }));
+        raw.bind_image_memory(handle, memory, 0).map_err(error)?;
+        hal.texture_from_raw(
+            handle,
+            &descriptor(image),
+            Some(Box::new(move || drop(allocation))),
+            wgpu::hal::vulkan::TextureMemory::External,
+        )
+    };
+    drop(hal);
+    // SAFETY: membership and usage match the HAL descriptor. Every fork
+    // starts with a complete copy or attachment clear on the primary queue.
+    Ok(unsafe {
+        d.create_texture_from_hal::<Vulkan>(native, desc, wgpu::TextureUses::UNINITIALIZED)
+    })
+}
+
 pub(super) fn allocate(
     device: &wgpu::Device,
     plan: &Plan,
@@ -93,7 +201,7 @@ pub(super) fn allocate(
     // SAFETY: borrow only while querying or creating native resources. No
     // wgpu device method is called with its HAL guard held.
     let hal = unsafe { device.as_hal::<Vulkan>() }.ok_or("Vulkan device unavailable")?;
-    let raw = hal.raw_device().clone();
+    let raw = Arc::new(hal.raw_device().clone());
     let instance = hal.shared_instance().raw_instance();
     let physical = hal.raw_physical_device();
     let props = unsafe { instance.get_physical_device_properties(physical) };
@@ -127,7 +235,7 @@ pub(super) fn allocate(
             flags |= vk::ImageCreateFlags::CUBE_COMPATIBLE;
         }
         let (usage, _) = usages(image);
-        let format = format(image.format)?;
+        let format = formats::vulkan(image.format)?;
         // SAFETY: check the complete tuple, including ALIAS, before creation.
         let Ok(support) = (unsafe {
             instance.get_physical_device_image_format_properties(
@@ -270,7 +378,7 @@ pub(super) fn allocate(
 
 pub(super) struct Markers {
     _device: wgpu::Device,
-    raw: ash::Device,
+    raw: Arc<ash::Device>,
     events: Vec<vk::Event>,
     edges: Vec<(usize, usize, Option<vk::Event>)>,
 }

@@ -8,25 +8,34 @@ fn offset(block: &Block, r: Requirement) -> Option<u64> {
     if block.mask & r.mask == 0 || r.bytes > block.bytes {
         return None;
     }
-    let mut live = block
+    let live = block
         .images
         .iter()
         .filter(|other| other.image.first <= r.image.last && r.image.first <= other.image.last)
-        .map(|p| (p.offset, p.bytes))
-        .collect::<Vec<_>>();
+        .map(|p| (p.offset, p.bytes));
+    gap(live, block.bytes, r.bytes, r.alignment)
+}
+
+pub(super) fn gap(
+    entries: impl Iterator<Item = (u64, u64)>,
+    capacity: u64,
+    bytes_needed: u64,
+    alignment: u64,
+) -> Option<u64> {
+    let mut live = entries.collect::<Vec<_>>();
     live.sort_unstable();
     let mut at = 0u64;
     for (start, bytes) in live {
-        if at.checked_add(r.bytes)? <= start {
+        if at.checked_add(bytes_needed)? <= start {
             return Some(at);
         }
         at = at.max(
             start
                 .checked_add(bytes)?
-                .checked_next_multiple_of(r.alignment)?,
+                .checked_next_multiple_of(alignment)?,
         );
     }
-    (at.checked_add(r.bytes)? <= block.bytes).then_some(at)
+    (at.checked_add(bytes_needed)? <= capacity).then_some(at)
 }
 
 pub(super) fn pack(items: &[Requirement]) -> Vec<Block> {

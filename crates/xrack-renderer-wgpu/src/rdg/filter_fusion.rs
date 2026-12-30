@@ -426,7 +426,7 @@ mod tests {
         explicit.depends_on(last, first)?;
         prepare(&explicit)?.into_producers(lane, &[tail], 0)?;
         let invalid = ProducerSpec {
-            groups: [1, 1, 1],
+            grid: Grid::Direct([1, 1, 1]),
             ..tail
         };
         let error = prepare(&explicit)?

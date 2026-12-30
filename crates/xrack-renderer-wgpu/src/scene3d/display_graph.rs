@@ -17,6 +17,8 @@ pub(super) struct Targets {
     display: Display,
     size: [u32; 2],
     levels: Vec<Resource>,
+    #[cfg(not(target_family = "wasm"))]
+    display_index: usize,
     fxaa: Option<Resource>,
 }
 
@@ -114,7 +116,7 @@ impl Display {
             uses.push(head.all(Access::Sample));
         }
         uses.push(fxaa.unwrap_or(target).all(Access::Color));
-        g.pass("display transform", Pipe::Graphics, uses, false);
+        let _display_index = g.pass("display transform", Pipe::Graphics, uses, false);
         if let Some(input) = fxaa {
             g.pass(
                 "FXAA",
@@ -124,6 +126,8 @@ impl Display {
             );
         }
         Ok(Targets {
+            #[cfg(not(target_family = "wasm"))]
+            display_index: _display_index,
             display: self,
             size,
             levels,
@@ -133,6 +137,10 @@ impl Display {
 }
 
 impl Targets {
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn bloom_output(&self) -> Option<(usize, Resource)> {
+        Some((self.display_index, *self.levels.first()?))
+    }
     pub fn place(self, plan: &Plan, lighting_slots: usize) -> Result<Placement, String> {
         let mut saved = 0u64;
         let mut previous = |id| -> Result<Option<usize>, String> {

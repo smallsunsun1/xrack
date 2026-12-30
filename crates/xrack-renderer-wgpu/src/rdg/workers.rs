@@ -29,6 +29,70 @@ pub(super) fn pool() -> Option<&'static ThreadPool> {
     .as_ref()
 }
 
+/// The origin is local to one preparation or recording call. Each slot
+/// has exactly one writer. There is no worker-side lock or thread-name
+/// allocation. The normal non-capture path allocates no slots.
+pub(crate) struct Timeline {
+    start: std::time::Instant,
+    spans: Vec<OnceLock<(std::thread::ThreadId, u64, u64)>>,
+}
+pub(crate) struct Span<'a> {
+    timeline: &'a Timeline,
+    index: usize,
+    begin: u64,
+}
+impl Drop for Span<'_> {
+    fn drop(&mut self) {
+        let end = self.timeline.elapsed();
+        let _ = self.timeline.spans[self.index].set((std::thread::current().id(), self.begin, end));
+    }
+}
+impl Timeline {
+    pub(crate) fn new(start: std::time::Instant, count: usize) -> Option<Self> {
+        super::capturing().then(|| Self {
+            start,
+            spans: (0..count).map(|_| OnceLock::new()).collect(),
+        })
+    }
+    fn elapsed(&self) -> u64 {
+        self.start.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64
+    }
+    pub(crate) fn begin(&self, index: usize) -> Span<'_> {
+        Span {
+            timeline: self,
+            index,
+            begin: self.elapsed(),
+        }
+    }
+    pub(crate) fn report(
+        self,
+        kind: &str,
+        mode: &str,
+        range: impl Fn(usize) -> [usize; 2],
+        labels: &[&str],
+    ) {
+        let elapsed = self.elapsed();
+        super::event(|| {
+            let mut threads = Vec::new();
+            let mut ranges = Vec::new();
+            let mut spans = Vec::new();
+            for (i, slot) in self.spans.into_iter().enumerate() {
+                let Some((id, start, end)) = slot.into_inner() else {
+                    continue;
+                };
+                let worker = threads.iter().position(|&t| t == id).unwrap_or_else(|| {
+                    threads.push(id);
+                    threads.len() - 1
+                });
+                ranges.push(range(i));
+                spans.push(serde_json::json!({"worker":worker,"start_ns":start,"end_ns":end,"name":labels.get(i)}));
+            }
+            serde_json::json!({"type":kind,"mode":mode,"threads":threads.len(),
+                "elapsed_ns":elapsed,"ranges":ranges,"spans":spans})
+        });
+    }
+}
+
 pub(super) struct Costs {
     passes: Vec<AtomicU64>,
     serial_ns: AtomicU64,

@@ -29,9 +29,52 @@ pub(super) struct Trace {
     pending_buffers: Vec<Use>,
     groups: HashMap<wgpu::BindGroup, Vec<Use>>,
     pub events: Vec<serde_json::Value>,
+    pub receipts: Vec<QueueTiming>,
+    pub workers: Vec<WindowReceipt>,
     pub issues: Vec<String>,
 }
 
+/// One receipt belongs to one window handoff. The UI never waits for it
+/// and the result owns only diagnostics, never GPU resources.
+#[derive(Default, Clone)]
+pub(crate) struct WindowReceipt(std::sync::Arc<std::sync::OnceLock<WorkerReport>>);
+pub(super) struct WorkerReport {
+    pub events: Vec<serde_json::Value>,
+    pub receipts: Vec<QueueTiming>,
+    pub issues: Vec<String>,
+    pub graphs: Vec<(String, Plan)>,
+}
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn window_receipt() -> Option<WindowReceipt> {
+    TRACE.with_borrow_mut(|v| {
+        let t = v.as_mut()?;
+        let receipt = WindowReceipt::default();
+        t.workers.push(receipt.clone());
+        Some(receipt)
+    })
+}
+impl WindowReceipt {
+    pub(super) fn get(&self) -> Option<&WorkerReport> {
+        self.0.get()
+    }
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn record<T>(self, work: impl FnOnce() -> T) -> T {
+        let (value, mut report) = capture(work);
+        for event in &mut report.events {
+            event["thread"] = serde_json::json!("window");
+        }
+        for (name, _) in &mut report.graphs {
+            *name = format!("worker/{name}");
+        }
+        let _ = self.0.set(WorkerReport {
+            events: report.events,
+            receipts: report.receipts,
+            issues: report.issues,
+            graphs: report.graphs,
+        });
+        value
+    }
+}
 thread_local! {
     static TRACE:RefCell<Option<Trace>>=const{RefCell::new(None)};
 }
@@ -228,6 +271,13 @@ impl Trace {
     }
 }
 
+pub(in crate::rdg) fn queue(receipt: &QueueTiming) {
+    TRACE.with_borrow_mut(|trace| {
+        if let Some(trace) = trace {
+            trace.receipts.push(receipt.clone())
+        }
+    });
+}
 pub(crate) fn event(value: impl FnOnce() -> serde_json::Value) {
     TRACE.with_borrow_mut(|t| {
         if let Some(t) = t {

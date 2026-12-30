@@ -408,12 +408,12 @@ fn rdg_delayed_producers_wait_at_their_own_consumers() -> Result<(), Box<dyn std
     let specs = [
         ProducerSpec {
             pass: y,
-            groups: [16, 1, 1],
+            grid: Grid::Direct([16, 1, 1]),
             wgsl: "@group(0) @binding(0) var<storage,read_write> v:array<u32>; @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) i:vec3u){if i.x%2u==0u {v[i.x]=i.x+9u;}}",
         },
         ProducerSpec {
             pass: x,
-            groups: [16, 1, 1],
+            grid: Grid::Direct([16, 1, 1]),
             wgsl: "@group(0) @binding(0) var<storage,read_write> v:array<u32>; @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) i:vec3u){v[i.x]=i.x+3u;}",
         },
     ];

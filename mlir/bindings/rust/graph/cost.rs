@@ -143,6 +143,16 @@ mod tests {
     #[test]
     fn exported_policy_respects_limits_and_preserves_exact_ties() {
         use crate::policy::*;
+        assert_eq!(queue_setup_width(1, 0), 1);
+        assert_eq!(queue_setup_width(8, 8), 1);
+        assert_eq!(queue_setup_width(32, 12), 2);
+        assert_eq!(queue_setup_width(5000, 3), 3);
+        assert_eq!(queue_setup_width(u64::MAX, u64::MAX), 8);
+        assert_eq!(queue_image_barrier(false, false, 7), (false, false));
+        assert_eq!(queue_image_barrier(true, true, 7), (true, false));
+        assert_eq!(queue_image_barrier(true, false, 0), (true, false));
+        assert_eq!(queue_image_barrier(true, false, 1), (true, true));
+        assert_eq!(queue_image_barrier(false, true, 1), (true, true));
         assert_eq!(recording_width(1, 159_999), 1);
         assert_eq!(recording_width(160_000, 1), 2);
         assert_eq!(recording_width(0, u64::MAX), 8);
@@ -156,6 +166,11 @@ mod tests {
         assert!(beam_key(7, u64::MAX, u128::MAX) < beam_key(8, 0, 0));
         assert!(release_key(4, 9) > release_key(9, 4));
         assert!(release_key(7, 9) > release_key(2, 4));
+        assert!(!prefer_queue_plan(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1024));
+        assert!(prefer_queue_plan(2, 10, 256, 1, 2, 3, 12, 512, 2, 3, 512));
+        assert!(!prefer_queue_plan(2, 10, 256, 1, 2, 3, 12, 512, 2, 3, 511));
+        assert!(!prefer_queue_plan(2, 10, 256, 1, 2, 2, 10, 256, 2, 1, 512));
+        assert!(prefer_queue_plan(2, 10, 256, 1, 2, 2, 9, 512, 2, 1, 512));
         assert!(!prefer_order(1, 2, 2, 3, 1, 2, 2, 3, 4));
         assert!(!prefer_order(5, 2, 2, 3, 1, 4, 1, 3, 3));
         assert!(prefer_order(1, 4, 2, 1, 9, 2, 2, 3, 3));

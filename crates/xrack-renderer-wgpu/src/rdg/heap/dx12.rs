@@ -13,7 +13,6 @@ fn error(e: windows::core::Error) -> String {
     format!("DX12 transient placement: {e}")
 }
 fn descriptor(image: Image) -> Result<D3D12_RESOURCE_DESC, String> {
-    use wgpu::TextureFormat as T;
     let sampled = image.usage.contains(wgpu::TextureUsages::TEXTURE_BINDING);
     let flags = if image.format.is_depth_stencil_format() {
         let mut f = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL;
@@ -21,6 +20,8 @@ fn descriptor(image: Image) -> Result<D3D12_RESOURCE_DESC, String> {
             f |= D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE;
         }
         f
+    } else if image.usage.contains(wgpu::TextureUsages::STORAGE_BINDING) {
+        D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS
     } else {
         D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET
     };
@@ -31,18 +32,7 @@ fn descriptor(image: Image) -> Result<D3D12_RESOURCE_DESC, String> {
         DepthOrArraySize: u16::try_from(image.size.depth_or_array_layers)
             .map_err(|_| "too many DX12 array layers")?,
         MipLevels: u16::try_from(image.mips).map_err(|_| "too many DX12 mips")?,
-        Format: match image.format {
-            T::Rgba8Unorm => DXGI_FORMAT_R8G8B8A8_UNORM,
-            T::Bgra8Unorm => DXGI_FORMAT_B8G8R8A8_UNORM,
-            T::Rgba16Float => DXGI_FORMAT_R16G16B16A16_FLOAT,
-            T::Rg16Float => DXGI_FORMAT_R16G16_FLOAT,
-            T::R32Float => DXGI_FORMAT_R32_FLOAT,
-            T::Depth16Unorm if sampled => DXGI_FORMAT_R16_TYPELESS,
-            T::Depth32Float if sampled => DXGI_FORMAT_R32_TYPELESS,
-            T::Depth16Unorm => DXGI_FORMAT_D16_UNORM,
-            T::Depth32Float => DXGI_FORMAT_D32_FLOAT,
-            _ => return Err("unsupported DX12 heap format".into()),
-        },
+        Format: formats::dx12(image.format, sampled)?,
         SampleDesc: DXGI_SAMPLE_DESC {
             Count: image.samples,
             Quality: 0,
@@ -201,15 +191,13 @@ pub(super) fn allocate(
                     D3D12_RESOURCE_BARRIER_FLAG_BEGIN_ONLY,
                 );
             }
-            if s.acquire == cut {
-                if s.split() {
-                    transition(
-                        &list,
-                        &resources[&s.previous],
-                        depths.contains(&s.previous),
-                        D3D12_RESOURCE_BARRIER_FLAG_END_ONLY,
-                    );
-                }
+            if s.acquire == cut && s.split() {
+                transition(
+                    &list,
+                    &resources[&s.previous],
+                    depths.contains(&s.previous),
+                    D3D12_RESOURCE_BARRIER_FLAG_END_ONLY,
+                );
             }
         }
         // Activate each image exactly once, after all its split transitions
@@ -232,6 +220,7 @@ pub(super) fn allocate(
         textures,
         report: placement.report,
         markers: super::Markers::Dx12(Markers {
+            activated: std::sync::atomic::AtomicBool::new(false),
             queue,
             lists,
             _resources: resources,
@@ -292,6 +281,7 @@ fn transition(
     }
 }
 pub(super) struct Markers {
+    activated: std::sync::atomic::AtomicBool,
     queue: ID3D12CommandQueue,
     lists: BTreeMap<usize, ID3D12CommandList>,
     _resources: BTreeMap<usize, ID3D12Resource>,
@@ -314,7 +304,15 @@ impl Markers {
         }
         let mut end = None;
         for (start, commands) in parts {
-            if let Some(list) = self.lists.get(&start) {
+            // All packets share one heap. Command buffer and worker
+            // boundaries can both start at zero, but the initial aliasing
+            // barrier must never reactivate the original owners.
+            if (start != 0
+                || !self
+                    .activated
+                    .swap(true, std::sync::atomic::Ordering::AcqRel))
+                && let Some(list) = self.lists.get(&start)
+            {
                 unsafe {
                     self.queue.ExecuteCommandLists(&[Some(list.clone())]);
                 }

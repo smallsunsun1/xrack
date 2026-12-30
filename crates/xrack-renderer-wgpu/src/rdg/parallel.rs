@@ -181,6 +181,7 @@ fn rdg_parallel_packet_records_only_after_a_valid_atlas_plan() -> Result<(), Str
             &[(Stage::Coverage, true), (Stage::Canvas, true)],
             targets,
             false,
+            None,
         );
         let cost = packet.recording().ok_or("unresolved coverage input")?;
         if i > 0 {

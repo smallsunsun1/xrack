@@ -8,8 +8,8 @@ impl FrameGraph {
     /// Enumerate the kernels in declaration order with this graph's pass IDs.
     pub fn kernels(&self) -> impl Iterator<Item = ProducerSpec<'_>> {
         self.tasks.iter().enumerate().filter_map(|(pass, task)| {
-            let (wgsl, groups) = task.kernel()?;
-            Some(ProducerSpec { pass, wgsl, groups })
+            let (wgsl, grid) = task.kernel()?;
+            Some(ProducerSpec { pass, wgsl, grid })
         })
     }
     /// Register a managed kernel. Group zero contains one private writable
@@ -115,7 +115,14 @@ pub(in crate::rdg) fn identity(
         )
             .hash(&mut key);
         if let Some(kernel) = manual.get(&p.index) {
-            (kernel.wgsl, kernel.groups).hash(&mut key);
+            kernel.wgsl.hash(&mut key);
+            match kernel.grid {
+                Grid::Direct(groups) => (0u8, groups).hash(&mut key),
+                Grid::Indirect { buffer, offset } => (1u8, buffer.0, offset).hash(&mut key),
+            }
+            if matches!(t.program, Some(Program::Shader(_))) {
+                t.program.hash(&mut key);
+            }
         } else {
             complete &= t.program.is_some();
             t.program.hash(&mut key);
@@ -154,7 +161,11 @@ pub(in crate::rdg) fn identity(
 /// A legal frontier can overlap graphics from its fork until the earliest
 /// consumer of each output. Estimates are based on measured pass medians
 /// when present. Equal unit weights keep the cold policy deterministic.
-fn benefit(plan: &Plan, scheduled: &BTreeSet<usize>, times: Option<&[u64]>) -> Option<u64> {
+fn benefit(
+    passes: &[Scheduled],
+    scheduled: &BTreeSet<usize>,
+    times: Option<&[u64]>,
+) -> Option<u64> {
     let mut clocks = BTreeMap::new();
     let mut total = 0u64;
     let mut graphics = 0u64;
@@ -163,7 +174,7 @@ fn benefit(plan: &Plan, scheduled: &BTreeSet<usize>, times: Option<&[u64]>) -> O
     let mut window = false;
     let mut joined = false;
     let mut work = false;
-    for p in &plan.passes {
+    for p in passes {
         let t = times
             .and_then(|v| v.get(p.index))
             .copied()
@@ -207,6 +218,234 @@ fn benefit(plan: &Plan, scheduled: &BTreeSet<usize>, times: Option<&[u64]>) -> O
     total.checked_sub(graphics.max(compute)).filter(|&v| v != 0)
 }
 
+#[derive(Clone, Copy, Default)]
+struct Cost {
+    hidden: u64,
+    transfer: u64,
+    private: u64,
+    regions: u64,
+    payload: u64,
+}
+impl Cost {
+    fn measure(
+        graph: &FrameGraph,
+        plan: &Plan,
+        programs: &[ProducerSpec<'_>],
+        times: Option<&[u64]>,
+    ) -> Option<Self> {
+        let regions = schedule::Fork::windows(graph, plan, programs).ok()?;
+        let private = schedule::Scratch::new(graph, &regions).ok()?.bytes;
+        let mut hidden = 0u64;
+        let mut transfer = 0u64;
+        for (i, region) in regions.iter().enumerate() {
+            let end = regions
+                .get(i + 1)
+                .map_or(plan.passes.len(), schedule::Fork::upload_at);
+            let live = plan.passes[region.start..region.end]
+                .iter()
+                .map(|p| p.index)
+                .collect();
+            hidden = hidden.checked_add(benefit(&plan.passes[region.start..end], &live, times)?)?;
+            transfer = transfer
+                .checked_add(region.upload_bytes)?
+                .checked_add(region.return_bytes.checked_sub(region.direct_bytes)?)?;
+        }
+        Some(Self {
+            hidden,
+            transfer,
+            private,
+            regions: regions.len() as u64,
+            payload: plan.allocated_bytes,
+        })
+    }
+    fn preferred(self, old: Self, limit: u64) -> bool {
+        policy::prefer_queue_plan(
+            old.hidden,
+            old.transfer,
+            old.private,
+            old.regions,
+            old.payload,
+            self.hidden,
+            self.transfer,
+            self.private,
+            self.regions,
+            self.payload,
+            limit,
+        )
+    }
+}
+
+// A later producer may need an intermediate value written by a primary
+// consumer of an earlier one. Test disjoint intervals in both available
+// legal orders. Never move an explicit task or borrow a still-live version.
+fn series<'a>(
+    graph: &FrameGraph,
+    base: &Plan,
+    registry: &BTreeMap<usize, ProducerSpec<'a>>,
+    limit: u64,
+    staging: u64,
+    mut offer: impl FnMut(Vec<ProducerSpec<'a>>, Plan),
+) {
+    if registry.len() < 2 {
+        return;
+    }
+    let all = registry.keys().copied().collect();
+    let order = schedule::delayed_stores(graph, base, &all)
+        .iter()
+        .map(|p| p.index)
+        .collect::<Vec<_>>();
+    let Ok(plan) = schedule::place_order(graph, base, &[], &order, false, limit) else {
+        return;
+    };
+    let groups = schedule::groups(&plan, registry);
+    if groups.len() < 2 {
+        return;
+    }
+    let mut choices = Vec::new();
+    for group in groups.into_iter().take(128) {
+        if let Ok(f) = schedule::Fork::inspect(graph, &plan, &group)
+            && f.bytes <= staging
+        {
+            choices.push((f, group));
+        }
+    }
+    if choices.len() < 2 {
+        return;
+    }
+    // Enumerate maximal legal chains from both ends. Rebuild the queue
+    // clocks and slot assignment for the entire graph before ranking one.
+    for rev in [false, true] {
+        let mut regions = Vec::new();
+        let mut items = Vec::new();
+        let mut earliest = 0;
+        let mut latest = plan.passes.len();
+        for pos in 0..choices.len() {
+            let (r, group) = &choices[if rev { choices.len() - 1 - pos } else { pos }];
+            let Some(&(join, _)) = r.joins.last() else {
+                continue;
+            };
+            if join >= latest || r.upload_at() < earliest {
+                continue;
+            }
+            regions.push(r.clone());
+            if !schedule::Scratch::new(graph, &regions).is_ok_and(|v| v.bytes <= staging) {
+                regions.pop();
+                continue;
+            }
+            items.extend_from_slice(group);
+            if rev {
+                latest = r.upload_at()
+            } else {
+                earliest = join + 1
+            }
+        }
+        if regions.len() >= 2
+            && let Ok(next) = schedule::place_order(graph, base, &items, &order, true, limit)
+        {
+            offer(items, next);
+        }
+    }
+}
+
+/// Keep one winner per contiguous slice. XRG orders valid costs
+/// lexicographically, so reducing in source order also preserves its
+/// first-candidate tie break. At most one retained plan per worker.
+struct Winner {
+    cost: Cost,
+    index: usize,
+    plan: Plan,
+}
+struct Search<'a> {
+    graph: &'a FrameGraph,
+    base: &'a Plan,
+    limit: u64,
+    staging: u64,
+    times: Option<&'a [u64]>,
+}
+impl Search<'_> {
+    fn width(&self, count: usize) -> usize {
+        #[cfg(target_family = "wasm")]
+        {
+            let _ = count;
+            1
+        }
+        #[cfg(not(target_family = "wasm"))]
+        {
+            let wanted =
+                policy::queue_setup_width(self.base.passes.len() as u64, count as u64) as usize;
+            if wanted <= 1 || std::env::var("XRACK_RDG_PARALLEL").as_deref() == Ok("0") {
+                return 1;
+            }
+            workers::pool().map_or(1, |p| wanted.min(1 + p.current_num_threads()))
+        }
+    }
+    fn best(
+        &self,
+        candidates: &[Vec<ProducerSpec<'_>>],
+        width: usize,
+    ) -> Result<Option<Winner>, String> {
+        let n = candidates.len();
+        if n == 0 {
+            return Ok(None);
+        }
+        let count = width.clamp(1, n);
+        let block = |i: usize| n * i / count..n * (i + 1) / count;
+        #[cfg(not(target_family = "wasm"))]
+        let trace = capturing()
+            .then(|| workers::Timeline::new(std::time::Instant::now(), count))
+            .flatten();
+        let evaluate = |i: usize| -> Result<Option<Winner>, String> {
+            #[cfg(not(target_family = "wasm"))]
+            let _span = trace.as_ref().map(|t| t.begin(i));
+            let mut best: Option<Winner> = None;
+            for index in block(i) {
+                let items = &candidates[index];
+                let Ok(plan) = schedule::lift(self.graph, self.base, items, true, self.limit)
+                else {
+                    continue;
+                };
+                let Some(cost) = Cost::measure(self.graph, &plan, items, self.times) else {
+                    continue;
+                };
+                if cost.preferred(
+                    best.as_ref().map_or_else(Cost::default, |p| p.cost),
+                    self.staging,
+                ) {
+                    best = Some(Winner { index, plan, cost });
+                }
+            }
+            Ok(best)
+        };
+        let choice = if count == 1 {
+            evaluate(0)?
+        } else {
+            #[cfg(not(target_family = "wasm"))]
+            let winners = workers::prepare_parallel(count, evaluate)?;
+            #[cfg(target_family = "wasm")]
+            let winners = (0..count)
+                .map(evaluate)
+                .collect::<Result<Vec<_>, String>>()?;
+            winners.into_iter().flatten().reduce(|a, b| {
+                if b.cost.preferred(a.cost, self.staging) {
+                    b
+                } else {
+                    a
+                }
+            })
+        };
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(t) = trace {
+            t.report(
+                "preparation",
+                "queue candidates",
+                |i| [block(i).start, block(i).end],
+                &[],
+            );
+        }
+        Ok(choice)
+    }
+}
+
 pub(in crate::rdg) struct Selection<'a> {
     pub async_kernels: Vec<ProducerSpec<'a>>,
     pub primary: Vec<ProducerSpec<'a>>,
@@ -240,7 +479,7 @@ pub(in crate::rdg) fn choose<'a>(
             live.push(program);
         }
     }
-    let mut best = None;
+    let mut best = Cost::default();
     let mut selected = BTreeSet::new();
     let mut chosen = Vec::new();
     let mut best_plan = serial.clone();
@@ -254,45 +493,36 @@ pub(in crate::rdg) fn choose<'a>(
             .iter()
             .map(|&p| (p.pass, p))
             .collect::<BTreeMap<_, _>>();
-        let mut evaluate = |ids: BTreeSet<usize>| {
-            let items = ids
-                .iter()
-                .filter_map(|i| registry.get(i).copied())
-                .collect::<Vec<_>>();
-            let Ok(proposed) = super::schedule::lift(graph, plan, &items, true, limit) else {
-                return;
-            };
-            let Ok(region) = super::schedule::Fork::inspect(graph, &proposed, &items) else {
-                return;
-            };
-            if region.bytes > staging {
-                return;
-            }
-            let Some(saving) = benefit(&proposed, &ids, times) else {
-                return;
-            };
-            let transfers = region
-                .upload_bytes
-                .saturating_add(region.return_bytes - region.direct_bytes);
-            let score = (
-                saving,
-                Reverse(transfers),
-                Reverse(region.bytes),
-                Reverse(proposed.allocated_bytes),
-            );
-            if best.is_none_or(|old| score > old) {
-                best = Some(score);
-                selected = ids;
+        let mut offer = |items: Vec<ProducerSpec<'a>>, proposed: Plan| {
+            if let Some(score) = Cost::measure(graph, &proposed, &items, times)
+                && score.preferred(best, staging)
+            {
+                best = score;
+                selected = items.iter().map(|k| k.pass).collect();
                 chosen = items;
                 best_plan = proposed;
             }
         };
+        series(graph, serial, &registry, limit, staging, &mut offer);
+        if !serial
+            .passes
+            .iter()
+            .map(|p| p.index)
+            .eq(plan.passes.iter().map(|p| p.index))
+        {
+            series(graph, plan, &registry, limit, staging, &mut offer);
+        }
+        let mut trials = Vec::new();
         // Stop building ancestor closures once the trial budget is exhausted.
         // The first trial still considers the entire linked region, regardless of size.
         let mut candidates = BTreeSet::new();
         let mut consider = |ids: BTreeSet<usize>| {
             if !ids.is_empty() && candidates.insert(ids.clone()) {
-                evaluate(ids);
+                trials.push(
+                    ids.iter()
+                        .filter_map(|i| registry.get(i).copied())
+                        .collect::<Vec<_>>(),
+                );
             }
             candidates.len() >= 128
         };
@@ -300,16 +530,18 @@ pub(in crate::rdg) fn choose<'a>(
         let mut options = Vec::new();
         for &program in &live {
             let task = &graph.tasks[program.pass];
-            let bytes = task
+            let mut counted = BTreeSet::new();
+            let Some(bytes) = task
                 .uses
                 .iter()
-                .map(|u| u.resource)
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .try_fold(0u64, |n, id| {
-                    n.checked_add(graph.resources[id.0].kind.bytes())
+                .filter(|u| counted.insert(u.resource))
+                .try_fold(0u64, |n, u| {
+                    let slice = schedule::Slice::new(graph.resources[u.resource.0].kind, u)?;
+                    n.checked_add(slice.kind.bytes())
                 })
-                .ok_or("compute staging size overflow")?;
+            else {
+                continue;
+            };
             if bytes > staging || !stages.contains_key(&program.pass) {
                 continue;
             }
@@ -352,8 +584,26 @@ pub(in crate::rdg) fn choose<'a>(
                 }
             }
         }
+        let search = Search {
+            graph,
+            base: plan,
+            limit,
+            staging,
+            times,
+        };
+        if let Some(winner) = search.best(&trials, search.width(trials.len()))?
+            && winner.cost.preferred(best, staging)
+        {
+            chosen = std::mem::take(&mut trials[winner.index]);
+            selected = chosen.iter().map(|p| p.pass).collect();
+            best_plan = winner.plan;
+        }
     }
-    live.retain(|k| !selected.contains(&k.pass));
+    // General shaders already have a primary executable in Programs.
+    live.retain(|k| {
+        !selected.contains(&k.pass)
+            && !matches!(graph.tasks[k.pass].program, Some(Program::Shader(_)))
+    });
     Ok(Selection {
         async_kernels: chosen,
         primary: live,
@@ -419,5 +669,109 @@ fn rdg_auto_fork_uses_measured_costs_and_fits_staging() -> Result<(), String> {
     )?;
     assert!(decision.async_kernels.is_empty());
     assert_eq!(decision.primary[0].pass, source.pass);
+    Ok(())
+}
+
+#[cfg(test)]
+fn many_roots(n: usize) -> Result<FrameGraph, String> {
+    let mut g = FrameGraph::default();
+    let mut results = Vec::new();
+    for i in 0..n {
+        let out = g.resource(format!("record {i}"), Kind::Buffer { bytes: 256 }, false);
+        g.storage_kernel(format!("producer {i}"),"@group(0) @binding(0) var<storage,read_write> dst:array<u32>; @compute @workgroup_size(1) fn main(){dst[0]=1u;}",&[out],[1;3])?;
+        results.push(out.all(Access::StorageRead));
+    }
+    for i in 0..n {
+        g.pass(format!("parallel work {i}"), Pipe::Graphics, [], true);
+    }
+    g.pass("join all", Pipe::Graphics, results, true);
+    Ok(g)
+}
+
+#[cfg(test)]
+fn sets<'a>(g: &'a FrameGraph) -> Vec<Vec<ProducerSpec<'a>>> {
+    let list = g.kernels().collect::<Vec<_>>();
+    let mut all = list.iter().map(|k| vec![*k]).collect::<Vec<_>>();
+    for i in 2..=list.len() {
+        all.push(list[..i].to_vec())
+    }
+    all
+}
+#[test]
+fn rdg_parallel_candidate_search_preserves_plan_ties_and_hard_limits() -> Result<(), String> {
+    let g = many_roots(16)?;
+    let plan = g.compile(true)?;
+    let sets = sets(&g);
+    for budget in [0, 256, 256 * 7, 256 * 16] {
+        let search = Search {
+            graph: &g,
+            base: &plan,
+            limit: u64::MAX,
+            staging: budget,
+            times: None,
+        };
+        let serial = search.best(&sets, 1)?;
+        if budget == 256 {
+            assert_eq!(serial.as_ref().unwrap().index, 0);
+        }
+        for width in [2, 4, 8] {
+            let other = search.best(&sets, width)?;
+            assert_eq!(
+                serial.as_ref().map(|v| v.index),
+                other.as_ref().map(|v| v.index)
+            );
+            if let (Some(a), Some(b)) = (&serial, other) {
+                assert_eq!(a.plan.passes, b.plan.passes);
+                assert_eq!(a.plan.slots, b.plan.slots);
+                assert_eq!(a.plan.allocated_bytes, b.plan.allocated_bytes);
+                assert!(b.cost.private <= budget);
+            }
+        }
+    }
+    Ok(())
+}
+#[test]
+#[ignore = "requires release build"]
+fn rdg_benchmark_cold_queue_search() -> Result<(), String> {
+    use std::time::Instant;
+    for n in [8, 16, 32, 64] {
+        let g = many_roots(n)?;
+        let base = g.compile(true)?;
+        let search = Search {
+            graph: &g,
+            base: &base,
+            limit: u64::MAX,
+            staging: u64::MAX,
+            times: None,
+        };
+        let choices = sets(&g);
+        let width = search.width(choices.len());
+        let mut costs = [Vec::new(), Vec::new()];
+        for round in 0..22 {
+            for arm in [round % 2, 1 - round % 2] {
+                let start = Instant::now();
+                let selected = search
+                    .best(&choices, if arm == 0 { 1 } else { width })?
+                    .ok_or("no legal candidate")?;
+                let ns = start.elapsed().as_nanos();
+                assert_eq!(choices[selected.index].len(), n);
+                if round >= 4 {
+                    costs[arm].push(ns);
+                }
+            }
+        }
+        for items in &mut costs {
+            items.sort_unstable();
+        }
+        println!(
+            "queue_search,passes={},trials={},width={width},serial_ns={},selected_ns={},serial_tail_ns={},selected_tail_ns={}",
+            base.passes.len(),
+            choices.len(),
+            costs[0][8],
+            costs[1][8],
+            costs[0][16],
+            costs[1][16]
+        );
+    }
     Ok(())
 }

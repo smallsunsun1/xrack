@@ -30,7 +30,7 @@ pub use subtree::{FillMarker, FrozenMesh, FrozenQuads, SubtreeStats};
 #[cfg(not(target_family = "wasm"))]
 mod worker;
 #[cfg(not(target_family = "wasm"))]
-pub use worker::{CanvasPacket, CanvasWork, RenderBackend};
+pub use worker::{CanvasAttachments, CanvasPacket, CanvasWork, RenderBackend};
 
 /// Describes the render surface for the WGPU renderer.
 ///
@@ -2481,6 +2481,22 @@ impl crate::Canvas<WGPURenderer> {
         true
     }
 
+    /// A composited Canvas has already divided the paint by the visible
+    /// area of its edge pixels. Round once after restoring that coverage.
+    #[doc(hidden)]
+    pub fn fill_fractional_canvas_layer(&mut self, path: &crate::Path, paint: &crate::Paint) {
+        let start = self.commands.len();
+        self.fill_path(path, paint);
+        if let [command] = &mut self.commands[start..]
+            && let super::CommandType::ConvexFill { params } = &mut command.cmd_type
+            && params.shader_type == ShaderType::FillImage
+            && params.clip.is_none()
+            && params.clip_mask.is_none()
+        {
+            params.resolve_canvas_coverage = true;
+        }
+    }
+
     /// Draw a single tinted image with the intermediate RGBA8 rounding
     /// of an isolated opacity layer. Keep the scissor outside the quantizer.
     #[doc(hidden)]
@@ -3486,6 +3502,7 @@ enum DrawProgram {
     ColorInstances,
     ColorQuads,
     MaskLayer,
+    CanvasResolve,
     DisplayImage,
 }
 
@@ -3691,6 +3708,7 @@ impl PipelineState {
                 "fs_color_quads"
             }
             (false, false) if *program == DrawProgram::MaskLayer => "fs_mask_layer",
+            (false, false) if *program == DrawProgram::CanvasResolve => "fs_canvas_resolve",
             (false, false) if *program == DrawProgram::DisplayImage => "fs_display_image",
             (false, false) => "fs_main",
             (true, false) => "fs_main_clip",
@@ -5083,6 +5101,13 @@ impl CommandToPipelineAndBindGroupMapper {
         } else if matches!(params.shader_type, ShaderType::FillImage) && params.paint_mat[11] > 0.0
         {
             DrawProgram::MaskLayer
+        } else if params.resolve_canvas_coverage
+            && matches!(
+                render_pass_builder.surface_format,
+                wgpu::TextureFormat::Rgba8Unorm | wgpu::TextureFormat::Bgra8Unorm
+            )
+        {
+            DrawProgram::CanvasResolve
         } else if matches!(
             params.shader_type,
             ShaderType::FillImage | ShaderType::TextureCopyUnclipped

@@ -128,13 +128,8 @@ fn rdg_heap_cross_format_alias_split_and_readback() -> Result<(), Box<dyn std::e
                 .any(|(name, p)| name == "frame submissions" && p.passes.len() == commands.len())
         );
         assert!(trace.events.iter().any(|e| e["type"] == "heap"));
-        if round == 0
-            && let Some(dir) = std::env::var_os("XRACK_RDG_CAPTURE_DIR")
-        {
-            std::fs::write(
-                std::path::PathBuf::from(dir).join("heap.html"),
-                trace.html(),
-            )?;
+        if round == 0 {
+            trace.save_test("heap")?;
         }
         readbacks.push(read);
     }
@@ -389,12 +384,7 @@ fn rdg_heap_large_small_pair_and_large_preserve_independent_colors()
     let (submit, capture) = crate::rdg::capture(|| arena.submit_images(q, &commands));
     submit?;
     assert!(capture.issues.is_empty(), "{:?}", capture.issues);
-    if let Some(dir) = std::env::var_os("XRACK_RDG_CAPTURE_DIR") {
-        std::fs::write(
-            std::path::PathBuf::from(dir).join("heap-offsets.html"),
-            capture.html(),
-        )?;
-    }
+    capture.save_test("heap-offsets")?;
     let (tx, rx) = std::sync::mpsc::channel();
     read.slice(..).map_async(wgpu::MapMode::Read, move |v| {
         let _ = tx.send(v);
@@ -539,12 +529,7 @@ fn rdg_heap_depth_msaa_and_resolve_reuse_disjoint_attachment_lifetimes()
         }
         result?;
         assert!(trace.issues.is_empty(), "{:?}", trace.issues);
-        if let Some(dir) = std::env::var_os("XRACK_RDG_CAPTURE_DIR") {
-            std::fs::write(
-                std::path::PathBuf::from(dir).join("depth-msaa.html"),
-                trace.html(),
-            )?;
-        }
+        trace.save_test("depth-msaa")?;
     }
     let (tx, rx) = std::sync::mpsc::channel();
     read.slice(..).map_async(wgpu::MapMode::Read, move |r| {
@@ -799,12 +784,7 @@ fn rdg_heap_layer_mip_activation_sampling_and_readback() -> Result<(), Box<dyn s
             .iter()
             .any(|&p| frame.passes[p].name == "layer one, mip one")
     );
-    if let Some(dir) = std::env::var_os("XRACK_RDG_CAPTURE_DIR") {
-        std::fs::write(
-            std::path::PathBuf::from(dir).join("heap-layers.html"),
-            capture.html(),
-        )?;
-    }
+    capture.save_test("heap-layers")?;
     let (tx, rx) = std::sync::mpsc::channel();
     read.slice(..).map_async(wgpu::MapMode::Read, move |v| {
         let _ = tx.send(v);
@@ -974,13 +954,12 @@ fn rdg_heap_auto_merges_loaded_targets_up_to_resolve_and_explicit_cuts()
                 .iter()
                 .filter(|p| p.name == "base" || p.name.starts_with("light "))
                 .count();
-            if !split && let Some(dir) = std::env::var_os("XRACK_RDG_CAPTURE_DIR") {
-                let name = if multisample {
-                    "heap-merged-msaa.html"
+            if !split {
+                trace.save_test(if multisample {
+                    "heap-merged-msaa"
                 } else {
-                    "heap-merged.html"
-                };
-                std::fs::write(std::path::PathBuf::from(dir).join(name), trace.html())?;
+                    "heap-merged"
+                })?;
             }
             let expected = if split { draws.len() } else { 1 };
             println!(

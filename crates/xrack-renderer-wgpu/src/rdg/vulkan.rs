@@ -1,7 +1,8 @@
-//! Explicit Vulkan queue for independent, one-output compute producers.
-//! This path never extracts wgpu command buffers or uses wgpu's VkQueue.
-//! The two queues are in one family. A binary semaphore gates the copy back
-//! to a normal wgpu buffer. Other devices use an ordinary wgpu compute pass.
+//! Native compute submission. Only private storage is shared across queues.
+//! Imported handles remain on the graphics family. Binary semaphores order
+//! the input snapshots and each group's first consumer.
+use super::managed::native::NativeGrid;
+use super::{Access, managed::native::View};
 use ash::vk;
 use std::sync::{Arc, Mutex};
 use wgpu::hal::api::Vulkan;
@@ -10,9 +11,61 @@ use wgpu::hal::api::Vulkan;
 pub(crate) struct Lane {
     queue: Arc<Mutex<vk::Queue>>,
     family: u32,
-    raw: ash::Device,
+    graphics: u32,
+    raw: Arc<ash::Device>,
     pub(super) clock: bool,
+    cache: super::native_cache::Pipelines<[u32], Arc<Compiled>>,
+    samplers: super::native_cache::Samplers<Sampler>,
 }
+
+impl Lane {
+    pub(super) fn families(&self) -> (u32, u32) {
+        (self.graphics, self.family)
+    }
+    /// The dispatch table is immutable. Share it across private allocations,
+    /// kernels, signals and flights. Wgpu retains ownership of the device.
+    pub(super) fn shared_device(&self, device: &ash::Device) -> Result<Arc<ash::Device>, String> {
+        if self.graphics == self.family || self.raw.handle() != device.handle() {
+            return Err(
+                "Vulkan compute allocation uses a different device or a single family".into(),
+            );
+        }
+        Ok(self.raw.clone())
+    }
+}
+
+fn select(
+    available: &[vk::QueueFamilyProperties],
+    graphics: u32,
+    prefer_dedicated: bool,
+    allow_shared: bool,
+) -> Option<(u32, u32)> {
+    use vk::QueueFlags as F;
+    let primary = available.get(graphics as usize)?;
+    let second = (primary.queue_count >= 2 && primary.queue_flags.contains(F::COMPUTE))
+        .then_some((graphics, 1));
+    if !prefer_dedicated && second.is_some() {
+        return second;
+    }
+    let other = available
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| {
+            allow_shared
+                && *i as u32 != graphics
+                && p.queue_count > 0
+                && p.queue_flags.contains(F::COMPUTE)
+        })
+        .max_by_key(|(_, p)| {
+            (
+                p.timestamp_valid_bits == 64,
+                !p.queue_flags.contains(F::GRAPHICS),
+            )
+        })
+        .map(|(i, _)| (i as u32, 0));
+    other.or(second)
+}
+
 pub(crate) fn open(
     adapter: &wgpu::Adapter,
     desc: &wgpu::DeviceDescriptor<'_>,
@@ -22,23 +75,43 @@ pub(crate) fn open(
     if adapter.get_info().backend != wgpu::Backend::Vulkan {
         return None;
     }
-    // SAFETY: preserve the HAL feature chain and first queue. Increase the
-    // count only for a compute-capable family advertising a second queue.
-    let (open, family, clock) = unsafe {
+    let prefer_dedicated =
+        std::env::var_os("XRACK_RDG_QUEUE_FAMILY").is_none_or(|v| v != "graphics");
+    // SAFETY: preserve the HAL feature chain, the primary family and queue
+    // index zero. Only request an advertised queue with compute support.
+    let (open, selection, clock) = unsafe {
         let hal = adapter.as_hal::<Vulkan>()?;
-        let available = hal
-            .shared_instance()
-            .raw_instance()
-            .get_physical_device_queue_family_properties(hal.raw_physical_device());
-        if extensions.is_empty()
-            && (!independent
-                || !available
-                    .iter()
-                    .any(|p| p.queue_count >= 2 && p.queue_flags.contains(vk::QueueFlags::COMPUTE)))
-        {
+        let instance = hal.shared_instance().raw_instance();
+        let physical = hal.raw_physical_device();
+        let available = instance.get_physical_device_queue_family_properties(physical);
+        let props = instance.get_physical_device_properties(physical);
+        let shared = props.api_version >= vk::API_VERSION_1_1
+            && hal.shared_instance().instance_api_version() >= vk::API_VERSION_1_1;
+        if extensions.is_empty() && !independent {
             return None;
         }
-        let mut family = None;
+        // A timestamp period alone does not guarantee one time domain
+        // across submissions. Request calibrated timestamps on this device
+        // before using two native queues for automatic measurements.
+        let calibration = if independent && shared {
+            let supported = instance
+                .enumerate_device_extension_properties(physical)
+                .ok()
+                .unwrap_or_default();
+            [
+                ash::khr::calibrated_timestamps::NAME,
+                ash::ext::calibrated_timestamps::NAME,
+            ]
+            .into_iter()
+            .find(|name| {
+                supported
+                    .iter()
+                    .any(|p| p.extension_name_as_c_str().ok() == Some(*name))
+            })
+        } else {
+            None
+        };
+        let mut selection = None;
         let opened = hal
             .open_with_callback(
                 desc.required_features,
@@ -53,173 +126,133 @@ pub(crate) fn open(
                     if independent
                         && let [q] = args.queue_create_infos.as_mut_slice()
                         && q.queue_count == 1
-                        && let Some(properties) = available.get(q.queue_family_index as usize)
-                        && properties.queue_count >= 2
-                        && properties.queue_flags.contains(vk::QueueFlags::COMPUTE)
+                        && let Some((family, index)) =
+                            select(&available, q.queue_family_index, prefer_dedicated, shared)
                     {
-                        family = Some(q.queue_family_index);
-                        *q = q.queue_priorities(&[1., 1.]);
+                        if let Some(name) = calibration
+                            && !args.extensions.contains(&name)
+                        {
+                            args.extensions.push(name);
+                        }
+                        selection = Some((q.queue_family_index, family, index));
+                        if index == 1 {
+                            *q = q.queue_priorities(&[1., 1.]);
+                        } else {
+                            args.queue_create_infos.push(
+                                vk::DeviceQueueCreateInfo::default()
+                                    .queue_family_index(family)
+                                    .queue_priorities(&[1.]),
+                            );
+                        }
                     }
                 })),
             )
             .ok()?;
-        let props = hal
-            .shared_instance()
-            .raw_instance()
-            .get_physical_device_properties(hal.raw_physical_device());
-        // Compare clocks only when both queues expose the full common
-        // nanosecond counter and no scaling or wrap reconstruction is needed.
-        let clock = family.is_some_and(|i| available[i as usize].timestamp_valid_bits == 64)
-            && props.limits.timestamp_compute_and_graphics != 0
-            && props.limits.timestamp_period == 1.0;
-        (opened, family, clock)
+        let clock = selection.is_some_and(|(a, b, _)| {
+            available[a as usize].timestamp_valid_bits == 64
+                && available[b as usize].timestamp_valid_bits == 64
+        }) && props.limits.timestamp_compute_and_graphics != 0
+            && calibration.is_some()
+            && props.limits.timestamp_period.is_finite()
+            && props.limits.timestamp_period > 0.;
+        (opened, selection, clock)
     };
-    // SAFETY: same adapter and descriptor as the HAL open above. Queue 1
-    // exists only if the callback requested it and device creation succeeded.
+    // SAFETY: the adapter was opened with this descriptor and both exact
+    // queue indices have been reserved on this logical device.
     let (device, queue) = unsafe { adapter.create_device_from_hal::<Vulkan>(open, desc) }.ok()?;
-    let Some(family) = family else {
+    let Some((graphics, family, index)) = selection else {
         return Some((device, queue, None));
     };
-    let raw = unsafe { device.as_hal::<Vulkan>()? }.raw_device().clone();
-    let second = unsafe { raw.get_device_queue(family, 1) };
+    let raw = Arc::new(unsafe { device.as_hal::<Vulkan>()? }.raw_device().clone());
+    let second = unsafe { raw.get_device_queue(family, index) };
     Some((
         device,
         queue,
         Some(Lane {
             raw,
             clock,
+            cache: Default::default(),
+            samplers: Default::default(),
             family,
+            graphics,
             queue: Arc::new(Mutex::new(second)),
         }),
     ))
 }
 
-pub(super) struct Flight {
-    lane: Lane,
-    device: wgpu::Device,
-    buffer: wgpu::Buffer,
-    inputs: Arc<[wgpu::Buffer]>,
-    command: vk::CommandBuffer,
-    times: vk::QueryPool,
-    pool: vk::CommandPool,
+#[cfg(test)]
+#[test]
+fn rdg_family_selection_keeps_primary_index_and_skips_non_compute_queues() {
+    use vk::QueueFlags as F;
+    let q = |flags, count, bits| vk::QueueFamilyProperties {
+        queue_flags: flags,
+        queue_count: count,
+        timestamp_valid_bits: bits,
+        ..Default::default()
+    };
+    let mut props = [
+        q(F::TRANSFER, 2, 64),
+        q(F::GRAPHICS | F::COMPUTE, 2, 64),
+        q(F::COMPUTE, 1, 64),
+    ];
+    assert_eq!(select(&props, 1, true, true), Some((2, 0)));
+    assert_eq!(select(&props, 1, false, true), Some((1, 1)));
+    assert_eq!(select(&props, 1, true, false), Some((1, 1)));
+    props[1].queue_count = 1;
+    assert_eq!(select(&props, 1, false, true), Some((2, 0)));
+    assert_eq!(select(&props, 1, true, false), None);
+    props[2].queue_count = 0;
+    assert_eq!(select(&props, 1, true, true), None);
+    assert!(select(&props, 3, true, true).is_none());
+}
+
+struct Compiled {
+    raw: Arc<ash::Device>,
     module: vk::ShaderModule,
     pipeline: vk::Pipeline,
     layout: vk::PipelineLayout,
-    descriptor_pool: vk::DescriptorPool,
     descriptor_layout: vk::DescriptorSetLayout,
-    ready: vk::Semaphore,
-    input: vk::Semaphore,
-    fence: vk::Fence,
-    submitted: bool,
+    _device: wgpu::Device,
 }
-impl Drop for Flight {
+impl Drop for Compiled {
     fn drop(&mut self) {
-        // SAFETY: each handle is exclusive to this dispatch. An abandoned
-        // dispatch waits for its own fence. A joined flight is held until the
-        // consuming queue has also retired. The owning device is still alive.
+        // SAFETY: flights retain this object through GPU retirement. All
+        // handles are either valid on this device or still null.
         unsafe {
-            let d = &self.lane.raw;
-            if self.submitted {
-                let _ = d.wait_for_fences(&[self.fence], true, u64::MAX);
-            }
-            d.destroy_command_pool(self.pool, None);
-            d.destroy_query_pool(self.times, None);
-            d.destroy_pipeline(self.pipeline, None);
-            d.destroy_shader_module(self.module, None);
-            d.destroy_pipeline_layout(self.layout, None);
-            d.destroy_descriptor_pool(self.descriptor_pool, None);
-            d.destroy_descriptor_set_layout(self.descriptor_layout, None);
-            d.destroy_semaphore(self.ready, None);
-            d.destroy_semaphore(self.input, None);
-            d.destroy_fence(self.fence, None);
+            self.raw.destroy_pipeline(self.pipeline, None);
+            self.raw.destroy_shader_module(self.module, None);
+            self.raw.destroy_pipeline_layout(self.layout, None);
+            self.raw
+                .destroy_descriptor_set_layout(self.descriptor_layout, None);
         }
     }
 }
-fn error(e: vk::Result) -> String {
-    format!("XRG Vulkan compute: {e:?}")
-}
-#[derive(Default, Clone, Copy)]
-pub(super) struct Synchronization {
-    pub preserve: bool,
-    pub wait_for_graphics: bool,
-    pub after_compute: bool,
-}
-
-impl Flight {
-    pub(super) fn launch(
-        lane: Lane,
+impl Compiled {
+    fn new(
         d: &wgpu::Device,
-        buffer: wgpu::Buffer,
+        raw: &Arc<ash::Device>,
         words: &[u32],
-        groups: [u32; 3],
-    ) -> Result<Self, String> {
-        let mut job = Self::prepare(
-            lane,
-            d,
-            buffer,
-            words,
-            groups,
-            false,
-            Synchronization::default(),
-            Arc::from([]),
-        )?;
-        job.start()?;
-        Ok(job)
-    }
-    fn prepare(
-        lane: Lane,
-        d: &wgpu::Device,
-        buffer: wgpu::Buffer,
-        words: &[u32],
-        groups: [u32; 3],
-        timed: bool,
-        sync: Synchronization,
-        inputs: Arc<[wgpu::Buffer]>,
-    ) -> Result<Self, String> {
-        let raw = lane.raw.clone();
+        views: &[View],
+    ) -> Result<Arc<Self>, String> {
         let mut job = Self {
-            lane,
-            device: d.clone(),
-            buffer,
-            inputs,
-            times: vk::QueryPool::null(),
-            command: vk::CommandBuffer::null(),
-            pool: vk::CommandPool::null(),
+            raw: raw.clone(),
             module: vk::ShaderModule::null(),
             pipeline: vk::Pipeline::null(),
             layout: vk::PipelineLayout::null(),
-            descriptor_pool: vk::DescriptorPool::null(),
             descriptor_layout: vk::DescriptorSetLayout::null(),
-            ready: vk::Semaphore::null(),
-            input: vk::Semaphore::null(),
-            fence: vk::Fence::null(),
-            submitted: false,
+            _device: d.clone(),
         };
-        // SAFETY: all descriptors reference private storage kept alive by
-        // Flight. Reads come from primary snapshots or earlier private jobs.
-        // Only binding zero can be written by the validated entry. The
-        // command pool belongs to the requested queue family.
+        // SAFETY: the compute entry was validated and lowered against the
+        // exact group-zero descriptor signature. No descriptor contents are cached.
         unsafe {
-            let handle = job
-                .buffer
-                .as_hal::<Vulkan>()
-                .ok_or("expected Vulkan storage")?
-                .raw_handle();
-            job.pool = raw
-                .create_command_pool(
-                    &vk::CommandPoolCreateInfo::default()
-                        .queue_family_index(job.lane.family)
-                        .flags(vk::CommandPoolCreateFlags::TRANSIENT),
-                    None,
-                )
-                .map_err(error)?;
-            let count = 1 + job.inputs.len() as u32;
-            let bindings = (0..count)
-                .map(|i| {
+            let bindings = views
+                .iter()
+                .enumerate()
+                .map(|(i, view)| {
                     vk::DescriptorSetLayoutBinding::default()
-                        .binding(i)
+                        .binding(i as u32)
                         .descriptor_count(1)
-                        .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                        .descriptor_type(descriptor(view))
                         .stage_flags(vk::ShaderStageFlags::COMPUTE)
                 })
                 .collect::<Vec<_>>();
@@ -236,54 +269,6 @@ impl Flight {
                     None,
                 )
                 .map_err(error)?;
-            let sizes = [vk::DescriptorPoolSize {
-                ty: vk::DescriptorType::STORAGE_BUFFER,
-                descriptor_count: count,
-            }];
-            job.descriptor_pool = raw
-                .create_descriptor_pool(
-                    &vk::DescriptorPoolCreateInfo::default()
-                        .max_sets(1)
-                        .pool_sizes(&sizes),
-                    None,
-                )
-                .map_err(error)?;
-            let sets = raw
-                .allocate_descriptor_sets(
-                    &vk::DescriptorSetAllocateInfo::default()
-                        .descriptor_pool(job.descriptor_pool)
-                        .set_layouts(&layouts),
-                )
-                .map_err(error)?;
-            let mut info = Vec::with_capacity(count as usize);
-            info.push(
-                vk::DescriptorBufferInfo::default()
-                    .buffer(handle)
-                    .range(job.buffer.size()),
-            );
-            for input in job.inputs.iter() {
-                let h = input
-                    .as_hal::<Vulkan>()
-                    .ok_or("expected a Vulkan storage input")?
-                    .raw_handle();
-                info.push(
-                    vk::DescriptorBufferInfo::default()
-                        .buffer(h)
-                        .range(input.size()),
-                );
-            }
-            let writes = info
-                .iter()
-                .enumerate()
-                .map(|(i, b)| {
-                    vk::WriteDescriptorSet::default()
-                        .dst_set(sets[0])
-                        .dst_binding(i as u32)
-                        .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
-                        .buffer_info(std::slice::from_ref(b))
-                })
-                .collect::<Vec<_>>();
-            raw.update_descriptor_sets(&writes, &[]);
             job.module = raw
                 .create_shader_module(&vk::ShaderModuleCreateInfo::default().code(words), None)
                 .map_err(error)?;
@@ -304,6 +289,367 @@ impl Flight {
                         return Err(error(e));
                     }
                 };
+        }
+        Ok(Arc::new(job))
+    }
+}
+
+fn descriptor(view: &View) -> vk::DescriptorType {
+    match view {
+        View::Buffer(_, Access::Uniform) => vk::DescriptorType::UNIFORM_BUFFER,
+        View::Buffer(..) => vk::DescriptorType::STORAGE_BUFFER,
+        View::Image(_, _, Access::Sample, _) => vk::DescriptorType::SAMPLED_IMAGE,
+        View::Image(..) => vk::DescriptorType::STORAGE_IMAGE,
+        View::Sampler(_) => vk::DescriptorType::SAMPLER,
+    }
+}
+
+struct Sampler {
+    raw: Arc<ash::Device>,
+    handle: vk::Sampler,
+    _owner: wgpu::Device,
+}
+impl Drop for Sampler {
+    fn drop(&mut self) {
+        // SAFETY: the last flight and the per-device cache released their
+        // references. The owning device stays alive through destruction.
+        unsafe { self.raw.destroy_sampler(self.handle, None) }
+    }
+}
+fn sampler(raw: &ash::Device, desc: &wgpu::SamplerDescriptor<'_>) -> Result<vk::Sampler, String> {
+    let address = |mode| match mode {
+        wgpu::AddressMode::ClampToEdge => Ok(vk::SamplerAddressMode::CLAMP_TO_EDGE),
+        wgpu::AddressMode::MirrorRepeat => Ok(vk::SamplerAddressMode::MIRRORED_REPEAT),
+        wgpu::AddressMode::Repeat => Ok(vk::SamplerAddressMode::REPEAT),
+        _ => Err("unsupported independent sampler"),
+    };
+    let filter = |mode| {
+        if mode == wgpu::FilterMode::Linear {
+            vk::Filter::LINEAR
+        } else {
+            vk::Filter::NEAREST
+        }
+    };
+    let info = vk::SamplerCreateInfo::default()
+        .address_mode_u(address(desc.address_mode_u)?)
+        .address_mode_v(address(desc.address_mode_v)?)
+        .address_mode_w(address(desc.address_mode_w)?)
+        .mag_filter(filter(desc.mag_filter))
+        .min_filter(filter(desc.min_filter))
+        .mipmap_mode(if desc.mipmap_filter == wgpu::MipmapFilterMode::Linear {
+            vk::SamplerMipmapMode::LINEAR
+        } else {
+            vk::SamplerMipmapMode::NEAREST
+        })
+        .min_lod(desc.lod_min_clamp)
+        .max_lod(desc.lod_max_clamp);
+    // SAFETY: state was validated when the shader was reflected. Each
+    // descriptor's sampler is owned by the flight until queue retirement.
+    unsafe { raw.create_sampler(&info, None) }.map_err(error)
+}
+
+pub(super) struct Signal {
+    raw: Arc<ash::Device>,
+    event: vk::Event,
+    _device: wgpu::Device,
+}
+impl Signal {
+    pub(super) fn new(lane: &Lane, d: &wgpu::Device) -> Result<Arc<Self>, String> {
+        // SAFETY: one event per edge. The producer and consumer retain it
+        // through their shared completion fence.
+        let event = unsafe { lane.raw.create_event(&vk::EventCreateInfo::default(), None) }
+            .map_err(error)?;
+        Ok(Arc::new(Self {
+            event,
+            raw: lane.raw.clone(),
+            _device: d.clone(),
+        }))
+    }
+}
+impl Drop for Signal {
+    fn drop(&mut self) {
+        unsafe { self.raw.destroy_event(self.event, None) }
+    }
+}
+#[derive(Default)]
+struct Images {
+    before: Vec<vk::ImageMemoryBarrier<'static>>,
+    after: Vec<vk::ImageMemoryBarrier<'static>>,
+    acquire: Vec<(vk::Event, vk::ImageMemoryBarrier<'static>)>,
+    release: Vec<vk::Event>,
+}
+impl Images {
+    fn bind(
+        &mut self,
+        image: vk::Image,
+        access: Access,
+        moves: &super::overlap::image::States,
+    ) -> vk::ImageLayout {
+        let state = |kind| match kind {
+            Access::Sample => (
+                vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+                vk::AccessFlags::SHADER_READ,
+            ),
+            Access::CopyDst => (
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE,
+            ),
+            _ => (vk::ImageLayout::GENERAL, vk::AccessFlags::SHADER_WRITE),
+        };
+        let (layout, mask) = state(access);
+        let range = vk::ImageSubresourceRange::default()
+            .aspect_mask(vk::ImageAspectFlags::COLOR)
+            .level_count(1)
+            .layer_count(1);
+        let barrier = vk::ImageMemoryBarrier::default()
+            .image(image)
+            .subresource_range(range)
+            .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+            .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED);
+        if let Some(enter) = &moves.enter {
+            let (old, prior) = state(enter.peer);
+            let edge = barrier
+                .old_layout(old)
+                .new_layout(layout)
+                .src_access_mask(prior)
+                .dst_access_mask(mask);
+            if let Some(signal) = &enter.signal {
+                self.acquire.push((signal.event, edge));
+            } else {
+                self.before.push(edge);
+            }
+        }
+        if let Some(exit) = &moves.exit {
+            let (new, after) = state(exit.peer);
+            if let Some(signal) = &exit.signal {
+                self.release.push(signal.event);
+            } else {
+                self.after.push(
+                    barrier
+                        .old_layout(layout)
+                        .new_layout(new)
+                        .src_access_mask(mask)
+                        .dst_access_mask(after),
+                );
+            }
+        }
+        layout
+    }
+}
+
+pub(super) struct Flight {
+    lane: Lane,
+    device: wgpu::Device,
+    views: Vec<View>,
+    grid: NativeGrid,
+    samplers: Vec<Arc<Sampler>>,
+    command: vk::CommandBuffer,
+    times: vk::QueryPool,
+    pool: vk::CommandPool,
+    program: Arc<Compiled>,
+    descriptor_pool: vk::DescriptorPool,
+    ready: vk::Semaphore,
+    input: vk::Semaphore,
+    fence: vk::Fence,
+    submitted: bool,
+}
+impl Drop for Flight {
+    fn drop(&mut self) {
+        // SAFETY: each handle is exclusive to this dispatch. An abandoned
+        // dispatch waits for its own fence. A joined flight is held until the
+        // consuming queue has also retired. The owning device is still alive.
+        unsafe {
+            let d = &self.lane.raw;
+            if self.submitted {
+                let _ = d.wait_for_fences(&[self.fence], true, u64::MAX);
+            }
+            d.destroy_command_pool(self.pool, None);
+            d.destroy_query_pool(self.times, None);
+            d.destroy_descriptor_pool(self.descriptor_pool, None);
+            d.destroy_semaphore(self.ready, None);
+            d.destroy_semaphore(self.input, None);
+            d.destroy_fence(self.fence, None);
+        }
+    }
+}
+fn error(e: vk::Result) -> String {
+    format!("XRG Vulkan compute: {e:?}")
+}
+#[derive(Default, Clone, Copy)]
+pub(super) struct Synchronization {
+    pub wait_for_graphics: bool,
+    pub after_compute: bool,
+}
+
+impl Flight {
+    pub(super) fn launch(
+        lane: Lane,
+        d: &wgpu::Device,
+        queue: &wgpu::Queue,
+        buffer: wgpu::Buffer,
+        words: &[u32],
+        groups: [u32; 3],
+    ) -> Result<Self, String> {
+        let initialize = lane.family == lane.graphics;
+        let mut job = Self::prepare(
+            lane,
+            d,
+            vec![View::Buffer(buffer, Access::StorageWrite)],
+            words,
+            NativeGrid::Direct(groups),
+            false,
+            Synchronization {
+                wait_for_graphics: initialize,
+                after_compute: false,
+            },
+        )?;
+        if initialize {
+            // An ordinary wgpu buffer needs an initialization record. A
+            // separate-family import is already zeroed before wrapping.
+            let mut enc = d.create_command_encoder(&Default::default());
+            enc.clear_buffer(job.output()?, 0, None);
+            queue.submit([enc.finish()]);
+            // SAFETY: the signal follows initialization even if another
+            // thread submits in between. The HAL guard ends before submit.
+            unsafe { queue.as_hal::<Vulkan>() }
+                .ok_or("missing Vulkan queue")?
+                .add_signal_semaphore(job.input, None);
+            queue.submit([]);
+        }
+        if let Err(error) = job.start_batch(&[job.command], initialize) {
+            // Keep any pending graphics signal alive after a failed launch.
+            if initialize {
+                queue.on_submitted_work_done(move || drop(job));
+            }
+            return Err(error);
+        }
+        Ok(job)
+    }
+    fn prepare(
+        lane: Lane,
+        d: &wgpu::Device,
+        views: Vec<View>,
+        words: &[u32],
+        grid: NativeGrid,
+        timed: bool,
+        sync: Synchronization,
+    ) -> Result<Self, String> {
+        let raw = lane.raw.clone();
+        let count = views.len() as u32;
+        let program = lane
+            .cache
+            .acquire(words, count, || Compiled::new(d, &raw, words, &views))?;
+        let mut job = Self {
+            lane,
+            device: d.clone(),
+            views,
+            grid,
+            samplers: Vec::new(),
+            times: vk::QueryPool::null(),
+            command: vk::CommandBuffer::null(),
+            pool: vk::CommandPool::null(),
+            program,
+            descriptor_pool: vk::DescriptorPool::null(),
+            ready: vk::Semaphore::null(),
+            input: vk::Semaphore::null(),
+            fence: vk::Fence::null(),
+            submitted: false,
+        };
+        // SAFETY: all descriptors reference private storage kept alive by
+        // Flight. Reads come from primary snapshots or earlier private jobs.
+        // Each writable descriptor has a separate private view. The
+        // command pool belongs to the requested queue family.
+        unsafe {
+            job.pool = raw
+                .create_command_pool(
+                    &vk::CommandPoolCreateInfo::default()
+                        .queue_family_index(job.lane.family)
+                        .flags(vk::CommandPoolCreateFlags::TRANSIENT),
+                    None,
+                )
+                .map_err(error)?;
+            let layouts = [job.program.descriptor_layout];
+            let mut sizes = Vec::<vk::DescriptorPoolSize>::new();
+            for v in &job.views {
+                let ty = descriptor(v);
+                if let Some(s) = sizes.iter_mut().find(|s| s.ty == ty) {
+                    s.descriptor_count += 1;
+                } else {
+                    sizes.push(vk::DescriptorPoolSize {
+                        ty,
+                        descriptor_count: 1,
+                    });
+                }
+            }
+            job.descriptor_pool = raw
+                .create_descriptor_pool(
+                    &vk::DescriptorPoolCreateInfo::default()
+                        .max_sets(1)
+                        .pool_sizes(&sizes),
+                    None,
+                )
+                .map_err(error)?;
+            let sets = raw
+                .allocate_descriptor_sets(
+                    &vk::DescriptorSetAllocateInfo::default()
+                        .descriptor_pool(job.descriptor_pool)
+                        .set_layouts(&layouts),
+                )
+                .map_err(error)?;
+            let mut images = Images::default();
+            let mut clear = Vec::new();
+            for (i, v) in job.views.iter().enumerate() {
+                let mut write = vk::WriteDescriptorSet::default()
+                    .dst_set(sets[0])
+                    .dst_binding(i as u32)
+                    .descriptor_type(descriptor(v));
+                let info;
+                let texture;
+                match v {
+                    View::Buffer(b, access) => {
+                        let h = b
+                            .as_hal::<Vulkan>()
+                            .ok_or("missing Vulkan storage")?
+                            .raw_handle();
+                        info = [vk::DescriptorBufferInfo::default()
+                            .buffer(h)
+                            .range(b.size())];
+                        write = write.buffer_info(&info);
+                        if *access == Access::StorageWrite {
+                            clear.push((h, b.size()));
+                        }
+                    }
+                    View::Image(t, view, access, moves) => {
+                        let image = t
+                            .as_hal::<Vulkan>()
+                            .ok_or("missing Vulkan image")?
+                            .raw_handle();
+                        let handle = view
+                            .as_hal::<Vulkan>()
+                            .ok_or("missing Vulkan image view")?
+                            .raw_handle();
+                        let layout = images.bind(image, *access, moves);
+                        texture = [vk::DescriptorImageInfo::default()
+                            .image_view(handle)
+                            .image_layout(layout)];
+                        write = write.image_info(&texture);
+                    }
+                    View::Sampler(desc) => {
+                        let state =
+                            job.lane.samplers.prepare(std::slice::from_ref(desc), || {
+                                Ok(Sampler {
+                                    raw: raw.clone(),
+                                    handle: sampler(&raw, desc)?,
+                                    _owner: d.clone(),
+                                })
+                            })?;
+                        texture = [vk::DescriptorImageInfo::default().sampler(state.handle)];
+                        job.samplers.push(state);
+                        write = write.image_info(&texture);
+                    }
+                }
+                raw.update_descriptor_sets(&[write], &[]);
+            }
             let command = raw
                 .allocate_command_buffers(
                     &vk::CommandBufferAllocateInfo::default()
@@ -339,6 +685,7 @@ impl Flight {
                     vk::PipelineStageFlags::COMPUTE_SHADER | vk::PipelineStageFlags::TRANSFER;
                 let access = vk::AccessFlags::SHADER_WRITE
                     | vk::AccessFlags::SHADER_READ
+                    | vk::AccessFlags::UNIFORM_READ
                     | vk::AccessFlags::TRANSFER_WRITE;
                 let memory = vk::MemoryBarrier::default()
                     .src_access_mask(access)
@@ -353,8 +700,32 @@ impl Flight {
                     &[],
                 );
             }
-            if !sync.preserve {
-                raw.cmd_fill_buffer(command, handle, 0, job.buffer.size(), 0);
+            for &(event, barrier) in &images.acquire {
+                raw.cmd_wait_events(
+                    command,
+                    &[event],
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    &[],
+                    &[],
+                    &[barrier],
+                );
+            }
+            if !images.before.is_empty() {
+                raw.cmd_pipeline_barrier(
+                    command,
+                    vk::PipelineStageFlags::ALL_COMMANDS,
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    &images.before,
+                );
+            }
+            if !clear.is_empty() {
+                for (handle, size) in clear {
+                    raw.cmd_fill_buffer(command, handle, 0, size, 0);
+                }
                 let barrier = vk::MemoryBarrier::default()
                     .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
                     .dst_access_mask(vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::SHADER_READ);
@@ -368,11 +739,15 @@ impl Flight {
                     &[],
                 );
             }
-            raw.cmd_bind_pipeline(command, vk::PipelineBindPoint::COMPUTE, job.pipeline);
+            raw.cmd_bind_pipeline(
+                command,
+                vk::PipelineBindPoint::COMPUTE,
+                job.program.pipeline,
+            );
             raw.cmd_bind_descriptor_sets(
                 command,
                 vk::PipelineBindPoint::COMPUTE,
-                job.layout,
+                job.program.layout,
                 0,
                 &sets,
                 &[],
@@ -385,7 +760,35 @@ impl Flight {
                     1,
                 );
             }
-            raw.cmd_dispatch(command, groups[0], groups[1], groups[2]);
+            match &job.grid {
+                NativeGrid::Direct(n) => raw.cmd_dispatch(command, n[0], n[1], n[2]),
+                NativeGrid::Indirect(args) => {
+                    // The graphics semaphore follows the guarded 12-byte
+                    // snapshot. Its wait covers DRAW_INDIRECT as well.
+                    if !sync.wait_for_graphics {
+                        return Err("unguarded indirect command".into());
+                    }
+                    let handle = args
+                        .as_hal::<Vulkan>()
+                        .ok_or("missing Vulkan indirect buffer")?
+                        .raw_handle();
+                    raw.cmd_dispatch_indirect(command, handle, 0);
+                }
+            }
+            for event in images.release {
+                raw.cmd_set_event(command, event, vk::PipelineStageFlags::COMPUTE_SHADER);
+            }
+            if !images.after.is_empty() {
+                raw.cmd_pipeline_barrier(
+                    command,
+                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    vk::PipelineStageFlags::ALL_COMMANDS,
+                    vk::DependencyFlags::empty(),
+                    &[],
+                    &[],
+                    &images.after,
+                );
+            }
             if job.times != vk::QueryPool::null() {
                 raw.cmd_write_timestamp(
                     command,
@@ -405,10 +808,7 @@ impl Flight {
         Ok(job)
     }
 
-    fn start(&mut self) -> Result<(), String> {
-        self.start_batch(&[self.command])
-    }
-    fn start_batch(&mut self, commands: &[vk::CommandBuffer]) -> Result<(), String> {
+    fn start_batch(&mut self, commands: &[vk::CommandBuffer], wait: bool) -> Result<(), String> {
         // SAFETY: a slot is returned only after the primary wait and copy
         // retire. The prior signal was consumed and the command is idle.
         unsafe {
@@ -420,7 +820,7 @@ impl Flight {
                 .signal_semaphores(&signal);
             let inputs = [self.input];
             let stages = [vk::PipelineStageFlags::ALL_COMMANDS];
-            let submit = if self.input != vk::Semaphore::null() {
+            let submit = if wait {
                 submit.wait_semaphores(&inputs).wait_dst_stage_mask(&stages)
             } else {
                 submit
@@ -435,22 +835,14 @@ impl Flight {
         }
         Ok(())
     }
+    pub(super) fn output(&self) -> Result<&wgpu::Buffer, String> {
+        View::output_buffer(&self.views)
+    }
     pub(super) fn join(mut self, queue: &wgpu::Queue) -> Result<wgpu::Buffer, String> {
-        let size = self.buffer.size();
-        let output = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("XRG joined buffer"),
-            size,
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_DST
-                | wgpu::BufferUsages::COPY_SRC,
-            mapped_at_creation: false,
-        });
-        let mut encoder = self.device.create_command_encoder(&Default::default());
-        encoder.copy_buffer_to_buffer(&self.buffer, 0, &output, 0, size);
-        let command = encoder.finish();
-        // SAFETY: guaranteed to be the primary queue of this device. Release
-        // the HAL lock before submitting. The next submission waits for the
-        // producer. If another submit wins, queue order still covers the copy.
+        let output = self.output()?.clone();
+        let command = super::compute::publish(&self.device, &output);
+        // SAFETY: the next primary submission waits for this flight. If
+        // another submit wins, queue order still covers the transition.
         unsafe { queue.as_hal::<Vulkan>() }
             .ok_or("expected Vulkan queue")?
             .add_wait_semaphore(self.ready, None, vk::PipelineStageFlags::ALL_COMMANDS);
@@ -464,7 +856,6 @@ impl Flight {
 // A single reusable slot per graph bounds transient storage. If it is in
 // flight the caller records the ordinary serial graph, without a fence wait.
 pub(super) struct Slot {
-    buffer: wgpu::Buffer,
     idle: Arc<Mutex<Option<Flight>>>,
     pub(super) timed: bool,
 }
@@ -473,49 +864,16 @@ impl Slot {
     pub(super) fn new(
         lane: Lane,
         d: &wgpu::Device,
-        q: &wgpu::Queue,
-        buffer: wgpu::Buffer,
+        views: Vec<View>,
         words: &[u32],
-        groups: [u32; 3],
+        grid: NativeGrid,
         timed: bool,
         sync: Synchronization,
-        inputs: Arc<[wgpu::Buffer]>,
     ) -> Result<Self, String> {
         let timed = timed && lane.clock;
-        let job = Flight::prepare(lane, d, buffer.clone(), words, groups, timed, sync, inputs)?;
-        let idle = Arc::new(Mutex::new(None));
-        let output = idle.clone();
-        // Publish the buffer only once the wgpu initialization clear retires.
-        // No raw queue can touch it while the tracker still owes a clear.
-        let mut init = d.create_command_encoder(&Default::default());
-        init.clear_buffer(&job.buffer, 0, None);
-        q.submit([init.finish()]);
-        q.on_submitted_work_done(move || {
-            if let Ok(mut s) = output.lock() {
-                *s = Some(job);
-            }
-        });
-        Ok(Self {
-            idle,
-            timed,
-            buffer,
-        })
-    }
-    // Only the sealed executor may bind the private native buffer. A public
-    // callback could otherwise retain a clone across queue submissions.
-    pub(super) fn read_group(
-        &self,
-        d: &wgpu::Device,
-        layout: &wgpu::BindGroupLayout,
-    ) -> wgpu::BindGroup {
-        d.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("RDG private read"),
-            layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: self.buffer.as_entire_binding(),
-            }],
-        })
+        let job = Flight::prepare(lane, d, views, words, grid, timed, sync)?;
+        let idle = Arc::new(Mutex::new(Some(job)));
+        Ok(Self { idle, timed })
     }
     pub(super) fn available(&self) -> bool {
         self.idle.lock().is_ok_and(|s| {
@@ -527,38 +885,42 @@ impl Slot {
             })
         })
     }
-    pub(super) fn copy(
-        &self,
-        enc: &mut wgpu::CommandEncoder,
-        out: &wgpu::Buffer,
-    ) -> Result<(), String> {
-        let s = self.idle.lock().map_err(|_| "compute slot poisoned")?;
-        let job = s.as_ref().ok_or("compute slot busy")?;
-        enc.copy_buffer_to_buffer(&job.buffer, 0, out, 0, job.buffer.size());
-        Ok(())
-    }
     pub(super) fn submit(
         slots: &mut [Self],
         queue: &wgpu::Queue,
-        prelude: Vec<wgpu::CommandBuffer>,
-        first: wgpu::CommandBuffer,
+        prelude: Vec<super::heap::Commands>,
+        first: super::heap::Commands,
         joins: Vec<super::overlap::Join>,
-        stamp: Option<std::sync::mpsc::SyncSender<Option<[u64; 3]>>>,
+        stamp: Option<super::overlap::Reporter>,
         graphics_first: bool,
     ) -> Result<wgpu::SubmissionIndex, String> {
         if slots.is_empty() {
             return Err("empty native batch".into());
         }
         let mut batches = super::overlap::NativeBatch::claim(&joins, |i| slots[i].idle.clone())?;
-        if batches
-            .iter()
-            .flatten()
-            .any(|batch| (batch.leader.input == vk::Semaphore::null()) != prelude.is_empty())
+        // SAFETY: claiming all slots proves that every previous wait on an
+        // event has retired. Reset each reusable edge once, before submitting
+        // any list, even for a batch split into separate native submissions.
+        for job in batches.iter().flatten().flat_map(|b| b.flights()) {
+            for view in &job.views {
+                if let View::Image(_, _, _, states) = view
+                    && let Some(signal) = states.exit.as_ref().and_then(|v| v.signal.as_ref())
+                {
+                    unsafe { signal.raw.reset_event(signal.event) }.map_err(error)?;
+                }
+            }
+        }
+        let wait = !prelude.is_empty();
+        if wait
+            && batches
+                .iter()
+                .flatten()
+                .any(|batch| batch.leader.input == vk::Semaphore::null())
         {
             return Err("invalid seeded submission".into());
         }
         if !prelude.is_empty() {
-            queue.submit(prelude);
+            super::heap::Commands::submit_many(queue, prelude)?;
             // Publish the signal AFTER the input copy was enqueued. Even if
             // another primary submission intervenes, it cannot signal early.
             {
@@ -572,19 +934,19 @@ impl Slot {
         }
         let mut prefix = Some(first);
         if graphics_first {
-            queue.submit(prefix.take());
+            super::heap::Commands::submit_many(queue, prefix.take())?;
         }
         for batch in batches.iter_mut().flatten() {
             let commands = batch
                 .flights()
                 .map(|flight| flight.command)
                 .collect::<Vec<_>>();
-            if let Err(error) = batch.leader.start_batch(&commands) {
+            if let Err(error) = batch.leader.start_batch(&commands, wait) {
                 queue.on_submitted_work_done(move || drop(batches));
                 return Err(error);
             }
         }
-        let mut index = prefix.map(|buffer| queue.submit([buffer]));
+        let mut index = prefix.map(|cmd| cmd.submit(queue)).transpose()?;
         // Each batch signals once. Earlier primary work can still run
         // before the first consumer of a later batch.
         for (join, group) in joins.into_iter().zip(&batches) {
@@ -601,39 +963,36 @@ impl Slot {
                     );
                 }
             }
-            index = Some(queue.submit(join.buffers));
+            index = Some(super::heap::Commands::submit_many(queue, join.buffers)?);
         }
         queue.on_submitted_work_done(move || {
             if let Some(tx) = stamp {
                 // The native interval is the envelope of the batch. A single
                 // missing timestamp invalidates the entire observation.
-                let times = batches.iter().flatten().flat_map(|b| b.flights()).try_fold(
-                    [u64::MAX, u64::MAX, 0],
-                    |[first, start, end], job| {
-                        if job.times == vk::QueryPool::null() {
-                            return None;
-                        }
-                        let mut ticks = [0u64; 3];
-                        // SAFETY: all writes precede the semaphore waits and the
-                        // consuming submission has retired. Never wait for results.
-                        unsafe {
-                            job.lane.raw.get_query_pool_results(
-                                job.times,
-                                0,
-                                &mut ticks,
-                                vk::QueryResultFlags::TYPE_64,
-                            )
-                        }
-                        .ok()?;
-                        let [a, b, c] = ticks;
-                        (a != 0 && a <= b && b < c).then_some([
-                            first.min(a),
-                            start.min(b),
-                            end.max(c),
-                        ])
-                    },
+                tx.finish(
+                    batches
+                        .iter()
+                        .flatten()
+                        .flat_map(|b| b.flights())
+                        .map(|job| {
+                            if job.times == vk::QueryPool::null() {
+                                return None;
+                            }
+                            let mut ticks = [0u64; 3];
+                            // SAFETY: all writes precede the semaphore waits and the
+                            // consuming submission has retired. Never wait for results.
+                            unsafe {
+                                job.lane.raw.get_query_pool_results(
+                                    job.times,
+                                    0,
+                                    &mut ticks,
+                                    vk::QueryResultFlags::TYPE_64,
+                                )
+                            }
+                            .ok()?;
+                            Some(ticks)
+                        }),
                 );
-                let _ = tx.try_send(times);
             }
             for batch in batches.into_iter().flatten() {
                 batch.release();

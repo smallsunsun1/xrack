@@ -1,0 +1,1012 @@
+//! Window composition is scheduled while the display and layer packets
+//! still have their inputs and before the window worker opens any pass.
+//! Earlier scene commands are a fixed prefix. Their original declaration
+//! IDs tie the actual HDR producer to the deferred display read.
+use super::*;
+#[cfg(not(target_family = "wasm"))]
+use crate::frame::composition::{Op, Pass, RecordedDisplay};
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub(crate) struct FrozenScene {
+    graph: Arc<FrameGraph>,
+    output: Resource,
+    lighting_end: usize,
+    bloom: Option<Resource>,
+}
+impl PartialEq for FrozenScene {
+    fn eq(&self, rhs: &Self) -> bool {
+        Arc::ptr_eq(&self.graph, &rhs.graph) && self.output == rhs.output && self.bloom == rhs.bloom
+    }
+}
+impl Eq for FrozenScene {}
+impl FrozenScene {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn new(
+        mut graph: FrameGraph,
+        output: Resource,
+        count: usize,
+        bloom: Option<(usize, Resource)>,
+    ) -> Self {
+        graph.tasks.truncate(bloom.map_or(count, |v| v.0));
+        // The suffix is supplied by actual window jobs. It may have
+        // retained or borrowed targets which were not part of this prefix.
+        let last = graph
+            .tasks
+            .iter()
+            .flat_map(|t| &t.uses)
+            .map(|u| u.resource.0)
+            .max()
+            .unwrap_or(output.0);
+        graph.resources.truncate(last.max(output.0) + 1);
+        for desc in &mut graph.resources {
+            desc.exported = false
+        }
+        for task in &mut graph.tasks {
+            task.keep = true
+        }
+        Self {
+            graph: Arc::new(graph),
+            output,
+            lighting_end: count,
+            bloom: bloom.map(|v| v.1),
+        }
+    }
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn forward(
+        mut graph: FrameGraph,
+        color: Kind,
+        depth: Kind,
+        multisample: Option<Kind>,
+        load: bool,
+    ) -> Result<Self, String> {
+        let target = graph.resource("forward output", color, true);
+        let z = graph.resource("forward depth", depth, true);
+        let attachment = multisample
+            .map(|k| graph.resource("forward multisample", k, true))
+            .unwrap_or(target);
+        let count = graph.tasks.len();
+        let task = graph.tasks.last_mut().ok_or("missing forward stage")?;
+        if task.pipe != Pipe::Graphics || task.name != "Forward" {
+            return Err("unexpected forward stage".into());
+        }
+        task.uses.push(attachment.all(if load {
+            Access::ColorLoad
+        } else {
+            Access::Color
+        }));
+        task.uses.push(z.all(Access::DepthLoad));
+        if target != attachment {
+            graph.resolve_color(count - 1, attachment, target)?;
+        }
+        graph.compile(false)?;
+        Ok(Self::new(graph, target, count, None))
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn for_display(&self, read_glow: bool) -> Self {
+        Self {
+            bloom: self.bloom.filter(|_| read_glow),
+            ..self.clone()
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Operand {
+    slot: usize,
+    range: Range<u64>,
+    access: Access,
+}
+#[derive(Clone, PartialEq, Eq)]
+struct Job {
+    label: &'static str,
+    operands: Vec<Operand>,
+}
+type Producer = Option<(FrozenScene, usize, Option<usize>)>;
+#[derive(Clone, PartialEq, Eq)]
+struct CanvasGroup {
+    samples: Vec<usize>,
+    target: usize,
+    upload: bool,
+}
+#[derive(Clone, PartialEq, Eq)]
+struct Packet {
+    stage: Stage,
+    groups: Vec<CanvasGroup>,
+    external: usize,
+}
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct WindowShape {
+    resources: Vec<(&'static str, Kind)>,
+    jobs: Vec<Job>,
+    canvas: usize,
+    display: Option<usize>,
+    producer: Producer,
+    recorded: Vec<(Option<Job>, Producer)>,
+    packets: Vec<Packet>,
+    atlases: [Option<usize>; 2],
+    readback: Option<(usize, u64)>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+struct TextureEntry {
+    slot: usize,
+    upload: Option<Stage>,
+}
+#[cfg(not(target_family = "wasm"))]
+#[derive(Default)]
+struct Catalog<'a> {
+    textures: std::collections::HashMap<&'a wgpu::Texture, TextureEntry>,
+    buffers: std::collections::HashMap<&'a wgpu::Buffer, usize>,
+    desc: Vec<(&'static str, Kind)>,
+}
+#[cfg(not(target_family = "wasm"))]
+impl<'a> Catalog<'a> {
+    fn display(
+        &mut self,
+        target: &'a wgpu::Texture,
+        inputs: &'a [wgpu::Texture],
+        prefix: Option<&FrozenScene>,
+    ) -> (usize, Job, Producer) {
+        let mut producer = None;
+        let slot = self.texture(target, "deferred display");
+        let mut operands = Vec::new();
+        for image in inputs {
+            self.sample(&mut operands, image);
+        }
+        if let Some(prefix) = prefix
+            && let Some(source) = operands.first()
+            && prefix.graph.binding_kind(prefix.output).ok() == Some(self.desc[source.slot].1)
+        {
+            let glow = prefix.bloom.and_then(|id| {
+                let Kind::Image {
+                    size,
+                    format,
+                    mips: 1,
+                    layers: 1,
+                } = prefix.graph.binding_kind(id).ok()?
+                else {
+                    return None;
+                };
+                let slot = operands.get(1)?.slot;
+                (self.desc[slot].1
+                    == Kind::Attachment {
+                        size,
+                        format,
+                        samples: 1,
+                    })
+                .then_some(slot)
+            });
+            producer = Some((prefix.clone(), source.slot, glow));
+        }
+        operands.push(Operand {
+            slot,
+            range: 0..u64::MAX,
+            access: Access::Color,
+        });
+        let job = Job {
+            label: "display transform",
+            operands,
+        };
+        (slot, job, producer)
+    }
+    fn texture(&mut self, t: &'a wgpu::Texture, role: &'static str) -> usize {
+        self.entry(t, role).slot
+    }
+    /// A packet starts with its uploads. This collapses writes to the
+    /// same atlas within that packet while keeping later stage versions.
+    fn painter_target(
+        &mut self,
+        target: &'a wgpu::Texture,
+        stage: Stage,
+        upload: bool,
+    ) -> Option<usize> {
+        let entry = self.entry(target, "painter attachment");
+        if upload && entry.upload.replace(stage) == Some(stage) {
+            return None;
+        }
+        Some(entry.slot)
+    }
+    fn entry(&mut self, t: &'a wgpu::Texture, role: &'static str) -> &mut TextureEntry {
+        self.textures.entry(t).or_insert_with(|| {
+            let i = self.desc.len();
+            let kind = if t.dimension() != wgpu::TextureDimension::D2 {
+                // Immutable 3D LUTs carry a read edge only.
+                Kind::Token
+            } else if t.mip_level_count() == 1 && t.depth_or_array_layers() == 1 {
+                Kind::attachment(t)
+            } else {
+                Kind::Image {
+                    size: [t.width(), t.height()],
+                    format: t.format(),
+                    mips: t.mip_level_count(),
+                    layers: t.depth_or_array_layers(),
+                }
+            };
+            self.desc.push((role, kind));
+            TextureEntry {
+                slot: i,
+                upload: None,
+            }
+        })
+    }
+    fn sample(&mut self, reads: &mut Vec<Operand>, image: &'a wgpu::Texture) {
+        let id = self.texture(image, "window source");
+        if !reads.iter().any(|u| u.slot == id) {
+            reads.push(Operand {
+                slot: id,
+                range: 0..u64::MAX,
+                access: if self.desc[id].1 == Kind::Token {
+                    Access::Read
+                } else {
+                    Access::Sample
+                },
+            });
+        }
+    }
+    fn vertices(&mut self, reads: &mut Vec<Operand>, b: &'a wgpu::Buffer, range: Range<u64>) {
+        let slot = *self.buffers.entry(b).or_insert_with(|| {
+            let id = self.desc.len();
+            self.desc
+                .push(("composition vertices", Kind::Buffer { bytes: b.size() }));
+            id
+        });
+        if !range.is_empty() {
+            reads.push(Operand {
+                slot,
+                range,
+                access: Access::Vertex,
+            });
+        }
+    }
+    fn image(
+        &mut self,
+        reads: &mut Vec<Operand>,
+        image: &'a crate::frame::layer_compositor::ImageDraw,
+    ) {
+        let (source, buffer, range) = image.resources();
+        self.sample(reads, source);
+        self.vertices(reads, buffer, range);
+    }
+}
+
+impl WindowShape {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn describe<'a>(
+        target: &'a wgpu::Texture,
+        display: Option<&'a crate::scene3d::DisplayDraw>,
+        recorded: &'a [RecordedDisplay],
+        passes: &'a [Pass],
+        packets: [Option<xrack_painter::renderer::CanvasAttachments<'a>>; 3],
+        atlases: [Option<&'a wgpu::Texture>; 2],
+        readback: Option<&'a wgpu::Texture>,
+    ) -> Option<Self> {
+        if display.is_none()
+            && passes.is_empty()
+            && recorded.is_empty()
+            && readback.is_none()
+            && !capturing()
+            && atlases.iter().all(Option::is_none)
+            && packets[0].is_none()
+            && packets[1].is_none()
+        {
+            return None;
+        }
+        let mut catalog = Catalog::default();
+        let mut jobs = Vec::with_capacity(passes.len() + usize::from(display.is_some()));
+        let canvas = catalog.texture(target, "window target");
+        let recorded = recorded
+            .iter()
+            .map(|d| {
+                if d.direct {
+                    let slot = catalog.texture(&d.output, "forward output");
+                    return (None, d.producer.clone().map(|prefix| (prefix, slot, None)));
+                }
+                let (_, mut job, producer) =
+                    catalog.display(&d.output, &d.inputs, d.producer.as_ref());
+                job.label = "recorded display";
+                (Some(job), producer)
+            })
+            .collect();
+        let mut producer = None;
+        let output = display.map(|d| {
+            let (slot, job, prefix) = catalog.display(d.output(), d.inputs(), d.prefix());
+            jobs.push(job);
+            producer = prefix;
+            slot
+        });
+        for pass in passes {
+            let mut operands = Vec::new();
+            let (name, dst) = match pass {
+                Pass::Shader(s) => {
+                    let (dst, inputs) = s.resources();
+                    for v in inputs {
+                        catalog.sample(&mut operands, v)
+                    }
+                    ("2D shader", dst)
+                }
+                Pass::Images(target, _, image) => {
+                    catalog.image(&mut operands, image);
+                    ("window images", target)
+                }
+                Pass::Layers { target, ops, .. } => {
+                    for op in ops {
+                        match op {
+                            Op::Image(image) => catalog.image(&mut operands, image),
+                            Op::Vertices(buffer, _, range) => {
+                                catalog.vertices(&mut operands, buffer, range.clone())
+                            }
+                            Op::Bind(_, _, image) => catalog.sample(&mut operands, image),
+                            _ => {}
+                        }
+                    }
+                    ("cached layers", target)
+                }
+            };
+            let slot = catalog.texture(dst, "composition output");
+            operands.push(Operand {
+                slot,
+                range: 0..u64::MAX,
+                access: Access::Color,
+            });
+            jobs.push(Job {
+                label: name,
+                operands,
+            });
+        }
+        let atlases = atlases.map(|t| t.map(|image| catalog.texture(image, "mask atlas")));
+        let mut paint = Vec::new();
+        for (stage, packet) in [Stage::Rounded, Stage::Opacity, Stage::Canvas]
+            .into_iter()
+            .zip(packets)
+        {
+            let Some(packet) = packet else { continue };
+            let mut groups = Vec::new();
+            let external = packet.visit_attachments(|target, kind, reads| {
+                let upload = kind == wgpu::TextureUses::COPY_DST;
+                let Some(target) = catalog.painter_target(target, stage, upload) else {
+                    return;
+                };
+                let mut samples = reads
+                    .iter()
+                    .map(|t| catalog.texture(t, "painter input"))
+                    .filter(|&v| v != target)
+                    .collect::<Vec<_>>();
+                samples.sort_unstable();
+                samples.dedup();
+                groups.push(CanvasGroup {
+                    target,
+                    samples,
+                    upload,
+                });
+            });
+            paint.push(Packet {
+                stage,
+                groups,
+                external,
+            });
+        }
+        let readback = readback.map(|t| {
+            let (_, bytes) = crate::PixelReadback::layout(t);
+            (catalog.texture(t, "readback source"), bytes)
+        });
+        Some(Self {
+            readback,
+            resources: catalog.desc,
+            atlases,
+            packets: paint,
+            jobs,
+            canvas,
+            display: output,
+            recorded,
+            producer,
+        })
+    }
+    pub(super) fn len(&self) -> usize {
+        self.jobs.len()
+    }
+
+    fn link_producer(
+        graph: &mut FrameGraph,
+        ids: &mut [Resource],
+        producer: &Producer,
+        scope: &str,
+        mut fence: usize,
+    ) -> Result<usize, String> {
+        if let Some((prefix, source, glow)) = producer {
+            let begin = graph.tasks.len();
+            let mut abbreviated;
+            let child = if glow.is_none() && prefix.lighting_end < prefix.graph.tasks.len() {
+                abbreviated = (*prefix.graph).clone();
+                abbreviated.tasks.truncate(prefix.lighting_end);
+                &abbreviated
+            } else {
+                prefix.graph.as_ref()
+            };
+            let linked = graph.link(scope, child, &[(prefix.output, ids[*source])])?;
+            if let (Some(id), Some(index)) = (prefix.bloom, glow) {
+                ids[*index] = linked.resource(id)?;
+            }
+            for pass in begin..graph.tasks.len() {
+                // Already recorded in this order. Keep every boundary.
+                graph.depends_on(pass, fence)?;
+                fence = pass;
+            }
+        }
+
+        Ok(fence)
+    }
+
+    /// All painter packets, display transforms, clips and atlas draws share
+    /// the same physical identity map, even when image IDs differ.
+    pub(super) fn resources(
+        &self,
+        graph: &mut FrameGraph,
+        stages: &BTreeMap<Stage, Vec<Use>>,
+    ) -> Result<Vec<Resource>, String> {
+        let target = |stage| {
+            stages
+                .get(&stage)
+                .and_then(|uses| {
+                    uses.iter()
+                        .find(|u| matches!(u.access, Access::Color | Access::ColorLoad))
+                })
+                .map(|u| u.resource)
+        };
+        let mut existing = BTreeMap::new();
+        let mut map = |slot, stage| {
+            if let Some(slot) = slot
+                && let Some(id) = target(stage)
+            {
+                existing.insert(slot, id);
+            }
+        };
+        map(Some(self.canvas), Stage::Canvas);
+        map(self.display, Stage::Scene);
+        map(self.atlases[0], Stage::OpacitySource);
+        map(self.atlases[1], Stage::Coverage);
+        let mut ids = Vec::with_capacity(self.resources.len());
+        for (i, &(name, kind)) in self.resources.iter().enumerate() {
+            let id = existing
+                .get(&i)
+                .copied()
+                .unwrap_or_else(|| graph.resource(name, kind, true));
+            if graph.binding_kind(id)? != kind {
+                return Err("window target description changed".into());
+            }
+            ids.push(id);
+        }
+        Ok(ids)
+    }
+
+    pub(super) fn paint(
+        &self,
+        graph: &mut FrameGraph,
+        stage: Stage,
+        ids: &[Resource],
+        uses: &mut Vec<Use>,
+    ) -> Result<Vec<usize>, String> {
+        if stage == Stage::Readback
+            && let Some((slot, bytes)) = self.readback
+        {
+            let dest = graph.resource("snapshot pixels", Kind::Buffer { bytes }, true);
+            uses.push(ids[slot].all(Access::CopySrc));
+            uses.push(dest.all(Access::CopyDst));
+        }
+        let Some(packet) = self.packets.iter().find(|p| p.stage == stage) else {
+            return Ok(Vec::new());
+        };
+        let mut steps = Vec::new();
+        if packet.external > 0 {
+            let other = graph.resource(format!("{stage:?} external images"), Kind::Token, true);
+            uses.push(other.all(Access::Read));
+        }
+        for (i, group) in packet.groups.iter().enumerate() {
+            let dst = ids[group.target];
+            let access = if group.upload {
+                Access::CopyDst
+            } else {
+                Access::ColorLoad
+            };
+            let mut binding = group
+                .samples
+                .iter()
+                .map(|&slot| {
+                    let access = if self.resources[slot].1 == Kind::Token {
+                        Access::Read
+                    } else {
+                        Access::Sample
+                    };
+                    ids[slot].all(access)
+                })
+                .collect::<Vec<_>>();
+            if self.resources[group.target].1 == Kind::Token {
+                return Err("unexpected non-2D painter output".into());
+            }
+            binding.push(dst.all(access));
+            // The final draw belongs to the ordinary stage marker. Earlier
+            // groups retain their own inputs and produce their own versions.
+            if !group.upload && i + 1 == packet.groups.len() {
+                for u in binding {
+                    if !uses.iter().any(|v| v.resource == u.resource) {
+                        uses.push(u);
+                    }
+                }
+            } else {
+                binding.extend(uses.iter().filter(|u| u.access == Access::Read).cloned());
+                let (pipe, role) = if group.upload {
+                    (Pipe::Copy, "upload")
+                } else {
+                    (Pipe::Graphics, "target")
+                };
+                let id = graph.pass(format!("{stage:?}/{role} {i}"), pipe, binding, true);
+                steps.push(id);
+            }
+        }
+        Ok(steps)
+    }
+
+    /// Only these unrecorded, full-target draws are pure. Each clear starts
+    /// a new version and all final versions escape to the window or its caches.
+    /// XRG decides which intermediate versions have readers. The original
+    /// declaration order still protects physical read/write hazards.
+    #[cfg(xrg_live)]
+    fn retained_draws(&self) -> Result<Option<Vec<bool>>, String> {
+        use xrg_plans::graph::{Op, RenderGraph};
+        if self.jobs.len() < 2
+            || crate::RenderOptimizer::configured() == crate::RenderOptimizer::Native
+        {
+            return Ok(None);
+        }
+        let mut written = vec![false; self.resources.len()];
+        let mut overwrite = false;
+        for job in &self.jobs {
+            let Some((output, reads)) = job.operands.split_last() else {
+                return Ok(None);
+            };
+            if output.access != Access::Color
+                || output.range != (0..u64::MAX)
+                || !matches!(self.resources[output.slot].1, Kind::Attachment { .. })
+                || reads
+                    .iter()
+                    .any(|u| u.access.writes() || u.slot == output.slot)
+            {
+                // Array views and partial writes have no whole-image kill.
+                return Ok(None);
+            }
+            overwrite |= std::mem::replace(&mut written[output.slot], true);
+        }
+        if !overwrite {
+            return Ok(None);
+        }
+        let mut versions = vec![None; self.resources.len()];
+        let mut graph = RenderGraph::default();
+        for (i, job) in self.jobs.iter().enumerate() {
+            let (output, reads) = job
+                .operands
+                .split_last()
+                .ok_or("window draw has no output")?;
+            let inputs = reads
+                .iter()
+                .filter_map(|u| versions[u.slot])
+                .collect::<Vec<_>>();
+            let id = graph.add(format!("window{i}"), Op::Task, &inputs)?;
+            versions[output.slot] = Some(id);
+        }
+        for id in versions.into_iter().flatten() {
+            graph.output(id)?;
+        }
+        let (compiled, _) = graph.compile(false)?;
+        let mut selected = vec![false; self.jobs.len()];
+        for id in compiled.order {
+            selected[id.index()] = true;
+        }
+        Ok(Some(selected))
+    }
+
+    pub(super) fn append(
+        &self,
+        graph: &mut FrameGraph,
+        stage: &mut Vec<Use>,
+        ids: &mut [Resource],
+    ) -> Result<Vec<usize>, String> {
+        if let Some(slot) = self.display {
+            let index = stage
+                .iter()
+                .position(|u| u.access == Access::Color && u.resource == ids[slot])
+                .ok_or("missing display output")?;
+            stage.remove(index);
+        }
+        let anchor = graph.pass("scene inputs", Pipe::Graphics, stage.clone(), true);
+        let mut fence = anchor;
+        for (index, (job, prefix)) in self.recorded.iter().enumerate() {
+            let scope = format!("view {}", index + 1);
+            fence = Self::link_producer(graph, ids, prefix, &scope, fence)?;
+            let Some(job) = job else { continue };
+            let uses = job
+                .operands
+                .iter()
+                .map(|u| ids[u.slot].at(u.range.clone(), u.access));
+            let pass = graph.pass(format!("{scope}/{}", job.label), Pipe::Graphics, uses, true);
+            graph.depends_on(pass, fence)?;
+            fence = pass;
+        }
+        fence = Self::link_producer(graph, ids, &self.producer, "view", fence)?;
+        if !self.recorded.is_empty() && self.jobs.is_empty() {
+            let edge = graph.resource("recorded scene", Kind::Token, false);
+            graph.tasks[fence].uses.push(edge.all(Access::Write));
+            stage.push(edge.all(Access::Read));
+        }
+        #[cfg(xrg_live)]
+        let retained = self.retained_draws()?;
+        #[cfg(not(xrg_live))]
+        let retained: Option<Vec<bool>> = None;
+        let mut jobs = Vec::with_capacity(self.jobs.len());
+        for (index, job) in self.jobs.iter().enumerate() {
+            if retained.as_ref().is_some_and(|keep| !keep[index]) {
+                // Preserve declaration IDs for worker payloads and the inspector.
+                // An erased draw has no physical uses or external side effects.
+                jobs.push(graph.pass(job.label, Pipe::Graphics, [], false));
+                continue;
+            }
+            let uses = job
+                .operands
+                .iter()
+                .map(|u| ids[u.slot].at(u.range.clone(), u.access));
+            let i = graph.pass(job.label, Pipe::Graphics, uses, true);
+            graph.depends_on(i, fence)?;
+            jobs.push(i);
+        }
+        Ok(jobs)
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(super) struct WindowOrder {
+    declared: usize,
+    order: Vec<usize>,
+    costs: workers::Costs,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl WindowOrder {
+    pub fn new(plan: &Plan, jobs: &[usize]) -> Result<Option<Self>, String> {
+        if jobs.is_empty() {
+            return Ok(None);
+        }
+        let order = plan
+            .passes
+            .iter()
+            .filter_map(|p| jobs.binary_search(&p.index).ok())
+            .collect::<Vec<_>>();
+        let mut check = order.clone();
+        check.extend(
+            plan.culled
+                .iter()
+                .filter_map(|(i, _)| jobs.binary_search(i).ok()),
+        );
+        check.sort_unstable();
+        if order.is_empty() || check.into_iter().ne(0..jobs.len()) {
+            return Err("incomplete scene schedule".into());
+        }
+        Ok(Some(Self {
+            declared: jobs.len(),
+            costs: workers::Costs::new(order.len()),
+            order,
+        }))
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+enum Work {
+    Display(crate::scene3d::DisplayDraw),
+    Draw(Pass),
+}
+#[cfg(not(target_family = "wasm"))]
+impl Work {
+    fn encode(self, d: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) {
+        match self {
+            Self::Display(v) => v.encode(encoder),
+            Self::Draw(v) => v.encode(d, encoder),
+        }
+    }
+}
+#[cfg(not(target_family = "wasm"))]
+impl PreparedSubmission {
+    pub(crate) fn record_window(
+        &self,
+        device: &wgpu::Device,
+        mut scene: Option<wgpu::CommandEncoder>,
+        display: Option<crate::scene3d::DisplayDraw>,
+        passes: Vec<Pass>,
+    ) -> (Option<wgpu::CommandBuffer>, Vec<wgpu::CommandBuffer>) {
+        use std::time::Instant;
+        use xrack_painter::renderer::timing;
+        let count = passes.len() + usize::from(display.is_some());
+        let tasks = display
+            .into_iter()
+            .map(Work::Display)
+            .chain(passes.into_iter().map(Work::Draw));
+        let Some(plan) = self
+            .window_order()
+            .filter(|p| count > 1 && p.declared == count)
+        else {
+            for task in tasks {
+                task.encode(
+                    device,
+                    scene.get_or_insert_with(|| device.create_command_encoder(&Default::default())),
+                );
+            }
+            return (scene.map(wgpu::CommandEncoder::finish), Vec::new());
+        };
+        let width = match std::env::var("XRACK_RDG_PARALLEL").as_deref() {
+            Ok("0") => 1,
+            Ok("1") => 2,
+            _ if adaptive() => 0,
+            _ => 1,
+        };
+        let start = Instant::now();
+        let schedule = plan.costs.schedule(width);
+        let trace = workers::Timeline::new(start, schedule.ranges.len());
+        let mut payload = tasks.map(Some).collect::<Vec<_>>();
+        let mut chunks = schedule
+            .ranges
+            .iter()
+            .enumerate()
+            .map(|(i, range)| {
+                let work = range
+                    .clone()
+                    .filter_map(|i| payload[plan.order[i]].take())
+                    .collect::<Vec<_>>();
+                // The existing encoder belongs to the first range only.
+                (range.start, work, scene.take(), None, i)
+            })
+            .collect::<Vec<_>>();
+        let draw = |chunk: &mut (
+            usize,
+            Vec<Work>,
+            Option<wgpu::CommandEncoder>,
+            Option<wgpu::CommandBuffer>,
+            usize,
+        )| {
+            let _span = trace.as_ref().map(|t| t.begin(chunk.4));
+            let mut encoder = chunk
+                .2
+                .take()
+                .unwrap_or_else(|| device.create_command_encoder(&Default::default()));
+            for (i, op) in chunk.1.drain(..).enumerate() {
+                let t = Instant::now();
+                op.encode(device, &mut encoder);
+                plan.costs
+                    .observe(chunk.0 + i, t.elapsed().as_nanos() as u64);
+            }
+            chunk.3 = Some(encoder.finish());
+        };
+        if chunks.len() > 1
+            && let Some(pool) = workers::pool()
+            && let Some((first, rest)) = chunks.split_first_mut()
+        {
+            let snapshot = timing::snapshot();
+            pool.in_place_scope(|scope| {
+                for task in rest {
+                    let time = snapshot.clone();
+                    let work = &draw;
+                    scope.spawn(move |_| {
+                        let _scope = time.enter();
+                        work(task);
+                    });
+                }
+                draw(first);
+            });
+        } else {
+            for job in &mut chunks {
+                draw(job);
+            }
+        }
+        let elapsed = start.elapsed().as_nanos() as u64;
+        plan.costs.finish(&schedule, elapsed);
+        if let Some(trace) = trace {
+            trace.report(
+                "recording",
+                "window composition",
+                |i| [schedule.ranges[i].start, schedule.ranges[i].end],
+                &[],
+            );
+        }
+        let mut commands = chunks.into_iter().filter_map(|v| v.3);
+        (commands.next(), commands.collect())
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[test]
+#[ignore = "requires GPU window recording"]
+fn rdg_window_graph_records_complete_composition_chunks_in_order() -> Result<(), String> {
+    use crate::render_graph::{Stage, Submission};
+    let renderer = crate::rdg::tests::renderer()?;
+    let d = &renderer.device;
+    let make = || {
+        d.create_texture(&wgpu::TextureDescriptor {
+            label: Some("window packet"),
+            size: wgpu::Extent3d {
+                width: 64,
+                height: 48,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
+    };
+    let target = make();
+    let side = make();
+    let same = target.clone();
+    let mut catalog = Catalog::default();
+    let slot = catalog.texture(&target, "window target");
+    assert_eq!(
+        catalog.painter_target(&target, Stage::Rounded, true),
+        Some(slot)
+    );
+    assert_eq!(catalog.painter_target(&side, Stage::Rounded, true), Some(1));
+    assert_eq!(catalog.painter_target(&same, Stage::Rounded, true), None);
+    assert_eq!(
+        catalog.painter_target(&same, Stage::Canvas, true),
+        Some(slot)
+    );
+    assert_eq!(
+        catalog.painter_target(&target, Stage::Canvas, false),
+        Some(slot)
+    );
+    assert_eq!(catalog.desc.len(), 2);
+    let passes = [
+        (&target, 0xff0000ff),
+        (&side, 0x0000ffff),
+        (&target, 0x00ff00ff),
+    ]
+    .map(|(target, color)| Pass::Layers {
+        target: target.clone(),
+        view: target.create_view(&Default::default()),
+        background: xrack_runtime::Color(color),
+        ops: vec![],
+    })
+    .into_iter()
+    .collect::<Vec<_>>();
+    let shape = WindowShape::describe(&target, None, &[], &passes, [None; 3], [None; 2], None)
+        .ok_or("missing window jobs")?;
+    let mut cache = Submissions::default();
+    let stages = [(Stage::Scene, true), (Stage::Canvas, true)];
+    let layout = Attachments {
+        canvas: Some(Kind::attachment(&target)),
+        ..Default::default()
+    };
+    let (plan, report) = capture(|| cache.prepare(&stages, layout, true, Some(shape.clone())));
+    report.save_test("window-versions")?;
+    let second = cache.prepare(&stages, layout, true, Some(shape));
+    let a = plan.planned().ok_or("no window graph")?;
+    assert!(std::ptr::eq(a, second.planned().ok_or("no cached plan")?));
+    let jobs = a
+        .passes
+        .iter()
+        .filter(|p| p.name == "cached layers")
+        .collect::<Vec<_>>();
+    let optimized =
+        cfg!(xrg_live) && crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native;
+    assert_eq!(jobs.len(), if optimized { 2 } else { 3 });
+    let order = plan.window_order().ok_or("no recording order")?;
+    if optimized {
+        assert_eq!(order.order, [1, 2]);
+        assert_eq!(
+            a.culled
+                .iter()
+                .filter(|(_, name)| name == "cached layers")
+                .count(),
+            1
+        );
+    } else {
+        assert_eq!(order.order, [0, 1, 2]);
+        assert!(jobs[2].dependencies.contains(&jobs[0].index));
+    }
+    let canvas = a
+        .passes
+        .iter()
+        .find(|p| p.name == "Canvas")
+        .ok_or("missing canvas")?;
+    assert!(
+        canvas
+            .dependencies
+            .contains(&jobs.last().ok_or("missing output")?.index)
+    );
+    let (first, later) = plan.record_window(d, None, None, passes);
+    println!(
+        "window graph {} stages, {} command buffers",
+        a.passes.len(),
+        1 + later.len()
+    );
+    if std::env::var("XRACK_RDG_PARALLEL").as_deref() == Ok("1") && workers::pool().is_some() {
+        assert_eq!(later.len(), 1);
+    }
+    let batch = Submission::default()
+        .set(Stage::Scene, first)
+        .append(Stage::Scene, later);
+    let order = plan.order(batch.mask());
+    batch.submit_planned(&renderer.queue, order);
+    let frame = crate::PixelReadback::begin(d, &renderer.queue, &target)
+        .wait(d)
+        .map_err(|e| e.to_string())?;
+    assert!(frame.chunks_exact(4).all(|v| v == [0, 255, 0, 255]));
+    let other = crate::PixelReadback::begin(d, &renderer.queue, &side)
+        .wait(d)
+        .map_err(|e| e.to_string())?;
+    assert!(other.chunks_exact(4).all(|v| v == [0, 0, 255, 255]));
+    Ok(())
+}
+
+#[cfg(all(test, xrg_live))]
+#[test]
+fn rdg_window_culling_preserves_intermediate_readers_and_partial_views() -> Result<(), String> {
+    use wgpu::TextureFormat::Rgba8Unorm;
+    let kind = Kind::Attachment {
+        size: [80, 60],
+        format: Rgba8Unorm,
+        samples: 1,
+    };
+    let draw = |src: Option<usize>, dst| Job {
+        label: "window",
+        operands: src
+            .into_iter()
+            .map(|slot| Operand {
+                slot,
+                access: Access::Sample,
+                range: 0..u64::MAX,
+            })
+            .chain([Operand {
+                slot: dst,
+                access: Access::Color,
+                range: 0..u64::MAX,
+            }])
+            .collect(),
+    };
+    let mut shape = WindowShape {
+        resources: vec![("a", kind), ("b", kind), ("c", kind)],
+        jobs: vec![
+            draw(None, 0),
+            draw(Some(0), 1),
+            draw(Some(1), 2),
+            draw(None, 0),
+            draw(None, 1),
+        ],
+        canvas: 2,
+        display: None,
+        producer: None,
+        recorded: vec![],
+        packets: vec![],
+        atlases: [None; 2],
+        readback: None,
+    };
+    if crate::RenderOptimizer::configured() == crate::RenderOptimizer::Native {
+        assert!(shape.retained_draws()?.is_none());
+        return Ok(());
+    }
+    // A0 and B0 reach C0, which remains observable at the handoff.
+    assert_eq!(shape.retained_draws()?, Some(vec![true; 5]));
+    shape.jobs.push(draw(None, 2));
+    assert_eq!(
+        shape.retained_draws()?,
+        Some(vec![false, false, false, true, true, true])
+    );
+    shape.jobs[5].operands[0].access = Access::ColorLoad;
+    assert!(shape.retained_draws()?.is_none());
+    shape.jobs[5] = draw(None, 2);
+    shape.resources[0].1 = Kind::Image {
+        size: [80, 60],
+        format: Rgba8Unorm,
+        mips: 2,
+        layers: 1,
+    };
+    assert!(shape.retained_draws()?.is_none());
+    Ok(())
+}

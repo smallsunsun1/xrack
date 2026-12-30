@@ -251,6 +251,7 @@ fn rdg_image_filters_cross_queues_and_preserve_odd_layer_rows()
         None,
     ))?;
     let (d, q) = lane.gpu();
+    let raster = graphics(d, 2);
     use wgpu::TextureFormat as T;
     for format in [
         T::Rgba8Unorm,
@@ -305,8 +306,8 @@ fn rdg_image_filters_cross_queues_and_preserve_odd_layer_rows()
         assert_eq!(exec.transfers.len(), 2);
         if lane.independent() {
             assert!(exec.independent());
-            assert_eq!(exec.region.image_sources.len(), 1);
-            assert_eq!(exec.region.logical_bytes, 3 * bytes);
+            assert_eq!(exec.intervals[0].region.image_sources.len(), 1);
+            assert_eq!(exec.intervals[0].region.logical_bytes, 3 * bytes);
             assert_eq!(exec.private_bytes(), 2 * bytes);
             assert_eq!(exec.compute_candidates().count(), 2);
             assert_eq!(exec.transfer_bytes(), (bytes, 0));
@@ -353,19 +354,7 @@ fn rdg_image_filters_cross_queues_and_preserve_odd_layer_rows()
                 exec.submit(policy, |p, b, e| {
                     calls += 1;
                     if p.pipe == Pipe::Graphics {
-                        let color = b.texture(graphics)?.create_view(&Default::default());
-                        drop(e.begin_render_pass(&wgpu::RenderPassDescriptor {
-                            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                                view: &color,
-                                depth_slice: None,
-                                resolve_target: None,
-                                ops: wgpu::Operations {
-                                    load: wgpu::LoadOp::Clear(wgpu::Color::RED),
-                                    store: wgpu::StoreOp::Store,
-                                },
-                            })],
-                            ..Default::default()
-                        }));
+                        draw_scene(e, b.texture(graphics)?, &raster);
                     } else {
                         assert_eq!(p.name, "readback");
                         let mut src = b.texture(result)?.as_image_copy();
@@ -394,14 +383,6 @@ fn rdg_image_filters_cross_queues_and_preserve_odd_layer_rows()
             assert_eq!(exec.used_direct(), split);
             native += usize::from(split);
             assert!(report.issues.is_empty());
-            if frame == 1
-                && format == T::Rgba16Float
-                && let Some(dir) = std::env::var_os("XRACK_RDG_CAPTURE_DIR")
-            {
-                let root = std::path::PathBuf::from(dir);
-                std::fs::write(root.join("pixels.html"), report.html())?;
-                std::fs::write(root.join("pixels.json"), report.json().to_string())?;
-            }
             let (tx, rx) = std::sync::mpsc::channel();
             data.slice(..).map_async(wgpu::MapMode::Read, move |v| {
                 let _ = tx.send(v);
@@ -422,6 +403,9 @@ fn rdg_image_filters_cross_queues_and_preserve_odd_layer_rows()
             drop(view);
             data.unmap();
             exec.poll();
+            if frame == 1 && format == T::Rgba16Float {
+                report.save_test("pixels")?;
+            }
         }
         println!(
             "pixel chain backend={:?} format={format:?} row={stride} independent={native}",

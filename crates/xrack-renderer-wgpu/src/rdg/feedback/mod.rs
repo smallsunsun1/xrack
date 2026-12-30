@@ -124,17 +124,9 @@ impl TimedArena {
         graph: &FrameGraph,
         limit: Option<u64>,
     ) -> Result<Self, String> {
-        let mut graph = graph.clone();
-        // A verified producer is sufficient even before the first timing sample.
         let optimize = crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native;
-        let _forwarded = if optimize { graph.apply_row_plan()? } else { 0 };
+        let graph = graph.lower(device, optimize)?.into_owned();
         let mut arena_plan = graph.compile(false)?;
-        #[cfg(xrg_live)]
-        if _forwarded != 0
-            && graph.fuse_filters(&arena_plan, u64::from(FusionCost::budget_for(device)))? != 0
-        {
-            arena_plan = graph.compile(false)?;
-        }
         let limit = limit.unwrap_or(arena_plan.allocated_bytes);
         if arena_plan.allocated_bytes > limit {
             arena_plan = graph.compile_packed(false, Some(limit))?;
@@ -189,7 +181,7 @@ impl TimedArena {
             &[ProducerSpec {
                 pass: producer,
                 wgsl,
-                groups,
+                grid: Grid::Direct(groups),
             }],
             staging_limit,
         )
@@ -226,13 +218,11 @@ impl TimedArena {
         )?;
         OverlapArena::prepare(
             lane.clone(),
-            self.arena,
+            Some(self.arena),
             &self.graph,
-            selection.plan,
-            !selection.async_kernels.is_empty(),
-            &selection.async_kernels,
-            &selection.primary,
+            selection,
             staging_limit,
+            None,
         )
     }
     /// Freeze a validated compute region. Each connected component waits
@@ -250,7 +240,7 @@ impl TimedArena {
         // bindings. Reusing the old WGSL would silently omit its prefix.
         for spec in programs {
             if let Some(kernel) = self.graph.tasks.get(spec.pass).and_then(Task::kernel)
-                && kernel != (spec.wgsl, spec.groups)
+                && kernel != (spec.wgsl, spec.grid)
             {
                 return Err("producer does not match compiled kernel".into());
             }
@@ -276,13 +266,15 @@ impl TimedArena {
         };
         OverlapArena::prepare(
             lane.clone(),
-            self.arena,
+            Some(self.arena),
             &self.graph,
-            schedule,
-            native,
-            programs,
-            &[],
-            staging_limit,
+            super::overlap::automatic::Selection {
+                plan: schedule,
+                async_kernels: programs.to_vec(),
+                primary: Vec::new(),
+            },
+            if native { staging_limit } else { 0 },
+            None,
         )
     }
     pub fn import_buffer(&mut self, id: Resource, b: &wgpu::Buffer) -> Result<(), String> {
@@ -473,5 +465,33 @@ impl TimedArena {
         self.age = 0;
         self.pending = Some(queries.finish(encoder));
         Ok(())
+    }
+}
+impl FrameGraph {
+    /// A single lowering for the timed, reusable and one-shot executors.
+    pub(super) fn lower(
+        &self,
+        _device: &wgpu::Device,
+        optimize: bool,
+    ) -> Result<std::borrow::Cow<'_, FrameGraph>, String> {
+        use std::borrow::Cow;
+        if !optimize
+            || !self
+                .tasks
+                .iter()
+                .any(|t| matches!(t.program, Some(Program::ReadImage(_))))
+        {
+            return Ok(Cow::Borrowed(self));
+        }
+        let mut graph = self.clone();
+        if graph.apply_row_plan()? == 0 {
+            return Ok(Cow::Borrowed(self));
+        }
+        #[cfg(xrg_live)]
+        {
+            let plan = graph.compile(false)?;
+            graph.fuse_filters(&plan, u64::from(FusionCost::budget_for(_device)))?;
+        }
+        Ok(Cow::Owned(graph))
     }
 }

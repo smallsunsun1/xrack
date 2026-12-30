@@ -221,16 +221,19 @@ impl Race {
             (i ^ (i / 2)) & 1
         }
     }
-    /// Consume only a draw on which next() would return no ticket. A drift,
-    /// a due probe or an expired hold must always go through the full policy.
+    /// A due probe, drift confirmation or expired hold always requires
+    /// the full policy. The encoder may check this before preparing work.
+    pub fn can_reuse(&self) -> bool {
+        self.hold != 0
+            && self.stale == 0
+            && self.settled()
+            && self.baseline.is_some()
+            && !self.hold.is_multiple_of(PROBE_INTERVAL)
+            && self.eligible.count_ones() >= 2
+    }
+
     pub fn reuse(&mut self) -> bool {
-        if self.hold == 0
-            || self.stale != 0
-            || !self.settled()
-            || self.baseline.is_none()
-            || self.hold.is_multiple_of(PROBE_INTERVAL)
-            || self.eligible.count_ones() < 2
-        {
+        if !self.can_reuse() {
             return false;
         }
         self.hold -= 1;

@@ -239,6 +239,13 @@ pub(crate) struct ShaderDraw {
     words: Vec<[u32; 4]>,
 }
 impl ShaderDraw {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn resources(&self) -> (&wgpu::Texture, impl Iterator<Item = &wgpu::Texture>) {
+        (
+            self.target.texture(),
+            self.inputs.iter().flatten().map(|view| view.texture()),
+        )
+    }
     pub(crate) fn encode(self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) {
         let program = &self.program;
         let params = self.params.map(f32::to_ne_bytes);

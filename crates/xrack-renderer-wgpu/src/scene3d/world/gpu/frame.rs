@@ -257,6 +257,7 @@ impl Resources {
         if let Some(pass) = &mut self.meshlets {
             // Keep shared scratch hot between probes. Its contents are
             // overwritten before the next batch consumes them.
+            let prior = pass.depth_layout();
             pass.resize(
                 &self.device,
                 ctx.frame.size,
@@ -264,6 +265,9 @@ impl Resources {
                 eligible,
                 &mut self.lease,
             )?;
+            if prior != pass.depth_layout() {
+                self.plans.retain(|work, _| !work.hiz);
+            }
         }
         let ordered = self.ordered.is_some()
             && ctx.single_sample

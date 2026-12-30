@@ -229,7 +229,12 @@ fn rdg_compute_lane_matches_serial_and_waits_for_result() -> Result<(), Box<dyn 
             ..Default::default()
         }));
         queue.submit([enc.finish()]);
+        let original = job.allocation()?.clone();
         let output = job.join()?;
+        assert_eq!(
+            output, original,
+            "a join must publish the producer allocation"
+        );
         let staging = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: 4096,
@@ -339,17 +344,10 @@ fn rdg_capture_includes_submission_and_actual_images() -> Result<(), Box<dyn std
         "{frame:?}"
     );
     assert!(!report.timings.samples.is_empty());
-    assert_eq!(report.json()["format"], "xrack.rdg.v2");
+    assert_eq!(report.json()["format"], "xrack.rdg.v3");
     assert!(report.issues.is_empty(), "{:?}", report.issues);
     assert!(report.html().contains("recorded effect images"));
-    if let Some(directory) = std::env::var_os("XRACK_RDG_CAPTURE_DIR") {
-        let folder = std::path::Path::new(&directory);
-        std::fs::write(folder.join("insights.html"), report.html())?;
-        std::fs::write(
-            folder.join("insights.json"),
-            serde_json::to_vec_pretty(&report.json())?,
-        )?;
-    }
+    report.save_test("insights")?;
     Ok(())
 }
 

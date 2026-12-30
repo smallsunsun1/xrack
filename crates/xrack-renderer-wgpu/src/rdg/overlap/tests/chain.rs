@@ -113,6 +113,7 @@ fn rdg_linked_kernels_share_inputs_and_publish_only_final_versions() -> Result<(
         consumer,
         dead,
         scratch,
+        result,
         ..
     } = example()?;
     let serial = g.compile(false)?;
@@ -138,7 +139,7 @@ fn rdg_linked_kernels_share_inputs_and_publish_only_final_versions() -> Result<(
     assert_eq!(all.plan.culled, [(dead, "gather/unused".into())]);
     let fork = schedule::Fork::inspect(&g, &all.plan, &all.async_kernels)?;
     assert_eq!(fork.snapshots, BTreeSet::from([src]));
-    assert_eq!(fork.publish, BTreeSet::from([2]));
+    assert_eq!(fork.publish, BTreeMap::from([(2, vec![result])]));
     assert_eq!(fork.internal_reads, 2);
     assert!(!fork.snapshots.contains(&scratch));
     assert_eq!(fork.bytes, 3 * SIZE);
@@ -178,21 +179,6 @@ fn rdg_linked_kernels_share_inputs_and_publish_only_final_versions() -> Result<(
     Ok(())
 }
 
-fn paint(enc: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
-    drop(enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view,
-            resolve_target: None,
-            depth_slice: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::BLUE),
-                store: wgpu::StoreOp::Store,
-            },
-        })],
-        ..Default::default()
-    }));
-}
-
 #[test]
 #[ignore = "requires independent compute and GPU readback"]
 fn rdg_linked_chain_forwards_storage_across_shader_and_region_boundaries()
@@ -202,6 +188,7 @@ fn rdg_linked_chain_forwards_storage_across_shader_and_region_boundaries()
         None,
     ))?;
     let (d, q) = lane.gpu();
+    let raster = graphics(d, 2);
     let Example {
         graph: g,
         src,
@@ -274,7 +261,7 @@ fn rdg_linked_chain_forwards_storage_across_shader_and_region_boundaries()
                     e.copy_buffer_to_buffer(b.buffer(result)?, 0, b.buffer(dst)?, 0, SIZE);
                 } else {
                     assert_eq!(p.pipe, Pipe::Graphics);
-                    paint(e, &b.texture(color)?.create_view(&Default::default()));
+                    draw_scene(e, b.texture(color)?, &raster);
                 }
                 Ok(())
             })
@@ -354,6 +341,7 @@ fn rdg_linked_draws_bypass_only_the_private_outputs_and_preserve_rebindings()
         None,
     ))?;
     let (d, q) = lane.gpu();
+    let raster = graphics(d, 2);
     use wgpu::BufferUsages as U;
     let input = |label| {
         d.create_buffer(&wgpu::BufferDescriptor {
@@ -448,7 +436,10 @@ fn rdg_linked_draws_bypass_only_the_private_outputs_and_preserve_rebindings()
         if lane.independent() {
             assert!(exec.independent());
             assert_eq!(exec.transfer_bytes(), (SIZE, if raw { SIZE } else { 0 }));
-            assert_eq!(exec.region.direct.len(), if raw { 1 } else { 2 });
+            assert_eq!(
+                exec.intervals[0].region.direct.len(),
+                if raw { 1 } else { 2 }
+            );
         }
         d.poll(wgpu::PollType::wait_indefinitely())?;
         let mut direct_frames = 0;
@@ -472,7 +463,7 @@ fn rdg_linked_draws_bypass_only_the_private_outputs_and_preserve_rebindings()
                     exec.submit(policy, |pass, b, e| {
                         calls += 1;
                         if pass.name.ends_with("independent graphics") {
-                            paint(e, &b.texture(color)?.create_view(&Default::default()));
+                            draw_scene(e, b.texture(color)?, &raster);
                         } else if pass.name == "opaque reader" {
                             e.copy_buffer_to_buffer(
                                 b.buffer(scratch)?,
@@ -532,13 +523,8 @@ fn rdg_linked_draws_bypass_only_the_private_outputs_and_preserve_rebindings()
                 0
             };
             assert_eq!(info["return_bytes"], copied);
-            if round == 2
-                && let Some(dir) = std::env::var_os("XRACK_RDG_CAPTURE_DIR")
-            {
-                let root = std::path::PathBuf::from(dir);
-                let name = if raw { "mixed-chain" } else { "direct-chain" };
-                std::fs::write(root.join(format!("{name}.json")), report.json().to_string())?;
-                std::fs::write(root.join(format!("{name}.html")), report.html())?;
+            if round == 2 {
+                report.save_test(if raw { "mixed-chain" } else { "direct-chain" })?;
             }
             let (tx, rx) = std::sync::mpsc::channel();
             out.slice(..).map_async(wgpu::MapMode::Read, move |v| {

@@ -8,10 +8,13 @@ mod direct;
 #[cfg(not(target_family = "wasm"))]
 mod filters;
 #[cfg(not(target_family = "wasm"))]
+mod intervals;
+#[cfg(not(target_family = "wasm"))]
 mod pixels;
 
 #[test]
 fn rdg_intervals_count_only_the_intersection() {
+    let sample = |values: &[u64], native, period| clock::sample(values, native, period, 0);
     let s = sample(&[30, 100, 150, 200], Some([10, 20, 80]), 1.).unwrap();
     assert_eq!(
         (s.gpu_ns, s.compute_ns, s.graphics_ns, s.overlap_ns),
@@ -23,8 +26,8 @@ fn rdg_intervals_count_only_the_intersection() {
             .overlap_ns,
         0
     );
-    assert!(sample(&[30, 100, 150, 200], Some([10, 20, 210]), 1.).is_none());
-    assert!(sample(&[30, 100, 150, 200], Some([10, 20, 160]), 1.).is_none());
+    assert!(sample(&[30, 100, 150, 200], Some([10, 20, 210]), 1.).is_err());
+    assert!(sample(&[30, 100, 150, 200], Some([10, 20, 160]), 1.).is_err());
     assert_eq!(
         sample(&[30, 100, 150, 200], Some([10, 20, 80]), 2.)
             .unwrap()
@@ -37,14 +40,14 @@ fn rdg_intervals_count_only_the_intersection() {
             .gpu_ns,
         199
     );
-    assert!(sample(&[10, 9, 30, 100, 150, 200], Some([10, 20, 80]), 1.).is_none());
-    assert!(sample(&[30, 100, 150, 200], Some([10, 120, 80]), 1.).is_none());
-    assert!(sample(&[30, 100, 150], None, 1.).is_none());
+    assert!(sample(&[10, 9, 30, 100, 150, 200], Some([10, 20, 80]), 1.).is_err());
+    assert!(sample(&[30, 100, 150, 200], Some([10, 120, 80]), 1.).is_err());
+    assert!(sample(&[30, 100, 150], None, 1.).is_err());
     let primary = sample(&[10, 20], None, 2.).unwrap();
     assert_eq!(primary.graphics_range, [0, 20]);
     assert_eq!(primary.compute_ns, 0);
-    assert!(sample(&[10, 10], None, 2.).is_none());
-    assert!(sample(&[10, 20], Some([1, 2, 3]), 2.).is_none());
+    assert!(sample(&[10, 10], None, 2.).is_err());
+    assert!(sample(&[10, 20], Some([1, 2, 3]), 2.).is_err());
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -102,6 +105,31 @@ fn graphics(d: &wgpu::Device, scale: u32) -> wgpu::RenderPipeline {
         multiview_mask: None,
         cache: None,
     })
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn draw_scene(
+    enc: &mut wgpu::CommandEncoder,
+    target: &wgpu::Texture,
+    pipeline: &wgpu::RenderPipeline,
+) {
+    // DX12 can complete a fast clear within one timestamp tick. Keep an
+    // actual raster branch in every fixture that compares the two queues.
+    let view = target.create_view(&Default::default());
+    let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &view,
+            resolve_target: None,
+            depth_slice: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::BLUE),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    });
+    pass.set_pipeline(pipeline);
+    pass.draw(0..3, 0..1);
 }
 
 #[cfg(not(target_family = "wasm"))]

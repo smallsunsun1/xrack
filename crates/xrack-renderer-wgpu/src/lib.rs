@@ -2657,9 +2657,43 @@ impl Renderer {
         xrack_runtime::update_profile::submit_gpu();
         let rounded = self.rectangle_batches.take_rounded_commands();
         let opacity = self.take_opacity_atlas_commands();
+        #[cfg(not(target_family = "wasm"))]
+        let recorded = self.custom_encoder.drain_recorded();
         let commands = self.finish_scene_encoder();
         let coverage = self.images.prepare_coverage();
         let target = target.into();
+        // Immediate submissions share the packet's identity map. Only
+        // apply a full-view declaration to a complete 2D output.
+        #[cfg(not(target_family = "wasm"))]
+        let shape = {
+            let output = target.view.texture();
+            if output.mip_level_count() == 1
+                && output.depth_or_array_layers() == 1
+                && output.width() == target.width
+                && output.height() == target.height
+                && output.format() == target.format
+                && (!recorded.is_empty() || rdg::capturing())
+            {
+                let pixels = readback.as_ref().map(|_| {
+                    self.offscreen_alias
+                        .as_ref()
+                        .map_or(output, OffscreenFrame::texture)
+                });
+                rdg::WindowShape::describe(
+                    output,
+                    None,
+                    &recorded,
+                    &[],
+                    [None, None, Some(self.canvas.pending_attachments(output))],
+                    [None, coverage.as_ref().map(|d| d.target())],
+                    pixels,
+                )
+            } else {
+                None
+            }
+        };
+        #[cfg(target_family = "wasm")]
+        let shape = None;
         let prepared = self.submissions.prepare(
             &[
                 (Stage::Rounded, rounded.is_some()),
@@ -2681,6 +2715,7 @@ impl Renderer {
                 ..Default::default()
             },
             false,
+            shape,
         );
         #[cfg(not(target_family = "wasm"))]
         let recording =
@@ -4378,6 +4413,11 @@ struct PixelReadback {
 }
 
 impl PixelReadback {
+    fn layout(texture: &wgpu::Texture) -> (u32, u64) {
+        let stride = (texture.width() * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
+            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        (stride, u64::from(stride) * u64::from(texture.height()))
+    }
     fn begin(device: &wgpu::Device, queue: &wgpu::Queue, texture: &wgpu::Texture) -> Self {
         let mut encoder = device.create_command_encoder(&Default::default());
         let mut copy = Self::encode(device, &mut encoder, texture, None);
@@ -4397,9 +4437,7 @@ impl PixelReadback {
     ) -> Self {
         let width = texture.width();
         let height = texture.height();
-        let stride = (width * 4).div_ceil(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
-            * wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let size = u64::from(stride) * u64::from(height);
+        let (stride, size) = Self::layout(texture);
         let buffer = reuse.filter(|b| b.size() == size).unwrap_or_else(|| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("XRack readback"),

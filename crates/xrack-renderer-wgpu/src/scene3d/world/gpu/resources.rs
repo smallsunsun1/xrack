@@ -35,6 +35,20 @@ impl Resources {
             .chain(&plan.raster)
             .copied()
             .collect::<Vec<_>>();
+        let depth = if work.hiz && order.contains(&DepthPyramid) {
+            let (kind, capacity, bytes, _) = self
+                .meshlets
+                .as_ref()
+                .and_then(|m| m.depth_layout())
+                .ok_or("missing resident depth geometry")?;
+            Some((
+                storage.graph.resource("occluder depth", kind, true),
+                storage.buffer("Hi-Z intervals", capacity),
+                bytes,
+            ))
+        } else {
+            None
+        };
         let mut grid = None;
         let mut level = 0u8;
         for &op in &order {
@@ -241,6 +255,17 @@ impl Resources {
                     return Err("cross-world operation inside a world plan".into());
                 }
             }
+            if let Some((image, levels, bytes)) = depth {
+                match op {
+                    Occluders => uses.push(image.all(Access::DepthWrite)),
+                    DepthPyramid => {
+                        uses.push(image.all(Access::Sample));
+                        uses.push(levels.at(0..bytes, Write));
+                    }
+                    MeshletCull => uses.push(levels.at(0..bytes, Read)),
+                    _ => {}
+                }
+            }
             let name = if matches!(op, Inject | Bounce(_) | Accumulate) {
                 format!("{op:?} L{level}")
             } else {
@@ -277,7 +302,7 @@ impl Resources {
             .collect::<Vec<_>>();
         plan.raster = commands.split_off(plan.commands.len());
         plan.commands = commands;
-        plan.region = region;
+        plan.region = region.into();
         Ok(plan)
     }
 }

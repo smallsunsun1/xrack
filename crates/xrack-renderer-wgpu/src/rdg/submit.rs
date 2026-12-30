@@ -89,6 +89,11 @@ impl Attachments {
             let id = display
                 .filter(|_| self.same_target)
                 .unwrap_or_else(|| graph.resource("canvas output", kind, true));
+            if let Some(sampled) = display.filter(|_| !self.same_target) {
+                // A viewport that cannot replace the background is a sampled
+                // image in the painter. Preserve its real producer edge.
+                add(Stage::Canvas, sampled.all(Access::Sample));
+            }
             add(Stage::Canvas, id.all(Access::ColorLoad));
             if let Some((kind, copy)) = self.transfer.filter(|_| occupied(Stage::Transfer)) {
                 let dest = graph.resource("presentation target", kind, true);
@@ -110,14 +115,17 @@ impl Attachments {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Key {
+    window: Option<window::WindowShape>,
     mask: u16,
     attachments: Attachments,
     worker: bool,
 }
 
 struct Compiled {
+    #[cfg(not(target_family = "wasm"))]
+    window: Option<window::WindowOrder>,
     plan: Plan,
     order: SubmissionOrder,
     #[cfg(not(target_family = "wasm"))]
@@ -141,6 +149,7 @@ impl Submissions {
         stages: &[(Stage, bool)],
         attachments: Attachments,
         worker: bool,
+        window: Option<window::WindowShape>,
     ) -> PreparedSubmission {
         let mask = stages.iter().fold(0u16, |m, &(stage, yes)| {
             m | (u16::from(yes) << stage as usize)
@@ -150,7 +159,8 @@ impl Submissions {
             stages: schedule(mask),
             layout: None,
         };
-        if attachments.coverage.is_none()
+        if window.is_none()
+            && attachments.coverage.is_none()
             && attachments.opacity.is_none()
             && attachments.display.is_none()
             && !inspect::active()
@@ -160,10 +170,12 @@ impl Submissions {
             return result;
         }
         let key = Key {
+            window,
             mask,
             attachments,
             worker,
         };
+        let deferred_jobs = key.window.as_ref().map_or(0, window::WindowShape::len);
         let hit = self.0.iter().position(|(old, _)| *old == key);
         let layout = if let Some(index) = hit {
             self.0[index].1.clone()
@@ -172,26 +184,38 @@ impl Submissions {
                 .stages
                 .map_or_else(|| submission_order(), SubmissionOrder::stages);
             let build = || -> Result<Compiled, String> {
-                let plan = materialize(stages, mask, attachments)?;
+                let Expanded {
+                    plan,
+                    markers,
+                    jobs,
+                } = expand(stages, mask, attachments, key.window.as_ref())?;
                 let order = SubmissionOrder::checked(
-                    plan.passes.iter().map(|p| stages[p.index]).collect(),
+                    plan.passes
+                        .iter()
+                        .filter_map(|p| markers.get(&p.index).copied())
+                        .collect(),
                 )?;
+                #[cfg(not(target_family = "wasm"))]
+                let window = window::WindowOrder::new(&plan, &jobs)?;
+                let _ = jobs;
                 #[cfg(not(target_family = "wasm"))]
                 let recording = if attachments.coverage.is_some() {
                     let coverage = plan
                         .passes
                         .iter()
-                        .find(|p| stages[p.index] == Stage::Coverage);
+                        .find(|p| markers.get(&p.index) == Some(&Stage::Coverage));
                     let ready = coverage.is_some_and(|pass| {
                         pass.dependencies
                             .iter()
-                            .all(|&id| stages[id] == Stage::Upload)
+                            .all(|&id| markers.get(&id) == Some(&Stage::Upload))
                     });
                     ready.then(|| std::sync::Arc::new(workers::Costs::new(2)))
                 } else {
                     None
                 };
                 Ok(Compiled {
+                    #[cfg(not(target_family = "wasm"))]
+                    window,
                     plan,
                     order,
                     #[cfg(not(target_family = "wasm"))]
@@ -201,6 +225,7 @@ impl Submissions {
             let layout = match build() {
                 Ok(layout) => std::sync::Arc::new(layout),
                 Err(e) => {
+                    event(|| serde_json::json!({"type":"submission_error","reason":e}));
                     tracing::warn!(%e, "submission resources failed validation");
                     return result;
                 }
@@ -212,13 +237,22 @@ impl Submissions {
         observe("planned submission", &layout.plan);
         event(|| {
             serde_json::json!({"type":"submission_plan","cached": hit.is_some(),
-            "mask":mask,"worker":worker,"coverage":attachments.coverage.is_some()})
+            "mask":mask,"worker":worker,"coverage":attachments.coverage.is_some(),
+            "deferred_jobs":deferred_jobs})
         });
         result.layout = Some(layout);
         result
     }
 }
 impl PreparedSubmission {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn planned(&self) -> Option<&Plan> {
+        self.layout.as_ref().map(|v| &v.plan)
+    }
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn window_order(&self) -> Option<&window::WindowOrder> {
+        self.layout.as_ref()?.window.as_ref()
+    }
     #[cfg(not(target_family = "wasm"))]
     pub(super) fn recording(&self) -> Option<std::sync::Arc<workers::Costs>> {
         self.layout
@@ -247,8 +281,28 @@ pub(super) fn frame(order: &[Stage], mask: u16) -> Result<Plan, String> {
     materialize(order, mask, Attachments::default())
 }
 fn materialize(order: &[Stage], mask: u16, resources: Attachments) -> Result<Plan, String> {
+    Ok(expand(order, mask, resources, None)?.plan)
+}
+struct Expanded {
+    plan: Plan,
+    markers: BTreeMap<usize, Stage>,
+    jobs: Vec<usize>,
+}
+fn expand(
+    order: &[Stage],
+    mask: u16,
+    resources: Attachments,
+    scene: Option<&window::WindowShape>,
+) -> Result<Expanded, String> {
+    let mut markers = BTreeMap::new();
+    let mut jobs = Vec::new();
     let mut graph = FrameGraph::default();
     let mut physical = resources.declare(&mut graph, mask);
+    let mut ids = if let Some(scope) = scene {
+        scope.resources(&mut graph, &physical)?
+    } else {
+        Vec::new()
+    };
     let mut handles = BTreeMap::<Stage, Resource>::new();
     for &stage in order {
         let mut uses = physical.remove(&stage).unwrap_or_default();
@@ -266,6 +320,14 @@ fn materialize(order: &[Stage], mask: u16, resources: Attachments) -> Result<Pla
         } else {
             format!("{stage:?} (edge)")
         };
+        let mut packet = Vec::new();
+        if occupied && let Some(scope) = scene {
+            if stage == Stage::Scene {
+                jobs = scope.append(&mut graph, &mut uses, &mut ids)?;
+            } else {
+                packet = scope.paint(&mut graph, stage, &ids, &mut uses)?;
+            }
+        }
         let result = graph.resource(format!("{stage:?}"), Kind::Token, false);
         uses.push(result.all(Access::Write));
         let pipe = match stage {
@@ -273,11 +335,26 @@ fn materialize(order: &[Stage], mask: u16, resources: Attachments) -> Result<Pla
             Stage::Upload | Stage::Transfer | Stage::Readback => Pipe::Copy,
             _ => Pipe::Graphics,
         };
-        graph.pass(name, pipe, uses, false);
+        let marker = graph.pass(name, pipe, uses, false);
+        for step in packet {
+            graph.depends_on(marker, step)?;
+        }
+        if stage == Stage::Scene {
+            for &job in &jobs {
+                if graph.tasks[job].keep {
+                    graph.depends_on(marker, job)?;
+                }
+            }
+        }
+        markers.insert(marker, stage);
         handles.insert(stage, result);
     }
     graph.export(*handles.get(&Stage::Readback).ok_or("missing output")?)?;
-    graph.compile(false)
+    Ok(Expanded {
+        plan: graph.compile(false)?,
+        markers,
+        jobs,
+    })
 }
 fn schedule(mask: u16) -> Option<&'static SubmissionOrder> {
     static AOT: [OnceLock<Option<SubmissionOrder>>; MASKS] = [const { OnceLock::new() }; MASKS];
@@ -336,7 +413,7 @@ fn rdg_submission_plans_real_atlas_ranges_before_recording() -> Result<(), Strin
         (Stage::Canvas, true),
         (Stage::Transfer, true),
     ];
-    let packet = cache.prepare(&stages, inputs, true);
+    let packet = cache.prepare(&stages, inputs, true, None);
     let layout = packet.layout.as_ref().ok_or("missing layout")?;
     let pass = |stage| {
         layout
@@ -375,6 +452,7 @@ fn rdg_submission_plans_real_atlas_ranges_before_recording() -> Result<(), Strin
             ..inputs
         },
         true,
+        None,
     );
     let blit = blit.layout.as_ref().ok_or("missing blit plan")?;
     let draw_transfer = blit
@@ -399,13 +477,13 @@ fn rdg_submission_plans_real_atlas_ranges_before_recording() -> Result<(), Strin
     );
     #[cfg(not(target_family = "wasm"))]
     assert!(packet.recording().is_some());
-    let repeat = cache.prepare(&stages, inputs, true);
+    let repeat = cache.prepare(&stages, inputs, true, None);
     assert!(std::sync::Arc::ptr_eq(
         layout,
         repeat.layout.as_ref().unwrap()
     ));
     inputs.coverage.as_mut().unwrap().bytes -= 92;
-    let changed = cache.prepare(&stages, inputs, true);
+    let changed = cache.prepare(&stages, inputs, true, None);
     assert!(!std::sync::Arc::ptr_eq(
         layout,
         changed.layout.as_ref().unwrap()
@@ -417,12 +495,12 @@ fn rdg_submission_plans_real_atlas_ranges_before_recording() -> Result<(), Strin
     );
     for n in 1..=25 {
         inputs.coverage.as_mut().unwrap().capacity = 92 * (n + 10);
-        cache.prepare(&stages, inputs, false);
+        cache.prepare(&stages, inputs, false, None);
     }
     assert_eq!(cache.0.len(), 16);
     assert!(packet.order(packet.mask).is_some());
     inputs.coverage.as_mut().unwrap().bytes = u64::from(u32::MAX);
-    let bad = cache.prepare(&stages, inputs, false);
+    let bad = cache.prepare(&stages, inputs, false, None);
     assert!(bad.layout.is_none());
     Ok(())
 }

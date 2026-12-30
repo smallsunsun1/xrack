@@ -175,9 +175,9 @@ impl SubmissionOrder {
 #[derive(Debug, Default)]
 pub struct Submission {
     stages: [Option<CommandBuffer>; COUNT],
-    // One viewport per submission can interleave native commands. Keep
-    // ordinary UI frames allocation-free and preserve the graph's stage IDs.
-    prefix: Option<(Stage, Box<[CommandBuffer; 2]>)>,
+    // Allocate extra storage only for stages split by native commands or
+    // parallel recording. The stage itself always holds the final buffer.
+    prefix: Option<Box<[Vec<CommandBuffer>; COUNT]>>,
 }
 impl Submission {
     /// Attach at most one command buffer to this logical stage.
@@ -191,8 +191,27 @@ impl Submission {
     /// before the rest of the stage, including under a reordered schedule.
     pub fn with_prefix(mut self, stage: Stage, prefix: Option<Box<[CommandBuffer; 2]>>) -> Self {
         if let Some(commands) = prefix {
-            assert!(self.prefix.is_none() && self.stages[stage as usize].is_some());
-            self.prefix = Some((stage, commands));
+            let i = stage as usize;
+            let chunks = self.prefix.get_or_insert_with(Default::default);
+            assert!(chunks[i].is_empty() && self.stages[i].is_some());
+            let slice: Box<[CommandBuffer]> = commands;
+            chunks[i] = slice.into_vec();
+        }
+        self
+    }
+
+    /// Append an ordered series to one stage. No worker submits directly.
+    /// Native prefix commands stay ahead of every following range.
+    pub fn append(mut self, stage: Stage, mut commands: Vec<CommandBuffer>) -> Self {
+        let Some(last) = commands.pop() else {
+            return self;
+        };
+        let i = stage as usize;
+        let prior = self.stages[i].replace(last);
+        if prior.is_some() || !commands.is_empty() {
+            let entries = self.prefix.get_or_insert_with(Default::default);
+            entries[i].extend(prior);
+            entries[i].append(&mut commands);
         }
         self
     }
@@ -245,8 +264,8 @@ impl Submission {
                 let buffer = self.stages[stage as usize].take()?;
                 let prefix = self
                     .prefix
-                    .take_if(|(at, _)| *at == stage)
-                    .map(|(_, commands)| *commands);
+                    .as_mut()
+                    .map(|v| std::mem::take(&mut v[stage as usize]));
                 SUBMISSIONS.with(|c| {
                     let mut counts = c.get();
                     counts[stage as usize] = counts[stage as usize].saturating_add(1);

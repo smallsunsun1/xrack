@@ -350,4 +350,62 @@ module {
     %accept = arith.andi %repeated, %faster : i1
     return %accept : i1
   }
+
+  // Compare whole submissions. Hidden work is the sum over disjoint
+  // fork/join intervals. A tie must pay for every transfer, private slot
+  // and queue crossing before it can replace a simpler plan.
+  func.func @prefer_queue_plan(%prev: i64, %prev_transfer: i64,
+                               %prev_private: i64, %prev_regions: i64, %prev_arena: i64,
+                               %hidden: i64, %transfer: i64, %private: i64,
+                               %regions: i64, %arena: i64, %limit: i64) -> i1 {
+    %zero = arith.constant 0 : i64
+    %fits = arith.cmpi ule, %private, %limit : i64
+    %useful = arith.cmpi ugt, %hidden, %zero : i64
+    %eligible = arith.andi %fits, %useful : i1
+    %smaller = arith.cmpi ult, %arena, %prev_arena : i64
+    %fewer = arith.cmpi ult, %regions, %prev_regions : i64
+    %tie_regions = arith.cmpi eq, %regions, %prev_regions : i64
+    %reduce = arith.select %tie_regions, %smaller, %fewer : i1
+    %reuse = arith.cmpi ult, %private, %prev_private : i64
+    %tie_private = arith.cmpi eq, %private, %prev_private : i64
+    %budget = arith.select %tie_private, %reduce, %reuse : i1
+    %lighter = arith.cmpi ult, %transfer, %prev_transfer : i64
+    %tie_transfer = arith.cmpi eq, %transfer, %prev_transfer : i64
+    %traffic = arith.select %tie_transfer, %budget, %lighter : i1
+    %faster = arith.cmpi ugt, %hidden, %prev : i64
+    %tie = arith.cmpi eq, %hidden, %prev : i64
+    %prefer = arith.select %tie, %traffic, %faster : i1
+    %accept = arith.andi %eligible, %prefer : i1
+    return %accept : i1
+  }
+
+  // Each private image starts and ends in the primary handoff state.
+  // Within one compute submission, read-after-read stays in its existing
+  // layout. Split a real state change only across independent work.
+  func.func @queue_image_barrier(%producer_writes: i1, %consumer_writes: i1, %gap: i64) -> (i1, i1) {
+    %zero = arith.constant 0 : i64
+    %hazard = arith.ori %producer_writes, %consumer_writes : i1
+    %change = arith.cmpi ne, %producer_writes, %consumer_writes : i1
+    %independent = arith.cmpi ugt, %gap, %zero : i64
+    %split = arith.andi %change, %independent : i1
+    return %hazard, %split : i1, i1
+  }
+
+  // A candidate performs a full lifetime and queue validation. Keep small
+  // searches inline. Limit both live scheduling scratch and worker wakeups.
+  func.func @queue_setup_width(%passes: i64, %candidates: i64) -> i64 {
+    %one = arith.constant 1 : i64
+    %cap = arith.constant 8 : i64
+    %grain = arith.constant 192 : i64
+    %max_ops = arith.constant 1536 : i64
+    %max_trials = arith.constant 128 : i64
+    %n = arith.minui %candidates, %max_trials : i64
+    %m = arith.minui %passes, %max_ops : i64
+    %work = arith.muli %n, %m : i64
+    %groups = arith.divui %work, %grain : i64
+    %ready = arith.minui %groups, %n : i64
+    %bounded = arith.minui %ready, %cap : i64
+    %width = arith.maxui %bounded, %one : i64
+    return %width : i64
+  }
 }

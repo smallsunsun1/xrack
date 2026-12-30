@@ -6,9 +6,9 @@ use super::*;
 /// One mip of one layer in a 2D image.
 #[derive(Debug, Clone, Copy)]
 pub struct ImagePlane {
-    image: Resource,
-    mip: u32,
-    layer: u32,
+    pub(super) image: Resource,
+    pub(super) mip: u32,
+    pub(super) layer: u32,
 }
 impl Resource {
     pub fn plane(self, mip: u32, layer: u32) -> ImagePlane {
@@ -199,7 +199,14 @@ impl Copy {
             Some(b) => b,
             None => arena.buffer(self.buffer)?,
         };
-        if buffer.size() != self.layout.bytes() {
+        let offset = if private.is_some() {
+            0
+        } else {
+            arena.offset(self.buffer)
+        };
+        if self.layout.bytes() > buffer.size().saturating_sub(offset)
+            || (private.is_none() && arena.byte_count(self.buffer)? != self.layout.bytes())
+        {
             return Err("incorrect pixel transfer size".into());
         }
         let mut image = texture.as_image_copy();
@@ -211,7 +218,7 @@ impl Copy {
         let data = wgpu::TexelCopyBufferInfo {
             buffer,
             layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
+                offset,
                 bytes_per_row: Some(self.layout.row),
                 rows_per_image: Some(self.layout.size[1]),
             },
@@ -227,7 +234,7 @@ impl Copy {
             // The native queue cannot see wgpu's pending initialization
             // tracker. Never expose uninitialized padding to a storage read.
             if size.width * self.layout.words() * 4 != self.layout.row {
-                enc.clear_buffer(buffer, 0, None);
+                enc.clear_buffer(buffer, offset, Some(self.layout.bytes()));
             }
             enc.copy_texture_to_buffer(image, data, size);
         }

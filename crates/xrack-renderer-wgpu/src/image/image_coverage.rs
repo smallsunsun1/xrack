@@ -413,6 +413,10 @@ pub(crate) struct CoverageDraw {
     sampler: wgpu::Sampler,
 }
 impl CoverageDraw {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn target(&self) -> &wgpu::Texture {
+        self.view.texture()
+    }
     pub(crate) fn atlas(&self) -> crate::rdg::Atlas {
         let source = &self.source;
         let target = self.view.texture();

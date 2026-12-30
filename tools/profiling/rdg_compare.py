@@ -1,4 +1,4 @@
-"""Collect paired XRack scene, Bloom handoff or linked filter results from test logs."""
+"""Collect paired XRack scene, Bloom, linked filter and queue handoff results."""
 
 import argparse
 import json
@@ -248,26 +248,119 @@ def parse(name: str, log: str) -> Run:
     return Run(name, *headers[0], mode, int(decision) + 1, pairs)
 
 
-def statistics_for(pairs: list, column: int) -> dict:
+def parse_sampled(name: str, log: str) -> list[Run]:
+    """Validate all four arms before splitting the two queue orders."""
+    headers = re.findall(
+        r"sampled_device,(\w+),(.+?),(\d+)x(\d+),private=(\d+),transfers=\((\d+), (\d+)\)$",
+        log,
+        re.MULTILINE,
+    )
+    if len(headers) != 1 or not re.search(
+        r"^test result: ok\. 1 passed; 0 failed;", log, re.MULTILINE
+    ):
+        raise ValueError("expected one successful sampled-output test")
+    backend, device, width, height, private, upload, returned = headers[0]
+    payload = 4 * int(width) * int(height)
+    if not payload or (int(private), int(upload), int(returned)) != (
+        2 * payload,
+        payload,
+        0,
+    ):
+        raise ValueError("unexpected input snapshot or publication size")
+
+    # Keep incomplete rounds at their original positions in the frame window.
+    pairs = [[None] * 120 for _ in range(2)]
+    values = [[] for _ in range(4)]
+    last = 7
+    summary = []
+    for line in log.splitlines():
+        if line.startswith("sampled_pair,"):
+            n, *row = map(int, line.split(",")[1:])
+            if (
+                summary
+                or len(row) != 4
+                or not last < n < 128
+                or not all(0 < t <= 1_000_000_000 for t in row)
+            ):
+                raise ValueError("inconsistent sampled-output round")
+            last = n
+            # Compute first and graphics first have opposite copied/direct
+            # orders. These follow measurements.rs after eight warm-up rounds.
+            for mode in (0, 1):
+                first = int((n % 4 in (1, 2)) != bool(mode))
+                a, b = row[2 * mode : 2 * mode + 2]
+                pairs[mode][n - 8] = ((a,), (b,), first)
+            for column, t in zip(values, row, strict=True):
+                column.append(t)
+        elif line.startswith("sampled_ab,"):
+            match = re.fullmatch(
+                r"sampled_ab,arm=(\d),samples=(\d+),gpu_p50_ns=(\d+),gpu_p95_ns=(\d+)",
+                line,
+            )
+            if not match:
+                raise ValueError("invalid sampled-output quantiles")
+            summary.append(tuple(map(int, match.groups())))
+    count = len(values[0])
+    if count < 24 or len(summary) != 4:
+        raise ValueError("incomplete sampled-output measurements")
+    for i, column in enumerate(values):
+        column.sort()
+        if summary[i] != (i, count, nearest(column, 50), nearest(column, 95)):
+            raise ValueError("sampled-output quantiles differ from the paired data")
+    return [
+        Run(
+            name,
+            device,
+            backend,
+            f"{width}x{height}",
+            f"sampled-{mode}",
+            None,
+            pairs[i],
+            reused_bytes=payload,
+        )
+        for i, mode in enumerate(("compute-first", "graphics-first"))
+    ]
+
+
+def nearest(ordered: list[int], pct: int) -> int:
+    return ordered[(pct * len(ordered) - 1) // 100]
+
+
+def statistics_for(pairs: list, column: int, *, handoff: bool = False) -> dict:
     a = [before[column] for before, _, _ in pairs]
     b = [after[column] for _, after, _ in pairs]
 
     def quantiles(values: list[int]) -> dict:
         ordered = sorted(values)
-        tail = {
-            f"p{p}": ordered[(p * len(values) - 1) // 100] / 1000 for p in (90, 95, 99)
-        }
-        return {"p50": statistics.median(ordered) / 1000, **tail}
+        tail = {f"p{p}": nearest(ordered, p) / 1000 for p in (90, 95, 99)}
+        p50 = nearest(ordered, 50) if handoff else statistics.median(ordered)
+        return {"p50": p50 / 1000, **tail}
 
+    before, after = quantiles(a), quantiles(b)
     return {
-        "reference_us": quantiles(a),
-        "automatic_us": quantiles(b),
+        ("copy_us" if handoff else "reference_us"): before,
+        ("direct_us" if handoff else "automatic_us"): after,
         "faster_pairs": sum(y < x for x, y in zip(a, b, strict=True)),
-        "median_reduction_pct": 100 * (1 - statistics.median(b) / statistics.median(a)),
+        "median_reduction_pct": 100 * (1 - after["p50"] / before["p50"]),
         "paired_median_reduction_pct": statistics.median(
             100 * (x - y) / x for x, y in zip(a, b, strict=True)
         ),
     }
+
+
+def process_quantiles(processes: list[dict]) -> dict:
+    """Weight each process equally, including runs with missing query rounds."""
+    result = {
+        mode: {
+            p: statistics.median(run["metrics"]["gpu"][mode][p] for run in processes)
+            for p in ("p50", "p95")
+        }
+        for mode in ("copy_us", "direct_us")
+    }
+    result["median_reduction_pct"] = 100 * (
+        1 - result["direct_us"]["p50"] / result["copy_us"]["p50"]
+    )
+    return result
 
 
 def summarize(runs: list[Run], start: int = 1, count: int | None = None) -> dict:
@@ -285,7 +378,10 @@ def summarize(runs: list[Run], start: int = 1, count: int | None = None) -> dict
             raise ValueError(
                 f"window exceeds the {total} captured frame pairs in {batch[0].name}"
             )
-        metrics = METRICS + ("bloom",) if mode.endswith("-handoff") else METRICS
+        handoff = mode.startswith("sampled-")
+        metrics = ("gpu",) if handoff else METRICS
+        if mode.endswith("-handoff"):
+            metrics += ("bloom",)
         pooled = []
         processes = []
         for run in batch:
@@ -294,23 +390,31 @@ def summarize(runs: list[Run], start: int = 1, count: int | None = None) -> dict
             if not sample:
                 raise ValueError(f"no complete pairs in {run.name}")
             pooled.extend(sample)
+            if handoff:
+                metadata = {
+                    "output_copy_bytes_avoided": run.reused_bytes,
+                    "missing_groups": len(window) - len(sample),
+                }
+            elif run.selected:
+                metadata = {
+                    "selected": run.selected,
+                    "calibration_frames": run.decision,
+                    "missing_groups": len(window) - len(sample),
+                }
+            elif run.reused_bytes is not None:
+                metadata = {"reused_bytes": run.reused_bytes}
+            else:
+                metadata = {"decision_frame": run.decision}
             processes.append(
                 {
                     "source": run.name,
-                    **(
-                        {
-                            "selected": run.selected,
-                            "calibration_frames": run.decision,
-                            "missing_groups": len(window) - len(sample),
-                        }
-                        if run.selected
-                        else {"reused_bytes": run.reused_bytes}
-                        if run.reused_bytes is not None
-                        else {"decision_frame": run.decision}
+                    **metadata,
+                    ("direct_first" if handoff else "automatic_first"): sum(
+                        pair[2] for pair in sample
                     ),
-                    "automatic_first": sum(pair[2] for pair in sample),
                     "metrics": {
-                        m: statistics_for(sample, i) for i, m in enumerate(metrics)
+                        m: statistics_for(sample, i, handoff=handoff)
+                        for i, m in enumerate(metrics)
                     },
                 }
             )
@@ -325,8 +429,14 @@ def summarize(runs: list[Run], start: int = 1, count: int | None = None) -> dict
                 "last_frame": end,
                 "pairs": len(pooled),
                 "processes": processes,
+                **(
+                    {"median_of_process_quantiles": process_quantiles(processes)}
+                    if handoff
+                    else {}
+                ),
                 "metrics": {
-                    m: statistics_for(pooled, i) for i, m in enumerate(metrics)
+                    m: statistics_for(pooled, i, handoff=handoff)
+                    for i, m in enumerate(metrics)
                 },
             }
         )
@@ -356,7 +466,11 @@ def main(argv=None) -> None:
                 raise ValueError(f"duplicate log {path}")
             seen.add(key)
             try:
-                runs.append(parse(path.name, path.read_text(encoding="utf-8-sig")))
+                text = path.read_text(encoding="utf-8-sig")
+                if "sampled_device," in text:
+                    runs.extend(parse_sampled(path.name, text))
+                else:
+                    runs.append(parse(path.name, text))
             except ValueError as error:
                 raise ValueError(f"{path} ({error})") from error
         report = summarize(runs, args.start, args.count)

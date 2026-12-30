@@ -1791,14 +1791,228 @@ fn render_feature_native_plugin_and_view_quality() -> Result<()> {
     Ok(())
 }
 
+fn resident_test_batch() -> crate::gpu_world::Batch {
+    use crate::gpu_world::{Batch, Joint, Skin, Vertex, VirtualTexture, Volume};
+    Batch {
+        capacity: 1,
+        vertices: [[-1., -1., 0.], [1., -1., 0.], [0., 1., 0.]]
+            .into_iter()
+            .map(|position| Vertex {
+                position,
+                normal: [0., 0., 1.],
+                uv: [0.5; 2],
+                bones: [0; 8],
+                weights: [1., 0., 0., 0., 0., 0., 0., 0.],
+            })
+            .collect(),
+        skin: Skin::Baked {
+            joints: 1,
+            palette: vec![Joint::default()],
+        },
+        texture: VirtualTexture {
+            edge: 8,
+            side: 2,
+            slots: 2,
+            uploads_per_frame: 1,
+            root: vec![255; 256],
+        },
+        volume: Volume {
+            origin: [-4.; 3],
+            spacing: 1.,
+            size: [9; 3],
+            bounces: 2,
+            reflectance: 0.5,
+        },
+    }
+}
+
+#[test]
+#[cfg(all(xrg_live, not(target_family = "wasm")))]
+#[ignore = "requires meshlet and depth support"]
+fn rdg_forward_world_depth_rebinds_when_the_viewport_resizes() -> Result<()> {
+    use crate::gpu_world::{Actor, Frame, GpuScene, GpuWorld};
+    use crate::rdg::{Access, Kind};
+    use std::rc::Rc;
+    use xrack_layout::{Size, StackTransitions};
+    let world = GpuWorld::register_scene(
+        "test/rdg-depth",
+        resident_test_batch(),
+        GpuScene {
+            meshlets: true,
+            occluders: vec![0],
+            voxelize: false,
+            ..Default::default()
+        },
+        |_| Ok(None),
+    )?;
+    let mut renderer = setup()?;
+    renderer.set_render_thread(true)?;
+    if !renderer.canvas.renderer().has_render_thread()
+        || !renderer.supports_window_handoff()
+        || crate::RenderOptimizer::configured() == crate::RenderOptimizer::Native
+    {
+        return Ok(());
+    }
+    let input = Interaction::default();
+    for (i, (w, h)) in [(320, 180), (383, 211), (320, 180)].into_iter().enumerate() {
+        world.submit(Frame {
+            actors: vec![Actor::default()],
+            ..Default::default()
+        })?;
+        let mut root = screen::lit_scene(w, h, false)?;
+        root.children[0].set_properties([
+            ("scene-hdr", Value::Bool(true)),
+            ("multisampling", Value::Bool(false)),
+            ("fxaa", Value::Bool(false)),
+            ("bloom", Value::Bool(false)),
+            (
+                "render-extensions",
+                Value::StringList(vec![world.name().into()]),
+            ),
+        ]);
+        camera(&mut root, i as f64 * 3., true);
+        let target = renderer.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("world view"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[wgpu::TextureFormat::Rgba8UnormSrgb],
+        });
+        let layout =
+            Rc::new(renderer.layout_with_input(&root, Size::new(w as f32, h as f32), &input));
+        renderer.arm_window_handoff();
+        let mut submit = || {
+            renderer.draw_window_prepared(
+                &root,
+                &layout,
+                &target,
+                1.,
+                &input,
+                &StackTransitions::default(),
+            )
+        };
+        let worker = if i == 2 {
+            let (draw, report) = crate::rdg::capture(&mut submit);
+            draw?;
+            assert!(
+                report
+                    .events
+                    .iter()
+                    .any(|e| e["type"] == "display_handoff" && e["tracked"] == true)
+            );
+            assert!(
+                !report
+                    .events
+                    .iter()
+                    .any(|e| e["type"] == "submission_error")
+            );
+            assert_eq!(report.pending_workers(), 1);
+            Some(report)
+        } else {
+            submit()?;
+            None
+        };
+        let stats = world.statistics();
+        assert!(stats.last_error.is_none(), "{:?}", stats.last_error);
+        let graph = renderer
+            .pending_window_graph()
+            .ok_or_else(|| format!("missing world window graph for {w}x{h}"))?;
+        println!(
+            "world viewport {w}x{h}, depths={} {:?}",
+            stats.depth_builds,
+            graph
+                .passes
+                .iter()
+                .map(|p| p.name.as_str())
+                .collect::<Vec<_>>()
+        );
+        let task = |name: &str| {
+            graph
+                .passes
+                .iter()
+                .find(|p| p.name.ends_with(name))
+                .ok_or_else(|| format!("missing {name}"))
+        };
+        let pyramid = task("/DepthPyramid")?;
+        let cull = task("/MeshletCull")?;
+        let draw = task("/Forward")?;
+        assert!(pyramid.dependencies.contains(&task("/Occluders")?.index));
+        assert!(cull.dependencies.contains(&pyramid.index));
+        assert!(
+            draw.dependencies.contains(&cull.index)
+                || draw.dependencies.iter().any(|&id| graph
+                    .passes
+                    .iter()
+                    .any(|p| p.index == id && p.dependencies.contains(&cull.index)))
+        );
+        assert!(
+            graph
+                .resources
+                .iter()
+                .flatten()
+                .any(|l| l.name.ends_with("occluder depth")
+                    && matches!(l.kind,Kind::Attachment{size,..} if size==[w,h]))
+        );
+        let mut extent = [w, h];
+        let mut bytes = 0;
+        while extent != [1, 1] {
+            extent = extent.map(|n| n.div_ceil(2));
+            bytes += u64::from(extent[0] * extent[1]) * 8;
+        }
+        assert!(
+            cull.barriers
+                .iter()
+                .any(|t| t.to == Access::StorageRead && t.range == (0..bytes))
+        );
+        let (_, report) = crate::rdg::capture(|| crate::rdg::observe("planned submission", graph));
+        if i == 1 {
+            report.save_test("world-window")?;
+        }
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        renderer.dispatch_window(move |_, _| {
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(30))?;
+        if let Some(report) = worker {
+            assert_eq!(report.pending_workers(), 0);
+            let json = report.json();
+            let event = json["events"]
+                .as_array()
+                .and_then(|events| {
+                    events
+                        .iter()
+                        .find(|v| v["thread"] == "window" && v["mode"] == "window stages")
+                })
+                .ok_or("missing worker completion")?;
+            assert!(
+                event["spans"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v["name"] == "Scene")
+            );
+            report.save_test("window-worker")?;
+        }
+        let pixels = crate::PixelReadback::begin(&renderer.device, &renderer.queue, &target)
+            .wait(&renderer.device)?;
+        assert!(pixels.chunks_exact(4).any(|p| p != &pixels[..4]));
+    }
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires a GPU for fog and resident GI"]
 fn render_feature_fog_and_voxel_resume() -> Result<()> {
     use crate::{
         RenderFeature,
-        gpu_world::{
-            Actor, Batch, Frame, GpuScene, GpuWorld, Joint, Skin, Vertex, VirtualTexture, Volume,
-        },
+        gpu_world::{Actor, Frame, GpuScene, GpuWorld},
         register_render_feature,
     };
     use xrack_runtime::{
@@ -1847,37 +2061,7 @@ fn render_feature_fog_and_voxel_resume() -> Result<()> {
         &off[..4],
         &clean[..4]
     );
-    let batch = Batch {
-        capacity: 1,
-        vertices: [[-1., -1., 0.], [1., -1., 0.], [0., 1., 0.]]
-            .into_iter()
-            .map(|position| Vertex {
-                position,
-                normal: [0., 0., 1.],
-                uv: [0.5; 2],
-                bones: [0; 8],
-                weights: [1., 0., 0., 0., 0., 0., 0., 0.],
-            })
-            .collect(),
-        skin: Skin::Baked {
-            joints: 1,
-            palette: vec![Joint::default()],
-        },
-        texture: VirtualTexture {
-            edge: 8,
-            side: 2,
-            slots: 2,
-            uploads_per_frame: 1,
-            root: vec![255; 256],
-        },
-        volume: Volume {
-            origin: [-4.; 3],
-            spacing: 1.,
-            size: [9; 3],
-            bounces: 2,
-            reflectance: 0.5,
-        },
-    };
+    let batch = resident_test_batch();
     let world = GpuWorld::register_scene(
         "test/probes",
         batch,
@@ -1903,7 +2087,48 @@ fn render_feature_fog_and_voxel_resume() -> Result<()> {
             Value::StringList(vec![world.name().into(), name.into()]),
         );
         let before = world.statistics().probe_updates;
-        renderer.snapshot(&root, 640, 360, 1., &input)?;
+        let (shot, report) = crate::rdg::capture(|| renderer.snapshot(&root, 640, 360, 1., &input));
+        shot?;
+        if crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native {
+            let (_, plan) = report
+                .graphs
+                .iter()
+                .find(|(name, _)| name == "forward dependencies")
+                .ok_or_else(|| {
+                    format!(
+                        "missing world graph: {:?}",
+                        report.graphs.iter().map(|(s, _)| s).collect::<Vec<_>>()
+                    )
+                })?;
+            let draw = plan
+                .passes
+                .iter()
+                .find(|p| p.name == "Forward")
+                .ok_or("missing world draw")?;
+            let linked = plan
+                .passes
+                .iter()
+                .filter(|p| p.name.starts_with("world 1/"))
+                .collect::<Vec<_>>();
+            println!(
+                "world forward graph {i} linked={} bindings={}",
+                linked.len(),
+                draw.uses.len()
+            );
+            assert!(!linked.is_empty());
+            assert!(
+                linked.iter().any(|p| draw.dependencies.contains(&p.index)),
+                "missing world buffer producer"
+            );
+            assert!(
+                draw.barriers
+                    .iter()
+                    .any(|b| b.to == crate::rdg::Access::Indirect)
+            );
+            if i == 1 {
+                report.save_test("world-forward")?;
+            }
+        }
         let stats = world.statistics();
         assert!(stats.last_error.is_none(), "{:?}", stats.last_error);
         assert!(stats.voxel_updates > 0);

@@ -12,24 +12,77 @@ fn bytes(blob: &ID3DBlob) -> &[u8] {
     }
 }
 
-fn lower(wgsl: &str, inputs: u32) -> Result<ID3DBlob, String> {
-    let module = naga::front::wgsl::parse_str(wgsl).map_err(|e| e.emit_to_string(wgsl))?;
-    let info = naga::valid::Validator::new(
-        naga::valid::ValidationFlags::all(),
-        naga::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32,
-    )
-    .validate(&module)
-    .map_err(|e| e.emit_to_string(wgsl))?;
+#[derive(Default, Clone, Copy)]
+pub(super) struct Layout {
+    pub writes: u32,
+    pub reads: u32,
+    pub uniforms: u32,
+    pub samplers: u32,
+}
+impl Layout {
+    pub fn inspect(views: &[View]) -> Result<Self, String> {
+        let mut fields = Self::default();
+        for v in views {
+            match v {
+                View::Buffer(_, access) | View::Image(_, _, access, _)
+                    if access.writes()
+                        && fields.reads == 0
+                        && fields.uniforms == 0
+                        && fields.samplers == 0 =>
+                {
+                    fields.writes += 1
+                }
+                View::Buffer(_, Access::StorageRead) | View::Image(_, _, Access::Sample, _)
+                    if fields.uniforms == 0 && fields.samplers == 0 =>
+                {
+                    fields.reads += 1
+                }
+                View::Buffer(_, Access::Uniform) if fields.samplers == 0 => fields.uniforms += 1,
+                View::Sampler(_) => fields.samplers += 1,
+                _ => return Err("unordered compute views".into()),
+            }
+        }
+        if !(1..=8).contains(&fields.writes)
+            || fields.samplers > 16
+            || fields.uniforms > 14
+            || fields.reads > 128
+        {
+            return Err("compute binding limit exceeded".into());
+        }
+        Ok(fields)
+    }
+}
+
+fn lower(native: &ComputeCode, layout: Layout) -> Result<ID3DBlob, String> {
+    let module = &native.module;
+    let info = &native.info;
     let mut options = hlsl::Options {
         fake_missing_bindings: false,
         ..Default::default()
     };
-    for binding in 0..=inputs {
-        // The first range contains u0. The second begins at t0.
+    if layout.samplers != 0 {
+        options.sampler_buffer_binding_map.insert(
+            hlsl::SamplerIndexBufferKey { group: 0 },
+            hlsl::BindTarget {
+                space: 1,
+                register: 0,
+                ..Default::default()
+            },
+        );
+    }
+    // Map each contiguous class to its own HLSL register namespace.
+    let classes = [
+        layout.writes,
+        layout.reads,
+        layout.uniforms,
+        layout.samplers,
+    ];
+    for (binding, register) in classes.into_iter().flat_map(|n| 0..n).enumerate() {
+        let binding = binding as u32;
         options.binding_map.insert(
             naga::ResourceBinding { group: 0, binding },
             hlsl::BindTarget {
-                register: binding.saturating_sub(1),
+                register,
                 restrict_indexing: true,
                 ..Default::default()
             },
@@ -40,7 +93,7 @@ fn lower(wgsl: &str, inputs: u32) -> Result<ID3DBlob, String> {
     };
     let mut text = String::new();
     let mut reflection = hlsl::Writer::new(&mut text, &options, &pipeline)
-        .write(&module, &info, None)
+        .write(module, info, None)
         .map_err(|e| e.to_string())?;
     let entry = reflection
         .entry_point_names
@@ -78,13 +131,14 @@ fn lower(wgsl: &str, inputs: u32) -> Result<ID3DBlob, String> {
 
 pub(super) fn build(
     device: &ID3D12Device,
-    source: &str,
-    inputs: u32,
+    native: &ComputeCode,
+    layout: Layout,
 ) -> Result<(ID3D12RootSignature, ID3D12PipelineState), String> {
-    let code = lower(source, inputs)?;
+    let code = lower(native, layout)?;
+    let inputs = layout.reads;
     let range = D3D12_DESCRIPTOR_RANGE {
         RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_UAV,
-        NumDescriptors: 1,
+        NumDescriptors: layout.writes,
         BaseShaderRegister: 0,
         RegisterSpace: 0,
         OffsetInDescriptorsFromTableStart: 0,
@@ -96,7 +150,7 @@ pub(super) fn build(
             NumDescriptors: inputs,
             BaseShaderRegister: 0,
             RegisterSpace: 0,
-            OffsetInDescriptorsFromTableStart: 1,
+            OffsetInDescriptorsFromTableStart: layout.writes,
         },
     ];
     let param = D3D12_ROOT_PARAMETER {
@@ -109,9 +163,43 @@ pub(super) fn build(
         },
         ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
     };
+    let mut params = vec![param];
+    let address = |kind, index, space| D3D12_ROOT_PARAMETER {
+        ParameterType: kind,
+        Anonymous: D3D12_ROOT_PARAMETER_0 {
+            Descriptor: D3D12_ROOT_DESCRIPTOR {
+                ShaderRegister: index,
+                RegisterSpace: space,
+            },
+        },
+        ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+    };
+    for i in 0..layout.uniforms {
+        params.push(address(D3D12_ROOT_PARAMETER_TYPE_CBV, i, 0));
+    }
+    let sampler_range = D3D12_DESCRIPTOR_RANGE {
+        RangeType: D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,
+        NumDescriptors: 2048,
+        BaseShaderRegister: 0,
+        RegisterSpace: 0,
+        OffsetInDescriptorsFromTableStart: 0,
+    };
+    if layout.samplers > 0 {
+        params.push(address(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 1));
+        params.push(D3D12_ROOT_PARAMETER {
+            ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+            Anonymous: D3D12_ROOT_PARAMETER_0 {
+                DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
+                    NumDescriptorRanges: 1,
+                    pDescriptorRanges: &sampler_range,
+                },
+            },
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+        });
+    }
     let root = D3D12_ROOT_SIGNATURE_DESC {
-        NumParameters: 1,
-        pParameters: &param,
+        NumParameters: params.len() as u32,
+        pParameters: params.as_ptr(),
         ..Default::default()
     };
     let mut blob = None;

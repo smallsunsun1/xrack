@@ -273,8 +273,7 @@ fn measure_joint_view_against_static_schedule() -> Result<()> {
             })
         })
     }));
-    if let Some(dir) = std::env::var_os("XRACK_RDG_CAPTURE_DIR") {
-        let dir = std::path::PathBuf::from(dir);
+    if let Some(dir) = crate::rdg::Insights::test_folder()? {
         std::fs::write(dir.join("mixed.html"), history.html())?;
         std::fs::write(
             dir.join("mixed-frames.json"),

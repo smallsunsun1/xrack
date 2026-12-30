@@ -278,13 +278,7 @@ impl Renderer {
         let (image, inside, size) = captured?;
         let bounds = rect([outside[4] - inside[4], outside[5] - inside[5]], size);
         let coverage = self.canvas.set_device_pixel_coverage(true);
-        blit_with_antialias(
-            &mut self.canvas,
-            image,
-            bounds,
-            bounds,
-            viewport.as_ref().is_some_and(CanvasViewportClip::uses_mask),
-        );
+        blit_layer(&mut self.canvas, image, bounds, bounds, viewport.as_ref());
         self.canvas.set_device_pixel_coverage(coverage);
         self.canvas.delete_image(image);
         Ok(())
@@ -804,32 +798,35 @@ fn blit_viewport_coverage(
 }
 
 fn blit(canvas: &mut Surface, image: ImageId, bounds: Rect, placement: Rect) {
-    blit_with_antialias(canvas, image, bounds, placement, false);
+    blit_layer(canvas, image, bounds, placement, None);
 }
 
-fn blit_with_antialias(
+fn blit_layer(
     canvas: &mut Surface,
     image: ImageId,
     bounds: Rect,
     placement: Rect,
-    antialias: bool,
+    viewport: Option<&CanvasViewportClip>,
 ) {
     canvas.save();
     canvas.reset_transform();
     let mut path = Path::new();
     path.rect(bounds.x, bounds.y, bounds.width, bounds.height);
-    canvas.fill_path(
-        &path,
-        &Paint::image(
-            image,
-            placement.x,
-            placement.y,
-            placement.width,
-            placement.height,
-            0.0,
-            1.0,
-        )
-        .with_anti_alias(antialias),
-    );
+    let masked = viewport.is_some_and(CanvasViewportClip::uses_mask);
+    let paint = Paint::image(
+        image,
+        placement.x,
+        placement.y,
+        placement.width,
+        placement.height,
+        0.0,
+        1.0,
+    )
+    .with_anti_alias(masked);
+    if viewport.is_some() && !masked {
+        canvas.fill_fractional_canvas_layer(&path, &paint);
+    } else {
+        canvas.fill_path(&path, &paint);
+    }
     canvas.restore();
 }

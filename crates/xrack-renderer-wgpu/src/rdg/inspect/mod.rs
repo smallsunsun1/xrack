@@ -74,7 +74,17 @@ pub(crate) fn observe(scope: &str, plan: &Plan) {
         }
     });
 }
+pub(in crate::rdg) fn observe_submission(plan: Plan) {
+    ACTIVE.with_borrow_mut(|slot| {
+        if let Some(plans) = slot {
+            plans.push(("queue submission".into(), plan))
+        }
+    });
+}
 pub struct Insights {
+    pub previews: Vec<serde_json::Value>,
+    workers: Vec<frame::WindowReceipt>,
+    receipts: Vec<QueueTiming>,
     pub events: Vec<serde_json::Value>,
     pub issues: Vec<String>,
     pub feedback: Vec<crate::specialization::Feedback>,
@@ -114,6 +124,9 @@ pub fn capture<T>(work: impl FnOnce() -> T) -> (T, Insights) {
     (
         value,
         Insights {
+            previews: Vec::new(),
+            workers: trace.workers,
+            receipts: trace.receipts,
             events: trace.events,
             issues: trace.issues,
             feedback: Vec::new(),
@@ -125,12 +138,16 @@ pub fn capture<T>(work: impl FnOnce() -> T) -> (T, Insights) {
 }
 impl Plan {
     pub fn json(&self) -> serde_json::Value {
-        self.describe(&[])
+        self.describe(&[], &[])
     }
-    fn describe(&self, timeline: &[(String, String, u64, u64)]) -> serde_json::Value {
+    fn describe(
+        &self,
+        timeline: &[(String, String, u64, u64)],
+        commands: &[QueueCommand],
+    ) -> serde_json::Value {
         use serde_json::json;
-        let stats = self.metrics(timeline);
-        let weighted = !stats["path"]["work_ns"].is_null();
+        let stats = self.metrics(timeline, commands);
+        let weighted = !timeline.is_empty() && !stats["path"]["work_ns"].is_null();
         let tasks:Vec<_>=self.passes.iter().enumerate().map(|(i,p)|{
             let time=weighted.then(||timeline[i].3-timeline[i].2);
             let transitions:Vec<_>=p.barriers.iter().map(|b|json!({
@@ -153,7 +170,7 @@ impl Plan {
             .iter()
             .map(|(id, name)| json!({"id":id,"label":name}))
             .collect();
-        json!({"tasks":tasks,"metrics":stats,"culled":culled,"resources":resources,"logical_bytes":self.logical_bytes,
+        json!({"timing_id":self.timing_id,"tasks":tasks,"metrics":stats,"culled":culled,"resources":resources,"logical_bytes":self.logical_bytes,
             "allocated_bytes":self.allocated_bytes, "baseline_bytes":self.baseline_bytes,
             "schedules_tested":self.schedules_tested,"lower_bound_bytes":self.lower_bound_bytes,
             "minimum_storage_proven":self.minimum_storage_proven()})
@@ -181,18 +198,62 @@ impl Insights {
         self.timings.poll();
         self.timeline.len()
     }
+    /// Query a captured handoff again after presentation to include the
+    /// worker's record and preparation spans. This method never blocks.
+    pub fn pending_workers(&self) -> usize {
+        self.workers.iter().filter(|r| r.get().is_none()).count()
+    }
     pub fn json(&self) -> serde_json::Value {
         use serde_json::json;
+        let workers = self
+            .workers
+            .iter()
+            .filter_map(frame::WindowReceipt::get)
+            .collect::<Vec<_>>();
+        let pending = self.workers.len() - workers.len();
+        let mut pending_timings = 0usize;
+        let mut measured = BTreeMap::new();
+        let queue_events = self
+            .receipts
+            .iter()
+            .chain(workers.iter().flat_map(|r| &r.receipts))
+            .filter_map(|t| match t.poll() {
+                Ok(Some(item)) => {
+                    let event = item.event(t.id());
+                    measured.insert(t.id(), item);
+                    Some(event)
+                }
+                Ok(None) => {
+                    pending_timings += 1;
+                    None
+                }
+                Err(reason) => {
+                    Some(json!({"type":"rejected_clock","timing_id":t.id(),"reason":reason}))
+                }
+            })
+            .collect::<Vec<_>>();
+        let events = self
+            .events
+            .iter()
+            .chain(workers.iter().flat_map(|r| &r.events))
+            .chain(&queue_events)
+            .collect::<Vec<_>>();
+        let issues = self
+            .issues
+            .iter()
+            .chain(workers.iter().flat_map(|r| &r.issues))
+            .collect::<Vec<_>>();
         let graphs: Vec<_> = self
             .graphs
             .iter()
+            .chain(workers.iter().flat_map(|r| &r.graphs))
             .map(|(name, plan)| {
                 let timings = if name == "frame attachments" {
                     self.timeline.as_slice()
                 } else {
                     &[]
                 };
-                let phase = match name.as_str() {
+                let phase = match name.strip_prefix("worker/").unwrap_or(name) {
                     "frame attachments" | "frame submissions" | "recorded effect images" => {
                         "observed"
                     }
@@ -205,7 +266,11 @@ impl Insights {
                     "submission" | "native heap" | "queue submission" => "submitted",
                     _ => "region",
                 };
-                json!({"scope":name,"phase":phase,"plan":plan.describe(timings)})
+                let commands = plan
+                    .timing_id
+                    .and_then(|id| measured.get(&id))
+                    .map_or(&[][..], |v| v.commands.as_slice());
+                json!({"scope":name,"phase":phase,"plan":plan.describe(timings,commands)})
             })
             .collect();
         let samples:Vec<_>=self.timings.samples.iter().map(|s|json!({
@@ -215,12 +280,31 @@ impl Insights {
         let timeline:Vec<_>=self.timeline.iter().map(|(domain,name,start,end)|
             json!({"domain":domain,"name":name,"start_ns":start,"end_ns":end})).collect();
         let feedback: Vec<_> = self.feedback.iter().map(|v| v.json()).collect();
-        json!({"format":"xrack.rdg.v2","gpu":self.gpu_span().map(GpuSpan::json),"events":self.events,"issues":self.issues,"graphs":graphs,"samples":samples,"timeline":timeline,"feedback":feedback})
+        json!({"format":"xrack.rdg.v3","gpu":self.gpu_span().map(GpuSpan::json),"events":events,"issues":issues,"pending_workers":pending,"pending_timings":pending_timings,"graphs":graphs,"samples":samples,"timeline":timeline,"feedback":feedback,"previews":self.previews})
+    }
+    #[cfg(test)]
+    pub(crate) fn test_folder() -> Result<Option<std::path::PathBuf>, String> {
+        let Some(path) = std::env::var_os("XRACK_RDG_CAPTURE_DIR") else {
+            return Ok(None);
+        };
+        let path = std::path::PathBuf::from(path);
+        std::fs::create_dir_all(&path).map_err(|e| e.to_string())?;
+        Ok(Some(path))
+    }
+    #[cfg(test)]
+    pub(crate) fn save_test(&self, name: &str) -> Result<(), String> {
+        let Some(path) = Self::test_folder()? else {
+            return Ok(());
+        };
+        std::fs::write(path.join(format!("{name}.html")), self.html())
+            .map_err(|e| e.to_string())?;
+        std::fs::write(path.join(format!("{name}.json")), self.json().to_string())
+            .map_err(|e| e.to_string())
     }
     /// Render a single frame with the same controls as the history view.
     pub fn html(&self) -> String {
         let mut frame = self.json();
         frame["id"] = serde_json::json!(1);
-        viewer::render(&serde_json::json!({"format":"xrack.history.v2","frames":[frame]}))
+        viewer::render(&serde_json::json!({"format":"xrack.history.v3","frames":[frame]}))
     }
 }

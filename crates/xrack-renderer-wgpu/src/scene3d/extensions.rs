@@ -172,6 +172,7 @@ pub struct SceneExtensionPrepare<'a> {
     pub(crate) voxel_gi: bool,
     pub(crate) world_alpha: &'a mut bool,
     pub(crate) allow_world_alpha: bool,
+    pub(crate) world_regions: &'a mut Vec<crate::rdg::RecordedRegion>,
     pub(crate) world_lighting: &'a mut Vec<super::world::Participant>,
     pub(crate) world_depth: &'a mut Vec<super::world::DepthBatch>,
     pub(crate) world_casters: &'a mut Vec<super::world::ShadowBatch>,
@@ -843,6 +844,23 @@ impl RegistrySnapshot {
             .collect()
     }
 
+    /// A managed world is dynamic, but its final display transform has
+    /// immutable inputs once recording finishes. Never reuse its pixels.
+    pub(crate) fn deferred_display(&self, names: &[String]) -> bool {
+        self.cacheable(names)
+            || self.is_current()
+                && EXTENSIONS.with_borrow(|registry| {
+                    names.iter().all(|name| {
+                        self.versions.get(name).is_some_and(|(_, feature)| {
+                            feature.as_ref().is_some_and(RenderFeature::cacheable)
+                        }) || registry
+                            .get(name)
+                            .and_then(Weak::upgrade)
+                            .is_some_and(|e| e.world)
+                    })
+                })
+    }
+
     pub(crate) fn cacheable(&self, names: &[String]) -> bool {
         names.iter().all(|name| {
             self.versions
@@ -1010,6 +1028,7 @@ impl ViewExtensions {
         let mut world_casters = Vec::new();
         let mut world_depth = Vec::new();
         let mut world_lighting = Vec::new();
+        let mut world_regions = Vec::new();
         let mut alpha = Vec::new();
         let mut ready = Vec::with_capacity(self.native.len());
         for entry in &self.native {
@@ -1018,6 +1037,7 @@ impl ViewExtensions {
             };
             let already_requested = redraw.get();
             let pending = world_lighting.len();
+            let prepared = world_regions.len();
             let depth_start = world_depth.len();
             let caster_start = world_casters.len();
             let mut world_alpha = false;
@@ -1044,6 +1064,7 @@ impl ViewExtensions {
                 takeovers: &mut requests,
                 mesh_draws: &mut draws,
                 world_lighting: &mut world_lighting,
+                world_regions: &mut world_regions,
                 world_casters: &mut world_casters,
                 world_depth: &mut world_depth,
             });
@@ -1059,6 +1080,7 @@ impl ViewExtensions {
                 }
                 Err(error) => {
                     world_lighting.truncate(pending);
+                    world_regions.truncate(prepared);
                     world_depth.truncate(depth_start);
                     world_casters.truncate(caster_start);
                     redraw.set(already_requested);
@@ -1073,6 +1095,7 @@ impl ViewExtensions {
         };
         super::world::finish_lighting(ctx.encoder, world_lighting);
         Some(PreparedExtensions {
+            world_regions,
             receiver_depth,
             frame,
             ready,
@@ -1085,6 +1108,7 @@ impl ViewExtensions {
 }
 
 pub(super) struct PreparedExtensions<'a> {
+    pub(super) world_regions: Vec<crate::rdg::RecordedRegion>,
     pub world_casters: Vec<super::world::ShadowBatch>,
     pub(super) receiver_depth: Option<super::world::ViewDepth>,
     pub(super) frame: SceneExtensionFrame<'a>,

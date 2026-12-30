@@ -49,16 +49,8 @@ impl Image {
                 } => (size, format, samples, 1, 1),
                 _ => continue,
             };
-            if !matches!(
-                format,
-                wgpu::TextureFormat::Rgba8Unorm
-                    | wgpu::TextureFormat::Bgra8Unorm
-                    | wgpu::TextureFormat::Rgba16Float
-                    | wgpu::TextureFormat::Rg16Float
-                    | wgpu::TextureFormat::R32Float
-                    | wgpu::TextureFormat::Depth32Float
-                    | wgpu::TextureFormat::Depth16Unorm
-            ) || !matches!(samples, 1 | 4)
+            if !formats::supported(format)
+                || !matches!(samples, 1 | 2 | 4 | 8 | 16)
                 || !format
                     .guaranteed_format_features(features)
                     .flags
@@ -81,7 +73,7 @@ impl Image {
                 format,
                 samples,
                 mips,
-                usage: wgpu::TextureUsages::empty(),
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 payload: kind.bytes(),
             });
         }
@@ -97,11 +89,18 @@ impl Image {
                 };
                 let desc = &graph.resources[u.resource.0];
                 let first = image.first == usize::MAX;
-                if desc.exported || desc.dedicated
+                let replaces = u.access == Access::CopyDst
+                    && desc.kind.units() == 1
+                    && !image.format.is_depth_stencil_format()
+                    && matches!(
+                        graph.tasks[p.index].program,
+                        Some(Program::Transfer(_) | Program::WriteImage(_))
+                    );
+                if p.on_compute || desc.exported || desc.dedicated
                     || !matches!(u.access,Access::Color|Access::DepthWrite|Access::DepthLoad|Access::DepthRead
-                    |Access::ColorLoad|Access::Sample|Access::CopySrc|Access::CopyDst)
+                    |Access::ColorLoad|Access::Sample|Access::CopySrc|Access::CopyDst|Access::StorageRead|Access::StorageWrite|Access::StorageReadWrite)
                     // Establish all mips and layers before any other access.
-                    || first && (!matches!(u.access, Access::Color|Access::DepthWrite)
+                    || first && ((!replaces&&!matches!(u.access, Access::Color|Access::DepthWrite))
                     || u.range.start!=0 || u.range.end<desc.kind.units()
                     || p.resolves.iter().any(|&(_,dst)|dst==u.resource))
                 {

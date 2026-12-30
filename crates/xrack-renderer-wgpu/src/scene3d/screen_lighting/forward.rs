@@ -4,7 +4,7 @@
 use super::super::shadow::{AtlasWrite, ShadowFrame};
 use super::super::{occlusion::OcclusionFrame, render_world};
 use super::{OpaqueSurfaces, ScreenLighting};
-use crate::rdg::{Access, FrameGraph, Kind, Pipe, Plan, Resource};
+use crate::rdg::{Access, FrameGraph, Kind, Pipe, Plan, RecordedRegion, Resource};
 use std::collections::{BTreeMap, VecDeque};
 use xrack_runtime::scene3d::forward_view::{Indirect, Pass, View};
 
@@ -43,7 +43,18 @@ struct Atlas {
     writes: Vec<AtlasWrite>,
 }
 
+#[cfg(not(target_family = "wasm"))]
+#[derive(PartialEq, Eq)]
+struct Direct {
+    color: Kind,
+    depth: Kind,
+    multisample: Option<Kind>,
+    load: bool,
+}
 pub(super) struct Producers {
+    #[cfg(not(target_family = "wasm"))]
+    direct: Option<(Direct, crate::rdg::FrozenScene)>,
+    resident: Vec<RecordedRegion>,
     key: Key,
     atlas: Option<Atlas>,
     pub graph: FrameGraph,
@@ -53,7 +64,7 @@ pub(super) struct Producers {
 }
 
 impl Producers {
-    fn build(key: Key, atlas: Option<Atlas>) -> Result<Self, String> {
+    fn build(resident: &[RecordedRegion], key: Key, atlas: Option<Atlas>) -> Result<Self, String> {
         use Pass::*;
         let mut declarations = Vec::new();
         let stages = key.view.describe(false, |p, inputs: &[Pass], _| {
@@ -68,6 +79,7 @@ impl Producers {
             _ => 2,
         });
         let mut graph = FrameGraph::default();
+        let (fixed, draws) = graph.resident_inputs(resident)?;
         let attachments = key.surfaces.map(|kinds| {
             let names = [
                 "opaque radiance",
@@ -151,6 +163,9 @@ impl Producers {
                     _ => {}
                 }
             }
+            if *pass == Forward {
+                uses.extend(draws.iter().cloned());
+            }
             if *pass == Forward
                 && let Some(ids) = attachments
             {
@@ -169,20 +184,27 @@ impl Producers {
                 Evaluate | Soften | Clusters | Classify | Prefix | Emit => Pipe::Compute,
                 _ => Pipe::Graphics,
             };
-            graph.pass(label, pipe, uses, *pass == Forward);
+            let index = graph.pass(label, pipe, uses, *pass == Forward);
+            if fixed > 0 && (index == fixed || *pass == World) {
+                graph.depends_on(index, fixed - 1)?;
+            }
             results.insert(*pass, token);
         }
         let plan = graph.compile(false)?;
         let order = plan
             .passes
             .iter()
-            .map(|p| declarations[p.index].0)
+            .skip(fixed)
+            .map(|p| declarations[p.index - fixed].0)
             .collect::<Vec<_>>();
         let controls = stages.execution_order(&order)?;
         if controls != (key.ao_first, key.geometry_first) || !plan.culled.is_empty() {
             return Err("inconsistent forward recording order".into());
         }
         Ok(Self {
+            #[cfg(not(target_family = "wasm"))]
+            direct: None,
+            resident: resident.to_vec(),
             key,
             atlas,
             graph,
@@ -207,13 +229,16 @@ impl Cache {
             .get(self.selected?)
             .filter(|p| p.attachments.is_some())
     }
-    fn select(&mut self, key: Key) -> Result<&Producers, String> {
+    fn select(&mut self, resident: &[RecordedRegion], key: Key) -> Result<&Producers, String> {
         self.clear();
-        let hit = self.entries.iter().position(|p| p.key.matches(key));
+        let hit = self
+            .entries
+            .iter()
+            .position(|p| p.key.matches(key) && p.resident == resident && p.atlas.is_none());
         let i = if let Some(i) = hit {
             i
         } else {
-            let program = Producers::build(key, None)?;
+            let program = Producers::build(resident, key, None)?;
             self.entries.truncate(15);
             self.entries.push_front(program);
             0
@@ -222,13 +247,52 @@ impl Cache {
         crate::rdg::event(|| {
             serde_json::json!({"type":"forward_plan","cached":hit.is_some(),
             "ao_first":key.ao_first,"geometry_first":key.geometry_first,"ao":key.occlusion.is_some(),
-            "screen_attachments":key.surfaces.is_some()})
+            "screen_attachments":key.surfaces.is_some(),"worlds":resident.len()})
         });
         Ok(&self.entries[i])
     }
 }
 
 impl ScreenLighting {
+    #[cfg(not(target_family = "wasm"))]
+    pub(in crate::scene3d) fn direct_prefix(
+        &mut self,
+        color: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        multisample: Option<&wgpu::TextureView>,
+        load: bool,
+    ) -> Option<crate::rdg::FrozenScene> {
+        let cache = &mut self.frames.forward;
+        let entry = cache.entries.get_mut(cache.selected?)?;
+        if entry.attachments.is_some() {
+            return None;
+        }
+        let kind = |v: &wgpu::TextureView| Kind::attachment(v.texture());
+        let key = Direct {
+            color: kind(color),
+            depth: kind(depth),
+            multisample: multisample.map(kind),
+            load,
+        };
+        if let Some((prior, prefix)) = &entry.direct
+            && prior == &key
+        {
+            return Some(prefix.clone());
+        }
+        let prefix = crate::rdg::FrozenScene::forward(
+            entry.graph.clone(),
+            key.color,
+            key.depth,
+            key.multisample,
+            key.load,
+        )
+        .map_err(|e| {
+            crate::rdg::event(|| serde_json::json!({"type":"submission_error","reason":e}));
+        })
+        .ok()?;
+        entry.direct = Some((key, prefix.clone()));
+        Some(prefix)
+    }
     // The shadow cache can reuse, copy or redraw each tile independently.
     // Bind the actual versions before the forward consumer. This step cannot
     // change the producer order already chosen for this view.
@@ -248,6 +312,7 @@ impl ScreenLighting {
         let bytes = frame.atlas.packed.size();
         let hit = cache.entries.iter().position(|p| {
             p.key.matches(key)
+                && p.resident == cache.entries[i].resident
                 && p.atlas.as_ref().is_some_and(|a| {
                     a.depth == depth && a.bytes == bytes && a.writes == frame.writes
                 })
@@ -260,7 +325,7 @@ impl ScreenLighting {
                 bytes,
                 writes: frame.writes.to_vec(),
             };
-            let program = match Producers::build(key, Some(atlas)) {
+            let program = match Producers::build(&cache.entries[i].resident, key, Some(atlas)) {
                 Ok(p) => p,
                 Err(error) => {
                     cache.clear();
@@ -282,6 +347,7 @@ impl ScreenLighting {
 
     pub(in crate::scene3d) fn plan_forward(
         &mut self,
+        resident: &[RecordedRegion],
         view: Option<View>,
         mut selected: render_world::Plan,
         occlusion: Option<&OcclusionFrame>,
@@ -313,7 +379,7 @@ impl ScreenLighting {
                 ]
             }),
         };
-        match self.frames.forward.select(key) {
+        match self.frames.forward.select(resident, key) {
             Ok(prefix) => {
                 if !key.view.shadow {
                     crate::rdg::observe("forward dependencies", &prefix.plan);
@@ -367,7 +433,7 @@ mod tests {
     {
         let mut cache = Cache::default();
         let key = shape();
-        let early = cache.select(key)?;
+        let early = cache.select(&[], key)?;
         assert_eq!(early.controls, (true, true));
         let names = early
             .plan
@@ -395,7 +461,7 @@ mod tests {
         assert!(forward.dependencies.contains(&5) && forward.dependencies.contains(&6));
         assert_eq!(plan.passes.last().unwrap().dependencies, [forward.index]);
         assert!(ids.iter().all(|&id| plan.lifetime(id).unwrap().imported));
-        assert_eq!(cache.select(key)?.attachments, Some(ids));
+        assert_eq!(cache.select(&[], key)?.attachments, Some(ids));
         let reweighted = Key {
             view: View {
                 samples: 23,
@@ -405,7 +471,7 @@ mod tests {
             },
             ..key
         };
-        assert_eq!(cache.select(reweighted)?.attachments, Some(ids));
+        assert_eq!(cache.select(&[], reweighted)?.attachments, Some(ids));
         let blocked = Key {
             view: View {
                 world: true,
@@ -413,13 +479,16 @@ mod tests {
             },
             ..key
         };
-        assert!(cache.select(blocked).is_err());
+        assert!(cache.select(&[], blocked).is_err());
         assert!(cache.current().is_none());
-        let normal = cache.select(Key {
-            geometry_first: false,
-            ao_first: false,
-            ..blocked
-        })?;
+        let normal = cache.select(
+            &[],
+            Key {
+                geometry_first: false,
+                ao_first: false,
+                ..blocked
+            },
+        )?;
         assert_eq!(normal.controls, (false, false));
         assert_eq!(normal.plan.passes[0].name, "Shadow");
         assert_ne!(normal.attachments, Some(ids));
@@ -462,7 +531,7 @@ mod tests {
             ],
         ] {
             let active = !updates.is_empty();
-            let prefix = Producers::build(key, Some(atlas(updates)))?;
+            let prefix = Producers::build(&[], key, Some(atlas(updates)))?;
             let shadow = prefix
                 .plan
                 .passes
@@ -493,6 +562,7 @@ mod tests {
         }
         assert!(
             Producers::build(
+                &[],
                 key,
                 Some(atlas(vec![AtlasWrite::Depth {
                     layer: 4,
@@ -505,9 +575,66 @@ mod tests {
     }
 
     #[test]
+    fn rdg_resident_world_reuses_only_the_bound_compute_schedule() -> Result<(), String> {
+        let assemble = |size| {
+            let mut g = FrameGraph::default();
+            let args = g.resource("draw counters", Kind::Buffer { bytes: size }, true);
+            g.pass(
+                "visibility",
+                Pipe::Compute,
+                [args.all(Access::StorageWrite)],
+                true,
+            );
+            g.pass("opaque", Pipe::Graphics, [args.all(Access::Indirect)], true);
+            Ok::<_, String>(RecordedRegion {
+                plan: g.compile(false)?.into(),
+                prepared: 1,
+            })
+        };
+        let first = assemble(64)?;
+        let other = assemble(128)?;
+        let mut cache = Cache::default();
+        let key = Key {
+            view: View {
+                world: true,
+                ..Default::default()
+            },
+            ao_first: false,
+            geometry_first: false,
+            ..shape()
+        };
+        let a = cache.select(std::slice::from_ref(&first), key)?;
+        let attachment = a.attachments;
+        let draw = a
+            .plan
+            .passes
+            .iter()
+            .find(|p| p.name == "Forward")
+            .ok_or("no forward consumer")?;
+        assert!(draw.dependencies.contains(&0));
+        assert!(
+            draw.barriers
+                .iter()
+                .any(|t| t.to == Access::Indirect && t.range == (0..64))
+        );
+        assert_eq!(cache.select(&[first], key)?.attachments, attachment);
+        let b = cache.select(&[other], key)?;
+        assert_ne!(b.attachments, attachment);
+        assert!(
+            b.plan
+                .passes
+                .iter()
+                .flat_map(|p| &p.barriers)
+                .any(|t| t.to == Access::Indirect && t.range == (0..128))
+        );
+        Ok(())
+    }
+
+    #[test]
     fn rdg_forward_clean_ao_map_is_a_read_only_import() -> Result<(), String> {
         let key = shape();
         let prefix = Producers::build(
+            &[],
             Key {
                 view: View::default(),
                 ao_first: false,
@@ -534,6 +661,7 @@ mod tests {
         );
         assert!(
             Producers::build(
+                &[],
                 Key {
                     occlusion: None,
                     ..key

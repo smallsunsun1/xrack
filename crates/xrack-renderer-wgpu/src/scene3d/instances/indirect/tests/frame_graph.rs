@@ -269,12 +269,8 @@ fn rdg_offscreen_frame_lease_tracks_a_real_view_and_its_post_chain() -> Result<(
                 0
             }
         );
-        if i == 1
-            && let Some(dir) = std::env::var_os("XRACK_RDG_CAPTURE_DIR")
-        {
-            let root = std::path::PathBuf::from(dir);
-            std::fs::write(root.join("view-chain.html"), insights.html())?;
-            std::fs::write(root.join("view-chain.json"), insights.json().to_string())?;
+        if i == 1 {
+            insights.save_test("view-chain")?;
         }
         for b in [&reference, &output] {
             let (tx, rx) = std::sync::mpsc::channel();

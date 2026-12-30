@@ -11,20 +11,49 @@ use xrack_runtime::Color;
 pub(crate) struct SceneEncoder {
     encoder: Option<wgpu::CommandEncoder>,
     display: Option<crate::scene3d::DisplayDraw>,
+    #[cfg(not(target_family = "wasm"))]
+    recorded: Vec<RecordedDisplay>,
+}
+/// Keep physical identities only until the window plan has been linked.
+/// The command itself already belongs to the fixed scene encoder.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) struct RecordedDisplay {
+    pub direct: bool,
+    pub output: wgpu::Texture,
+    pub inputs: Vec<wgpu::Texture>,
+    pub producer: Option<crate::rdg::FrozenScene>,
 }
 
+#[cfg(not(target_family = "wasm"))]
+impl From<&crate::scene3d::DisplayDraw> for RecordedDisplay {
+    fn from(draw: &crate::scene3d::DisplayDraw) -> Self {
+        Self {
+            direct: draw.direct(),
+            output: draw.output().clone(),
+            inputs: draw.inputs().to_vec(),
+            producer: draw.prefix().cloned(),
+        }
+    }
+}
 impl SceneEncoder {
     pub(crate) fn is_none(&self) -> bool {
         self.encoder.is_none()
     }
 
-    pub(crate) fn defer_display(&mut self, draw: crate::scene3d::DisplayDraw) {
+    pub(crate) fn window_display(&mut self, draw: crate::scene3d::DisplayDraw) {
         debug_assert!(self.encoder.is_some() && self.display.is_none());
-        self.display = Some(draw);
+        if draw.pending() {
+            self.display = Some(draw);
+            return;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        self.recorded.push(RecordedDisplay::from(&draw));
     }
 
     pub(crate) fn commands(&mut self) -> &mut Option<wgpu::CommandEncoder> {
         if let (Some(encoder), Some(draw)) = (&mut self.encoder, self.display.take()) {
+            #[cfg(not(target_family = "wasm"))]
+            self.recorded.push(RecordedDisplay::from(&draw));
             draw.encode(encoder);
         }
         &mut self.encoder
@@ -37,8 +66,17 @@ impl SceneEncoder {
         self.commands().get_or_insert_with(create)
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn drain_recorded(&mut self) -> Vec<RecordedDisplay> {
+        let _ = self.commands();
+        std::mem::take(&mut self.recorded)
+    }
+
     pub(crate) fn take(&mut self) -> Option<wgpu::CommandEncoder> {
-        self.commands().take()
+        let result = self.commands().take();
+        #[cfg(not(target_family = "wasm"))]
+        self.recorded.clear();
+        result
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -47,8 +85,13 @@ impl SceneEncoder {
     ) -> (
         Option<wgpu::CommandEncoder>,
         Option<crate::scene3d::DisplayDraw>,
+        Vec<RecordedDisplay>,
     ) {
-        (self.encoder.take(), self.display.take())
+        (
+            self.encoder.take(),
+            self.display.take(),
+            std::mem::take(&mut self.recorded),
+        )
     }
 }
 
@@ -64,14 +107,14 @@ pub(crate) enum Pass {
 }
 pub(crate) enum Op {
     Pipeline(wgpu::RenderPipeline),
-    Vertices(wgpu::Buffer, u64),
-    Bind(u32, wgpu::BindGroup),
+    Vertices(wgpu::Buffer, u64, Range<u64>),
+    Bind(u32, wgpu::BindGroup, wgpu::Texture),
     Draw(Range<u32>),
     Image(Box<ImageDraw>),
 }
 impl Pass {
     #[cfg(not(target_family = "wasm"))]
-    pub(super) fn encode(self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) {
+    pub(crate) fn encode(self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) {
         match self {
             Self::Shader(draw) => draw.encode(device, encoder),
             Self::Images(target, background, image) => {
@@ -91,8 +134,10 @@ impl Pass {
                 for op in ops {
                     match op {
                         Op::Pipeline(p) => pass.set_pipeline(&p),
-                        Op::Vertices(b, offset) => pass.set_vertex_buffer(0, b.slice(offset..)),
-                        Op::Bind(i, g) => pass.set_bind_group(i, &g, &[]),
+                        Op::Vertices(b, offset, range) => {
+                            pass.set_vertex_buffer(0, b.slice(offset..range.end))
+                        }
+                        Op::Bind(i, g, _) => pass.set_bind_group(i, &g, &[]),
                         Op::Draw(range) => pass.draw(0..4, range),
                         Op::Image(image) => image.draw(&mut pass, &target),
                     }
@@ -131,16 +176,16 @@ impl<'a> Recorder<'a> {
             Self::Deferred(.., ops) => ops.push(Op::Pipeline(p.clone())),
         }
     }
-    pub fn vertices(&mut self, b: &wgpu::Buffer, offset: u64) {
+    pub fn vertices(&mut self, b: &wgpu::Buffer, offset: u64, range: Range<u64>) {
         match self {
-            Self::Inline(pass) => pass.set_vertex_buffer(0, b.slice(offset..)),
-            Self::Deferred(.., ops) => ops.push(Op::Vertices(b.clone(), offset)),
+            Self::Inline(pass) => pass.set_vertex_buffer(0, b.slice(offset..range.end)),
+            Self::Deferred(.., ops) => ops.push(Op::Vertices(b.clone(), offset, range)),
         }
     }
-    pub fn bind(&mut self, index: u32, group: &wgpu::BindGroup) {
+    pub fn bind(&mut self, index: u32, group: &wgpu::BindGroup, texture: &wgpu::Texture) {
         match self {
             Self::Inline(pass) => pass.set_bind_group(index, group, &[]),
-            Self::Deferred(.., ops) => ops.push(Op::Bind(index, group.clone())),
+            Self::Deferred(.., ops) => ops.push(Op::Bind(index, group.clone(), texture.clone())),
         }
     }
     pub fn draw(&mut self, range: Range<u32>) {

@@ -370,21 +370,21 @@ struct DisplayInputs {
 }
 
 impl DisplayInputs {
+    fn images(&self) -> impl Iterator<Item = &wgpu::TextureView> {
+        std::iter::once(&self.source)
+            .chain(&self.glow)
+            .chain(&self.flare)
+            .chain(self.lookup.as_ref().map(|v| &v.0))
+    }
     fn observe(&self, group: &wgpu::BindGroup) {
-        crate::rdg::image_group(
-            group,
-            std::iter::once(&self.source)
-                .chain(&self.glow)
-                .chain(&self.flare)
-                .chain(self.lookup.as_ref().map(|v| &v.0)),
-        );
+        crate::rdg::image_group(group, self.images());
     }
 }
 
 #[derive(Default)]
 pub(super) struct PostProcess {
     pub(super) meter: super::exposure::Meter,
-    pub(super) window_target: Option<wgpu::TextureView>,
+    pub(super) window_target: Option<(wgpu::TextureView, bool)>,
     pub(super) window_display: Option<DisplayDraw>,
     display_inputs: Option<(DisplayInputs, wgpu::BindGroup)>,
     colors: [VecDeque<Attachment>; 4],
@@ -757,6 +757,17 @@ impl PostProcess {
             composite_alpha: settings.composite_alpha,
         };
         let mut work = self.render_display(ctx, queue, &frame, settings, owner, lighting);
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(display) = &mut self.window_display
+            && let Some(previous) = lighting
+            && display.inputs.first() == Some(previous.view.texture())
+        {
+            let glow = frame
+                .glow
+                .as_ref()
+                .is_some_and(|v| display.inputs.get(1) == Some(v.texture()));
+            display.prefix = Some(previous.prefix.for_display(glow));
+        }
         work.bloom_passes = glow.as_ref().map_or(0, |glow| glow.passes);
         work.bloom_tile_savings = glow.as_ref().map_or(0, |glow| glow.tile_savings);
         work.bloom_pixels = glow.as_ref().map_or(0, |glow| glow.pixels);
@@ -1124,6 +1135,7 @@ impl PostProcess {
             tone_map.draw(
                 ctx,
                 bindings,
+                key.images(),
                 self.window_target.as_ref(),
                 &mut self.window_display,
             );
@@ -1196,6 +1208,7 @@ impl PostProcess {
         tone_map.draw(
             ctx,
             &bindings,
+            key.images(),
             self.window_target.as_ref(),
             &mut self.window_display,
         );
@@ -1254,6 +1267,7 @@ impl PostProcess {
         tone_map.draw(
             ctx,
             &entry.group,
+            std::iter::once(source),
             self.window_target.as_ref(),
             &mut self.window_display,
         );
@@ -1521,27 +1535,75 @@ fn display_shader_selection() {
 /// Immutable final viewport operation. Intermediate FXAA targets and capture
 /// views must remain in the original stream.
 pub(crate) struct DisplayDraw {
-    pipeline: wgpu::RenderPipeline,
+    #[cfg(not(target_family = "wasm"))]
+    inputs: Vec<wgpu::Texture>,
+    #[cfg(not(target_family = "wasm"))]
+    prefix: Option<crate::rdg::FrozenScene>,
     target: wgpu::TextureView,
+    #[cfg(not(target_family = "wasm"))]
+    direct: bool,
+    pending: Option<DisplayCommand>,
+}
+struct DisplayCommand {
+    pipeline: wgpu::RenderPipeline,
     bindings: wgpu::BindGroup,
     size: [u32; 2],
 }
-
+impl PostProcess {
+    /// An ordinary forward view can render directly to its final target
+    /// or supply the first texture of the tone map. Match actual handles.
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn link_forward(&mut self, source: wgpu::Texture, scene: crate::rdg::FrozenScene) {
+        let Some((target, _)) = &self.window_target else {
+            return;
+        };
+        if let Some(draw) = &mut self.window_display {
+            if draw.prefix.is_none() && draw.inputs.first() == Some(&source) {
+                draw.prefix = Some(scene);
+            }
+        } else if target.texture() == &source {
+            self.window_display = Some(DisplayDraw {
+                inputs: Vec::new(),
+                prefix: Some(scene),
+                target: target.clone(),
+                direct: true,
+                pending: None,
+            });
+        }
+    }
+}
 impl DisplayDraw {
+    pub(crate) fn pending(&self) -> bool {
+        self.pending.is_some()
+    }
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn direct(&self) -> bool {
+        self.direct
+    }
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn inputs(&self) -> &[wgpu::Texture] {
+        &self.inputs
+    }
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn prefix(&self) -> Option<&crate::rdg::FrozenScene> {
+        self.prefix.as_ref()
+    }
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn output(&self) -> &wgpu::Texture {
         self.target.texture()
     }
 
     pub(crate) fn encode(self, encoder: &mut wgpu::CommandEncoder) {
-        ToneMap::encode(
-            &self.pipeline,
-            encoder,
-            &self.target,
-            self.size,
-            &self.bindings,
-            None,
-        );
+        if let Some(cmd) = self.pending {
+            ToneMap::encode(
+                &cmd.pipeline,
+                encoder,
+                &self.target,
+                cmd.size,
+                &cmd.bindings,
+                None,
+            );
+        }
     }
 }
 
@@ -1635,31 +1697,46 @@ impl ToneMap {
             pipeline,
         }
     }
-    fn draw(
+    fn draw<'a>(
         &self,
         ctx: &mut GpuPaintContext<'_>,
         bindings: &wgpu::BindGroup,
-        window_target: Option<&wgpu::TextureView>,
+        _images: impl Iterator<Item = &'a wgpu::TextureView>,
+        window_target: Option<&(wgpu::TextureView, bool)>,
         pending: &mut Option<DisplayDraw>,
     ) {
-        if window_target == Some(ctx.target) {
+        if let Some((target, defer)) = window_target
+            && target == ctx.target
+        {
             debug_assert!(pending.is_none());
             *pending = Some(DisplayDraw {
-                pipeline: self.pipeline.clone(),
+                #[cfg(not(target_family = "wasm"))]
+                inputs: _images.map(|v| v.texture().clone()).collect(),
+                #[cfg(not(target_family = "wasm"))]
+                prefix: None,
+                #[cfg(not(target_family = "wasm"))]
+                direct: false,
                 target: ctx.target.clone(),
-                bindings: bindings.clone(),
-                size: ctx.size,
+                pending: defer.then(|| DisplayCommand {
+                    pipeline: self.pipeline.clone(),
+                    bindings: bindings.clone(),
+                    size: ctx.size,
+                }),
             });
-        } else {
-            Self::encode(
-                &self.pipeline,
-                ctx.encoder,
-                ctx.target,
-                ctx.size,
-                bindings,
-                None,
-            );
+            // Timed viewports must encode inside their original scopes.
+            // Keep the declaration for the window without moving the draw.
+            if *defer {
+                return;
+            }
         }
+        Self::encode(
+            &self.pipeline,
+            ctx.encoder,
+            ctx.target,
+            ctx.size,
+            bindings,
+            None,
+        );
     }
     fn encode(
         pipeline: &wgpu::RenderPipeline,

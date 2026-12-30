@@ -79,43 +79,145 @@ impl Insights {
 /// Return a heaviest dependency path. Use GPU costs only for a complete
 /// one-to-one ordered correspondence with the captured commands. A partial
 /// timeline cannot bias the path toward instrumented regions.
-fn path(plan: &Plan, timeline: &[(String, String, u64, u64)]) -> Value {
-    let weighted = !timeline.is_empty()
+/// Validate the exact pass membership of each physical command before
+/// using its weight. A partially observed frame retains the logical path.
+fn groups<'a>(
+    plan: &Plan,
+    commands: &'a [QueueCommand],
+) -> Option<BTreeMap<usize, (usize, &'a QueueCommand)>> {
+    if commands.is_empty() {
+        return None;
+    }
+    let mut by_head = BTreeMap::new();
+    for (i, item) in commands.iter().enumerate() {
+        let head = *item.passes.first()?;
+        if item.passes.len() != item.labels.len()
+            || item.range[0] >= item.range[1]
+            || by_head.insert(head, (i + 1, item)).is_some()
+        {
+            return None;
+        }
+    }
+    let mut pos = 0;
+    let mut count = 0;
+    while pos < plan.passes.len() {
+        let (_, command) = by_head.get(&plan.passes[pos].index)?;
+        for (&id, label) in command.passes.iter().zip(&command.labels) {
+            let pass = plan.passes.get(pos)?;
+            if pass.index != id
+                || pass.name != *label
+                || pass.on_compute != command.independent
+                || pass.pipe != command.pipe
+            {
+                return None;
+            }
+            pos += 1;
+        }
+        count += 1;
+    }
+    (count == commands.len()).then_some(by_head)
+}
+
+fn path(plan: &Plan, timeline: &[(String, String, u64, u64)], commands: &[QueueCommand]) -> Value {
+    let observed = groups(plan, commands);
+    let timed = !timeline.is_empty()
         && plan.passes.len() == timeline.len()
         && plan
             .passes
             .iter()
             .zip(timeline)
             .all(|(p, (_, label, a, b))| &p.name == label && b >= a);
-    let mut best = BTreeMap::<usize, (u64, usize, Option<usize>)>::new();
+    let mut best = BTreeMap::<usize, (u64, usize, usize)>::new();
+    let mut links = Vec::new();
     let mut tail = None;
     let mut maximum = (0u64, 0usize);
-    for (i, p) in plan.passes.iter().enumerate() {
-        let prev = p
-            .dependencies
-            .iter()
-            .filter_map(|id| best.get(id).map(|&(t, n, _)| (t, n, *id)))
-            .max();
-        let (t, n, _) = prev.unwrap_or_default();
-        let weight = if weighted {
-            timeline[i].3 - timeline[i].2
+    let mut i = 0;
+    while i < plan.passes.len() {
+        let head = plan.passes[i].index;
+        let (width, weight, number) = if let Some(groups) = &observed {
+            let (n, group) = groups[&head];
+            (group.passes.len(), group.range[1] - group.range[0], Some(n))
         } else {
-            1
+            let duration = if timed {
+                timeline[i].3 - timeline[i].2
+            } else {
+                1
+            };
+            (1, duration, None)
         };
-        let candidate = (t.saturating_add(weight), n + 1);
-        best.insert(p.index, (candidate.0, candidate.1, prev.map(|v| v.2)));
+        let members = &plan.passes[i..i + width];
+        // Insert all members only after visiting all incoming edges. An
+        // internal edge can never add this group's own duration twice.
+        let prev = members
+            .iter()
+            .flat_map(|p| &p.dependencies)
+            .filter_map(|id| best.get(id))
+            .copied()
+            .max();
+        let (duration, count, _) = prev.unwrap_or_default();
+        let candidate = (duration.saturating_add(weight), count + 1);
+        let link = links.len();
+        links.push((members, number, prev.map(|v| v.2)));
+        for task in members {
+            best.insert(task.index, (candidate.0, candidate.1, link));
+        }
         if candidate > maximum {
             maximum = candidate;
-            tail = Some(p.index);
+            tail = Some(link);
         }
+        i += width;
     }
     let mut ordered = Vec::with_capacity(maximum.1);
-    while let Some(i) = tail {
-        ordered.push(i);
-        tail = best.get(&i).and_then(|p| p.2);
+    let mut physical = Vec::new();
+    while let Some(index) = tail {
+        let (members, id, prior) = links[index];
+        ordered.extend(members.iter().rev().map(|p| p.index));
+        physical.extend(id);
+        tail = prior;
     }
     ordered.reverse();
-    json!({"tasks":ordered,"work_ns":weighted.then_some(maximum.0)})
+    physical.reverse();
+    json!({"tasks":ordered,"groups":physical,"work_ns":(observed.is_some() || timed).then_some(maximum.0)})
+}
+
+#[test]
+fn rdg_physical_path_requires_exact_groups_and_counts_merged_time_once() -> Result<(), String> {
+    let mut g = FrameGraph::default();
+    let a = g.pass("repeat", Pipe::Graphics, [], true);
+    let b = g.pass("repeat", Pipe::Graphics, [], true);
+    let c = g.pass("repeat", Pipe::Graphics, [], true);
+    let other = g.pass("repeat", Pipe::Graphics, [], true);
+    g.depends_on(b, a)?;
+    g.depends_on(c, b)?;
+    let plan = g.compile(false)?;
+    let group = |passes: Vec<usize>, range| QueueCommand {
+        labels: vec!["repeat".into(); passes.len()],
+        passes,
+        range,
+        independent: false,
+        pipe: Pipe::Graphics,
+    };
+    let mut commands = vec![
+        group(vec![other], [0, 11]),
+        group(vec![a, b], [3, 12]),
+        group(vec![c], [16, 21]),
+    ];
+    let measured = path(&plan, &[], &commands);
+    assert_eq!(measured["groups"], json!([2, 3]));
+    assert_eq!(measured["tasks"], json!([a, b, c]));
+    assert_eq!(measured["work_ns"], 14);
+    assert!(path(&plan, &[], &commands[1..])["work_ns"].is_null());
+    commands[0].range = [0, 16];
+    assert_eq!(path(&plan, &[], &commands)["tasks"], json!([other]));
+    commands[1].passes.reverse();
+    assert!(path(&plan, &[], &commands)["work_ns"].is_null());
+    commands[1].passes.reverse();
+    commands[1].independent = true;
+    assert!(path(&plan, &[], &commands)["work_ns"].is_null());
+    commands[1].independent = false;
+    commands[2].range = [1, 1];
+    assert!(path(&plan, &[], &commands)["work_ns"].is_null());
+    Ok(())
 }
 
 #[test]
@@ -130,7 +232,7 @@ fn rdg_inspect_path_requires_complete_ordered_timings() -> Result<(), String> {
     g.depends_on(d, b)?;
     g.depends_on(d, c)?;
     let p = g.compile(false)?;
-    assert_eq!(path(&p, &[])["tasks"], json!([a, b, d]));
+    assert_eq!(path(&p, &[], &[])["tasks"], json!([a, b, d]));
     let mut timeline = vec![
         ("repeated", 3, 8),
         ("repeated", 7, 10),
@@ -140,17 +242,21 @@ fn rdg_inspect_path_requires_complete_ordered_timings() -> Result<(), String> {
     .into_iter()
     .map(|(label, a, b)| (String::new(), label.to_owned(), a, b))
     .collect::<Vec<_>>();
-    let weighted = path(&p, &timeline);
+    let weighted = path(&p, &timeline, &[]);
     assert_eq!(weighted["tasks"], json!([c, d]));
     assert_eq!(weighted["work_ns"], 18);
     timeline.swap(2, 3);
-    assert!(path(&p, &timeline)["work_ns"].is_null());
-    assert_eq!(path(&p, &timeline[..2])["tasks"], json!([a, b, d]));
+    assert!(path(&p, &timeline, &[])["work_ns"].is_null());
+    assert_eq!(path(&p, &timeline[..2], &[])["tasks"], json!([a, b, d]));
     Ok(())
 }
 
 impl Plan {
-    pub(super) fn metrics(&self, timeline: &[(String, String, u64, u64)]) -> Value {
+    pub(super) fn metrics(
+        &self,
+        timeline: &[(String, String, u64, u64)],
+        commands: &[QueueCommand],
+    ) -> Value {
         let mut by_slot = vec![Vec::new(); self.slots.len()];
         let mut peak = 0;
         let mut current = 0u64;
@@ -177,7 +283,7 @@ impl Plan {
                 json!({"id":i,"bytes":self.slots[i].bytes(),"resources":ids})
             })
             .collect();
-        json!({"path":path(self,timeline),"peak_live_bytes":peak,"slots":slots,"aliases":self.passes.iter().flat_map(|p|&p.barriers).filter(|t|t.alias.is_some()).count(),
+        json!({"path":path(self,timeline,commands),"peak_live_bytes":peak,"slots":slots,"aliases":self.passes.iter().flat_map(|p|&p.barriers).filter(|t|t.alias.is_some()).count(),
             "recording_groups":(!self.passes.iter().any(|p|p.on_compute)).then(|| batch::groups(self)),
             "waits":self.passes.iter().map(|p|p.waits.len()).sum::<usize>(),
             "transitions":self.passes.iter().map(|p|p.barriers.len()).sum::<usize>()})

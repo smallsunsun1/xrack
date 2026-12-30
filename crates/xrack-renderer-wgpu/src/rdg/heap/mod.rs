@@ -3,9 +3,15 @@
 //! never escape a submission. Retained, imported and dedicated images keep
 //! their ordinary ownership and cannot share a heap here.
 use super::*;
+mod buffers;
 #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
 mod dx12;
+pub(super) mod formats;
 mod images;
+pub use buffers::PlacedBuffer;
+pub(super) use buffers::allocate as allocate_buffers;
+mod stream;
+pub(super) use stream::{Commands, Encoder, Ownership};
 mod layout;
 mod offsets;
 pub use images::ImageCommand;
@@ -17,6 +23,11 @@ mod tests;
 ))]
 mod vulkan;
 use layout::{Image, Placement, Requirement};
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "windows", target_os = "linux")
+))]
+pub(super) use vulkan::shared_texture;
 
 #[derive(Clone, Debug)]
 pub struct PlacedSlot {
@@ -59,6 +70,9 @@ pub struct HeapReport {
     pub total_bytes: u64,
     pub slots: Vec<PlacedSlot>,
     pub switches: Vec<HeapSwitch>,
+    pub buffers: Vec<PlacedBuffer>,
+    pub buffer_payload_bytes: u64,
+    pub buffer_heap_bytes: u64,
 }
 
 enum Markers {
@@ -159,9 +173,9 @@ impl crate::Renderer {
 /// survives a change of physical owner.
 pub struct HeapArena {
     arena: Arena,
-    device: wgpu::Device,
     report: HeapReport,
     markers: Markers,
+    device: wgpu::Device,
     cuts: BTreeSet<usize>,
 }
 
@@ -179,28 +193,13 @@ impl HeapArena {
         budget: Option<u64>,
         optimize: bool,
     ) -> Result<Self, String> {
-        let (plan, candidates) = if optimize {
-            let plan = graph.compile_packed(false, None)?;
-            let images = Image::gather(graph, &plan, device);
-            (plan, images)
+        let plan = if optimize {
+            graph.compile_packed(false, None)?
         } else {
-            (graph.compile(false)?, Vec::new())
+            graph.compile(false)?
         };
-        let result = if candidates.len() < 2 {
-            PlacementResult::ordinary(&plan, budget)?
-        } else {
-            match device.adapter_info().backend {
-                #[cfg(all(
-                    target_arch = "x86_64",
-                    any(target_os = "windows", target_os = "linux")
-                ))]
-                wgpu::Backend::Vulkan => vulkan::allocate(device, &plan, &candidates, budget)?,
-                #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
-                wgpu::Backend::Dx12 => dx12::allocate(device, &plan, &candidates, budget)?,
-                _ => PlacementResult::ordinary(&plan, budget)?,
-            }
-        };
-        let arena = Arena::allocate_images(device, graph, plan, &[], result.textures)?;
+        let result = place(device, graph, &plan, budget, optimize)?;
+        let arena = Arena::allocate_images(device, graph, plan, &[], result.textures, &[])?;
         Ok(Self {
             arena,
             report: result.report,
@@ -270,79 +269,115 @@ impl HeapArena {
             return Err("no live commands".into());
         }
         let boundary = inspect::frame::begin_submission();
-        let cuts = self.epochs();
-        let mut pieces = Vec::new();
-        let mut start = 0;
-        for end in cuts.into_iter().skip(1) {
-            let mut encoder = self
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("XRack heap epoch"),
-                });
-            self.arena
-                .record(&plan.passes[start..end], &mut encoder, &mut record)?;
-            #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
-            if matches!(self.markers, Markers::Dx12(_)) {
-                // Establish an exclusive, non-decaying state for the
-                // outgoing resource before the native split transition.
-                for switch in self
-                    .report
-                    .switches
-                    .iter()
-                    .filter(|s| s.split() && s.release + 1 == end)
-                {
-                    let id = plan
-                        .resources
-                        .iter()
-                        .flatten()
-                        .find(|r| r.slot == Some(switch.previous) && r.last == switch.last_use)
-                        .ok_or("missing released slot")?
-                        .id;
-                    let texture = self.arena.texture(id)?;
-                    let state = if texture.format().is_depth_stencil_format() {
-                        wgpu::TextureUses::DEPTH_STENCIL_WRITE
-                    } else {
-                        wgpu::TextureUses::COLOR_TARGET
-                    };
-                    encoder.transition_resources(
-                        std::iter::empty(),
-                        std::iter::once(wgpu::TextureTransition {
-                            texture,
-                            selector: None,
-                            state,
-                        }),
-                    );
-                }
-            }
-            pieces.push((start, encoder.finish()));
-            start = end;
-        }
-        let last = match &self.markers {
-            Markers::Plain => queue.submit(pieces.into_iter().map(|p| p.1)),
-            #[cfg(all(
-                target_arch = "x86_64",
-                any(target_os = "windows", target_os = "linux")
-            ))]
-            Markers::Vulkan(v) => v.submit(&self.device, queue, pieces)?,
-            #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
-            Markers::Dx12(d) => d.submit(queue, pieces)?,
-        };
-        event(|| {
-            serde_json::json!({
-                "type":"heap","backend":format!("{:?}",self.device.adapter_info().backend),
-                "before":self.report.unaliased_bytes,"after":self.report.heap_bytes,
-                "slots":self.report.slots.iter().map(|s|serde_json::json!({
-                    "slot":s.slot,"heap":s.heap,"samples":s.samples,"mips":s.mips,"layers":s.layers,"offset":s.offset,"alignment":s.alignment,"first":s.first,"last":s.last,"format":format!("{:?}",s.format),"bytes":s.bytes
-                })).collect::<Vec<_>>(),
-                "switches":self.report.switches.iter().map(|v|serde_json::json!({"from":v.previous,"to":v.next,"last_use":v.last_use,"release":v.release,"acquire":v.acquire,"split":v.split()})).collect::<Vec<_>>()
-            })
-        });
+        let timeline = Ownership::new(&self.device, plan, &self.report, self.markers)?;
+        let mut stream = Encoder::new(&self.device, timeline.as_ref());
+        stream.record(&self.arena, 0..plan.passes.len(), &mut record)?;
+        let last = stream.finish().submit(queue)?;
+        self.report.emit(&self.device);
         observe("native heap", plan);
         if let Some(boundary) = boundary {
             boundary.finish(&self.arena, plan);
         }
-        let markers = self.markers;
-        queue.on_submitted_work_done(move || drop(markers));
         Ok(last)
     }
+}
+
+impl HeapReport {
+    pub(super) fn emit(&self, device: &wgpu::Device) {
+        event(|| {
+            serde_json::json!({
+                "type":"heap","backend":format!("{:?}",device.adapter_info().backend),
+                "before":self.unaliased_bytes,"after":self.heap_bytes,"total":self.total_bytes,
+                "buffer_before":self.buffer_payload_bytes,"buffer_after":self.buffer_heap_bytes,
+                "buffers":self.buffers.iter().map(|b|serde_json::json!({"slot":b.slot,"backing":b.backing,"offset":b.offset,"bytes":b.bytes,"alignment":b.alignment,"first":b.first,"last":b.last})).collect::<Vec<_>>(),
+                "slots":self.slots.iter().map(|s|serde_json::json!({
+                    "slot":s.slot,"heap":s.heap,"samples":s.samples,"mips":s.mips,"layers":s.layers,"offset":s.offset,"alignment":s.alignment,"first":s.first,"last":s.last,"format":format!("{:?}",s.format),"bytes":s.bytes
+                })).collect::<Vec<_>>(),
+                "switches":self.switches.iter().map(|v|serde_json::json!({"from":v.previous,"to":v.next,"last_use":v.last_use,"release":v.release,"acquire":v.acquire,"split":v.split()})).collect::<Vec<_>>()
+            })
+        });
+    }
+}
+
+fn place(
+    device: &wgpu::Device,
+    graph: &FrameGraph,
+    plan: &Plan,
+    budget: Option<u64>,
+    optimize: bool,
+) -> Result<PlacementResult, String> {
+    let candidates = if optimize {
+        Image::gather(graph, plan, device)
+    } else {
+        Vec::new()
+    };
+    let result = if candidates.len() < 2 {
+        PlacementResult::ordinary(plan, budget)?
+    } else {
+        match device.adapter_info().backend {
+            #[cfg(all(
+                target_arch = "x86_64",
+                any(target_os = "windows", target_os = "linux")
+            ))]
+            wgpu::Backend::Vulkan => vulkan::allocate(device, plan, &candidates, budget)?,
+            #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
+            wgpu::Backend::Dx12 => dx12::allocate(device, plan, &candidates, budget)?,
+            _ => PlacementResult::ordinary(plan, budget)?,
+        }
+    };
+    Ok(result)
+}
+
+pub(super) fn managed(
+    device: &wgpu::Device,
+    graph: &FrameGraph,
+    plan: Plan,
+    copies: &[Resource],
+    budget: Option<u64>,
+) -> Result<(Arena, Option<std::sync::Arc<Ownership>>, HeapReport), String> {
+    if plan
+        .passes
+        .iter()
+        .any(|p| graph.tasks[p.index].program.is_none())
+    {
+        return Err("unregistered pass in a sealed graph".into());
+    }
+    let optimize = crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native;
+    let buffers = if optimize {
+        buffers::Buffers::solve(graph, &plan, &device.limits())?
+    } else {
+        Default::default()
+    };
+    let saved = buffers
+        .before
+        .checked_sub(buffers.after)
+        .ok_or("invalid packed buffer total")?;
+    let mut result = place(
+        device,
+        graph,
+        &plan,
+        budget.map(|n| n.saturating_add(saved)),
+        optimize,
+    )?;
+    let report = &mut result.report;
+    report.total_bytes = report
+        .total_bytes
+        .checked_sub(saved)
+        .ok_or("incorrect buffer allocation")?;
+    report.buffers = buffers.slots;
+    report.buffer_payload_bytes = buffers.before;
+    report.buffer_heap_bytes = buffers.after;
+    if budget.is_some_and(|cap| report.total_bytes > cap) {
+        return Err("transient budget exceeded".into());
+    }
+    let timeline = Ownership::new(device, &plan, &result.report, result.markers)?;
+    let arena = Arena::allocate_images(
+        device,
+        graph,
+        plan,
+        copies,
+        result.textures,
+        &result.report.buffers,
+    )?;
+    Ok((arena, timeline, result.report))
 }

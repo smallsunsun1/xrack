@@ -343,3 +343,57 @@ pub fn prefer_parallel(v0: u64, v1: u64, v2: u32) -> bool {
     let v10: bool = v6 & v9;
     v10
 }
+
+#[rustfmt::skip]
+#[inline]
+#[allow(clippy::too_many_arguments)]
+pub fn prefer_queue_plan(v0: u64, v1: u64, v2: u64, v3: u64, v4: u64, v5: u64, v6: u64, v7: u64, v8: u64, v9: u64, v10: u64) -> bool {
+    let v11: u64 = 0;
+    let v12: bool = v7 <= v10;
+    let v13: bool = v5 > v11;
+    let v14: bool = v12 & v13;
+    let v15: bool = v9 < v4;
+    let v16: bool = v8 < v3;
+    let v17: bool = v8 == v3;
+    let v18: bool = if v17 { v15 } else { v16 };
+    let v19: bool = v7 < v2;
+    let v20: bool = v7 == v2;
+    let v21: bool = if v20 { v18 } else { v19 };
+    let v22: bool = v6 < v1;
+    let v23: bool = v6 == v1;
+    let v24: bool = if v23 { v21 } else { v22 };
+    let v25: bool = v5 > v0;
+    let v26: bool = v5 == v0;
+    let v27: bool = if v26 { v24 } else { v25 };
+    let v28: bool = v14 & v27;
+    v28
+}
+
+#[rustfmt::skip]
+#[inline]
+pub fn queue_image_barrier(v0: bool, v1: bool, v2: u64) -> (bool, bool) {
+    let v3: u64 = 0;
+    let v4: bool = v0 | v1;
+    let v5: bool = v0 != v1;
+    let v6: bool = v2 > v3;
+    let v7: bool = v5 & v6;
+    (v4, v7)
+}
+
+#[rustfmt::skip]
+#[inline]
+pub fn queue_setup_width(v0: u64, v1: u64) -> u64 {
+    let v2: u64 = 1;
+    let v3: u64 = 8;
+    let v4: u64 = 192;
+    let v5: u64 = 1536;
+    let v6: u64 = 128;
+    let v7: u64 = v1.min(v6);
+    let v8: u64 = v0.min(v5);
+    let v9: u64 = v7.wrapping_mul(v8);
+    let v10: u64 = v9 / v4;
+    let v11: u64 = v10.min(v7);
+    let v12: u64 = v11.min(v3);
+    let v13: u64 = v12.max(v2);
+    v13
+}

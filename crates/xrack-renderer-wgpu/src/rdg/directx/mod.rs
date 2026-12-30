@@ -1,15 +1,21 @@
 //! Private storage producers on a second DX12 compute queue. A fence
 //! publishes each producer to its own earliest graph consumer. All copies
 //! and draws happen on the wgpu queue, after an explicit GPU wait.
+use super::{
+    Access,
+    compute::ComputeCode,
+    managed::native::{NativeGrid, View},
+};
 use std::{
     mem::ManuallyDrop,
-    sync::{Arc, Mutex, mpsc},
+    sync::{Arc, Mutex},
 };
 use wgpu::hal::api::Dx12;
 use windows::{
     Win32::Graphics::{Direct3D12::*, Dxgi::Common::*},
     core::Interface,
 };
+mod bind;
 mod clock;
 mod compiler;
 
@@ -21,17 +27,49 @@ pub(super) struct Lane {
     graphics: ID3D12CommandQueue,
     queue: ID3D12CommandQueue,
     device: ID3D12Device,
+    dispatch: Arc<std::sync::OnceLock<Result<ID3D12CommandSignature, String>>>,
+    cache: super::native_cache::Pipelines<str, (ID3D12RootSignature, ID3D12PipelineState)>,
+    samplers: super::native_cache::Samplers<bind::Samplers>,
     // Drop the native queues and device before releasing wgpu's backend library.
     // A lane can be the last surviving handle after RenderDevice is gone.
     owner: wgpu::Device,
 }
 impl Lane {
+    fn signature(&self) -> Result<&ID3D12CommandSignature, String> {
+        self.dispatch
+            .get_or_init(|| {
+                let arg = D3D12_INDIRECT_ARGUMENT_DESC {
+                    Type: D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH,
+                    ..Default::default()
+                };
+                let desc = D3D12_COMMAND_SIGNATURE_DESC {
+                    ByteStride: 12,
+                    NumArgumentDescs: 1,
+                    pArgumentDescs: &arg,
+                    NodeMask: 0,
+                };
+                let mut signature = None;
+                // SAFETY: DISPATCH alone has no root arguments. The device
+                // copies the description and remains owned by the lane.
+                unsafe {
+                    self.device.CreateCommandSignature(
+                        &desc,
+                        None::<&ID3D12RootSignature>,
+                        &mut signature,
+                    )
+                }
+                .map_err(error)?;
+                signature.ok_or_else(|| "missing indirect command signature".into())
+            })
+            .as_ref()
+            .map_err(Clone::clone)
+    }
     pub fn open(d: &wgpu::Device) -> Option<Self> {
         if d.adapter_info().backend != wgpu::Backend::Dx12 {
             return None;
         }
         // SAFETY: the device owns both queues. Native submissions below
-        // touch only buffers exclusively lent to this lane.
+        // touch only resources exclusively lent to this lane.
         let hal = unsafe { d.as_hal::<Dx12>() }?;
         let device = hal.raw_device().clone();
         let graphics = hal.raw_queue().clone();
@@ -45,6 +83,9 @@ impl Lane {
             graphics,
             queue,
             owner: d.clone(),
+            dispatch: Default::default(),
+            cache: Default::default(),
+            samplers: Default::default(),
         })
     }
 }
@@ -54,10 +95,21 @@ fn transition(
     resource: &ID3D12Resource,
     from: D3D12_RESOURCE_STATES,
     to: D3D12_RESOURCE_STATES,
+    flags: D3D12_RESOURCE_BARRIER_FLAGS,
 ) {
+    if from == to {
+        // A same-layout UAV write still orders the following write.
+        unsafe {
+            list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
+                Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
+                ..Default::default()
+            }]);
+        }
+        return;
+    }
     let mut b = D3D12_RESOURCE_BARRIER {
         Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
-        Flags: D3D12_RESOURCE_BARRIER_FLAG_NONE,
+        Flags: flags,
         Anonymous: D3D12_RESOURCE_BARRIER_0 {
             Transition: ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
                 pResource: ManuallyDrop::new(Some(resource.clone())),
@@ -67,7 +119,7 @@ fn transition(
             }),
         },
     };
-    // SAFETY: single private buffer. The union contains a temporary clone.
+    // SAFETY: single private resource. The union contains a temporary clone.
     unsafe {
         list.ResourceBarrier(std::slice::from_ref(&b));
         let t = &mut *b.Anonymous.Transition;
@@ -76,8 +128,8 @@ fn transition(
 }
 
 pub(super) struct Flight {
-    buffer: wgpu::Buffer,
-    _inputs: Arc<[wgpu::Buffer]>,
+    views: Vec<View>,
+    _grid: NativeGrid,
     commands: ID3D12CommandList,
     fence: ID3D12Fence,
     value: u64,
@@ -85,7 +137,7 @@ pub(super) struct Flight {
     _allocator: ID3D12CommandAllocator,
     _pipeline: ID3D12PipelineState,
     _root: ID3D12RootSignature,
-    _descriptors: [ID3D12DescriptorHeap; 2],
+    _descriptors: bind::Table,
     // The command list, fence and descriptor heaps also require a live backend.
     lane: Lane,
 }
@@ -105,84 +157,18 @@ impl Drop for Flight {
 impl Flight {
     fn prepare(
         lane: Lane,
-        buffer: wgpu::Buffer,
-        wgsl: &str,
-        grid: [u32; 3],
+        views: Vec<View>,
+        code: &ComputeCode,
+        grid: NativeGrid,
         timed: bool,
-        seeded: bool,
-        inputs: Arc<[wgpu::Buffer]>,
     ) -> Result<Self, String> {
-        let n = inputs.len() as u32;
-        let (root, pipeline) = compiler::build(&lane.device, wgsl, n)?;
+        let layout = compiler::Layout::inspect(&views)?;
+        let key = code.key.as_str();
+        let (root, pipeline) = lane.cache.acquire(key, views.len() as u32, || {
+            compiler::build(&lane.device, code, layout)
+        })?;
         let device = &lane.device;
-        // SAFETY: only a freshly allocated storage buffer can reach here.
-        // Descriptor heaps and all referenced objects survive until the
-        // fence wait and the consuming submission have both completed.
-        let raw = unsafe {
-            buffer
-                .as_hal::<Dx12>()
-                .ok_or("missing native UAV")?
-                .raw_resource()
-                .clone()
-        };
-        // SAFETY: all inputs are private. The queue orders the preceding
-        // writer or waits for the primary snapshot. Repeated descriptors
-        // still require just one transition per underlying buffer.
-        let reads = inputs
-            .iter()
-            .map(|b| {
-                let resource = unsafe {
-                    b.as_hal::<Dx12>()
-                        .ok_or("missing native SRV")?
-                        .raw_resource()
-                        .clone()
-                };
-                let view = D3D12_SHADER_RESOURCE_VIEW_DESC {
-                    Format: DXGI_FORMAT_R32_TYPELESS,
-                    ViewDimension: D3D12_SRV_DIMENSION_BUFFER,
-                    Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                    Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
-                        Buffer: D3D12_BUFFER_SRV {
-                            FirstElement: 0,
-                            NumElements: u32::try_from(b.size() / 4)
-                                .map_err(|_| "oversized SRV")?,
-                            StructureByteStride: 0,
-                            Flags: D3D12_BUFFER_SRV_FLAG_RAW,
-                        },
-                    },
-                };
-                Ok::<_, String>((resource, view))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let kind = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
-        let descriptors = |flags| {
-            unsafe {
-                device.CreateDescriptorHeap::<ID3D12DescriptorHeap>(&D3D12_DESCRIPTOR_HEAP_DESC {
-                    Type: kind,
-                    NumDescriptors: 1 + n,
-                    Flags: flags,
-                    NodeMask: 0,
-                })
-            }
-            .map_err(error)
-        };
-        let host = descriptors(D3D12_DESCRIPTOR_HEAP_FLAG_NONE)?;
-        let visible = descriptors(D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE)?;
-        let view = D3D12_UNORDERED_ACCESS_VIEW_DESC {
-            Format: DXGI_FORMAT_R32_TYPELESS,
-            ViewDimension: D3D12_UAV_DIMENSION_BUFFER,
-            Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
-                Buffer: D3D12_BUFFER_UAV {
-                    FirstElement: 0,
-                    NumElements: u32::try_from(buffer.size() / 4).map_err(|_| "oversized UAV")?,
-                    StructureByteStride: 0,
-                    CounterOffsetInBytes: 0,
-                    Flags: D3D12_BUFFER_UAV_FLAG_RAW,
-                },
-            },
-        };
-        let cpu = unsafe { host.GetCPUDescriptorHandleForHeapStart() };
-        let gpu = unsafe { visible.GetGPUDescriptorHandleForHeapStart() };
+        let table = bind::Table::create(&lane, &views, layout)?;
         let allocator: ID3D12CommandAllocator =
             unsafe { device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COMPUTE) }
                 .map_err(error)?;
@@ -200,72 +186,45 @@ impl Flight {
                 s.stamp(&list, i);
             }
         };
-        // SAFETY: full bounds are described by a RAW UAV. The fresh buffer
-        // has decayed to COMMON after the graphics initialization. Preserve
-        // the zero-fill semantics even for partial shader writes.
+        // SAFETY: all resources are private, have matching descriptors and
+        // return to their handoff states before the fence is signaled.
         unsafe {
-            device.CreateUnorderedAccessView(&raw, None::<&ID3D12Resource>, Some(&view), cpu);
-            let stride = device.GetDescriptorHandleIncrementSize(kind) as usize;
-            for (i, (src, desc)) in reads.iter().enumerate() {
-                let at = D3D12_CPU_DESCRIPTOR_HANDLE {
-                    ptr: cpu.ptr + (i + 1) * stride,
-                };
-                device.CreateShaderResourceView(src, Some(desc), at);
-            }
-            device.CopyDescriptorsSimple(
-                1 + n,
-                visible.GetCPUDescriptorHandleForHeapStart(),
-                cpu,
-                kind,
-            );
-            list.SetDescriptorHeaps(&[Some(visible.clone())]);
-            list.SetComputeRootSignature(&root);
-            list.SetComputeRootDescriptorTable(0, gpu);
             stamp(0);
-            transition(
-                &list,
-                &raw,
-                D3D12_RESOURCE_STATE_COMMON,
-                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-            );
-            for (i, (src, _)) in reads.iter().enumerate() {
-                if inputs[..i].contains(&inputs[i]) {
-                    continue;
-                }
-                transition(
-                    &list,
-                    src,
-                    D3D12_RESOURCE_STATE_COMMON,
-                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                );
-            }
-            if !seeded {
-                list.ClearUnorderedAccessViewUint(gpu, cpu, &raw, &[0; 4], &[]);
-                // A null UAV barrier orders all UAV writes on this private list.
-                list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
-                    Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,
-                    ..Default::default()
-                }]);
-            }
+            table.begin(&list, &root);
             stamp(1);
-            list.Dispatch(grid[0], grid[1], grid[2]);
-            for (i, (src, _)) in reads.iter().enumerate() {
-                if inputs[..i].contains(&inputs[i]) {
-                    continue;
+            match &grid {
+                NativeGrid::Direct(n) => list.Dispatch(n[0], n[1], n[2]),
+                NativeGrid::Indirect(args) => {
+                    let data = args
+                        .as_hal::<Dx12>()
+                        .ok_or("missing DX12 indirect arguments")?
+                        .raw_resource()
+                        .clone();
+                    transition(
+                        &list,
+                        &data,
+                        D3D12_RESOURCE_STATE_COMMON,
+                        D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
+                        D3D12_RESOURCE_BARRIER_FLAG_NONE,
+                    );
+                    list.ExecuteIndirect(
+                        lane.signature()?,
+                        1,
+                        &data,
+                        0,
+                        None::<&ID3D12Resource>,
+                        0,
+                    );
+                    transition(
+                        &list,
+                        &data,
+                        D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT,
+                        D3D12_RESOURCE_STATE_COMMON,
+                        D3D12_RESOURCE_BARRIER_FLAG_NONE,
+                    );
                 }
-                transition(
-                    &list,
-                    src,
-                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
-                    D3D12_RESOURCE_STATE_COMMON,
-                );
             }
-            transition(
-                &list,
-                &raw,
-                D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
-                D3D12_RESOURCE_STATE_COMMON,
-            );
+            table.end(&list);
             stamp(2);
             list.Close().map_err(error)?;
         }
@@ -273,8 +232,8 @@ impl Flight {
         let fence = unsafe { device.CreateFence(0, D3D12_FENCE_FLAG_NONE) }.map_err(error)?;
         Ok(Self {
             lane,
-            buffer,
-            _inputs: inputs,
+            views,
+            _grid: grid,
             commands,
             fence,
             value: 0,
@@ -282,7 +241,7 @@ impl Flight {
             _allocator: allocator,
             _pipeline: pipeline,
             _root: root,
-            _descriptors: [host, visible],
+            _descriptors: table,
         })
     }
 
@@ -305,12 +264,18 @@ impl Flight {
         d: &wgpu::Device,
         q: &wgpu::Queue,
         buffer: wgpu::Buffer,
-        wgsl: &str,
+        code: &ComputeCode,
         grid: [u32; 3],
     ) -> Result<Self, String> {
-        let mut job = Self::prepare(lane, buffer, wgsl, grid, false, false, Arc::from([]))?;
+        let mut job = Self::prepare(
+            lane,
+            vec![View::Buffer(buffer, Access::StorageWrite)],
+            code,
+            NativeGrid::Direct(grid),
+            false,
+        )?;
         let mut init = d.create_command_encoder(&Default::default());
-        init.clear_buffer(&job.buffer, 0, None);
+        init.clear_buffer(job.output()?, 0, None);
         q.submit([init.finish()]);
         // SAFETY: signal after the wgpu submission, then make the compute
         // queue wait for initialization without blocking the host.
@@ -330,18 +295,12 @@ impl Flight {
         hal.add_wait_fence(self.fence.clone(), self.value);
         Ok(())
     }
+    pub(super) fn output(&self) -> Result<&wgpu::Buffer, String> {
+        View::output_buffer(&self.views)
+    }
     pub fn join(self, q: &wgpu::Queue) -> Result<wgpu::Buffer, String> {
-        let output = self.lane.owner.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("DX12 joined output"),
-            size: self.buffer.size(),
-            mapped_at_creation: false,
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_SRC
-                | wgpu::BufferUsages::COPY_DST,
-        });
-        let mut enc = self.lane.owner.create_command_encoder(&Default::default());
-        enc.copy_buffer_to_buffer(&self.buffer, 0, &output, 0, self.buffer.size());
-        let cmd = enc.finish();
+        let output = self.output()?.clone();
+        let cmd = super::compute::publish(&self.lane.owner, &output);
         self.wait(q)?;
         q.submit([cmd]);
         q.on_submitted_work_done(move || drop(self));
@@ -350,7 +309,6 @@ impl Flight {
 }
 
 pub(super) struct Slot {
-    buffer: wgpu::Buffer,
     idle: Arc<Mutex<Option<Flight>>>,
     pub timed: bool,
 }
@@ -358,31 +316,16 @@ impl Slot {
     pub fn new(
         lane: Lane,
         d: &wgpu::Device,
-        q: &wgpu::Queue,
-        buffer: wgpu::Buffer,
-        source: &str,
-        grid: [u32; 3],
+        views: Vec<View>,
+        code: &ComputeCode,
+        grid: NativeGrid,
         timed: bool,
-        seeded: bool,
-        inputs: Arc<[wgpu::Buffer]>,
     ) -> Result<Self, String> {
-        let job = Flight::prepare(lane, buffer.clone(), source, grid, timed, seeded, inputs)?;
+        let timed = timed && d.features().contains(wgpu::Features::TIMESTAMP_QUERY);
+        let job = Flight::prepare(lane, views, code, grid, timed)?;
         let timed = job.stamps.is_some();
-        let idle = Arc::new(Mutex::new(None));
-        let output = idle.clone();
-        let mut init = d.create_command_encoder(&Default::default());
-        init.clear_buffer(&buffer, 0, None);
-        q.submit([init.finish()]);
-        q.on_submitted_work_done(move || {
-            if let Ok(mut slot) = output.lock() {
-                *slot = Some(job);
-            }
-        });
-        Ok(Self {
-            buffer,
-            idle,
-            timed,
-        })
+        let idle = Arc::new(Mutex::new(Some(job)));
+        Ok(Self { idle, timed })
     }
     pub fn available(&self) -> bool {
         self.idle.lock().is_ok_and(|slot| {
@@ -390,30 +333,13 @@ impl Slot {
                 .is_some_and(|job| unsafe { job.fence.GetCompletedValue() } >= job.value)
         })
     }
-    pub fn read_group(&self, d: &wgpu::Device, layout: &wgpu::BindGroupLayout) -> wgpu::BindGroup {
-        d.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("DX12 private read"),
-            layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: self.buffer.as_entire_binding(),
-            }],
-        })
-    }
-    pub fn copy(&self, enc: &mut wgpu::CommandEncoder, out: &wgpu::Buffer) -> Result<(), String> {
-        if !self.available() {
-            return Err("DX12 producer busy".into());
-        }
-        enc.copy_buffer_to_buffer(&self.buffer, 0, out, 0, self.buffer.size());
-        Ok(())
-    }
     pub fn submit(
         slots: &mut [Self],
         q: &wgpu::Queue,
-        prelude: Vec<wgpu::CommandBuffer>,
-        first: wgpu::CommandBuffer,
+        prelude: Vec<super::heap::Commands>,
+        first: super::heap::Commands,
         joins: Vec<super::overlap::Join>,
-        stamp: Option<mpsc::SyncSender<Option<[u64; 3]>>>,
+        stamp: Option<super::overlap::Reporter>,
         graphics_first: bool,
     ) -> Result<wgpu::SubmissionIndex, String> {
         let mut batches = super::overlap::NativeBatch::claim(&joins, |i| slots[i].idle.clone())?;
@@ -424,7 +350,7 @@ impl Slot {
                 .ok_or("no compute batch")?
                 .leader;
             let next = leader.value.checked_add(1).ok_or("DX12 fence exhausted")?;
-            q.submit(prelude);
+            super::heap::Commands::submit_many(q, prelude)?;
             // SAFETY: the single compute queue waits once for ALL primary
             // snapshots. Later lists share that queue's ordered prefix.
             unsafe {
@@ -439,7 +365,7 @@ impl Slot {
         }
         let mut prefix = Some(first);
         if graphics_first {
-            q.submit(prefix.take());
+            super::heap::Commands::submit_many(q, prefix.take())?;
         }
         for batch in batches.iter_mut().flatten() {
             // The lists end with explicit transitions back to COMMON.
@@ -450,23 +376,22 @@ impl Slot {
                 .collect::<Vec<_>>();
             batch.leader.start_batch(&commands)?;
         }
-        let mut end = prefix.map(|v| q.submit([v]));
+        let mut end = prefix.map(|cmd| cmd.submit(q)).transpose()?;
         for (join, group) in joins.into_iter().zip(&batches) {
             for batch in group {
                 batch.leader.wait(q)?;
             }
-            end = Some(q.submit(join.buffers));
+            end = Some(super::heap::Commands::submit_many(q, join.buffers)?);
         }
         q.on_submitted_work_done(move || {
             if let Some(tx) = stamp {
-                let result = batches.iter().flatten().flat_map(|b| b.flights()).try_fold(
-                    [u64::MAX, u64::MAX, 0],
-                    |[a, b, c], job| {
-                        let [x, y, z] = job.stamps.as_ref()?.times(&job.lane)?;
-                        Some([a.min(x), b.min(y), c.max(z)])
-                    },
+                tx.finish(
+                    batches
+                        .iter()
+                        .flatten()
+                        .flat_map(|b| b.flights())
+                        .map(|job| job.stamps.as_ref()?.times(&job.lane)),
                 );
-                let _ = tx.try_send(result);
             }
             for batch in batches.into_iter().flatten() {
                 batch.release();

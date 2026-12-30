@@ -83,6 +83,152 @@ pub struct CanvasPacket {
     pub(super) timing: timing::Snapshot,
 }
 
+/// A borrowed canvas command stream, before encoders or workers take it.
+#[derive(Clone, Copy, Debug)]
+pub struct CanvasAttachments<'a> {
+    screen: &'a wgpu::Texture,
+    commands: &'a [Command],
+    images: &'a ImageStore<Image>,
+    uploads: &'a [PendingCopy],
+}
+impl CanvasPacket {
+    /// Read the image dependencies of this worker packet.
+    pub fn attachments(&self) -> CanvasAttachments<'_> {
+        CanvasAttachments {
+            screen: self.output.view.texture(),
+            commands: &self.commands,
+            images: &self.images,
+            uploads: &self.uploads,
+        }
+    }
+}
+impl crate::Canvas<WGPURenderer> {
+    /// Read queued draws against their actual output before a synchronous flush.
+    pub fn pending_attachments<'a>(&'a self, screen: &'a wgpu::Texture) -> CanvasAttachments<'a> {
+        CanvasAttachments {
+            screen,
+            commands: &self.commands,
+            images: &self.images,
+            uploads: &self.renderer.pending_copies,
+        }
+    }
+}
+impl<'a> CanvasAttachments<'a> {
+    /// Visit logical attachment groups on the immutable command stream.
+    /// The backend can combine independent draws, expand a blur or insert
+    /// stencil work. Each upload is reported in order so the frame graph
+    /// can deduplicate it using the same physical IDs as the draws.
+    /// The return value counts references without an ordinary texture.
+    pub fn visit_attachments(
+        self,
+        mut visit: impl FnMut(&'a wgpu::Texture, wgpu::TextureUses, &[&'a wgpu::Texture]),
+    ) -> usize {
+        use crate::renderer::{CommandType as C, RenderTarget};
+        use wgpu::TextureUses as U;
+        let internal = |id| match &self.images.get(id)?.texture {
+            super::Texture::Internal(t) => Some(t),
+            super::Texture::External(_) => None,
+        };
+        let screen = self.screen;
+        let mut missing = 0;
+        let mut target = Some(screen);
+        let mut samples = Vec::new();
+        let mut ids = std::collections::HashSet::new();
+        let mut draws = false;
+        for copy in self.uploads {
+            visit(&copy.texture, U::COPY_DST, &[]);
+        }
+        for c in self.commands {
+            if matches!(
+                c.cmd_type,
+                C::SetRenderTarget(_) | C::RenderFilteredImage { .. } | C::StartBlur { .. }
+            ) {
+                if draws && let Some(t) = target {
+                    visit(t, U::COLOR_TARGET, &samples);
+                }
+                samples.clear();
+                ids.clear();
+                draws = false;
+            }
+            if let C::SetRenderTarget(t) = c.cmd_type {
+                target = match t {
+                    RenderTarget::Screen => Some(screen),
+                    RenderTarget::Image(id) => internal(id),
+                };
+                missing += usize::from(target.is_none());
+                continue;
+            }
+            let (first, second) = match &c.cmd_type {
+                C::Triangles { params } | C::ConvexFill { params } | C::Stroke { params } => {
+                    (params.clip_mask, None)
+                }
+                C::ConcaveFill {
+                    stencil_params,
+                    fill_params,
+                } => (stencil_params.clip_mask, fill_params.clip_mask),
+                C::StencilStroke { params1, params2 } => (params1.clip_mask, params2.clip_mask),
+                C::FinishBlur {
+                    stencil_params,
+                    fill_params,
+                    ..
+                } => (
+                    stencil_params.as_ref().and_then(|p| p.clip_mask),
+                    fill_params.clip_mask,
+                ),
+                _ => (None, None),
+            };
+            for id in [
+                c.image,
+                c.glyph_texture.image_id(),
+                first.map(|m| m.image),
+                second.map(|m| m.image),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if ids.insert(id) {
+                    if let Some(image) = internal(id) {
+                        samples.push(image)
+                    } else {
+                        missing += 1;
+                    }
+                }
+            }
+            match c.cmd_type {
+                C::RenderFilteredImage { target_image, .. } => {
+                    if let Some(scratch) = c.filter_scratch.and_then(internal) {
+                        visit(scratch, U::COLOR_TARGET, &samples);
+                        samples.clear();
+                        samples.push(scratch);
+                    }
+                    if let Some(t) = internal(target_image) {
+                        visit(t, U::COLOR_TARGET, &samples)
+                    } else {
+                        missing += 1;
+                    }
+                }
+                C::StartBlur { target_image, .. } => {
+                    if let (Some(t), Some(source)) = (internal(target_image), target) {
+                        visit(t, U::COLOR_TARGET, &[source])
+                    } else {
+                        missing += 1;
+                    }
+                }
+                _ => {
+                    draws = true;
+                    continue;
+                }
+            }
+            samples.clear();
+            ids.clear();
+        }
+        if draws && let Some(t) = target {
+            visit(t, U::COLOR_TARGET, &samples)
+        }
+        missing
+    }
+}
+
 /// Work performed by this encoder thread since the preceding presentation.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CanvasWork {

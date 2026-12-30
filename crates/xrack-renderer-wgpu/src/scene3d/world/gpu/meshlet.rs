@@ -170,6 +170,7 @@ struct Level {
     group: Option<wgpu::BindGroup>,
 }
 struct Pyramid {
+    interval_bytes: u64,
     size: [u32; 2],
     reverse: bool,
     data: Buffer,
@@ -230,6 +231,7 @@ impl Pyramid {
             bind(d, &pipeline.get_bind_group_layout(0), &resources)
         });
         Ok(Self {
+            interval_bytes: bytes,
             cut,
             select,
             size,
@@ -734,6 +736,22 @@ impl Meshlets {
             inputs,
             pyramid: None,
             view: None,
+        })
+    }
+    /// The lease can be larger than the current view. Only the written
+    /// prefix is valid for culling. Reverse depth changes its interpretation.
+    pub(super) fn depth_layout(&self) -> Option<(crate::rdg::Kind, u64, u64, bool)> {
+        self.pyramid.as_ref().map(|p| {
+            (
+                crate::rdg::Kind::Attachment {
+                    size: p.size,
+                    format: DEPTH,
+                    samples: 1,
+                },
+                p.data.size(),
+                p.interval_bytes,
+                p.reverse,
+            )
         })
     }
     pub fn resize(

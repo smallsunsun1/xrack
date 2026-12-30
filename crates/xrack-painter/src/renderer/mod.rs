@@ -14,7 +14,7 @@ pub mod programs;
 pub mod timing;
 mod wgpu;
 #[cfg(not(target_family = "wasm"))]
-pub use wgpu::{CanvasPacket, CanvasWork, RenderBackend};
+pub use wgpu::{CanvasAttachments, CanvasPacket, CanvasWork, RenderBackend};
 pub use wgpu::{
     FillMarker, FrozenMesh, FrozenQuads, IndexedMesh, IndexedShader, StreamUploads,
     SubmissionSlicing, SubtreeStats, WGPURenderOutput, WGPURenderer,

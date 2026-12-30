@@ -236,6 +236,32 @@ pub(super) fn joined_draws(
     defer
 }
 
+/// A native queue transfer, physical alias or opaque callback is a hard
+/// boundary. The same attachment checks apply to every MRT configuration.
+pub(super) fn joined_programs(arena: &Arena, cuts: &BTreeSet<usize>) -> BTreeSet<usize> {
+    let plan = arena.plan();
+    let mut defer = BTreeSet::new();
+    let mut previous: Option<Step> = None;
+    for (pos, p) in plan.passes.iter().enumerate() {
+        if !p.waits.is_empty() || cuts.contains(&pos) {
+            previous = None
+        }
+        let current =
+            if matches!(arena.tasks[p.index].program, Some(Program::Shader(_))) && !p.on_compute {
+                Step::build(plan, p, previous.as_ref()).ok()
+            } else {
+                None
+            };
+        if let Some(prior) = &previous
+            && current.as_ref().is_some_and(|s| s.may_continue)
+        {
+            defer.insert(prior.index);
+        }
+        previous = current;
+    }
+    defer
+}
+
 /// Count potential command groups using the encoder's attachment, resolve
 /// and alias rules. A host callback with no typed targets is a hard break.
 pub(super) fn groups(plan: &Plan) -> usize {

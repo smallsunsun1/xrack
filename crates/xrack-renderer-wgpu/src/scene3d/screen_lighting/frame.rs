@@ -31,6 +31,8 @@ struct Draw {
 pub(super) struct Layout {
     key: Key,
     forward: Option<Resource>,
+    #[cfg(not(target_family = "wasm"))]
+    prefix: crate::rdg::FrozenScene,
     request: Option<Display>,
     highlights: Option<super::super::bloom::HighlightPlans>,
     plan: Plan,
@@ -246,6 +248,8 @@ impl Layout {
         if draws.last().is_none_or(|v| v.entry != key.composite) {
             return Err("missing composite".into());
         }
+        #[cfg(not(target_family = "wasm"))]
+        let bloom = targets.as_ref().and_then(|v| v.bloom_output());
         let display = targets
             .map(|targets| targets.place(&plan, lighting_slots))
             .transpose()?;
@@ -262,6 +266,8 @@ impl Layout {
         Ok(Self {
             key,
             forward: forward.map(|ids| ids[0]),
+            #[cfg(not(target_family = "wasm"))]
+            prefix: crate::rdg::FrozenScene::new(b.graph, output, start + b.passes.len(), bloom),
             display,
             request,
             lighting_slots,
@@ -285,6 +291,8 @@ pub(super) struct Frames {
 /// The renderer owns the opaque radiance view. External attachments and
 /// the lit output are never borrowed.
 pub(in crate::scene3d) struct Released<'a> {
+    #[cfg(not(target_family = "wasm"))]
+    pub prefix: &'a crate::rdg::FrozenScene,
     pub highlights: Option<&'a super::super::bloom::HighlightPlans>,
     pub view: wgpu::TextureView,
     pub radiance: Option<&'a wgpu::TextureView>,
@@ -303,6 +311,8 @@ impl ScreenLighting {
         let (i, view) = self.frames.finished.take()?;
         let layout = &self.frames.plans[i];
         Some(Released {
+            #[cfg(not(target_family = "wasm"))]
+            prefix: &layout.prefix,
             highlights: layout.highlights.as_ref(),
             radiance: self.radiance.as_ref().map(|a| &a.view),
             display: layout.display.as_ref(),

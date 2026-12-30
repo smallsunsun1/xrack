@@ -271,6 +271,10 @@ impl<'a> Passes<'_, 'a> {
         };
 
         let joint = screen_lighting.plan_forward(
+            extensions
+                .as_ref()
+                .filter(|e| e.managed_world())
+                .map_or(&[], |e| e.world_regions.as_slice()),
             forward,
             joint,
             ao_frame.as_ref(),

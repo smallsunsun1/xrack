@@ -1397,22 +1397,34 @@ impl Renderer {
             }
         };
         let view = output.attachment();
-        let defer = self.detach_composition()
-            && _gpu_scope.is_none()
-            && recording.is_none()
+        let detachable = self.detach_composition();
+        let track = (detachable
+            || cfg!(not(target_family = "wasm"))
+                && (crate::rdg::adaptive() || crate::rdg::capturing())
+                && !self.using_capture_canvas())
             && internal_passes
             && !export
             && !feedback
-            && output.revision == 0
             && size.scissor.is_none()
             && panels.is_empty()
             && self
                 .scene_extensions
-                .cacheable(node.strings("render-extensions"))
+                .deferred_display(node.strings("render-extensions"))
             && !node.boolean("collision-debug", false)
             && !node.properties.contains_key("__xr-physics-debug-lines");
-        if defer {
-            self.scene3d.arm_window_display(view);
+        let defer = detachable
+            && track
+            && _gpu_scope.is_none()
+            && recording.is_none()
+            && output.revision == 0;
+        crate::rdg::event(|| {
+            serde_json::json!({
+                "type":"display_handoff","deferred":defer,"tracked":track,
+                "timing":_gpu_scope.is_some()||recording.is_some(),"revision":output.revision
+            })
+        });
+        if track {
+            self.scene3d.arm_window_display(view, defer);
         }
         let encoder = native_encoder(&mut self.custom_encoder, &self.device);
         let (frame, extension_redraw) = self.scene3d.draw(
@@ -1435,8 +1447,8 @@ impl Renderer {
                 &panels,
             ),
         );
-        if defer && let Some(draw) = self.scene3d.take_window_display() {
-            self.custom_encoder.defer_display(draw);
+        if track && let Some(draw) = self.scene3d.take_window_display() {
+            self.custom_encoder.window_display(draw);
         }
         if extension_redraw {
             self.scene3d

@@ -1505,7 +1505,13 @@ fn prepared_geometry_reuse_keeps_disjoint_damage_out_of_idle_viewports() -> Test
                 xrack_layout::FileDragInput::Moved {
                     sequence: 1,
                     point: Point { x: 36.0, y: 20.0 },
-                    paths: vec!["/workspace/mock.txt".to_owned()].into(),
+                    paths: vec![
+                        std::env::current_dir()?
+                            .join("mock.txt")
+                            .to_string_lossy()
+                            .into_owned(),
+                    ]
+                    .into(),
                 },
             );
             assert!(input.is_drop_target(drop_node, &drop_path));
@@ -1621,29 +1627,66 @@ fn prepared_geometry_reuse_keeps_disjoint_damage_out_of_idle_viewports() -> Test
 
 #[test]
 fn fractional_canvas_replays_its_blends_together_during_window_damage() -> TestResult {
-    let mut aot = CanvasFractionalDamageDemo::new();
+    let compiled = xrack_compiler::compile(
+        include_str!("window_damage.xr"),
+        "tests/rendering/damage/window_damage.xr",
+    )?;
     let gpu = pollster::block_on(RenderDevice::request(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
     ))?;
-    let mut harness = Harness {
-        incremental: Renderer::with_device(gpu.clone())?,
-        reference: Renderer::with_device(gpu)?,
-        scale: 1.0,
-        width: 320,
-        height: 200,
-        format: wgpu::TextureFormat::Bgra8Unorm,
-        sample: Default::default(),
-    };
-    harness.incremental.set_window_damage_forced(true);
     let input = Interaction::default();
     let point = (320 * 13 + 14) * 4;
-    let (_, before) = harness.compare(&aot.render(), &input, true)?;
-    aot.set_ink(xrack_runtime::Color(0x00ff0080));
-    let (work, after) = harness.compare(&aot.render(), &input, true)?;
-    assert_small(work, [320, 200]);
-    assert_eq!(&before[point..point + 4], &[239, 159, 175, 255]);
-    assert_eq!(&after[point..point + 4], &[239, 175, 159, 255]);
+    let ink = xrack_runtime::Color(0x00ff0080);
+    let mut reference = None;
+    for format in [
+        wgpu::TextureFormat::Bgra8Unorm,
+        wgpu::TextureFormat::Rgba8Unorm,
+    ] {
+        let dynamic =
+            xrack_interpreter::load_mlir(&compiled.mlir)?.create("CanvasFractionalDamageDemo")?;
+        let mut aot = CanvasFractionalDamageDemo::new();
+        for interpreted in [false, true] {
+            let mut harness = Harness {
+                incremental: Renderer::with_device(gpu.clone())?,
+                reference: Renderer::with_device(gpu.clone())?,
+                scale: 1.0,
+                width: 320,
+                height: 200,
+                format,
+                sample: Default::default(),
+            };
+            harness.incremental.set_window_damage_forced(true);
+            let mut draw = |changed: bool| -> TestResult<Rc<Node>> {
+                if interpreted {
+                    if changed {
+                        dynamic.set("ink", ink.into())?;
+                    }
+                    Ok(dynamic.render_shared())
+                } else {
+                    if changed {
+                        aot.set_ink(ink);
+                    }
+                    Ok(aot.render_shared())
+                }
+            };
+            let (_, before) = harness.compare(draw(false)?.as_ref(), &input, true)?;
+            let (work, after) = harness.compare(draw(true)?.as_ref(), &input, true)?;
+            assert_small(work, [320, 200]);
+            // The viewport covers 3/8 of the pixel. Ink covers 1/8 with
+            // alpha 128/255, leaving 255 - 128/8 = 239 in the red channel.
+            assert_eq!(&before[point..point + 4], &[239, 159, 175, 255]);
+            assert_eq!(&after[point..point + 4], &[239, 175, 159, 255]);
+            if let Some((first, second)) = &reference {
+                assert!(
+                    &before == first && &after == second,
+                    "fractional Canvas output differs"
+                );
+            } else {
+                reference = Some((before, after));
+            }
+        }
+    }
     Ok(())
 }
 

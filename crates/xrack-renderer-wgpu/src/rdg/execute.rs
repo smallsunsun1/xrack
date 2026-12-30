@@ -3,21 +3,23 @@
 use super::*;
 use wgpu::{BufferUsages as B, BufferUses as BS, TextureUsages as T, TextureUses as TS};
 #[derive(Clone, Debug, PartialEq)]
-enum Physical {
+pub(super) enum Physical {
     Buffer(wgpu::Buffer),
     Texture(wgpu::Texture),
 }
 
 pub struct Arena {
     plan: Plan,
-    tasks: Vec<Task>,
+    pub(super) tasks: Vec<Task>,
     desc: Vec<Declaration>,
     handles: Vec<Option<Physical>>,
-    device: wgpu::Device,
+    offsets: Vec<u64>,
+    pub(super) device: wgpu::Device,
     #[cfg(not(target_family = "wasm"))]
     costs: workers::Costs,
 }
 
+#[derive(Clone, Copy)]
 pub struct Bindings<'a> {
     arena: &'a Arena,
     task: &'a Task,
@@ -25,8 +27,11 @@ pub struct Bindings<'a> {
 impl<'a> Bindings<'a> {
     /// The actual registered compute program for this scheduled pass.
     /// A fused pass keeps its tail's ID but has a different shader.
-    pub fn kernel(&self) -> Option<(&'a str, [u32; 3])> {
+    pub fn kernel(&self) -> Option<(&'a str, Grid)> {
         self.task.kernel()
+    }
+    pub(super) fn offset(&self, id: Resource) -> u64 {
+        self.arena.offset(id)
     }
     pub fn buffer(&self, id: Resource) -> Result<&'a wgpu::Buffer, String> {
         self.check(id)?;
@@ -70,13 +75,13 @@ impl<'a> Bindings<'a> {
                 .is_multiple_of(u64::from(limits.min_storage_buffer_offset_alignment).max(1))
             || !size.is_multiple_of(4)
             || size == 0
-            || size > u64::from(limits.max_storage_buffer_binding_size)
+            || size > limits.max_storage_buffer_binding_size
         {
             return Err(format!("invalid storage interval for {}", desc.name));
         }
         Ok(wgpu::BufferBinding {
             buffer: self.arena.buffer(id)?,
-            offset: range.start,
+            offset: self.offset(id) + range.start,
             size: wgpu::BufferSize::new(size),
         })
     }
@@ -92,7 +97,7 @@ impl<'a> Bindings<'a> {
         }
     }
 }
-fn buffer_use(a: Access) -> (B, BS) {
+pub(super) fn buffer_use(a: Access) -> (B, BS) {
     match a {
         Access::Uniform => (B::UNIFORM, BS::UNIFORM),
         Access::Vertex => (B::VERTEX, BS::VERTEX),
@@ -120,7 +125,9 @@ pub(super) fn texture_use(a: Access) -> (T, TS) {
 impl Plan {
     pub(super) fn check_frame_input(&self, id: Resource) -> Result<(), String> {
         if self.lifetime(id).is_none_or(|r| {
-            !r.imported || !matches!(r.kind, Kind::Image { .. } | Kind::Attachment { .. })
+            !r.imported
+                || r.exported
+                || !matches!(r.kind, Kind::Image { .. } | Kind::Attachment { .. })
         }) || self
             .passes
             .iter()
@@ -163,7 +170,7 @@ impl Arena {
         plan: Plan,
         copy: &[Resource],
     ) -> Result<Self, String> {
-        Self::allocate_images(device, graph, plan, copy, BTreeMap::new())
+        Self::allocate_images(device, graph, plan, copy, BTreeMap::new(), &[])
     }
 
     pub(super) fn allocate_images(
@@ -172,6 +179,7 @@ impl Arena {
         plan: Plan,
         copy: &[Resource],
         mut placed: BTreeMap<usize, wgpu::Texture>,
+        slices: &[PlacedBuffer],
     ) -> Result<Self, String> {
         let mut usage = vec![(B::empty(), T::empty()); plan.slots.len()];
         for &id in copy {
@@ -179,7 +187,11 @@ impl Arena {
                 .lifetime(id)
                 .and_then(|v| v.slot)
                 .ok_or("producer needs a transient slot")?;
-            usage[slot].0 |= B::COPY_DST | B::COPY_SRC;
+            if matches!(plan.slots[slot], Kind::Buffer { .. }) {
+                usage[slot].0 |= B::COPY_DST | B::COPY_SRC;
+            } else {
+                usage[slot].1 |= T::COPY_DST | T::COPY_SRC;
+            }
         }
         for p in &plan.passes {
             for u in &graph.tasks[p.index].uses {
@@ -189,9 +201,25 @@ impl Arena {
                 }
             }
         }
+        let mut packed = heap::allocate_buffers(device, slices, &usage)?;
+        let mut offsets = if slices.is_empty() {
+            Vec::new()
+        } else {
+            vec![0; plan.slots.len()]
+        };
         let mut physical = Vec::new();
         for (&kind, (buf, tex)) in plan.slots.iter().zip(usage) {
             let limits = device.limits();
+            if let Some((buffer, offset)) = packed.remove(&physical.len()) {
+                if !matches!(kind,Kind::Buffer{bytes} if bytes<=buffer.size().saturating_sub(offset))
+                    || !buffer.usage().contains(buf)
+                {
+                    return Err("invalid placed buffer slot".into());
+                }
+                offsets[physical.len()] = offset;
+                physical.push(Physical::Buffer(buffer));
+                continue;
+            }
             if let Some(texture) = placed.remove(&physical.len()) {
                 if !texture.usage().contains(tex) {
                     return Err("missing native image usage".into());
@@ -283,6 +311,7 @@ impl Arena {
             costs: workers::Costs::new(plan.passes.len()),
             plan,
             handles,
+            offsets,
             desc: graph.resources.clone(),
             tasks: graph.tasks.clone(),
             device: device.clone(),
@@ -318,7 +347,8 @@ impl Arena {
             .filter(|d| d.imported && d.id == id)
             .ok_or("resource is not imported")?;
         let uses = self
-            .tasks
+            .plan
+            .passes
             .iter()
             .flat_map(|p| &p.uses)
             .filter(|u| u.resource == id);
@@ -395,6 +425,32 @@ impl Arena {
         {
             self.handles[id.0] = None;
         }
+    }
+    pub(super) fn offset(&self, id: Resource) -> u64 {
+        if self.offsets.is_empty() {
+            return 0;
+        }
+        self.plan
+            .lifetime(id)
+            .and_then(|r| r.slot)
+            .map_or(0, |i| self.offsets[i])
+    }
+    pub(super) fn byte_count(&self, id: Resource) -> Result<u64, String> {
+        self.plan
+            .lifetime(id)
+            .map(|r| r.bytes)
+            .ok_or_else(|| "missing buffer lifetime".into())
+    }
+    pub(super) fn subrange(&self, u: &Use) -> Range<u64> {
+        let offset = self.offset(u.resource);
+        offset + u.range.start..offset + u.range.end.min(self.desc[u.resource.0].kind.bytes())
+    }
+    pub(super) fn shader_binding(&self, id: Resource) -> Result<wgpu::BindingResource<'_>, String> {
+        Ok(wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+            buffer: self.buffer(id)?,
+            offset: self.offset(id),
+            size: wgpu::BufferSize::new(self.byte_count(id)?),
+        }))
     }
     pub(super) fn buffer(&self, id: Resource) -> Result<&wgpu::Buffer, String> {
         match self.handles.get(id.0) {
@@ -527,7 +583,9 @@ impl Arena {
         let schedule = self.costs.schedule(workers);
         let ranges = &schedule.ranges;
         let start = std::time::Instant::now();
+        let trace = workers::Timeline::new(start, ranges.len());
         let buffers = workers::prepare_parallel(ranges.len(), |index| {
+            let _span = trace.as_ref().map(|t| t.begin(index));
             let range = ranges[index].clone();
             let mut encoder = self.device.create_command_encoder(&Default::default());
             for position in range {
@@ -551,10 +609,14 @@ impl Arena {
         })?;
         let elapsed_ns = start.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
         self.costs.finish(&schedule, elapsed_ns);
-        event(|| {
-            serde_json::json!({"type":"recording","workers":workers,"elapsed_ns":elapsed_ns,
-            "ranges":ranges.iter().map(|r|[r.start,r.end]).collect::<Vec<_>>() })
-        });
+        if let Some(trace) = trace {
+            trace.report(
+                "recording",
+                "command encoders",
+                |i| [ranges[i].start, ranges[i].end],
+                &[],
+            );
+        }
         Ok(buffers)
     }
 }

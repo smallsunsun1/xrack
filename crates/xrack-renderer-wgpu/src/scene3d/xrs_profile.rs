@@ -5,6 +5,7 @@ use std::{
     io::{self, Read},
     path::PathBuf,
     sync::{OnceLock, mpsc},
+    time::{Duration, Instant},
 };
 
 // Match the renderer's bounded resident workload set. Keep the three
@@ -94,11 +95,19 @@ enum Store {
     Disk(PathBuf),
     Session(u64),
 }
+struct PendingRead {
+    reply: mpsc::Receiver<Vec<Record>>,
+    until: Instant,
+}
+
+// Three nominal 60 Hz frames. A busy offscreen loop can issue hundreds
+// of probes in this time. Polling more often must not invalidate a hint.
+const READ_GRACE: Duration = Duration::from_millis(50);
+
 pub(crate) struct Cache {
     target: Store,
-    loaded: Option<mpsc::Receiver<Vec<Record>>>,
+    loaded: Option<PendingRead>,
     records: Vec<Record>,
-    attempts: u8,
 }
 
 impl Cache {
@@ -121,7 +130,6 @@ impl Cache {
             target: Store::Session(Self::identity(device, true, signature)),
             loaded: None,
             records: Vec::new(),
-            attempts: 0,
         }
     }
 
@@ -155,26 +163,30 @@ impl Cache {
         })?;
         Some(Self {
             target: Store::Disk(path),
-            loaded: Some(rx),
+            loaded: Some(PendingRead {
+                reply: rx,
+                until: Instant::now() + READ_GRACE,
+            }),
             records: vec![],
-            attempts: 0,
         })
     }
 
-    // Do not block rendering while storage is busy. After three attempts
-    // simply calibrate and ignore a late read.
+    // While the read is outstanding, the renderer can submit its legal
+    // initial plan immediately. After the deadline a cold trial can start.
+    // Keep a late reply for future keys, with newer local measurements first.
     pub fn ready(&mut self) -> bool {
-        if let Some(rx) = &self.loaded {
-            match rx.try_recv() {
-                Ok(records) => self.records = records,
-                Err(mpsc::TryRecvError::Empty) if self.attempts < 3 => {
-                    self.attempts += 1;
-                    return false;
-                }
-                Err(_) => {}
+        let Some(pending) = &self.loaded else {
+            return true;
+        };
+        match pending.reply.try_recv() {
+            Ok(mut disk) => {
+                update(&mut disk, &self.records);
+                self.records = disk;
             }
-            self.loaded = None;
+            Err(mpsc::TryRecvError::Empty) => return Instant::now() >= pending.until,
+            Err(mpsc::TryRecvError::Disconnected) => {}
         }
+        self.loaded = None;
         true
     }
 
@@ -365,4 +377,45 @@ fn bad_profile_rows_are_ignored() {
     cache.records[0][7] += 1;
     assert_eq!(cache.lookup_race(32), None);
     drain();
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn rdg_profile_ready_depends_on_elapsed_time_and_preserves_newer_rows() {
+    let pending = || {
+        let (tx, reply) = mpsc::sync_channel(1);
+        let cache = Cache {
+            target: Store::Disk(PathBuf::new()),
+            loaded: Some(PendingRead {
+                reply,
+                until: Instant::now() + Duration::from_secs(60),
+            }),
+            records: Vec::new(),
+        };
+        (cache, tx)
+    };
+    let row = |key: u64, cost: u64| record(hash(key), [0, cost, 0, cost], [cost, 200, 300]);
+    let (mut cache, tx) = pending();
+    for _ in 0..512 {
+        assert!(!cache.ready());
+    }
+    tx.send(vec![row(1, 100)]).unwrap();
+    assert!(cache.ready());
+    assert_eq!(cache.lookup(1u64), Some([0, 100, 0, 100]));
+
+    let (mut late, tx) = pending();
+    late.loaded.as_mut().unwrap().until = Instant::now();
+    assert!(late.ready());
+    assert!(late.lookup(1u64).is_none());
+    late.records.push(row(1, 90));
+    tx.send(vec![row(1, 100), row(2, 110)]).unwrap();
+    assert!(late.ready());
+    assert_eq!(late.lookup(1u64), Some([0, 90, 0, 90]));
+    assert_eq!(late.lookup(2u64), Some([0, 110, 0, 110]));
+    assert_eq!(late.records.len(), 2);
+
+    let (mut abandoned, tx) = pending();
+    drop(tx);
+    assert!(abandoned.ready());
+    assert!(abandoned.loaded.is_none());
 }
