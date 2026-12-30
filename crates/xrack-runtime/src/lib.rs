@@ -237,9 +237,9 @@ pub use input::document::{
     FontVariations, HeadingLevel, INLINE_OBJECT, InlineFontSize, InlineFontWeight, InlineImage,
     LineScale, ListItem, ListKind, ListMarker, ListStyle, OpenTypeFeatures, ParagraphFormat,
     ParagraphLineHeight, ParagraphSpace, ParagraphStyle, RichDocument, RichTextFormat,
-    SelectionAttribute, StyledImage, StyledParagraph, TableCell, TableCellFormat, TableFormat,
-    TableOperation, TableUpdate, TableWidth, TextBaseline, TextDistance, TextDocument,
-    TextTransform,
+    SelectionAttribute, StyledImage, StyledParagraph, TableBorder, TableBorderStyle, TableCell,
+    TableCellFormat, TableFormat, TableOperation, TableUpdate, TableWidth, TextBaseline,
+    TextDistance, TextDocument, TextTransform,
 };
 pub use input::gamepad::GamepadEvent;
 pub use input_mask::{InputMask, MaskDelete, MaskEdit};

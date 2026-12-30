@@ -137,8 +137,17 @@ fn cell_data(cell: TableCell) -> TokenStream {
     let table_width = width(table.width);
     let spacing = space(table.spacing);
     let table_pad = optional(table.padding, space);
-    let table_line = optional(table.border, space);
-    let table_ink = optional(table.border_color, tint);
+    let border = |edge: xrack_runtime::TableBorder| {
+        let width = optional(edge.width, space);
+        let color = optional(edge.color, tint);
+        let style = optional(edge.style, |s| {
+            let name = format_ident!("{s:?}");
+            quote!(::xrack_runtime::TableBorderStyle::#name)
+        });
+        quote!(::xrack_runtime::TableBorder { width:#width, color:#color, style:#style })
+    };
+    let table_edge = border(table.border);
+    let collapsed = table.collapsed;
     let cell_width = width(format.width);
     let fill = optional(format.background, tint);
     let vertical = format.vertical;
@@ -147,13 +156,12 @@ fn cell_data(cell: TableCell) -> TokenStream {
         let edges = s.into_iter().map(space);
         quote!([#(#edges),*])
     });
-    let border = optional(format.border, space);
-    let ink = optional(format.border_color, tint);
+    let edges = format.borders.into_iter().map(border);
     quote! {::xrack_runtime::TableCell {
         depth:#depth,row:#row,column:#column,rows:#rows,columns:#columns,header:#header,
         row_span:#row_span,column_span:#column_span,ordinal:#ordinal,anchors:#anchors,
-        table: ::xrack_runtime::TableFormat{width:#table_width,spacing:#spacing,padding:#table_pad,border:#table_line,border_color:#table_ink},
-        format: ::xrack_runtime::TableCellFormat{vertical: ::xrack_runtime::TextVerticalAlignment::#vertical,background:#fill,width:#cell_width,padding:#pad,border:#border,border_color:#ink},
+        table: ::xrack_runtime::TableFormat{width:#table_width,spacing:#spacing,padding:#table_pad,border:#table_edge,collapsed:#collapsed},
+        format: ::xrack_runtime::TableCellFormat{vertical: ::xrack_runtime::TextVerticalAlignment::#vertical,background:#fill,width:#cell_width,padding:#pad,borders:[#(#edges),*]},
     }}
 }
 

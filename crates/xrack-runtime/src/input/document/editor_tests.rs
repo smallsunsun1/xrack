@@ -558,8 +558,16 @@ fn formatted_mixed_range_toggles_skip_line_breaks_and_keep_link_targets() {
     let off = bold
         .with_format(all.clone(), Toggle(DocumentMark::Bold))
         .unwrap();
-    assert_eq!(off.runs().len(), 1);
-    assert!(off.runs()[0].style.italic);
+    assert_eq!(off.runs().len(), 2);
+    assert!(
+        off.runs()
+            .iter()
+            .all(|run| !run.style.bold && run.style.underline)
+    );
+    assert_eq!(off.runs()[0].start..off.runs()[0].end, 0..3);
+    assert!(!off.runs()[0].style.italic);
+    assert_eq!(off.runs()[1].start..off.runs()[1].end, 3..6);
+    assert!(off.runs()[1].style.italic);
     let cleared = off.with_format(all, Clear).unwrap();
     assert!(cleared.runs().is_empty());
     assert_eq!(cleared.links(), source.links());
@@ -962,7 +970,10 @@ fn paragraph_formats_round_trip_headings_empty_lines_and_links_without_changing_
     assert_eq!(shown.runs()[0].style.font_size.unwrap().pixels(), 24.);
     assert!(shown.runs()[0].style.bold);
     assert_eq!(shown.runs()[1].style.font_size.unwrap().pixels(), 18.);
-    assert_eq!(value.runs().len(), 1);
+    assert_eq!(value.runs().len(), 2);
+    assert_eq!(value.runs()[1].start..value.runs()[1].end, 8..13);
+    assert!(value.runs()[1].style.underline);
+    assert!(value.runs()[1].style.font_size.is_none());
     let encoded = value.to_html();
     assert_eq!(StyledText::from_html(&encoded).unwrap(), value, "{encoded}");
     assert_eq!(

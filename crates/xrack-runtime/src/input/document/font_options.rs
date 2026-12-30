@@ -110,6 +110,19 @@ impl OpenTypeFeatures {
         })
         .map(Self)
     }
+    pub(super) fn set_flag(&mut self, tag: [u8; 4], enabled: bool) -> bool {
+        let mut settings = self.settings().to_vec();
+        match settings.binary_search_by_key(&tag, |(name, _)| *name) {
+            Ok(i) => settings[i].1 = u16::from(enabled),
+            Err(i) if settings.len() < Self::MAX_TAGS => {
+                settings.insert(i, (tag, u16::from(enabled)))
+            }
+            _ => return false,
+        }
+        self.0 = Tags::Owned(settings.into());
+        true
+    }
+
     pub fn settings(&self) -> &[([u8; 4], u16)] {
         self.0.pairs()
     }

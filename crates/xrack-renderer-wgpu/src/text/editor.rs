@@ -31,10 +31,9 @@ impl<'a> StyledEditor<'a> {
         &self,
         line: Range<usize>,
     ) -> impl Iterator<Item = (Range<usize>, TextStyle, bool)> + '_ {
-        self.styles.spans(line).map(|(range, mut style, link)| {
-            style.underline |= link.is_some();
-            (range, style, link.is_some())
-        })
+        self.styles
+            .spans(line)
+            .map(|(range, style, link)| (range, style, link.is_some()))
     }
 
     fn paint(&self, style: TextStyle, tint: Color) -> Paint {

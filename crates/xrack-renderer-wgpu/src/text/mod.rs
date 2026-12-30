@@ -12,6 +12,7 @@ pub(crate) mod label_glyphs;
 pub(crate) mod retained_text;
 pub(crate) mod styled_ink;
 pub(crate) mod styled_text;
+mod table_borders;
 use fontdb::{Database, Family, Query, Style, Weight};
 use std::{
     cell::{Cell, OnceCell, RefCell},

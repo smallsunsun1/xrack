@@ -444,7 +444,7 @@ impl TextView {
     }
     pub fn table_cell_spacing(&self) -> crate::Length {
         let p = self.paragraph.get(Default::default);
-        crate::Length(p.cell.map_or(0., |c| f64::from(c.table.spacing.pixels())))
+        crate::Length(p.cell.map_or(0., |c| f64::from(c.table.gap())))
     }
     pub fn selection_font_weight(&self) -> i64 {
         uniform(self.marks.get(Default::default).weight).map_or(0, |n| i64::from(n.value()))

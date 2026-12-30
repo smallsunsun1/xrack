@@ -59,26 +59,104 @@ impl TableWidth {
     }
 }
 
-/// Optional pixel padding and border override the normal font-relative
-/// padding and 1px border. Explicit zero disables the corresponding inset.
+/// CSS line styles accepted by the rich text importer and the table painter.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TableBorderStyle {
+    None,
+    Dotted,
+    Dashed,
+    DotDash,
+    DotDotDash,
+    Solid,
+    Double,
+    Groove,
+    Ridge,
+    Inset,
+    Outset,
+}
+
+impl TableBorderStyle {
+    pub const fn css(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Dotted => "dotted",
+            Self::Dashed => "dashed",
+            Self::DotDash => "dot-dash",
+            Self::DotDotDash => "dot-dot-dash",
+            Self::Solid => "solid",
+            Self::Double => "double",
+            Self::Groove => "groove",
+            Self::Ridge => "ridge",
+            Self::Inset => "inset",
+            Self::Outset => "outset",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [
+            Self::None,
+            Self::Dotted,
+            Self::Dashed,
+            Self::DotDash,
+            Self::DotDotDash,
+            Self::Solid,
+            Self::Double,
+            Self::Groove,
+            Self::Ridge,
+            Self::Inset,
+            Self::Outset,
+        ]
+        .into_iter()
+        .find(|s| s.css().eq_ignore_ascii_case(value))
+    }
+}
+
+/// An absent component inherits the corresponding table setting. An explicit
+/// zero width or "none" style hides the line without losing the other values.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct TableBorder {
+    pub width: Option<ParagraphSpace>,
+    pub color: Option<Color>,
+    pub style: Option<TableBorderStyle>,
+}
+
+impl TableBorder {
+    pub fn pixels(self) -> f32 {
+        if self.style == Some(TableBorderStyle::None) {
+            0.
+        } else {
+            self.width.map_or(1., |v| v.pixels())
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TableFormat {
     pub width: TableWidth,
     pub spacing: ParagraphSpace,
     pub padding: Option<ParagraphSpace>,
-    pub border: Option<ParagraphSpace>,
-    pub border_color: Option<Color>,
+    pub border: TableBorder,
+    pub collapsed: bool,
 }
 
-/// Cell padding is in top, right, bottom, left order.
+impl TableFormat {
+    pub fn gap(self) -> f32 {
+        if self.collapsed {
+            0.
+        } else {
+            self.spacing.pixels()
+        }
+    }
+}
+
+/// Cell padding and borders are in top, right, bottom, left order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TableCellFormat {
     pub vertical: crate::TextVerticalAlignment,
     pub background: Option<Color>,
     pub width: TableWidth,
     pub padding: Option<[ParagraphSpace; 4]>,
-    pub border: Option<ParagraphSpace>,
-    pub border_color: Option<Color>,
+    pub borders: [TableBorder; 4],
 }
 
 /// Zero-based coordinates of the top-left slot, with the anchor ordinal
@@ -120,6 +198,14 @@ impl TableCell {
             table: TableFormat::default(),
             format: TableCellFormat::default(),
         }
+    }
+
+    pub fn resolved_borders(self) -> [TableBorder; 4] {
+        self.format.borders.map(|b| TableBorder {
+            width: b.width.or(self.table.border.width),
+            style: b.style.or(self.table.border.style),
+            color: b.color.or(self.table.border.color),
+        })
     }
 
     pub fn index(self) -> usize {
@@ -227,6 +313,21 @@ impl TableBuilder {
         }
         Ok(Self {
             depth: depth as u8,
+            // Pipe tables use a single grid line between adjacent cells.
+            // HTML provides its own format, including the separate model.
+            format: if alignments.is_empty() {
+                TableFormat::default()
+            } else {
+                TableFormat {
+                    collapsed: true,
+                    padding: ParagraphSpace::from_pixels(4.),
+                    border: TableBorder {
+                        width: ParagraphSpace::from_pixels(1.),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }
+            },
             width: (!alignments.is_empty()).then_some(alignments.len() as u16),
             alignments,
             ..Default::default()
@@ -271,10 +372,9 @@ impl TableBuilder {
         use pulldown_cmark::Alignment as A;
         if let Some(align) = self.alignments.get(column as usize) {
             style.alignment = match align {
-                A::Left => Some(H::Left),
+                A::Left | A::None => Some(H::Left),
                 A::Center => Some(H::Center),
                 A::Right => Some(H::Right),
-                A::None => None,
             };
         }
         text.push(if self.depth == 0 { '\n' } else { '\u{2029}' });

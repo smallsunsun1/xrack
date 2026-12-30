@@ -34,7 +34,7 @@ pub(super) fn measure(
         return (0., 0.);
     };
     let grid = first.table;
-    let spacing = grid.spacing.pixels();
+    let spacing = grid.gap();
     let n = first.columns as usize;
     let spaces = (n - 1) as f32 * spacing;
     let target = grid.width.preferred(available);
@@ -50,10 +50,13 @@ pub(super) fn measure(
         };
         let pad = grid.padding.map_or((size * 0.42).max(1.), |x| x.pixels());
         let vertical = grid.padding.map_or((size * 0.23).max(1.), |x| x.pixels());
-        let edges = meta
+        let mut edges = meta
             .format
             .padding
             .map_or([vertical, pad, vertical, pad], |v| v.map(|x| x.pixels()));
+        for (inset, edge) in edges.iter_mut().zip(meta.resolved_borders()) {
+            *inset = inset.max(edge.pixels());
+        }
         let span = usize::from(meta.column_span);
         let col = usize::from(meta.column);
         let space =

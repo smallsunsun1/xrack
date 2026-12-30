@@ -722,7 +722,7 @@ fn annotate_run(
     if let Some(href) = link {
         run.set_url(href);
     }
-    if style.underline || link.is_some() || style.strikethrough || style.overline {
+    if style.underline || style.strikethrough || style.overline {
         let tint = style
             .color
             .or_else(|| node.color("color"))
@@ -731,7 +731,7 @@ fn annotate_run(
             style: accesskit::TextDecorationStyle::Solid,
             color: color(tint),
         };
-        if style.underline || link.is_some() {
+        if style.underline {
             run.set_underline(line);
         }
         if style.overline {
@@ -1045,6 +1045,7 @@ mod tests {
             bold: true,
             italic: true,
             monospace: true,
+            underline: true,
             strikethrough: true,
             color: Some(xrack_runtime::Color(0x2468acff)),
             background: Some(xrack_runtime::Color(0xffd690ff)),
@@ -1089,7 +1090,8 @@ mod tests {
         assert!(runs[3].1.background_color().is_none());
         assert_eq!(runs[2].1.url(), Some("https://example.com/field"));
         assert_eq!(runs[2].1.character_lengths(), &["👩‍💻".len() as u8]);
-        assert!(runs[3].1.underline().is_some());
+        assert_eq!(runs[3].1.url(), Some("https://example.com/field"));
+        assert!(runs[3].1.underline().is_none());
         assert_eq!(runs[3].1.font_weight(), None);
         let position = TextPosition {
             offset: link_start,

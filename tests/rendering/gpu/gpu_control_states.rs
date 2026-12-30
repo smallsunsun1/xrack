@@ -1695,7 +1695,25 @@ fn rich_table_nested_cell_link_bounds_and_transformed_runs_survive_reuse() {
             }
             (frame, left)
         };
+        let painted = StyledText::from_html(&source
+            .replace("cellspacing=\"2\"", "style=\"border-collapse:collapse\"")
+            .replace("bgcolor=\"#fce628\"", "bgcolor=\"#fce628\" style=\"border-right:5px double #ff00ff;border-top:3px dashed #0b46d3\"")
+        ).unwrap();
+        let edges = draw(&mut retained, &painted, 400).0;
+        assert_same_pixels(&edges, &draw(&mut fresh, &painted, 400).0);
+        for ink in [[255u8, 0, 255], [11, 70, 211]] {
+            assert!(
+                edges
+                    .rgba
+                    .chunks_exact(4)
+                    .filter(|p| p[..3].iter().zip(ink).all(|(a, b)| a.abs_diff(b) < 6))
+                    .count()
+                    > 8,
+                "{kind} {ink:?}"
+            );
+        }
         let (wide, a) = draw(&mut retained, &styled, 400);
+        assert_ne!(edges.rgba, wide.rgba);
         let (_, b) = draw(&mut fresh, &caps, 400);
         assert!((a.width - b.width).abs() < 0.5, "{kind} {a:?} {b:?}");
         assert_ne!(wide.rgba, draw(&mut retained, &original, 400).0.rgba);

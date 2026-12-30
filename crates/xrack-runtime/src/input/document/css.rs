@@ -92,6 +92,8 @@ pub(super) fn inline_property(name: &str) -> bool {
         name,
         "font"
             | "text-transform"
+            | "font-variant"
+            | "font-kerning"
             | "font-weight"
             | "font-style"
             | "font-family"
@@ -370,28 +372,107 @@ pub(super) fn table_distance(value: &str) -> Result<ParagraphSpace> {
     }
 }
 
-pub(super) fn border(
-    value: &str,
-    thickness: &mut Option<ParagraphSpace>,
-    ink: &mut Option<Color>,
-) -> Result<()> {
-    let mut parts = value.split_ascii_whitespace();
-    let first = parts.next().ok_or(Markup("empty border"))?;
-    if first == "none" || first == "0" {
-        *thickness = Some(ParagraphSpace::default());
-    } else {
-        *thickness = Some(margin(first)?);
-        if let Some(style) = parts.next() {
-            if style != "solid" {
-                return Err(Markup("expected solid border"));
+/// Split border shorthand on whitespace outside color functions. CSS
+/// functions are parsed by the color reader and never evaluated as URLs.
+fn border_values(value: &str) -> Result<Vec<&str>> {
+    let mut level = 0u8;
+    let mut words = Vec::new();
+    let mut start = None;
+    for (at, ch) in value.char_indices() {
+        if ch.is_ascii_whitespace() && level == 0 {
+            if let Some(from) = start.take() {
+                words.push(&value[from..at]);
+                if words.len() > 4 {
+                    return Err(Markup("too many border values"));
+                }
             }
-            if let Some(tint) = parts.next() {
-                *ink = Some(color(tint)?);
+            continue;
+        }
+        start.get_or_insert(at);
+        match ch {
+            '(' if level == 0 => level = 1,
+            ')' if level == 1 => level = 0,
+            '(' | ')' => return Err(Markup("invalid border color")),
+            _ => {}
+        }
+    }
+    if let Some(from) = start {
+        words.push(&value[from..]);
+    }
+    if level != 0 || words.is_empty() || words.len() > 4 {
+        return Err(Markup("invalid border declaration"));
+    }
+    Ok(words)
+}
+
+fn border_width(value: &str) -> Result<ParagraphSpace> {
+    margin(match value {
+        "thin" => "1px",
+        "medium" => "3px",
+        "thick" => "5px",
+        v => v,
+    })
+}
+
+fn border_shorthand(words: &[&str]) -> Result<crate::TableBorder> {
+    let mut edge = crate::TableBorder::default();
+    for word in words {
+        if let Some(style) = crate::TableBorderStyle::parse(word) {
+            if edge.style.replace(style).is_some() {
+                return Err(Markup("duplicate border style"));
+            }
+        } else if let Ok(width) = border_width(word) {
+            if edge.width.replace(width).is_some() {
+                return Err(Markup("duplicate border width"));
+            }
+        } else if edge.color.replace(color(word)?).is_some() {
+            return Err(Markup("duplicate border color"));
+        }
+    }
+    Ok(edge)
+}
+
+pub(super) fn border(key: &str, value: &str, all: &mut [crate::TableBorder]) -> Result<()> {
+    let mut property = key
+        .strip_prefix("border")
+        .ok_or(Markup("invalid border key"))?;
+    let mut selected = &mut *all;
+    if selected.len() == 4 {
+        for (i, side) in ["-top", "-right", "-bottom", "-left"].iter().enumerate() {
+            if let Some(key) = property.strip_prefix(side) {
+                selected = &mut selected[i..=i];
+                property = key;
+                break;
             }
         }
     }
-    if parts.next().is_some() {
-        return Err(Markup("invalid border"));
+    let words = border_values(value)?;
+    if property.is_empty() {
+        selected.fill(border_shorthand(&words)?);
+        return Ok(());
+    }
+    if words.len() > selected.len() {
+        return Err(Markup("too many values for one border"));
+    }
+    let indices = match words.len() {
+        1 => [0, 0, 0, 0],
+        2 => [0, 1, 0, 1],
+        3 => [0, 1, 2, 1],
+        _ => [0, 1, 2, 3],
+    };
+    for (edge, i) in selected.iter_mut().zip(indices) {
+        let part = words[i];
+        match property {
+            "-color" => edge.color = Some(color(part)?),
+            "-width" => edge.width = Some(border_width(part)?),
+            "-style" => {
+                edge.style = Some(
+                    crate::TableBorderStyle::parse(part)
+                        .ok_or(Markup("unsupported border style"))?,
+                )
+            }
+            _ => return Err(Markup("unsupported border property")),
+        }
     }
     Ok(())
 }

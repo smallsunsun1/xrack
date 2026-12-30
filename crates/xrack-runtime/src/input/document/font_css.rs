@@ -91,6 +91,18 @@ pub(super) fn legacy_size(style: &mut TextStyle, input: &str) -> Result<()> {
     size(style, keyword)
 }
 
+pub(super) fn flag(style: &mut TextStyle, tag: [u8; 4], enabled: bool) -> Result<()> {
+    if style
+        .font_features
+        .get_or_insert_with(Default::default)
+        .set_flag(tag, enabled)
+    {
+        Ok(())
+    } else {
+        Err(Markup("too many OpenType features"))
+    }
+}
+
 pub(super) fn shorthand(style: &mut TextStyle, mut input: &str) -> Result<()> {
     style.bold = false;
     style.font_weight = None;
@@ -104,6 +116,7 @@ pub(super) fn shorthand(style: &mut TextStyle, mut input: &str) -> Result<()> {
         let lower = token.to_ascii_lowercase();
         match lower.as_str() {
             "italic" | "oblique" => style.italic = true,
+            "small-caps" => flag(style, *b"smcp", true)?,
             "normal" => {}
             "bold" => style.bold = true,
             n if n.as_bytes().iter().all(u8::is_ascii_digit) => {

@@ -1047,6 +1047,10 @@ impl Import {
                 let href = attr(&tag, b"href")?.ok_or(Markup("missing link destination"))?;
                 self.check_link(href)?;
                 self.text.begin_link(href.to_owned());
+                // The default HTML decoration precedes author CSS. A link in
+                // Markdown, or an anchor with text-decoration:none, carries a
+                // destination without adding an underline to its text.
+                self.text.style.underline = true;
             }
             "ul" | "ol" => {
                 let start = if name == "ol" {
@@ -1338,7 +1342,7 @@ fn paragraph_tag(
             .map(css::table_distance)
             .transpose()?
             .unwrap_or_default();
-        result.grid.border = attr(tag, b"border")?.map(css::table_distance).transpose()?;
+        result.grid.border.width = attr(tag, b"border")?.map(css::table_distance).transpose()?;
         result.grid.width = attr(tag, b"width")?
             .map(css::width)
             .transpose()?
@@ -1387,7 +1391,9 @@ fn paragraph_tag(
             "white-space" if matches!(value, "normal" | "nowrap") => result.preserve = false,
             "text-align" => result.style.alignment = Some(parse_alignment(value)?),
             "direction" => result.style.direction = parse_direction(value)?,
-            "border-collapse" if name == "table" && matches!(value, "collapse" | "separate") => {}
+            "border-collapse" if grid && matches!(value, "collapse" | "separate") => {
+                result.grid.collapsed = value == "collapse";
+            }
             "white-space" if matches!(value, "pre" | "pre-wrap") => result.preserve = true,
             "margin" => {
                 let [top, right, bottom, left] = css::margins(value)?;
@@ -1423,21 +1429,12 @@ fn paragraph_tag(
                 };
                 result.cell.padding.get_or_insert([Default::default(); 4])[i] = css::margin(value)?;
             }
-            "border" if cell => css::border(
-                value,
-                &mut result.cell.border,
-                &mut result.cell.border_color,
-            )?,
-            "border" if grid => css::border(
-                value,
-                &mut result.grid.border,
-                &mut result.grid.border_color,
-            )?,
-            "border-color" if cell => result.cell.border_color = Some(css::color(value)?),
-            "border-color" if grid => result.grid.border_color = Some(css::color(value)?),
-            "border-width" if cell => result.cell.border = Some(css::margin(value)?),
-            "border-width" if grid => result.grid.border = Some(css::margin(value)?),
-            "border-style" if (grid || cell) && value == "solid" => {}
+            k if cell && k.starts_with("border") => {
+                css::border(k, value, &mut result.cell.borders)?;
+            }
+            k if grid && k.starts_with("border") => {
+                css::border(k, value, std::slice::from_mut(&mut result.grid.border))?;
+            }
             "background-color" | "background" => result.style.background = Some(css::color(value)?),
             key if css::inline_property(key) => {}
             "-qt-list-indent" if matches!(name, "ol" | "ul") => {
@@ -1570,6 +1567,12 @@ fn inline_style(
                 } else {
                     style.letter_spacing = Some(gap)
                 }
+            }
+            ("font-kerning", v @ ("none" | "normal" | "auto")) => {
+                super::font_css::flag(style, *b"kern", v != "none")?
+            }
+            ("font-variant", v @ ("normal" | "small-caps")) => {
+                super::font_css::flag(style, *b"smcp", v == "small-caps")?
             }
             ("font-feature-settings", _) => {
                 style.font_features = Some(

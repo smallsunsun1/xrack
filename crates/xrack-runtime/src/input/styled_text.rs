@@ -49,6 +49,13 @@ pub struct TextStyle {
 }
 
 impl TextStyle {
+    pub(super) fn markdown_code(&mut self) {
+        const KERN: &[([u8; 4], u16)] = &[(*b"kern", 1)];
+        self.monospace = true;
+        self.font_features
+            .get_or_insert_with(|| crate::OpenTypeFeatures::from_compiled(KERN));
+    }
+
     pub fn set_font_weight(&mut self, weight: Option<crate::InlineFontWeight>) {
         self.font_weight = weight;
         self.bold = weight.is_some_and(|w| w.value() >= 600);
@@ -1061,7 +1068,7 @@ impl Markdown {
                     Tag::Emphasis => self.style.italic = true,
                     Tag::CodeBlock(_) => {
                         self.code_start = Some(self.text.len());
-                        self.style.monospace = true;
+                        self.style.markdown_code();
                     }
                     Tag::BlockQuote(_) => self.begin_quote()?,
                     Tag::Strikethrough => self.style.strikethrough = true,
@@ -1112,13 +1119,11 @@ impl Markdown {
             Event::Rule => self.thematic_break()?,
             Event::TaskListMarker(checked) => self.set_task(checked)?,
             Event::Text(text) => self.append(&text, self.style.clone()),
-            Event::Code(text) => self.append(
-                &text,
-                TextStyle {
-                    monospace: true,
-                    ..self.style.clone()
-                },
-            ),
+            Event::Code(text) => {
+                let mut style = self.style.clone();
+                style.markdown_code();
+                self.append(&text, style);
+            }
             Event::SoftBreak => self.append(" ", self.style.clone()),
             Event::HardBreak => self.append("\n", self.style.clone()),
             Event::Html(_) | Event::InlineHtml(_) => {

@@ -569,7 +569,7 @@ impl TextAreaLayout {
     }
 
     /// Return a frame only for the first visual line of each cell.
-    pub fn table_frame(&self, i: usize) -> Option<crate::TableCellFrame> {
+    pub fn table_frame(&self, i: usize) -> Option<crate::TableCellFrame<'_>> {
         self.grid
             .at(i)
             .filter(|cell| cell.lines.start == i)
@@ -1111,11 +1111,8 @@ impl TextAreaLayout {
                                         r.y + r.height
                                     })
                             };
-                            let amount = 0.1
-                                + self
-                                    .grid
-                                    .at(line)
-                                    .map_or(0., |c| c.meta.table.spacing.pixels());
+                            let amount =
+                                0.1 + self.grid.at(line).map_or(0., |c| c.meta.table.gap());
                             let mut next =
                                 self.line_at_point(x, edge + if up { -amount } else { amount });
                             if next == line && step != line && bounds.is_none() {

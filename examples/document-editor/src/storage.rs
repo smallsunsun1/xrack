@@ -203,9 +203,7 @@ struct CellEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     padding: Option<[f64; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    border: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    border_color: Option<u32>,
+    borders: Option<[BorderEntry; 4]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     table_width: Option<WidthEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -213,9 +211,49 @@ struct CellEntry {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     table_spacing: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    table_border: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    table_border_color: Option<u32>,
+    table_border: Option<BorderEntry>,
+    collapsed: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BorderEntry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    width: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    color: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    style: Option<String>,
+}
+
+impl BorderEntry {
+    fn encode(value: xrack::TableBorder) -> Self {
+        Self {
+            width: value.width.map(|v| f64::from(v.pixels())),
+            color: value.color.map(|v| v.0),
+            style: value.style.map(|v| v.css().into()),
+        }
+    }
+
+    fn decode(self) -> io::Result<xrack::TableBorder> {
+        Ok(xrack::TableBorder {
+            width: self
+                .width
+                .map(|v| {
+                    xrack::ParagraphSpace::from_pixels(v)
+                        .ok_or_else(|| io::Error::other("Invalid border width"))
+                })
+                .transpose()?,
+            color: self.color.map(xrack::Color),
+            style: self
+                .style
+                .map(|v| {
+                    xrack::TableBorderStyle::parse(&v)
+                        .ok_or_else(|| io::Error::other("Invalid border style"))
+                })
+                .transpose()?,
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -261,8 +299,12 @@ impl CellEntry {
                 width: WidthEntry::decode(self.table_width),
                 spacing: space(self.table_spacing.unwrap_or_default())?,
                 padding: self.table_padding.map(space).transpose()?,
-                border: self.table_border.map(space).transpose()?,
-                border_color: self.table_border_color.map(xrack::Color),
+                border: self
+                    .table_border
+                    .map(BorderEntry::decode)
+                    .transpose()?
+                    .unwrap_or_default(),
+                collapsed: self.collapsed,
             },
             format: xrack::TableCellFormat {
                 vertical: self.vertical.decode(),
@@ -272,8 +314,10 @@ impl CellEntry {
                     Some([t, r, b, l]) => Some([space(t)?, space(r)?, space(b)?, space(l)?]),
                     None => None,
                 },
-                border: self.border.map(space).transpose()?,
-                border_color: self.border_color.map(xrack::Color),
+                borders: match self.borders {
+                    None => Default::default(),
+                    Some([t, r, b, l]) => [t.decode()?, r.decode()?, b.decode()?, l.decode()?],
+                },
             },
         };
         if !meta.is_valid() {
@@ -299,12 +343,13 @@ impl CellEntry {
             table_width: WidthEntry::encode(c.table.width),
             table_spacing: (c.table.spacing.pixels() > 0.).then(|| space(c.table.spacing)),
             table_padding: c.table.padding.map(space),
-            table_border: c.table.border.map(space),
-            table_border_color: c.table.border_color.map(|v| v.0),
+            table_border: (c.table.border != xrack::TableBorder::default())
+                .then(|| BorderEntry::encode(c.table.border)),
+            collapsed: c.table.collapsed,
             width: WidthEntry::encode(c.format.width),
             padding: c.format.padding.map(|s| s.map(space)),
-            border: c.format.border.map(space),
-            border_color: c.format.border_color.map(|v| v.0),
+            borders: (c.format.borders != [xrack::TableBorder::default(); 4])
+                .then(|| c.format.borders.map(BorderEntry::encode)),
         }
     }
 }
@@ -1216,7 +1261,7 @@ mod tests {
 
     #[test]
     fn rich_table_spans_layout_and_quote_metadata_survive_portable_storage() {
-        let src = r##"<blockquote><p style="margin-left:18px;text-indent:-8px;line-height:150%;background:#ffff00" align="justify">North</p></blockquote><hr><table width="95%" border="2" cellspacing="3" cellpadding="5"><tr><th colspan="2">Title</th></tr><tr><td bgcolor="#113355" width="140">A<br>B</td><td style="padding:1px 4px;border:2px solid blue"><p>1</p><p>2</p></td></tr></table>"##;
+        let src = r##"<blockquote><p style="margin-left:18px;text-indent:-8px;line-height:150%;background:#ffff00" align="justify">North</p></blockquote><hr><table width="95%" border="2" cellspacing="3" cellpadding="5" style="border-collapse:collapse;border-style:dotted"><tr><th colspan="2">Title</th></tr><tr><td bgcolor="#113355" width="140">A<br>B</td><td style="padding:1px 4px;border:2px solid blue;border-bottom:5px double green"><p>1</p><p>2</p></td></tr></table>"##;
         let styled = StyledText::from_html(src).unwrap();
         let doc = RichDocument::from_styled_text(styled.clone()).unwrap();
         let dir = tempfile::tempdir().unwrap();
@@ -1225,6 +1270,9 @@ mod tests {
         assert_eq!(read(&file).unwrap().styled_text().unwrap(), styled);
         let data: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        let invalid = data.to_string().replace("\"dotted\"", "\"invisible\"");
+        assert_ne!(invalid, data.to_string());
+        assert!(decode_document(&invalid).is_err());
         for (name, value) in [
             ("anchors", 2),
             ("ordinal", 2),

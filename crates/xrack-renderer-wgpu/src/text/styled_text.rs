@@ -101,7 +101,7 @@ pub(crate) fn draw_band(
 /// theme tint on editable surfaces and labels, including dark themes.
 pub(crate) fn draw_cell(
     canvas: &mut Canvas<WGPURenderer>,
-    frame: xrack_layout::TableCellFrame,
+    frame: xrack_layout::TableCellFrame<'_>,
     mut tint: xrack_painter::Color,
 ) {
     let rect = frame.bounds;
@@ -115,7 +115,17 @@ pub(crate) fn draw_cell(
             &Paint::color(frame.background.map(color).unwrap_or(bg)),
         );
     }
-    let stroke = frame.border.min(rect.width * 0.5).min(rect.height * 0.5);
+    tint.a *= 0.24;
+    let border = match frame.borders {
+        xrack_layout::CellBorders::Uniform(border) => border,
+        xrack_layout::CellBorders::Segments(segments) => {
+            for part in segments {
+                super::table_borders::draw(canvas, rect, part, tint);
+            }
+            return;
+        }
+    };
+    let stroke = border.pixels().min(rect.width * 0.5).min(rect.height * 0.5);
     if stroke <= 0. {
         return;
     }
@@ -126,8 +136,7 @@ pub(crate) fn draw_cell(
         rect.width - stroke,
         rect.height - stroke,
     );
-    tint.a *= 0.24;
-    let mut paint = Paint::color(frame.border_color.map(color).unwrap_or(tint));
+    let mut paint = Paint::color(border.color.map(color).unwrap_or(tint));
     paint.set_line_width(stroke);
     canvas.stroke_path(&path, &paint);
 }
@@ -1642,7 +1651,7 @@ fn draw_document(
             )?;
             continue;
         }
-        let mut style = fragment.style();
+        let style = fragment.style();
         let tint = if !layout.enabled {
             theme.disabled_text
         } else {
@@ -1662,7 +1671,6 @@ fn draw_document(
             .map_err(|error| format!("styled glyph drawing failed: {error}"))?;
             continue;
         }
-        style.underline |= link;
         let baseline = fragment.line_baseline().map_or(baseline, |above| {
             above + system.inline_font(node, &style).shift
         });

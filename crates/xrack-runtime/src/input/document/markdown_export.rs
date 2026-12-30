@@ -141,13 +141,16 @@ impl StyledText {
 
     fn markdown_inline(&self, range: Range<usize>, out: &mut String) -> Option<()> {
         for (span, s, link) in self.spans(range) {
-            if s != (TextStyle {
+            let mut native = TextStyle {
                 bold: s.bold,
                 italic: s.italic,
-                monospace: s.monospace,
                 strikethrough: s.strikethrough,
                 ..Default::default()
-            }) {
+            };
+            if s.monospace {
+                native.markdown_code();
+            }
+            if s != native {
                 return None;
             }
             let content = &self.text()[span];

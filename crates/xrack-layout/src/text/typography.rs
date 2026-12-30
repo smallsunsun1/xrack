@@ -713,6 +713,46 @@ mod tests {
     }
 
     #[test]
+    fn collapsed_borders_resolve_each_neighbor_on_a_spanning_edge_once() {
+        use crate::{CellBorders, CellSide};
+        let source = r##"<table cellspacing="12" style="border-collapse:collapse;border:2px dashed #315a2e"><tr><td rowspan="2" style="border-right:4px double red">A</td><td style="border-left:2px dashed blue">B</td></tr><tr><td style="border-left:6px dotted lime">C</td></tr></table>"##;
+        let (_, editor, label) = formatted_plan(source, 250., TextWrap::WordWrap);
+        let frames = label.fragments.table_frames().collect::<Vec<_>>();
+        assert_eq!(frames.len(), 3);
+        assert_eq!(
+            editor
+                .lines
+                .iter()
+                .enumerate()
+                .filter_map(|(i, _)| editor.table_frame(i))
+                .collect::<Vec<_>>(),
+            frames
+        );
+        let [a, b, c] = [frames[0], frames[1], frames[2]];
+        near(a.bounds.x + a.bounds.width, b.bounds.x);
+        near(b.bounds.y + b.bounds.height, c.bounds.y);
+        let CellBorders::Segments(aa) = a.borders else {
+            panic!("missing shared lines")
+        };
+        let CellBorders::Segments(bb) = b.borders else {
+            panic!("missing shared lines")
+        };
+        let CellBorders::Segments(cc) = c.borders else {
+            panic!("missing shared lines")
+        };
+        let right = aa.iter().find(|s| s.side == CellSide::Right).unwrap();
+        near(right.start, 0.);
+        near(right.end, b.bounds.height);
+        assert_eq!(right.border.color, Some(xrack_runtime::Color(0xff0000ff)));
+        assert!(!bb.iter().any(|s| s.side == CellSide::Left));
+        assert!(bb.iter().any(|s| s.side == CellSide::Bottom));
+        assert!(!cc.iter().any(|s| s.side == CellSide::Top));
+        let left = cc.iter().find(|s| s.side == CellSide::Left).unwrap();
+        near(left.border.pixels(), 6.);
+        near(left.end, c.bounds.height);
+    }
+
+    #[test]
     fn rich_table_wraps_preserve_spanned_hit_targets_and_per_line_placement() {
         let html = r##"<table width="100%" border="2" cellpadding="4" cellspacing="3"><tr><td rowspan="2" bgcolor="red" width="40%">abc def ghi<br>last</td><td>upper</td></tr><tr><td>lower</td></tr><tr><td colspan="2">wide</td></tr></table>"##;
         let (doc, editor, label) = formatted_plan(html, 90., TextWrap::WordWrap);
@@ -731,7 +771,10 @@ mod tests {
             left.bounds.y + left.bounds.height,
         );
         assert_eq!(left.background, Some(xrack_runtime::Color(0xff0000ff)));
-        near(left.border, 2.);
+        let crate::CellBorders::Uniform(edge) = left.borders else {
+            panic!("expected uniform border")
+        };
+        near(edge.pixels(), 2.);
         assert_eq!(editor.visual_row_count(), 5);
         assert!(editor.lines.len() > 7);
         assert_eq!(

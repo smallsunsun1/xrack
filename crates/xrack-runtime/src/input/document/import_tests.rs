@@ -136,6 +136,119 @@ fn rich_blocks_typing_replaces_empty_rule_and_undo_restores_it() {
 }
 
 #[test]
+fn links_and_underlines_can_change_independently_and_round_trip() {
+    let md = StyledText::from_markdown("[See](#route) and `code`").unwrap();
+    let html = StyledText::from_html(
+        "<a href='#route'>See<span style='text-decoration:none'>More</span><u>Now</u></a>",
+    )
+    .unwrap();
+    assert_eq!(html.links().len(), 1);
+    let marks = |doc: &StyledText, end: usize| {
+        doc.spans(0..end)
+            .map(|(range, style, link)| {
+                assert!(link.is_some());
+                (&doc.text()[range]).to_owned() + if style.underline { "+" } else { "-" }
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(marks(&md, 3), ["See-"]);
+    assert_eq!(marks(&html, html.text().len()), ["See+", "More-", "Now+"]);
+    for styled in [html, md] {
+        let source = styled.to_html();
+        assert_eq!(StyledText::from_html(&source).unwrap(), styled, "{source}");
+        assert_eq!(
+            StyledText::from_clipboard_html(styled.text(), &source).unwrap(),
+            styled
+        );
+        assert_eq!(
+            StyledText::from_markdown(&styled.to_markdown()).unwrap(),
+            styled
+        );
+    }
+}
+
+#[test]
+fn kerning_and_small_caps_preserve_other_features_and_mixed_case_storage() {
+    let html = r#"<p style="font-kerning:none;font-variant:small-caps">AVenues <span style="font-variant:normal;font-kerning:normal">Alt</span></p><p style="font:italic small-caps 18px Serif">Trail</p>"#;
+    let styled = StyledText::from_html(html).unwrap();
+    assert_eq!(styled.text(), "AVenues Alt\nTrail");
+    let tags = |i: usize| {
+        styled.runs()[i]
+            .style
+            .font_features
+            .as_ref()
+            .unwrap()
+            .settings()
+    };
+    assert_eq!(tags(0), &[(*b"kern", 0), (*b"smcp", 1)]);
+    assert_eq!(tags(1), &[(*b"kern", 1), (*b"smcp", 0)]);
+    assert_eq!(tags(2), &[(*b"smcp", 1)]);
+    assert_eq!(StyledText::from_html(&styled.to_html()).unwrap(), styled);
+    let custom = StyledText::from_html(
+        r#"<span style="font-feature-settings:'liga' 0;font-kerning:none">ffi</span>"#,
+    )
+    .unwrap();
+    assert_eq!(
+        custom.runs()[0]
+            .style
+            .font_features
+            .as_ref()
+            .unwrap()
+            .settings(),
+        &[(*b"kern", 0), (*b"liga", 0)]
+    );
+    assert!(StyledText::from_html("<p style='font-kerning:never'>reject</p>").is_err());
+}
+
+#[test]
+fn table_edges_preserve_cascade_width_color_and_style_in_all_text_formats() {
+    use crate::TableBorderStyle as Style;
+    let cases = [
+        r##"<table cellspacing="12" style="border-collapse:collapse;border:2px dashed #315a2e"><tr><td rowspan="2" style="border-right:4px double red">A</td><td style="border-left:2px dashed blue">B</td></tr><tr><td style="border-left:6px dotted lime">C</td></tr></table>"##,
+        r#"<table style="border-style:inset;border-color:red"><tr><td style="border-width:1px 2px 3px 4px;border-style:solid dotted double dashed;border-color:red green blue;border-left:groove 5px rgb(1, 2, 3);border-bottom-style:none">A</td></tr></table>"#,
+        r#"<table><tr><td style="border:solid 2px red;border-right-style:dot-dash;border-bottom-style:dot-dot-dash;border-top-style:ridge;border-left-style:outset">B</td></tr></table>"#,
+    ];
+    for html in cases {
+        let styled = StyledText::from_html(html).unwrap();
+        let encoded = styled.to_html();
+        assert_eq!(
+            StyledText::from_html(&encoded).unwrap(),
+            styled,
+            "{encoded}"
+        );
+        assert_eq!(
+            StyledText::from_clipboard_html(styled.text(), &encoded).unwrap(),
+            styled
+        );
+        assert_eq!(
+            StyledText::from_markdown(&styled.to_markdown()).unwrap(),
+            styled
+        );
+    }
+    let styled = StyledText::from_html(cases[1]).unwrap();
+    let cell = styled.table_at(1).unwrap()[0].style.cell.unwrap();
+    let b = cell.resolved_borders();
+    assert_eq!(b.map(|v| v.pixels()), [1., 2., 0., 5.]);
+    assert_eq!(b[2].width.unwrap().pixels(), 3.);
+    assert_eq!(b[2].color, Some(crate::Color(0x0000ffff)));
+    assert_eq!(b[3].color, Some(crate::Color(0x010203ff)));
+    assert_eq!(b[3].style, Some(Style::Groove));
+    for style in [
+        "border-width:2px 3px 4px 5px 6px",
+        "border-top:2px 3px",
+        "border-top-width:1px 2px",
+        "border-top-color:url(local)",
+        "border-left-style:random",
+        "border:1px solid rgb(1,2,3",
+        "border-top-left:2px",
+        "border-width:-3px",
+    ] {
+        let html = format!("<table><tr><td style='{style}'>X</td></tr></table>");
+        assert!(StyledText::from_html(&html).is_err(), "{style}");
+    }
+}
+
+#[test]
 fn rich_table_span_import_and_portable_copy_use_only_editable_anchors() {
     let src = r##"<table width="90%" border="2" cellpadding="8" cellspacing="3"><tr><th colspan="2">Top</th><th rowspan="2" bgcolor="#f9d552">Side</th></tr><tr><td width="50%" style="padding:2px 3px;border:1px solid red">A<br>B</td><td><p>二</p><p><a href="#done">Three</a></p></td></tr></table>"##;
     let doc = StyledText::from_html(src).unwrap();
@@ -144,7 +257,7 @@ fn rich_table_span_import_and_portable_copy_use_only_editable_anchors() {
     assert_eq!(anchors.len(), 4);
     let first = anchors[0].style.cell.unwrap();
     assert_eq!(first.table.width, TableWidth::Percent(9000));
-    assert_eq!(first.table.border.unwrap().pixels(), 2.);
+    assert_eq!(first.table.border.width.unwrap().pixels(), 2.);
     assert_eq!(first.table.padding.unwrap().pixels(), 8.);
     assert_eq!(first.table.spacing.pixels(), 3.);
     assert_eq!((first.column_span, first.rows, first.columns), (2, 2, 3));

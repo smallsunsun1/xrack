@@ -943,7 +943,7 @@ fn rich_table_creation_cell_selection_tab_and_structure_history_match_both_backe
 #[test]
 fn markdown_literal_preserves_inner_table_and_independent_cell_styles() {
     let p = make();
-    let source = StyledText::from_markdown("<table><tr><td><p>North</p><p><u>Mid</u></p><table><tr><td valign=bottom>East</td></tr></table></td></tr></table>").unwrap();
+    let source = StyledText::from_markdown("<table style='border-collapse:collapse'><tr><td style='border-left:5px double green'><p>North</p><p><u>Mid</u></p><table><tr><td valign=bottom>East</td></tr></table></td></tr></table>").unwrap();
     let inner = source.tables().nth(1).unwrap();
     let cell = inner[0].style.cell.unwrap();
     assert_eq!(cell.depth, 1);
@@ -1070,7 +1070,7 @@ fn rich_table_merge_split_resize_and_undo_have_identical_typed_results() {
     p.assert_property("grid-width", Demo::get_grid_width, Length(270.));
     p.assert_property("track-width", Demo::get_track_width, Length(140.));
     let meta = document(&p).paragraph_style_at(1).cell.unwrap();
-    assert_eq!(meta.table.border_color, Some(Color(0x458871ff)));
+    assert_eq!(meta.table.border.color, Some(Color(0x458871ff)));
     command(&mut p, "grid-fluid", |ui| ui.invoke_grid_fluid());
     p.assert_property("grid-percent", Demo::get_grid_percent, 85.);
     p.assert_property("track-percent", Demo::get_track_percent, 67.5);

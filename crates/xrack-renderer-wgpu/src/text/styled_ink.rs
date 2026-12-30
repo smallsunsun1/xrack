@@ -410,7 +410,6 @@ fn ink_style(fragment: &StyledFragment) -> TextStyle {
     let mut style = fragment.style();
     style.color = None;
     style.background = None;
-    style.underline |= fragment.link().is_some();
     style
 }
 

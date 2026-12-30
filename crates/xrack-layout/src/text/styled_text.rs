@@ -3073,11 +3073,7 @@ mod tests {
                         .replayed_widths
                         .get()
                 );
-                let key = |fragment: &StyledFragment| {
-                    let mut style = fragment.style();
-                    style.underline |= fragment.link().is_some();
-                    (fragment.text(&document), style)
-                };
+                let key = |fragment: &StyledFragment| (fragment.text(&document), fragment.style());
                 let expected: HashSet<_> = retained.fragments.iter().map(key).collect();
                 let representatives = retained.fragments.ink_representatives().unwrap();
                 assert!(representatives.clone().count() < retained.fragments.len() / 2);

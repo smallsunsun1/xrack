@@ -1,6 +1,7 @@
 //! Cells stay in document order for editing. A separate row index maps
 //! painted coordinates to anchors so wrapped lines and row spans do not
 //! require sorting or splitting the underlying string.
+use super::table_borders::{BorderSegment, CellBorders};
 use super::typography::LineBox;
 use crate::Rect;
 use std::{ops::Range, sync::Arc};
@@ -34,6 +35,7 @@ pub(super) struct Cell {
     pub padding: [f32; 4],
     pub table_width: f32,
     background: Option<Color>,
+    pub(super) segments: Option<Arc<[BorderSegment]>>,
     children: TableGrid,
 }
 
@@ -47,6 +49,7 @@ impl Cell {
             padding,
             table_width: 0.,
             background: meta.format.background,
+            segments: None,
             children: TableGrid::default(),
         }
     }
@@ -57,29 +60,26 @@ impl Cell {
         let local = boxes[self.lines.clone()].partition_point(|b| b.bottom() <= y);
         (self.lines.start + local).min(self.lines.end - 1)
     }
-    pub fn frame(&self) -> TableCellFrame {
+    pub fn frame(&self) -> TableCellFrame<'_> {
         let meta = self.meta;
         TableCellFrame {
             bounds: self.rect,
             header: meta.header,
             background: self.background,
-            border: meta
-                .format
-                .border
-                .or(meta.table.border)
-                .map_or(1., |v| v.pixels()),
-            border_color: meta.format.border_color.or(meta.table.border_color),
+            borders: match &self.segments {
+                Some(segments) => CellBorders::Segments(segments),
+                None => CellBorders::Uniform(meta.resolved_borders()[0]),
+            },
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct TableCellFrame {
+pub struct TableCellFrame<'a> {
     pub bounds: Rect,
     pub header: bool,
     pub background: Option<Color>,
-    pub border: f32,
-    pub border_color: Option<Color>,
+    pub borders: CellBorders<'a>,
 }
 
 impl TableGrid {
@@ -474,7 +474,7 @@ impl TableGrid {
         chosen
     }
 
-    pub fn frames(&self) -> impl Iterator<Item = TableCellFrame> + '_ {
+    pub fn frames(&self) -> impl Iterator<Item = TableCellFrame<'_>> + '_ {
         let mut levels: [&[Cell]; TableCell::MAX_DEPTH as usize] =
             [&[]; TableCell::MAX_DEPTH as usize];
         if let Some(data) = &self.0 {
@@ -517,7 +517,10 @@ impl TableGrid {
                 + data
                     .cells
                     .iter()
-                    .map(|c| c.children.allocated_bytes())
+                    .map(|c| {
+                        c.children.allocated_bytes()
+                            + c.segments.as_deref().map_or(0, std::mem::size_of_val)
+                    })
                     .sum::<usize>()
                 + std::mem::size_of_val(&*data.rows)
                 + data
@@ -545,7 +548,7 @@ fn layout_table(
 ) -> f32 {
     let first = cells[0].meta;
     let n = usize::from(first.rows);
-    let spacing = first.table.spacing.pixels();
+    let spacing = first.table.gap();
     let mut baselines = vec![0f32; n];
     let mut heights = vec![0f32; n];
     let mut columns = vec![Vec::new(); n];
@@ -612,7 +615,7 @@ fn layout_table(
         y = bottom + spacing;
     }
     starts.push(y);
-    for cell in cells {
+    for cell in cells.iter_mut() {
         let r = usize::from(cell.meta.row);
         cell.rect.y = starts[r];
         let content = cell.rect.height;
@@ -629,5 +632,6 @@ fn layout_table(
         }
         cell.children.translate(origin);
     }
+    super::table_borders::resolve(cells);
     y - spacing
 }

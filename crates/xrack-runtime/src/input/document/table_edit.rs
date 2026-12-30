@@ -404,9 +404,12 @@ impl StyledText {
                         meta.format.width = v
                     }
                     Padding(v) => meta.table.padding = v,
-                    Spacing(v) => meta.table.spacing = v,
-                    Border(v) => meta.table.border = v,
-                    BorderColor(v) => meta.table.border_color = v,
+                    Spacing(v) => {
+                        meta.table.spacing = v;
+                        meta.table.collapsed = false;
+                    }
+                    Border(v) => meta.table.border.width = v,
+                    BorderColor(v) => meta.table.border.color = v,
                     CellVerticalAlignment(value) if meta.ordinal == cell.ordinal => {
                         meta.format.vertical = value
                     }

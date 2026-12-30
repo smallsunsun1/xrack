@@ -27,8 +27,10 @@ mod sections;
 mod table_edit;
 pub use table_edit::{TableOperation, TableUpdate};
 mod tables;
+pub use tables::{
+    TableBorder, TableBorderStyle, TableCell, TableCellFormat, TableFormat, TableWidth,
+};
 pub(super) use tables::{TableBuilder, TableIndex};
-pub use tables::{TableCell, TableCellFormat, TableFormat, TableWidth};
 mod typography;
 pub use editor::{DocumentMark, SelectionAttribute};
 pub use inline::RichTextFormat;

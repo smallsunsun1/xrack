@@ -119,6 +119,7 @@ pub use text::observation::EditorMeasure;
 pub use text::paragraph_layout::ParagraphBand;
 #[doc(hidden)]
 pub use text::presentation::{DisplayText, display_text, editor_styles, entry_origin};
+pub use text::table_borders::{BorderSegment, CellBorders, CellSide};
 pub use text::table_grid::TableCellFrame;
 pub use text::typography::{InlineFontMetrics, InlineLineMetrics};
 use text::{label, password, styled_fragments, styled_text, text_area, visual_text};

@@ -259,7 +259,16 @@ impl StyledText {
                 let _ = write!(out, ";vertical-align:{}", vertical(f.vertical));
             }
             table_width(out, f.width);
-            border_style(out, f.border, f.border_color);
+            if f.borders.iter().all(|edge| *edge == f.borders[0]) {
+                border_style(out, "", f.borders[0]);
+            } else {
+                for (key, edge) in ["-top", "-right", "-bottom", "-left"]
+                    .into_iter()
+                    .zip(f.borders)
+                {
+                    border_style(out, key, edge);
+                }
+            }
             if let Some([t, r, b, l]) = f.padding {
                 let _ = write!(
                     out,
@@ -331,20 +340,26 @@ impl StyledText {
                 if let Some(link) = link.filter(|l| portable_href(&l.href)) {
                     out.push_str("<a href=\"");
                     escape(out, &link.href);
-                    out.push_str("\">");
+                    // Marks are explicit per run. Do not let the reader add
+                    // an underline to every span of a mixed or plain link.
+                    out.push_str("\" style=\"text-decoration:none\">");
                     anchor = true;
                 }
             }
             write_span(out, style, |out| {
                 if let Some(image) = self.inline_image_at(part.start) {
                     if let Ok(i) = images.binary_search_by_key(&part.start, |entry| entry.0) {
-                        let _ = write!(
-                            out,
-                            "<img src=\"data:image/png;base64,{}\" width=\"{}\" height=\"{}\" alt=\"",
-                            images[i].1,
-                            image.width(),
-                            image.height()
-                        );
+                        let _ = write!(out, "<img src=\"data:image/png;base64,{}\"", images[i].1);
+                        let natural = crate::ImageAsset::from(image.source().clone()).size();
+                        if [image.width(), image.height()] != natural.map(|v| v as f32) {
+                            let _ = write!(
+                                out,
+                                " width=\"{}\" height=\"{}\"",
+                                image.width(),
+                                image.height()
+                            );
+                        }
+                        out.push_str(" alt=\"");
                         escape(out, image.alt());
                         if let Some(align) = image.alignment() {
                             let _ = write!(out, "\" style=\"vertical-align:{}", vertical(align));
@@ -460,12 +475,15 @@ fn table_width(out: &mut String, width: crate::TableWidth) {
     }
 }
 
-fn border_style(out: &mut String, width: Option<crate::ParagraphSpace>, ink: Option<crate::Color>) {
-    if let Some(width) = width {
-        let _ = write!(out, ";border-width:{}px;border-style:solid", width.pixels());
+fn border_style(out: &mut String, side: &str, border: crate::TableBorder) {
+    if let Some(width) = border.width {
+        let _ = write!(out, ";border{side}-width:{}px", width.pixels());
     }
-    if let Some(ink) = ink {
-        out.push_str(";border-color:");
+    if let Some(style) = border.style {
+        let _ = write!(out, ";border{side}-style:{}", style.css());
+    }
+    if let Some(ink) = border.color {
+        let _ = write!(out, ";border{side}-color:");
         css_color(out, ink);
     }
 }
@@ -479,14 +497,14 @@ fn vertical(v: crate::TextVerticalAlignment) -> &'static str {
 }
 
 fn write_table(out: &mut String, table: crate::TableFormat) {
-    let mode = if table.spacing.pixels() > 0. {
-        "separate"
-    } else {
+    let mode = if table.collapsed {
         "collapse"
+    } else {
+        "separate"
     };
     let _ = write!(out, "<table style=\"border-collapse:{mode}");
     table_width(out, table.width);
-    border_style(out, table.border, table.border_color);
+    border_style(out, "", table.border);
     if table.spacing.pixels() > 0. {
         let _ = write!(out, ";border-spacing:{}px", table.spacing.pixels());
     }
@@ -604,6 +622,20 @@ fn write_span(out: &mut String, style: TextStyle, content: impl FnOnce(&mut Stri
             write_css("word-spacing", format!("{}px", v.pixels()));
         }
         if let Some(settings) = style.font_features.as_ref() {
+            for (key, flag) in settings.settings() {
+                let enabled = *flag != 0;
+                match key {
+                    b"kern" => write_css(
+                        "font-kerning",
+                        if enabled { "normal" } else { "none" }.into(),
+                    ),
+                    b"smcp" => write_css(
+                        "font-variant",
+                        if enabled { "small-caps" } else { "normal" }.into(),
+                    ),
+                    _ => {}
+                }
+            }
             write_css("font-feature-settings", settings.to_string());
         }
         if let Some(axes) = style.font_variations.as_ref() {
