@@ -10,9 +10,8 @@ const MAX_TILES: usize = 1024;
 const INSTANCE_BYTES: u64 = 92;
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
-// Each instance samples one original PNG and writes straight RGBA with the
-// clipped rectangle's coverage in alpha. The display list composites
-// the result at device-pixel centers using the existing color-texture batch.
+// Store covered, premultiplied texels in one step, before quantizing
+// them in the atlas. The display list samples at device-pixel centers.
 const SHADER: &str = r#"
 override edge: f32;
 @group(0) @binding(0) var images: texture_2d<f32>;
@@ -56,6 +55,7 @@ struct Vertex {
     let aa = clamp(0.5 + min(fill.x, fill.y) * dpi, 0.0, 1.0);
     let uv = clamp(input.uv.xy + p * input.uv.zw, input.source.xy, input.source.zw);
     let rgba = textureSampleLevel(images, linear, uv, 0.0);
+    let color = vec4f(rgba.rgb * rgba.a, rgba.a);
     if input.radius > 0.0 {
         // A full-cover image shares the rounded outline. Its square
         // fringe is replaced by the clip coverage, never multiplied in.
@@ -64,24 +64,19 @@ struct Vertex {
         let coverage = select(ramp.x * ramp.y,
             clamp(0.5 + (input.radius - length(corner)) * dpi, 0.0, 1.0),
             all(corner > vec2f(0.0)));
-        return vec4f(rgba.rgb, rgba.a * coverage);
+        return color * coverage;
     }
     if input.opacity == 1.0 {
-        return vec4f(rgba.rgb, rgba.a * aa);
+        return color * aa;
     }
-    let stored = isolated_image_color(vec4f(rgba.rgb * rgba.a, rgba.a) * aa);
-    let alpha = stored.a * input.opacity;
-    var clipped_alpha = 0.0;
+    let stored = isolated_image_color(color * aa) * input.opacity;
     if input.dpi < 0.0 {
         // A translational scissor clips the isolated image blit at pixel centers.
-        clipped_alpha = select(0.0, alpha, all(p >= input.clip.xy) && all(p < input.clip.zw));
-    } else {
-        let distance = min(p - input.clip.xy, input.clip.zw - p);
-        let clip = clamp(vec2f(0.5) + distance * dpi, vec2f(0.0), vec2f(1.0));
-        clipped_alpha = alpha * (clip.x * clip.y);
+        return select(vec4f(0.0), stored, all(p >= input.clip.xy) && all(p < input.clip.zw));
     }
-    // Canvas composites color-atlas pixels from straight RGBA.
-    return vec4f(stored.rgb / max(stored.a, 1.0 / 255.0), clipped_alpha);
+    let distance = min(p - input.clip.xy, input.clip.zw - p);
+    let clip = clamp(vec2f(0.5) + distance * dpi, vec2f(0.0), vec2f(1.0));
+    return stored * (clip.x * clip.y);
 }
 "#;
 
@@ -236,7 +231,12 @@ impl CoverageAtlas {
         let image = canvas
             .create_image_from_native_texture(
                 texture,
-                ImageInfo::new(ImageFlags::NEAREST, EDGE, EDGE, PixelFormat::Rgba8),
+                ImageInfo::new(
+                    ImageFlags::NEAREST | ImageFlags::PREMULTIPLIED,
+                    EDGE,
+                    EDGE,
+                    PixelFormat::Rgba8,
+                ),
             )
             .ok()?;
         let vertices = device.create_buffer(&wgpu::BufferDescriptor {

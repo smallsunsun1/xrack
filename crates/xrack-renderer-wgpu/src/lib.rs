@@ -326,6 +326,7 @@ fn first_clear_colored_panel<'a>(
     scene: &'a Node,
     layout: &'a LayoutNode,
     background: UiColor,
+    opaque_interior: Option<Rect>,
 ) -> Option<&'a Node> {
     if scene.application_window
         || scene.is_item_delegate()
@@ -338,9 +339,11 @@ fn first_clear_colored_panel<'a>(
     let (_, panel, item) = layout
         .paint_entries(scene)
         .find(|(_, node, item)| item.visible && node.opacity() != 0.0)?;
-    // The rounded panel paints directly onto the just-cleared target.
-    // Leave its child clip active even when the background fill is redundant.
-    (panel.opacity() == 1.0
+    // Only the first panel can rely on the window background underneath
+    // it. A clipped window has a smaller fully covered region than a clear.
+    // The child clip remains active when we omit the redundant fill.
+    (opaque_interior.is_none_or(|area| area.intersect(item.bounds) == item.bounds)
+        && panel.opacity() == 1.0
         && !panel.children.is_empty()
         && panel.color(Prop::BACKGROUND) == Some(background)
         && item.child_clip_shape().is_some()
@@ -2371,7 +2374,7 @@ impl Renderer {
                         surface: frame
                             .damage
                             .is_none()
-                            .then(|| first_clear_colored_panel(scene, layout, color))
+                            .then(|| first_clear_colored_panel(scene, layout, color, None))
                             .flatten(),
                     })
                 });
@@ -2529,7 +2532,7 @@ impl Renderer {
                 damage.solid_fills,
             );
         }
-        self.rectangle_batches.warm_capsules(&self.queue);
+        self.rectangle_batches.warm_capsules();
         self.rectangle_batches.upload(&mut self.canvas)?;
         if !canvas_changed
             && warmup_start

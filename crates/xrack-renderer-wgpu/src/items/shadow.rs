@@ -15,6 +15,7 @@ use xrack_runtime::{Brush, Color as UiColor, Node, Value};
 const MAX_SIGMA_PX: f32 = 512.0;
 const MAX_SPREAD_PX: f32 = 192.0;
 // the painter filters a larger sigma through a downsample pyramid.
+const MIN_FULL_SIZE_SIGMA_PX: f32 = 7.25;
 const MAX_FULL_SIZE_SIGMA_PX: f32 = 8.0;
 const MIN_INTERPOLATED_SIGMA_PX: f32 = 10.0;
 
@@ -323,7 +324,8 @@ impl OuterShadow {
         // sigma the filter downsamples the source, which needs the wider
         // threshold for phase-independent sampling.
         let alpha = self.shadow.alpha();
-        let full_size = (7.25..=MAX_FULL_SIZE_SIGMA_PX).contains(&self.shadow.sigma)
+        let full_size = (MIN_FULL_SIZE_SIGMA_PX..=MAX_FULL_SIZE_SIGMA_PX)
+            .contains(&self.shadow.sigma)
             && alpha <= 0.4
             && (1.0..=2.0).contains(&scale)
             && source_alphas == (255, 0);
@@ -480,6 +482,11 @@ impl OuterShadow {
     }
 
     fn paint_shape(&self, canvas: &mut Canvas<WGPURenderer>) {
+        // A soft mask can be sampled at several subpixel positions.
+        // Preserve its area as it moves instead of scaling the AA fringe
+        // with the display density before the blur.
+        let precise = (self.shadow.sigma >= MIN_FULL_SIZE_SIGMA_PX)
+            .then(|| canvas.set_device_pixel_coverage(true));
         if let Some(fill) = &self.fill {
             let mut path = Path::new();
             append_rect(&mut path, self.shape, self.radii);
@@ -487,6 +494,9 @@ impl OuterShadow {
         }
         if let Some((width, paint)) = &self.border {
             canvas.fill_path(&border_path(self.shape, self.radii, *width), paint);
+        }
+        if let Some(old) = precise {
+            canvas.set_device_pixel_coverage(old);
         }
     }
 }

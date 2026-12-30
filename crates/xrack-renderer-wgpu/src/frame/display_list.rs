@@ -1239,7 +1239,9 @@ impl<'a> DisplayList<'a> {
         // Use the normal painter after composition if the surface is disjoint
         // from later native draws. Resolve later surfaces first so a raster
         // inserted here also blocks earlier overlapping surfaces.
-        for (index, preceding_scrolls, item) in changing_surfaces.into_iter().rev() {
+        for (rank, (index, preceding_scrolls, item)) in
+            changing_surfaces.into_iter().enumerate().rev()
+        {
             let bounds = item
                 .viewport_clip
                 .unwrap_or_else(|| item.layout.bounds.inset(-edge_reach(frame.scale)));
@@ -1252,9 +1254,12 @@ impl<'a> DisplayList<'a> {
             {
                 let mask = item.mask;
                 let layer = if let Some(clip) = item.viewport_clip {
+                    let underlay =
+                        (rank == 0 && index == 0 && preceding_scrolls == 0).then_some(background);
                     renderer.capture_window_viewport(
                         clip,
                         frame.scale,
+                        underlay,
                         &mut viewport_capture_bytes,
                         |renderer| item.paint(renderer, frame),
                     )?

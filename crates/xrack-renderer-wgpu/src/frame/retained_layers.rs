@@ -2395,13 +2395,24 @@ impl Renderer {
         &mut self,
         clip: Rect,
         scale: f32,
+        underlay: Option<crate::UiColor>,
         reserved: &mut u64,
         paint: impl FnOnce(&mut Self) -> Result<(), String>,
     ) -> Option<WindowLayer> {
         let physical = device_bounds(clip, scale);
-        let bytes = (physical.width as u64)
-            .saturating_mul(physical.height as u64)
-            .saturating_mul(8);
+        let underlay = underlay.filter(|color| {
+            color.0 & 255 == 255
+                && self
+                    .inline_target
+                    .as_ref()
+                    .is_some_and(|t| !t.format().is_srgb())
+        });
+        let format = if underlay.is_some() {
+            wgpu::TextureFormat::Rgba8Unorm
+        } else {
+            wgpu::TextureFormat::Rgba16Float
+        };
+        let bytes = capture_bytes(physical.width as u32, physical.height as u32, format);
         let available = self
             .retained_layers
             .budget
@@ -2410,15 +2421,21 @@ impl Renderer {
         if bytes > available {
             return None;
         }
-        // Clip-aligned RGBA16Float preserves the pane's blended coverage.
-        // These surfaces are owned by the current composition only.
+        // A leading pane can reproduce the target's per-draw RGBA8
+        // blending exactly. Other panes still need a transparent surface.
         let captured = self
-            .capture_device_texture_with_format(
-                physical,
-                scale,
-                wgpu::TextureFormat::Rgba16Float,
-                paint,
-            )
+            .capture_device_texture_with_format(physical, scale, format, |renderer| {
+                if let Some(background) = underlay {
+                    renderer.canvas.clear_rect(
+                        0,
+                        0,
+                        physical.width as u32,
+                        physical.height as u32,
+                        crate::color(background),
+                    );
+                }
+                paint(renderer)
+            })
             .ok()??;
         *reserved += captured.bytes;
         Some(WindowLayer {

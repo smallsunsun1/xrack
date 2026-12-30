@@ -88,6 +88,35 @@ impl Renderer {
         if matches!(visual.children, Children::Hidden) {
             return Ok(());
         }
+        // A clipped window paints its own background instead of clearing the
+        // entire attachment. Its opaque interior still covers a matching
+        // first panel. Do not blend the same color into its rounded fringe.
+        let painted = if path.is_empty()
+            && frame.cleared_background.is_none()
+            && frame.damage.is_none()
+            && node.kind == ItemKind::Window
+            && node.opacity() == 1.
+            && layout.local_transform().is_identity()
+            && corner_radii(node, layout.bounds) == [0.; 4]
+            && let Some(color) = node.color(Prop::BACKGROUND).filter(|c| c.0 & 255 == 255)
+            && let Some(panel) = first_clear_colored_panel(
+                node,
+                layout,
+                color,
+                Some(content.inset((1. / frame.scale).max(1.))),
+            ) {
+            Some(ClearBackground {
+                color,
+                root: node,
+                surface: Some(panel),
+            })
+        } else {
+            None
+        };
+        let frame = PaintFrame {
+            cleared_background: frame.cleared_background.or(painted.as_ref()),
+            ..frame
+        };
         let visible_viewport = layout.scroll_viewport(Orientation::Vertical);
         let child_clip = layout.child_clip_shape().or_else(|| {
             // Canvas composition applies its viewport clip to the whole drawing.

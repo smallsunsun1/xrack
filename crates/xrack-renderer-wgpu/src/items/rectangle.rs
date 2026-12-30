@@ -1,6 +1,6 @@
 use crate::{
     Canvas, Color, LayoutNode, Node, Paint, Path, Rect, Renderer, WGPURenderer, append_rect,
-    border_path, canvas_transform, color, pixel_phase,
+    border_path, canvas_transform, color,
     retained_layers::{CachedLayerImage, WindowLayer, device_bounds, logical_bounds},
     transform::has_pixel_aligned_scale,
 };
@@ -11,8 +11,8 @@ use std::{
 };
 use xrack_painter::rgb::RGBA8;
 use xrack_painter::{
-    Atlas, BlendFactor, DrawCommand, GlyphDrawCommands, ImageFlags, ImageId, ImageInfo,
-    LayerEffects, PixelFormat, Quad, imgref::Img,
+    Atlas, DrawCommand, GlyphDrawCommands, ImageFlags, ImageId, ImageInfo, LayerEffects,
+    PixelFormat, Quad, imgref::Img,
 };
 use xrack_runtime::PropertyId as Prop;
 use xrack_runtime::{Brush, Value};
@@ -23,6 +23,9 @@ const MIN_BATCH_SIZE: usize = 8;
 const ROUND_ATLAS_SIZE: usize = 512;
 const MAX_ROUND_TILE: f32 = 128.0;
 const MAX_NEW_ROUND_TILES: usize = 16;
+// Quantize below the rasterizer's edge precision, but discard the
+// floating-point noise introduced by moving a cap by whole pixels.
+const TILE_SUBPIXELS: f32 = 16_384.;
 
 pub(crate) struct RoundedPanel {
     bounds: Rect,
@@ -513,21 +516,12 @@ fn coverage_spans(
     }
 }
 
-fn captured_tint(color: Color, coverage: f32, opacity: f32) -> Color {
-    let alpha = color.a * coverage * 255.0;
-    let saved_alpha = alpha.round_ties_even();
-    if saved_alpha == 0.0 {
-        return Color::rgbaf(0.0, 0.0, 0.0, 0.0);
-    }
-    // The layer normally stores premultiplied RGBA8. Recover a straight
-    // tint for the color batch after that intermediate rounding.
-    let channel = |value: f32| (value * alpha).round_ties_even() / saved_alpha;
-    Color::rgbaf(
-        channel(color.r),
-        channel(color.g),
-        channel(color.b),
-        saved_alpha * opacity / 255.0,
-    )
+// Reproduce the premultiplied RGBA8 stored by the isolated layer, then
+// apply the outer opacity and clip to every channel exactly once.
+fn captured_color(color: Color, coverage: f32, opacity: f32) -> Color {
+    let quantize = |x: f32| (x * coverage * 255.0).round_ties_even() * (opacity / 255.0);
+    let Color { r, g, b, a } = color.premultiplied();
+    Color::rgbaf(quantize(r), quantize(g), quantize(b), quantize(a))
 }
 
 fn fill_rounded(
@@ -558,7 +552,7 @@ enum RoundedTileClip {
 struct RoundedKey {
     size: [u32; 2],
     pixels: [u32; 2],
-    phase: [u8; 2],
+    phase: [u16; 2],
     radii: [u32; 4],
     color: [u32; 4],
     opacity: u32,
@@ -622,7 +616,9 @@ impl RoundedAtlas {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
+            // Coverage may be tinted, clipped and blended over another
+            // rounded tile. Keep fractional alpha until that final draw.
+            format: wgpu::TextureFormat::Rgba16Float,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_DST,
@@ -662,7 +658,7 @@ impl RoundedAtlas {
             return Some(*id);
         }
         let info = ImageInfo::new(
-            ImageFlags::NEAREST,
+            ImageFlags::NEAREST | ImageFlags::PREMULTIPLIED,
             ROUND_ATLAS_SIZE,
             ROUND_ATLAS_SIZE,
             PixelFormat::Rgba8,
@@ -715,10 +711,10 @@ impl RoundedAtlas {
         RoundedKey {
             size: [rectangle.shape.width, rectangle.shape.height].map(f32::to_bits),
             pixels: [device.width as u32, device.height as u32],
-            phase: [
-                pixel_phase(rectangle.shape.x * scale),
-                pixel_phase(rectangle.shape.y * scale),
-            ],
+            phase: [rectangle.shape.x, rectangle.shape.y].map(|v| {
+                let p = v * scale;
+                ((p - p.floor()) * TILE_SUBPIXELS).round() as u16
+            }),
             radii: rectangle.radii.map(f32::to_bits),
             color: [color.r, color.g, color.b, color.a].map(f32::to_bits),
             opacity: rectangle.opacity.to_bits(),
@@ -754,19 +750,12 @@ impl RoundedAtlas {
         false
     }
 
-    fn quad(
-        &mut self,
-        queue: &wgpu::Queue,
-        rectangle: Solid,
-        scale: f32,
-        clip: RoundedTileClip,
-    ) -> Option<Quad> {
-        self.quad_with_admission(queue, rectangle, scale, clip, true)
+    fn quad(&mut self, rectangle: Solid, scale: f32, clip: RoundedTileClip) -> Option<Quad> {
+        self.quad_with_admission(rectangle, scale, clip, true)
     }
 
     fn quad_with_admission(
         &mut self,
-        queue: &wgpu::Queue,
         rectangle: Solid,
         scale: f32,
         clip: RoundedTileClip,
@@ -787,7 +776,7 @@ impl RoundedAtlas {
             None if !admit_new => return None,
             None => {
                 let warm = self.should_warm_capsule(key);
-                let origin = self.rasterize(queue, rectangle, scale, key, true)?;
+                let origin = self.rasterize(rectangle, scale, key, true)?;
                 if warm {
                     self.warm_requests.push((key, rectangle));
                 }
@@ -846,13 +835,7 @@ impl RoundedAtlas {
         !seen_fractional_pose
     }
 
-    fn warm_capsule_phases(
-        &mut self,
-        queue: &wgpu::Queue,
-        rectangle: Solid,
-        scale: f32,
-        key: RoundedKey,
-    ) {
+    fn warm_capsule_phases(&mut self, rectangle: Solid, scale: f32, key: RoundedKey) {
         // Rasterize previously seen horizontal cap phases together with the
         // required tiles in the same pending atlas pass.
         let remaining = MAX_NEW_ROUND_TILES.saturating_sub(self.new_tiles);
@@ -873,10 +856,7 @@ impl RoundedAtlas {
             }
         }
         for hint in hints {
-            if self
-                .rasterize(queue, rectangle, scale, hint, false)
-                .is_none()
-            {
+            if self.rasterize(rectangle, scale, hint, false).is_none() {
                 break;
             }
         }
@@ -926,7 +906,6 @@ impl RoundedAtlas {
 
     fn rasterize(
         &mut self,
-        queue: &wgpu::Queue,
         rectangle: Solid,
         scale: f32,
         key: RoundedKey,
@@ -947,50 +926,21 @@ impl RoundedAtlas {
             ([x as u32, y as u32], self.reused_aligned_area)
         };
 
-        let coverage_only = key.clip != RoundedTileClip::Shape;
-        if !coverage_only {
-            // The color-quad shader expects straight RGBA. Initialize RGB with the
-            // unassociated tint, then let the painter's regular path fill update alpha.
-            let [r, g, b] = [rectangle.color.r, rectangle.color.g, rectangle.color.b]
-                .map(|channel| (channel * 255.0).round() as u8);
-            let pixels = [r, g, b, 0].repeat(width as usize * height as usize);
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.texture,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d { x, y, z: 0 },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &pixels,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(width * 4),
-                    rows_per_image: Some(height),
-                },
-                wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-            );
-        }
         if self.pending_scale.is_none() {
             self.producer
                 .set_size(ROUND_ATLAS_SIZE as u32, ROUND_ATLAS_SIZE as u32, scale);
         }
         self.producer.reset();
-        if coverage_only && needs_clear {
-            // Initialize in the raster pass. The window compositor samples
-            // alpha and applies its tint independently of the mask. Unused
-            // regions of the original allocation are already zero in wgpu.
+        if needs_clear {
+            // Recycled tiles must start transparent, just like fresh allocations.
             self.producer
                 .clear_rect(x, y, width, height, Color::rgbaf(0.0, 0.0, 0.0, 0.0));
         }
         self.producer.scale(scale, scale);
         self.producer.translate(x as f32 / scale, y as f32 / scale);
         let bounds = Rect::new(
-            f32::from(key.phase[0]) / (256.0 * scale),
-            f32::from(key.phase[1]) / (256.0 * scale),
+            f32::from(key.phase[0]) / (TILE_SUBPIXELS * scale),
+            f32::from(key.phase[1]) / (TILE_SUBPIXELS * scale),
             rectangle.shape.width,
             rectangle.shape.height,
         );
@@ -1008,20 +958,13 @@ impl RoundedAtlas {
                 );
             }
         }
-        if !coverage_only {
-            self.producer.global_composite_blend_func_separate(
-                BlendFactor::Zero,
-                BlendFactor::One,
-                BlendFactor::One,
-                BlendFactor::OneMinusSrcAlpha,
-            );
-        }
         let mut path = Path::new();
         append_rect(&mut path, bounds, rectangle.radii);
+        let [r, g, b, a] = key.color.map(f32::from_bits);
         fill_rounded(
             &mut self.producer,
             &path,
-            Color::rgbaf(1.0, 1.0, 1.0, rectangle.color.a),
+            Color::rgbaf(r, g, b, a),
             rectangle.opacity,
             rectangle.fractional,
         );
@@ -1087,7 +1030,6 @@ impl RectangleBatches {
         panel: RoundedPanel,
         scale: f32,
     ) -> Option<[WindowLayer; 9]> {
-        let (_, _, queue, _) = gpu;
         let atlas = self.window_atlas(gpu, scale)?;
         let shape = panel.template;
         let rectangle = Solid {
@@ -1099,7 +1041,7 @@ impl RectangleBatches {
             planned: false,
             fractional: false,
         };
-        let tile = atlas.quad(queue, rectangle, scale, RoundedTileClip::Coverage)?;
+        let tile = atlas.quad(rectangle, scale, RoundedTileClip::Coverage)?;
         let image = atlas.window_source();
         let spans = |start, extent, [near, far]: [f32; 2], [uv_start, uv_end]: [f32; 2]| {
             let end = start + extent;
@@ -1136,7 +1078,7 @@ impl RectangleBatches {
         }))
     }
 
-    pub(crate) fn warm_capsules(&mut self, queue: &wgpu::Queue) {
+    pub(crate) fn warm_capsules(&mut self) {
         if self.capsule_warmup_disabled {
             return;
         }
@@ -1150,7 +1092,7 @@ impl RectangleBatches {
         // Warming joins the pending pass, with no eviction or separate submit.
         let mut requests = std::mem::take(&mut atlas.warm_requests);
         for (key, rectangle) in requests.drain(..) {
-            atlas.warm_capsule_phases(queue, rectangle, scale, key);
+            atlas.warm_capsule_phases(rectangle, scale, key);
         }
         atlas.warm_requests = requests;
     }
@@ -1184,7 +1126,6 @@ impl RectangleBatches {
         let middle = Rect::new(left, raster.y, right - left, raster.height);
         // Expanding or contracting a capsule only moves the caps. Keep the
         // cap's device-pixel phase and join each one inside the straight body.
-        let (_, _, queue, _) = gpu;
         let atlas = self.window_atlas(gpu, scale)?;
         let texture = atlas.window_source();
         let mut cap = |x| {
@@ -1198,7 +1139,7 @@ impl RectangleBatches {
                 planned: false,
                 fractional: !crate::pixel_aligned(shape, scale),
             };
-            atlas.quad(queue, rectangle, scale, clip)
+            atlas.quad(rectangle, scale, clip)
         };
         let left_clip = Rect::new(raster.x, raster.y, left - raster.x, raster.height);
         let right_clip = Rect::new(
@@ -1383,7 +1324,7 @@ impl RectangleBatches {
                     ATLAS_WIDTH,
                     ATLAS_HEIGHT,
                     PixelFormat::Rgba8,
-                    ImageFlags::NEAREST,
+                    ImageFlags::NEAREST | ImageFlags::PREMULTIPLIED,
                 )
                 .ok()
         });
@@ -1401,7 +1342,11 @@ impl RectangleBatches {
                 && rectangle.square_batchable(clip, scale)
             {
                 if !rectangle.fractional {
-                    self.push_quad(&mut quads, rectangle.bounds, rectangle.tint());
+                    self.push_quad(
+                        &mut quads,
+                        rectangle.bounds,
+                        rectangle.tint().premultiplied(),
+                    );
                     continue;
                 }
                 let bounds = rectangle.bounds;
@@ -1426,7 +1371,7 @@ impl RectangleBatches {
                             continue;
                         }
                         let color = if faded {
-                            captured_tint(
+                            captured_color(
                                 rectangle.color,
                                 coverage,
                                 rectangle.opacity * clip_x * clip_y,
@@ -1434,7 +1379,7 @@ impl RectangleBatches {
                         } else {
                             let mut tint = rectangle.color;
                             tint.a *= coverage;
-                            tint
+                            tint.premultiplied()
                         };
                         if color.a > 0.0 {
                             let pixels = Rect::new(x, y, right - x, bottom - y);
@@ -1448,14 +1393,12 @@ impl RectangleBatches {
             self.draws += draw_quads(canvas, image, std::mem::take(&mut quads));
             rectangle.draw(canvas);
         }
-        // the painter's color-atlas draw preserves vertex order and samples
-        // straight RGBA, premultiplying in the shader before blending.
         self.draws += draw_quads(canvas, image, quads);
     }
 
-    fn push_quad(&mut self, quads: &mut Vec<Quad>, bounds: Rect, color: Color) {
-        let channel = |value: f32| (value * 255.0).round() as u8;
-        let Color { r, g, b, a } = color;
+    fn push_quad(&mut self, quads: &mut Vec<Quad>, bounds: Rect, premultiplied: Color) {
+        let channel = |value: f32| (value * 255.0).round_ties_even() as u8;
+        let Color { r, g, b, a } = premultiplied;
         let rgba = RGBA8::new(channel(r), channel(g), channel(b), channel(a));
         // A small palette (for example alternating list rows) is stable
         // across scroll steps even when draw order changes. Reuse its exact
@@ -1618,13 +1561,7 @@ impl Renderer {
             let direct_fill = direct && rectangle.fractional && rectangle.opacity == 1.0;
             let skip_admission = oversized && (direct_fill || fading_fractional && planned_capture);
             let quad = self.rectangle_batches.rounded.as_mut().and_then(|atlas| {
-                atlas.quad_with_admission(
-                    &self.queue,
-                    rectangle,
-                    scale,
-                    RoundedTileClip::Shape,
-                    !skip_admission,
-                )
+                atlas.quad_with_admission(rectangle, scale, RoundedTileClip::Shape, !skip_admission)
             });
             if let Some(quad) = quad {
                 self.draw_transient_rectangles(&mut uncached, scale, atlas_plan.as_ref())?;
