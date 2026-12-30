@@ -143,8 +143,7 @@ impl<C: Component> Application<C> {
                     self.refresh_scene();
                 }
             }
-            #[cfg(not(any(target_os = "ios", target_os = "android")))]
-            (ClipboardContext::Paste(context), ClipboardValue::Formatted(fragment))
+            (ClipboardContext::Paste(context), ClipboardValue::Formatted { plain, fragment })
                 if context.is_current(&self.input, self.frame.scene()) =>
             {
                 if context.wants_formatted_paste(self.frame.scene()) {
@@ -154,7 +153,7 @@ impl<C: Component> Application<C> {
                         Some(&fragment),
                     );
                 } else {
-                    self.edit_text_from(EditAction::Insert(fragment.text()), EditSource::Paste);
+                    self.edit_text_from(EditAction::Insert(&plain), EditSource::Paste);
                 }
             }
             (ClipboardContext::Paste(context), ClipboardValue::Text(text))
@@ -197,7 +196,12 @@ impl<C: Component> Application<C> {
             self.pending_clipboard = None;
             return;
         }
-        let result = clipboard::perform_ios(clipboard::Operation::Read);
+        let rich=self.pending_clipboard.as_ref().is_some_and(|pending|matches!(&pending.context,ClipboardContext::Paste(context) if context.wants_formatted_paste(self.frame.scene())));
+        let result = clipboard::perform_ios(if rich {
+            clipboard::Operation::ReadFormatted
+        } else {
+            clipboard::Operation::Read
+        });
         if let Some(events) = self.state.as_ref().map(|state| &state.host.events) {
             events.post(UserEvent::Clipboard(ClipboardReply { id, result }));
         }

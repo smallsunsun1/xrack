@@ -25,7 +25,7 @@ from native_packaging import (
 )
 
 
-ABI_VERSION = 1
+ABI_VERSION = 2
 CPP = ROOT / "bindings" / "cpp"
 UI = ROOT / "crates" / "xrack" / "ui"
 

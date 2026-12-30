@@ -1,5 +1,5 @@
 {
-  "checksum": "53b2c0ff1856881c7c2fd25e71b136502149e65d33fffbc281d6d9812d82ecce",
+  "checksum": "6b3215ce79f0f75e42481d4ad2c7640ba0154a177f668d5823106e93b51a23df",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -31511,6 +31511,10 @@
           "render"
         ],
         "deps": [
+          {
+            "id": "base64 0.22.1",
+            "target": "base64"
+          },
           {
             "id": "naga 30.0.1",
             "target": "naga"

@@ -15,7 +15,11 @@ internal data class XRackTextMenu(
     val session: Long, val commands: Int, val x: Float, val y: Float, val width: Float, val height: Float,
 )
 
-internal data class XRackClipboardRequest(val id: Long, val text: String?)
+internal data class XRackClipboardRequest(
+    val id: Long, val text: String?, val html: String?, val wantsHtml: Boolean,
+)
+
+internal data class XRackClipboardContent(val text: String, val html: String? = null)
 
 internal class XRackTextEditing(
     private val view: View,
@@ -87,14 +91,27 @@ internal class XRackTextEditing(
         if (mode == null) close(token, snapshot.session) else active = Pair(snapshot, mode)
     }
 
-    fun clipboard(request: XRackClipboardRequest): String? {
+    fun clipboard(request: XRackClipboardRequest): XRackClipboardContent? {
         val clipboard = view.context.getSystemService(ClipboardManager::class.java) ?: return null
         return try {
             if (request.text != null) {
-                clipboard.setPrimaryClip(ClipData.newPlainText("XRack text", request.text))
-                ""
+                val plain = request.text
+                val html = request.html
+                // Leave headroom for Binder metadata and UTF-16 encoding.
+                val data = if (html != null && plain.length.toLong() + html.length <= 384 * 1024) {
+                    ClipData.newHtmlText("XRack text", plain, html)
+                } else {
+                    ClipData.newPlainText("XRack text", plain)
+                }
+                clipboard.setPrimaryClip(data)
+                XRackClipboardContent("")
             } else clipboard.primaryClip?.let { clip ->
-                if (clip.itemCount == 0) null else clip.getItemAt(0).text?.toString()
+                if (clip.itemCount == 0) return null
+                val item = clip.getItemAt(0)
+                // Do not coerce a URI into text or read a content provider.
+                val text = item.text?.toString() ?: return null
+                val html = if (request.wantsHtml) item.htmlText?.takeIf { it.length <= 1024 * 1024 } else null
+                XRackClipboardContent(text, html)
             }
         } catch (_: SecurityException) { null }
     }

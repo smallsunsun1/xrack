@@ -16,21 +16,25 @@ use xrack_runtime::{Node, TextCommand};
 
 pub(crate) enum Operation {
     Read,
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     ReadFormatted,
     Write(String),
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
-    WriteHtml {
-        plain: String,
-        html: String,
-    },
+    WriteHtml { plain: String, html: String },
 }
 
 pub(crate) enum ClipboardValue {
     Text(String),
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
-    Formatted(xrack_runtime::StyledText),
+    Formatted {
+        plain: String,
+        fragment: xrack_runtime::StyledText,
+    },
     Written,
+}
+
+fn received(plain: String, html: Option<&str>) -> ClipboardValue {
+    match html.and_then(|markup| xrack_assets::rich_clipboard::paste(&plain, markup)) {
+        Some(fragment) => ClipboardValue::Formatted { plain, fragment },
+        None => ClipboardValue::Text(plain),
+    }
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -102,12 +106,7 @@ fn perform(
     match operation {
         Operation::Read | Operation::ReadFormatted => match clipboard.get_text() {
             Ok(text) if matches!(operation, Operation::ReadFormatted) && !text.is_empty() => {
-                let rich = clipboard
-                    .get()
-                    .html()
-                    .ok()
-                    .and_then(|html| xrack_assets::rich_clipboard::paste(&text, &html));
-                Ok(rich.map_or_else(|| ClipboardValue::Text(text), ClipboardValue::Formatted))
+                Ok(received(text, clipboard.get().html().ok().as_deref()))
             }
             Ok(text) => Ok(ClipboardValue::Text(text)),
             Err(arboard::Error::ContentNotAvailable) => Ok(ClipboardValue::Text(String::new())),
@@ -185,7 +184,7 @@ impl ClipboardPort {
         #[cfg(target_os = "ios")]
         let result = match operation {
             // Record the target before UIKit opens the authorization alert.
-            Operation::Read => {
+            Operation::Read | Operation::ReadFormatted => {
                 return events
                     .post(UserEvent::IosReadClipboard(id))
                     .then_some(id)
@@ -225,25 +224,11 @@ fn perform_android(app: &AndroidApp, operation: Operation) -> Result<ClipboardVa
             )?
             .l()?;
         match operation {
-            Operation::Read => read_android_clip(env, &clipboard).map(ClipboardValue::Text),
-            Operation::Write(text) => {
-                let label = env.new_string("")?;
-                let text = env.new_string(text)?;
-                let clip = env
-                    .call_static_method(
-                        jni_str!("android/content/ClipData"),
-                        jni_str!("newPlainText"),
-                        jni_sig!("(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;"),
-                        &[JValue::Object(label.as_ref()), JValue::Object(text.as_ref())],
-                    )?
-                    .l()?;
-                env.call_method(
-                    &clipboard,
-                    jni_str!("setPrimaryClip"),
-                    jni_sig!("(Landroid/content/ClipData;)V"),
-                    &[JValue::Object(&clip)],
-                )?;
-                Ok(ClipboardValue::Written)
+            Operation::Read => read_android_clip(env, &clipboard, false),
+            Operation::ReadFormatted => read_android_clip(env, &clipboard, true),
+            Operation::Write(plain) => write_android_clip(env, &clipboard, plain, None),
+            Operation::WriteHtml { plain, html } => {
+                write_android_clip(env, &clipboard, plain, Some(html))
             }
         }
     })
@@ -251,10 +236,60 @@ fn perform_android(app: &AndroidApp, operation: Operation) -> Result<ClipboardVa
 }
 
 #[cfg(target_os = "android")]
+fn write_android_clip(
+    env: &mut jni::Env<'_>,
+    clipboard: &jni::objects::JObject<'_>,
+    plain: String,
+    html: Option<String>,
+) -> jni::errors::Result<ClipboardValue> {
+    use jni::{jni_sig, jni_str, objects::JValue};
+    let label = env.new_string("")?;
+    let text = env.new_string(&plain)?;
+    // Both flavors share one Binder transaction. Keep the label and
+    // plain representation when the rich payload would crowd it out.
+    let clip = if let Some(html) =
+        html.filter(|s| s.len().saturating_add(plain.len()) <= 384 * 1024)
+    {
+        let rich = env.new_string(html)?;
+        env.call_static_method(
+            jni_str!("android/content/ClipData"),
+            jni_str!("newHtmlText"),
+            jni_sig!("(Ljava/lang/CharSequence;Ljava/lang/CharSequence;Ljava/lang/String;)Landroid/content/ClipData;"),
+            &[
+                JValue::Object(label.as_ref()),
+                JValue::Object(text.as_ref()),
+                JValue::Object(rich.as_ref()),
+            ],
+        )?.l()?
+    } else {
+        env.call_static_method(
+            jni_str!("android/content/ClipData"),
+            jni_str!("newPlainText"),
+            jni_sig!(
+                "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;"
+            ),
+            &[
+                JValue::Object(label.as_ref()),
+                JValue::Object(text.as_ref()),
+            ],
+        )?
+        .l()?
+    };
+    env.call_method(
+        clipboard,
+        jni_str!("setPrimaryClip"),
+        jni_sig!("(Landroid/content/ClipData;)V"),
+        &[JValue::Object(&clip)],
+    )?;
+    Ok(ClipboardValue::Written)
+}
+
+#[cfg(target_os = "android")]
 fn read_android_clip(
     env: &mut jni::Env<'_>,
     clipboard: &jni::objects::JObject<'_>,
-) -> jni::errors::Result<String> {
+    formatted: bool,
+) -> jni::errors::Result<ClipboardValue> {
     use jni::{
         jni_sig, jni_str,
         objects::{JString, JValue},
@@ -269,8 +304,13 @@ fn read_android_clip(
             &[],
         )?
         .l()?;
-    if clip.is_null() {
-        return Ok(String::new());
+    if clip.is_null()
+        || env
+            .call_method(&clip, jni_str!("getItemCount"), jni_sig!("()I"), &[])?
+            .i()?
+            <= 0
+    {
+        return Ok(ClipboardValue::Text(String::new()));
     }
     let item = env
         .call_method(
@@ -289,7 +329,7 @@ fn read_android_clip(
         )?
         .l()?;
     if text.is_null() {
-        return Ok(String::new());
+        return Ok(ClipboardValue::Text(String::new()));
     }
     let string = env
         .call_method(
@@ -299,12 +339,34 @@ fn read_android_clip(
             &[],
         )?
         .l()?;
-    env.cast_local::<JString>(string)?.try_to_string(env)
+    let plain = env.cast_local::<JString>(string)?.try_to_string(env)?;
+    if !formatted || plain.is_empty() {
+        return Ok(ClipboardValue::Text(plain));
+    }
+    let html = env
+        .call_method(
+            &item,
+            jni_str!("getHtmlText"),
+            jni_sig!("()Ljava/lang/String;"),
+            &[],
+        )?
+        .l()?;
+    if html.is_null()
+        || env
+            .call_method(&html, jni_str!("length"), jni_sig!("()I"), &[])?
+            .i()?
+            > 1024 * 1024
+    {
+        return Ok(ClipboardValue::Text(plain));
+    }
+    let html = env.cast_local::<JString>(html)?.try_to_string(env)?;
+    Ok(received(plain, Some(&html)))
 }
 
 #[cfg(target_os = "ios")]
 pub(crate) fn perform_ios(operation: Operation) -> Result<ClipboardValue, String> {
-    use objc2_foundation::{MainThreadMarker, NSString};
+    use objc2::{rc::Retained, runtime::AnyObject};
+    use objc2_foundation::{MainThreadMarker, NSArray, NSData, NSDictionary, NSString};
     use objc2_ui_kit::UIPasteboard;
 
     let _main_thread = MainThreadMarker::new().ok_or("UIKit clipboard requires the main thread")?;
@@ -312,11 +374,39 @@ pub(crate) fn perform_ios(operation: Operation) -> Result<ClipboardValue, String
     unsafe {
         let clipboard = UIPasteboard::generalPasteboard();
         Ok(match operation {
-            Operation::Read => ClipboardValue::Text(
-                clipboard
+            Operation::Read | Operation::ReadFormatted => {
+                let before = clipboard.changeCount();
+                let plain = clipboard
                     .string()
-                    .map_or_else(String::new, |text| text.to_string()),
-            ),
+                    .map_or_else(String::new, |s| s.to_string());
+                if matches!(operation, Operation::ReadFormatted)
+                    && !plain.is_empty()
+                    && let Some(data) =
+                        clipboard.dataForPasteboardType(&NSString::from_str("public.html"))
+                    && data.length() <= 1024 * 1024
+                    && clipboard.changeCount() == before
+                {
+                    received(plain, std::str::from_utf8(data.bytes()).ok())
+                } else {
+                    ClipboardValue::Text(plain)
+                }
+            }
+            Operation::WriteHtml { plain, html } => {
+                let text_key = NSString::from_str("public.utf8-plain-text");
+                let html_key = NSString::from_str("public.html");
+                let item = NSDictionary::from_vec(
+                    &[&*text_key, &*html_key],
+                    vec![
+                        NSData::from_vec(plain.into_bytes()),
+                        NSData::from_vec(html.into_bytes()),
+                    ],
+                );
+                // SAFETY: Each object is immutable NSData. UIKit takes a
+                // dictionary of type identifiers to Objective-C objects.
+                let item: Retained<NSDictionary<NSString, AnyObject>> = Retained::cast(item);
+                clipboard.setItems(&NSArray::from_vec(vec![item]));
+                ClipboardValue::Written
+            }
             Operation::Write(text) => {
                 clipboard.setString(Some(&NSString::from_str(&text)));
                 ClipboardValue::Written
@@ -337,14 +427,12 @@ pub(super) fn edit_request(
     };
     let context = TextEditContext::for_clipboard(input, scene, command)?;
     let operation = if command == TextCommand::Paste {
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         if context.wants_formatted_paste(scene) {
             return Some((Operation::ReadFormatted, context));
         }
         Operation::Read
     } else {
         let plain = context.clipboard_text();
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         if let Some(html) = context.selection_html(scene) {
             return Some((Operation::WriteHtml { plain, html }, context));
         }
