@@ -10,12 +10,21 @@ use xrack_runtime::{Node, StyledText};
 pub(crate) use xrack_layout::editor_styles as content;
 
 pub(crate) struct StyledEditor<'a> {
-    pub system: &'a TextSystem,
-    pub node: &'a Node,
-    pub styles: &'a StyledText,
+    system: &'a TextSystem,
+    node: &'a Node,
+    styles: &'a StyledText,
+    paints: std::cell::RefCell<Vec<(TextStyle, Paint)>>,
 }
 
-impl StyledEditor<'_> {
+impl<'a> StyledEditor<'a> {
+    pub(crate) fn new(system: &'a TextSystem, node: &'a Node, styles: &'a StyledText) -> Self {
+        Self {
+            system,
+            node,
+            styles,
+            paints: Default::default(),
+        }
+    }
     /// Intersect runs and links, including unstyled gaps. For scrolled
     /// documents start directly at the first range that overlaps this line.
     fn segments(
@@ -29,8 +38,16 @@ impl StyledEditor<'_> {
     }
 
     fn paint(&self, style: TextStyle, tint: Color) -> Paint {
-        let mut paint = self.system.paint_styled(self.node, tint, style);
+        // Resolve the small set of repeated styles once per editor pass.
+        // Recolor a local paint so links and selected ink remain independent.
+        if let Some((_, paint)) = self.paints.borrow().iter().find(|(s, _)| *s == style) {
+            return paint.clone().with_color(tint);
+        }
+        let mut paint = self.system.paint_styled(self.node, tint, style.clone());
         paint.set_text_baseline(Baseline::Top);
+        if self.paints.borrow().len() < 12 {
+            self.paints.borrow_mut().push((style, paint.clone()));
+        }
         paint
     }
 

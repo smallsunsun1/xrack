@@ -41,6 +41,82 @@ def write_json(path: Path, data: Any) -> None:
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf8")
 
 
+def inspect_format(document: Any) -> dict[str, Any]:
+    """Observe actual rich properties independently of the plain-text check."""
+    from PySide6.QtGui import QTextTable
+
+    tables = []
+
+    def visit(parent: Any, depth: int) -> None:
+        for child in parent.childFrames():
+            if isinstance(child, QTextTable):
+                cells = []
+                for row in range(child.rows()):
+                    for column in range(child.columns()):
+                        c = child.cellAt(row, column)
+                        if c.row() == row and c.column() == column:
+                            cells.append([row, column, c.rowSpan(), c.columnSpan()])
+                tables.append([depth, child.rows(), child.columns(), cells])
+            visit(child, depth + 1)
+
+    visit(document.rootFrame(), 0)
+    blocks = []
+    links = []
+    pictures = []
+    formats = []
+    block = document.begin()
+
+    def color(brush: Any) -> int | None:
+        return None if brush.style().name == "NoBrush" else brush.color().rgba()
+
+    while block.isValid():
+        fmt = block.blockFormat()
+        listing = block.textList()
+        marker = None
+        if listing:
+            marker = [
+                listing.format().style().name,
+                listing.format().indent(),
+                listing.itemNumber(block) + listing.format().start(),
+                fmt.marker().name,
+            ]
+        iterator = block.begin()
+        while not iterator.atEnd():
+            span = iterator.fragment()
+            style = span.charFormat()
+            if style.isImageFormat():
+                image = style.toImageFormat()
+                pictures.append(
+                    [image.width(), image.height(), image.verticalAlignment().name]
+                )
+            for char in normalized(span.text()).replace("\n", ""):
+                # Compare each character independent of adjacent run splits.
+                links.append(style.anchorHref())
+                blocks.append([fmt.headingLevel(), fmt.alignment().value & 15, marker])
+                formats.append(
+                    [
+                        style.fontWeight(),
+                        style.fontItalic(),
+                        style.fontUnderline(),
+                        style.fontStrikeOut(),
+                        style.fontOverline(),
+                        style.verticalAlignment().name,
+                        color(style.foreground()),
+                        color(style.background()),
+                        style.fontCapitalization().name,
+                    ]
+                )
+            iterator += 1
+        block = block.next()
+    return {
+        "tables": tables,
+        "links": links,
+        "pictures": pictures,
+        "blocks": blocks,
+        "formats": formats,
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--xrack", required=True, type=Path)
@@ -54,6 +130,7 @@ def main() -> None:
     from PySide6.QtCore import QMimeData, QUrl, qVersion
     from PySide6.QtGui import QColor, QGuiApplication, QImage
     from PySide6.QtQml import QQmlComponent, QQmlEngine
+    from PySide6.QtQuick import QQuickTextDocument
 
     app = QGuiApplication([])
     if app.platformName() != "offscreen":
@@ -70,6 +147,9 @@ def main() -> None:
     editor = component.create()
     if editor is None:
         raise RuntimeError(component.errorString())
+    handle = editor.property("textDocument")
+    if not isinstance(handle, QQuickTextDocument):
+        raise TypeError("Qt text document unavailable")
     clipboard = app.clipboard()
     cases = json.loads(
         Path(__file__).with_name("rich_text_cases.json").read_text(encoding="utf8")
@@ -87,6 +167,7 @@ def main() -> None:
             {
                 **case,
                 "qt": editor.plain(),
+                "attributes": inspect_format(handle.textDocument()),
                 "plain": data.text(),
                 "clipboard": data.html(),
             }
@@ -106,16 +187,29 @@ def main() -> None:
             raise ValueError("Case order changed")
         source = record["source"]
         pasted = record["paste"]
-        returned = None
-        if source and source["html"]:
+
+        def receive(text: str, html: str) -> tuple[str, dict[str, Any]]:
             editor.load(False, "")
             data = QMimeData()
-            data.setText(source["text"])
-            data.setHtml(source["html"])
+            data.setText(text)
+            data.setHtml(html)
             clipboard.setMimeData(data)
             editor.paste()
             app.processEvents()
-            returned = editor.plain()
+            return editor.plain(), inspect_format(handle.textDocument())
+
+        returned = None
+        attributes = {}
+        if source and source["html"]:
+            returned, attributes = receive(source["text"], source["html"])
+        own_text, own_attributes = receive(case["plain"], case["clipboard"])
+        compare = case["attributes"]
+        differences = [
+            name for name, value in compare.items() if attributes.get(name) != value
+        ]
+        self_differences = [
+            name for name, value in compare.items() if own_attributes.get(name) != value
+        ]
         rows.append(
             {
                 "id": case["id"],
@@ -128,6 +222,10 @@ def main() -> None:
                 and normalized(returned) == normalized(source["text"]),
                 "roundtrip": record["exact"] is True,
                 "returned": returned,
+                "attributes": attributes,
+                "different": differences,
+                "qt_self_text": own_text,
+                "qt_self_different": self_differences,
             }
         )
     clipboard.clear()
@@ -136,6 +234,12 @@ def main() -> None:
         failures = [row["id"] for row in rows if not row[check]]
         summary[check] = {"passed": len(rows) - len(failures), "failed": failures}
         print(check, len(rows) - len(failures), "/", len(rows), ", ".join(failures))
+    for field in ["tables", "links", "pictures", "blocks", "formats"]:
+        other = [row["id"] for row in rows if field in row["different"]]
+        own = [row["id"] for row in rows if field in row["qt_self_different"]]
+        print(
+            f"{field}: {len(other)} differences, {len(own)} on Qt's own clipboard path"
+        )
     write_json(
         folder / "comparison.json", {"qt": qVersion(), "summary": summary, "rows": rows}
     )

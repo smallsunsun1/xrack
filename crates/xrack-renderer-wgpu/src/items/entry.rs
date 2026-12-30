@@ -1533,11 +1533,7 @@ pub(crate) fn draw_area(
         });
     let styled = projected
         .as_ref()
-        .map(|styles| crate::text::editor::StyledEditor {
-            system: text_system,
-            node,
-            styles,
-        });
+        .map(|styles| crate::text::editor::StyledEditor::new(text_system, node, styles));
     for index in layout.visible_lines(scroll) {
         let x = origin + layout.line_offset(index);
         let line = &layout.lines[index];

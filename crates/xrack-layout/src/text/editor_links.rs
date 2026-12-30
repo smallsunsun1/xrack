@@ -1,5 +1,5 @@
-//! Link geometry for rich multiline editors. Keep local, unscrolled
-//! intervals in the prepared frame. A text scroll does not relayout the node.
+//! Link geometry uses visible lines of the shared editor layout. The logical
+//! order of table cells need not be monotonic in the vertical direction.
 use crate::{EditorMeasure, Interaction, LayoutNode, Point, Rect, TextAreaLayout, TextMeasurer};
 use std::rc::Rc;
 use xrack_runtime::{ItemKind, LayoutDirection, Node, StyledText};
@@ -8,13 +8,12 @@ use xrack_runtime::{ItemKind, LayoutDirection, Node, StyledText};
 pub(crate) struct EditorLinks {
     document: StyledText,
     pub(crate) layout: TextAreaLayout,
-    spans: Vec<(usize, Rect)>,
 }
 
 impl std::fmt::Debug for EditorLinks {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("EditorLinks")
-            .field("spans", &self.spans)
+            .field("links", &self.document.links().len())
             .finish_non_exhaustive()
     }
 }
@@ -42,35 +41,9 @@ impl EditorLinks {
                 completion: None,
             },
         );
-        let mut spans = Vec::new();
-        // Source ranges and lines are ordered. Do not enumerate unrelated
-        // lines for sparse links. One logical range can have several bidi spans.
-        for (index, link) in document.links().iter().enumerate() {
-            let first = layout.lines.partition_point(|line| line.end <= link.start);
-            for (n, line) in layout.lines.iter().enumerate().skip(first) {
-                if line.start >= link.end {
-                    break;
-                }
-                let Some(visual) = layout.visual_line(n) else {
-                    continue;
-                };
-                let range =
-                    link.start.saturating_sub(line.start)..link.end.min(line.end) - line.start;
-                for span in visual.selection_spans(range) {
-                    let rect = Rect::new(
-                        layout.area.x + layout.line_offset(n) + span.start,
-                        layout.area.y + layout.line_top(n),
-                        span.end - span.start,
-                        layout.line_height_at(n),
-                    );
-                    spans.push((index, rect));
-                }
-            }
-        }
         Some(Rc::new(Self {
             document: document.clone(),
             layout,
-            spans,
         }))
     }
 
@@ -81,24 +54,48 @@ impl EditorLinks {
     ) -> impl Iterator<Item = (usize, Rect)> + 'a {
         let area = self.layout.area;
         let scroll = self.layout.clamp_scroll(scroll);
-        let start = self
-            .spans
-            .partition_point(|(_, r)| r.y + r.height <= area.y + scroll.y);
-        self.spans[start..]
-            .iter()
-            .take_while(move |(_, r)| r.y < area.y + area.height + scroll.y)
-            .filter_map(move |&(idx, r)| {
-                let local =
-                    Rect::new(r.x - scroll.x, r.y - scroll.y, r.width, r.height).intersect(area);
-                let rect = Rect::new(
-                    item.bounds.x + local.x,
-                    item.bounds.y + local.y,
-                    local.width,
-                    local.height,
-                );
-                let visible = item.clip_rect(rect.intersect(item.bounds));
-                (visible.width > 0. && visible.height > 0.).then_some((idx, visible))
+        // Do not force grapheme and bidi geometry for offscreen paragraphs.
+        // A merged row can include a tall cell. Its last line may come before
+        // the first visible line of an adjacent column in source order.
+        let links = self.document.links();
+        self.layout.visible_lines(scroll).flat_map(move |index| {
+            let range = &self.layout.lines[index];
+            let top = self.layout.line_top(index) - scroll.y;
+            let height = self.layout.line_height_at(index);
+            let first = links.partition_point(|link| link.end <= range.start);
+            let end = if top + height <= 0. || top >= area.height || range.is_empty() {
+                first
+            } else {
+                links.partition_point(|link| link.start < range.end)
+            };
+            let visual = self.layout.visual_line(index);
+            (first..end).flat_map(move |i| {
+                let link = &links[i];
+                let overlap =
+                    link.start.saturating_sub(range.start)..link.end.min(range.end) - range.start;
+                let left = area.x + self.layout.line_offset(index) - scroll.x;
+                visual
+                    .into_iter()
+                    .flat_map(move |v| v.selection_spans(overlap.clone()))
+                    .filter_map(move |span| {
+                        let local = Rect::new(
+                            left + span.start,
+                            area.y + top,
+                            span.end - span.start,
+                            height,
+                        )
+                        .intersect(area);
+                        let rect = Rect::new(
+                            item.bounds.x + local.x,
+                            item.bounds.y + local.y,
+                            local.width,
+                            local.height,
+                        );
+                        let visible = item.clip_rect(rect.intersect(item.bounds));
+                        (visible.width > 0. && visible.height > 0.).then_some((i, visible))
+                    })
             })
+        })
     }
 }
 
@@ -206,6 +203,24 @@ mod tests {
             input.set_text_scroll(&a, Point::default());
             assert!(input.text_link_activation(&root, &frame, &b).is_none());
         }
+    }
+
+    #[test]
+    fn a_multiline_left_cell_cannot_hide_the_top_link_of_a_right_cell() {
+        let mut window = Node::new("Window", None);
+        let mut node = Node::new("TextArea", Some("editor"));
+        node.set_property("height", Length(60.).into());
+        node.set_property("width", Length(260.).into());
+        node.set_property("padding", Length(0.).into());
+        node.set_editable_styled_text(StyledText::from_html("<table width='100%'><tr><td><a href='#a'>top</a><br>middle<br>more<br>more<br><a href='#b'>bottom</a></td><td><a href='#c'>other</a></td></tr></table>").unwrap());
+        window.children.push(node);
+        let frame = layout(&window, Size::new(260., 60.), &mut Cells);
+        let input = Interaction::default();
+        let links = input
+            .visible_text_links(&window.children[0], &frame.children[0], &[0])
+            .map(|v| v.0)
+            .collect::<Vec<_>>();
+        assert_eq!(links, [0, 2]);
     }
 
     #[test]

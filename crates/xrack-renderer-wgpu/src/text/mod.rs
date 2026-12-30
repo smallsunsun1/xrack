@@ -3244,11 +3244,7 @@ impl TextSystem {
             let lists = xrack_layout::ListLayout::measure(styles, size, |text| {
                 self.advance_node(node, text)
             });
-            let styled = editor::StyledEditor {
-                system: self,
-                node,
-                styles,
-            };
+            let styled = editor::StyledEditor::new(self, node, styles);
             shapes
                 .layout(
                     styles,
@@ -3260,7 +3256,22 @@ impl TextSystem {
                     |range| styled.shape(range),
                 )
                 .with_lists(lists)
-                .with_run_metrics(styles, |style| self.inline_line(node, style))
+                .with_run_metrics(styles, {
+                    // Font ascents are properties of a style in this node.
+                    // Resolving the same face for every repeated run can
+                    // otherwise dominate a one-character edit in a large file.
+                    let mut metrics = std::collections::HashMap::<TextStyle, _>::new();
+                    move |style| {
+                        if let Some(value) = metrics.get(style) {
+                            return *value;
+                        }
+                        let value = self.inline_line(node, style);
+                        if metrics.len() < 64 {
+                            metrics.insert(style.clone(), value);
+                        }
+                        value
+                    }
+                })
         } else {
             TextAreaLayout::shaped(
                 text,

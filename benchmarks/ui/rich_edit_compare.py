@@ -37,7 +37,12 @@ def source(count: int, kind: str) -> str:
                 f" Plan {i * 103 + 315} changed. We will meet at the ticket counter under the red clock."
                 * 2
             )
-        parts.append(f'<p style="margin:0">{body}</p>')
+        if kind == "styled":
+            parts.append(
+                f'<p style="margin:0 0 4px 0;line-height:130%">{body} <span style="font-size:18px;font-weight:600;color:#21624d">渡口</span> <a href="#note-{i}">read</a></p>'
+            )
+        else:
+            parts.append(f'<p style="margin:0">{body}</p>')
     return "".join(parts)
 
 
@@ -342,7 +347,7 @@ def main() -> None:
     for case in args.cases:
         kind, amount = case.split(":")
         if (
-            kind not in {"mixed", "mixed_tail", "grid", "wrap", "latin"}
+            kind not in {"mixed", "mixed_tail", "styled", "grid", "wrap", "latin"}
             or not 1 <= int(amount) <= 100000
         ):
             raise ValueError(case)
