@@ -14,6 +14,8 @@ pub(super) struct TableGrid(Option<Arc<GridData>>);
 struct GridData {
     cells: Vec<Cell>,
     rows: Vec<Row>,
+    leading: Option<(usize, f32)>,
+    trailing: Option<(usize, f32)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -211,7 +213,7 @@ impl TableGrid {
                 entry
             })
             .collect::<Vec<_>>();
-        grid.place(&ranges, &mut boxes);
+        grid.place(document, &ranges, &mut boxes);
         let (count, limit, height) = grid.label_limit(&boxes, style, available);
         let free = if available.height.is_finite() {
             (available.height - height).max(0.)
@@ -247,7 +249,7 @@ impl TableGrid {
                     range: range.clone(),
                     ellipsis: false,
                     origin: Point {
-                        x: x + offset,
+                        x: grid.edge_x(i).unwrap_or(x + offset),
                         y: top + boxes[i].top,
                     },
                 }
@@ -271,11 +273,11 @@ impl TableGrid {
         )
     }
 
-    pub fn place(&mut self, lines: &[Range<usize>], boxes: &mut [LineBox]) {
+    pub fn place(&mut self, document: &StyledText, lines: &[Range<usize>], boxes: &mut [LineBox]) {
         if self.is_empty() {
             return;
         }
-        if !self.assign(lines) {
+        if !self.assign(document, lines, 0..lines.len()) {
             *self = Self::default();
             return;
         }
@@ -292,10 +294,15 @@ impl TableGrid {
                 }
             })
             .collect::<Vec<_>>();
-        self.flow(0..boxes.len(), boxes, &gaps);
+        self.flow(0..boxes.len(), boxes, &gaps, [0.; 2]);
     }
 
-    fn assign(&mut self, lines: &[Range<usize>]) -> bool {
+    fn assign(
+        &mut self,
+        document: &StyledText,
+        lines: &[Range<usize>],
+        range: Range<usize>,
+    ) -> bool {
         let Some(data) = self.0.as_mut().map(Arc::make_mut) else {
             return true;
         };
@@ -304,18 +311,71 @@ impl TableGrid {
             let end = lines.partition_point(|r| r.start <= cell.bytes.end);
             if start >= end
                 || lines[start].start != cell.bytes.start
-                || !cell.children.assign(lines)
+                || !cell.children.assign(document, lines, start..end)
             {
                 return false;
             }
             cell.lines = start..end;
         }
+        // Empty paragraphs at the boundaries of a table are insertion
+        // positions. Their carets share the first and last row rectangles.
+        // Authored paragraph formatting and empty cells still take space.
+        let empty = |i: usize| {
+            let Some(r) = lines.get(i).filter(|r| r.is_empty()) else {
+                return false;
+            };
+            let mut p = document.paragraph_style_at(r.start);
+            p.cell = None;
+            p == xrack_runtime::ParagraphStyle::default()
+        };
+        data.leading = data
+            .cells
+            .first()
+            .filter(|first| first.lines.start == range.start + 1 && empty(range.start))
+            .map(|c| (range.start, c.rect.x));
+        data.trailing = data
+            .cells
+            .last()
+            .filter(|last| last.lines.end + 1 == range.end && empty(last.lines.end))
+            .map(|last| {
+                let first = data.cells.len() - last.meta.count();
+                let right = data.cells[first..]
+                    .iter()
+                    .map(|c| c.rect.x + c.rect.width)
+                    .fold(0., f32::max);
+                (last.lines.end, right)
+            });
         true
+    }
+
+    /// Return the edge of the current table, even when the logical line
+    /// also belongs to the containing cell of a larger grid.
+    pub fn edge_x(&self, line: usize) -> Option<f32> {
+        let data = self.0.as_ref()?;
+        if let Some((_, x)) = data
+            .leading
+            .filter(|(i, _)| *i == line)
+            .or_else(|| data.trailing.filter(|(i, _)| *i == line))
+        {
+            return Some(x);
+        }
+        let i = data.cells.partition_point(|c| c.lines.end <= line);
+        data.cells
+            .get(i)
+            .filter(|c| c.lines.start <= line)?
+            .children
+            .edge_x(line)
     }
 
     /// Lay out one flow at a local origin. Inner tables are independent
     /// rows inside the parent and participate in its intrinsic height.
-    fn flow(&mut self, range: Range<usize>, boxes: &mut [LineBox], gaps: &[f32]) -> f32 {
+    fn flow(
+        &mut self,
+        range: Range<usize>,
+        boxes: &mut [LineBox],
+        gaps: &[f32],
+        padding: [f32; 2],
+    ) -> f32 {
         let mut data = self.0.as_mut().map(Arc::make_mut);
         if let Some(d) = &mut data {
             d.rows.clear();
@@ -323,7 +383,15 @@ impl TableGrid {
         let mut i = range.start;
         let mut cursor = 0;
         let mut top = 0.;
-        while i < range.end {
+        let leading = data.as_ref().is_some_and(|d| d.leading.is_some());
+        let trailing = data.as_ref().is_some_and(|d| d.trailing.is_some());
+        if leading {
+            top = padding[0];
+            boxes[i].top = top;
+            i += 1;
+        }
+        let end = range.end - usize::from(trailing);
+        while i < end {
             if i > range.start {
                 top += gaps[i];
             }
@@ -355,6 +423,18 @@ impl TableGrid {
                     });
                 }
                 i += 1;
+            }
+        }
+        if let Some(d) = data.as_mut() {
+            if leading && let Some(row) = d.rows.first_mut() {
+                row.lines.start = range.start;
+            }
+            if trailing && let Some(row) = d.rows.last_mut() {
+                // Keep the insertion point reachable at the lower right,
+                // including when a parent cell supplies a bottom inset.
+                boxes[end].top = (top - boxes[end].metrics.height()).max(0.);
+                row.lines.end = range.end;
+                top += padding[1];
             }
         }
         top
@@ -399,6 +479,15 @@ impl TableGrid {
 
     pub fn line_at(&self, x: f32, y: f32, boxes: &[LineBox]) -> Option<usize> {
         let grid = self.0.as_ref()?;
+        for (line, edge) in [grid.leading, grid.trailing].into_iter().flatten() {
+            if (x - edge).abs() <= 0.5
+                && boxes
+                    .get(line)
+                    .is_some_and(|b| y >= b.top && y < b.bottom())
+            {
+                return Some(line);
+            }
+        }
         let rows = &grid.rows;
         let mut index = rows
             .partition_point(|row| row.bottom <= y)
@@ -560,20 +649,36 @@ fn layout_table(
             items.push(base + j);
         }
         complete[r..end - 1].fill(false);
-        if cell.meta.format.vertical == xrack_runtime::TextVerticalAlignment::Top {
+        if cell.meta.format.vertical == xrack_runtime::TextVerticalAlignment::Top
+            && !cell
+                .children
+                .0
+                .as_ref()
+                .is_some_and(|d| d.leading.is_some())
+        {
             baselines[r] =
                 baselines[r].max(cell.padding[0] + boxes[cell.lines.start].metrics.above);
         }
     }
     for cell in cells.iter_mut() {
-        let line = &mut boxes[cell.lines.start];
-        if cell.meta.format.vertical == xrack_runtime::TextVerticalAlignment::Top {
-            line.metrics.above = baselines[usize::from(cell.meta.row)];
-        } else {
-            line.metrics.above += cell.padding[0];
+        let child = cell.children.0.as_ref();
+        if !child.is_some_and(|d| d.leading.is_some()) {
+            let line = &mut boxes[cell.lines.start];
+            if cell.meta.format.vertical == xrack_runtime::TextVerticalAlignment::Top {
+                line.metrics.above = baselines[usize::from(cell.meta.row)];
+            } else {
+                line.metrics.above += cell.padding[0];
+            }
         }
-        boxes[cell.lines.end - 1].metrics.below += cell.padding[2];
-        cell.rect.height = cell.children.flow(cell.lines.clone(), boxes, gaps);
+        if !child.is_some_and(|d| d.trailing.is_some()) {
+            boxes[cell.lines.end - 1].metrics.below += cell.padding[2];
+        }
+        cell.rect.height = cell.children.flow(
+            cell.lines.clone(),
+            boxes,
+            gaps,
+            [cell.padding[0], cell.padding[2]],
+        );
     }
     for merged in [false, true] {
         for cell in cells.iter().filter(|c| (c.meta.row_span > 1) == merged) {

@@ -656,6 +656,11 @@ impl TextAreaLayout {
                 .iter()
                 .enumerate()
                 .map(|(index, line)| {
+                    if line.is_empty()
+                        && let Some(x) = self.grid.edge_x(index)
+                    {
+                        return x;
+                    }
                     let value = &text[line.clone()];
                     let (width, rtl) = self.visual_line(index).map_or_else(
                         || (advance(value), get_base_direction(value) == Direction::Rtl),
@@ -714,7 +719,7 @@ impl TextAreaLayout {
                 line
             })
             .collect();
-        self.grid.place(&self.lines, &mut boxes);
+        self.grid.place(document, &self.lines, &mut boxes);
         self.boxes = Some(boxes.into());
         self.max_scroll.y = (self.content_height() - self.area.height).max(0.);
         if !self.grid.is_empty() {

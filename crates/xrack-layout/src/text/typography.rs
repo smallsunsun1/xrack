@@ -720,6 +720,62 @@ mod tests {
     }
 
     #[test]
+    fn table_boundaries_keep_hit_and_caret_positions_without_extra_empty_rows() {
+        let html = r#"<table width="100%" cellpadding="4"><tr><td><table width="100%" cellpadding="3"><tr><td>X</td></tr></table></td><td>Y</td></tr></table>"#;
+        let (doc, area, label) = formatted_plan(html, 220., TextWrap::WordWrap);
+        let cells = label.fragments.table_frames().collect::<Vec<_>>();
+        let (outer, inner, right) = (cells[0].bounds, cells[1].bounds, cells[2].bounds);
+        near(outer.y, 0.);
+        near(inner.y, 4.);
+        near(inner.x, 4.);
+        near(outer.height, inner.height + 8.);
+        near(outer.height, area.content_height());
+        near(outer.height, label.metrics.height);
+        assert_eq!(area.visual_row_count(), 1);
+        assert_eq!(label.metrics.lines, 1);
+        assert!(!label.metrics.truncated);
+        let byte = doc.text().find('X').unwrap();
+        let before_inner = byte - '\u{2029}'.len_utf8();
+        let after_inner = byte + 1 + '\u{2029}'.len_utf8();
+        for (pos, x, y) in [
+            (0, 0., 0.),
+            (before_inner, inner.x, inner.y),
+            (
+                after_inner,
+                inner.x + inner.width,
+                inner.y + inner.height - 14.,
+            ),
+            (
+                doc.text().len(),
+                right.x + right.width,
+                right.y + right.height - 14.,
+            ),
+        ] {
+            let at = TextPosition {
+                offset: pos,
+                trailing: false,
+            };
+            let point = area.caret_point(doc.text(), at, |_| 0.);
+            near(point.x, x);
+            near(point.y, y);
+            let hit = area.hit(doc.text(), Point { x, y: y + 1. }, Point::default(), |_| 0.);
+            assert_eq!(hit.offset, pos, "boundary at {point:?}");
+        }
+        // A genuinely empty cell and an authored blank line still need a
+        // normal line box. Typing before or after the grid is independent.
+        let (_, blank, _) = formatted_plan(
+            "<table><tr><td></td></tr></table>",
+            160.,
+            TextWrap::WordWrap,
+        );
+        assert!(blank.content_height() >= 14.);
+        for value in [format!("Before{html}"), format!("{html}After")] {
+            let (_, placed, _) = formatted_plan(&value, 220., TextWrap::WordWrap);
+            near(placed.content_height(), area.content_height() + 14.);
+        }
+    }
+
+    #[test]
     fn collapsed_borders_resolve_each_neighbor_on_a_spanning_edge_once() {
         use crate::{CellBorders, CellSide};
         let source = r##"<table cellspacing="12" style="border-collapse:collapse;border:2px dashed #315a2e"><tr><td rowspan="2" style="border-right:4px double red">A</td><td style="border-left:2px dashed blue">B</td></tr><tr><td style="border-left:6px dotted lime">C</td></tr></table>"##;
@@ -782,7 +838,7 @@ mod tests {
             panic!("expected uniform border")
         };
         near(edge.pixels(), 2.);
-        assert_eq!(editor.visual_row_count(), 5);
+        assert_eq!(editor.visual_row_count(), 3);
         assert!(editor.lines.len() > 7);
         assert_eq!(
             editor
@@ -859,7 +915,7 @@ mod tests {
             )
         };
         let plan = measure(280.);
-        assert_eq!(plan.visual_row_count(), 4);
+        assert_eq!(plan.visual_row_count(), 2);
         assert_eq!(plan.lines.len(), 6);
         let cells = (1..=4)
             .map(|i| plan.table_cell_rect(i).unwrap())
@@ -940,13 +996,13 @@ mod tests {
             |_| 0.,
         );
         assert_eq!(hit.offset, plan.lines[4].start);
-        label.set_property("max-lines", 2_i64.into());
+        label.set_property("max-lines", 1_i64.into());
         let clipped = Cells
             .layout_styled_text(&label, Size::new(280., 200.))
             .unwrap();
         assert!(clipped.metrics.truncated);
         assert_eq!(clipped.fragments.table_cells().count(), 2);
-        assert_eq!(clipped.metrics.lines, 2);
+        assert_eq!(clipped.metrics.lines, 1);
     }
 
     #[test]
