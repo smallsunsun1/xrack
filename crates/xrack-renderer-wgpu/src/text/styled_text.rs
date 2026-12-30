@@ -645,10 +645,11 @@ impl LayoutCache {
                     document,
                     0,
                     |text, style| {
+                        let transform = style.transform;
                         let paint = paints.entry(style).or_insert_with_key(|style| {
                             system.paint_styled(node, xrack_painter::Color::white(), style.clone())
                         });
-                        Arc::new(system.shape_visual_line(text, paint, false))
+                        Arc::new(system.shape_display_text(text, paint, transform))
                     },
                     |first_fragment, n| {
                         bytes += n;
@@ -1632,7 +1633,10 @@ fn draw_document(
                 image,
                 Point {
                     x,
-                    y: y + fragment.line_baseline().unwrap_or(baseline),
+                    y: y + image.bottom(
+                        fragment.line_baseline().unwrap_or(baseline),
+                        fragment.bounds.height,
+                    ),
                 },
                 (!spans.is_empty()).then(|| color(theme.text_selection(node))),
             )?;
@@ -1672,6 +1676,7 @@ fn draw_document(
             )?;
             continue;
         }
+        let transform = style.transform;
         let paint = paints
             .entry((style.clone(), tint))
             .or_insert_with(|| system.paint_styled(node, color(tint), style));
@@ -1680,7 +1685,7 @@ fn draw_document(
             system,
             bounds,
             Point { x, y: y + baseline },
-            &fragment.text(document),
+            &transform.display(&fragment.text(document)),
             paint,
             &spans,
             selected_color,

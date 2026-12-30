@@ -31,6 +31,10 @@ pub struct TextStyle {
     pub monospace: bool,
     pub strikethrough: bool,
     pub underline: bool,
+    pub overline: bool,
+    pub transform: crate::TextTransform,
+    /// A factor of the editor body size, resolved after font scaling.
+    pub font_scale: Option<crate::LineScale>,
     pub color: Option<Color>,
     /// Inline highlight drawn behind the text, below an active selection.
     pub background: Option<Color>,
@@ -64,6 +68,9 @@ impl TextStyle {
     #[doc(hidden)]
     pub fn has_typography(&self) -> bool {
         self.font_size.is_some()
+            || self.font_scale.is_some()
+            || self.transform != crate::TextTransform::None
+            || self.overline
             || self.font_weight.is_some()
             || self.word_spacing.is_some()
             || self.letter_spacing.is_some()
@@ -436,7 +443,16 @@ impl StyledText {
         }
         let mut lines = super::document::paragraph_ranges(self.text());
         for p in &paragraphs {
-            if p.style.quote_depth > crate::ParagraphStyle::MAX_QUOTE_DEPTH
+            if !p.style.rule_width.is_valid()
+                || !p.style.rule && p.style.rule_width != crate::TableWidth::Auto
+                || p.style.list_style != crate::ListStyle::Default
+                    && !p.style.list.is_some_and(|l| {
+                        p.style
+                            .list_style
+                            .accepts(matches!(l.kind, crate::ListKind::Numbered { .. }))
+                            && !matches!(l.kind, crate::ListKind::Task { .. })
+                    })
+                || p.style.quote_depth > crate::ParagraphStyle::MAX_QUOTE_DEPTH
                 || p.style.rule
                     && (p.start != p.end
                         || p.style.list.is_some()
@@ -653,6 +669,15 @@ impl StyledText {
     pub fn from_markdown(source: &str) -> Result<Self, StyledTextError> {
         let mut builder = Markdown::default();
         for event in Parser::new_ext(source, Markdown::options()) {
+            if matches!(
+                event,
+                Event::Start(Tag::HtmlBlock) | Event::Html(_) | Event::InlineHtml(_)
+            ) {
+                return Self::from_markdown_with_inline_images(source, |_| {
+                    Err("unresolved image".into())
+                })
+                .map_err(|_| StyledTextError::Unsupported("unsafe or invalid Markdown fragment"));
+            }
             builder.push_event(event)?;
         }
         Ok(builder.finish())
@@ -733,6 +758,14 @@ impl MarkdownStream {
             Some((Arc::downgrade(document), prefix.text_end))
         });
         for (event, range) in parser.into_offset_iter() {
+            if matches!(
+                event,
+                Event::Start(Tag::HtmlBlock) | Event::Html(_) | Event::InlineHtml(_)
+            ) {
+                let value = StyledText::from_markdown(source)?;
+                *self = Self::default();
+                return Ok(value);
+            }
             let paragraph = matches!(event, Event::End(TagEnd::Paragraph));
             builder.push_event(event)?;
             if reference_free
@@ -1106,6 +1139,9 @@ impl Markdown {
     }
 
     pub(super) fn thematic_break(&mut self) -> Result<(), StyledTextError> {
+        self.rule(Default::default())
+    }
+    pub(super) fn rule(&mut self, width: crate::TableWidth) -> Result<(), StyledTextError> {
         if self.in_table() || self.active_link.is_some() {
             return Err(StyledTextError::Unsupported("rule inside a cell or link"));
         }
@@ -1114,6 +1150,7 @@ impl Markdown {
             crate::ParagraphStyle {
                 quote_depth: previous.quote_depth,
                 rule: true,
+                rule_width: width,
                 ..Default::default()
             },
             !self.is_empty(),
@@ -1178,6 +1215,7 @@ impl Markdown {
             return Err(StyledTextError::Unsupported("task outside a list"));
         };
         item.kind = crate::ListKind::Task { checked };
+        self.paragraph.list_style = Default::default();
         self.update_current_paragraph(self.paragraph);
         Ok(())
     }
@@ -1518,6 +1556,8 @@ mod tests {
                     alignment: None,
                     direction: None,
                     heading: None,
+                    list_style: crate::ListStyle::Default,
+                    rule_width: crate::TableWidth::Auto,
                     cell: None,
                     list: Some(crate::ListItem::new(crate::ListKind::Numbered {
                         start: number,

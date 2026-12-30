@@ -6,7 +6,7 @@ use image::{DynamicImage, ImageDecoder, ImageFormat as Codec, ImageReader};
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    io::{self, Cursor, Read},
+    io::{self, Cursor, Read, Write},
     path::{Component, Path},
 };
 use xrack::{
@@ -54,6 +54,8 @@ struct Formatted {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct InlineEntry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    vertical: Option<Vertical>,
     start: usize,
     asset: usize,
     width: f64,
@@ -69,8 +71,33 @@ impl InlineEntry {
         Ok(xrack::StyledImage {
             start: self.start,
             image: xrack::InlineImage::new(image.clone(), self.alt, self.width, self.height)
-                .map_err(io::Error::other)?,
+                .map_err(io::Error::other)?
+                .with_alignment(self.vertical.map(Vertical::decode)),
         })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Vertical {
+    Top,
+    Center,
+    Bottom,
+}
+impl Vertical {
+    fn encode(v: xrack::TextVerticalAlignment) -> Self {
+        match v {
+            xrack::TextVerticalAlignment::Top => Self::Top,
+            xrack::TextVerticalAlignment::Center => Self::Center,
+            xrack::TextVerticalAlignment::Bottom => Self::Bottom,
+        }
+    }
+    fn decode(self) -> xrack::TextVerticalAlignment {
+        match self {
+            Self::Top => xrack::TextVerticalAlignment::Top,
+            Self::Center => xrack::TextVerticalAlignment::Center,
+            Self::Bottom => xrack::TextVerticalAlignment::Bottom,
+        }
     }
 }
 
@@ -103,6 +130,7 @@ impl DocumentAssets {
             width: item.image.width().into(),
             height: item.image.height().into(),
             alt: item.image.alt().to_owned(),
+            vertical: item.image.alignment().map(Vertical::encode),
         })
     }
 }
@@ -118,6 +146,10 @@ struct ParagraphRange {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ParagraphEntry {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    list_style: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rule_width: Option<WidthEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     alignment: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -154,6 +186,7 @@ struct ParagraphEntry {
 #[serde(deny_unknown_fields)]
 struct CellEntry {
     depth: u8,
+    vertical: Vertical,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     background: Option<u32>,
     row: u16,
@@ -232,6 +265,7 @@ impl CellEntry {
                 border_color: self.table_border_color.map(xrack::Color),
             },
             format: xrack::TableCellFormat {
+                vertical: self.vertical.decode(),
                 background: self.background.map(xrack::Color),
                 width: WidthEntry::decode(self.width),
                 padding: match self.padding {
@@ -251,6 +285,7 @@ impl CellEntry {
         let space = |p: xrack::ParagraphSpace| f64::from(p.pixels());
         Self {
             depth: c.depth,
+            vertical: Vertical::encode(c.format.vertical),
             background: c.format.background.map(|v| v.0),
             row: c.row,
             column: c.column,
@@ -337,6 +372,15 @@ impl ParagraphEntry {
             },
             heading,
             list: self.list.map(ListEntry::decode),
+            list_style: self
+                .list_style
+                .map(|v| {
+                    xrack::ListStyle::parse(&v)
+                        .ok_or_else(|| io::Error::other("Invalid list marker"))
+                })
+                .transpose()?
+                .unwrap_or_default(),
+            rule_width: WidthEntry::decode(self.rule_width),
             cell: self.cell.map(CellEntry::decode).transpose()?,
             space_before: space(self.space_before)?,
             space_after: space(self.space_after)?,
@@ -384,6 +428,8 @@ impl ParagraphEntry {
             }),
             heading: value.heading.map(|level| level.number()),
             list: value.list.map(ListEntry::encode),
+            list_style: value.list_style.html().map(String::from),
+            rule_width: WidthEntry::encode(value.rule_width),
             cell: value.cell.map(CellEntry::encode),
             margin_left: (value.margin_left.pixels() > 0.)
                 .then(|| value.margin_left.pixels().into()),
@@ -420,6 +466,12 @@ struct Run {
     bold: bool,
     italic: bool,
     underline: bool,
+    #[serde(default)]
+    overline: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    font_scale: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    transform: Option<String>,
     strikethrough: bool,
     monospace: bool,
     color: Option<u32>,
@@ -497,6 +549,25 @@ impl Formatted {
                             .transpose()?,
                         italic: r.italic,
                         underline: r.underline,
+                        overline: r.overline,
+                        transform: r
+                            .transform
+                            .map(|name| {
+                                xrack::TextTransform::from_css(&name)
+                                    .ok_or_else(|| io::Error::other("Invalid case transform"))
+                            })
+                            .transpose()?
+                            .unwrap_or_default(),
+                        font_scale: r
+                            .font_scale
+                            .map(|v| {
+                                if r.font_size.is_some() {
+                                    return Err(io::Error::other("Multiple font sizes"));
+                                }
+                                xrack::LineScale::new(v)
+                                    .ok_or_else(|| io::Error::other("Invalid relative font size"))
+                            })
+                            .transpose()?,
                         strikethrough: r.strikethrough,
                         monospace: r.monospace,
                         color: r.color.map(Color),
@@ -581,6 +652,10 @@ impl Formatted {
                     font_variations: r.style.font_variations.as_ref().map(ToString::to_string),
                     italic: r.style.italic,
                     underline: r.style.underline,
+                    overline: r.style.overline,
+                    transform: (r.style.transform != xrack::TextTransform::None)
+                        .then(|| r.style.transform.css().to_owned()),
+                    font_scale: r.style.font_scale.map(|v| f64::from(v.factor())),
                     strikethrough: r.style.strikethrough,
                     monospace: r.style.monospace,
                     color: r.style.color.map(|c| c.0),
@@ -676,7 +751,7 @@ fn encode_png(asset: &ImageAsset) -> io::Result<String> {
         .pixels()
         .filter(|p| p.edges.is_none())
         .ok_or_else(|| io::Error::other("Save requires static pictures"))?;
-    let raster;
+    let mut raster;
     let bytes = match image.format {
         ImageFormat::Rgba8 => image.bytes,
         ImageFormat::Png | ImageFormat::Svg => {
@@ -686,6 +761,9 @@ fn encode_png(asset: &ImageAsset) -> io::Result<String> {
                 xrack::assets::rasterize_svg(image.bytes, image.size)
             }
             .map_err(io::Error::other)?;
+            if image.format == ImageFormat::Svg {
+                xrack::assets::unpremultiply_rgba(&mut raster.rgba);
+            }
             if raster.size != image.size {
                 return Err(io::Error::other("Mismatched image dimensions"));
             }
@@ -870,13 +948,20 @@ pub fn read_with_options(path: &Path, inline: bool) -> io::Result<RichDocument> 
         if let Some(asset) = images.get(name) {
             return Ok(ImageAsset::clone(asset));
         }
-        let asset =
-            imported_picture(&directory, name, &mut budget).map_err(|e| format!("{name}: {e}"))?;
+        let asset = if let Some(data) = name.strip_prefix("data:image/png;base64,") {
+            let bytes = STANDARD
+                .decode(data)
+                .map_err(|_| "Invalid embedded PNG data".to_owned())?;
+            budget.decode(&bytes, true).map_err(|err| err.to_string())?
+        } else {
+            imported_picture(&directory, name, &mut budget)
+                .map_err(|e| format!("Picture import failed ({e})"))?
+        };
         images.insert(name.to_owned(), asset.clone());
         Ok(asset)
     };
     let markdown = matches!(ext.as_str(), "md" | "markdown");
-    let doc = if inline {
+    let doc = if inline || content.contains("data:image/png;base64,") {
         let content = if markdown {
             StyledText::from_markdown_with_inline_images(content, resolve)
         } else {
@@ -909,46 +994,110 @@ pub fn export_new(path: &Path, doc: &RichDocument) -> io::Result<()> {
     write_document(path, doc, false)
 }
 
-fn write_document(path: &Path, doc: &RichDocument, overwrite: bool) -> io::Result<()> {
-    if !path
-        .extension()
-        .is_some_and(|s| s.eq_ignore_ascii_case("xrdoc"))
+fn portable_markup(doc: &RichDocument, markdown: bool) -> io::Result<String> {
+    let mut output = if markdown {
+        String::new()
+    } else {
+        String::from("<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body>")
+    };
+    let mut assets = DocumentAssets::default();
+    let mut remaining = MARKUP_BYTES;
+    for (index, section) in doc
+        .sections()
+        .map_err(io::Error::other)?
+        .into_iter()
+        .enumerate()
     {
-        return Err(io::Error::other(
-            "Choose a .xrdoc filename to preserve formatting",
-        ));
+        let content = match section {
+            xrack::DocumentSection::Text { content, .. } => content,
+            xrack::DocumentSection::Image { source, alt, .. } => {
+                let [w, h] = source.size();
+                let picture =
+                    xrack::InlineImage::new(source.into(), alt, f64::from(w), f64::from(h))
+                        .map_err(io::Error::other)?;
+                StyledText::from_inline_image(picture)
+            }
+        };
+        if index != 0 && markdown {
+            output.push_str("\n\n");
+        }
+        if markdown && content.inline_images().is_empty() {
+            output.push_str(&content.to_markdown());
+        } else {
+            let mut payloads = Vec::new();
+            for item in content.inline_images() {
+                let n = assets.index(&item.image.source().clone().into())?;
+                let data = &assets.png[n];
+                remaining = remaining.checked_sub(data.len()).ok_or_else(|| {
+                    io::Error::other("Markup exceeds 8 MiB after embedding pictures")
+                })?;
+                payloads.push((item.start, data.clone()));
+            }
+            let fragment = content
+                .html_fragment_with_png(0..content.text().len(), &payloads)
+                .ok_or_else(|| io::Error::other("Invalid rich text selection"))?;
+            output.push_str("<div>");
+            output.push_str(&fragment);
+            output.push_str("</div>");
+        }
+        if output.len() > MARKUP_BYTES {
+            return Err(io::Error::other("Markup exceeds 8 MiB"));
+        }
+    }
+    if !markdown {
+        output.push_str("</body></html>");
+    }
+    Ok(output)
+}
+
+fn write_document(path: &Path, doc: &RichDocument, overwrite: bool) -> io::Result<()> {
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !matches!(ext.as_str(), "xrdoc" | "html" | "htm" | "md" | "markdown") {
+        return Err(io::Error::other("Choose a .xrdoc, .html or .md filename"));
     }
     let dir = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
-    let mut assets = DocumentAssets::default();
-    let mut blocks = Vec::with_capacity(doc.blocks().len());
-    for block in doc.blocks() {
-        blocks.push(match &block.kind {
-            DocumentBlockKind::Paragraph(text) => {
-                Block::Paragraph(Formatted::encode(text, &mut assets)?)
-            }
-            DocumentBlockKind::Image { source, alt } => {
-                check_alt(alt)?;
-                Block::Image {
-                    alt: alt.clone(),
-                    asset: assets.index(source)?,
+    if ext != "xrdoc" {
+        let markup = portable_markup(doc, matches!(ext.as_str(), "md" | "markdown"))?;
+        if markup.len() > MARKUP_BYTES {
+            return Err(io::Error::other("Markup exceeds 8 MiB"));
+        }
+        temp.write_all(markup.as_bytes())?;
+    } else {
+        let mut assets = DocumentAssets::default();
+        let mut blocks = Vec::with_capacity(doc.blocks().len());
+        for block in doc.blocks() {
+            blocks.push(match &block.kind {
+                DocumentBlockKind::Paragraph(text) => {
+                    Block::Paragraph(Formatted::encode(text, &mut assets)?)
                 }
-            }
-        });
-    }
-    serde_json::to_writer(
-        temp.as_file_mut(),
-        &BlockFile {
-            version: DOCUMENT_VERSION,
-            assets: assets.png,
-            blocks,
-        },
-    )?;
-    if temp.as_file().metadata()?.len() > DOCUMENT_BYTES as u64 {
-        return Err(io::Error::other("Document exceeds 64 MiB after encoding"));
+                DocumentBlockKind::Image { source, alt } => {
+                    check_alt(alt)?;
+                    Block::Image {
+                        alt: alt.clone(),
+                        asset: assets.index(source)?,
+                    }
+                }
+            });
+        }
+        serde_json::to_writer(
+            temp.as_file_mut(),
+            &BlockFile {
+                version: DOCUMENT_VERSION,
+                assets: assets.png,
+                blocks,
+            },
+        )?;
+        if temp.as_file().metadata()?.len() > DOCUMENT_BYTES as u64 {
+            return Err(io::Error::other("Document exceeds 64 MiB after encoding"));
+        }
     }
     temp.as_file().sync_all()?;
     if overwrite {
@@ -967,6 +1116,55 @@ mod tests {
     fn sample_picture(path: &Path) {
         let image = image::RgbImage::from_raw(2, 1, vec![255, 0, 0, 0, 80, 255]).unwrap();
         image.save(path).unwrap();
+    }
+
+    #[test]
+    fn advanced_styles_survive_a_file_round_trip() {
+        let markup = "<ol type='i' start='5'><li><big>Alpha</big></li><li><span style='text-transform:uppercase;text-decoration:overline'>Straße</span></li></ol><hr width='50%'><table><tr><td valign='bottom'>Here</td><td>top<br>bottom</td></tr></table>";
+        let source = StyledText::from_html(markup).unwrap();
+        let model = RichDocument::from_styled_text(source.clone()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        for ext in ["xrdoc", "md", "html"] {
+            let path = dir.path().join(format!("advanced.{ext}"));
+            save(&path, &model).unwrap();
+            assert_eq!(read(&path).unwrap().styled_text().unwrap(), source, "{ext}");
+        }
+    }
+
+    #[test]
+    fn exports_html_and_markdown_with_embedded_pictures_and_no_source_paths() {
+        let root = tempfile::tempdir().unwrap();
+        let picture = root.path().join("leaf.png");
+        sample_picture(&picture);
+        let source = root.path().join("note.html");
+        fs::write(&source,"<p>A<img src='leaf.png' alt='Trail' width='18' style='vertical-align:middle'><a href='#top'>Top</a></p><table><tr><td>Hi<table><tr><td>内</td></tr></table></td></tr></table>").unwrap();
+        let doc = read_with_options(&source, true).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        drop(root);
+        for ext in ["md", "html", "xrdoc"] {
+            let path = folder.path().join(format!("copy.{ext}"));
+            export_new(&path, &doc).unwrap();
+            assert!(export_new(&path, &RichDocument::from_text("blocked")).is_err());
+            let content = fs::read_to_string(&path).unwrap();
+            assert!(!content.contains("leaf.png"));
+            if ext != "xrdoc" {
+                assert!(content.contains("data:image/png;base64,"));
+            }
+            let reloaded = read(&path).unwrap().styled_text().unwrap();
+            assert_eq!(reloaded.text(), doc.plain_text().unwrap(), "{ext}");
+            assert_eq!(reloaded.tables().count(), 2);
+            assert_eq!(reloaded.links()[0].href, "#top");
+            let photo = &reloaded.inline_images()[0].image;
+            assert_eq!(
+                photo.alignment(),
+                Some(xrack::TextVerticalAlignment::Center)
+            );
+            assert_eq!(photo.alt(), "Trail");
+            assert_eq!((photo.width(), photo.height()), (18., 9.));
+        }
+        let raw = StyledText::from_markdown("# Ray\n\n**Leaf**").unwrap();
+        let doc = RichDocument::from_styled_text(raw).unwrap();
+        assert_eq!(portable_markup(&doc, true).unwrap(), "# Ray\n\n**Leaf**");
     }
 
     #[test]

@@ -49,6 +49,7 @@ status = { $state ->
     [editing] Editing
     [opened] Opened
     [saved] Saved
+    [exported] Exported a copy
     [undo] Undo
     [redo] Redo
     [not-found] No matches

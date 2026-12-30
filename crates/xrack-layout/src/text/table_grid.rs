@@ -557,10 +557,18 @@ fn layout_table(
             items.push(base + j);
         }
         complete[r..end - 1].fill(false);
-        baselines[r] = baselines[r].max(cell.padding[0] + boxes[cell.lines.start].metrics.above);
+        if cell.meta.format.vertical == xrack_runtime::TextVerticalAlignment::Top {
+            baselines[r] =
+                baselines[r].max(cell.padding[0] + boxes[cell.lines.start].metrics.above);
+        }
     }
     for cell in cells.iter_mut() {
-        boxes[cell.lines.start].metrics.above = baselines[usize::from(cell.meta.row)];
+        let line = &mut boxes[cell.lines.start];
+        if cell.meta.format.vertical == xrack_runtime::TextVerticalAlignment::Top {
+            line.metrics.above = baselines[usize::from(cell.meta.row)];
+        } else {
+            line.metrics.above += cell.padding[0];
+        }
         boxes[cell.lines.end - 1].metrics.below += cell.padding[2];
         cell.rect.height = cell.children.flow(cell.lines.clone(), boxes, gaps);
     }
@@ -607,11 +615,19 @@ fn layout_table(
     for cell in cells {
         let r = usize::from(cell.meta.row);
         cell.rect.y = starts[r];
+        let content = cell.rect.height;
         cell.rect.height = starts[r + usize::from(cell.meta.row_span)] - spacing - starts[r];
+        let free = (cell.rect.height - content).max(0.);
+        let origin = cell.rect.y
+            + match cell.meta.format.vertical {
+                xrack_runtime::TextVerticalAlignment::Top => 0.,
+                xrack_runtime::TextVerticalAlignment::Center => free * 0.5,
+                xrack_runtime::TextVerticalAlignment::Bottom => free,
+            };
         for line in &mut boxes[cell.lines.clone()] {
-            line.top += cell.rect.y;
+            line.top += origin;
         }
-        cell.children.translate(cell.rect.y);
+        cell.children.translate(origin);
     }
     y - spacing
 }

@@ -5,6 +5,7 @@ use unicode_segmentation::UnicodeSegmentation;
 mod css;
 mod editor;
 mod export;
+mod font_css;
 mod font_options;
 mod images;
 pub use font_options::{FontVariations, InlineFontWeight, OpenTypeFeatures};
@@ -15,7 +16,8 @@ mod inline;
 mod links;
 mod lists;
 pub(super) use lists::list_numbers;
-pub use lists::{ListItem, ListKind, ListMarker};
+pub use lists::{ListItem, ListKind, ListMarker, ListStyle};
+mod markdown_export;
 mod markup;
 mod model;
 mod paragraphs;
@@ -36,7 +38,7 @@ pub use paragraphs::{
     StyledParagraph, TextDistance,
 };
 pub use sections::DocumentSection;
-pub use typography::{FontFamilyName, InlineFontSize, TextBaseline};
+pub use typography::{FontFamilyName, InlineFontSize, TextBaseline, TextTransform};
 
 const HISTORY_LIMIT: usize = 64;
 
@@ -695,6 +697,9 @@ impl ParagraphBuilder {
                         .map_or_else(|| style.continuation(), |(_, style)| style);
                 }
                 style.rule &= range.is_empty();
+                if !style.rule {
+                    style.rule_width = Default::default();
+                }
                 StyledParagraph {
                     start: range.start,
                     end: range.end,

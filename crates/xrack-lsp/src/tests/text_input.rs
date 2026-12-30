@@ -683,6 +683,10 @@ fn text_view_live_markup_has_typed_signatures_and_diagnostics() {
     for (member, signature) in [
         ("to-html", "Strings.to-html(value: styled-text) -> string"),
         (
+            "to-markdown",
+            "Strings.to-markdown(value: styled-text) -> string",
+        ),
+        (
             "table",
             "Strings.table(rows: int, columns: int) -> styled-text",
         ),

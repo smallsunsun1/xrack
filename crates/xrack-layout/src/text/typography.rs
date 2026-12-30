@@ -12,9 +12,14 @@ pub struct InlineFontMetrics {
 
 impl InlineFontMetrics {
     pub fn resolve(style: &TextStyle, default_size: f32, scale: &FontScale) -> Self {
-        let nominal = style
-            .font_size
-            .map_or(default_size, |size| scale.layout_size(size.pixels()));
+        let nominal = style.font_size.map_or_else(
+            || {
+                style.font_scale.map_or(default_size, |v| {
+                    (default_size * v.factor()).clamp(1., 512.)
+                })
+            },
+            |size| scale.layout_size(size.pixels()),
+        );
         let (factor, offset) = match style.baseline {
             TextBaseline::Normal => (1.0, 0.0),
             TextBaseline::Subscript => (2.0 / 3.0, 0.2),
@@ -82,7 +87,9 @@ impl InlineLineMetrics {
     ) -> Self {
         let mut line = base;
         for item in document.images_in(range.clone()) {
-            line.above = line.above.max(item.image.height());
+            if item.image.alignment().is_none() {
+                line.above = line.above.max(item.image.height());
+            }
         }
         let runs = document.runs();
         let first = runs.partition_point(|run| run.end <= range.start);
@@ -554,6 +561,46 @@ mod tests {
             .unwrap();
         near(object.bounds.width, 31.);
         near(object.bounds.x, 10.);
+    }
+
+    #[test]
+    fn cell_alignment_paragraph_rules_and_relative_sizes_match_editor_and_label() {
+        let html = "<p>A</p><hr width='50%'><table width='100%' cellpadding='2'><tr bgcolor='#bada55'><td>top<br>two<br>three</td><td valign='middle'>Mid</td><td style='vertical-align:bottom'>End</td></tr></table>";
+        let (doc, editor, label) = formatted_plan(html, 240., TextWrap::WordWrap);
+        let line = |s: &str| {
+            editor
+                .lines
+                .iter()
+                .position(|r| r.start == doc.text().find(s).unwrap())
+                .unwrap()
+        };
+        near(
+            editor.line_top(line("Mid")),
+            editor.line_top(line("two")) - 2.,
+        );
+        near(
+            editor.line_top(line("End")),
+            editor.line_top(line("three")) - 2.,
+        );
+        let frames = label.fragments.table_frames().collect::<Vec<_>>();
+        assert!(
+            frames
+                .iter()
+                .all(|frame| frame.background == Some(xrack_runtime::Color(0xbada55ff)))
+        );
+        let rule = editor.paragraph_band(&doc, 1).unwrap().separator().unwrap();
+        near(rule.x, 60.);
+        near(rule.width, 120.);
+        let value = StyledText::from_html("<big>larger</big>").unwrap();
+        let style = &value.runs()[0].style;
+        near(
+            InlineFontMetrics::resolve(style, 20., &FontScale::default()).size,
+            24.,
+        );
+        near(
+            InlineFontMetrics::resolve(style, 15., &FontScale::default()).size,
+            18.,
+        );
     }
 
     #[test]

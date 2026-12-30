@@ -77,11 +77,16 @@ impl ParagraphBand {
             && document.paragraph_direction_at(offset, LayoutDirection::LeftToRight)
                 == LayoutDirection::RightToLeft;
         let width = (bounds.width - p.margin_left.pixels() - p.margin_right.pixels()).max(0.);
+        let rule = if p.rule {
+            p.rule_width.preferred(width).unwrap_or(width).min(width)
+        } else {
+            width
+        };
         Some(Self {
             bounds: Rect::new(
-                bounds.x + p.margin_left.pixels(),
+                bounds.x + p.margin_left.pixels() + (width - rule) * 0.5,
                 bounds.y,
-                width,
+                rule,
                 bounds.height,
             ),
             background: p.background,

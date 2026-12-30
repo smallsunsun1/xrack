@@ -287,8 +287,15 @@ fn connect_files(ui: &mut Editor, session: Rc<RefCell<EditorState>>) {
         let mut state = session.borrow_mut();
         match storage::save(path.as_ref(), &state.doc) {
             Ok(()) => {
-                state.mark_saved(&mut ui);
-                ui.set_status("saved".into());
+                if std::path::Path::new(&path)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("xrdoc"))
+                {
+                    state.mark_saved(&mut ui);
+                    ui.set_status("saved".into());
+                } else {
+                    ui.set_status("exported".into());
+                }
             }
             Err(error) => ui.set_status(error.to_string()),
         }
@@ -398,10 +405,10 @@ fn connect_images(ui: &mut Editor, session: Rc<RefCell<EditorState>>) {
 #[command(about = "Edit text, Markdown, supported HTML and XRack documents")]
 struct Options {
     /// Try live Markdown and HTML input without opening or saving a document.
-    #[arg(long, conflicts_with_all = ["input", "export_xrdoc"])]
+    #[arg(long, conflicts_with_all = ["input", "export"])]
     text_demo: bool,
     /// Edit a formatted note directly in XR, without opening or saving a file.
-    #[arg(long,conflicts_with_all=["text_demo","input","export_xrdoc"])]
+    #[arg(long,conflicts_with_all=["text_demo","input","export"])]
     rich_demo: bool,
     /// Import Markdown and HTML images in the text flow, preserving editable lists.
     #[arg(long,requires="input",conflicts_with_all=["text_demo","rich_demo"])]
@@ -409,14 +416,14 @@ struct Options {
     /// Render the initial view to a PNG and exit.
     #[arg(long, value_name = "PNG")]
     snapshot: Option<std::path::PathBuf>,
-    /// Convert the input to a new self-contained .xrdoc without opening a window.
+    /// Export a new .xrdoc, .html or .md file without opening a window.
     #[arg(
         long,
         value_name = "FILE",
         requires = "input",
         conflicts_with = "snapshot"
     )]
-    export_xrdoc: Option<std::path::PathBuf>,
+    export: Option<std::path::PathBuf>,
     /// Override the interface language for this window.
     #[arg(long, value_parser=["en-US","zh-CN"])]
     locale: Option<String>,
@@ -439,7 +446,7 @@ fn main() -> Result<(), String> {
         let initial = StyledText::from_markdown(SAMPLE).map_err(|e| e.to_string())?;
         RichDocument::from_styled_text(initial).map_err(|e| e.to_string())?
     };
-    if let Some(path) = args.export_xrdoc {
+    if let Some(path) = args.export {
         return storage::export_new(&path, &document)
             .map_err(|e| format!("{}: {e}", path.display()));
     }

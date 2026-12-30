@@ -3023,7 +3023,7 @@ impl TextSystem {
         paint.set_text_decoration(TextDecoration {
             underline: style.underline,
             strikethrough: style.strikethrough,
-            ..Default::default()
+            overline: style.overline,
         });
         CellPaint { paint, fonts }
     }
@@ -3103,6 +3103,31 @@ impl TextSystem {
                 .measure_text(0.0, 0.0, text, paint)
                 .map_or(0.0, |metrics| metrics.width())
         }
+    }
+
+    pub(crate) fn shape_display_text(
+        &self,
+        text: &str,
+        paint: &Paint,
+        transform: xrack_runtime::TextTransform,
+    ) -> VisualTextLine {
+        if transform == xrack_runtime::TextTransform::None {
+            return self.shape_visual_line(text, paint, false);
+        }
+        let (display, offsets) = transform.shape_text(text);
+        let metrics = self
+            .context()
+            .measure_text(0., 0., &display, paint)
+            .unwrap_or_default();
+        VisualTextLine::new(
+            text,
+            metrics.glyphs.into_iter().map(|g| {
+                (
+                    offsets.get(g.byte_index).copied().unwrap_or(g.byte_index),
+                    g.advance_x,
+                )
+            }),
+        )
     }
 
     pub(crate) fn shape_visual_line(

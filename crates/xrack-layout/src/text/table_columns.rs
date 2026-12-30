@@ -69,8 +69,11 @@ pub(super) fn measure(
             .fold(0., f32::max);
         let max_face = document
             .spans(p.start..p.end)
-            .filter_map(|(_, s, _)| s.font_size)
-            .map(|v| v.pixels())
+            .filter_map(|(_, s, _)| {
+                s.font_size
+                    .map(|v| v.pixels())
+                    .or_else(|| s.font_scale.map(|v| v.factor() * size))
+            })
             .fold(size, f32::max);
         let hard = if wrap == TextWrap::NoWrap {
             line_width

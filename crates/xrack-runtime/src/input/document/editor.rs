@@ -409,7 +409,11 @@ impl RichDocument {
         &mut self,
         font_size: Option<InlineFontSize>,
     ) -> Result<(), DocumentError> {
-        self.format_selection(|style| TextStyle { font_size, ..style })
+        self.format_selection(|style| TextStyle {
+            font_size,
+            font_scale: None,
+            ..style
+        })
     }
 
     pub fn set_font_family(

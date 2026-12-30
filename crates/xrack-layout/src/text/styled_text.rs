@@ -698,6 +698,9 @@ impl RetainedWidths {
 /// overrides share the same immutable data across repeated line placements.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct RunTypography {
+    font_scale: Option<xrack_runtime::LineScale>,
+    transform: xrack_runtime::TextTransform,
+    overline: bool,
     family: Option<xrack_runtime::FontFamilyName>,
     size: Option<xrack_runtime::InlineFontSize>,
     baseline: xrack_runtime::TextBaseline,
@@ -713,6 +716,9 @@ impl RunTypography {
         style.has_typography().then(|| {
             Arc::new(Self {
                 family: style.font_family.clone(),
+                font_scale: style.font_scale,
+                transform: style.transform,
+                overline: style.overline,
                 size: style.font_size,
                 baseline: style.baseline,
                 weight: style.font_weight,
@@ -1236,6 +1242,12 @@ impl StyledFragment {
             monospace: self.flags & Self::MONOSPACE != 0,
             strikethrough: self.flags & Self::STRIKETHROUGH != 0,
             underline: self.flags & Self::UNDERLINE != 0,
+            overline: self.typography.as_ref().is_some_and(|v| v.overline),
+            transform: self
+                .typography
+                .as_ref()
+                .map_or_else(Default::default, |v| v.transform),
+            font_scale: self.typography.as_ref().and_then(|v| v.font_scale),
             color: (self.flags & Self::COLOR != 0).then_some(self.color),
             background: (self.flags & Self::BACKGROUND != 0).then_some(self.background),
             font_family: self
@@ -1844,7 +1856,10 @@ impl StyledTextLayout {
                 return image.width();
             }
             advance(
-                &piece_text(document, &piece.range, piece.rtl_mark),
+                &piece
+                    .style
+                    .transform
+                    .display(&piece_text(document, &piece.range, piece.rtl_mark)),
                 piece.style.clone(),
             )
         };
@@ -1853,6 +1868,7 @@ impl StyledTextLayout {
         // The ordinary label pipeline can trim a trailing break space.
         // Justified text needs the same selectable gaps as an editor.
         let shared_wrap = document.paragraphs().iter().any(|p| p.style.cell.is_some())
+            || !label_style.elide && document.text().contains('\u{a0}')
             || !label_style.elide
                 && (label_style.horizontal.is_justified()
                     || document

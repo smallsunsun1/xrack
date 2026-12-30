@@ -90,7 +90,7 @@ export component Editor inherits Window {
         mode: save-file;
         title <- @tr("save-document");
         file-name: "Draft.xrdoc";
-        name-filters <- ["XRack document (*.xrdoc)"];
+        name-filters <- ["XRack document (*.xrdoc)", "HTML (*.html *.htm)", "Markdown (*.md *.markdown)"];
         accepted(paths) => { root.save-file-to(self.selected-file); }
     }
     picture-picker := FileDialog {
@@ -420,6 +420,7 @@ export component TextPreview inherits Window {
     private property <string> current <- input.input-method-composing ? root.displayed : root.source;
     out property <styled-text> rich <- root.html-mode ? Strings.from-html(root.current) : Strings.from-markdown(root.current);
     out property <string> plain <- Strings.plain-text(root.rich);
+    out property <string> markdown-output <- Strings.to-markdown(root.rich);
     public function choose-format(use-html: bool) {
         if root.html-mode != use-html {
             let saved = root.source;

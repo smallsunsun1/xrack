@@ -88,3 +88,77 @@ impl Hash for FontFamilyName {
         self.as_str().hash(state);
     }
 }
+
+/// Case affects the painted glyphs, with all cursor and clipboard offsets
+/// referencing the original UTF-8. A scalar may expand to several glyphs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum TextTransform {
+    #[default]
+    None,
+    Uppercase,
+    Lowercase,
+    Capitalize,
+}
+
+impl TextTransform {
+    pub fn css(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Uppercase => "uppercase",
+            Self::Lowercase => "lowercase",
+            Self::Capitalize => "capitalize",
+        }
+    }
+    pub fn from_css(value: &str) -> Option<Self> {
+        Some(match value {
+            "none" => Self::None,
+            "uppercase" => Self::Uppercase,
+            "lowercase" => Self::Lowercase,
+            "capitalize" => Self::Capitalize,
+            _ => return None,
+        })
+    }
+    pub fn display(self, text: &str) -> std::borrow::Cow<'_, str> {
+        if self == Self::None {
+            return std::borrow::Cow::Borrowed(text);
+        }
+        let mut out = String::with_capacity(text.len());
+        self.map(text, |_, ch| out.push(ch));
+        std::borrow::Cow::Owned(out)
+    }
+
+    /// The mapping is used only by the shaper. Selection, links and
+    /// accessibility do not need an additional copy of the visible text.
+    #[doc(hidden)]
+    pub fn shape_text(self, text: &str) -> (std::borrow::Cow<'_, str>, Vec<usize>) {
+        if self == Self::None || text.is_ascii() {
+            return (self.display(text), Vec::new());
+        }
+        let mut out = String::with_capacity(text.len());
+        let mut offsets = Vec::with_capacity(text.len());
+        self.map(text, |source, ch| {
+            out.push(ch);
+            offsets.resize(out.len(), source);
+        });
+        (std::borrow::Cow::Owned(out), offsets)
+    }
+    fn map(self, text: &str, mut emit: impl FnMut(usize, char)) {
+        use unicode_segmentation::UnicodeSegmentation;
+        let mut starts = text.unicode_word_indices().map(|(i, _)| i).peekable();
+        for (i, ch) in text.char_indices() {
+            if self == Self::Uppercase
+                || self == Self::Capitalize && starts.next_if_eq(&i).is_some()
+            {
+                for mapped in ch.to_uppercase() {
+                    emit(i, mapped);
+                }
+            } else if self == Self::Lowercase {
+                for mapped in ch.to_lowercase() {
+                    emit(i, mapped);
+                }
+            } else {
+                emit(i, ch);
+            }
+        }
+    }
+}

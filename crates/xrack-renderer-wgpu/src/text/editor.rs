@@ -41,7 +41,7 @@ impl StyledEditor<'_> {
                     return image.width();
                 }
                 self.system.advance_painted(
-                    &self.styles.text()[range],
+                    &style.transform.display(&self.styles.text()[range]),
                     &self.paint(style, Color::white()),
                 )
             })
@@ -57,18 +57,19 @@ impl StyledEditor<'_> {
                 glyphs.push((range.start, image.width()));
                 return;
             }
+            let (display, source) = style.transform.shape_text(&text[range.clone()]);
             let paint = self.paint(style, Color::white());
-            if let Ok(metrics) =
-                self.system
-                    .context()
-                    .measure_text(0., 0., &text[range.clone()], &paint)
-            {
-                glyphs.extend(
-                    metrics
-                        .glyphs
-                        .into_iter()
-                        .map(|glyph| (range.start + glyph.byte_index, glyph.advance_x)),
-                );
+            if let Ok(metrics) = self.system.context().measure_text(0., 0., &display, &paint) {
+                glyphs.extend(metrics.glyphs.into_iter().map(|glyph| {
+                    (
+                        range.start
+                            + source
+                                .get(glyph.byte_index)
+                                .copied()
+                                .unwrap_or(glyph.byte_index),
+                        glyph.advance_x,
+                    )
+                }));
             }
         };
         if direction != Some(xrack_runtime::LayoutDirection::RightToLeft)
@@ -132,7 +133,8 @@ impl StyledEditor<'_> {
                     image,
                     Point {
                         x: ink.origin.x + part.x,
-                        y: ink.origin.y + ink.baseline.unwrap_or(image.height()),
+                        y: ink.origin.y
+                            + image.bottom(ink.baseline.unwrap_or(image.height()), ink.height),
                     },
                     selected.then_some(ink.selection_fill),
                 )?;
@@ -155,6 +157,7 @@ impl StyledEditor<'_> {
             } else {
                 ink.origin.y
             };
+            let display = part.style.transform.display(&text[part.range.clone()]);
             fill_with_selection(
                 canvas,
                 ink.clip,
@@ -163,13 +166,8 @@ impl StyledEditor<'_> {
                 ink.selected,
                 ink.selection_color,
                 |canvas, paint| {
-                    self.system.fill_editor_run(
-                        canvas,
-                        ink.origin.x + part.x,
-                        y,
-                        &text[part.range.clone()],
-                        paint,
-                    )
+                    self.system
+                        .fill_editor_run(canvas, ink.origin.x + part.x, y, &display, paint)
                 },
             )
             .map_err(|error| error.to_string())?;
@@ -199,6 +197,7 @@ pub(crate) struct LineInk<'a> {
     pub clip: Rect,
     pub origin: Point,
     pub baseline: Option<f32>,
+    pub height: f32,
     pub tint: Color,
     pub link_tint: Color,
     pub enabled: bool,

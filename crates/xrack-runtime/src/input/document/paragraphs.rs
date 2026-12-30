@@ -99,7 +99,7 @@ impl TextDistance {
 }
 
 /// One thousand units per natural line height.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LineScale(u16);
 
 impl LineScale {
@@ -152,6 +152,7 @@ pub struct ParagraphStyle {
     pub direction: Option<crate::LayoutDirection>,
     pub heading: Option<HeadingLevel>,
     pub list: Option<super::ListItem>,
+    pub list_style: super::ListStyle,
     pub cell: Option<super::TableCell>,
     pub space_before: ParagraphSpace,
     pub space_after: ParagraphSpace,
@@ -163,6 +164,7 @@ pub struct ParagraphStyle {
     pub quote_depth: u8,
     /// Thematic break on an empty paragraph. Typing into it creates body text.
     pub rule: bool,
+    pub rule_width: super::TableWidth,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -248,6 +250,7 @@ impl ParagraphStyle {
             }
             ParagraphFormat::List(value) => {
                 self.list = value;
+                self.list_style = Default::default();
                 self.rule &= value.is_none();
                 if value.is_some() {
                     self.heading = None;
@@ -277,12 +280,19 @@ impl ParagraphStyle {
                 }
             }
         }
+        if self.list.is_none() {
+            self.list_style = Default::default();
+        }
+        if !self.rule {
+            self.rule_width = Default::default();
+        }
         self
     }
     pub(super) fn continuation(self) -> Self {
         Self {
             heading: None,
             rule: false,
+            rule_width: Default::default(),
             list: self.list.map(super::ListItem::continuation),
             ..self
         }
@@ -406,7 +416,7 @@ impl StyledText {
             });
             for (range, mut style, _) in self.spans(p.start..p.end) {
                 style.bold = true;
-                if style.font_size.is_none() {
+                if style.font_size.is_none() && style.font_scale.is_none() {
                     style.font_size = size;
                 }
                 edits.push(StyledRun {
@@ -445,7 +455,9 @@ impl StyledText {
                     if let super::ListKind::Numbered { start } = &mut item.kind {
                         if !*previous
                             && start.is_none()
-                            && let Some(super::ListMarker::Numbered(n)) = self.list_marker_at(at)
+                            && let Some(
+                                super::ListMarker::Numbered(n) | super::ListMarker::Styled(_, n),
+                            ) = self.list_marker_at(at)
                         {
                             *start = Some(n);
                         }
@@ -543,6 +555,9 @@ impl StyledText {
                     before.continuation()
                 };
                 style.rule &= line.is_empty();
+                if !style.rule {
+                    style.rule_width = Default::default();
+                }
                 (style != ParagraphStyle::default()).then_some(StyledParagraph {
                     start,
                     end: line.end,

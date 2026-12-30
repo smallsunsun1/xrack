@@ -36,7 +36,10 @@ impl RichTextFormat {
             }
             Self::Foreground(color) => style.color = *color,
             Self::Background(color) => style.background = *color,
-            Self::FontSize(size) => style.font_size = *size,
+            Self::FontSize(size) => {
+                style.font_size = *size;
+                style.font_scale = None;
+            }
             Self::FontWeight(value) => style.set_font_weight(*value),
             Self::LetterSpacing(value) => style.letter_spacing = *value,
             Self::WordSpacing(value) => style.word_spacing = *value,

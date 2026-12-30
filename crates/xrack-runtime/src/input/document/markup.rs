@@ -59,7 +59,7 @@ impl Import {
                             _ => return Err(Markup("unsupported image description")),
                         }
                     }
-                    importer.image(dest_url.into_string(), alt, [None, None])?;
+                    importer.image(dest_url.into_string(), alt, [None, None], None)?;
                 }
                 Event::Start(Tag::HtmlBlock) => {
                     // One raw tag can span several lines and parser events.
@@ -360,7 +360,8 @@ impl PendingText {
         if fragment == plain {
             return true;
         }
-        if !(alternatives && !self.images.is_empty())
+        if !fragment.contains('\u{a0}')
+            && !(alternatives && !self.images.is_empty())
             && (fragment.len() <= plain.len() || !fragment.contains(['\u{2028}', '\u{2029}']))
         {
             return false;
@@ -384,7 +385,7 @@ impl PendingText {
                 continue;
             }
             match chars.next() {
-                Some(c) if c == rich => {}
+                Some(c) if c == rich || (rich == '\u{a0}' && c == ' ') => {}
                 Some('\n')
                     if matches!(rich, '\u{2028}' | '\u{2029}')
                         && self.text.table_cell_at(start + at).is_some() => {}
@@ -408,6 +409,7 @@ impl PendingText {
 }
 
 struct PendingImage {
+    alignment: Option<crate::TextVerticalAlignment>,
     at: usize,
     source: String,
     alt: String,
@@ -437,13 +439,17 @@ impl PendingImage {
         };
         Ok(crate::StyledImage {
             start: self.at,
-            image: crate::InlineImage::new(asset.into(), self.alt, width, height)?,
+            image: crate::InlineImage::new(asset.into(), self.alt, width, height)?
+                .with_alignment(self.alignment),
         })
     }
 }
 
 struct Frame {
     name: String,
+    class: String,
+    id: String,
+    nowrap: bool,
     style: TextStyle,
     paragraph: crate::ParagraphStyle,
     preserve_spaces: bool,
@@ -471,6 +477,10 @@ fn is_paragraph(name: &str) -> bool {
     matches!(
         name,
         "p" | "div"
+            | "center"
+            | "dt"
+            | "dd"
+            | "dl"
             | "section"
             | "main"
             | "article"
@@ -516,7 +526,13 @@ impl Import {
         self.compact_block = false;
     }
 
-    fn image(&mut self, source: String, alt: String, size: [Option<f64>; 2]) -> Result<()> {
+    fn image(
+        &mut self,
+        source: String,
+        alt: String,
+        size: [Option<f64>; 2],
+        alignment: Option<crate::TextVerticalAlignment>,
+    ) -> Result<()> {
         if source.trim().is_empty() || source.contains(char::is_control) {
             return Err(Markup("invalid image source"));
         }
@@ -535,6 +551,7 @@ impl Import {
             self.space();
             let at = self.text.append_object();
             self.inline_images.push(PendingImage {
+                alignment,
                 at,
                 source,
                 alt,
@@ -726,7 +743,14 @@ impl Import {
 
     fn space(&mut self) {
         if std::mem::take(&mut self.pending_space) && self.text.has_inline_text() {
-            self.text.append(" ", self.text.style.clone());
+            self.text.append(
+                if self.tags.last().is_some_and(|f| f.nowrap) {
+                    "\u{a0}"
+                } else {
+                    " "
+                },
+                self.text.style.clone(),
+            );
         }
     }
 
@@ -788,18 +812,44 @@ impl Import {
             let allowed = match key {
                 "lang" | "dir" | "title" | "id" | "class" => true,
                 "href" => name == "a",
-                "width" => matches!(name, "img" | "td" | "th" | "table"),
-                "bgcolor" => matches!(name, "td" | "th" | "table"),
+                "width" => matches!(name, "img" | "td" | "th" | "table" | "hr"),
+                "valign" => matches!(name, "td" | "th" | "tr"),
+                "type" => matches!(name, "ul" | "ol" | "li"),
+                "size" | "face" | "color" => name == "font",
+                "bgcolor" => matches!(name, "td" | "th" | "table" | "tr" | "body"),
                 "alt" | "src" | "height" => name == "img",
                 "style" => {
-                    name == "span"
-                        || name == "pre"
+                    matches!(
+                        name,
+                        "span"
+                            | "tr"
+                            | "img"
+                            | "hr"
+                            | "font"
+                            | "body"
+                            | "b"
+                            | "i"
+                            | "u"
+                            | "strong"
+                            | "em"
+                            | "code"
+                            | "a"
+                            | "small"
+                            | "big"
+                            | "s"
+                            | "q"
+                            | "dl"
+                    ) || name == "pre"
                         || name == "blockquote"
                         || paragraph_element(name)
                         || matches!(name, "table" | "td" | "th")
                         || matches!(name, "li" | "ul" | "ol")
                 }
-                "align" => paragraph_element(name) || matches!(name, "td" | "th") || name == "li",
+                "align" => {
+                    paragraph_element(name)
+                        || matches!(name, "td" | "th" | "img" | "tr" | "table")
+                        || name == "li"
+                }
                 "border" | "cellpadding" | "cellspacing" => name == "table",
                 "colspan" | "rowspan" => matches!(name, "td" | "th"),
                 "start" => name == "ol",
@@ -813,13 +863,35 @@ impl Import {
         if self.tags.iter().any(|f| f.name == "head") && !matches!(name, "title" | "meta") {
             return Err(Markup("unsupported document metadata"));
         }
+        let class = attr(&tag, b"class")?.unwrap_or_default();
+        let id = attr(&tag, b"id")?.unwrap_or_default();
+        let declarations = self.sheet.resolve(
+            name,
+            class,
+            id,
+            attr(&tag, b"style")?.unwrap_or_default(),
+            self.tags
+                .iter()
+                .rev()
+                .map(|f| (f.name.as_str(), f.class.as_str(), f.id.as_str())),
+        )?;
         match name {
             "meta" if attr(&tag, b"charset")?.is_some_and(|c| c.eq_ignore_ascii_case("utf-8")) => {
                 return Ok(());
             }
             "hr" => {
                 self.pending_space = false;
-                self.text.thematic_break()?;
+                let mut width = attr(&tag, b"width")?
+                    .map(css::width)
+                    .transpose()?
+                    .unwrap_or_default();
+                for (key, value) in css::pairs(&declarations)? {
+                    if key != "width" {
+                        return Err(Markup("unsupported rule style"));
+                    }
+                    width = css::width(value)?;
+                }
+                self.text.rule(width)?;
                 self.compact_block = true;
                 return Ok(());
             }
@@ -837,7 +909,7 @@ impl Import {
                 return Ok(());
             }
             "img" => {
-                let dimensions = if self.inline {
+                let mut dimensions = if self.inline {
                     [
                         attr(&tag, b"width")?.map(image_dimension).transpose()?,
                         attr(&tag, b"height")?.map(image_dimension).transpose()?,
@@ -845,12 +917,25 @@ impl Import {
                 } else {
                     [None, None]
                 };
+                let mut alignment = attr(&tag, b"align")?
+                    .map(parse_vertical)
+                    .transpose()?
+                    .flatten();
+                for (key, value) in css::pairs(&declarations)? {
+                    match key {
+                        "width" => dimensions[0] = Some(image_dimension(value)?),
+                        "height" => dimensions[1] = Some(image_dimension(value)?),
+                        "vertical-align" => alignment = parse_vertical(value)?,
+                        _ => return Err(Markup("unsupported image style")),
+                    }
+                }
                 return self.image(
                     attr(&tag, b"src")?
                         .ok_or(Markup("missing image source"))?
                         .to_owned(),
                     attr(&tag, b"alt")?.unwrap_or("").to_owned(),
                     dimensions,
+                    alignment,
                 );
             }
             _ => {}
@@ -864,12 +949,14 @@ impl Import {
         } else {
             self.space();
         }
-        let declarations = self.sheet.resolve(
-            name,
-            attr(&tag, b"class")?.unwrap_or(""),
-            attr(&tag, b"id")?.unwrap_or(""),
-            attr(&tag, b"style")?.unwrap_or(""),
-        )?;
+        let mut nowrap = name == "nobr" || self.tags.last().is_some_and(|tag| tag.nowrap);
+        for part in declarations.split(';') {
+            if let Some((key, value)) = part.split_once(':')
+                && key.trim().eq_ignore_ascii_case("white-space")
+            {
+                nowrap = value.trim().eq_ignore_ascii_case("nowrap");
+            }
+        }
         let previous = self.text.style.clone();
         let mut explicit_empty = false;
         let paragraph = self.text.paragraph;
@@ -895,7 +982,7 @@ impl Import {
         }
         match name {
             "html" | "head" | "body" | "title" | "p" | "div" | "article" | "section" | "main"
-            | "figure" | "figcaption" => {}
+            | "figure" | "figcaption" | "center" | "dl" | "dt" | "dd" | "abbr" | "nobr" | "qt" => {}
             "blockquote" => self.text.begin_quote()?,
             "h1" | "h2" | "h3" | "h4" | "h5" | "h6" => {}
             "table" => {
@@ -907,7 +994,11 @@ impl Import {
                 self.compact_block = false;
             }
             "thead" | "tbody" | "tfoot" => {}
-            "tr" => self.text.table_row(header)?,
+            "tr" => {
+                self.text.table_row(header)?;
+                self.text.paragraph =
+                    paragraph_tag(&tag, paragraph, &declarations, self.preview)?.style;
+            }
             "th" | "td" => {
                 let block = paragraph_tag(&tag, paragraph, &declarations, self.preview)?;
                 let span = |key: &[u8]| {
@@ -929,12 +1020,28 @@ impl Import {
                 self.text.style.bold = true;
                 self.text.style.font_weight = None;
             }
-            "i" | "em" => self.text.style.italic = true,
+            "i" | "em" | "cite" | "dfn" | "var" => self.text.style.italic = true,
+            "font" => {
+                if let Some(v) = attr(&tag, b"color")? {
+                    self.text.style.color = Some(css::color(v)?);
+                }
+                if let Some(v) = attr(&tag, b"face")? {
+                    super::font_css::family(&mut self.text.style, v)?;
+                }
+                if let Some(v) = attr(&tag, b"size")? {
+                    super::font_css::legacy_size(&mut self.text.style, v)?;
+                }
+            }
+            "small" | "big" => super::font_css::scale(
+                &mut self.text.style,
+                if name == "small" { 1. / 1.2 } else { 1.2 },
+                true,
+            )?,
             "u" | "ins" => self.text.style.underline = true,
             "del" | "s" | "strike" => self.text.style.strikethrough = true,
             "sub" => self.text.style.baseline = crate::TextBaseline::Subscript,
             "sup" => self.text.style.baseline = crate::TextBaseline::Superscript,
-            "code" | "kbd" | "pre" => self.text.style.monospace = true,
+            "code" | "kbd" | "samp" | "tt" | "pre" => self.text.style.monospace = true,
             "span" => {}
             "a" => {
                 let href = attr(&tag, b"href")?.ok_or(Markup("missing link destination"))?;
@@ -956,6 +1063,10 @@ impl Import {
                 let list = paragraph_tag(&tag, paragraph, &declarations, self.preview)?;
                 self.text.paragraph.direction = list.style.direction;
                 self.text.paragraph.alignment = list.style.alignment;
+                self.text.paragraph.list_style = list.style.list_style;
+                if !list.style.list_style.accepts(name == "ol") {
+                    return Err(Markup("list style does not match list type"));
+                }
                 if let Some(depth) = list.list_depth {
                     self.text.set_list_depth(depth);
                 }
@@ -971,6 +1082,7 @@ impl Import {
                 self.text.push_event(Event::Start(Tag::Item))?;
                 let inherited = crate::ParagraphStyle {
                     direction: paragraph.direction,
+                    list_style: paragraph.list_style,
                     alignment: paragraph.alignment,
                     ..self.text.paragraph
                 };
@@ -988,8 +1100,11 @@ impl Import {
             _ => return Err(Markup("unsupported HTML element")),
         }
         if !declarations.is_empty() {
-            let block =
-                is_paragraph(name) || matches!(name, "li" | "ol" | "ul" | "td" | "th" | "table");
+            let block = is_paragraph(name)
+                || matches!(
+                    name,
+                    "li" | "ol" | "ul" | "td" | "th" | "table" | "tr" | "body"
+                );
             inline_style(
                 &mut self.text.style,
                 &declarations,
@@ -1001,6 +1116,9 @@ impl Import {
         }
         self.tags.push(Frame {
             name: name.to_owned(),
+            class: class.into(),
+            id: id.into(),
+            nowrap,
             style: previous,
             paragraph,
             preserve_spaces,
@@ -1051,7 +1169,18 @@ fn table_element_allowed(parent: &str, name: &str, in_table: bool, in_cell: bool
         _ if in_table && !in_cell => false,
         _ if in_cell => matches!(
             name,
-            "p" | "br"
+            "p" | "center"
+                | "abbr"
+                | "cite"
+                | "dfn"
+                | "var"
+                | "samp"
+                | "tt"
+                | "nobr"
+                | "big"
+                | "small"
+                | "font"
+                | "br"
                 | "div"
                 | "h1"
                 | "h2"
@@ -1123,8 +1252,19 @@ fn qt_selection_body(html: &str) -> Option<&str> {
 fn paragraph_element(name: &str) -> bool {
     matches!(
         name,
-        "p" | "div" | "pre" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+        "p" | "div" | "center" | "dt" | "dd" | "pre" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
     )
+}
+
+fn parse_vertical(value: &str) -> Result<Option<crate::TextVerticalAlignment>> {
+    use crate::TextVerticalAlignment::*;
+    Ok(match value.trim().to_ascii_lowercase().as_str() {
+        "baseline" => None,
+        "top" => Some(Top),
+        "middle" | "center" => Some(Center),
+        "bottom" => Some(Bottom),
+        _ => return Err(Markup("unsupported vertical alignment")),
+    })
 }
 
 fn parse_alignment(value: &str) -> Result<crate::TextHorizontalAlignment> {
@@ -1175,6 +1315,21 @@ fn paragraph_tag(
     };
     let grid = name == "table";
     let cell = matches!(name, "td" | "th");
+    if name == "center" {
+        result.style.alignment = Some(crate::TextHorizontalAlignment::Center);
+    }
+    if name == "dd" {
+        result.style.margin_left = css::margin("30px")?;
+    }
+    if matches!(name, "ul" | "ol" | "li") {
+        if name != "li" {
+            result.style.list_style = Default::default();
+        }
+        if let Some(v) = attr(tag, b"type")? {
+            result.style.list_style =
+                crate::ListStyle::parse(v).ok_or(Markup("unsupported list style"))?;
+        }
+    }
     if grid {
         result.grid.padding = attr(tag, b"cellpadding")?
             .map(css::table_distance)
@@ -1190,6 +1345,11 @@ fn paragraph_tag(
             .unwrap_or_default();
     }
     if cell {
+        result.cell.vertical = attr(tag, b"valign")?
+            .map(parse_vertical)
+            .transpose()?
+            .flatten()
+            .unwrap_or_default();
         result.cell.width = attr(tag, b"width")?
             .map(css::width)
             .transpose()?
@@ -1217,6 +1377,14 @@ fn paragraph_tag(
             .ok_or(Markup("invalid paragraph style"))?;
         let value = value.trim();
         match key.trim().to_ascii_lowercase().as_str() {
+            "vertical-align" if cell || name == "tr" => {
+                result.cell.vertical = parse_vertical(value)?.unwrap_or_default()
+            }
+            "list-style-type" if matches!(name, "ol" | "ul" | "li") => {
+                result.style.list_style =
+                    crate::ListStyle::parse(value).ok_or(Markup("invalid list style"))?
+            }
+            "white-space" if matches!(value, "normal" | "nowrap") => result.preserve = false,
             "text-align" => result.style.alignment = Some(parse_alignment(value)?),
             "direction" => result.style.direction = parse_direction(value)?,
             "border-collapse" if name == "table" && matches!(value, "collapse" | "separate") => {}
@@ -1352,11 +1520,6 @@ fn first_clipboard_paragraph(prefix: &str) -> Result<crate::ParagraphStyle> {
     Ok(Default::default())
 }
 
-fn inline_font_size(value: &str) -> Result<crate::InlineFontSize> {
-    crate::InlineFontSize::from_pixels(css::pixels(value)?)
-        .ok_or(Markup("font size outside 1..512 logical pixels"))
-}
-
 // This allowlist maps author formatting to TextStyle. It never evaluates CSS.
 fn inline_style(
     style: &mut TextStyle,
@@ -1419,20 +1582,13 @@ fn inline_style(
                     crate::FontVariations::parse(original).ok_or(Markup("invalid font axes"))?,
                 )
             }
-            ("font-style", "italic") => style.italic = true,
-            ("font-family", "monospace" | "'monospace'" | "\"monospace\"") => {
-                style.monospace = true
-            }
-            ("font-family", _) => {
-                let name = original
-                    .strip_prefix('\'')
-                    .and_then(|n| n.strip_suffix('\''))
-                    .or_else(|| original.strip_prefix('"').and_then(|n| n.strip_suffix('"')))
-                    .unwrap_or(original);
-                style.font_family = Some(
-                    crate::FontFamilyName::new(name)
-                        .ok_or(Markup("expected a single local font family"))?,
-                );
+            ("font", _) => super::font_css::shorthand(style, original)?,
+            ("font-style", "italic" | "oblique") => style.italic = true,
+            ("font-style", "normal") => style.italic = false,
+            ("font-family", _) => super::font_css::family(style, original)?,
+            ("text-transform", v) => {
+                style.transform =
+                    crate::TextTransform::from_css(v).ok_or(Markup("unknown text transform"))?
             }
             // Qt exports the heading's default size as an equivalent keyword.
             ("font-size", v)
@@ -1444,14 +1600,21 @@ fn inline_style(
                     crate::HeadingLevel::H5 => v == "small",
                     crate::HeadingLevel::H6 => v == "x-small",
                 }) => {}
-            ("font-size", v) => style.font_size = Some(inline_font_size(v)?),
+            ("font-size", v) => super::font_css::size(style, v)?,
             ("vertical-align", "sub") => style.baseline = crate::TextBaseline::Subscript,
             ("vertical-align", "super") => style.baseline = crate::TextBaseline::Superscript,
             ("vertical-align", "baseline") => style.baseline = crate::TextBaseline::Normal,
+            ("white-space", "nowrap" | "normal") => *preserve_spaces = false,
             ("white-space", "pre-wrap" | "pre") => *preserve_spaces = true,
             ("text-decoration", v) if !v.is_empty() => {
                 for flag in v.split_ascii_whitespace() {
                     match flag {
+                        "none" => {
+                            style.underline = false;
+                            style.overline = false;
+                            style.strikethrough = false;
+                        }
+                        "overline" => style.overline = true,
                         "underline" => style.underline = true,
                         "line-through" => style.strikethrough = true,
                         _ => return Err(Markup("unsupported text decoration")),

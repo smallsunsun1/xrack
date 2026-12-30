@@ -143,11 +143,19 @@ impl StyledText {
             }
             if style.rule && line.is_empty() {
                 lists.close(out, 0);
-                out.push_str("<hr>");
+                match style.rule_width {
+                    crate::TableWidth::Auto => out.push_str("<hr>"),
+                    crate::TableWidth::Pixels(n) => {
+                        let _ = write!(out, "<hr width=\"{n}\">");
+                    }
+                    crate::TableWidth::Percent(n) => {
+                        let _ = write!(out, "<hr width=\"{}%\">", f64::from(n) / 100.);
+                    }
+                }
                 continue;
             }
             let tag = if let Some(item) = style.list {
-                lists.item(out, item, self.list_marker_at(line.start));
+                lists.item(out, item, style.list_style, self.list_marker_at(line.start));
                 "li"
             } else {
                 lists.close(out, 0);
@@ -247,6 +255,9 @@ impl StyledText {
         }
         if let Some(meta) = cell {
             let f = meta.format;
+            if f.vertical != crate::TextVerticalAlignment::Top {
+                let _ = write!(out, ";vertical-align:{}", vertical(f.vertical));
+            }
             table_width(out, f.width);
             border_style(out, f.border, f.border_color);
             if let Some([t, r, b, l]) = f.padding {
@@ -335,6 +346,9 @@ impl StyledText {
                             image.height()
                         );
                         escape(out, image.alt());
+                        if let Some(align) = image.alignment() {
+                            let _ = write!(out, "\" style=\"vertical-align:{}", vertical(align));
+                        }
                         out.push_str("\" />");
                     } else {
                         escape(out, image.alt());
@@ -353,23 +367,30 @@ impl StyledText {
 /// Keep the parent li open until its nested list is complete. A fragment
 /// cut from the middle of a list begins at its current displayed number.
 #[derive(Default)]
-struct HtmlLists(Vec<(u8, bool)>);
+struct HtmlLists(Vec<(u8, bool, crate::ListStyle)>);
 impl HtmlLists {
     fn close(&mut self, out: &mut String, depth: u8) {
-        while self.0.last().is_some_and(|(level, _)| *level > depth) {
-            if let Some((_, ordered)) = self.0.pop() {
+        while self.0.last().is_some_and(|(level, ..)| *level > depth) {
+            if let Some((_, ordered, _)) = self.0.pop() {
                 out.push_str(if ordered { "</li></ol>" } else { "</li></ul>" });
             }
         }
     }
 
-    fn item(&mut self, out: &mut String, item: crate::ListItem, marker: Option<crate::ListMarker>) {
+    fn item(
+        &mut self,
+        out: &mut String,
+        item: crate::ListItem,
+        style: crate::ListStyle,
+        marker: Option<crate::ListMarker>,
+    ) {
         let ordered = matches!(item.kind, crate::ListKind::Numbered { .. });
         self.close(out, item.depth);
-        if let Some(&(depth, previous)) = self.0.last()
+        if let Some(&(depth, previous, old)) = self.0.last()
             && depth == item.depth
         {
             if previous == ordered
+                && old == style
                 && !matches!(item.kind, crate::ListKind::Numbered { start: Some(_) })
             {
                 out.push_str("</li>");
@@ -377,13 +398,19 @@ impl HtmlLists {
             }
             self.close(out, depth.saturating_sub(1));
         }
-        if let Some(crate::ListMarker::Numbered(number)) = marker {
+        if ordered
+            && let Some(crate::ListMarker::Numbered(number) | crate::ListMarker::Styled(_, number)) =
+                marker
+        {
             let _ = write!(out, "<ol start=\"{number}\"");
         } else {
             out.push_str("<ul");
         }
+        if let Some(name) = style.html() {
+            let _ = write!(out, " type=\"{name}\"");
+        }
         let _ = write!(out, " style=\"margin:0;-qt-list-indent:{}\">", item.depth);
-        self.0.push((item.depth, ordered));
+        self.0.push((item.depth, ordered, style));
     }
 }
 
@@ -440,6 +467,14 @@ fn border_style(out: &mut String, width: Option<crate::ParagraphSpace>, ink: Opt
     if let Some(ink) = ink {
         out.push_str(";border-color:");
         css_color(out, ink);
+    }
+}
+
+fn vertical(v: crate::TextVerticalAlignment) -> &'static str {
+    match v {
+        crate::TextVerticalAlignment::Top => "top",
+        crate::TextVerticalAlignment::Center => "middle",
+        crate::TextVerticalAlignment::Bottom => "bottom",
     }
 }
 
@@ -500,7 +535,10 @@ fn write_span(out: &mut String, style: TextStyle, content: impl FnOnce(&mut Stri
         || style.letter_spacing.is_some()
         || style.font_weight.is_some()
         || style.font_features.is_some()
-        || style.font_variations.is_some();
+        || style.font_variations.is_some()
+        || style.font_scale.is_some()
+        || style.overline
+        || style.transform != crate::TextTransform::None;
     if has_css {
         out.push_str("<span style=\"");
         if let Some(color) = style.color {
@@ -540,6 +578,22 @@ fn write_span(out: &mut String, style: TextStyle, content: impl FnOnce(&mut Stri
                 escape(out, &text);
             }
         };
+        if style.overline {
+            let mut lines = String::from("overline");
+            if style.underline {
+                lines.push_str(" underline");
+            }
+            if style.strikethrough {
+                lines.push_str(" line-through");
+            }
+            write_css("text-decoration", lines);
+        }
+        if style.transform != crate::TextTransform::None {
+            write_css("text-transform", style.transform.css().into());
+        }
+        if let Some(v) = style.font_scale {
+            write_css("font-size", format!("{}%", f64::from(v.units()) / 10.));
+        }
         if let Some(v) = style.font_weight {
             write_css("font-weight", v.value().to_string());
         }

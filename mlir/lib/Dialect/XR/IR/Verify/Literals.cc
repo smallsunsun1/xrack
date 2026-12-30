@@ -115,7 +115,8 @@ LogicalResult StringFunctionOp::verify() {
                        .Cases({"contains", "starts-with", "ends-with", "to-int", "to-float"}, 2)
                        .Cases({"trim", "is-empty", "character-count", "lowercase",
                                "uppercase", "is-int", "is-float", "from-html",
-                               "from-markdown", "plain-text", "text-with-alternatives", "to-html"}, 1)
+                               "from-markdown", "plain-text", "text-with-alternatives",
+                               "to-html", "to-markdown"}, 1)
                        .Default(0);
   if (!arity || getInputs().size() != arity)
     return emitOpError("unknown string function or wrong argument count");
@@ -123,7 +124,8 @@ LogicalResult StringFunctionOp::verify() {
   auto string = StringType::get(context);
   Type result = llvm::StringSwitch<Type>(operation)
                     .Cases({"trim", "replace-all", "lowercase", "uppercase",
-                            "plain-text", "text-with-alternatives", "to-html"}, string)
+                            "plain-text", "text-with-alternatives", "to-html",
+                            "to-markdown"}, string)
                     .Cases({"from-html", "from-markdown"}, StyledTextType::get(context))
                     .Cases({"character-count", "to-int"}, IntType::get(context))
                     .Case("to-float", FloatType::get(context))
@@ -133,7 +135,7 @@ LogicalResult StringFunctionOp::verify() {
   for (auto [index, input] : llvm::enumerate(getInputs())) {
     bool fallback = index == 1 && (operation == "to-int" || operation == "to-float");
     Type operand = operation == "plain-text" || operation == "text-with-alternatives" ||
-                           operation == "to-html"
+                           operation == "to-html" || operation == "to-markdown"
                        ? Type(StyledTextType::get(context))
                        : Type(string);
     if (input.getType() != (fallback ? result : operand))

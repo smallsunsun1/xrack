@@ -1,4 +1,4 @@
-//! Bounded, local CSS for document imports. Only simple selectors participate.
+//! Bounded, local CSS for document imports. Match local selectors against the open HTML ancestors.
 //! There is no external lookup, URL evaluation or script execution.
 use super::DocumentError;
 use super::DocumentError::Markup;
@@ -90,7 +90,9 @@ pub(super) fn line_height(value: &str) -> Result<ParagraphLineHeight> {
 pub(super) fn inline_property(name: &str) -> bool {
     matches!(
         name,
-        "font-weight"
+        "font"
+            | "text-transform"
+            | "font-weight"
             | "font-style"
             | "font-family"
             | "font-size"
@@ -111,48 +113,137 @@ pub(super) struct StyleSheet {
 }
 
 struct Rule {
-    element: String,
-    class: Option<String>,
-    id: Option<String>,
+    terms: Vec<Selector>,
+    specificity: (usize, usize, usize),
     declarations: std::sync::Arc<str>,
 }
 
-impl Rule {
-    fn parse(selector: &str, declarations: std::sync::Arc<str>) -> Result<Self> {
-        fn valid(name: &str) -> bool {
-            !name.is_empty()
-                && name
+#[derive(Default)]
+struct Selector {
+    tag: String,
+    classes: Vec<String>,
+    id: Option<String>,
+    direct: bool,
+}
+
+impl Selector {
+    fn parse(input: &str, direct: bool) -> Result<Self> {
+        let mut term = Self {
+            direct,
+            ..Default::default()
+        };
+        let mut tail = input;
+        while !tail.is_empty() {
+            let prefix = tail.as_bytes()[0];
+            if matches!(prefix, b'.' | b'#') {
+                tail = &tail[1..];
+            }
+            let end = tail.find(['.', '#']).unwrap_or(tail.len());
+            let name = &tail[..end];
+            if name.is_empty()
+                || !name
                     .chars()
                     .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+            {
+                if prefix == b'*' && name == "*" {
+                    tail = &tail[end..];
+                    continue;
+                }
+                return Err(Markup("unsupported stylesheet selector"));
+            }
+            match prefix {
+                b'.' => term.classes.push(name.into()),
+                b'#' if term.id.is_some() => return Err(Markup("duplicate selector id")),
+                b'#' => term.id = Some(name.into()),
+                _ => term.tag = name.to_ascii_lowercase(),
+            }
+            tail = &tail[end..];
         }
-        let (head, id) = selector
-            .split_once('#')
-            .map_or((selector, None), |(h, id)| (h, Some(id)));
-        let (element, class) = head
-            .split_once('.')
-            .map_or((head, None), |(e, c)| (e, Some(c)));
-        if selector.is_empty()
-            || selector.len() > 160
-            || (!element.is_empty() && !valid(element))
-            || id.is_some_and(|s| !valid(s))
-            || class.is_some_and(|s| !valid(s))
-        {
-            return Err(Markup("unsupported stylesheet selector"));
+        Ok(term)
+    }
+    fn matches(&self, (name, class, id): (&str, &str, &str)) -> bool {
+        (self.tag.is_empty() || self.tag == name)
+            && self.id.as_ref().is_none_or(|v| v == id)
+            && self
+                .classes
+                .iter()
+                .all(|v| class.split_ascii_whitespace().any(|s| s == v))
+    }
+}
+
+impl Rule {
+    fn parse(input: &str, declarations: std::sync::Arc<str>) -> Result<Self> {
+        if input.len() > 160 {
+            return Err(Markup("selector too long"));
+        }
+        let mut terms = Vec::new();
+        let mut direct = false;
+        let mut specificity = (0, 0, 0);
+        for part in input.replace('>', " > ").split_ascii_whitespace() {
+            if part == ">" {
+                if direct || terms.is_empty() {
+                    return Err(Markup("invalid child selector"));
+                }
+                direct = true;
+                continue;
+            }
+            if terms.len() >= 8 {
+                return Err(Markup("selector depth exceeded"));
+            }
+            let term = Selector::parse(part, direct)?;
+            specificity.0 += usize::from(term.id.is_some());
+            specificity.1 += term.classes.len();
+            specificity.2 += usize::from(!term.tag.is_empty());
+            terms.push(term);
+            direct = false;
+        }
+        if direct || terms.is_empty() {
+            return Err(Markup("incomplete selector"));
         }
         Ok(Self {
-            element: element.to_ascii_lowercase(),
-            class: class.map(Into::into),
-            id: id.map(Into::into),
+            terms,
+            specificity,
             declarations,
         })
     }
-    fn matches(&self, tag: &str, classes: &str, id: &str) -> bool {
-        (self.element.is_empty() || self.element == tag)
-            && self.id.as_ref().is_none_or(|v| v == id)
-            && self
-                .class
-                .as_ref()
-                .is_none_or(|v| classes.split_ascii_whitespace().any(|s| s == v))
+
+    fn matches<'a>(
+        &self,
+        node: (&str, &str, &str),
+        parents: impl Iterator<Item = (&'a str, &'a str, &'a str)>,
+    ) -> bool {
+        let last = self.terms.len() - 1;
+        if !self.terms[last].matches(node) {
+            return false;
+        }
+        if last == 0 {
+            return true;
+        }
+        // Keep all candidates when a descendant selector can start at
+        // several ancestors. No recursion or backtracking over the tree.
+        let mut matched = 1u16 << last;
+        for parent in parents {
+            let mut next = 0;
+            for i in 1..=last {
+                if matched & (1 << i) == 0 {
+                    continue;
+                }
+                if !self.terms[i].direct {
+                    next |= 1 << i;
+                }
+                if self.terms[i - 1].matches(parent) {
+                    next |= 1 << (i - 1);
+                }
+            }
+            if next & 1 != 0 {
+                return true;
+            }
+            if next == 0 {
+                return false;
+            }
+            matched = next;
+        }
+        false
     }
 }
 
@@ -203,17 +294,17 @@ impl StyleSheet {
             input = tail;
         }
         // Stable ordering preserves the last declaration at equal specificity.
-        self.rules
-            .sort_by_key(|r| (r.id.is_some(), r.class.is_some(), !r.element.is_empty()));
+        self.rules.sort_by_key(|r| r.specificity);
         Ok(())
     }
 
-    pub(super) fn resolve<'a>(
+    pub(super) fn resolve<'a, 'p>(
         &mut self,
         name: &str,
         class: &str,
         id: &str,
         inline: &'a str,
+        parents: impl Iterator<Item = (&'p str, &'p str, &'p str)> + Clone,
     ) -> Result<Cow<'a, str>> {
         check_local(inline)?;
         if self.rules.is_empty() {
@@ -224,7 +315,7 @@ impl StyleSheet {
         }
         let mut css = String::new();
         for rule in &self.rules {
-            if !rule.matches(name, class, id) {
+            if !rule.matches((name, class, id), parents.clone()) {
                 continue;
             }
             self.expanded = self.expanded.saturating_add(1 + rule.declarations.len());
@@ -303,4 +394,18 @@ pub(super) fn border(
         return Err(Markup("invalid border"));
     }
     Ok(())
+}
+
+pub(super) fn pairs(input: &str) -> Result<Vec<(&str, &str)>> {
+    input
+        .split(';')
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|entry| {
+            entry
+                .split_once(':')
+                .map(|(k, v)| (k.trim(), v.trim()))
+                .ok_or(Markup("invalid style attribute"))
+        })
+        .collect()
 }

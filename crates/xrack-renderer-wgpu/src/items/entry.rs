@@ -1630,6 +1630,7 @@ pub(crate) fn draw_area(
                         clip: area,
                         origin: Point { x, y },
                         baseline: layout.line_baseline(index),
+                        height: layout.line_height_at(index),
                         tint: color(foreground),
                         link_tint: color(node.color("link-color").unwrap_or(theme.focus)),
                         enabled,

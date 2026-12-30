@@ -10,8 +10,9 @@ pub const INLINE_OBJECT: &str = "\u{fffc}";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct InlineImage(Arc<Picture>);
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Picture {
+    alignment: Option<crate::TextVerticalAlignment>,
     source: Image,
     alt: String,
     width: u32,
@@ -50,11 +51,28 @@ impl InlineImage {
             return Err(StyledTextError::InvalidImage);
         }
         Ok(Self(Arc::new(Picture {
+            alignment: None,
             source,
             alt,
             width: (width * 64.).round() as u32,
             height: (height * 64.).round() as u32,
         })))
+    }
+    /// By default the object rests on the text baseline.
+    pub fn with_alignment(mut self, alignment: Option<crate::TextVerticalAlignment>) -> Self {
+        Arc::make_mut(&mut self.0).alignment = alignment;
+        self
+    }
+    pub fn alignment(&self) -> Option<crate::TextVerticalAlignment> {
+        self.0.alignment
+    }
+    pub fn bottom(&self, baseline: f32, height: f32) -> f32 {
+        match self.alignment() {
+            Some(crate::TextVerticalAlignment::Top) => self.height(),
+            Some(crate::TextVerticalAlignment::Bottom) => height,
+            Some(crate::TextVerticalAlignment::Center) => (height + self.height()) * 0.5,
+            None => baseline,
+        }
     }
     pub fn source(&self) -> &Image {
         &self.0.source

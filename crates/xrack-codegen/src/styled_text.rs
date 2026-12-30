@@ -20,6 +20,13 @@ fn run_data(run: &StyledRun) -> TokenStream {
     let monospace = style.monospace;
     let strikethrough = style.strikethrough;
     let underline = style.underline;
+    let overline = style.overline;
+    let transform = style.transform;
+    let transform = format_ident!("{transform:?}");
+    let scale = optional(style.font_scale, |size| {
+        let units = size.units();
+        quote!(::xrack_runtime::LineScale::from_units(#units))
+    });
     let tint = |Color(rgba)| quote!(::xrack_runtime::Color(#rgba));
     let color = optional(style.color, tint);
     let background = optional(style.background, tint);
@@ -72,7 +79,7 @@ fn run_data(run: &StyledRun) -> TokenStream {
                 italic: #italic,
                 monospace: #monospace,
                 strikethrough: #strikethrough,
-                underline: #underline,
+                underline: #underline,overline:#overline,transform: ::xrack_runtime::TextTransform::#transform,font_scale:#scale,
                 color: #color,
                 background: #background,
                 font_family: #family,
@@ -98,6 +105,14 @@ fn list_data(ListItem { depth, kind }: ListItem) -> TokenStream {
     quote!(::xrack_runtime::ListItem { kind: #kind, depth: #depth })
 }
 
+fn width(w: xrack_runtime::TableWidth) -> TokenStream {
+    match w {
+        xrack_runtime::TableWidth::Auto => quote!(::xrack_runtime::TableWidth::Auto),
+        xrack_runtime::TableWidth::Pixels(n) => quote!(::xrack_runtime::TableWidth::Pixels(#n)),
+        xrack_runtime::TableWidth::Percent(n) => quote!(::xrack_runtime::TableWidth::Percent(#n)),
+    }
+}
+
 fn cell_data(cell: TableCell) -> TokenStream {
     let TableCell {
         depth,
@@ -118,11 +133,7 @@ fn cell_data(cell: TableCell) -> TokenStream {
         let u = s.units();
         quote!(::xrack_runtime::ParagraphSpace::from_units(#u))
     };
-    let width = |w| match w {
-        xrack_runtime::TableWidth::Auto => quote!(::xrack_runtime::TableWidth::Auto),
-        xrack_runtime::TableWidth::Pixels(n) => quote!(::xrack_runtime::TableWidth::Pixels(#n)),
-        xrack_runtime::TableWidth::Percent(n) => quote!(::xrack_runtime::TableWidth::Percent(#n)),
-    };
+
     let table_width = width(table.width);
     let spacing = space(table.spacing);
     let table_pad = optional(table.padding, space);
@@ -130,6 +141,8 @@ fn cell_data(cell: TableCell) -> TokenStream {
     let table_ink = optional(table.border_color, tint);
     let cell_width = width(format.width);
     let fill = optional(format.background, tint);
+    let vertical = format.vertical;
+    let vertical = format_ident!("{vertical:?}");
     let pad = optional(format.padding, |s| {
         let edges = s.into_iter().map(space);
         quote!([#(#edges),*])
@@ -140,7 +153,7 @@ fn cell_data(cell: TableCell) -> TokenStream {
         depth:#depth,row:#row,column:#column,rows:#rows,columns:#columns,header:#header,
         row_span:#row_span,column_span:#column_span,ordinal:#ordinal,anchors:#anchors,
         table: ::xrack_runtime::TableFormat{width:#table_width,spacing:#spacing,padding:#table_pad,border:#table_line,border_color:#table_ink},
-        format: ::xrack_runtime::TableCellFormat{background:#fill,width:#cell_width,padding:#pad,border:#border,border_color:#ink},
+        format: ::xrack_runtime::TableCellFormat{vertical: ::xrack_runtime::TextVerticalAlignment::#vertical,background:#fill,width:#cell_width,padding:#pad,border:#border,border_color:#ink},
     }}
 }
 
@@ -164,6 +177,9 @@ fn paragraph_data(p: &StyledParagraph) -> TokenStream {
     let indent = style.first_line_indent.units();
     let quote_depth = style.quote_depth;
     let rule = style.rule;
+    let rule_width = width(style.rule_width);
+    let list_style = style.list_style;
+    let list_style = format_ident!("{list_style:?}");
     let background = optional(
         style.background,
         |Color(rgba)| quote!(::xrack_runtime::Color(#rgba)),
@@ -191,7 +207,7 @@ fn paragraph_data(p: &StyledParagraph) -> TokenStream {
             start: #start, end: #end,
             style: ::xrack_runtime::ParagraphStyle {
                 alignment: #alignment, direction: #direction, heading: #heading,
-                list: #list, cell: #cell,
+                list: #list,list_style: ::xrack_runtime::ListStyle::#list_style, cell: #cell,rule_width:#rule_width,
                 space_before: ::xrack_runtime::ParagraphSpace::from_units(#before),
                 space_after: ::xrack_runtime::ParagraphSpace::from_units(#after),
                 margin_left: ::xrack_runtime::ParagraphSpace::from_units(#left),

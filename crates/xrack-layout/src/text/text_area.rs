@@ -1145,7 +1145,11 @@ fn logical_word_prefix(text: &str, width: f32, mut advance: impl FnMut(&str) -> 
     // kerning, ligatures and context-dependent scripts survive a line break.
     let mut boundaries = text
         .split_word_bound_indices()
-        .map(|(index, word)| index + word.len());
+        .map(|(index, word)| index + word.len())
+        .filter(|&end| {
+            end == text.len()
+                || !(text[..end].ends_with('\u{a0}') || text[end..].starts_with('\u{a0}'))
+        });
     let mut ends = vec![0];
     let mut probe = 8;
     loop {

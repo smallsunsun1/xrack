@@ -606,3 +606,88 @@ fn inner_table_empty_carriers_and_depth_limit_are_checked_before_images() {
         StyledText::from_html_with_inline_images(&invalid, |_| panic!("unexpected read")).is_err()
     );
 }
+
+#[test]
+fn font_shorthand_case_mapping_and_local_child_selectors_keep_source_offsets() {
+    let html = r##"<html><head><style>section span.note {color:steelblue} .box > span.note {font:italic bold 18px 'Segoe UI'} section .tag.note {text-transform:uppercase;text-decoration:underline overline} #end {font-size:125%}</style></head><body><section class="box"><span class="tag note">Straße</span> <span id="end">tail</span></section></body></html>"##;
+    let doc = StyledText::from_html(html).unwrap();
+    assert_eq!(doc.text(), "Straße tail");
+    let first = &doc.runs()[0].style;
+    assert!(first.bold && first.italic && first.underline && first.overline);
+    assert_eq!(first.color, Some(crate::Color(0x4682b4ff)));
+    assert_eq!(first.font_size.unwrap().pixels(), 18.);
+    assert_eq!(first.font_family.as_ref().unwrap().as_str(), "Segoe UI");
+    let (value, map) = first.transform.shape_text("Straße");
+    assert_eq!(value, "STRASSE");
+    assert_eq!(map, [0, 1, 2, 3, 4, 4, 6]);
+    assert_eq!(
+        doc.runs()
+            .last()
+            .unwrap()
+            .style
+            .font_scale
+            .unwrap()
+            .factor(),
+        1.25
+    );
+    assert_eq!(StyledText::from_html(&doc.to_html()).unwrap(), doc);
+    for bad in [
+        "p > > b",
+        "a[href]",
+        ".x:focus",
+        "#a#b",
+        "a b c d e f g h i",
+    ] {
+        let s = format!("<head><style>{bad} {{color:blue}}</style></head><p>T</p>");
+        assert!(StyledText::from_html(&s).is_err());
+    }
+}
+
+#[test]
+fn list_labels_flow_across_cell_paragraphs_and_restart_in_the_next_cell() {
+    let html = "<table><tr><td><ol start='25' type='A'><li>X</li><li>Y</li><li>Z</li></ol></td><td><ol type='i' start='4'><li>R</li><li>S</li></ol></td></tr></table>";
+    let doc = StyledText::from_html(html).unwrap();
+    for (name, label) in [
+        ("X", "Y."),
+        ("Y", "Z."),
+        ("Z", "AA."),
+        ("R", "iv."),
+        ("S", "v."),
+    ] {
+        assert_eq!(
+            doc.list_marker_at(doc.text().find(name).unwrap())
+                .unwrap()
+                .to_string(),
+            label
+        );
+    }
+    assert_eq!(StyledText::from_html(&doc.to_html()).unwrap(), doc);
+    let other = StyledText::from_html(
+        "<ul type='square'><li>Bold</li></ul><ul type='circle'><li>Thin</li></ul>",
+    )
+    .unwrap();
+    assert_eq!(other.list_marker_at(0).unwrap().to_string(), "▪");
+    assert_eq!(other.list_marker_at(5).unwrap().to_string(), "◦");
+    assert_eq!(StyledText::from_html(&other.to_html()).unwrap(), other);
+}
+
+#[test]
+fn qt_structural_wrappers_preserve_mixed_fragments_and_reject_text_injection() {
+    let head = "<html><head><meta name=\"qrichtext\" content=\"1\" /></head><body>";
+    let html = format!(
+        "{head}<p><!--StartFragment--><b>Now</b></p><table><tr><td>First</td></tr></table><p>After<!--EndFragment--></p></body></html>"
+    );
+    let plain = "Now\nFirst\n\nAfter";
+    let doc = StyledText::from_clipboard_html(plain, &html).unwrap();
+    assert_eq!(doc.text(), plain);
+    assert!(doc.runs()[0].style.bold);
+    assert_eq!(doc.tables().count(), 1);
+    assert!(StyledText::from_clipboard_html(plain, &html.replace("Now", "Other")).is_none());
+    let marked = format!(
+        "{head}<ol><li><!--StartFragment-->Top<ul><li>Inner<!--EndFragment--></li></ul></li></ol></body></html>"
+    );
+    let nested = StyledText::from_clipboard_html("Top\nInner", &marked).unwrap();
+    assert_eq!(nested.paragraph_style_at(4).list.unwrap().depth, 2);
+    let pre = StyledText::from_clipboard_html("A\tB", "<pre>A\tB</pre>").unwrap();
+    assert!(pre.runs()[0].style.monospace);
+}

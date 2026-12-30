@@ -30,6 +30,12 @@ fn text_preview_keeps_both_sources_and_never_saves_the_preedit() {
                  expected: &str| {
         assert_eq!(aot.component().get_source(), source);
         assert_eq!(aot.component().get_plain(), expected);
+        let exported = aot.component().get_markdown_output();
+        assert_eq!(
+            live.component().get("markdown-output").unwrap(),
+            Value::String(exported.clone())
+        );
+        assert_eq!(StyledText::markdown_or_plain(&exported).text(), expected);
         assert_eq!(
             live.component().get("source").unwrap(),
             Value::String(source.to_owned())
@@ -171,7 +177,23 @@ fn images_and_description_actions_match_in_both_backends() {
 fn draft_paste_preserves_nested_content_in_both_backends() {
     let _guard = word_meter::register().unwrap();
     let live = editor_program().create("Editor").unwrap();
-    let mut a = UiDriver::headless(Editor::new(), Size::new(920., 600.));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let mut editor = Editor::new();
+    let captured = events.clone();
+    editor.on_edit(move |value, _, _| captured.borrow_mut().push(value));
+    let captured = events.clone();
+    live.on(
+        "edit",
+        Rc::new(move |args| {
+            let [Value::StyledText(value), Value::Int(_), Value::Int(_)] = args else {
+                panic!("wrong rich edit type")
+            };
+            captured.borrow_mut().push(value.clone());
+            Ok(None)
+        }),
+    )
+    .unwrap();
+    let mut a = UiDriver::headless(editor, Size::new(920., 600.));
     let mut b = UiDriver::headless(live, Size::new(920., 600.));
     a.update(|ui| ui.invoke_select_range(0, 0));
     b.update(|ui| {
@@ -184,6 +206,7 @@ fn draft_paste_preserves_nested_content_in_both_backends() {
     assert!(a.paste_html(plain, html) && b.paste_html(plain, html));
     let value = a.component().get_formatted();
     assert_eq!(value.tables().count(), 2);
+    assert_eq!(*events.borrow(), vec![value.clone(); 2]);
     assert_eq!(value, StyledText::from_html(html).unwrap());
     assert_eq!(
         b.component().get("formatted").unwrap(),

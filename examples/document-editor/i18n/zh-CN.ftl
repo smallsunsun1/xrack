@@ -49,6 +49,7 @@ status = { $state ->
     [editing] 正在编辑
     [opened] 已打开
     [saved] 已保存
+    [exported] 已导出副本
     [undo] 已撤销
     [redo] 已重做
     [not-found] 未找到匹配项

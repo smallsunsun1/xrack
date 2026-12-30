@@ -73,6 +73,7 @@ pub struct TableFormat {
 /// Cell padding is in top, right, bottom, left order.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct TableCellFormat {
+    pub vertical: crate::TextVerticalAlignment,
     pub background: Option<Color>,
     pub width: TableWidth,
     pub padding: Option<[ParagraphSpace; 4]>,
