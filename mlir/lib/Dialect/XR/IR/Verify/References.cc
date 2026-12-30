@@ -778,6 +778,66 @@ static LogicalResult verifyCheckGroupCycles(ComponentOp component,
   return success();
 }
 
+static bool isRichTextEditCommand(llvm::StringRef method) {
+  return llvm::StringSwitch<bool>(method)
+      .Cases({"toggle-bold", "toggle-italic", "toggle-underline",
+              "toggle-strikethrough", "toggle-monospace", "toggle-superscript",
+              "toggle-subscript", "set-text-color", "reset-text-color",
+              "set-text-background", "reset-text-background", "clear-formatting",
+              "set-link", "remove-link", "duplicate-selection",
+              "insert-formatted-text"}, true)
+      .Cases({"set-font-size", "reset-font-size", "set-font-family",
+              "reset-font-family", "set-font-weight", "reset-font-weight",
+              "set-letter-spacing", "reset-letter-spacing", "set-word-spacing",
+              "reset-word-spacing", "set-font-features", "reset-font-features",
+              "set-font-variations", "reset-font-variations"}, true)
+      .Cases({"set-paragraph-alignment", "reset-paragraph-alignment",
+              "set-paragraph-direction", "reset-paragraph-direction",
+              "set-paragraph-margin-left", "set-paragraph-margin-right",
+              "set-first-line-indent", "set-paragraph-line-height",
+              "set-paragraph-line-height-factor", "reset-paragraph-line-height",
+              "set-paragraph-space-before", "set-paragraph-space-after",
+              "set-paragraph-background", "reset-paragraph-background",
+              "set-quote-depth", "insert-horizontal-rule", "set-heading-level",
+              "set-bulleted-list", "set-numbered-list", "set-task-list",
+              "toggle-task", "indent-list", "outdent-list", "clear-list"}, true)
+      .Cases({"insert-table-row", "remove-table-row", "insert-table-column",
+              "remove-table-column", "toggle-table-header", "remove-table",
+              "select-previous-cell", "select-next-cell", "merge-cell-right",
+              "merge-cell-down", "split-cell", "set-table-width",
+              "set-table-width-percent", "reset-table-width", "set-column-width",
+              "set-column-width-percent", "reset-column-width", "set-cell-padding",
+              "reset-cell-padding", "set-cell-spacing", "set-table-border-width",
+              "set-table-border-color", "reset-table-border-color"}, true)
+      .Default(false);
+}
+
+static LogicalResult verifyTextCommandTarget(TextCommandOp command,
+                                             ElementOp target) {
+  auto method = command.getMethod();
+  if (isRichTextEditCommand(method) && !hasWritableStyledContent(target))
+    return command.emitOpError(
+        "formatting requires a two-way styled-content binding");
+
+  if (method == "edit-cell" || method == "cancel-edit") {
+    if (!target || !isTableView(target.getItemKind()) ||
+        !isStaticViewport(target))
+      return command.emitOpError("requires a statically addressed table view");
+    return success();
+  }
+
+  bool selectable = target && target.getItemKind() == ItemKind::StyledText &&
+                    llvm::StringSwitch<bool>(method)
+                        .Cases({"select-all", "select-word", "clear-selection",
+                                "set-selection-offsets", "copy"}, true)
+                        .Default(false);
+  if (!target || !isStaticViewport(target) ||
+      !(isTextEditor(target.getItemKind()) || selectable))
+    return command.emitOpError(
+        "requires a statically addressed editor supporting the requested command");
+  return success();
+}
+
 LogicalResult verification::verifyReferences(ComponentOp component,
                                               const Components &components,
                                               const ComboValueTypes &comboValues) {
@@ -1433,80 +1493,7 @@ LogicalResult verification::verifyReferences(ComponentOp component,
           result = op->emitOpError("requires a descendant in the same repetition");
       }
     } else if (auto command = dyn_cast<TextCommandOp>(op)) {
-      auto target = elementOwner(command.getOwner());
-      auto method = command.getMethod();
-      bool tableEdit = method == "edit-cell" || method == "cancel-edit";
-      bool richEdit = llvm::StringSwitch<bool>(method)
-          .Cases({"toggle-bold", "toggle-italic", "toggle-underline",
-                  "toggle-strikethrough", "toggle-monospace", "set-text-color",
-                  "reset-text-color", "set-text-background",
-                  "reset-text-background", "clear-formatting",
-                  "set-font-size", "reset-font-size", "set-font-family",
-                  "reset-font-family", "toggle-superscript", "toggle-subscript",
-                  "set-paragraph-alignment", "reset-paragraph-alignment",
-                  "set-paragraph-direction", "reset-paragraph-direction",
-                  "set-paragraph-margin-left",
-                  "set-paragraph-margin-right",
-                  "set-first-line-indent",
-                  "set-paragraph-line-height",
-                  "set-paragraph-line-height-factor",
-                  "reset-paragraph-line-height",
-                  "set-quote-depth",
-                  "set-paragraph-background",
-                  "reset-paragraph-background",
-                  "insert-horizontal-rule",
-                  "merge-cell-right",
-                  "merge-cell-down",
-                  "split-cell",
-                  "set-table-width",
-                  "set-table-width-percent",
-                  "reset-table-width",
-                  "set-column-width",
-                  "set-column-width-percent",
-                  "reset-column-width",
-                  "set-cell-padding",
-                  "reset-cell-padding",
-                  "set-cell-spacing",
-                  "set-table-border-width",
-                  "set-table-border-color",
-                  "reset-table-border-color",
-                  "set-font-weight",
-                  "reset-font-weight",
-                  "set-letter-spacing",
-                  "reset-letter-spacing",
-                  "set-word-spacing",
-                  "reset-word-spacing",
-                  "set-font-features",
-                  "reset-font-features",
-                  "set-font-variations",
-                  "reset-font-variations",
-                  "set-paragraph-space-before", "set-paragraph-space-after",
-                  "set-heading-level",
-                  "set-bulleted-list", "set-numbered-list", "set-task-list",
-                  "toggle-task", "indent-list", "outdent-list", "clear-list",
-                  "insert-table-row", "remove-table-row", "insert-table-column",
-                  "remove-table-column", "toggle-table-header", "remove-table",
-                  "select-previous-cell", "select-next-cell",
-                  "set-link", "remove-link", "duplicate-selection",
-                  "insert-formatted-text"}, true)
-          .Default(false);
-      if (richEdit && !hasWritableStyledContent(target)) {
-        result = op->emitOpError(
-            "formatting requires a two-way styled-content binding");
-      } else if (tableEdit) {
-        if (!target || !isTableView(target.getItemKind()) ||
-            !isStaticViewport(target))
-          result = op->emitOpError("requires a statically addressed table view");
-      } else if (!target || !isStaticViewport(target) ||
-                 !(isTextEditor(target.getItemKind()) ||
-                   (target.getItemKind() == ItemKind::StyledText &&
-                    llvm::StringSwitch<bool>(method)
-                        .Cases({"select-all", "select-word", "clear-selection",
-                                "set-selection-offsets", "copy"},
-                               true)
-                        .Default(false)))) {
-        result = op->emitOpError("requires a statically addressed editor supporting the requested command");
-      }
+      result = verifyTextCommandTarget(command, elementOwner(command.getOwner()));
     } else if (auto click = dyn_cast<ButtonClickOp>(op)) {
       auto target = elementOwner(click.getOwner());
       if (!target || !isPushButton(target.getItemKind()) ||
