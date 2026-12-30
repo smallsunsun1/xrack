@@ -1586,10 +1586,18 @@ where
                 && !(self.device_pixel_coverage && path_cache.is_upright_rect())
             {
                 let area = (bounds.maxx - bounds.minx) * (bounds.maxy - bounds.miny);
-                let resolve_winding = self.device_pixel_coverage
-                    && (path_cache.contours.len() > 1 || !path_cache.mean_width(fill_rule).convex);
+                // A compound shape has one fill. Accumulating the opacity
+                // of its fringes independently produces different colors
+                // when the same geometry is painted into a coverage mask.
+                let compound = path_transform.is_none() && path_cache.contours.len() > 1;
+                let resolve_winding = compound
+                    || self.device_pixel_coverage
+                        && (path_cache.contours.len() > 1
+                            || !path_cache.mean_width(fill_rule).convex);
                 let drawn = if area <= THIN_FILL_SPAN {
-                    (self.device_pixel_coverage || clip::is_thin(path_cache.mean_width(fill_rule)))
+                    (self.device_pixel_coverage
+                        || compound
+                        || clip::is_thin(path_cache.mean_width(fill_rule)))
                         && self.fill_through_mask(
                             path,
                             &mut path_cache,
@@ -2010,7 +2018,16 @@ where
             return;
         }
 
-        if self.device_pixel_coverage
+        // Compound strokes share fringe pixels. Resolve their union for
+        // small paths so a translucent edge is blended only once, whether
+        // painted directly or into a reusable mask.
+        let bounds = path_cache.bounds;
+        let compound = path_transform.is_none()
+            && stroke.stencil_strokes
+            && path_cache.contours.len() > 1
+            && (bounds.maxx - bounds.minx) * (bounds.maxy - bounds.miny) <= THIN_FILL_SPAN
+            && self.fill_masks.enabled();
+        if (self.device_pixel_coverage || compound)
             && anti_alias
             && self.state().composite_operation.takes_coverage()
         {
@@ -2022,7 +2039,7 @@ where
                 maxx: centerline.maxx + reach,
                 maxy: centerline.maxy + reach,
             });
-            let hairline = line_width < fringe_width;
+            let mask_stroke = line_width < fringe_width || compound;
             let outline = path_cache
                 .flat_stroke_outline(
                     line_width,
@@ -2030,9 +2047,9 @@ where
                     stroke.stencil_strokes,
                     clips.is_some(),
                 )
-                .map(|(outline, mask)| (outline, mask, false))
+                .map(|(outline, mask)| (outline, mask || compound, false))
                 .or_else(|| {
-                    if clips.is_none() && !(hairline && self.fill_masks.enabled()) {
+                    if clips.is_none() && !(mask_stroke && self.fill_masks.enabled()) {
                         return None;
                     }
                     let outline = path_cache.stroke_triangles(
@@ -2040,7 +2057,7 @@ where
                         stroke,
                         self.tess_tol * clip::MASK_TESSELLATION,
                     )?;
-                    Some((outline, hairline, true))
+                    Some((outline, mask_stroke, true))
                 });
             if let Some((outline, needs_mask, union)) = outline
                 && (clips.is_some() || self.fill_masks.enabled())
@@ -2580,7 +2597,8 @@ where
 
     /// Draw image quads sharing one texture. A swapped quad samples its horizontal
     /// texture coordinate along Y and its vertical coordinate along X. Missing
-    /// entries in `swapped` use the ordinary texture axes.
+    /// entries in `swapped` use the ordinary texture axes. A texture with
+    /// [`ImageFlags::PREMULTIPLIED`] already contains associated RGB.
     pub fn draw_image_quads(&mut self, image: ImageId, quads: &[text::Quad], swapped: &[bool]) {
         let transform = self.state().transform;
         let mut paint = Paint::color(Color::white()).flavor;
@@ -2598,7 +2616,7 @@ where
             && !swapped.iter().any(|v| *v)
             && self
                 .image_info(image)
-                .is_ok_and(|info| info.flags() == ImageFlags::NEAREST);
+                .is_ok_and(|info| info.is_nearest_atlas());
         if self.renderer.accepts_quads() || compact {
             return self.record_quads(
                 QuadBatch {

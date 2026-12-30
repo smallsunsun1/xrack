@@ -5060,7 +5060,7 @@ impl CommandToPipelineAndBindGroupMapper {
             .is_some_and(|b| b.color_base.is_some())
         {
             DrawProgram::FrozenFills
-        } else if params.glyph_instances && params.glyph_texture_type == 2 {
+        } else if params.glyph_instances && params.uses_color_quads() {
             DrawProgram::ColorInstances
         } else if params.glyph_instances {
             DrawProgram::GlyphInstances
@@ -5072,12 +5072,12 @@ impl CommandToPipelineAndBindGroupMapper {
             } else {
                 DrawProgram::AtlasInstances
             }
-        } else if params.glyph_texture_type == 2
+        } else if params.uses_color_quads()
             && matches!(params.shader_type, ShaderType::FillColor)
             // Filtering and premultiplication order matter for overlapping
             // translucent images. Only specialize unfiltered atlas reads.
             && glyph_texture.image_id().and_then(|id| images.get(id))
-                .is_some_and(|image| image.info.flags() == crate::ImageFlags::NEAREST)
+                .is_some_and(|image| image.info.is_nearest_atlas())
         {
             DrawProgram::ColorQuads
         } else if matches!(params.shader_type, ShaderType::FillImage) && params.paint_mat[11] > 0.0
@@ -5548,7 +5548,7 @@ impl WGPURenderer {
                     if params.glyph_instances
                         && let Some((_, count)) = command.triangles_verts
                     {
-                        if params.glyph_texture_type == 2 {
+                        if params.uses_color_quads() {
                             self.uploads.compact_color_quads += (count / 2) as u64;
                         } else {
                             self.uploads.compact_glyphs += (count / 2) as u64;

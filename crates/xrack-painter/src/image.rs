@@ -190,6 +190,12 @@ impl ImageInfo {
         self.flags
     }
 
+    /// Color quads can specialize nearest-neighbor reads with either
+    /// alpha convention. Other flags need the regular sampling path.
+    pub(crate) fn is_nearest_atlas(&self) -> bool {
+        self.flags.difference(ImageFlags::PREMULTIPLIED) == ImageFlags::NEAREST
+    }
+
     /// Returns the image width in pixels.
     pub fn width(&self) -> usize {
         self.size.width

@@ -12,7 +12,7 @@ struct Params {
     stroke_thr: f32,
     tex_type: f32,
     shader_type: f32,
-    glyph_texture_type: f32, // 0 -> no glyph rendering, 1 -> alpha mask, 2 -> color texture
+    glyph_texture_type: f32, // 0: none, 1: alpha, 2: straight RGBA, 3: premultiplied RGBA
     image_blur_filter_sigma: f32,
     image_blur_filter_direction: vec2<f32>,
     image_blur_filter_coeff: vec3<f32>,
@@ -329,13 +329,16 @@ fn fs_display_image(vertex: VertexOutput) -> @location(0) vec4<f32> {
         * (stroke * scissorMask(vertex.fpos, params));
 }
 
-// Nearest-filtered color quads use straight RGBA atlas texels.
-// The generic color-texture path replaces the paint color before blending.
+// Captured surfaces keep all four premultiplied channels. Color glyphs and
+// ordinary images use straight RGBA texels.
+fn atlasColor(color: vec4f) -> vec4f {
+    return select(vec4f(color.rgb * color.a, color.a), color, params.glyph_texture_type == 3.);
+}
 @fragment
 fn fs_color_quads(vertex: VertexOutput) -> @location(0) vec4f {
     if strokeMask(vertex, params) < params.stroke_thr { discard; }
     let color = textureSample(glyph_texture, glyph_sampler, vertex.ftcoord);
-    return vec4f(color.rgb * color.a, color.a) * scissorMask(vertex.fpos, params);
+    return atlasColor(color) * scissorMask(vertex.fpos, params);
 }
 
 // Plain alpha runs never require the gradient or filter switch.
@@ -470,7 +473,7 @@ fn shade(vertex: VertexOutput, clip: f32) -> vec4<f32> {
             mask = vec4<f32>(mask.x);
         } else {
             result = vec4<f32>(1, 1, 1, 1);
-            mask = vec4<f32>(mask.xyz * mask.w, mask.w);
+            mask = atlasColor(mask);
         }
 
         mask *= scissor;

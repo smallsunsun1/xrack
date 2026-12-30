@@ -10804,6 +10804,51 @@ fn retained_vector_paths_follow_paint_and_geometry_changes()
 }
 
 #[test]
+fn coincident_vector_contours_keep_one_translucent_fringe() -> Result<(), Box<dyn std::error::Error>>
+{
+    use xrack_runtime::{Color, Length, Node};
+    let mut renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let input = Interaction::default();
+    let mut scene = Node::new("Window", None);
+    scene.set_property("background", Color(0x000000ff).into());
+    let mut path = Node::new("Path", None);
+    path.set_property("width", Length(32.).into());
+    path.set_property("height", Length(32.).into());
+    path.set_property("viewbox-width", 32_f64.into());
+    path.set_property("viewbox-height", 32_f64.into());
+    scene.children.push(path);
+    let draw = |r: &mut Renderer, scene: &mut Node, stroke: bool, copies: usize, even_odd: bool| {
+        let node = &mut scene.children[0];
+        node.set_property(
+            "commands",
+            "M5.5 5.5 H26.5 V26.5 H5.5 Z ".repeat(copies).into(),
+        );
+        node.set_property("fill-even-odd", even_odd.into());
+        node.set_property("fill", Color(if stroke { 0 } else { 0xff000080 }).into());
+        node.set_property("stroke", Color(if stroke { 0xff000080 } else { 0 }).into());
+        node.set_property("stroke-width", Length(if stroke { 2. } else { 0. }).into());
+        r.snapshot(scene, 32, 32, 1., &input).unwrap()
+    };
+    for stroke in [false, true] {
+        let two = draw(&mut renderer, &mut scene, stroke, 2, false);
+        let seven = draw(&mut renderer, &mut scene, stroke, 7, false);
+        let repeated = draw(&mut renderer, &mut scene, stroke, 7, false);
+        assert_same_pixels(&two, &seven);
+        assert_same_pixels(&seven, &repeated);
+        let edge = if stroke { 4 } else { 5 };
+        let red = two.pixel(edge, 14).unwrap()[0];
+        assert!((63..=65).contains(&red), "stroke={stroke}, edge red={red}");
+        assert_eq!(two.pixel(if stroke { 5 } else { 6 }, 14).unwrap()[0], 128);
+    }
+    let hole = draw(&mut renderer, &mut scene, false, 2, true);
+    assert_eq!(hole.pixel(16, 16), Some([0, 0, 0, 255]));
+    Ok(())
+}
+
+#[test]
 fn vector_masks_match_translucent_paint_and_clipping() -> Result<(), Box<dyn std::error::Error>> {
     use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Brush, Color, GradientStop, Length, Node};
@@ -12811,6 +12856,75 @@ fn window_batches_opaque_rectangles_and_pngs_in_paint_order() {
             );
         }
     }
+}
+
+#[test]
+fn color_quads_apply_source_alpha_once_for_straight_and_premultiplied_textures()
+-> Result<(), Box<dyn std::error::Error>> {
+    use xrack_renderer_wgpu::painter::{
+        Canvas, Color, ImageFlags, Quad, imgref::Img, renderer::WGPURenderer, rgb::RGBA8,
+    };
+    let renderer = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut canvas = Canvas::new(WGPURenderer::new(
+        renderer.device.clone(),
+        renderer.queue.clone(),
+    ))?;
+    let target = renderer.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Alpha convention for atlas quads"),
+        size: wgpu::Extent3d {
+            width: 64,
+            height: 8,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    canvas.set_size(64, 8, 1.);
+    canvas.clear_rect(0, 0, 64, 8, Color::rgba(0, 0, 0, 0));
+    // Test the generic shader, the nearest-filtered variant and the
+    // compact instance stream without depending on a particular adapter.
+    for (row, sampler) in [ImageFlags::empty(), ImageFlags::NEAREST]
+        .into_iter()
+        .enumerate()
+    {
+        for (column, flags, level) in [
+            (0, sampler, 255),
+            (2, sampler | ImageFlags::PREMULTIPLIED, 128),
+        ] {
+            let pixels = [RGBA8::new(level, 0, level, 128)];
+            let image = canvas.create_image(Img::new(&pixels[..], 1, 1), flags)?;
+            for (offset, count) in [1, 64].into_iter().enumerate() {
+                let y = (row * 4 + column + offset) as f32;
+                let dx = 64. / count as f32;
+                let quads = (0..count)
+                    .map(|x| Quad {
+                        x0: x as f32 * dx,
+                        y0: y,
+                        x1: (x + 1) as f32 * dx,
+                        y1: y + 1.,
+                        s0: 0.5,
+                        t0: 0.5,
+                        s1: 0.5,
+                        t1: 0.5,
+                    })
+                    .collect::<Vec<_>>();
+                canvas.draw_image_quads(image, &quads, &[]);
+            }
+        }
+    }
+    renderer.queue.submit(canvas.flush_to_output(&target));
+    let pixels = gpu_readback::read_texture(&renderer, &target)?;
+    for (i, texel) in pixels.chunks_exact(4).enumerate() {
+        assert_eq!(texel, [128, 0, 128, 128], "at ({}, {})", i % 64, i / 64);
+    }
+    Ok(())
 }
 
 #[test]

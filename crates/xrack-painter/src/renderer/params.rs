@@ -26,7 +26,7 @@ pub struct Params {
     pub(crate) stroke_thr: f32,
     pub(crate) tex_type: f32,
     pub(crate) shader_type: ShaderType,
-    pub(crate) glyph_texture_type: u8, // 0 -> no glyph rendering, 1 -> alpha mask, 2 -> color texture
+    pub(crate) glyph_texture_type: u8, // 0: none, 1: alpha, 2: straight RGBA, 3: premultiplied RGBA
     pub(crate) image_blur_filter_direction: [f32; 2],
     pub(crate) image_blur_filter_sigma: f32,
     pub(crate) image_blur_filter_coeff: [f32; 3],
@@ -48,6 +48,10 @@ pub struct Params {
 pub(crate) const GRADIENT_FLAGS_INDEX: usize = 7;
 
 impl Params {
+    pub(crate) fn uses_color_quads(&self) -> bool {
+        matches!(self.glyph_texture_type, 2 | 3)
+    }
+
     pub(crate) fn set_gradient_dither_origin(&mut self, [x, y]: [f32; 2]) {
         if matches!(
             self.shader_type,
@@ -173,7 +177,16 @@ impl Params {
         params.glyph_texture_type = match glyph_texture {
             GlyphTexture::None => 0,
             GlyphTexture::AlphaMask(_) => 1,
-            GlyphTexture::ColorTexture(_) => 2,
+            GlyphTexture::ColorTexture(id) => {
+                if images
+                    .info(*id)
+                    .is_some_and(|info| info.flags().contains(ImageFlags::PREMULTIPLIED))
+                {
+                    3
+                } else {
+                    2
+                }
+            }
         };
 
         let inv_transform;
