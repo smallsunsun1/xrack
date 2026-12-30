@@ -359,7 +359,7 @@ export component FormattedEditorDemo inherits Window {
         field.reset-table-border-color();
     }
     out property <int> grid-lines <- field.line-count;
-    out property <styled-text> nested-grid: @markdown("<table><tr><td><p>North</p><p><u>Mid</u></p><table><tr><td valign=bottom>East</td></tr></table></td></tr></table>");
+    out property <styled-text> nested-grid: @markdown("<table style='border-collapse:collapse'><tr><td style='border-left:5px double green'><p>North</p><p><u>Mid</u></p><table><tr><td valign=bottom>East</td></tr></table></td></tr></table>");
     out property <styled-text> markdown-grid: @markdown("| Item | Count |\n|---|---:|\n| Water | 7 |");
     public function make-grid(r:int, c:int) { field.insert-formatted-text(Strings.table(r,c)); }
     public function next-cell() { field.select-next-cell(); }
