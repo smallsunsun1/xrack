@@ -81,7 +81,10 @@ impl<'a> EditRequest<'a> {
         } else if self.source == EditSource::Paste {
             document.with_plain_paste(range, &edit.inserted, editor.typing_style.clone())
         } else {
-            if !matches!(self.action, EditAction::Insert(_)) {
+            if !matches!(self.action, EditAction::Insert(_))
+                && !(self.source == EditSource::Ime
+                    && matches!(self.action, EditAction::ReplaceAll(_)))
+            {
                 editor.typing_style = None;
             }
             document.with_typed_text(range, &edit.inserted, editor.typing_style.clone())
@@ -580,6 +583,108 @@ mod tests {
         assert_eq!(ui.0, original);
         replay(&mut input, &mut ui, true);
         assert!(ui.0.paragraph_style_at(1).cell.unwrap().header);
+    }
+
+    #[test]
+    fn formatted_native_snapshot_preserves_neighboring_spans_links_images_and_undo() {
+        let original=StyledText::from_html_with_inline_images(
+            r##"<blockquote><p>Quote</p></blockquote><table><tr><td colspan="2" style="color:#ff0000">ab🚀cd</td></tr><tr><td><img src="one" alt="Leaf"></td><td><a href="#x">Next</a></td></tr></table>"##,
+            |_|Ok(xrack_runtime::ImageAsset::Loaded(xrack_runtime::LoadedImage::from_rgba8([1,1],vec![255;4]).unwrap()))).unwrap();
+        let mut ui = Note(original.clone());
+        let (mut input, _) = focus(&ui);
+        let a = original.text().find('b').unwrap();
+        let b = original.text().find('c').unwrap();
+        input.editor.as_mut().unwrap().set_selection(
+            original.text(),
+            b,
+            TextPosition {
+                offset: a,
+                trailing: false,
+            },
+        );
+        let scene = ui.render();
+        let next = original.text().replace("b🚀", "你好");
+        assert!(input.edit_text(
+            &mut ui,
+            &scene,
+            EditAction::ReplaceAll(&next),
+            EditSource::Ime,
+            Instant::now()
+        ));
+        let expected = original.with_typed_text(a..b, "你好", None).unwrap();
+        assert_eq!(ui.0, expected);
+        assert_eq!(
+            input.editor.as_ref().unwrap().caret(&next),
+            a + "你好".len()
+        );
+        assert_eq!(ui.0.inline_images().len(), 1);
+        assert_eq!(ui.0.links()[0].href, "#x");
+        replay(&mut input, &mut ui, false);
+        assert_eq!(ui.0, original);
+        assert_eq!(input.editor.as_ref().unwrap().selection(ui.0.text()), a..b);
+        replay(&mut input, &mut ui, true);
+        assert_eq!(ui.0, expected);
+        let scene = ui.render();
+        let line = next.replace("你好", "你好\n");
+        assert!(input.edit_text(
+            &mut ui,
+            &scene,
+            EditAction::ReplaceAll(&line),
+            EditSource::Ime,
+            Instant::now()
+        ));
+        assert!(ui.0.text().contains("你好\u{2028}cd"));
+        assert_eq!(ui.0.table_at(a).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn formatted_reconversion_prefers_selected_repetition_and_preserves_new_typing_style() {
+        let mut note = Note(StyledText::from_html("<b>x</b><i>x</i><u>x</u>").unwrap());
+        let (mut input, _) = focus(&note);
+        input.editor.as_mut().unwrap().set_selection(
+            "xxx",
+            1,
+            TextPosition {
+                offset: 2,
+                trailing: true,
+            },
+        );
+        let scene = note.render();
+        assert!(input.edit_text(
+            &mut note,
+            &scene,
+            EditAction::ReplaceAll("xx"),
+            EditSource::Ime,
+            Instant::now()
+        ));
+        assert!(note.0.runs()[0].style.bold && note.0.runs()[1].style.underline);
+        let e = input.editor.as_mut().unwrap();
+        e.place_caret(
+            "xx",
+            TextPosition {
+                offset: 1,
+                trailing: false,
+            },
+            false,
+        );
+        let typing = TextStyle {
+            italic: true,
+            word_spacing: xrack_runtime::TextDistance::from_pixels(5.),
+            ..Default::default()
+        };
+        e.typing_style = Some(typing.clone());
+        e.set_native_preedit("xx", "xnix", 1..3, 3..3);
+        assert_eq!(e.typing_style, Some(typing.clone()));
+        let scene = note.render();
+        assert!(input.edit_text(
+            &mut note,
+            &scene,
+            EditAction::ReplaceAll("x你x"),
+            EditSource::Ime,
+            Instant::now()
+        ));
+        assert_eq!(note.0.runs()[1].style, typing);
+        assert_eq!(note.0.runs()[2].start, 4);
     }
 
     #[test]

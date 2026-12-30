@@ -16,6 +16,12 @@ bazel run --config=fast-ui //examples/document-editor:document-editor -- \
   --locale zh-CN "$PWD/examples/document-editor/field-notes.xrdoc"
 ```
 
+Open [harbor.html](harbor.html) to inspect a quotation, a thematic break, numeric typography and a table with both row and column spans. Narrow the window to wrap the notes column. The time columns use the font’s tabular figures feature.
+
+```sh
+bazel run --config=fast-ui //examples/document-editor:document-editor -- "$PWD/examples/document-editor/harbor.html"
+```
+
 Pass `--locale en-US` or `--locale zh-CN` for a specific interface language. Add `--snapshot /absolute/path/draft.png` before the optional input path to render the initial view and exit.
 
 Pass `--inline-images` with a Markdown or HTML path to keep pictures in the text flow and preserve editable lists. The default file importer places pictures in standalone blocks. Both paths accept rectangular tables.
@@ -50,7 +56,8 @@ Select several words and toggle Bold, Italic or Underline. Use Ctrl+B, Ctrl+I or
 - Choose **Lists** to number or indent the selection, make a task list or toggle a task. Enter continues a list and Enter on an empty item ends it. **Paragraphs** brings back the paragraph toolbar.
 - Choose **Links** or press Ctrl+K (Command+K on macOS). Enter a fragment such as `#bridge`, an HTTP or HTTPS destination, or a mailto URL and choose **Apply**. **Remove link** preserves the words. Try Ctrl+D or Command+D to duplicate a formatted selection.
 - Click the sunrise illustration to insert it at the caret. A picture is one selectable object. Duplicating the selection retains its asset, while external copy uses its description.
-- Choose **Table** and **Insert 2 × 2**. Type in the first cell and use Tab or Shift+Tab to move between cells. Add a row or column, toggle header styling, then undo the changes. Wide single-line cells can scroll horizontally. Choose **Done** to return to paragraph tools.
+- Choose **Layout** to try quotation depth, first-line indentation, margins, paragraph shading, 1.5 line spacing, justification and a divider. Choose **Typography** for letter and word spacing, numeric weight, tabular figures, ligatures or a variable weight axis. The font must supply the requested OpenType feature or axis.
+- Choose **Table** and **Insert 2 × 2**. Type in the first cell. Enter adds a line inside the cell. Move between cells with Tab and Shift+Tab. Add a row or column, toggle header styling and try **Cells**. Merge right or down, split the result and undo twice. A merge joins the texts and retains their marks and links. The first cell keeps the contents on split. Use **Full width** to follow the editor viewport.
 
 Use **Insert excerpt** to replace the selection with a styled quotation. Undo once to recover the selection, original text, formatting and links. Copy and paste between two windows to try the [formatted clipboard](../../docs/desktop.md#formatted-paste). This in-memory scratchpad never opens or saves a file.
 
@@ -95,15 +102,16 @@ bazel run --config=fast-ui //examples/document-editor:document-editor -- \
   --inline-images --export-xrdoc "$PWD/illustrated.xrdoc" "$PWD/notes.md"
 ```
 
-- Headings retain levels 1–6. Paragraphs support horizontal alignment, explicit left-to-right or right-to-left direction, and top and bottom spacing. HTML supports `sub`, `sup`, emphasis, decorations, code and links. A `span` can specify six-digit RGB foreground and background colors, a local font family and an absolute size in px or pt. The HTML and Markdown importers share the same rectangular table model.
-- Each table cell contains one paragraph. The current subset accepts at most 64 columns and 4096 cells. Nested tables and merged cells are unsupported.
+- Heading levels 1–6, lists, quotes, thematic breaks, inline images and tables retain their structure. Adjacent paragraphs have a single separator. Paragraphs support explicit direction, alignment including justification, line height, margins, first-line indentation and background.
+- Supported inline styles include local font family, pixel or point size, numeric weight, foreground and background colors, decorations, baseline shifts, letter spacing, word spacing, OpenType features and variable font axes. Draft accepts a bounded stylesheet in the document head. Simple element, class and ID rules cascade by specificity, then source order, with inline declarations last.
+- HTML tables accept rowspan, colspan, fixed or percentage widths, spacing, padding, background and borders. The grid must tile a rectangle of at most 64 columns and 4096 slots. An anchor can contain multiple lines. Soft wrapping and in-cell breaks leave the row and column counts intact. Nested tables are unsupported.
 - The host loads PNG or JPEG files under the source directory. Use relative paths with forward slashes. Absolute paths, parent traversal, symbolic links, network addresses and data URLs are rejected. The file picker can explicitly select an image from elsewhere.
 - Scripts, event handlers, external stylesheets, unknown HTML elements and unsupported style declarations fail the import. A linked image requires the inline importer. The preview displays link destinations without launching them. Failed imports leave the active document intact.
 - Imported text is limited to 8 MiB and each imported picture to 16 MiB. A document supports 128 images, at most 4096 pixels per edge and 16,777,216 pixels in total. A description can use up to 4096 UTF-8 bytes. An encoded document can use up to 64 MiB.
 
 [Storage](src/storage.rs) validates the complete document and saves through a temporary file in the destination directory. The example JSON format uses UTF-8 byte offsets. Missing optional style fields inherit their defaults.
 
-Draft reads and writes one document format, version 3. Every document has an ordered `blocks` array. A paragraph holds text, run and link ranges, optional paragraph properties and inline image records. Table coordinates live on the cell paragraphs. Both standalone and inline images reference a shared array of base64-encoded PNG assets. The loader rejects other versions.
+Draft reads and writes one document format, version 4. Every document has an ordered `blocks` array. A paragraph holds text, run and link ranges, optional paragraph properties and inline image records. Table anchors store their top-left coordinates, span, ordinal, sizing and appearance. Each anchor owns its text. U+2028 separates explicit lines and U+2029 separates paragraphs in a cell. The loader checks that each grid slot has one owner. Both standalone and inline images reference a shared array of base64-encoded PNG assets. The loader rejects other versions.
 
 The document can be reopened without the original assets. Saving omits the undo stack, caret and source markup. Page layout, floating objects, arbitrary HTML/CSS and exact source round trips are outside this format.
 

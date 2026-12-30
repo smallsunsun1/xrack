@@ -121,24 +121,34 @@ impl StyledText {
     /// A binding may be evaluated while the user is still typing markup.
     /// Ignore unsupported decorations locally. Never open external resources.
     pub fn html_or_plain(source: &str) -> Self {
-        let mut importer = Import {
-            preview: true,
-            ..Default::default()
+        let parse = |s: &str| {
+            let mut importer = Import {
+                preview: true,
+                ..Default::default()
+            };
+            importer
+                .html(s)
+                .and_then(|_| importer.pending_text())
+                .ok()
+                .map(|v| v.text)
         };
-        importer
-            .html(source)
-            .and_then(|_| importer.pending_text())
-            .map(|v| v.text)
-            .unwrap_or_else(|_| Self::from_plain_text(source))
+        parse(source)
+            .or_else(|| super::preview_blocks::recover(source, false, parse))
+            .unwrap_or_else(|| Self::from_plain_text(source))
     }
 
     /// Runtime Markdown uses the document importer's link and nesting policy.
     /// Resolving image bytes always requires an explicit host decision.
     pub fn markdown_or_plain(source: &str) -> Self {
-        Import::parse_markdown(source, false, true)
-            .and_then(Import::pending_text)
-            .map(|v| v.text)
-            .unwrap_or_else(|_| Self::from_plain_text(source))
+        let parse = |s: &str| {
+            Import::parse_markdown(s, false, true)
+                .and_then(Import::pending_text)
+                .ok()
+                .map(|v| v.text)
+        };
+        parse(source)
+            .or_else(|| super::preview_blocks::recover(source, true, parse))
+            .unwrap_or_else(|| Self::from_plain_text(source))
     }
 
     /// Import supported HTML formatting without resolving any image sources.

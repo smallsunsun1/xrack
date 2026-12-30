@@ -1747,3 +1747,69 @@ fn opentype_spacing_moves_following_link_and_invalidates_retained_ink() {
         assert_same_pixels(&base, &draw(&mut retained, &original).0);
     }
 }
+
+#[test]
+fn formatted_embedded_ime_commit_preserves_a_merged_cell_and_rejects_stale_sessions() {
+    use xrack_layout::Point;
+    use xrack_renderer_wgpu::EmbeddedTextEdit;
+    use xrack_runtime::{StyledText, Value};
+    let (a, b) = renderers();
+    let mut generated = control_states_ui::FormattedEditorDemo::new();
+    let mut interpreted = interpret_example("tests/ui/controls/control_states.xr")
+        .create("FormattedEditorDemo")
+        .unwrap();
+    let original=StyledText::from_html(r##"<table><tr><td colspan="2"><b>ab🚀cd</b></td></tr><tr><td>北</td><td><a href="#go">عربي</a></td></tr></table>"##).unwrap();
+    let expected = original.with_typed_text(2..7, "你好", None).unwrap();
+    generated.set_note(original.clone());
+    interpreted
+        .set("note", Value::StyledText(original.clone()))
+        .unwrap();
+    let generated_handle = generated.as_weak().upgrade().unwrap();
+    let mut snapshots = Vec::new();
+    for mut view in [
+        EmbeddedView::new(generated, a, [420, 248], 1.).unwrap(),
+        EmbeddedView::new(interpreted.clone(), b, [420, 248], 1.).unwrap(),
+    ] {
+        view.snapshot().unwrap();
+        tap(&mut view, Point { x: 48., y: 53. });
+        let initial = view.editor().unwrap();
+        assert_eq!(initial.text, original.text());
+        let edit = |text, selection, marked| EmbeddedTextEdit {
+            session: initial.session,
+            expected: original.text(),
+            text,
+            selection,
+            marked,
+        };
+        // The leading LF is the insertion point before the table. Native
+        // offsets count UTF-16 units and must never split the rocket emoji.
+        assert!(!view.native_text_edit(edit(original.text(), [4, 4], None)));
+        assert!(view.native_text_edit(edit(original.text(), [2, 5], None)));
+        let marked = original.text().replace("b🚀", "nihao");
+        assert!(view.native_text_edit(edit(&marked, [7, 7], Some([2, 7]))));
+        snapshots.push(view.snapshot().unwrap());
+        assert_eq!(view.editor().unwrap().text, original.text());
+        assert!(view.native_text_edit(edit(expected.text(), [4, 4], None)));
+        snapshots.push(view.snapshot().unwrap());
+        let committed = view.editor().unwrap();
+        assert_eq!(committed.text, expected.text());
+        assert_eq!(committed.selection, [4, 4]);
+        assert!(!view.native_text_edit(edit(original.text(), [2, 2], None)));
+        view.set_focused(false);
+        assert!(!view.native_text_edit(EmbeddedTextEdit {
+            session: committed.session,
+            expected: &committed.text,
+            text: "stale",
+            selection: [5, 5],
+            marked: None
+        }));
+    }
+    // Retain an external owner for the generated note after its view goes away.
+    assert_eq!(
+        interpreted.get("note").unwrap(),
+        Value::StyledText(expected.clone())
+    );
+    assert_eq!(generated_handle.get_note(), expected);
+    assert_same_pixels(&snapshots[0], &snapshots[2]);
+    assert_same_pixels(&snapshots[1], &snapshots[3]);
+}

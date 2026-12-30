@@ -223,7 +223,8 @@ impl Interaction {
         let action = if source == EditSource::Keyboard
             && matches!(action, EditAction::Insert("\r" | "\n" | "\r\n"))
             && let Some(target) = self.focused.as_ref()
-            && let Some(doc) = target.node_in(scene).and_then(Node::editable_styled_text)
+            && let Some(node) = target.node_in(scene)
+            && let Some(doc) = crate::editor_styles(node, text_input_value(node))
             && let Some(editor) = self.editor.as_ref()
             && let selected = editor.selection(doc.text())
             && doc
@@ -414,6 +415,12 @@ impl Interaction {
                 false,
             );
             edit = edit.replace_text(text, formatted.text);
+        }
+        if source == EditSource::Ime
+            && matches!(action, EditAction::ReplaceAll(_))
+            && let Some(doc) = crate::editor_styles(node, text)
+        {
+            edit.refine_native(doc, &previous, editor);
         }
         let document = node.editable_styled_text();
         let updated = match document {

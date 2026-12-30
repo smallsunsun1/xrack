@@ -174,24 +174,50 @@ impl AppliedEdit {
         if self.text == text {
             return self;
         }
-        let start = original
-            .graphemes(true)
-            .zip(text.graphemes(true))
-            .take_while(|(old, new)| old == new)
-            .map(|(grapheme, _)| grapheme.len())
-            .sum::<usize>();
-        let end = original[start..]
-            .graphemes(true)
-            .rev()
-            .zip(text[start..].graphemes(true).rev())
-            .take_while(|(old, new)| old == new)
-            .map(|(grapheme, _)| grapheme.len())
-            .sum::<usize>();
+        let (removed, inserted) = xrack_runtime::StyledText::draft_change(original, &text, None);
         Self {
-            removed: original[start..original.len() - end].to_owned(),
-            inserted: text[start..text.len() - end].to_owned(),
+            start: removed.start,
+            removed: original[removed].to_owned(),
+            inserted: text[inserted].to_owned(),
             text,
-            start,
+        }
+    }
+
+    /// Whole-buffer snapshots from native keyboards must not turn a local
+    /// edit into a replacement of the entire styled document.
+    pub(crate) fn refine_native(
+        &mut self,
+        doc: &xrack_runtime::StyledText,
+        before: &TextEdit,
+        after: &mut TextEdit,
+    ) {
+        let text = doc.text();
+        let selected = before.selection(text);
+        let (removed, inserted) =
+            xrack_runtime::StyledText::draft_change(text, &self.text, Some(selected.clone()));
+        let keep_style = removed == selected && selected.is_empty();
+        self.start = removed.start;
+        self.removed = text[removed.clone()].to_owned();
+        self.inserted = self.text[inserted.clone()].to_owned();
+        if self.inserted.contains('\n')
+            && doc
+                .table_cell_at(removed.start)
+                .is_some_and(|p| removed.end <= p.end)
+        {
+            self.inserted = self.inserted.replace('\n', "\u{2028}");
+            self.text.replace_range(inserted, &self.inserted);
+        }
+        let offset = boundary_after(&self.text, self.start + self.inserted.len());
+        after.place_caret(
+            &self.text,
+            TextPosition {
+                offset,
+                trailing: !self.inserted.is_empty(),
+            },
+            false,
+        );
+        if keep_style {
+            after.typing_style.clone_from(&before.typing_style);
         }
     }
 }
@@ -421,6 +447,11 @@ impl TextEdit {
             let finish = boundary_after(committed, end);
             let before = &committed[start..prefix.len()];
             let after = &committed[end..finish];
+            let typing = if start == finish && self.selection(committed) == (start..finish) {
+                self.typing_style.clone()
+            } else {
+                None
+            };
             self.set_selection(
                 committed,
                 start,
@@ -429,6 +460,7 @@ impl TextEdit {
                     trailing: false,
                 },
             );
+            self.typing_style = typing;
             self.set_preedit(
                 [before, text, after].concat(),
                 Some((selection.start + before.len(), selection.end + before.len())),

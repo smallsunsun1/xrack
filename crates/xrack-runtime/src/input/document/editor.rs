@@ -211,26 +211,13 @@ impl RichDocument {
             return Ok(false);
         }
         let (a, b) = self.selection_offsets()?;
-        let (start, end) = (a.min(b), a.max(b));
-        let tail = before.len() - end;
-        let (prefix, suffix) = if after.len() >= start + tail
-            && after.starts_with(&before[..start])
-            && after.ends_with(&before[end..])
-        {
-            (start, tail)
-        } else {
-            let prefix = common_bytes(before.graphemes(true), after.graphemes(true));
-            let suffix = common_bytes(
-                before[prefix..].graphemes(true).rev(),
-                after[prefix..].graphemes(true).rev(),
-            );
-            (prefix, suffix)
-        };
+        let (removed, inserted) =
+            StyledText::draft_change(&before, &after, Some(a.min(b)..a.max(b)));
         let selection = DocumentSelection {
-            anchor: self.position_at(prefix)?,
-            focus: self.position_at(before.len() - suffix)?,
+            anchor: self.position_at(removed.start)?,
+            focus: self.position_at(removed.end)?,
         };
-        self.replace(selection, &after[prefix..after.len() - suffix])?;
+        self.replace(selection, &after[inserted])?;
         Ok(true)
     }
 
@@ -543,6 +530,34 @@ impl RichDocument {
         }
         self.commit(blocks, self.selection())?;
         Ok(())
+    }
+}
+
+impl StyledText {
+    /// Derive one replacement from a native whole-buffer update. Prefer the
+    /// active selection when repeated text makes more than one edit possible.
+    /// The two returned byte ranges belong to the old and new strings.
+    #[doc(hidden)]
+    pub fn draft_change(
+        before: &str,
+        after: &str,
+        selection: Option<Range<usize>>,
+    ) -> (Range<usize>, Range<usize>) {
+        if let Some(range) = selection
+            && before.get(range.clone()).is_some()
+            && after.len() >= range.start + before.len() - range.end
+            && after.starts_with(&before[..range.start])
+            && after.ends_with(&before[range.end..])
+        {
+            let inserted = range.start..after.len() - (before.len() - range.end);
+            return (range, inserted);
+        }
+        let prefix = common_bytes(before.graphemes(true), after.graphemes(true));
+        let suffix = common_bytes(
+            before[prefix..].graphemes(true).rev(),
+            after[prefix..].graphemes(true).rev(),
+        );
+        (prefix..before.len() - suffix, prefix..after.len() - suffix)
     }
 }
 

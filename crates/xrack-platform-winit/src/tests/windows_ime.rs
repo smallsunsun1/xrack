@@ -53,9 +53,14 @@ fn check(window: &Window, text: &mut TextSystem, origin: f64) {
         window.scale_factor()
     );
 
-    let mut root = Node::new("Window", None);
-    let mut area = Node::new("TextArea", Some("editor"));
-    let rich = StyledText::from_markdown("**Draft 北风** 👩‍💻 العربية").unwrap();
+    for (case,rich) in [
+        ("inline",StyledText::from_markdown("**Draft 北风** 👩‍💻 العربية").unwrap()),
+        ("quote",StyledText::from_html(r#"<blockquote><p style="line-height:150%;text-indent:12px"><span style="font-weight:600;letter-spacing:1px">Draft 北风</span> 👩‍💻 العربية</p></blockquote>"#).unwrap()),
+        ("table",StyledText::from_html(r#"<table width="100%" cellpadding="4"><tr><td colspan="2">Title</td></tr><tr><td>Left</td><td width="75%">First<br>Draft 北风 👩‍💻 العربية</td></tr></table>"#).unwrap()),
+    ] {
+        let mut root = Node::new("Window", None);
+        let mut area = Node::new("TextArea", Some("editor"));
+        let start=rich.text().find("Draft").unwrap();
     let value = rich.text().to_owned();
     for (prop, number) in [
         ("x", origin),
@@ -84,7 +89,7 @@ fn check(window: &Window, text: &mut TextSystem, origin: f64) {
         edit.place_caret(
             &value,
             TextPosition {
-                offset: prefix.len(),
+                offset: start+prefix.len(),
                 trailing: false,
             },
             false,
@@ -122,7 +127,10 @@ fn check(window: &Window, text: &mut TextSystem, origin: f64) {
         );
         assert_ne!(previous, Some((x, y)));
         previous = Some((x, y));
-        eprintln!("Marked text {marked}, candidate at {x},{y}, area {width}x{height}");
+        assert!(rect.height>=1. && rect.x>=origin as f32 && rect.x<origin as f32+411.);
+        assert_eq!(root.children[0].text("text"),Some(value.as_str()));
+        eprintln!("{case} marked text {marked}, candidate at {x},{y}, area {width}x{height}");
+    }
     }
     drop(context);
     window.set_ime_allowed(false);

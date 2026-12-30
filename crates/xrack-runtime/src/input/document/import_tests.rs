@@ -388,3 +388,31 @@ fn rich_blocks_clipboard_rejoins_preformatted_lines_rules_and_nested_list_bounda
     let doc = StyledText::from_clipboard_html("Tea\nGreen\nMilk", list).unwrap();
     assert_eq!(doc.list_marker_at(10), Some(ListMarker::Numbered(5)));
 }
+
+#[test]
+fn rich_blocks_dynamic_preview_isolates_invalid_or_incomplete_blocks() {
+    let html =
+        "<p><b>Left 👩‍💻</b></p>\n<p><a href='javascript:bad'>Middle</a></p>\n<p><i>Right</i></p>";
+    let a = StyledText::html_or_plain(html);
+    assert_eq!(
+        a.text(),
+        "Left 👩‍💻\n<p><a href='javascript:bad'>Middle</a></p>\nRight"
+    );
+    assert!(a.runs()[0].style.bold && a.runs()[1].style.italic);
+    assert!(a.links().is_empty());
+    assert!(!a.to_html().contains("<a href="));
+    let unfinished = "<p><b>Left</b></p><p><i>unclosed";
+    let b = StyledText::html_or_plain(unfinished);
+    assert_eq!(b.text(), "Left\n<p><i>unclosed");
+    assert!(b.runs()[0].style.bold);
+    let source = "**前**\n\n[bad](javascript:bad)\n\n> [Next](#go)";
+    let c = StyledText::markdown_or_plain(source);
+    assert_eq!(c.text(), "前\n[bad](javascript:bad)\nNext");
+    assert_eq!(c.links().len(), 1);
+    assert_eq!(c.links()[0].href, "#go");
+    assert_eq!(c.paragraph_style_at(c.text().len()).quote_depth, 1);
+    assert!(c.runs()[0].style.bold);
+    assert!(StyledText::from_html(html).is_err());
+    let lone = "<p><img src='x' onerror='bad'></p>";
+    assert_eq!(StyledText::html_or_plain(lone).text(), lone);
+}

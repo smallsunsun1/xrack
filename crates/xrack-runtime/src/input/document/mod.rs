@@ -19,6 +19,7 @@ pub use lists::{ListItem, ListKind, ListMarker};
 mod markup;
 mod model;
 mod paragraphs;
+mod preview_blocks;
 pub(super) use paragraphs::paragraph_ranges;
 mod sections;
 mod table_edit;
