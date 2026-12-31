@@ -14,8 +14,26 @@ type V = [f32; 3];
 type Rows = [[f32; 4]; 3];
 #[cfg(test)]
 type Face = ([V; 3], [f32; 4]);
-const MAX_FACES: usize = 800_000;
+const FACE_BYTES: u64 = 64;
+const COMPUTE_FACES: u64 = 800_000;
+const QUERY_FACE_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_OBJECTS: usize = 32768;
+
+// Hardware queries use the packed face buffer directly. The compute path
+// also builds its own traversal tree, so keep its lower residency limit.
+// Allocate only the admitted triangles, never the entire budget up front.
+fn face_capacity(limits: &w::Limits, query: bool) -> usize {
+    let budget = if query {
+        QUERY_FACE_BYTES
+    } else {
+        COMPUTE_FACES * FACE_BYTES
+    };
+    let bytes = budget
+        .min(limits.max_storage_buffer_binding_size)
+        .min(limits.max_buffer_size);
+    (bytes / FACE_BYTES) as usize
+}
+
 fn dot(a: V, b: V) -> f32 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
@@ -324,7 +342,7 @@ impl Mesh {
             None
         };
         let count = faces.len();
-        let mut packed = Vec::with_capacity(count * 64);
+        let mut packed = Vec::with_capacity(count * FACE_BYTES as usize);
         for (tri, (c, emission)) in faces {
             for ([x, y, z], radiance) in tri.into_iter().zip(emission) {
                 floats(&mut packed, [x, y, z, radiance]);
@@ -538,7 +556,7 @@ impl Scene {
         } else {
             MAX_OBJECTS
         };
-        let max_faces = MAX_FACES.min(limits.max_storage_buffer_binding_size as usize / 64);
+        let max_faces = face_capacity(&limits, query);
         self.rebuilt = 0;
         self.skinned = 0;
         self.reused_poses = 0;
@@ -1002,12 +1020,12 @@ impl Scene {
         let reuse_faces = self
             .gpu
             .as_ref()
-            .is_some_and(|b| b.faces.size() == base as u64 * 64);
+            .is_some_and(|b| b.faces.size() == base as u64 * FACE_BYTES);
         let faces = self.gpu.as_ref().filter(|_| reuse_faces).map_or_else(
             || {
                 d.create_buffer(&w::BufferDescriptor {
                     label: Some("Ray triangles"),
-                    size: base as u64 * 64,
+                    size: base as u64 * FACE_BYTES,
                     usage: w::BufferUsages::COPY_DST | w::BufferUsages::STORAGE,
                     mapped_at_creation: false,
                 })
@@ -1029,8 +1047,8 @@ impl Scene {
                     data,
                     0,
                     &faces,
-                    offset as u64 * 64,
-                    m.count as u64 * 64,
+                    offset as u64 * FACE_BYTES,
+                    m.count as u64 * FACE_BYTES,
                 );
             }
             old_offset += old.map_or(0, |mesh| mesh.count as u32);
@@ -1216,6 +1234,26 @@ fn verify_poses(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ray_faces_fit_the_backend_and_both_buffer_limits() {
+        let mut limits = w::Limits {
+            max_storage_buffer_binding_size: 128 << 20,
+            max_buffer_size: 256 << 20,
+            ..Default::default()
+        };
+        assert_eq!(face_capacity(&limits, false), 800_000);
+        assert_eq!(face_capacity(&limits, true), 1_048_576);
+        limits.max_storage_buffer_binding_size = 900_000 * FACE_BYTES + 63;
+        assert_eq!(face_capacity(&limits, true), 900_000);
+        assert_eq!(face_capacity(&limits, false), 800_000);
+        limits.max_buffer_size = 400_000 * FACE_BYTES + 17;
+        assert_eq!(face_capacity(&limits, true), 400_000);
+        assert_eq!(face_capacity(&limits, false), 400_000);
+        limits.max_storage_buffer_binding_size = FACE_BYTES - 1;
+        assert_eq!(face_capacity(&limits, true), 0);
+    }
+
     #[test]
     fn tlas_preserves_blas_references_across_reordering() {
         assert_eq!(instance_slots(&[1, 2, 1], &[2, 1, 1]), Some(vec![1, 0, 2]));
