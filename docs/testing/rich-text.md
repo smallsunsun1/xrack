@@ -157,6 +157,120 @@ All twelve groups matched on 149 inputs. A sample can differ in multiple groups.
 
 ## Windows frame results
 
+The December 31, 2026 comparison used XRack `059905c6`, the main branch at `1ef25750` and Qt Quick 6.12.1 on Windows 11, a Core i7-14700KF and an RTX 4080. Both XRack builds used the same optimized Bazel configuration. All workers used Direct3D 12. Each rotation ran the old and new engines with default allocation hints, the new engine with Draft's compact allocation hint, and Qt Quick. The Qt worker uses PySide6, a rich `TextEdit` inside a clipped `Flickable` and `QQuickRenderControl`. The offscreen target is 800 × 480 pixels with Segoe UI at 16 logical pixels. The measurement includes Python call overhead for Qt. All workers checked the adapter, normalized content, first keystroke and final text. Each engine uses its own text metrics, line breaks and rendering pipeline. Changing width on every frame stresses full reflow. These numbers do not predict an idle document or a different Qt view.
+
+The table uses the current engine's default hint. The first 16 frames of each operation warmed the worker and the next 48 were measured. Each statistic pools measured frames from 8 rotations per ordinary case and 4 per larger case. Values show **median / P95 in milliseconds** through GPU completion. OS event delivery, prediction, presentation and monitor refresh are outside the timer.
+
+| Workload | XRack input | Qt input | XRack scroll | Qt scroll | XRack resize | Qt resize |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| English, 128 | 0.43 / 0.51 | 0.73 / 1.48 | 0.23 / 0.31 | 0.62 / 0.82 | 0.37 / 0.44 | 3.81 / 4.00 |
+| Mixed scripts, 48 | 0.62 / 0.71 | 1.78 / 2.01 | 0.29 / 0.36 | 0.21 / 0.26 | 0.53 / 0.69 | 4.79 / 5.53 |
+| Mixed scripts, 512 | 0.67 / 0.77 | 1.12 / 1.29 | 0.32 / 0.39 | 0.61 / 1.69 | 0.59 / 0.87 | 17.98 / 20.95 |
+| Mixed scripts at end, 512 | 0.68 / 0.78 | 0.97 / 1.15 | 0.31 / 0.39 | 0.55 / 1.00 | 0.57 / 0.84 | 17.85 / 19.32 |
+| Styled runs and links, 512 | 0.52 / 0.61 | 0.83 / 1.46 | 0.39 / 0.54 | 0.58 / 1.58 | 0.45 / 0.55 | 14.71 / 16.10 |
+| Inline pictures, 256 | 0.60 / 0.70 | 13.08 / 13.68 | 0.49 / 0.61 | 0.98 / 1.39 | 0.49 / 0.59 | 25.69 / 27.39 |
+| Table rows, 48 | 0.65 / 0.74 | 5.13 / 5.42 | 0.30 / 0.36 | 0.11 / 0.16 | 0.48 / 0.55 | 5.12 / 5.43 |
+| Wrapped paragraphs, 256 | 0.53 / 1.01 | 0.83 / 3.82 | 0.27 / 0.45 | 0.18 / 1.99 | 0.83 / 1.59 | 14.57 / 17.39 |
+| Nested table rows, 24 | 0.58 / 0.64 | 3.83 / 4.08 | 0.30 / 0.40 | 0.12 / 0.17 | 0.43 / 0.49 | 3.82 / 4.19 |
+| Floated pictures, 32 | 0.61 / 0.86 | 2.49 / 3.27 | 0.37 / 0.76 | 0.20 / 0.29 | 1.89 / 2.33 | 6.63 / 7.78 |
+| Mixed scripts at end, 2,048 | 0.76 / 0.91 | 1.11 / 1.34 | 0.32 / 0.38 | 0.61 / 1.76 | 0.72 / 1.37 | 66.84 / 72.39 |
+| Styled runs and links, 1,536 | 0.62 / 0.76 | 1.23 / 1.57 | 0.42 / 0.51 | 0.61 / 1.67 | 0.60 / 0.72 | 92.03 / 99.89 |
+| Table rows, 256 | 1.37 / 1.62 | 16.08 / 16.86 | 0.30 / 0.42 | 0.11 / 0.16 | 0.74 / 0.84 | 16.43 / 18.39 |
+| Wrapped paragraphs, 512 | 0.54 / 0.66 | 0.87 / 1.05 | 0.24 / 0.33 | 0.17 / 1.93 | 1.04 / 1.38 | 27.93 / 28.48 |
+| Floated pictures, 96 | 0.64 / 0.82 | 6.90 / 7.37 | 0.33 / 0.43 | 0.37 / 0.43 | 4.68 / 5.64 | 20.28 / 21.53 |
+
+### Additional load
+
+| Workload | XRack input | Qt input | XRack scroll | Qt scroll | XRack resize | Qt resize |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Mixed scripts at end, 10,000 | 1.81 / 2.32 | 1.91 / 2.45 | 0.35 / 0.44 | 0.70 / 1.30 | 1.77 / 6.48 | 721.71 / 811.51 |
+| Styled runs and links, 4,096 | 1.17 / 1.52 | 1.88 / 2.12 | 0.42 / 0.51 | 0.66 / 1.55 | 0.94 / 1.18 | 107.94 / 136.26 |
+| Table rows, 1,024 | 8.14 / 8.50 | 65.44 / 75.08 | 0.30 / 0.38 | 0.48 / 0.88 | 1.90 / 2.26 | 68.73 / 152.91 |
+| Wrapped paragraphs, 1,024 | 0.58 / 0.71 | 1.02 / 1.26 | 0.26 / 0.36 | 0.17 / 2.05 | 1.68 / 2.25 | 55.14 / 57.78 |
+
+Across 15 ordinary cases XRack had lower medians than Qt Quick in all 15 input and resize cases and in 8 of the scroll cases. The compact configuration gave the same counts. In the seven remaining ordinary cases the largest median scroll disadvantage was 0.190 ms for the default and 0.198 ms for the compact hint. The four larger documents are separate. Repeated log rows provide more opportunities for reuse than unrelated paragraphs. The editor still copies text buffers and may have to move link and paragraph positions.
+
+| XRack configuration | Ordinary frames above 16.67 ms | Largest ordinary frame | Larger cases above 16.67 ms | Largest frame in larger cases |
+| --- | ---: | ---: | ---: | ---: |
+| Previous default | 17 / 17,280 | 59.90 ms (mixed_tail:2048, width) | 68 / 2,304 | 308.06 ms (mixed_tail:10000, width) |
+| Default | 0 / 17,280 | 14.05 ms (wrap:512, edit) | 0 / 2,304 | 8.77 ms (grid:1024, edit) |
+| Compact | 0 / 17,280 | 6.47 ms (float:96, width) | 0 / 2,304 | 15.13 ms (mixed_tail:10000, width) |
+
+The ordinary run kept 120 of 138 complete rotations and the larger run kept 16 of 25. The filter evaluated the entire rotation plus one second on each side. It rejected whole-device GPU use of at least 50%, host CPU use of at least 80%, available memory below 1 GiB or fewer than two readings per source. A gap of three seconds or more also triggered a repeat. The first qualifying rotation was kept regardless of timing. These runs include 69,600 and 9,280 non-warm-up frames across four workers including initial loads. The harness compared 1,088 XRack texture pairs across versions or allocation hints after load, editing, scrolling and resizing. All matched, including geometry. These are XRack regression checks. The comparison with Qt allows each engine to draw its own glyphs.
+
+Build the two binaries in separate worktrees and keep the output folders separate for each run. The following commands reproduce the workload mix. Record device utilization separately when screening host load.
+
+```sh
+for set in regular large; do
+  if [ "$set" = regular ]; then
+    runs=8
+    cases="latin:128 mixed:48 mixed:512 mixed_tail:512 styled:512 picture:256 grid:48 wrap:256 nested:24 float:32 mixed_tail:2048 styled:1536 grid:256 wrap:512 float:96"
+  else
+    runs=4
+    cases="mixed_tail:10000 styled:4096 grid:1024 wrap:1024"
+  fi
+  python benchmarks/ui/rich_edit_compare.py --xrack .tools/current/ui_text_benchmark \
+    --before .tools/original/ui_text_benchmark --compare-memory --runs "$runs" --frames 48 --warmup 16 \
+    --cases $cases --output ".tools/rich-$set"
+done
+```
+
+### CPU and memory
+
+For each worker, sample private committed memory at five barriers. Record the largest reading and its increase over the primed worker. Driver allocations, fonts and platform differences affect these measurements. Short-lived peaks between samples can be missed. Process CPU includes warm-up, readback and synchronization and is divided by the total operation count. The table takes the median within each case and then the median across the 15 ordinary cases.
+
+| Worker | Private bytes (MiB) | Increase (MiB) | Process CPU per operation (ms) |
+| --- | ---: | ---: | ---: |
+| Previous default | 472.5 | 4.1 | 1.214 |
+| Default | 472.6 | 4.3 | 0.850 |
+| Compact | 233.5 | 4.5 | 0.810 |
+| Qt Quick | 170.8 | 10.6 | 7.124 |
+
+The desktop check also launched the two versions of Draft 6 times each, alternating order on a private desktop. The same 128-paragraph Markdown file opened in a 920 × 700 client area. Median private memory from two to four seconds after window creation was 414.5 MiB on the previous build and 242.4 MiB on the updated build. Only the two modes of a single benchmark binary isolate the allocation setting.
+
+### Frame peaks and GPU time
+
+A separate timestamp run interleaved the default, compact and replay-disabled workers with an earlier instrumented build (`25cc75f2`). The following table compares the two default workers. It uses the median across 8 rotations of each within-rotation statistic. A single stall in 48 frames may not affect P95.
+
+| Workload | Resize P95 before → after (ms) | Slowest measured resize before → after (ms) |
+| --- | ---: | ---: |
+| Mixed scripts at end, 2,048 | 2.04 → 1.39 | 44.11 → 2.02 |
+| Styled runs and links, 1,536 | 0.74 → 0.70 | 0.78 → 0.76 |
+| Table rows, 256 | 1.23 → 0.79 | 1.27 → 0.88 |
+| Wrapped paragraphs, 512 | 9.01 → 1.27 | 23.94 → 1.43 |
+
+On the 256-row table, measured median UI GPU busy time during scroll changed from 0.097 to 0.024 ms. Disabling command replay on the same executable also gave 0.024 ms. This comparison isolates replay and shows that other changes contributed to the lower GPU time. The 384 texture pairs in the instrumented runs all matched.
+
+At 505 pixels many mixed paragraphs crossed a wrap boundary together. At 530 pixels a wrap occurred before standalone punctuation. Ten thousand paragraphs also exposed reflow after the alternate-line budget filled. The cache compares proven advances and word boundaries, reuses measured rows within the pass, borrows styles for comparisons and retains hard line ranges only when the document remains the same and no table sets an inner width.
+
+In a previous integrated trial (`24860111`), one 256-paragraph frame included a 27.99 ms GPU wait. Two 48-row table input P95 alerts did not recur over sixteen matched rotations. Two 1,024-row resize frames exceeded budget in the four-rotation comparison and two more in the twelve-rotation instrumented comparison. The slowest lasted 41.55 ms with 0.023 ms in measured UI passes. Reusing exact hard-line measurements in column layout reduced the 1,024-row resize median from 6.168 to 1.895 ms and its P95 from 6.667 to 2.337 ms. These are medians of twelve per-rotation statistics.
+
+Earlier separate captures triggered two table timing alerts and six alerts in each of the ordinary and stress comparisons. The same guard thresholds reported no relative regression or recurring stall when interleaving the original instrumented workers for nine rotations, then the follow-up pair for twelve. A separate ten-thousand-paragraph development run crossed 16.67 ms twice in two captures at 505 pixels. A twelve-rotation recheck of five workloads after reusing hard boundaries reduced the median of the slowest resize in that document from 14.21 to 9.37 ms. The maximum fell from 17.27 to 14.92 ms. The following table reports the final integrated runs.
+
+| Guard comparison | Rotations per case | Metric alerts | Repeated stalls |
+| --- | ---: | ---: | ---: |
+| Cell widths vs `24860111` | 12 | 0 | 0 |
+| Cell widths, compact vs default | 12 | 0 | 0 |
+| Ordinary compact vs default | 8 | 0 | 0 |
+| Large compact vs default | 4 | 4 | 0 |
+| GPU capture, compact vs default | 8 | 0 | 0 |
+| GPU capture vs `25cc75f2` | 8 | 0 | 0 |
+| Eight instrumented cases vs `73718b8f` | 12 | 0 | 0 |
+| Mixed 10,000, compact vs default | 24 | 0 | 0 |
+| Mixed 10,000 with timestamps, compact vs default | 12 | 0 | 0 |
+
+The four relative alerts in the large set all came from the 10,000-paragraph mixed-script document. Keeping the binary and limits fixed, two follow-ups alternated only its two memory settings. Neither triggered the guard. The entries below show default → compact in milliseconds, using the median across rotations. The first observation remains in the comparison. The reruns cannot establish the cause of those outliers.
+
+| Workers in rotation | Rotations | Input P95 | Host input P95 | Scroll P95 | Resize median |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Four including Qt | 4 | 2.246 → 2.787 | 2.162 → 2.680 | 0.416 → 0.609 | 1.753 → 2.363 |
+| Two XRack settings | 24 | 2.197 → 2.163 | 2.064 → 2.060 | 0.424 → 0.418 | 1.583 → 1.561 |
+| Two XRack settings with GPU timestamps | 12 | 2.191 → 2.172 | 2.091 → 2.089 | 0.436 → 0.429 | 1.464 → 1.515 |
+
+To repeat the two follow-ups, use the same frame counts, set `--xrack-only --compare-memory --cases mixed_tail:10000`, omit `--before` and choose separate output folders. Set `--runs 24` for the first and `--runs 12 --gpu-passes` for the second. Neither follow-up had a measured operation above 16.67 ms across 5,184 frames per setting.
+
+## Earlier Windows frame results
+
 The December 30–31, 2026 run (UTC+8) compared XRack `b3192863`, the earlier `a2dfe712` tree and Qt Quick 6.12.1 on the same Windows 11 machine with an i7-14700KF, 32 GiB RAM and an RTX 4080 (driver 580.88). Both XRack binaries used Rust 1.99.1 at optimization level 3, separate build directories and the same frame harness. The old binary omitted the separate exchange test and could not load nested tables or floats. The Qt worker used PySide6 6.12.1 to drive a QML TextEdit with QQuickRenderControl. Python calls are included in Qt times. The 800 × 480 offscreen viewport used Segoe UI at 16 logical pixels.
 
 Each cell gives **median / P95 in milliseconds**. Each of the ten workloads ran six times. Each worker performed 16 warm-up and 48 measured frames for input, scrolling and resizing, plus one document load. A separate five-workload stress run used the same frame counts, four process rotations and only the current two engines.
@@ -268,4 +382,4 @@ The [control fixture](../../tests/ui/controls/control_states.xr) tests generated
 - Pseudo-classes, automatic external resource loads, CSS background pictures and paginated printing are outside this editor. A separate Qt Quick 6.12.1 D3D12 test on this host counted 5,400 target-color pixels for a 90 × 60 image, but none for a paragraph, table cell or body background using the same PNG. Both local files and data URLs were tried. This observation is specific to that rendering path.
 - Each cell owns its own flow of paragraphs and inner tables. Each grid is limited to 64 columns and 4096 slots. Nesting stops at eight grids. A wide image or minimum column width can cause horizontal overflow. The editor has no page layout engine.
 - The HTML and Markdown parsers accept a bounded subset. The clipboard reads paired plain text and local formatting. It can decode size-limited PNG data. Arbitrary URLs, file names and unrecognized references never initiate an image load.
-- AccessKit exposes text runs, descriptions and row or column indices. [Screen reader and input checks](document-input.md) cover Orca, NVDA and X11 Pinyin. Complete the interactive matrix for each target keyboard, operating system, speech engine and display scale.
+- AccessKit exposes text runs, descriptions and row or column indices. [Screen reader and input checks](document-input.md) cover Orca, NVDA, Windows composition messages and Pinyin on X11 and Wayland. Complete the interactive matrix for each target keyboard, operating system, speech engine and display scale.
