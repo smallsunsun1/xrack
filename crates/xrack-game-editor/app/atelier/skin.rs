@@ -821,44 +821,47 @@ impl SkinDesk {
         Ok(())
     }
 
-    pub fn pose(&mut self, tick: u64, ui: &mut AtelierDesk) -> Result<f32> {
+    fn actor_at(
+        &self,
+        library: &view::Mounted,
+        work: &mut pose::Work,
+        tick: u64,
+    ) -> Result<(u32, Option<u64>, view::Actor)> {
         let ms = tick * 1000 / 60;
-        let time = tick as f32 / 60.;
         let mut actor = view::Actor::new(1, self.view_transform());
-        let (index, frame) = self
-            .library
+        let (index, frame) = library
             .book
             .sample("default", ms)
             .ok_or("Empty sprite animation")?;
-        self.frame = index as usize;
+
         let mut active = None;
         for part in &frame.parts {
             if part.layer == self.key() {
-                active = self.library.part_id(1, &part.layer);
+                active = library.part_id(1, &part.layer);
             }
             let mut style = view::Appearance {
                 hidden: self.solo && part.layer != self.key(),
                 opacity: (self.solo && part.layer == self.key()).then_some(1.),
                 ..Default::default()
             };
-            if let Some(rig) = self.library.rigs.get(&part.sprite) {
+            if let Some(rig) = library.rigs.get(&part.sprite) {
                 style.motion.enabled = self.animate;
                 if part.layer == self.key()
                     && self.tool == 20
                     && !rig.motion.graph.states.is_empty()
                 {
-                    style.motion = self.work.controller(rig, tick)?;
+                    style.motion = work.controller(rig, tick)?;
                 }
                 if part.layer == self.key()
                     && self.tool == 18
-                    && let Some(goal) = self.work.end
+                    && let Some(goal) = work.end
                     && let Some(c) = rig
                         .motion
                         .constraints
                         .iter()
                         .find(|c| c.end as usize == self.joint)
                 {
-                    let pivot = self.library.book.sprites[&part.sprite].pivot;
+                    let pivot = library.book.sprites[&part.sprite].pivot;
                     style.targets.insert(
                         c.name.clone(),
                         art::Target {
@@ -885,7 +888,7 @@ impl SkinDesk {
                     style.shapes.insert(self.shape.clone(), self.weight);
                 }
                 if part.layer == self.key() {
-                    self.work.constrain(
+                    work.constrain(
                         &mut style,
                         rig,
                         tick,
@@ -895,6 +898,43 @@ impl SkinDesk {
             }
             actor.layers.insert(part.layer.clone(), style);
         }
+
+        Ok((index, active, actor))
+    }
+    fn light(&self, art: &mut view::Artwork, tick: u64) {
+        let time = tick as f32 / 60.;
+        art.lighting.lights.clear();
+        if self.lighting {
+            art.lighting.ambient = [0.28, 0.34, 0.47];
+            art.lighting.lights = vec![
+                art::Lamp::point([280. + 90. * time.sin(), 96.], 265., [1.6, 1.14, 0.67]),
+                art::Lamp::point([572., 202.], 290., [0.45, 0.94, 1.8]),
+            ];
+        } else {
+            art.lighting.ambient = [1.; 3];
+        }
+    }
+    pub(super) fn preview(&self, recipe: Recipe, tick: u64) -> Result<(String, effects::Binding)> {
+        self.require_closed_outline()?;
+        let mut copy = self.project.clone();
+        copy.recipe = recipe;
+        let (mut art, library) = mounted(&copy)?;
+        let mut work = pose::Work::default();
+        work.replay.replace(self.recording().clone())?;
+        work.end = self.work.end;
+        let (_, _, actor) = self.actor_at(&library, &mut work, tick)?;
+        library.play(&mut art, &actor, "default", tick * 1000 / 60)?;
+        self.light(&mut art, tick);
+        let (_, name, binding) = session::stage(art)?;
+        Ok((name, binding))
+    }
+    pub fn pose(&mut self, tick: u64, ui: &mut AtelierDesk) -> Result<f32> {
+        let ms = tick * 1000 / 60;
+        let mut work = std::mem::take(&mut self.work);
+        let result = self.actor_at(&self.library, &mut work, tick);
+        self.work = work;
+        let (index, active, actor) = result?;
+        self.frame = index as usize;
         let mut stage = self.stage.borrow_mut();
         let art = &mut stage.art;
         art.clear_draws();
@@ -909,16 +949,7 @@ impl SkinDesk {
                 ms,
             )?;
         }
-        art.lighting.lights.clear();
-        if self.lighting {
-            art.lighting.ambient = [0.28, 0.34, 0.47];
-            art.lighting.lights = vec![
-                art::Lamp::point([280. + 90. * time.sin(), 96.], 265., [1.6, 1.14, 0.67]),
-                art::Lamp::point([572., 202.], 290., [0.45, 0.94, 1.8]),
-            ];
-        } else {
-            art.lighting.ambient = [1.; 3];
-        }
+        self.light(art, tick);
         let mut paths = String::new();
         let mut dots = vec![];
         let mut excursion = 0f32;
@@ -1684,5 +1715,46 @@ impl SkinDesk {
             "",
         ));
         ui.set_guide(self.guide);
+    }
+}
+
+impl SkinDesk {
+    pub(super) fn probe_targets(&self) -> Vec<super::workshop::Probe> {
+        super::workshop::targets(&self.library.book, "Sprite", Some(self.key()), "default")
+    }
+    pub(super) fn begin_probe(&mut self) -> Result<()> {
+        self.require_closed_outline()?;
+        let rig = self
+            .selected()
+            .ok_or("Bind the selected layer before debugging animation")?;
+        self.tool = if !rig.motion.graph.states.is_empty() {
+            20
+        } else {
+            11
+        };
+        self.animate = true;
+        self.drag = None;
+        self.work.reset();
+        Ok(())
+    }
+    pub(super) fn debug_motion(
+        &self,
+    ) -> Result<(&art::Book, art::Transform, bool, Option<String>)> {
+        let rig = self.selected().ok_or("No rig on this layer")?;
+        let controller = self.tool == 20 && !rig.motion.graph.states.is_empty();
+        let clip = if controller {
+            None
+        } else {
+            rig.motion.active.clone()
+        };
+        Ok((&self.library.book, self.view_transform(), controller, clip))
+    }
+    pub(super) fn batch_source(&self) -> (&Project, &str, u64) {
+        (&self.project, self.key(), self.history.revision())
+    }
+    pub(super) fn apply_layers(&mut self, recipe: Recipe) -> Result<()> {
+        self.require_closed_outline()?;
+        self.project.recipe = recipe;
+        self.commit()
     }
 }

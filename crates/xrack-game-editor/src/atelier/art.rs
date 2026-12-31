@@ -21,6 +21,9 @@ pub struct Override {
     pub collision: Option<Vec<Contour>>,
     pub skin: Option<Skin>,
     pub visible: Option<bool>,
+    /// Non-destructive source layer opacity, before cel and parent opacity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<u8>,
 }
 impl Override {
     pub fn resized(&self, size: [u32; 2]) -> Result<Self> {
@@ -404,6 +407,9 @@ impl Project {
         for l in &mut src.layers {
             if let Some(show) = self.recipe.layers.get(&l.key).and_then(|v| v.visible) {
                 l.visible = show;
+            }
+            if let Some(opacity) = self.recipe.layers.get(&l.key).and_then(|v| v.opacity) {
+                l.opacity = opacity;
             }
         }
         src

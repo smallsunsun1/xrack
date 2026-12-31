@@ -504,8 +504,29 @@ impl GraphEditor {
             Ok(())
         })
     }
-    /// Collapse selected expressions to one reusable subgraph. The original
-    /// output ID stays wired. Incoming dependencies become named parameters.
+    /// Select the safe upstream inputs of a result up to a state write.
+    pub fn inputs(&self, page: &Page, output: u32) -> Result<BTreeSet<u32>> {
+        super::composition::tree(page.get(self.asset())?, output)
+    }
+    /// Preflight for the selection inspector. Shared nodes remain visible in
+    /// the parent and form pins instead of being silently duplicated.
+    pub fn extraction(
+        &self,
+        page: &Page,
+        ids: &BTreeSet<u32>,
+        output: u32,
+    ) -> Result<(Vec<Input>, BTreeSet<u32>)> {
+        let fold = super::composition::fold(page.get(self.asset())?, ids, output, "preview")?;
+        let inputs = fold
+            .parent
+            .nodes
+            .iter()
+            .find(|v| v.id == output)
+            .ok_or("Missing output")?
+            .inputs
+            .clone();
+        Ok((inputs, fold.shared))
+    }
     pub fn extract(
         &mut self,
         page: &Page,
@@ -513,66 +534,130 @@ impl GraphEditor {
         output: u32,
         name: &str,
     ) -> Result<()> {
-        self.edit(|asset| {
-            if asset.subgraphs.contains_key(name) || !ids.contains(&output) {
-                return Err("Choose a new group name and one selected output".into());
+        let positions = self.positions(page)?;
+        self.doc.edit(|d| {
+            if d.graph.subgraphs.contains_key(name) {
+                return Err("Use a new group name".into());
             }
-            let parent = page.get_mut(asset)?;
-            let mut child = Graph {
-                result: Some(output),
-                ..Default::default()
-            };
-            let mut pins = Vec::new();
-            let mut entered = false;
-            let mut exited = false;
-            for n in &mut parent.nodes {
-                if ids.contains(&n.id) {
-                    if exited || n.kind.writes() {
-                        return Err("Select a contiguous run of pure nodes".into());
-                    }
-                    entered = true;
-                    let mut value = n.clone();
-                    for src in &mut value.inputs {
-                        let external = matches!(src, Input::Argument(_))
-                            || matches!(src,Input::Socket(id) if !ids.contains(id));
-                        if !external {
-                            continue;
-                        }
-                        let pin = if let Some(pin) = pins.iter().position(|p| p == src) {
-                            pin
-                        } else {
-                            pins.push(src.clone());
-                            child.arguments.push(format!("arg{}", pins.len()));
-                            pins.len() - 1
-                        };
-                        *src = Input::Argument(child.arguments[pin].clone());
-                    }
-                    child.nodes.push(value);
-                } else {
-                    if entered {
-                        exited = true;
-                    }
-                    if n.inputs
-                        .iter()
-                        .any(|p| matches!(p,Input::Socket(k) if *k!=output&&ids.contains(k)))
-                    {
-                        return Err("The selected nodes have more than one external output".into());
-                    }
+            let fold = super::composition::fold(page.get(&d.graph)?, ids, output, name)?;
+            let label = page.label();
+            let group = Page::Group(name.into()).label();
+            let mut placement = BTreeMap::new();
+            let mut notes = BTreeMap::new();
+            for n in &fold.child.nodes {
+                if let Some(pos) = positions.get(&n.id) {
+                    placement.insert(n.id, *pos);
+                }
+                if let Some(note) = d.labels.get(&label).and_then(|m| m.get(&n.id)) {
+                    notes.insert(n.id, note.clone());
                 }
             }
-            if child.nodes.len() != ids.len() || pins.len() > 3 {
-                return Err("A subgraph accepts at most three inputs".into());
+            d.labels.insert(group.clone(), notes);
+            d.layout.insert(group, placement);
+            d.layout.insert(label, positions);
+            *page.get_mut(&mut d.graph)? = fold.parent;
+            d.graph.subgraphs.insert(name.into(), fold.child);
+            d.validate()
+        })
+    }
+    /// Expand just this instance. Other calls and the reusable definition are
+    /// unchanged. Keep the call ID on its result so consumers stay connected.
+    pub fn inline_call(&mut self, page: &Page, id: u32) -> Result<BTreeSet<u32>> {
+        let source = page.get(self.asset())?;
+        let Some(Operation::Call { group, .. }) =
+            source.nodes.iter().find(|n| n.id == id).map(|n| &n.kind)
+        else {
+            return Err("Select a group call".into());
+        };
+        let child_page = Page::Group(group.clone());
+        let child = child_page.get(self.asset())?;
+        let (parent, remap) = super::composition::expand(source, id, child)?;
+        let local = self.positions(&child_page)?;
+        let mut positions = self.positions(page)?;
+        let base = positions[&id];
+        let anchor = local[&child.result.ok_or("Missing result")?];
+        let notes = self
+            .doc
+            .get()
+            .labels
+            .get(&child_page.label())
+            .cloned()
+            .unwrap_or_default();
+        self.doc.edit(|d| {
+            let label = page.label();
+            let dest = d.labels.entry(label.clone()).or_default();
+            for (&old, &new) in &remap {
+                let p = local[&old];
+                positions.insert(
+                    new,
+                    std::array::from_fn(|i| (p[i] - anchor[i] + base[i]).max(0.)),
+                );
+                if let Some(note) = notes.get(&old) {
+                    dest.entry(new).or_insert_with(|| note.clone());
+                }
             }
-            parent
-                .nodes
-                .retain(|n| !ids.contains(&n.id) || n.id == output);
-            let call = node(parent, output)?;
-            call.kind = Operation::Call {
-                group: name.into(),
-                sockets: pins.len() as u8,
-            };
-            call.inputs = pins;
-            asset.subgraphs.insert(name.to_owned(), child);
+            d.layout.insert(label, positions);
+            *page.get_mut(&mut d.graph)? = parent;
+            d.validate()?;
+            Ok(remap.into_values().collect())
+        })
+    }
+    pub fn callers(&self, group: &str) -> Result<Vec<(Page, u32)>> {
+        let mut out = vec![];
+        for page in pages(self.asset()) {
+            for n in &page.get(self.asset())?.nodes {
+                if matches!(&n.kind,Operation::Call{group:name,..}|Operation::Include(name) if name==group)
+                {
+                    out.push((page.clone(), n.id));
+                }
+            }
+        }
+        Ok(out)
+    }
+    /// Rename the argument itself and every internal reference. External
+    /// connections are positional and retain their exact values.
+    pub fn rename_pin(&mut self, group: &str, index: usize, name: &str) -> Result<()> {
+        self.edit(|asset| {
+            let child = asset.subgraphs.get_mut(group).ok_or("Unknown group")?;
+            let old = child.arguments.get_mut(index).ok_or("Unknown argument")?;
+            let previous = std::mem::replace(old, name.into());
+            for input in child.nodes.iter_mut().flat_map(|n| &mut n.inputs) {
+                if let Input::Argument(k) = input
+                    && k == &previous
+                {
+                    *k = name.into();
+                }
+            }
+            Ok(())
+        })
+    }
+    /// Promote a literal, uniform or built-in to an independent input on
+    /// every call. History and module ownership apply to the entire edit.
+    pub fn expose(&mut self, group: &str, id: u32, slot: usize, name: &str) -> Result<()> {
+        let callers = self.callers(group)?;
+        self.edit(|asset| {
+            let child = asset.subgraphs.get_mut(group).ok_or("Unknown group")?;
+            if child.result.is_none() || child.arguments.len() >= MAX_ARGUMENTS {
+                return Err("Select a value group with a free pin".into());
+            }
+            let src = node(child, id)?
+                .inputs
+                .get_mut(slot)
+                .ok_or("Unknown socket")?;
+            if matches!(src, Input::Argument(_) | Input::Socket(_)) {
+                return Err("Expose a value or attribute, not an internal connection".into());
+            }
+            let original = std::mem::replace(src, Input::Argument(name.into()));
+            child.arguments.push(name.into());
+            let size = child.arguments.len() as u8;
+            for (page, k) in callers {
+                let n = node(page.get_mut(asset)?, k)?;
+                let Operation::Call { sockets, .. } = &mut n.kind else {
+                    return Err("Expected a group call".into());
+                };
+                n.inputs.push(original.clone());
+                *sockets = size;
+            }
             Ok(())
         })
     }

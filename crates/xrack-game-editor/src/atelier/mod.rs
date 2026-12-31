@@ -8,6 +8,9 @@ use std::{
 use xrack_game::content::digest;
 
 pub mod art;
+pub mod batch;
+pub mod catalog;
+mod composition;
 pub mod dependencies;
 pub mod graph;
 pub mod history;

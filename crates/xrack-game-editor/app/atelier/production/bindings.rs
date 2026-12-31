@@ -36,6 +36,26 @@ impl Port {
             FieldType::Integer => vec![Source::SurfaceId, Source::Material { layer }],
             _ => vec![],
         };
+
+        choices.extend(
+            [
+                seq::Measure::Position,
+                seq::Measure::Direction,
+                seq::Measure::Velocity,
+                seq::Measure::Distance,
+                seq::Measure::Falloff,
+                seq::Measure::Count,
+                seq::Measure::Hit,
+                seq::Measure::Tint,
+                seq::Measure::Center,
+            ]
+            .into_iter()
+            .filter(|m| m.kind() == value.kind())
+            .map(|output| Source::Nearby {
+                query: Default::default(),
+                output,
+            }),
+        );
         choices.push(Source::Value(value));
         let active = current.map(|b| b.source.clone());
         if let Some(bound) = &active {
@@ -55,6 +75,17 @@ impl Port {
     }
     fn display(&self, index: usize) -> &str {
         match self.choices[index % self.choices.len()] {
+            Source::Nearby { output, .. } => match output {
+                seq::Measure::Position => "Nearest point",
+                seq::Measure::Direction => "Nearest direction",
+                seq::Measure::Velocity => "Nearest velocity",
+                seq::Measure::Center => "Crowd center",
+                seq::Measure::Distance => "Nearest distance",
+                seq::Measure::Count => "Nearby count",
+                seq::Measure::Tint => "Nearest tint",
+                seq::Measure::Hit => "Any nearby",
+                seq::Measure::Falloff => "Falloff",
+            },
             Source::Time => "Time",
             Source::WaterDepth => "WaterDepth",
             Source::WaterLevel => "WaterLevel",

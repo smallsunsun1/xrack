@@ -94,19 +94,6 @@ impl MotionCue {
     }
 }
 
-fn in_branch(rig: &art::Skin, root: u16, mut joint: u16) -> bool {
-    for _ in 0..rig.joints.len() {
-        if joint == root {
-            return true;
-        }
-        let Some(parent) = rig.joints.get(usize::from(joint)).and_then(|v| v.parent) else {
-            return false;
-        };
-        joint = parent;
-    }
-    false
-}
-
 impl Animation {
     pub(super) fn valid(&self) -> bool {
         name(&self.clip)
@@ -324,7 +311,7 @@ impl Sample {
             // A partial action leaves notifications on unaffected joints
             // (e.g. footsteps under an upper-body attack) in locomotion.
             base.retain(|f| {
-                root.is_some_and(|mask| f.cue.joint.is_none_or(|j| !in_branch(rig, mask, j)))
+                root.is_some_and(|mask| f.cue.joint.is_none_or(|j| !rig.in_branch(mask, j)))
             });
             let after = (previous > action.start).then(|| action.elapsed(previous));
             let until = action.elapsed(now);
@@ -332,7 +319,7 @@ impl Sample {
                 clip.events_with_repeat(after, until, action.end == EndMode::Loop)?
             {
                 if let (Some(mask), Some(joint)) = (root, cue.joint)
-                    && !in_branch(rig, mask, joint)
+                    && !rig.in_branch(mask, joint)
                 {
                     continue;
                 }
@@ -373,7 +360,7 @@ impl Actor {
     pub fn motion(&self, rig: &art::Skin, part: &str, sample: &Sample) -> Result<art::RigPlayback> {
         let mut play =
             if let Some(control) = sample.controllers.get(&self.id).and_then(|v| v.get(part)) {
-                control.clone()
+                control.play.clone()
             } else if let Some(clip) = &self.clip
                 && rig.motion.clips.contains_key(clip)
             {
@@ -405,5 +392,29 @@ impl Actor {
             });
         }
         Ok(play)
+    }
+}
+
+impl Actor {
+    /// Transforms after the same constraints and secondary motion used by
+    /// sockets. The part origin and actor world matrix are applied by callers.
+    pub fn posed<'a>(
+        &self,
+        rig: &art::Skin,
+        part: &str,
+        sample: &'a Sample,
+    ) -> Result<std::borrow::Cow<'a, [Transform]>> {
+        if let Some(pose) = sample.poses.get(&self.id).and_then(|p| p.get(part)) {
+            yes(pose.len() == rig.joints.len(), "Incomplete joint pose")?;
+            return Ok(std::borrow::Cow::Borrowed(pose));
+        }
+        let play = self.motion(rig, part, sample)?;
+        let animation = rig.animate(&play, millis(sample.tick))?;
+        let mut rest = rig.rest();
+        for (bone, d) in rest.iter_mut().zip(animation.deltas) {
+            *bone = d.transform().then(*bone);
+        }
+        let pose = rig.pose(&rig.constrained(&rest, &Default::default())?)?;
+        Ok(std::borrow::Cow::Owned(pose.world))
     }
 }

@@ -679,6 +679,12 @@ fn rig_keys_loop_across_zero_and_blend_only_the_selected_joint_branch() -> Resul
         ..Default::default()
     };
     let sample = s.animate(&play, 500)?;
+
+    let rows = s.joint_mix(&play, 500, 0)?;
+    assert_eq!(rows[0].contribution, 1.);
+    assert!(rows[1].masked && rows[1].keyed);
+    assert_eq!(rows[1].contribution, 0.);
+    assert_eq!(s.joint_mix(&play, 500, 2)?[1].contribution, 0.5);
     assert_eq!(sample.shapes["crease"], 0.3);
     assert_eq!(sample.deltas[0].offset, mid.offset);
     assert!((sample.deltas[0].radians.cos() - mid.radians.cos()).abs() < 1e-5);
@@ -687,6 +693,12 @@ fn rig_keys_loop_across_zero_and_blend_only_the_selected_joint_branch() -> Resul
     assert_eq!(sample.deltas[3], JointDelta::default());
     play.layers[0].root = None;
     play.layers[0].mode = MixMode::CrossFade;
+
+    let rows = s.joint_mix(&play, 500, 0)?;
+    assert_eq!([rows[0].contribution, rows[1].contribution], [0.5, 0.5]);
+    let rest = s.joint_mix(&play, 500, 3)?;
+    assert!(!rest[1].keyed && !rest[1].masked);
+    assert_eq!(rest[1].contribution, 0.5);
     assert_eq!(s.animate(&play, 500)?.shapes["crease"], 0.15);
     play.layers[0].weight = f32::NAN;
     assert!(s.animate(&play, 500).is_err());
@@ -1279,6 +1291,24 @@ fn motion_priority_and_interrupts_preserve_a_continuous_mix_and_fixed_cues() -> 
     a.parameters.insert("hit".into(), 1.);
     let interrupt = a.advance(&bank, 0)?;
     assert_eq!(interrupt.state, "hurt");
+    assert_eq!(
+        walk.transitions,
+        [TransitionHit {
+            edge: 1,
+            at_ms: 10,
+            exit_ms: 10,
+            interrupted: false
+        }]
+    );
+    assert_eq!(
+        interrupt.transitions,
+        [TransitionHit {
+            edge: 3,
+            at_ms: 70,
+            exit_ms: 60,
+            interrupted: true
+        }]
+    );
     assert_eq!(interrupt.play.clip, walk.play.clip);
     assert_eq!(interrupt.play.layers[0].weight, walk.play.layers[0].weight);
     a.parameters.clear();
@@ -1460,4 +1490,49 @@ fn a_removed_caster_discards_only_its_local_baked_texels() {
     assert_eq!(baked.ao[6 * 16 + 6], 1.);
     assert_eq!(baked.indirect[0], [1.; 3]);
     assert_eq!(baked.ao[255], 0.4);
+}
+
+#[test]
+fn controller_records_two_transitions_inside_one_fixed_step_even_when_state_returns() -> Result<()>
+{
+    let mut bank = MotionBank::default();
+    bank.graph.entry = "a".into();
+    bank.clips.insert("pose".into(), RigClip::default());
+    for name in ["a", "b"] {
+        bank.graph
+            .states
+            .insert(name.into(), MotionState::single("pose"));
+    }
+    for (from, to) in [("a", "b"), ("b", "a")] {
+        bank.graph.transitions.push(Transition {
+            from: from.into(),
+            to: to.into(),
+            minimum_ms: 0,
+            fade_ms: 0,
+            gate: Gate::After(7),
+            priority: 0,
+            curve: Ease::Linear,
+            interrupt: Interrupt::Open,
+        });
+    }
+    let mut journal = MotionReplay::default();
+    let sample = journal.sample(&bank, 1, 60)?;
+    assert_eq!(sample.state, "a");
+    assert_eq!(sample.elapsed, 2);
+    assert_eq!(
+        sample
+            .transitions
+            .iter()
+            .map(|t| (t.edge, t.at_ms))
+            .collect::<Vec<_>>(),
+        [(0, 7), (1, 14)]
+    );
+    let next = journal.sample(&bank, 2, 60)?;
+    assert_eq!(next.transitions.len(), 2);
+    assert!(journal.sample(&bank, 0, 60)?.transitions.is_empty());
+    assert_eq!(
+        journal.sample(&bank, 1, 60)?.transitions,
+        sample.transitions
+    );
+    Ok(())
 }

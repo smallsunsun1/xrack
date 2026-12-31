@@ -544,34 +544,28 @@ impl Emitter {
             }
             "tidy" => self.doc.tidy(&page)?,
             "group" => {
-                let mut ids = BTreeSet::new();
-                let nodes = &page.get(self.doc.asset())?.nodes;
-                let i = nodes
-                    .iter()
-                    .position(|n| n.id == id)
-                    .ok_or("Select an expression to extract")?;
-                if nodes[i].kind.writes() {
-                    return Err("Choose an expression with an output".into());
+                let mut ids = self.chosen(&page)?;
+                if ids.len() == 1 {
+                    ids = self.doc.inputs(&page, id)?;
                 }
-                ids.insert(id);
-                // Include preceding exclusive dependencies when doing so
-                // preserves execution order and the single result.
-                for n in nodes[..i].iter().rev() {
-                    if n.kind.writes() {
-                        break;
-                    }
-                    let consumers: Vec<_> = nodes
-                        .iter()
-                        .filter(|v| v.inputs.contains(&Input::Socket(n.id)))
-                        .collect();
-                    if consumers.is_empty() || consumers.iter().any(|q| !ids.contains(&q.id)) {
-                        break;
-                    }
-                    ids.insert(n.id);
-                }
-                let number = self.doc.asset().subgraphs.len() + 1;
+                let number = (1..)
+                    .find(|n| {
+                        !self
+                            .doc
+                            .asset()
+                            .subgraphs
+                            .contains_key(&format!("expression-{n}"))
+                    })
+                    .ok_or("No free group name")?;
                 self.doc
                     .extract(&page, &ids, id, &format!("expression-{number}"))?;
+                self.page = graph::pages(self.doc.asset())
+                    .iter()
+                    .position(|v| v == &page)
+                    .ok_or("Missing parent page")?;
+                self.selection.clear();
+                self.multiple = false;
+                self.pin = 0;
             }
             "insert" => {
                 let (kind, inputs) = self

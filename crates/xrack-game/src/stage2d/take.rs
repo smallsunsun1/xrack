@@ -180,7 +180,38 @@ impl Take {
                         .rigs
                         .get(&(actor.atlas.clone(), name.clone()))
                         .ok_or("Missing recorded controller rig")?;
-                    rig.animate(play, millis(frame.tick))?;
+                    yes(
+                        rig.motion.graph.states.contains_key(&play.state)
+                            && play.elapsed_ms <= millis(frame.tick),
+                        "Invalid animation state or clock",
+                    )?;
+
+                    let mut previous: Option<(u64, &str)> = None;
+                    for hit in &play.transitions {
+                        let edge = rig
+                            .motion
+                            .graph
+                            .transitions
+                            .get(usize::from(hit.edge))
+                            .ok_or("Unknown controller edge")?;
+                        yes(
+                            hit.at_ms >= millis(frame.tick.saturating_sub(1))
+                                && hit.at_ms <= millis(frame.tick)
+                                && hit.exit_ms <= hit.at_ms
+                                && previous.is_none_or(|(start, state)| {
+                                    hit.at_ms - hit.exit_ms == start && edge.from == state
+                                }),
+                            "Invalid controller transition path",
+                        )?;
+                        previous = Some((hit.at_ms, &edge.to));
+                    }
+                    if let Some((start, state)) = previous {
+                        yes(
+                            state == play.state && millis(frame.tick) - start == play.elapsed_ms,
+                            "Controller transition does not match the displayed state",
+                        )?;
+                    }
+                    rig.animate(&play.play, millis(frame.tick))?;
                 }
             }
             for (id, layers) in &frame.poses {
@@ -196,6 +227,18 @@ impl Take {
                         .get(&(actor.atlas.clone(), key.clone()))
                         .ok_or("Recording contains an unknown rig")?;
                     rig.from_world(pose.clone())?;
+                }
+            }
+
+            for r in &frame.bindings {
+                yes(
+                    r.cast < plan.skills.len()
+                        && !r.field.is_empty()
+                        && r.value.kind().read(r.value.values())? == r.value,
+                    "Invalid recorded skill reading",
+                )?;
+                if let Some(hit) = &r.nearby {
+                    hit.validate(&plan.scene)?;
                 }
             }
             for (cast, name, value) in &frame.values {

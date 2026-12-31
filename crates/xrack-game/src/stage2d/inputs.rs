@@ -4,6 +4,10 @@ use vfx::{Datum, FieldType};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Source {
+    Nearby {
+        query: Neighborhood,
+        output: Measure,
+    },
     Value(Datum),
     Socket,
     Target,
@@ -12,11 +16,19 @@ pub enum Source {
     ContactPoint,
     RelativeVelocity,
     SurfaceId,
-    Material { layer: i32 },
+    Material {
+        layer: i32,
+    },
     WaterDepth,
     WaterLevel,
-    SplinePoint { strip: usize, u: f32 },
-    SplineDirection { strip: usize, u: f32 },
+    SplinePoint {
+        strip: usize,
+        u: f32,
+    },
+    SplineDirection {
+        strip: usize,
+        u: f32,
+    },
     Time,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -26,9 +38,47 @@ pub struct Binding {
     #[serde(default)]
     pub fallback: Option<Datum>,
 }
+impl Source {
+    pub(super) fn project(&self, d: Datum, projection: Transform) -> Result<Datum> {
+        Ok(match d {
+            Datum::Point([x, y, z]) => {
+                let [u, v] = projection
+                    .inverse()
+                    .ok_or("Invalid simulation space")?
+                    .map([x, y]);
+                Datum::Point([u, v, z / projection.x[0]])
+            }
+            Datum::Direction([x, y, z]) if self.velocity() => {
+                let [u, v] = projection
+                    .inverse()
+                    .ok_or("Invalid simulation space")?
+                    .vector([x, y]);
+                Datum::Direction([u, v, z / projection.x[0]])
+            }
+            Datum::Direction([x, y, z]) => Datum::Direction([x, y * projection.y[1].signum(), z]),
+            v => v,
+        })
+    }
+
+    pub(super) fn velocity(&self) -> bool {
+        matches!(
+            self,
+            Self::Velocity
+                | Self::RelativeVelocity
+                | Self::Nearby {
+                    output: Measure::Velocity,
+                    ..
+                }
+        )
+    }
+}
 impl Binding {
     pub fn validate(&self, kind: FieldType) -> Result<()> {
         let actual = match self.source {
+            Source::Nearby { query, output } => {
+                query.validate()?;
+                output.kind()
+            }
             Source::Value(d) => {
                 yes(
                     d.kind().read(d.values())? == d,
@@ -58,10 +108,23 @@ impl Binding {
         }
         Ok(())
     }
-    pub fn sample(&self, ctx: &Inputs<'_>) -> Result<(Datum, bool)> {
+    fn sample(&self, ctx: &Inputs<'_>) -> Result<(Datum, bool, Option<Nearby>)> {
+        let mut evidence = None;
         let p = |[x, y]: Point| [x, y, 0.];
         let at = ctx.target.unwrap_or(ctx.socket);
         let value = match self.source {
+            Source::Nearby { query, output } => {
+                let (hit, value) = query.resolve(
+                    ctx.positions.ok_or("Missing spatial index")?,
+                    ctx.scene,
+                    ctx.frame,
+                    ctx.cast,
+                    ctx.socket,
+                    output,
+                )?;
+                evidence = hit;
+                value
+            }
             Source::Value(d) => Some(d),
             Source::Socket => Some(Datum::Point(p(ctx.socket))),
             Source::Target => ctx.target.map(|v| Datum::Point(p(v))),
@@ -110,11 +173,15 @@ impl Binding {
             .or(self.fallback)
             .ok_or_else(|| format!("Missing {:?} and no fallback specified", self.source))?;
         yes(d.kind().read(d.values())? == d, "Bound value is invalid")?;
-        Ok((d, value.is_none()))
+        Ok((d, value.is_none(), evidence))
     }
 }
 
 pub struct Inputs<'a> {
+    pub(super) positions: Option<&'a neighborhood::Positions>,
+    pub(super) scene: &'a Scene,
+    pub(super) frame: &'a Sample,
+    pub(super) cast: usize,
     pub tick: u32,
     pub socket: Point,
     pub target: Option<Point>,
@@ -138,6 +205,9 @@ impl Water {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Reading {
+    pub cast: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nearby: Option<Nearby>,
     pub field: String,
     pub value: Datum,
     pub fallback: bool,
@@ -148,8 +218,10 @@ pub(super) fn observe(
     binding: &Binding,
     ctx: &Inputs<'_>,
 ) -> Result<Datum> {
-    let (value, fallback) = binding.sample(ctx).map_err(|e| format!("{name}: {e}"))?;
+    let (value, fallback, nearby) = binding.sample(ctx).map_err(|e| format!("{name}: {e}"))?;
     out.push(Reading {
+        cast: ctx.cast,
+        nearby,
         field: name,
         value,
         fallback,

@@ -331,6 +331,18 @@ impl Desk {
             .ok_or("Missing external event")?;
         self.edit("cast-event", &events[(j + 1) % events.len()])
     }
+    pub(super) fn local_key(&self, original: &str) -> Result<String> {
+        let stem = original.rsplit_once('.').ok_or("Missing extension")?.0;
+        (1..=8192)
+            .map(|n| format!("{stem}-copy-{n}.xrskill"))
+            .find(|candidate| {
+                !self.doc.get().skills.contains_key(candidate)
+                    && !self.root.join(candidate).exists()
+                    && !self.player.plan.users.contains_key(candidate)
+                    && self.doc.get().resolve(&self.root, candidate).is_err()
+            })
+            .ok_or("Unable to name the local skill".into())
+    }
     pub fn fork_skill(&mut self) -> Result<()> {
         let i = self.cast().ok_or("Select a shared skill")?;
         let original = self.scene().casts[i].skill.clone();
@@ -339,15 +351,7 @@ impl Desk {
         if original.ends_with(".xrvfx") {
             copy.graph = original.rsplit('/').next().ok_or("Missing graph")?.into();
         }
-        let stem = original.rsplit_once('.').ok_or("Missing extension")?.0;
-        let key = (1..=8192)
-            .map(|n| format!("{stem}-copy-{n}.xrskill"))
-            .find(|candidate| {
-                !self.doc.get().skills.contains_key(candidate)
-                    && !self.root.join(candidate).exists()
-                    && !self.player.plan.users.contains_key(candidate)
-            })
-            .ok_or("Unable to name the local skill")?;
+        let key = self.local_key(&original)?;
         self.change(|doc| {
             doc.skills.insert(key.clone(), copy);
             doc.scene.casts[i].skill = key;

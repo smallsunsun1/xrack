@@ -265,7 +265,7 @@ struct Lower<'a> {
     graph: &'a EffectGraph,
     plan: Plan,
     stack: Vec<&'a str>,
-    arguments: [Operand; 3],
+    arguments: Vec<Operand>,
     signal_mask: u32,
     groups: usize,
 }
@@ -283,7 +283,7 @@ impl<'a> Lower<'a> {
             graph,
             plan: Plan::default(),
             stack: vec![],
-            arguments: [Operand::Constant([0.; 4]); 3],
+            arguments: vec![Operand::Constant([0.; 4]); src.arguments.len().min(MAX_ARGUMENTS)],
             signal_mask: 0,
             groups: 0,
         };
@@ -309,7 +309,7 @@ impl<'a> Lower<'a> {
         Ok(l.plan)
     }
     fn graph(&mut self, g: &'a Graph) -> Result<Option<usize>, String> {
-        symbols(g.arguments.iter(), 3, "subgraph argument")?;
+        symbols(g.arguments.iter(), MAX_ARGUMENTS, "subgraph argument")?;
         if g.result.is_some() {
             check(
                 g.nodes.iter().all(|n| !n.kind.writes()),
@@ -345,6 +345,46 @@ impl<'a> Lower<'a> {
             })
             .transpose()
     }
+    // Follow resolved operands across nested calls, including identities
+    // inserted for group results. Grouping cannot bypass a kernel signature.
+    fn check_type(&self, mut operand: Operand, kind: FieldType) -> Result<(), String> {
+        let input = loop {
+            match operand {
+                Operand::Constant(v) => {
+                    kind.read(v)?;
+                    break None;
+                }
+                Operand::Uniform(i) => {
+                    break self
+                        .graph
+                        .parameters
+                        .keys()
+                        .nth(i)
+                        .and_then(|name| self.graph.types.get(name))
+                        .copied();
+                }
+                Operand::Temp(i) => {
+                    let inst = self
+                        .plan
+                        .operations
+                        .get(i)
+                        .ok_or("Missing operand producer")?;
+                    match &inst.op {
+                        Operation::Kernel { function, .. } => {
+                            break self.graph.kernels.get(function).map(|op| op.output);
+                        }
+                        Operation::Pass => operand = inst.input[0],
+                        _ => break None,
+                    }
+                }
+                _ => break None,
+            }
+        };
+        check(
+            input.is_none_or(|ty| ty == kind || kind == FieldType::Vector),
+            "Incompatible extension socket type",
+        )
+    }
     fn lower(
         &mut self,
         g: &'a Graph,
@@ -358,12 +398,21 @@ impl<'a> Lower<'a> {
         }
         state[i] = Some(usize::MAX);
         let n = &g.nodes[i];
+        let call = matches!(n.kind, Operation::Call { .. });
+        let limit = if call { MAX_ARGUMENTS } else { 3 };
         check(
-            n.kind.arity() == n.inputs.len() && n.inputs.len() <= 3,
+            n.kind.arity() == n.inputs.len() && n.inputs.len() <= limit,
             "Wrong effect socket count",
         )?;
         let mut args = [Operand::Constant([0.; 4]); 3];
-        for (dest, src) in args.iter_mut().zip(&n.inputs) {
+        let mut pins = Vec::new();
+        let slots = if call {
+            pins.resize(n.inputs.len(), Operand::Constant([0.; 4]));
+            pins.as_mut_slice()
+        } else {
+            &mut args[..]
+        };
+        for (dest, src) in slots.iter_mut().zip(&n.inputs) {
             *dest = match src {
                 Input::Attribute(a) => Operand::Lane(resolve(&self.graph.attributes, a)?),
                 Input::Value(v) => {
@@ -421,25 +470,8 @@ impl<'a> Lower<'a> {
                     n.inputs.len() == kernel.inputs.len(),
                     "Extension signature changed",
                 )?;
-                for (kind, socket) in kernel.inputs.iter().zip(&n.inputs) {
-                    let input = match socket {
-                        Input::Value(v) => {
-                            kind.read(*v)?;
-                            None
-                        }
-                        Input::Parameter(s) => graph.types.get(s),
-                        Input::Socket(k) => index.get(k).and_then(|&j| match &g.nodes[j].kind {
-                            Operation::Kernel { function, .. } => {
-                                graph.kernels.get(function).map(|op| &op.output)
-                            }
-                            _ => None,
-                        }),
-                        _ => None,
-                    };
-                    check(
-                        input.is_none_or(|ty| ty == kind || *kind == FieldType::Vector),
-                        "Incompatible extension socket type",
-                    )?;
+                for (&kind, operand) in kernel.inputs.iter().zip(args) {
+                    self.check_type(operand, kind)?;
                 }
                 graph
                     .kernels
@@ -457,13 +489,12 @@ impl<'a> Lower<'a> {
                     .subgraphs
                     .get(label)
                     .ok_or_else(|| format!("Unknown subgraph '{label}'"))?;
-                let call = matches!(n.kind, Operation::Call { .. });
                 check(
                     child.arguments.len() == n.inputs.len() && call == child.result.is_some(),
                     "Subgraph interface mismatch",
                 )?;
                 self.stack.push(label.as_str());
-                let saved = std::mem::replace(&mut self.arguments, args);
+                let saved = std::mem::replace(&mut self.arguments, pins);
                 let output = self.graph(child)?;
                 self.arguments = saved;
                 self.stack.pop();

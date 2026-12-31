@@ -842,3 +842,265 @@ stage-owner-heading = Choose a preview for this shared skill
 stage-owner-description = Choose a scene and instance. Use Make unique before changing just one actor.
 stage-owner-pick = Open
 stage-event-add = Add · { $name }
+
+work-title = Production
+work-open = Production tools
+work-batch = Batch edit
+work-assets = Project assets
+work-motion = Animation
+work-groups = Node groups
+work-space = Spatial inputs
+work-monitor = FX monitor
+work-export = Save report
+work-close = Close
+work-folder = Choose a project folder
+work-loading = Indexing project files…
+work-search = Filter by name, path or value
+work-run = Run to next stop
+work-list = Load selection
+work-copy = Copy with inputs
+work-destination = Choose a parent for a new asset folder
+work-cancel = Cancel copy
+work-progress = Copying project files   { $done } / { $count }
+work-tree = Select inputs
+work-all = Select matches
+work-none = Clear
+work-prev = Previous
+work-next = Next
+work-pages = { $page }  /  { $pages }
+work-count = { $shown } matches   /   { $total } items
+work-marked = { $count } selected
+work-no-match = No matches. Shorten or clear the search.
+work-disk = The index follows saved files on disk. Refresh after saving. Full scan reads all manifests again.
+work-time = Tick { $tick }    ·    { $start } – { $end }
+work-help = { $tab ->
+    [0] Select rows, choose a property, then preview the changes before applying them together.
+    [1] Trace an asset to its owners, inspect the dependency chain or open a document.
+    [2] Select a joint and capture a range. Jump to a transition or pin a pose to compare.
+    [3] Check connected expressions. Click the result row to choose the group output.
+    [4] Select a typed port, choose a measurement and check the radius before binding.
+    [5] Capture a range, rank the busiest systems and jump to their first warning.
+   *[other] —
+    }
+work-foot = { $tab ->
+    [0] Values update as you type. Movement follows the whole path. One undo reverts the batch.
+    [1] ↑ Direct owners    ↓ Direct inputs    ·    Select the relationship button again to return to the project.
+    [2] The curve shows joint angle. Orange marks show breakpoints. Click the timeline to seek.
+    [3] Name a pin to expose a value or rename an argument. Expand changes only the selected call.
+    [4] Measurements use canvas pixels. Recorded values come from the step entering the displayed frame.
+    [5] CPU simulation counters. The curve shows live particles. Orange marks flag rejected births, lost events, invalid data or fallbacks.
+   *[other] —
+    }
+work-empty = { $tab ->
+    [0] No editable items in this category. Try the other stage category.
+    [1] Choose a project folder to scan, or change the resource filter.
+    [2] Choose a bound sprite layer, a stage with an animated actor or another breakpoint filter.
+    [3] This page has no expressions. Switch pages or insert nodes in the graph.
+    [4] This stage has no compatible typed inputs. Add a typed parameter or a payload field to an event cue.
+    [5] No systems in this view. Switch filters or add a skill instance to the stage.
+   *[other] —
+    }
+work-column = { $tab ->
+    [1] Owners  /  Inputs  /  Size
+    [2] Breakpoints
+    [4] Field type
+    [5] Live or peak  /  Slots
+   *[other] { "" }
+    }
+work-message = { $code ->
+    [restored] Restored the saved asset selection.
+    [copied] Copied the selection and its indexed dependencies into a new folder.
+    [cancelled] Copy cancelled. Only the unfinished output was removed.
+    [original] Viewing the original. Pending values are listed below.
+    [review] Review the proposed values. Nothing has been applied yet.
+    [applied] Applied to this document. Save when ready.
+    [history] History restored. Review the current values before continuing.
+    [exported] Report saved.
+   *[other] —
+    }
+work-label = { $code ->
+    [collection] Selection
+    [documents] Documents
+    [systems] All systems
+    [all] All files
+    [broken] Issues only
+    [roots] No direct owners
+    [largest] Largest first
+    [popular] Most referenced
+    [used-by] Owners  /  Return
+    [deps] Inputs  /  Return
+    [actors] Actors
+    [casts] Skill instances
+    [move] Move
+    [scale] Scale
+    [angle] Rotate
+    [plane] Draw plane
+    [order] Draw order
+    [tint] Tint
+    [delay] Shift start
+    [stagger] Stagger
+    [follow] Follow socket
+    [critical] Critical
+    [visibility] Visibility
+    [opacity] Opacity
+    [pivot] Pivot
+    [material] Copy active material
+    [restore] Restore visibility
+    [enabled] Enabled
+    [capacity] Capacity
+    [rate] Emission rate
+    [burst] Burst
+    [priority] Priority
+    [start] Shift delay
+    [any-stop] All breakpoints
+    [transition] State changes
+    [marker] Markers
+    [action] Skill actions
+    [joints] Joint list
+    [stops] Breakpoint list
+    [page] Next graph page
+    [socket] Input { $index }
+    [private] This instance only
+    [shared-skill] Shared skill
+    [position] Nearest position
+    [centroid] Crowd center
+    [velocity] Nearest velocity
+    [direction] Direction to nearest
+    [distance] Nearest distance
+    [count] Nearby count
+    [detected] Any in range
+    [falloff] Linear falloff
+    [severity] Warnings
+    [peak] Peak particles
+    [events] Events
+   *[other] { $code }
+    }
+work-field = { $code ->
+    [move] Offset X, Y in px
+    [scale] Multiplier
+    [angle] Rotation delta (degrees)
+    [plane] Plane number
+    [order] Order delta
+    [tint] Linear R, G, B, A
+    [delay] Offset in ticks
+    [stagger] Extra ticks per instance
+    [follow] 1 follows, 0 stays in the world
+    [critical] 1 critical, 0 standard
+    [visibility] 1 visible, 0 hidden
+    [opacity] Opacity, 0 – 100 %
+    [pivot] Normalized X, Y in 0 – 1
+    [enabled] 1 enabled, 0 disabled
+    [capacity] Slots per emitter
+    [rate] Particles per second
+    [burst] Initial particles
+    [priority] Priority
+    [start] Delay offset in ticks
+    [range] Start..end (up to 3600 ticks)
+    [name] New group name
+    [pin] Pin name
+    [radius] Radius in px
+    [plane-mask] Plane or *
+   *[other] —
+    }
+work-action = { $code ->
+    [folder] Choose folder
+    [refresh] Refresh changes
+    [rescan] Full rescan
+    [impact] Find owners
+    [dependencies] Trace inputs
+    [open-asset] Open document
+    [original] Show original
+    [proposed] Show changes
+    [discard] Cancel preview
+    [invert] Invert matches
+    [preview] Preview changes
+    [apply] Apply batch
+    [locate] Show in editor
+    [undo] Undo
+    [redo] Redo
+    [none] Clear selection
+    [extract] Create group
+    [enter] Enter group
+    [inline] Expand this call
+    [back] Return to caller
+    [expose] Expose or rename pin
+    [bind] Bind input
+    [target] Center on target
+    [origin-socket] Center on socket
+    [owner-on] Include owner
+    [owner-off] Exclude owner
+    [unbind] Reset binding
+    [sample] Jump to event
+    [capture] Capture range
+    [previous-stop] Previous stop
+    [next-stop] Next stop
+    [pin] Pin pose
+    [at-pin] Jump to reference
+    [peak] Go to peak
+    [issue] First warning
+    [up] Back to instances
+    [drill] Show emitters
+    [show-all] Show all
+    [solo] Solo instance
+   *[other] —
+    }
+work-reading = { $code ->
+    [instant] Live / Born / Warnings
+    [bundle] Files / Copy size
+    [copied] Copied to
+    [transition] State transition
+    [interrupted] Interrupted fade
+    [rule] Gate
+    [fade] Priority / Fade / Policy
+    [root] Project
+    [origin] Tracing
+    [size] Files / Total size
+    [cache] Read / Reused / Skipped
+    [issues] Affected files
+    [problem] Check
+    [format] Format / Size
+    [used-by] Direct owners
+    [deps] Direct inputs
+    [parent] Used by
+    [child] Depends on
+    [selected] Selected
+    [available] Available
+    [source] Source
+    [socket] Input
+    [pins] Group inputs
+    [shared] Retained in parent
+    [uses] Call sites
+    [consumer] Output to
+    [override] Overridden
+    [nearest] Nearest
+    [hits] In range
+    [sample] Probe now
+    [fallback] Fallback
+    [default] Default
+    [bound] Binding
+    [recorded] Committed
+    [joint] Joint
+    [state] State / Elapsed
+    [world] Position / Angle
+    [delta] From reference
+    [marker] Marker
+    [action] Skill action
+    [masked] Masked out
+    [unkeyed] No joint track
+    [mix] Weight → Contribution
+    [parameter] Input
+    [solve] Solvers
+    [gap] Hidden or absent
+    [stops] Breakpoints
+    [high] Peak / Tick
+    [born] Born / Hits / Events
+    [over] Rejected / Lost / Invalid
+    [system] Casts / Peak / Warnings
+    [solo] Solo
+    [capacity] Slots / Requested
+    [substeps] Simulation steps
+    [received] Received
+    [sent] Sent
+    [now] Live / Capacity
+   *[other] { "" }
+    }

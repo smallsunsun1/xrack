@@ -376,7 +376,19 @@ pub struct Animator {
     tracks: BTreeMap<usize, u64>,
     pub parameters: BTreeMap<String, f32>,
 }
+
+/// A committed state-machine edge. Keep the index into the authored graph
+/// so diagnostics can recover the exact gate, even for parallel edges.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TransitionHit {
+    pub edge: u16,
+    pub at_ms: u64,
+    pub exit_ms: u64,
+    pub interrupted: bool,
+}
 pub struct AnimationFrame {
+    pub transitions: Vec<TransitionHit>,
     pub play: RigPlayback,
     pub events: Vec<FiredCue>,
     pub state: String,
@@ -508,6 +520,7 @@ impl Animator {
             self.state = g.entry.clone();
         }
         let mut left = u64::from(delta_ms);
+        let mut transitions = Vec::new();
         let mut events = vec![];
         for _ in 0..128 {
             let s = g
@@ -528,19 +541,21 @@ impl Animator {
             let pending = g
                 .transitions
                 .iter()
-                .filter(|tr| tr.from == self.state)
-                .filter_map(|tr| {
+                .enumerate()
+                .filter(|(_, tr)| tr.from == self.state)
+                .filter_map(|(edge, tr)| {
                     let due = tr.gate.due(&self.parameters, duration)?;
                     let allowed = self.fade.as_ref().map_or(0, |f| f.can_start(tr));
                     Some((
                         self.elapsed
                             .max(u64::from(due.max(tr.minimum_ms)))
                             .max(allowed),
+                        edge,
                         tr,
                     ))
                 })
-                .filter(|(when, _)| *when <= end)
-                .min_by_key(|(at, t)| (*at, std::cmp::Reverse(t.priority)));
+                .filter(|(when, _, _)| *when <= end)
+                .min_by_key(|(at, _, t)| (*at, std::cmp::Reverse(t.priority)));
             let at = pending.map_or(end, |p| p.0);
             if at > self.elapsed || pending.is_none() {
                 for (time, cue) in
@@ -557,7 +572,7 @@ impl Animator {
             self.elapsed = at;
             self.started = true;
             let pose = self.pose(bank, &samples, at, s.sync.as_deref())?;
-            let Some((_, tr)) = pending else {
+            let Some((_, edge, tr)) = pending else {
                 if self.fade.as_ref().is_some_and(|f| f.remaining(at) == 0.) {
                     self.fade = None;
                 }
@@ -579,12 +594,23 @@ impl Animator {
                     });
                 }
                 return Ok(AnimationFrame {
+                    transitions,
                     play,
                     events,
                     state: self.state.clone(),
                     elapsed: at,
                 });
             };
+
+            transitions.push(TransitionHit {
+                edge: edge as u16,
+                at_ms: self
+                    .origin
+                    .checked_add(at)
+                    .ok_or("Animation time overflow")?,
+                exit_ms: at,
+                interrupted: self.fade.as_ref().is_some_and(|f| f.remaining(at) > 0.),
+            });
             // Preserve the exact mixture on an interrupted fade. The old
             // clips continue at their sampled phase without firing cues.
             self.fade = (tr.fade_ms > 0).then_some(Fade {
@@ -721,6 +747,7 @@ impl MotionReplay {
         let mut cursor = if restore { None } else { self.cursor };
         let mut latest = if restore { None } else { self.last.clone() };
         let mut events = Vec::new();
+        let mut transitions = vec![];
         let at = |i: u64| i * 1000 / u64::from(hz);
         let mut frame = loop {
             let next = cursor.map_or(0, |v| v + 1);
@@ -752,6 +779,11 @@ impl MotionReplay {
                     "Too many motion events during replay",
                 )?;
                 events.append(&mut frame.events);
+                require(
+                    transitions.len() + frame.transitions.len() <= 65536,
+                    "Too many controller transitions during replay",
+                )?;
+                transitions.append(&mut frame.transitions);
             }
             cursor = Some(end);
             if end == tick {
@@ -759,6 +791,7 @@ impl MotionReplay {
             }
         };
         frame.events = events;
+        frame.transitions = transitions;
         self.player = actor;
         self.cursor = Some(tick);
         self.frequency = hz;

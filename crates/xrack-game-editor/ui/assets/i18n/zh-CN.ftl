@@ -839,3 +839,265 @@ stage-owner-heading = 选择共享技能的预览场景
 stage-owner-description = 选择场景和技能实例。若只修改当前角色，可在工具中选择「独立副本」。
 stage-owner-pick = 打开实例
 stage-event-add = 新增 · { $name }
+
+work-title = 制作工具
+work-open = 打开制作工具
+work-batch = 批量编辑
+work-assets = 项目资源
+work-motion = 动画调试
+work-groups = 节点组合
+work-space = 空间绑定
+work-monitor = 特效诊断
+work-export = 导出报告
+work-close = 返回编辑
+work-folder = 选择项目目录
+work-loading = 正在建立资源索引…
+work-search = 按名称、路径或值筛选
+work-run = 播放至下一断点
+work-list = 载入选集
+work-copy = 连同依赖复制
+work-destination = 选择新资源目录的上级文件夹
+work-cancel = 取消复制
+work-progress = 正在复制项目资源   { $done } / { $count }
+work-tree = 选取上游节点
+work-all = 全选筛选结果
+work-none = 清空
+work-prev = 上一页
+work-next = 下一页
+work-pages = 第 { $page } / { $pages } 页
+work-count = 筛选结果 { $shown }   /   共 { $total } 项
+work-marked = 已选 { $count } 项
+work-no-match = 未找到匹配项，试试缩短或清空搜索条件。
+work-disk = 索引反映磁盘中已保存的资源。保存后可增量刷新，也可完整重读所有清单。
+work-time = 帧 { $tick }    ·    { $start } – { $end }
+work-help = { $tab ->
+    [0] 勾选多行，选择属性并输入新值。先预览逐项差异，再一次性应用。
+    [1] 从资源追溯使用者，查看依赖链，或直接打开支持的工作文档。
+    [2] 选择关节并采集一段动作，可以跳转到状态切换和事件，也可固定姿势进行对照。
+    [3] 勾选相连的表达式，单击结果行指定输出。已被其他分支使用的节点会保留在上层。
+    [4] 选择有类型的输入，切换采样方式并检查范围，再绑定到技能。默认只改当前实例。
+    [5] 采集时间区间，按异常、峰值或事件数排序，追到具体发射器和首次异常帧。
+   *[other] —
+    }
+work-foot = { $tab ->
+    [0] 输入新值将更新预览设置。移动角色会同时移动路径上的全部关键点。一次撤销可回退整批修改。
+    [1] ↑ 直接使用者    ↓ 直接依赖    ·    再点一次关系筛选按钮即可返回项目列表。
+    [2] 曲线表示关节角度，橙色标记表示断点。单击时间轴定位，固定姿势后可查看位移与角度差。
+    [3] 填写引脚名可公开当前输入或重命名参数。展开只影响当前调用。单击页名按钮切换非空图页。
+    [4] 距离单位为画布像素。实时探针使用当前姿势，录像读数来自到达当前帧的那次模拟。
+    [5] CPU 模拟统计。曲线显示存活粒子数，橙色标记表示生成受阻、事件丢失、数据无效或使用了默认值。
+   *[other] —
+    }
+work-empty = { $tab ->
+    [0] 此分类中没有可编辑项。可以在角色与技能实例间切换。
+    [1] 请选择项目目录，或切换资源筛选条件。
+    [2] 请先选择已绑定骨骼的精灵图层、带动画角色的场景，或切换断点类型。
+    [3] 当前页没有表达式。请切换图页，或在节点编辑区添加节点。
+    [4] 当前场景没有匹配的输入。请为特效图添加有类型的参数，或为技能增加带字段的事件。
+    [5] 当前视图中没有系统。请切换筛选条件，或向场景添加技能实例。
+   *[other] —
+    }
+work-column = { $tab ->
+    [1] 使用者  /  依赖  /  大小
+    [2] 断点
+    [4] 输入类型
+    [5] 当前或峰值  /  容量
+   *[other] { "" }
+    }
+work-message = { $code ->
+    [restored] 已载入保存的资源选集。
+    [copied] 已将选集和索引中的依赖复制到新目录。
+    [cancelled] 已取消复制并清理本次未完成的文件。
+    [original] 画面显示修改前的版本，列表保留待应用的变更。
+    [review] 请核对修改前后的值，当前仍为预览。
+    [applied] 已应用到当前文档。确认后可返回编辑区保存。
+    [history] 已刷新历史状态，请核对当前结果。
+    [exported] 报告已保存。
+   *[other] —
+    }
+work-label = { $code ->
+    [collection] 当前选集
+    [documents] 创作文档
+    [systems] 全部系统
+    [all] 全部文件
+    [broken] 仅看异常
+    [roots] 无直接使用者
+    [largest] 按大小排序
+    [popular] 按引用数量排序
+    [used-by] 使用者  /  返回列表
+    [deps] 依赖  /  返回列表
+    [actors] 角色
+    [casts] 技能实例
+    [move] 移动
+    [scale] 缩放
+    [angle] 旋转
+    [plane] 绘制层
+    [order] 绘制顺序
+    [tint] 染色
+    [delay] 平移起始帧
+    [stagger] 错峰启动
+    [follow] 跟随挂点
+    [critical] 关键实例
+    [visibility] 可见性
+    [opacity] 不透明度
+    [pivot] 轴心
+    [material] 复制当前层材质
+    [restore] 恢复源图显示
+    [enabled] 启用
+    [capacity] 容量
+    [rate] 发射速率
+    [burst] 爆发数量
+    [priority] 优先级
+    [start] 平移延时
+    [any-stop] 所有断点
+    [transition] 状态切换
+    [marker] 动画标记
+    [action] 技能动作
+    [joints] 关节列表
+    [stops] 断点列表
+    [page] 下一张图页
+    [socket] 输入 { $index }
+    [private] 仅当前实例
+    [shared-skill] 共享技能
+    [position] 最近位置
+    [centroid] 群体中心
+    [velocity] 最近目标速度
+    [direction] 指向最近目标
+    [distance] 最近距离
+    [count] 范围内数量
+    [detected] 范围内有目标
+    [falloff] 线性衰减
+    [severity] 按异常排序
+    [peak] 按峰值排序
+    [events] 按事件数排序
+   *[other] { $code }
+    }
+work-field = { $code ->
+    [move] 偏移 X, Y（像素）
+    [scale] 缩放倍率
+    [angle] 旋转增量（度）
+    [plane] 绘制层编号
+    [order] 顺序增量
+    [tint] 线性 R, G, B, A
+    [delay] 起始帧增量
+    [stagger] 依次追加的间隔帧数
+    [follow] 1 跟随挂点，0 保持世界位置
+    [critical] 1 关键，0 普通
+    [visibility] 1 显示，0 隐藏
+    [opacity] 不透明度，0 – 100 %
+    [pivot] 归一化轴心 X, Y，取值 0 – 1
+    [enabled] 1 启用，0 关闭
+    [capacity] 每个发射器的粒子容量
+    [rate] 每秒发射的粒子数
+    [burst] 首批粒子数
+    [priority] 优先级
+    [start] 延时增量（帧）
+    [range] 起始帧..结束帧（单次最多 3600 帧）
+    [name] 新子图名
+    [pin] 引脚名
+    [radius] 半径（像素）
+    [plane-mask] 指定层或 *
+   *[other] —
+    }
+work-action = { $code ->
+    [folder] 选择目录
+    [refresh] 增量刷新
+    [rescan] 完整重扫
+    [impact] 反查使用者
+    [dependencies] 查看依赖链
+    [open-asset] 打开文档
+    [original] 查看原图
+    [proposed] 查看改后效果
+    [discard] 取消预览
+    [invert] 反选筛选结果
+    [preview] 预览差异
+    [apply] 应用整批修改
+    [locate] 返回编辑区定位
+    [undo] 撤销
+    [redo] 重做
+    [none] 清空选择
+    [extract] 提取子图
+    [enter] 进入子图
+    [inline] 展开当前调用
+    [back] 返回调用方
+    [expose] 公开或重命名引脚
+    [bind] 绑定采样
+    [target] 中心 · 目标点
+    [origin-socket] 中心 · 挂点
+    [owner-on] 包含自身
+    [owner-off] 排除自身
+    [unbind] 重置绑定
+    [sample] 定位事件采样帧
+    [capture] 采集时间区间
+    [previous-stop] 上一个断点
+    [next-stop] 下一个断点
+    [pin] 固定参考姿势
+    [at-pin] 跳转到参考帧
+    [peak] 跳转峰值
+    [issue] 首次异常
+    [up] 返回实例列表
+    [drill] 下钻到发射器
+    [show-all] 恢复全部显示
+    [solo] 单独显示实例
+   *[other] —
+    }
+work-reading = { $code ->
+    [instant] 本帧存活 / 出生 / 异常
+    [bundle] 复制文件数 / 大小
+    [copied] 复制到
+    [transition] 状态切换
+    [interrupted] 混合被打断
+    [rule] 触发条件
+    [fade] 优先级 / 混合 / 策略
+    [root] 项目目录
+    [origin] 追踪起点
+    [size] 文件数 / 总大小
+    [cache] 读取 / 复用 / 跳过
+    [issues] 受影响文件数
+    [problem] 请检查
+    [format] 格式 / 大小
+    [used-by] 直接使用者
+    [deps] 直接依赖
+    [parent] 使用者
+    [child] 依赖
+    [selected] 已选
+    [available] 可选数量
+    [source] 来源
+    [socket] 输入
+    [pins] 子图输入数
+    [shared] 上层保留节点
+    [uses] 引用次数
+    [consumer] 输出连接
+    [override] 已被实例值覆盖
+    [nearest] 最近目标
+    [hits] 范围内数量
+    [sample] 当前采样
+    [fallback] 使用默认值
+    [default] 默认值
+    [bound] 当前绑定
+    [recorded] 已记录读数
+    [joint] 关节
+    [state] 状态 / 已用时间
+    [world] 位置 / 角度
+    [delta] 相对参考帧
+    [marker] 动画标记
+    [action] 技能动作
+    [masked] 被遮罩排除
+    [unkeyed] 未写入该关节
+    [mix] 权重 → 最终贡献
+    [parameter] 控制参数
+    [solve] 求解器
+    [gap] 隐藏或无曝光
+    [stops] 断点数
+    [high] 峰值 / 帧
+    [born] 出生 / 碰撞 / 事件
+    [over] 受阻 / 丢失 / 无效
+    [system] 实例 / 峰值 / 异常
+    [solo] 单独显示
+    [capacity] 容量 / 申请量
+    [substeps] 模拟步数
+    [received] 外部事件
+    [sent] 发出信号
+    [now] 存活 / 容量
+   *[other] { "" }
+    }

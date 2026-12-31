@@ -310,6 +310,38 @@ impl Timeline {
         }
         Ok(())
     }
+    /// Run a journal independently. Breakpoints, the selected particle,
+    /// checkpoints and the live cursor are not changed by an inspection.
+    pub fn sample_range(
+        &self,
+        from: u64,
+        to: u64,
+        mut visit: impl FnMut(u64, &Instance),
+    ) -> Result<()> {
+        if to < from || to > u64::from(u32::MAX) {
+            return Err("Invalid timeline interval".into());
+        }
+        let mut clock = self.state.program().instance();
+        if let Some((_, snapshot)) = self.snapshots.range(..=from).next_back() {
+            clock.restore(snapshot)?;
+        }
+        loop {
+            let t = clock.tick();
+            if t >= from {
+                visit(t, &clock);
+            }
+            if t == to {
+                break;
+            }
+            if let Some(records) = self.journal.get(&t) {
+                for cmd in records {
+                    cmd.apply(&mut clock)?;
+                }
+            }
+            clock.step();
+        }
+        Ok(())
+    }
     pub fn export(&mut self, file: &Path, last: u64, stride: u64) -> Result<Archive> {
         if stride == 0 || last > u32::MAX as u64 || last / stride >= 65535 {
             return Err("Invalid simulation bake range".into());

@@ -2528,3 +2528,81 @@ fn a_contact_storm_uses_bounded_listeners_and_keeps_exact_totals_when_debug_hist
     assert_eq!(director.players().count(), 0);
     Ok(())
 }
+
+#[test]
+fn nested_wide_expression_and_its_typed_parameter_match_the_device() -> Test {
+    let mut graph = EffectGraph {
+        space: Space::Canvas,
+        frequency: 60,
+        parameters: [("weight".into(), [2., 0., 0., 0.])].into(),
+        types: [("weight".into(), FieldType::Integer)].into(),
+        emitters: vec![Layer {
+            burst: 8,
+            capacity: 7,
+            rate: 60,
+            lifetime: 0.12,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    graph.kernels.insert(
+        "gain".into(),
+        Kernel {
+            inputs: vec![FieldType::Integer],
+            output: FieldType::Vector,
+            expression: "a 0.25 *".into(),
+        },
+    );
+    let mut inner = Graph {
+        arguments: vec!["power".into()],
+        ..Default::default()
+    };
+    inner.result = Some(inner.push(
+        Operation::Kernel {
+            function: "gain".into(),
+            sockets: 1,
+        },
+        [Input::Argument("power".into())],
+    ));
+    graph.subgraphs.insert("scalar".into(), inner);
+    let mut outer = Graph {
+        arguments: (0..MAX_ARGUMENTS).map(|i| format!("p{i}")).collect(),
+        ..Default::default()
+    };
+    let mut out = outer.push(
+        Operation::Call {
+            group: "scalar".into(),
+            sockets: 1,
+        },
+        [Input::Argument(format!("p{}", MAX_ARGUMENTS - 1))],
+    );
+    for i in 0..MAX_ARGUMENTS - 1 {
+        out = outer.push(
+            Operation::Add,
+            [Input::Socket(out), Input::Argument(format!("p{i}"))],
+        );
+    }
+    outer.result = Some(out);
+    graph.subgraphs.insert("color".into(), outer);
+    let args = (0..MAX_ARGUMENTS - 1)
+        .map(|i| Input::scalar(i as f32 / 256.))
+        .chain([Input::Parameter("weight".into())])
+        .collect::<Vec<_>>();
+    let update = &mut graph.emitters[0].update;
+    let out = update.push(
+        Operation::Call {
+            group: "color".into(),
+            sockets: MAX_ARGUMENTS as u8,
+        },
+        args,
+    );
+    update.push(Operation::Store(Attribute::Color), [Input::Socket(out)]);
+    let mut sim = graph.compile(Limits::desktop())?.instance();
+    sim.step();
+    assert_eq!(sim.emitter_stats()[0].rejected, 2);
+    assert_eq!(sim.particles()[0].color()[0], 0.5 + 105. / 256.);
+    let mut invalid = graph.clone();
+    invalid.types.insert("weight".into(), FieldType::Scalar);
+    assert!(invalid.validate().is_err());
+    run(graph, 24)
+}

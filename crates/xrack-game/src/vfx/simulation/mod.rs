@@ -80,6 +80,18 @@ pub struct Statistics {
     pub invalid: u32,
 }
 impl Statistics {
+    /// Combine emitters from one tick. Live counts must not be summed
+    /// across time, where the same particle can appear in many samples.
+    fn together(items: &[Self]) -> Self {
+        let mut totals = [0u32; HEADER_WORDS];
+        for item in items {
+            for (sum, n) in totals.iter_mut().zip(item.words()) {
+                *sum = sum.saturating_add(n);
+            }
+        }
+        Self::from_words(totals)
+    }
+
     pub fn words(self) -> [u32; HEADER_WORDS] {
         [
             self.alive,
@@ -420,6 +432,7 @@ pub struct Instance {
     pub inspect: Option<Inspect>,
     trace: Vec<Trace>,
     stats: Statistics,
+    by_emitter: Vec<Statistics>,
 }
 impl Instance {
     pub fn new(program: Arc<Compiled>) -> Self {
@@ -432,6 +445,7 @@ impl Instance {
             external: vec![],
             trace: vec![],
             stats: Statistics::default(),
+            by_emitter: vec![Statistics::default(); program.emitters.len()],
             uniforms: program.uniforms(),
             scene: program.scene.clone(),
             flow: program
@@ -454,6 +468,10 @@ impl Instance {
     }
     pub fn stats(&self) -> Statistics {
         self.stats
+    }
+    /// Exact counters for the latest committed tick, in compiled emitter order.
+    pub fn emitter_stats(&self) -> &[Statistics] {
+        &self.by_emitter
     }
     pub fn particles(&self) -> &[Particle] {
         &self.state
@@ -531,6 +549,7 @@ impl Instance {
         self.sequence.fill(0);
         self.trace.clear();
         self.stats = Statistics::default();
+        self.by_emitter.fill(Statistics::default());
         self.state.fill(Particle::default());
         self.trails.fill(TrailPoint::default());
         self.external.clear();
@@ -603,7 +622,7 @@ impl Instance {
     }
     pub fn step(&mut self) -> Statistics {
         self.trace.clear();
-        let mut stats = Statistics::default();
+        self.by_emitter.fill(Statistics::default());
         let program = &self.program;
         let mut context = Context {
             program,
@@ -622,6 +641,7 @@ impl Instance {
                 [emitter.start as usize..(emitter.start + self.admissions[i]) as usize];
             let mut first = 0;
             let serial = &mut self.sequence[i];
+            let stats = &mut self.by_emitter[i];
             let mut birth = |amount: u32, source: Option<(&Event, &compile::Route)>| {
                 let mut remaining = amount;
                 while remaining != 0 && first < slots.len() {
@@ -658,6 +678,7 @@ impl Instance {
                 continue;
             }
             let emitter = &program.emitters[p.tag[0] as usize];
+            let stats = &mut self.by_emitter[p.tag[0] as usize];
             let birth = p.status[0] == 2;
             p.status[0] = 1;
             let mut kill = false;
@@ -746,7 +767,7 @@ impl Instance {
             );
         }
         self.cursor += 1;
-        self.stats = stats;
-        stats
+        self.stats = Statistics::together(&self.by_emitter);
+        self.stats
     }
 }

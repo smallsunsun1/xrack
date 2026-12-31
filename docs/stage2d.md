@@ -23,6 +23,10 @@ game. Use `--tier desktop`, `--tier mobile-compute` or
 `--tier mobile-cpu` to exercise the corresponding limits on the current
 device. Running a profile locally does not verify a phone or its driver.
 
+Use [Production tools](atelier-production.md) for selection-wide edits,
+dependency lookups, joint comparisons, spatial probes and per-emitter
+diagnostics. **Ctrl+Shift+P** opens the panel with playback paused.
+
 ## Edit the scene
 
 1. Choose **Stage**. Drag a PNG background, an `.xrworld` map or an
@@ -160,10 +164,12 @@ a particular layer, spline index, normalized arc distance or fallback.
 
 | Destination | Sources |
 | --- | --- |
-| Point | Socket, target or a point on a spline |
-| Direction | Socket velocity, contact normal or spline tangent |
-| Integer | Terrain property `xr_surface_id` or the tile ID |
-| Scalar | Local time in seconds, water depth or surface height in meters |
+| Point | Socket, target, a spline point, nearest actor or crowd center |
+| Direction | Socket velocity, contact normal, spline tangent, nearest actor direction or velocity |
+| Integer | Terrain property `xr_surface_id`, tile ID or nearby actor count |
+| Scalar | Local time, water depth, surface height, distance in pixels or proximity falloff |
+| Color | Tint of the nearest actor |
+| Flag | Whether the probe matched any actor |
 | All typed fields | A checked literal value or explicit fallback |
 
 A binding contains a `source` and an optional typed `fallback`. One example
@@ -187,6 +193,30 @@ the target graph profiles and executes the entire shared fixed-step
 timeline in memory. No audio or gameplay callback is dispatched. This
 detects missing inputs on late cues before publishing. The error includes
 the visible frame, simulation step and binding context.
+
+For a proximity input, specify a measurement and its circle. This example
+selects a direction for a typed parameter or a field such as `faceNormal`.
+
+~~~json
+{
+  "source": {
+    "Nearby": {
+      "query": { "radius": 340, "include_owner": false, "from_target": false },
+      "output": "Direction"
+    }
+  },
+  "fallback": { "Direction": [0, -1, 0] }
+}
+~~~
+
+Probes sample the pivots of visible stage actors at the beginning of the
+step, before motion advances. An optional integer `plane` limits the query.
+Velocity uses the preceding stage pose, including the actor's world-space
+movement track. Live point and direction parameters follow the same local
+origin, axis flip and velocity units as event payloads. Literal parameter
+values and parameter defaults stay in graph space. The recording keeps the
+raw reading, owning cast and geometric evidence for comparison with the
+converted value. Re-record takes after changing the data layout.
 
 ## Stream a large map
 

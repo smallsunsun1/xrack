@@ -1192,7 +1192,7 @@ fn dispatch_task(
                 check: *check,
                 edit: !*check,
                 edits: edits.clone(),
-                save_as: (*new || edits.iter().any(|s| !atelier::stage_selection(s)))
+                save_as: (*new || edits.iter().any(|s| !atelier::inspection(s)))
                     .then(|| path.clone()),
                 export: None,
                 cache: None,
