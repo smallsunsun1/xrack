@@ -742,6 +742,18 @@ py_test(
 )
 
 py_test(
+    name = "android_pinyin_test",
+    srcs = ["android/pinyin_test.py"],
+    main = "android/pinyin_test.py",
+    args = ["--adb=$(rootpath @androidsdk//:platform-tools/adb)"],
+    data = ["@androidsdk//:platform-tools/adb"],
+    python_version = "3.11",
+    size = "medium",
+    tags = ["manual", "local", "external"],
+    deps = ["//examples/android:uiautomator"],
+)
+
+py_test(
     name = "android_studio_player_test",
     srcs = ["android/studio_player_test.py"],
     main = "android/studio_player_test.py",

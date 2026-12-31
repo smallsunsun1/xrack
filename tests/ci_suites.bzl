@@ -202,6 +202,7 @@ def xrack_test_suites():
             "//examples/mobile-voice:ios_note_ui_test",
             "//examples/sound_effect:android_mobile_sound_test",
             "//examples/video:android_mobile_video_test",
+            "//tests/mobile:android_pinyin_test",
             "//tests/mobile:android_studio_player_test",
             "//tools:android_profile_test",
             "//tools:ios_profile_test",

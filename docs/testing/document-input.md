@@ -248,6 +248,27 @@ done
 
 The AOSP test also reads rendered pixels. It looks for the rocket's warm colors between the two ideographs in the preedit and after the two ideographs in the commit. Measuring advances alone would miss an invisible emoji. The blue composition underline must not count as glyph ink. Use an AOSP image with color emoji. If Android recognizes a physical keyboard, enable **Show on-screen keyboard** in the emulator before running these cases. An input connection can be active while the system still hides the IME window.
 
+### Android Pinyin with Fcitx5
+
+The [Pinyin test](../../tests/mobile/android/pinyin_test.py) taps real keys, candidate words and Backspace. It reads the keyboard and the focused app separately with `uiautomator dump --windows`. This requires a dedicated emulator that can dump all windows. Use only test data on it. The test installs and restarts two XRack applications. It leaves the chosen input method and its settings alone.
+
+The verified configuration used Android 16 in English, [Fcitx5 for Android 0.1.3](https://github.com/fcitx5-android/fcitx5-android/releases/tag/0.1.3), the default QWERTY layout, the Pinyin engine, emoji candidates and a visible software keyboard. In Fcitx5, add **Pinyin** to **Input Methods** and select it with the globe key. Keep the default behavior that shows the pending spelling above the candidate row. An external dictionary, a changed layout or a different input method may change the available candidates. The test never downloads or enables a keyboard.
+
+Build the SDK consumer and keyboard scroll APKs for the emulator ABI, using the same configuration for `bazel info`. For the x86_64 system image on a Linux host, run the following commands with the serial of the dedicated emulator.
+
+```sh
+bazel build --config=android --config=android-x86_64 --config=mobile-sdk \
+  --repo_env=CARGO_BAZEL_ISOLATED=false \
+  //tests/mobile:android_sdk_consumer //tests/mobile:android_keyboard_scroll
+out="$(bazel info --config=android --config=android-x86_64 --config=mobile-sdk bazel-bin)"
+bazel test //tests/mobile:android_pinyin_test --nocache_test_results --test_output=all \
+  --test_env=PYTHONUTF8=1 --test_arg=--serial=emulator-5570 \
+  --test_arg="--embedded-apk=$out/tests/mobile/android_sdk_consumer.apk" \
+  --test_arg="--standalone-apk=$out/tests/mobile/android_keyboard_scroll.apk"
+```
+
+Selecting **你好** commits it to the rich editor. Type `zhongguo` and switch to the plain field before choosing **中国**. The pending spelling must disappear. The rich value stays **你好** and the plain value stays empty. The next two choices produce **北京👋** in the plain field. Backspace removes the hand in one step. The standalone editor appends **中国** to the existing draft. The keyboard controls its own candidate strip. The separate test keyboard above checks the coordinates reported by the application.
+
 ### Mobile keyboard and reader checks
 
 On Android, hold a word until the floating action mode appears. Moving beyond touch slop or cancelling the gesture before the timeout should not open a menu. Send a second action after dismissal, then replace the selection from inside an action callback. A delayed click must not execute twice or dismiss a newer menu. A protected editor must offer neither Copy nor Cut. Sending an unavailable command should leave the valid session intact.
@@ -264,7 +285,8 @@ The December 2026 runs used synthetic text on isolated desktops and a dedicated 
 | Ubuntu 24.04 in WSL, Xvfb, Fcitx 5.1.7 and Orca 46.1 | In both locales, AT-SPI exposed formatted ranges and nested tables. Orca announced focus, line navigation and selection. Pinyin switched fields, windows and identical table rows, then committed and undid a styled edit. | Additional keyboards, physical displays and listening tests. |
 | Xvfb with IBus 1.5.29 and Intelligent Pinyin 1.15.7 | Six runs checked the candidate against 54 committed glyph positions. It was one pixel to the right and level with the bottom of the glyph. Escape restored the caret and removed the mark in 156 successive trials across English, Chinese, an emoji sequence and Arabic. | Other fonts, display scales, IBus panels and compositions with multiple segments. |
 | Sway 1.9, Wayland text-input-v3 and Fcitx Pinyin 5.1.3 | Both locale runs checked cancellation, a single styled commit, undo and switching fields, windows and equal rows. Protocol rectangles agreed with accessible character positions. | Inspect the popup drawn by each compositor. |
-| Android 16 AOSP, API 36, x86_64 | Both hosts received composing text and sent cursor updates to a separate input method in docked and floating modes. The virtual device ran ten test commands. They checked emoji pixels, selection, the native toolbar, paste, private fields, accessibility events, keyboard occlusion, focus and restoring documents across restarts. A separate screen capture showed the loupe while dragging the selection handle. | Physical touch, third-party keyboards, OEM configurations, TalkBack, rotation and split screen. The Android test keyboard sends a fixed prediction. |
+| Android 16 AOSP, API 36, x86_64 | Both hosts received composing text and sent cursor updates to a separate input method in docked and floating modes. The virtual device ran ten test commands. They checked emoji pixels, selection, the native toolbar, paste, private fields, accessibility events, keyboard occlusion, focus and restoring documents across restarts. A separate screen capture showed the loupe while dragging the selection handle. | Physical touch, OEM configurations, TalkBack, rotation and split screen. The Android test keyboard sends a fixed prediction. |
+| Android 16 with Fcitx5 for Android 0.1.3 | Three runs at 360, 420 and 360 dpi checked 13 states each. The keyboard offered 你好 and 中国. The embedded editor committed 你好 once, dropped a pending conversion on switching fields and accepted 北京 and 👋 in the new field. Backspace deleted the emoji in one step. The standalone editor appended 中国. | Other third-party keyboards, their language models and floating candidate displays. |
 | Apple platforms | The Rust check for the iOS simulator produced metadata. Swift 6.4.4 parsed the changed files and the macOS test program. | Build and link with Xcode. Exercise system prediction, window focus, physical touch, a floating tablet keyboard and VoiceOver. |
 
 In the IBus runs the script sent four conversions per burst with 10, 35 and 65 ms between keys, for a total of 72 conversions and 72 individual undos. Another 24 bursts at 10 ms completed without an extra window event to wake the editor. The script waits for the expected committed text and character bounds after an edit. An unexpected edit or a timeout fails the check.
