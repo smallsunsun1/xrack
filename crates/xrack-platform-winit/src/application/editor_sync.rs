@@ -319,7 +319,9 @@ impl<C: Component> Application<C> {
             if state.ime_backend.requires_reset(next) {
                 state.window.set_ime_allowed(false);
             }
-            state.window.set_ime_allowed(ime_allowed);
+            if state.ime_backend.should_set_allowed(ime_allowed) {
+                state.window.set_ime_allowed(ime_allowed);
+            }
         }
         #[cfg(target_os = "ios")]
         if let Some(keyboard) = &state.ios_keyboard {

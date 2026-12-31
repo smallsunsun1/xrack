@@ -16,6 +16,8 @@ use xrack_runtime::Value;
 mod keyboard_touch;
 mod numeric_accessibility;
 #[cfg(windows)]
+mod windows_composition;
+#[cfg(windows)]
 mod windows_ime;
 
 impl<C: Component> Application<C> {
@@ -4625,6 +4627,22 @@ fn custom_editor_rejects_stale_native_ime_and_clipboard_transactions() {
     let mut mobile = crate::host::EditorSession::default();
     assert!(!mobile.synchronize(&app.input, app.frame.scene()));
     let preedit = || Ime::Preedit("候选".into(), Some((0, 3)));
+    // IMM can send an empty result before Disabled on cancellation. A
+    // custom client's Commit("") replaces the selection and would cut it.
+    for clear_first in [true, false] {
+        app.handle_ime(Ime::Enabled);
+        app.handle_ime(preedit());
+        assert!(client.composing.get());
+        if clear_first {
+            app.handle_ime(Ime::Preedit(String::new(), None));
+        }
+        app.handle_ime(Ime::Commit(String::new()));
+        assert!(!client.composing.get());
+        assert_eq!(client.commits.get(), 0);
+        app.handle_ime(Ime::Disabled);
+        assert_eq!(client.commits.get(), 0);
+    }
+    app.handle_ime(Ime::Enabled);
     app.handle_ime(preedit());
     assert!(client.composing.get());
     app.keyboard_input(

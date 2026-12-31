@@ -67,6 +67,18 @@ Use a Windows desktop with a configured input method. Check inline text, an inde
 bazel test --config=fast-ui //crates/xrack-platform-winit:async_test --test_arg=--ignored --test_arg=windows_ime_rectangles --test_arg=--show-output --test_arg=--test-threads=1 --test_output=all --nocache_test_results
 ```
 
+Use a Windows host with an IMM input method supporting programmatic composition to verify the native message path. Run the [private desktop launcher](../../examples/document-editor/check-imm.py) with the built test executable.
+
+```powershell
+bazel build --config=fast-ui //crates/xrack-platform-winit:async_test
+$bin = bazel info --config=fast-ui bazel-bin
+python examples/document-editor/check-imm.py "$bin/crates/xrack-platform-winit/async_test.exe"
+```
+
+The [composition probe](../../crates/xrack-platform-winit/src/tests/windows_composition.rs) mounts a real rendered window. It creates its own Windows input context, supplies a non-client activation notification on the isolated desktop, and uses IMM functions to set, cancel and complete marked strings. Native window messages pass through winit and XRack's normal editing handler. A supplementary character stays selected through cancellation. Replacing the document with identical content and a new revision must reject the earlier result. The final candidate must inherit bold formatting, produce one edit and undo in one step. This check supplies the marked words and the final Chinese string. It never changes the user's keyboard layout, sends global keystrokes or tests how a particular Pinyin dictionary selects a candidate.
+
+A frame update must leave the window's current input context attached. Repeatedly enabling IME on Windows can restore the default context and interrupt input. An empty result received while cancelling closes the mark. It must never reach a custom editor as an instruction to replace its selection with empty text.
+
 For a separate UI Automation probe use PowerShell 7.3 or newer. Run the build and the query with the same Bazel configuration.
 
 ```powershell

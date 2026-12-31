@@ -138,7 +138,7 @@ fn check(window: &Window, text: &mut TextSystem, origin: f64) {
 
 #[derive(Default)]
 struct Probe(bool);
-impl ApplicationHandler for Probe {
+impl ApplicationHandler<crate::desktop::DesktopEvent> for Probe {
     fn resumed(&mut self, el: &ActiveEventLoop) {
         let mut text = TextSystem::system().unwrap();
         let open = || {
@@ -164,8 +164,14 @@ impl ApplicationHandler for Probe {
 #[test]
 #[ignore = "requires an interactive Windows desktop with an installed IME"]
 fn windows_ime_rectangles_follow_rich_text_between_windows() {
-    let mut events = EventLoop::builder().with_any_thread(true).build().unwrap();
+    let mut events = EventLoop::<crate::desktop::DesktopEvent>::with_user_event()
+        .with_any_thread(true)
+        .build()
+        .unwrap();
     let mut probe = Probe::default();
     events.run_app_on_demand(&mut probe).unwrap();
     assert!(probe.0);
+    if let Some(log) = std::env::var_os("XRACK_TEST_IMM_LOG") {
+        super::windows_composition::check(&mut events, std::path::Path::new(&log));
+    }
 }

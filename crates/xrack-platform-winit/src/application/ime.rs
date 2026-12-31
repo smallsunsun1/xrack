@@ -5,6 +5,7 @@ use xrack_layout::{CustomEditContext, TextEditContext};
 #[cfg(not(target_os = "android"))]
 pub(crate) enum ImeBackend {
     Rectangle,
+    Win32(Option<bool>),
     Wayland(Option<Box<Target>>),
     Xim(Option<Box<Target>>),
 }
@@ -21,6 +22,7 @@ impl ImeBackend {
         match handle {
             Some(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)) => Self::Xim(None),
             Some(RawWindowHandle::Wayland(_)) => Self::Wayland(None),
+            Some(RawWindowHandle::Win32(_)) => Self::Win32(None),
             _ => Self::Rectangle,
         }
     }
@@ -31,7 +33,7 @@ impl ImeBackend {
     pub(super) fn requires_reset(&mut self, next: Option<&Target>) -> bool {
         let previous = match self {
             Self::Xim(previous) | Self::Wayland(previous) => previous,
-            Self::Rectangle => return false,
+            Self::Rectangle | Self::Win32(_) => return false,
         };
         if previous.as_deref() == next {
             return false;
@@ -41,12 +43,22 @@ impl ImeBackend {
         switched
     }
 
+    // On Win32 even a redundant set_ime_allowed(true) re-associates the
+    // default HIMC. Preserve the current window's active composition while
+    // text, caret geometry or the render frame changes.
+    pub(super) fn should_set_allowed(&mut self, allowed: bool) -> bool {
+        match self {
+            Self::Win32(previous) => previous.replace(allowed) != Some(allowed),
+            _ => true,
+        }
+    }
+
     // Winit sends a full rectangle on Wayland and Windows. XIM receives
     // only the spot position. Use the bottom edge to avoid covering the row.
     pub(crate) fn origin(&self, caret: xrack_layout::Rect) -> LogicalPosition<f32> {
         let y = match self {
             Self::Xim(_) => caret.y + caret.height,
-            Self::Rectangle | Self::Wayland(_) => caret.y,
+            Self::Rectangle | Self::Win32(_) | Self::Wayland(_) => caret.y,
         };
         LogicalPosition::new(caret.x, y)
     }
@@ -105,6 +117,32 @@ impl<C: Component> Application<C> {
         }
     }
 
+    fn end_native_preedit(&mut self) {
+        let composing = self.input.text_composition_active();
+        self.ime_marked = false;
+        let had_native = matches!(self.ime_owner, Some(ImeOwner::Native(_)));
+        let unowned = self.ime_owner.is_none();
+        self.invalidate_ime();
+        if had_native
+            || (unowned
+                && self
+                    .input
+                    .send_text_event(self.frame.scene(), xrack_runtime::TextClientEvent::Cancel))
+        {
+            self.refresh_scene();
+        }
+        if let Some(editor) = &mut self.input.editor {
+            editor.set_preedit(String::new(), None);
+        }
+        if composing {
+            // A disabled IME need not send a final empty Preedit event.
+            // Publish the cleared state to reactive bindings immediately.
+            self.update_editor();
+        } else if let Some(state) = &self.state {
+            state.window.request_redraw();
+        }
+    }
+
     pub(crate) fn handle_ime(&mut self, event: Ime) {
         if !self.focus_active && matches!(event, Ime::Preedit(..) | Ime::Commit(_)) {
             self.invalidate_ime();
@@ -115,30 +153,12 @@ impl<C: Component> Application<C> {
                 self.ime_owner = None;
                 self.ime_marked = false;
             }
-            Ime::Disabled => {
-                let composing = self.input.text_composition_active();
-                self.ime_marked = false;
-                let had_native = matches!(self.ime_owner, Some(ImeOwner::Native(_)));
-                let unowned = self.ime_owner.is_none();
-                self.invalidate_ime();
-                if had_native
-                    || (unowned
-                        && self.input.send_text_event(
-                            self.frame.scene(),
-                            xrack_runtime::TextClientEvent::Cancel,
-                        ))
-                {
-                    self.refresh_scene();
-                }
-                if let Some(editor) = &mut self.input.editor {
-                    editor.set_preedit(String::new(), None);
-                }
-                if composing {
-                    // A disabled IME need not send a final empty Preedit event.
-                    // Publish the cleared state to reactive bindings immediately.
-                    self.update_editor();
-                } else if let Some(state) = &self.state {
-                    state.window.request_redraw();
+            Ime::Disabled => self.end_native_preedit(),
+            // IMM can report a zero-length result when cancelling. Sending
+            // Commit("") to a custom client would delete its selection.
+            Ime::Commit(value) if value.is_empty() => {
+                if self.ime_owner.is_some() || self.ime_marked {
+                    self.end_native_preedit();
                 }
             }
             Ime::Commit(value) => {
@@ -256,4 +276,10 @@ fn linux_ime_resets_on_target_change_with_a_spot_on_x11_and_a_rectangle_on_wayla
     assert_eq!(backend.origin(caret), LogicalPosition::new(15.5, 31.25));
     assert!(!backend.requires_reset(Some(&editor)));
     assert!(!backend.requires_reset(Some(&other)));
+    assert!(backend.should_set_allowed(false));
+    assert!(!backend.should_set_allowed(false));
+    assert!(backend.should_set_allowed(true));
+    assert!(!backend.should_set_allowed(true));
+    assert!(backend.should_set_allowed(false));
+    assert!(backend.should_set_allowed(true));
 }

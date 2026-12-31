@@ -294,6 +294,22 @@ impl DesktopGraphics {
     }
 }
 
+#[cfg(all(test, windows))]
+pub(super) fn mount_ime_test(
+    app: &mut Application<impl Component>,
+    proxy: EventLoopProxy<DesktopEvent>,
+    el: &ActiveEventLoop,
+) -> Arc<Window> {
+    app.events = Some(WindowEvents {
+        key: 1,
+        ticket: None,
+        proxy,
+    });
+    let mut graphics = DesktopGraphics::new(el, GpuMemoryHint::Compact);
+    app.resume(el, &mut graphics, None).unwrap();
+    app.native_window().unwrap()
+}
+
 pub(crate) trait HostedWindow {
     #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
     fn gamepad_target(&self) -> Option<u64>;
