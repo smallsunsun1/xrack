@@ -9,12 +9,12 @@ on:
   workflow_dispatch:
     inputs:
       focus:
-        description: Run all desktop checks, one compiler or runtime host, or Windows ray tests
+        description: Run all desktop checks, a single host check, or Windows ray tests
         type: choice
-        options: [full, compiler, runtime, windows-arm64-ray, windows-materials]
+        options: [full, compiler, runtime, lint, windows-arm64-ray, windows-materials]
         default: full
       host:
-        description: Platform for compiler or runtime checks
+        description: Platform for compiler, runtime or lint checks
         type: choice
         options: [macos-26, ubuntu-24.04, ubuntu-24.04-arm, windows-2025, windows-11-arm]
         default: macos-26
@@ -81,7 +81,7 @@ jobs:
         run: cargo test --locked --lib -p xrack-core -p xrack-syntax
 
   runtime:
-    if: github.event_name != 'schedule' && (github.event_name != 'push' || github.ref != 'refs/heads/main') && inputs.focus != 'compiler'
+    if: github.event_name != 'schedule' && (github.event_name != 'push' || github.ref != 'refs/heads/main') && inputs.focus != 'compiler' && inputs.focus != 'lint'
     name: Cargo runtime (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     # A cold release build plus the Linux package verification can exceed 30 minutes.
@@ -225,7 +225,7 @@ jobs:
           if-no-files-found: error
 
   compiler:
-    if: github.event_name != 'schedule' && (github.event_name != 'push' || github.ref != 'refs/heads/main') && (!inputs.focus || inputs.focus == 'full' || inputs.focus == 'compiler')
+    if: github.event_name != 'schedule' && (github.event_name != 'push' || github.ref != 'refs/heads/main') && (!inputs.focus || inputs.focus == 'full' || inputs.focus == 'compiler' || inputs.focus == 'lint')
     strategy:
       fail-fast: false
       matrix:
@@ -242,7 +242,8 @@ jobs:
             target: aarch64-pc-windows-msvc
     uses: ./.github/workflows/ci-host.yml
     with:
-      selected: ${{ inputs.focus != 'compiler' || inputs.host == matrix.os }}
+      selected: ${{ !inputs.focus || inputs.focus == 'full' || inputs.host == matrix.os }}
+      lint-only: ${{ inputs.focus == 'lint' }}
       os: ${{ matrix.os }}
       target: ${{ matrix.target }}
       source-sha: ${{ inputs.source-sha || github.sha }}

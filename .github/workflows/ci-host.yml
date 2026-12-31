@@ -6,6 +6,9 @@ on:
       selected:
         type: boolean
         default: true
+      lint-only:
+        type: boolean
+        default: false
       os:
         required: true
         type: string
@@ -27,7 +30,7 @@ permissions:
 
 jobs:
   compiler:
-    if: inputs.selected
+    if: inputs.selected && !inputs.lint-only
     name: Bazel compiler (${{ inputs.os }})
     runs-on: ${{ inputs.os }}
     # Cold LLVM builds need time for the release checks and cache upload on every runner.
@@ -382,6 +385,8 @@ jobs:
   lint:
     name: Clippy (${{ inputs.os }})
     needs: compiler
+    # Only the explicit lint replay can proceed after a skipped compiler.
+    if: ${{ !cancelled() && inputs.selected && (inputs.lint-only || needs.compiler.result == 'success') }}
     runs-on: ${{ inputs.os }}
     timeout-minutes: 360
     env:

@@ -29,6 +29,7 @@ The inventory queries actual Bazel rules including generated and manual targets.
 - To run all desktop tests use `gh workflow run ci.yml --ref main -f focus=full`. On each platform, the compiler produces its archive before the independent Clippy and consumer jobs start. The Web build follows the Linux x64 compiler.
 - To retest a compiler fix on one host use `gh workflow run ci.yml --ref main -f focus=compiler -f host=macos-26 -f package-vsix=true`. This also runs that host's Clippy and Cargo consumer checks. Selecting Ubuntu x64 includes Web.
 - To rerun the full Cargo runtime suite on one platform use `gh workflow run ci.yml --ref main -f focus=runtime -f host=ubuntu-24.04-arm`. Selecting Ubuntu x64 also checks publishable crates. A focused run cannot authorize a release.
+- To check a Clippy fix without repackaging the compiler or running consumers use `gh workflow run ci.yml --ref main -f focus=lint -f host=windows-11-arm`. This includes media lint and the Cargo lock check.
 - For a stable release use [Release candidate checks](../../docs/release.md#check-a-candidate-before-tagging). This includes full desktop CI, Python wheels, both mobile SDKs and release verification. Each manual run keeps its original commit even when main advances.
 
 For a failed or cancelled job in a completed run, use `gh run rerun RUN_ID --failed`. Retrying that run preserves successful jobs and artifacts. A source fix creates a new candidate. Do not mix artifacts between commits.
