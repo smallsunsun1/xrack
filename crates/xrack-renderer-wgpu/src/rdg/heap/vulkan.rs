@@ -364,8 +364,8 @@ pub(super) fn allocate(
     drop(hal);
     let mut textures = BTreeMap::new();
     for (image, texture) in wrapped {
-        // SAFETY: single-use wrappers start in UNDEFINED. The first operation
-        // on each is a full attachment clear, after the prior owner's visibility fence.
+        // SAFETY: single-use wrappers start in UNDEFINED. The activation
+        // initializes all planes after the prior owner's visibility fence.
         let t = unsafe {
             device.create_texture_from_hal::<Vulkan>(
                 texture,

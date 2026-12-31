@@ -340,6 +340,7 @@ impl FrameGraph {
             name,
             uses,
             Shader {
+                full_store: None,
                 source: command.source.into(),
                 bindings,
                 op: KindOfProgram::Render(Box::new(op)),

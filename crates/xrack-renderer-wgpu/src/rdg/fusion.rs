@@ -151,33 +151,35 @@ impl FragmentGraph {
                 size: n::VectorSize::Quad,
                 scalar: n::Scalar::F32,
             };
-            let mut emit = |expr| -> Result<(), String> {
+            let mut targets = Vec::new();
+            let mut emit = |field: &str| -> Result<(), String> {
                 let k = result.len();
                 if k >= max_targets {
                     return Err("insufficient color targets".into());
                 }
                 writeln!(fields, "@location({k}) color{k}: vec4f,").map_err(|e| e.to_string())?;
-                result.push(expr);
+                let output = format!("out{k}");
+                targets.push((output.clone(), field.to_owned()));
+                result.push(output);
                 Ok(())
             };
-            let output_type = if ty.inner == color {
-                emit(format!("out{i}"))?;
-                "vec4f"
+            if ty.inner == color {
+                emit("")?;
             } else if let TypeInner::Struct { members, .. } = &ty.inner {
+                ty.name.as_ref().ok_or("unnamed output")?;
                 for member in members {
                     if module.types[member.ty].inner != color {
                         return Err("expected vec4f outputs".into());
                     }
-                    emit(format!(
-                        "out{i}.{}",
+                    emit(&format!(
+                        ".{}",
                         member.name.as_ref().ok_or("anonymous field")?
                     ))?;
                 }
-                ty.name.as_deref().ok_or("unnamed output")?
             } else {
                 return Err("expected vec4f or a named return structure".into());
-            };
-            if outputs.insert(shade, (i, guard, output_type)).is_some() {
+            }
+            if outputs.insert(shade, (i, guard, targets)).is_some() {
                 return Err("duplicate terminal expression".into());
             }
             guards.push(guard);
@@ -235,12 +237,14 @@ impl FragmentGraph {
                 );
             }
             let call = format!("{helper}({})", params.join(","));
-            if let Some((i, guard, ty)) = outputs.get(&id) {
+            if let Some((i, guard, targets)) = outputs.get(&id) {
                 if predicates.contains(&id) {
                     return Err("shading output cannot guard a pass".into());
                 }
-                writeln!(early, "var out{i}: {ty};").map_err(|e| e.to_string())?;
-                branches.push((*i, *guard, call));
+                for (target, _) in targets {
+                    writeln!(early, "var {target}: vec4f;").map_err(|e| e.to_string())?;
+                }
+                branches.push((*i, *guard, call, targets));
             } else {
                 let symbol = format!("v{index}");
                 let section = if predicates.contains(&id) {
@@ -252,8 +256,15 @@ impl FragmentGraph {
                 names.insert(id, symbol);
             }
         }
-        for (i, g, call) in branches {
-            writeln!(body, "if {} {{ out{i} = {call}; }}", names[&g]).map_err(|e| e.to_string())?;
+        // A guarded MRT helper is evaluated once. Only its individual
+        // colors need mutable storage across the branch.
+        for (i, g, call, targets) in branches {
+            writeln!(body, "if {} {{ let shade{i} = {call};", names[&g])
+                .map_err(|e| e.to_string())?;
+            for (target, field) in targets {
+                writeln!(body, "{target} = shade{i}{field};").map_err(|e| e.to_string())?;
+            }
+            body.push_str("}\n");
         }
         let predicate = guards
             .iter()
@@ -306,6 +317,10 @@ fn rdg_auto_mrt_reuses_inputs_and_rejects_effects() -> Result<(), String> {
     }
     let fused = g.compile(library, "joined", 2)?;
     assert_eq!(fused.targets, 2);
+    assert_eq!(fused.source.matches(": vec4f;").count(), 2);
+    assert!(!fused.source.contains("var out0: Color"));
+    assert_eq!(fused.source.matches("= a(").count(), 1);
+    assert_eq!(fused.source.matches("= b(").count(), 1);
     if fused.used_mlir {
         assert_eq!(fused.eliminated, 2);
         assert_eq!(fused.source.matches("= pixel(").count(), 1);

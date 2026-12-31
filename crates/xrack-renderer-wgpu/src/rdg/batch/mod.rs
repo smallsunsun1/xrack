@@ -206,6 +206,28 @@ impl Step {
     }
 }
 
+/// A resolve attachment belongs to the entire physical render pass. Reserve
+/// it at the earliest possible start before choosing native heap offsets.
+/// A later barrier or explicit timing cut can only shorten that lifetime.
+pub(super) fn raster_starts(plan: &Plan) -> Vec<usize> {
+    let mut starts = Vec::with_capacity(plan.passes.len());
+    let mut previous = None;
+    let mut start = 0;
+    for (i, p) in plan.passes.iter().enumerate() {
+        let current = if p.pipe == Pipe::Graphics && !p.on_compute {
+            Step::build(plan, p, previous.as_ref()).ok()
+        } else {
+            None
+        };
+        if !current.as_ref().is_some_and(|step| step.may_continue) || !p.waits.is_empty() {
+            start = i;
+        }
+        starts.push(start);
+        previous = current;
+    }
+    starts
+}
+
 /// The sealed executor owns each view, so equal IDs and ranges refer to
 /// the same attachment. A whole-array clear is never a single raster step.
 pub(super) fn joined_draws(

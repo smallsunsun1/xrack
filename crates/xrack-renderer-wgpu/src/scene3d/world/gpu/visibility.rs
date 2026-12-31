@@ -63,7 +63,7 @@ pub(super) struct Chain {
 impl Chain {
     pub(super) fn build(
         device: &Device,
-        module: &wgpu::ShaderModule,
+        module: &crate::rdg::ComputeModule,
         program: Program,
         bindings: &[(u32, &Buffer)],
         groups: u32,

@@ -143,8 +143,8 @@ impl<K: Eq + Hash> VertexPipelines<K> {
 fn module(device: &wgpu::Device, program: &str, pass: &str) -> wgpu::ShaderModule {
     device.cached_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("XRack 3D vertex program"),
-        source: shader_source(&format!(
+        source: crate::rdg::shader_values::source(device,shader_source(&format!(
             "{program}\n{INTERFACE}\n{CAPTURE_POSITION}\n{VALIDATION_TEXTURES}\n{VERTEX_APPLICATION}\n{pass}"
-        )),
+        ))),
     })
 }

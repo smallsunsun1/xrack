@@ -341,6 +341,83 @@ class CompareTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "queue"):
             rdg_compare.parse_graph("bad", log(dict(trial, active=1), data))
 
+    def test_queue_image_comparison_keeps_the_workload_fixed(self):
+        arm = {
+            "cpu_ns": [40, 40],
+            "gpu_ns": [80, 80],
+            "independent": True,
+            "compute_set": [0, 1, 2],
+            "primary": [],
+        }
+        row = {
+            "scenario": "QueueImages",
+            "backend": "Dx12",
+            "device": "test",
+            "size": [2, 4],
+            "warmup": 2,
+            "pairs": 1,
+            "discarded": 0,
+            "output_equal": True,
+            "reverse": False,
+            "quantiles": [50, 95],
+            "raw_ns": [[40, 40, 80, 80]],
+            "arms": [dict(arm, private_bytes=96), dict(arm, private_bytes=64)],
+        }
+        run = rdg_compare.parse_graph("images", json.dumps(row))
+        self.assertEqual(run.mode, "rdg-queueimages")
+        for key, bad in [
+            ("private_bytes", 96),
+            ("compute_set", [1, 2]),
+            ("independent", False),
+        ]:
+            with (
+                self.subTest(field=key),
+                self.assertRaisesRegex(ValueError, "placement"),
+            ):
+                current = dict(row["arms"][1], **{key: bad})
+                rdg_compare.parse_graph(
+                    "invalid", json.dumps(dict(row, arms=[row["arms"][0], current]))
+                )
+
+    def test_scene_comparison_separates_instrumentation(self):
+        def entry(timed, **changes):
+            a = [20, 30, 52, 90, 40 if timed else 0]
+            b = [18, 25, 45, 82, 44 if timed else 0]
+            item = {
+                "backend": "Vulkan",
+                "device": "test",
+                "size": [80, 40],
+                "fields": ["ui", "worker", "submit", "retire", "gpu"],
+                "timed": timed,
+                "quantiles": [50, 95],
+                "arms": ["inline", "scene"],
+                "pairs": 2,
+                "missing": 0,
+                "verified": 3,
+                "warmup": 12,
+                "raw_ns": [[a, b], [a, b]],
+                "ns": [[[v, v] for v in arm] for arm in [a, b]],
+            }
+            return "SCENE_BENCH " + json.dumps(dict(item, **changes)) + "\n"
+
+        runs = rdg_compare.parse_scene_recording(
+            "scene", "test ... " + entry(False) + entry(True)
+        )
+        a, b = rdg_compare.summarize(runs)["groups"]
+        self.assertNotIn("gpu", a["metrics"])
+        self.assertLess(b["metrics"]["gpu"]["median_reduction_pct"], 0)
+        self.assertGreater(a["metrics"]["submit"]["median_reduction_pct"], 0)
+        for invalid in [
+            {"missing": 1},
+            {"verified": 2},
+            {"ns": [[[1, 2]]]},
+            {"size": [1, 2]},
+        ]:
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                rdg_compare.parse_scene_recording(
+                    "invalid", entry(False) + entry(True, **invalid)
+                )
+
     def test_cli_preserves_input_and_excludes_duplicate_paths(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "run.log"

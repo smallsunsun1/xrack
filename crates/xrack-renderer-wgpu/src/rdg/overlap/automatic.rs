@@ -246,7 +246,11 @@ impl Cost {
                 &plan.passes[region.start..end],
                 &live,
                 times,
-                region.boundary_joins != 0,
+                region.boundary_joins != 0
+                    || region
+                        .joins
+                        .last()
+                        .is_some_and(|(at, _)| *at == plan.passes.len()),
             )?)?;
             transfer = transfer
                 .checked_add(region.upload_bytes)?
@@ -346,7 +350,7 @@ fn series<'a>(
             let Some(&(join, _)) = r.joins.last() else {
                 continue;
             };
-            if join >= latest || r.upload_at() < earliest {
+            if (join >= latest && latest < plan.passes.len()) || r.upload_at() < earliest {
                 continue;
             }
             regions.push(r.clone());
@@ -591,7 +595,7 @@ fn ranked<'a>(
             let Some(bytes) = task
                 .uses
                 .iter()
-                .filter(|u| counted.insert(schedule::ViewKey::of(u)))
+                .filter(|u| counted.insert((schedule::ViewKey::of(u), u.range.end)))
                 .try_fold(0u64, |n, u| {
                     let slice = schedule::Slice::new(graph.resources[u.resource.0].kind, u)?;
                     n.checked_add(slice.kind.bytes())

@@ -2,7 +2,6 @@
 //! grid. The compact pass appends once per active lane and ray type.
 use super::buf;
 use wgpu as w;
-use xrack_painter::renderer::programs::DevicePrograms as _;
 
 pub(super) struct Programs {
     compact: w::ComputePipeline,
@@ -89,17 +88,8 @@ impl Queues {
     }
 }
 impl Programs {
-    pub fn new(d: &w::Device, module: &w::ShaderModule, query: bool) -> Self {
-        let make = |entry| {
-            d.cached_compute_pipeline(&w::ComputePipelineDescriptor {
-                label: Some(entry),
-                module,
-                layout: None,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        };
+    pub fn new(d: &w::Device, module: &crate::rdg::ComputeModule, query: bool) -> Self {
+        let make = |entry| module.pipeline(d, entry);
         Self {
             compact: make("compact"),
             arguments: make("indirect_args"),

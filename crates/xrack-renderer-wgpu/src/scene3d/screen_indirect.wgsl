@@ -141,8 +141,8 @@ fn simulate_bounce(@builtin(position) position: vec4<f32>) -> @location(0) vec4<
         return vec4<f32>(0.0);
     }
     let origin = point((vec2<f32>(pixel) + 0.5) / settings.extents.xy, scene_depth(pixel));
-    var basis = hemisphere(n, position.xy);
-    basis.rotation += 1.57079633;
+    let initial = hemisphere(n, position.xy);
+    let basis = Hemisphere(initial.tangent, initial.bitangent, initial.normal, initial.rotation + 1.57079633);
     let count = u32(settings.indirect_buffer.z);
     var bounced = vec3<f32>(0.0);
     for (var index = 0u; index < count; index += 1u) {

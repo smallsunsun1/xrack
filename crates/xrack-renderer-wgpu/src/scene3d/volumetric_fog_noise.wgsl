@@ -56,114 +56,83 @@ fn sample_fog_density(ray: FogRay, distance: f32, step_length: f32, mask: u32) -
 }
 
 fn integrate_noisy_fog(ray: FogRay, clip: vec2<f32>, count: u32) -> FogMedium {
-    var hits: array<vec2<f32>, 8>;
-    var boundaries: array<f32, 32>;
-    var used = 0u;
-    var needs_noise = false;
-    for (var index = 0u; index < count; index += 1u) {
-        let volume = globals.volumes[index];
-        let hit = fog_interval(volume, ray, clip);
-        hits[index] = hit;
-        if hit.y > hit.x {
-            needs_noise = needs_noise || volume.color.w > 0.0;
-            let cuts = profile_boundaries(volume, ray, hit);
-            for (var cut = 0u; cut < 4u; cut += 1u) {
-                if cut == 0u || cuts[cut] != cuts[cut - 1u] {
-                    boundaries[used] = cuts[cut];
-                    used += 1u;
-                }
-            }
-        }
-    }
-    if used == 0u {
+    var hits: mat4x4f;
+    var low: mat4x4f;
+    var high: mat4x4f;
+    let cuts = gather_fog_cuts(ray, clip, count, false, &hits, &low, &high);
+    if cuts.used == 0u {
         return FogMedium(vec3<f32>(0.0), 1.0);
     }
-    if !needs_noise {
+    if !cuts.noisy {
         return integrate_fog_profiles(ray, clip, count);
     }
-    sort_fog_boundaries(&boundaries, used);
 
-    var masks: array<u32, 32>;
+    // Each active volume occupies one bit. Four masks fit in each word.
+    var masks0 = vec4u(0u);
+    var masks1 = vec4u(0u);
     var occupied = 0u;
     var total_length = 0.0;
-    for (var span = 1u; span < used; span += 1u) {
-        let left = boundaries[span - 1u];
-        let right = boundaries[span];
-        if right <= left {
-            continue;
-        }
+    for (var span = 1u; span < cuts.used; span += 1u) {
+        let left = fog_cut(&low, &high, span - 1u);
+        let right = fog_cut(&low, &high, span);
+        if right <= left { continue; }
         var mask = 0u;
         for (var index = 0u; index < count; index += 1u) {
-            if hits[index].x <= left && hits[index].y >= right {
-                mask |= 1u << index;
-            }
+            if fog_covers(&hits, index, left, right) { mask |= 1u << index; }
         }
-        masks[span] = mask;
         if mask != 0u {
+            let word = (span / 4u) % 4u;
+            let bits = mask << ((span % 4u) * 8u);
+            if span < 16u { masks0[word] |= bits; } else { masks1[word] |= bits; }
             occupied += 1u;
             total_length += right - left;
         }
     }
 
-    // Reserve a sample in every occupied interval, then distribute the
-    // remaining budget over their lengths. Even distant thin volumes get a sample.
+    // Reserve one sample per occupied interval and distribute the rest by
+    // length. Lit fog measures extinction in the first sweep and reuses
+    // those exact density and color samples to distribute the light budget.
     let budget = max(occupied, u32(globals.volume_clip_count.w));
     let extra = budget - occupied;
-    var extra_assigned = 0u;
-    var traversed = 0.0;
-    var state = FogIntegration(FogMedium(vec3<f32>(0.0), 1.0), 0u);
-    // Only the lit specialization stores samples for a second integration sweep.
-    // This lets the light integrator reuse the same opacity-stratified budget.
-    var sample_values: array<vec4<f32>, 64>;
-    var sample_counts: array<u32, 32>;
-    var sample_index = 0u;
+    var light_index = 0u;
+    var state = vec4f(0.0, 0.0, 0.0, 1.0);
     var optical_depth = 0.0;
-    for (var span = 1u; span < used; span += 1u) {
-        let mask = masks[span];
-        if mask == 0u {
-            continue;
-        }
-        let left = boundaries[span - 1u];
-        let span_length = boundaries[span] - left;
-        traversed += span_length;
-        let new_assigned = min(extra, u32(f32(extra) * (traversed / total_length)));
-        let steps = 1u + new_assigned - extra_assigned;
-        extra_assigned = new_assigned;
-        let step_length = span_length / f32(steps);
-        for (var cell = 0u; cell < steps; cell += 1u) {
-            let near = fma(f32(cell), step_length, left);
-            let medium = sample_fog_density(ray, near + 0.5 * step_length, step_length, mask);
-            if FOG_SCATTERING {
-                sample_values[sample_index] = medium;
-                sample_index += 1u;
-                optical_depth += medium.a * step_length;
-            } else if medium.a > 0.0 {
-                integrate_fog_segment(ray, near, step_length, medium.a, medium.rgb / medium.a, 0.0, &state);
-            }
-        }
-        if FOG_SCATTERING {
-            sample_counts[span] = steps;
-        }
-    }
-    if FOG_SCATTERING {
+    var samples: array<vec4f, 64>;
+    let sweeps = select(1u, 2u, FOG_SCATTERING);
+    for (var sweep = 0u; sweep < sweeps; sweep += 1u) {
+        var sample_index = 0u;
         let mass = fog_sample_mass(optical_depth);
-        sample_index = 0u;
-        for (var span = 1u; span < used; span += 1u) {
-            let steps = sample_counts[span];
-            if steps == 0u {
-                continue;
-            }
-            let left = boundaries[span - 1u];
-            let step_length = (boundaries[span] - left) / f32(steps);
+        var extra_assigned = 0u;
+        var traversed = 0.0;
+        for (var span = 1u; span < cuts.used; span += 1u) {
+            let packed = select(masks0, masks1, span >= 16u)[(span / 4u) % 4u];
+            let mask = (packed >> ((span % 4u) * 8u)) & 255u;
+            if mask == 0u { continue; }
+            let left = fog_cut(&low, &high, span - 1u);
+            let span_length = fog_cut(&low, &high, span) - left;
+            traversed += span_length;
+            let new_assigned = min(extra, u32(f32(extra) * (traversed / total_length)));
+            let steps = 1u + new_assigned - extra_assigned;
+            extra_assigned = new_assigned;
+            let step_length = span_length / f32(steps);
             for (var cell = 0u; cell < steps; cell += 1u) {
-                let medium = sample_values[sample_index];
-                sample_index += 1u;
-                if medium.a > 0.0 {
-                    let near = fma(f32(cell), step_length, left);
-                    integrate_fog_segment(ray, near, step_length, medium.a, medium.rgb / medium.a, mass, &state);
+                let near = fma(f32(cell), step_length, left);
+                var medium: vec4f;
+                if sweep == 0u {
+                    medium = sample_fog_density(ray, near + 0.5 * step_length, step_length, mask);
+                } else {
+                    medium = samples[sample_index];
                 }
+                if sweep + 1u < sweeps {
+                    samples[sample_index] = medium;
+                    optical_depth += medium.a * step_length;
+                } else if medium.a > 0.0 {
+                    state = integrate_fog_segment(ray, near, step_length, medium.a, medium.rgb / medium.a,
+                                                  mass, state, &light_index);
+                }
+                sample_index += 1u;
             }
         }
     }
-    return state.medium;
+    return FogMedium(state.rgb, state.a);
 }

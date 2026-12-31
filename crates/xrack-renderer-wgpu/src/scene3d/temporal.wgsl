@@ -92,9 +92,9 @@ fn reproject(@builtin(position) position: vec4<f32>) -> HistoryAndColor {
     // lighting and moving silhouettes from leaving an extended trail.
     var lo = current.rgb;
     var hi = current.rgb;
-    let neighbors = array<vec2<i32>, 4>(vec2<i32>(-1, 0), vec2<i32>(1, 0), vec2<i32>(0, -1), vec2<i32>(0, 1));
+    let offsets = vec4i(-1, 1, 0, 0);
     for (var i = 0; i < 4; i += 1) {
-        let at = clamp(pixel + neighbors[i], vec2<i32>(0), vec2<i32>(size) - 1);
+        let at = clamp(pixel + vec2i(offsets[i], offsets.zwxy[i]), vec2<i32>(0), vec2<i32>(size) - 1);
         let neighbor = textureLoad(source, at, 0).rgb;
         lo = min(lo, neighbor);
         hi = max(hi, neighbor);

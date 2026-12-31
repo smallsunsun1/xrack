@@ -130,7 +130,10 @@ impl FollowGenerator {
             );
             let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("XRack particle follow sampling"),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
+                source: crate::rdg::shader_values::source(
+                    device,
+                    wgpu::ShaderSource::Wgsl(source.into()),
+                ),
             });
             device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("XRack compute child particle birth anchors"),

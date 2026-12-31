@@ -336,7 +336,7 @@ def parse_graph(name: str, log: str) -> Run:
     mode = data["scenario"]
     queued = mode == "Queues"
     if (
-        mode not in ("Fusion", "Heap", "Queues")
+        mode not in ("Fusion", "Heap", "Queues", "QueueImages")
         or len(records) != 1 + int(queued)
         or data["output_equal"] is not True
         or data["quantiles"] != [50, 95]
@@ -366,6 +366,17 @@ def parse_graph(name: str, log: str) -> Run:
                 raise ValueError(f"incorrect {metric} ranks in arm {i}")
     if mode == "Fusion" and (len(a["primary"]), len(b["primary"])) != (4, 2):
         raise ValueError("filter fusion did not execute both programs")
+    if mode == "QueueImages" and (
+        any(
+            arm["independent"] is not True
+            or arm["compute_set"] != [0, 1, 2]
+            or arm["primary"]
+            for arm in (a, b)
+        )
+        or a["private_bytes"] != width * height * 4 * 3
+        or b["private_bytes"] != width * height * 4 * 2
+    ):
+        raise ValueError("private image benchmark changed placement")
     if mode == "Heap" and (
         a["recycled"]
         or not a["heap"]
@@ -408,9 +419,79 @@ def parse_graph(name: str, log: str) -> Run:
     )
 
 
+SCENE_FIELDS = ("ui", "worker", "submit", "retire", "gpu")
+
+
+def parse_scene_recording(name: str, log: str) -> list[Run]:
+    """Separate timestamp instrumentation from the ordinary UI/worker path."""
+    records = [
+        json.loads(line.split("SCENE_BENCH ", 1)[1])
+        for line in log.splitlines()
+        if "SCENE_BENCH " in line
+    ]
+    result = []
+    for data in records:
+        timed = data["timed"]
+        width, height = data["size"]
+        raw = data["raw_ns"]
+        if (
+            type(timed) is not bool
+            or data["fields"] != list(SCENE_FIELDS)
+            or data["quantiles"] != [50, 95]
+            or data["arms"] != ["inline", "scene"]
+            or data["verified"] < 3
+            or not raw
+            or len(raw) != data["pairs"]
+            or data["missing"] != 0
+            or not data["backend"]
+            or any(type(n) is not int or n < 1 for n in [width, height, data["warmup"]])
+        ):
+            raise ValueError("invalid or incomplete scene benchmark")
+        for pair in raw:
+            if len(pair) != 2:
+                raise ValueError("missing scene arm")
+            for a in pair:
+                if (
+                    len(a) != len(SCENE_FIELDS)
+                    or any(type(x) is not int or x <= 0 for x in a[:4])
+                    or type(a[4]) is not int
+                    or (a[4] <= 0 if timed else a[4] != 0)
+                    or a[2] < max(a[0], a[1])
+                    or a[3] < a[2]
+                ):
+                    raise ValueError("invalid scene interval")
+        for arm in range(2):
+            for i in range(len(SCENE_FIELDS)):
+                values = sorted(row[arm][i] for row in raw)
+                if data["ns"][arm][i] != [
+                    nearest(values, p) for p in data["quantiles"]
+                ]:
+                    raise ValueError("incorrect scene ranks")
+        pairs = [(a, b, bool((i + data["warmup"]) % 2)) for i, (a, b) in enumerate(raw)]
+        result.append(
+            Run(
+                name,
+                data.get("device", "unreported"),
+                data["backend"],
+                f"{width}x{height}",
+                "rdg-scene-timed" if timed else "rdg-scene",
+                None,
+                pairs,
+                details={k: data[k] for k in ("warmup", "verified", "timed", "arms")},
+            )
+        )
+    if (
+        len(result) != 2
+        or len({r.mode for r in result}) != 2
+        or len({(r.device, r.backend, r.size, len(r.pairs)) for r in result}) != 1
+    ):
+        raise ValueError("expected matching timed and ordinary scene runs")
+    return result
+
+
 def graph_quantiles(processes: list[dict]) -> dict:
     result: dict[str, dict] = {}
-    for kind in ("submit", "gpu"):
+    for kind in processes[0]["metrics"]:
         times = [p["metrics"][kind] for p in processes]
         stats = {
             arm: {
@@ -485,6 +566,8 @@ def summarize(runs: list[Run], start: int = 1, count: int | None = None) -> dict
         handoff = mode.startswith("sampled-")
         graph = mode.startswith("rdg-")
         metrics = ("submit", "gpu") if graph else ("gpu",) if handoff else METRICS
+        if mode in ("rdg-scene", "rdg-scene-timed"):
+            metrics = SCENE_FIELDS if mode.endswith("-timed") else SCENE_FIELDS[:-1]
         if mode.endswith("-handoff"):
             metrics += ("bloom",)
         pooled = []
@@ -576,7 +659,9 @@ def main(argv=None) -> None:
             seen.add(key)
             try:
                 text = path.read_text(encoding="utf-8-sig")
-                if '"raw_ns"' in text:
+                if "SCENE_BENCH " in text:
+                    runs.extend(parse_scene_recording(path.name, text))
+                elif '"raw_ns"' in text:
                     runs.append(parse_graph(path.name, text))
                 elif "sampled_device," in text:
                     runs.extend(parse_sampled(path.name, text))

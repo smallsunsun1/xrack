@@ -44,7 +44,10 @@ impl Prepared {
         checked(device, || {
             let module = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some(name),
-                source: wgpu::ShaderSource::Wgsl(shader.source.as_ref().into()),
+                source: crate::rdg::shader_values::source(
+                    device,
+                    wgpu::ShaderSource::Wgsl(shader.source.as_ref().into()),
+                ),
             });
             let pipeline = match &shader.op {
                 KindOfProgram::Dispatch { entry, count } => {
@@ -223,9 +226,15 @@ pub(in crate::rdg) struct Programs {
     compiled: BTreeMap<usize, Prepared>,
     runs: BTreeMap<usize, Vec<usize>>,
     dispatches: usize,
+    initial: initialize::Initial,
 }
 impl Programs {
-    pub fn new(arena: &Arena, cuts: &BTreeSet<usize>, merge: bool) -> Result<Self, String> {
+    pub fn new(
+        arena: &Arena,
+        cuts: &BTreeSet<usize>,
+        merge: bool,
+        heap: &HeapReport,
+    ) -> Result<Self, String> {
         let plan = arena.plan();
         let entries = plan
             .passes
@@ -265,10 +274,13 @@ impl Programs {
                 .iter()
                 .map(|(p, _)| p.name.as_str())
                 .collect::<Vec<_>>();
-            trace.report("preparation", "shader pipelines", |i| [i, i + 1], &names);
+            trace
+                .bind(arena.plan(), |i| vec![entries[i].0.index])
+                .report("preparation", "shader pipelines", |i| [i, i + 1], &names);
         }
         let mut result = Self {
             compiled: programs.into_iter().collect(),
+            initial: initialize::Initial::new(plan, heap, &entries),
             ..Default::default()
         };
         let defer = if merge {
@@ -366,6 +378,7 @@ impl Programs {
         stage: &Scheduled,
         direct: bool,
         individual: bool,
+        io: &transfer::Transfers,
         e: &mut wgpu::CommandEncoder,
     ) -> Result<(), String> {
         let group = if individual && stage.pipe == Pipe::Compute {
@@ -381,6 +394,7 @@ impl Programs {
             );
         }
         if stage.pipe == Pipe::Compute {
+            self.initial.record(arena, group, io, e)?;
             let mut pass = timing::compute_pass(
                 e,
                 &wgpu::ComputePassDescriptor {

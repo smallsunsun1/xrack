@@ -148,11 +148,23 @@ mod tests {
         assert_eq!(queue_setup_width(32, 12), 2);
         assert_eq!(queue_setup_width(5000, 3), 3);
         assert_eq!(queue_setup_width(u64::MAX, u64::MAX), 8);
-        assert_eq!(queue_image_barrier(false, false, 7), (false, false));
-        assert_eq!(queue_image_barrier(true, true, 7), (true, false));
-        assert_eq!(queue_image_barrier(true, false, 0), (true, false));
-        assert_eq!(queue_image_barrier(true, false, 1), (true, true));
-        assert_eq!(queue_image_barrier(false, true, 1), (true, true));
+        for x in [15, 16, 17] {
+            for y in [7, 8, 9] {
+                assert_eq!(queue_covers_image(x, y, 16, 8, true), x >= 16 && y >= 8);
+                assert_eq!(queue_covers_image(x, y, 16, 8, false), x == 16 && y == 8);
+            }
+        }
+        for from in [(false, false), (false, true), (true, true)] {
+            for to in [(false, false), (false, true), (true, true)] {
+                for gap in [0, 1, 7] {
+                    let change = from.1 != to.1;
+                    assert_eq!(
+                        queue_image_barrier(from.0, to.0, from.1, to.1, gap),
+                        (change || from.0 || to.0, change && gap > 0)
+                    );
+                }
+            }
+        }
         assert_eq!(recording_width(1, 159_999), 1);
         assert_eq!(recording_width(160_000, 1), 2);
         assert_eq!(recording_width(0, u64::MAX), 8);

@@ -6655,6 +6655,7 @@ dependencies = [
  "rustybuzz",
  "self_cell",
  "serde_json",
+ "spirv",
  "tempfile",
  "tokio",
  "tracing",

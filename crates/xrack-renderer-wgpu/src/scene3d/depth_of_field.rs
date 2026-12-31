@@ -67,10 +67,13 @@ impl DepthOfField {
     pub fn new(device: &wgpu::Device) -> Self {
         let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack 3D depth of field"),
-            source: wgpu::ShaderSource::Wgsl(
-                [screen_depth::SHADER, include_str!("depth_of_field.wgsl")]
-                    .join("\n")
-                    .into(),
+            source: crate::rdg::shader_values::source(
+                device,
+                wgpu::ShaderSource::Wgsl(
+                    [screen_depth::SHADER, include_str!("depth_of_field.wgsl")]
+                        .join("\n")
+                        .into(),
+                ),
             ),
         });
         Self {

@@ -1,6 +1,12 @@
 # Lowering XRS to Naga IR
 
-The desktop renderer accepts authored WGSL and structured Naga modules. XRS transforms compatible shader regions through MLIR. The Rust backend validates the generated module and submits it through `wgpu::ShaderSource::Naga`.
+The desktop renderer accepts authored WGSL and structured Naga modules. XRS transforms compatible shader regions through MLIR. The portable path submits validated modules through `wgpu::ShaderSource::Naga`. The [native queue and built-in compute paths](FrameGraph.md#compiler-and-device-responsibilities) also consume Naga IR.
+
+## Where lowering stops
+
+XRG describes a graph of work. The dependencies of a Bloom pass tell the scheduler where the pass may execute and when its inputs can be reused. They leave the sample coordinates, filter weights, workgroup barriers and stores to the shader. XRS can specialize such a computation and the Naga builder can link it with the rest of a WGSL module. Keeping that module preserves the authored entry points, resource types and binding information used by wgpu.
+
+MLIR can [lower GPU operations to SPIR-V](https://mlir.llvm.org/docs/Passes/#convert-gpu-to-spirv) and [serialize a SPIR-V module](https://mlir.llvm.org/docs/Dialects/SPIR-V/#serialization-and-deserialization). A direct Vulkan backend would first need a complete kernel, including its resource interface and target capabilities. For example, a self-contained tiled Bloom reduction could be compared with the current implementation using identical inputs, compiled layouts, warm-up and GPU timestamps. Such a path would still need independent support for authored shader composition and other graphics APIs. XRack uses the released Naga backend today.
 
 [Window optimization](Window.md) supports the import of bounded double-loop structures from Naga. It utilizes MLIR for expansion, edge processing, and local updates, and then writes the optimized regions back into the original Naga module.
 
@@ -10,7 +16,8 @@ The desktop renderer accepts authored WGSL and structured Naga modules. XRS tran
 
 | Build and runtime configuration | Operation |
 | --- | --- |
-| Default desktop build | Live XRG and XRS, including material linking and tone mapping. GPU selection runs where supported. |
+| Default desktop Bazel build | Live XRG and XRS, including material linking and tone mapping. GPU selection runs where supported. |
+| Standalone Cargo dependency | Portable policies and the standard Rust shader dependencies. Selecting `Auto` does not link a live MLIR compiler. |
 | `XRACK_XRG=mlir-auto` or `mlir-aligned` | Execute compiler-generated GI programs with packed or aligned RGB storage |
 | `XRACK_XRG=live-mlir` | Explicitly request live GI graph and shader generation |
 | `--config=render-aot` | Use packaged MLIR schedules and shader programs without an in-process compiler |

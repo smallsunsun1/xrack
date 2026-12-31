@@ -299,7 +299,7 @@ impl ShadowBatch {
                     label: Some("World native shadow caster"),
                     layout: None,
                     vertex: wgpu::VertexState {
-                        module: &module,
+                        module: module.graphics(device),
                         entry_point: Some(if detail {
                             "shadow_piece"
                         } else {
@@ -350,7 +350,6 @@ impl ShadowBatch {
         });
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &group, &[]);
-        let pass = pass.untracked_mut();
         if let Some((indices, format)) = &self.indices {
             pass.set_index_buffer(indices.slice(..), *format);
         }

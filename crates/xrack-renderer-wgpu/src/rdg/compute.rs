@@ -41,6 +41,7 @@ impl ComputeCode {
                     }),
                 )
                 .map_err(|e| e.to_string())
+                .and_then(builtin::legalize)
             })
             .as_deref()
             .map_err(Clone::clone)
@@ -97,12 +98,21 @@ impl ComputeLane {
                         return Err("unused native descriptor".into());
                     }
                 }
-                let info = n::valid::Validator::new(
-                    n::valid::ValidationFlags::all(),
-                    n::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32,
-                )
-                .validate(&module)
-                .map_err(|e| e.emit_to_string(source))?;
+                let mut capabilities = n::valid::Capabilities::SHADER_FLOAT16_IN_FLOAT32;
+                #[cfg(all(
+                    target_arch = "x86_64",
+                    any(target_os = "windows", target_os = "linux")
+                ))]
+                if self.adapter.as_ref().is_some_and(|a| {
+                    a.get_downlevel_capabilities()
+                        .flags
+                        .contains(wgpu::DownlevelFlags::CUBE_ARRAY_TEXTURES)
+                }) {
+                    capabilities |= n::valid::Capabilities::CUBE_ARRAY_TEXTURES;
+                }
+                let info = n::valid::Validator::new(n::valid::ValidationFlags::all(), capabilities)
+                    .validate(&module)
+                    .map_err(|e| e.emit_to_string(source))?;
                 let mut layouts = n::proc::Layouter::default();
                 layouts.update(module.to_ctx()).map_err(|e| e.to_string())?;
                 Ok(Arc::new(ComputeCode {
@@ -124,6 +134,11 @@ impl ComputeLane {
 use xrack_painter::renderer::programs::DevicePrograms;
 #[derive(Clone)]
 pub struct ComputeLane {
+    #[cfg(all(
+        target_arch = "x86_64",
+        any(target_os = "linux", target_os = "windows")
+    ))]
+    pub(super) adapter: Option<wgpu::Adapter>,
     code_cache: super::native_cache::Pipelines<str, Arc<ComputeCode>>,
     pub(super) sessions: overlap::Sessions,
     pub(super) routes: overlap::Routes,
@@ -164,6 +179,7 @@ pub(crate) async fn request(
         if let Some((device, queue, native)) = opened {
             let compute = ComputeLane {
                 native,
+                adapter: Some(adapter.clone()),
                 ..ComputeLane::serial(&device, &queue)
             };
             return Ok((device, queue, compute));
@@ -173,6 +189,7 @@ pub(crate) async fn request(
     let compute = ComputeLane::serial(&device, &queue);
     #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
     let compute = ComputeLane {
+        adapter: Some(adapter.clone()),
         direct: allow.then(|| super::directx::Lane::open(&device)).flatten(),
         ..compute
     };
@@ -285,6 +302,11 @@ impl ComputeLane {
                 any(target_os = "windows", target_os = "linux")
             ))]
             native: None,
+            #[cfg(all(
+                target_arch = "x86_64",
+                any(target_os = "linux", target_os = "windows")
+            ))]
+            adapter: None,
             #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
             direct: None,
         }

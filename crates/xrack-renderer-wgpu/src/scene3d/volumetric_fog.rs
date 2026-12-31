@@ -8,6 +8,46 @@ use xrack_runtime::scene3d::{
 };
 
 pub(super) const VOLUME_UNIFORM_BYTES: usize = 48 + 128 * MAX_FOG_VOLUMES;
+// Two four-column banks hold four ordered cuts per volume. Each interval
+// mask uses one byte in the noisy integration pass.
+const _: () = assert!(MAX_FOG_VOLUMES == 8);
+
+/// Keep a single integration loop and change only its function-local storage.
+/// Naga 30 emits a buffer stride on function arrays in SPIR-V 1.5+. Four
+/// groups of sixteen samples in channel matrices need no layout decoration.
+/// Other backends can address the original array directly.
+pub(super) fn noise_source(backend: wgpu::Backend) -> &'static str {
+    const SOURCE: &str = include_str!("volumetric_fog_noise.wgsl");
+    if backend != wgpu::Backend::Vulkan {
+        return SOURCE;
+    }
+    static VULKAN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VULKAN.get_or_init(|| {
+        let mut fields = String::new();
+        let mut read = String::from("switch sample_index / 16u {\n");
+        let mut write = read.clone();
+        for i in 0..4 {
+            let case = if i == 3 { "default".into() } else { format!("case {i}u") };
+            let mut components = Vec::new();
+            write.push_str(&format!("{case}: {{\n"));
+            for c in ['x', 'y', 'z', 'w'] {
+                fields.push_str(&format!("var sample{i}{c}: mat4x4f;\n"));
+                let value = format!("sample{i}{c}[sample_column][sample_row]");
+                write.push_str(&format!("{value} = medium.{c};\n"));
+                components.push(value);
+            }
+            write.push_str("}\n");
+            read.push_str(&format!("{case}: {{ medium = vec4f({}); }}\n", components.join(", ")));
+        }
+        read.push('}');
+        write.push('}');
+        SOURCE
+            .replace("var samples: array<vec4f, 64>;", &fields)
+            .replace("var medium: vec4f;", "var medium: vec4f;\nlet sample_column = (sample_index / 4u) % 4u;\nlet sample_row = sample_index % 4u;")
+            .replace("medium = samples[sample_index];", &read)
+            .replace("samples[sample_index] = medium;", &write)
+    })
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum FogMode {

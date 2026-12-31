@@ -1,21 +1,36 @@
 #![cfg(test)]
 
 use paint_fixtures::{long_styled_text_markdown, long_styled_text_scene};
+use xrack_renderer_wgpu::{RenderDevice, Renderer};
 mod gpu_control_states;
 mod gpu_navigation;
 
 mod gpu_paint_mesh;
 mod gpu_text_scale;
 
+// Avoid repeatedly unloading the native backend between unrelated pixel
+// tests. Each renderer still has its own text context, atlases and scene.
+// Device lifetime, cross-device isolation and custom fonts use fresh devices.
+fn test_device() -> Result<RenderDevice, String> {
+    static GPU: std::sync::OnceLock<Result<RenderDevice, String>> = std::sync::OnceLock::new();
+    GPU.get_or_init(|| {
+        pollster::block_on(RenderDevice::request(
+            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+            None,
+        ))
+    })
+    .clone()
+}
+
+fn test_renderer() -> Result<Renderer, String> {
+    Renderer::with_device(test_device()?)
+}
+
 #[test]
 fn refresh_indicator_animates_in_both_backends_and_respects_reduced_motion() {
     use std::time::Duration;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut aot = list_ui::RefreshDemo::new();
     aot.invoke_refresh();
     let interpreted = interpret_example("examples/list/list.xr")
@@ -103,13 +118,9 @@ fn interpret_example(file: &str) -> xrack_interpreter::Program {
 fn retained_button_hint_draws_live_pointer_focus_and_synthetic_states() -> Result<(), String> {
     use std::rc::Rc;
     use xrack_layout::Target;
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{ButtonPressHandle, Color, Length, Node};
 
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = test_device()?;
     let mut optimized = Renderer::with_device(device.clone())?;
     let mut direct = Renderer::with_device(device)?;
     direct.set_layer_budget(0);
@@ -178,13 +189,9 @@ fn retained_button_hint_draws_live_pointer_focus_and_synthetic_states() -> Resul
 
 #[test]
 fn clipped_hinted_layer_reuses_a_previous_paint_state() -> Result<(), String> {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node};
 
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = test_device()?;
     let mut gpu = Renderer::with_device(device)?;
     let mut window = Node::new("Window", None);
     window
@@ -336,11 +343,7 @@ fn assert_same_pixels(
 fn slotted_content_and_replacement_controls_paint_identically_in_both_backends() {
     use xrack_runtime::Component;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let input = Interaction::default();
     let size = Size::new(480.0, 270.0);
     let aot = slots_ui::SlotDemo::new();
@@ -370,11 +373,7 @@ fn slotted_content_and_replacement_controls_paint_identically_in_both_backends()
 fn custom_spin_indicators_paint_identically_and_keep_the_other_default_arrow() {
     use xrack_runtime::Component;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let size = Size::new(440.0, 250.0);
     let mut aot = slots_ui::SpinIndicatorDemo::new();
     let interpreter = interpret_example("examples/slots/slots.xr")
@@ -441,11 +440,7 @@ fn custom_spin_indicators_paint_identically_and_keep_the_other_default_arrow() {
 fn custom_range_handle_follows_the_same_rendered_preview_in_both_backends() {
     use xrack_runtime::Component;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let size = Size::new(440.0, 300.0);
     let mut aot = slots_ui::RangeHandleDemo::new();
     let interpreter = interpret_example("examples/slots/slots.xr")
@@ -539,11 +534,7 @@ fn custom_range_handle_follows_the_same_rendered_preview_in_both_backends() {
 fn repeated_tab_content_paints_the_revealed_selection_identically_in_both_backends() {
     use xrack_runtime::{Component, Value};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let size = Size::new(432.0, 246.0);
     let input = Interaction::default();
     let mut aot = slots_ui::TabContentDemo::new();
@@ -581,11 +572,7 @@ fn disabled_touch_area_keeps_its_border_and_the_child_buttons_enabled_style() {
     use layout_ui::PointerPassThroughDemo;
     use xrack_runtime::Component;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = PointerPassThroughDemo::new();
     let input = Interaction::default();
     let (scene, _) =
@@ -605,11 +592,7 @@ fn touch_point_model_draws_each_contact_at_its_coordinates() {
     use layout_ui::PointerDemo;
     use xrack_runtime::{Component, PointerEvent, PointerEventKind};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = PointerDemo::new();
     let input = Interaction::default();
     let size = Size::new(420.0, 270.0);
@@ -666,11 +649,7 @@ fn touch_area_paints_hover_press_and_release_from_reactive_state() {
         Component, EventResult, KeyModifiers, Length, PointerEvent, PointerEventKind, WheelEvent,
     };
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = PointerDemo::new();
     let mut input = Interaction::default();
     let size = Size::new(420.0, 270.0);
@@ -758,11 +737,7 @@ fn touch_area_paints_hover_press_and_release_from_reactive_state() {
 fn wheel_zoom_keeps_the_pointer_anchor_and_paints_the_scaled_canvas() {
     use layout_ui::WheelDemo;
     use xrack_runtime::{Component, EventResult, KeyModifiers, Length, WheelEvent};
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = WheelDemo::new();
     let mut input = Interaction::default();
     let size = Size::new(460.0, 300.0);
@@ -809,11 +784,7 @@ fn hover_bindings_change_painted_controls_without_replacing_their_geometry() {
     use layout_ui::HoverDemo;
     use xrack_layout::HoverObservers;
     use xrack_runtime::Component;
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = HoverDemo::new();
     let input = Interaction::default();
     let size = Size::new(420.0, 240.0);
@@ -858,11 +829,7 @@ fn flickable_overshoot_rebounds_and_supports_stationary_edge_feedback() {
     use xrack_layout::ScrollGestureKind;
     use xrack_runtime::{Component, Length, ScrollRequests};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     for shift_content in [true, false] {
         let mut ui = FlickableDemo::new();
         ui.set_shift_content(shift_content);
@@ -919,11 +886,7 @@ fn flickable_mouse_pan_moves_pixels_and_preserves_wheel_and_child_taps() {
     use layout_ui::FlickableDemo;
     use xrack_runtime::{FlickDirection, Length};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = UiDriver::new(
         FlickableDemo::new(),
         xrack_renderer_wgpu::TextSystem::system().unwrap(),
@@ -967,11 +930,7 @@ fn swipe_handler_moves_the_card_during_preview_and_commits_on_release() {
     use xrack_layout::ScrollGestureKind;
     use xrack_runtime::{Component, Length};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let viewport = Size::new(360.0, 280.0);
     let mut ui = UiDriver::new(
         SwipeGestureDemo::new(),
@@ -1053,11 +1012,7 @@ fn scale_rotate_callbacks_drive_the_rendered_transform_and_reset_live_metrics() 
     use layout_ui::ScaleRotateDemo;
     use xrack_runtime::{Component, Length, ScaleRotateSample};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = UiDriver::new(
         ScaleRotateDemo::new(),
         xrack_renderer_wgpu::TextSystem::system().unwrap(),
@@ -1107,11 +1062,7 @@ fn scale_rotate_callbacks_drive_the_rendered_transform_and_reset_live_metrics() 
 fn standalone_scroll_controls_repaint_clipped_content_before_and_after_snap() {
     use list_ui::StandaloneScrollDemo;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = UiDriver::new(
         StandaloneScrollDemo::new(),
         xrack_renderer_wgpu::TextSystem::system().unwrap(),
@@ -1141,11 +1092,7 @@ fn standalone_scroll_controls_repaint_clipped_content_before_and_after_snap() {
 fn external_scroll_bar_and_indicator_repaint_with_the_canvas() {
     use list_ui::ScrollBarsDemo;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = UiDriver::new(
         ScrollBarsDemo::new(),
         xrack_renderer_wgpu::TextSystem::system().unwrap(),
@@ -1172,11 +1119,7 @@ fn external_scroll_bar_and_indicator_repaint_with_the_canvas() {
 fn scroll_position_repaints_the_requested_content_and_virtual_rows() {
     use list_ui::ScrollPositionDemo;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut driver = UiDriver::new(
         ScrollPositionDemo::new(),
         xrack_renderer_wgpu::TextSystem::system().unwrap(),
@@ -1220,11 +1163,7 @@ fn prepending_rows_preserves_anchored_pixels_and_virtualizes_the_rest() {
             .collect(),
     );
     let model = ui.model_records();
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut driver = UiDriver::new(
         ui,
         xrack_renderer_wgpu::TextSystem::system().unwrap(),
@@ -1257,11 +1196,7 @@ fn prepending_rows_preserves_anchored_pixels_and_virtualizes_the_rest() {
 fn linked_scroll_repaints_both_viewports_from_one_gesture() {
     use list_ui::LinkedScrollDemo;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut driver = UiDriver::new(
         LinkedScrollDemo::new(),
         xrack_renderer_wgpu::TextSystem::system().unwrap(),
@@ -1285,11 +1220,7 @@ fn focus_observation_repaints_the_active_scope_and_clears_on_window_blur() {
     use layout_ui::FocusScopesDemo;
     use xrack_layout::FocusObservers;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = FocusScopesDemo::new();
     let mut input = Interaction::default();
     let mut observers = FocusObservers::default();
@@ -1336,11 +1267,7 @@ fn idle_focus_does_not_repeat_the_layout_retry_budget() {
         }
     }
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let calls = Rc::new(Cell::new(0));
     let mut preview = PreviewScene::new(Box::new(DirtyWindow(calls.clone())));
     preview.advance(&mut renderer);
@@ -1379,11 +1306,7 @@ fn preview_window_commands_update_bindings_and_restore_a_minimized_window() {
         }
     }
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let ui = WindowProbe::default();
     let mut preview = PreviewScene::new(Box::new(ui.clone()));
     assert!(ui.0.get(WindowMetric::MinimizedKnown));
@@ -1433,11 +1356,7 @@ fn preview_retries_cancelled_visible_rows_when_the_base_scene_is_clean() {
         }
     }
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let rows = VecModel::from(vec!["first".to_owned(), "second".to_owned()]);
     let repeater = Repeater::<_, ()>::default();
     let pending = Cell::new(true);
@@ -1482,11 +1401,7 @@ fn preview_retries_cancelled_visible_rows_when_the_base_scene_is_clean() {
 fn preview_renders_at_display_density_and_keeps_logical_hit_testing() {
     use xrack_renderer_wgpu::preview::PreviewScene;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let ui = Counter::new();
     let mut preview = PreviewScene::new(Box::new(ui.as_weak().upgrade().unwrap()));
     let pixel_size = |png: &[u8]| {
@@ -1521,11 +1436,7 @@ fn preview_keyboard_capture_and_clipboard_results_share_the_focused_editor() {
     use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::{KeyEvent, KeyModifiers};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let ui = ScopedKeysDemo::new();
     let mut preview = PreviewScene::new(Box::new(ui.as_weak().upgrade().unwrap()));
     preview.render_animated(&mut renderer).unwrap();
@@ -1576,11 +1487,7 @@ fn preview_context_menu_selects_and_copies_text_from_the_focused_editor() {
     use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::{KeyEvent, KeyModifiers};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let ui = EditorMenuDemo::new();
     let mut preview = PreviewScene::new(Box::new(ui.as_weak().upgrade().unwrap()));
     preview.render_animated(&mut renderer).unwrap();
@@ -1615,11 +1522,7 @@ fn preview_native_close_guard_waits_for_the_current_dialog_result() {
     use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::{NativeDialogOptions, NativeDialogResult, StandardButtonKind};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = CloseGuardDemo::new();
     ui.set_dirty(true);
     let mut preview = PreviewScene::new(Box::new(ui.as_weak().upgrade().unwrap()));
@@ -1703,11 +1606,7 @@ fn preview_calendar_keyboard_commits_only_the_accepted_popup_draft() {
     use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::{Date, KeyEvent};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = CalendarDemo::new();
     let mut preview = PreviewScene::new(Box::new(ui.as_weak().upgrade().unwrap()));
     let send = |preview: &mut PreviewScene, renderer: &mut Renderer, name: &str, pressed| {
@@ -1858,11 +1757,7 @@ fn expander_reflows_the_group_preserves_drafts_and_rejects_stale_child_input() {
         );
     }
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let aot = ExpanderDemo::new();
     let mut handle = aot.as_weak().upgrade().unwrap();
     exercise(&mut renderer, Box::new(aot), |value| {
@@ -2060,11 +1955,7 @@ fn calendar_browser_virtualizes_months_and_keeps_each_grid_fixed() {
         assert!(!scene.find("jump-month").unwrap().boolean("enabled", true));
     }
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let reversed = Date::new(2020, 1, 1).unwrap();
     let aot = CalendarBrowserDemo::new();
     assert_eq!(aot.get_jump_index(), 672);
@@ -2196,11 +2087,7 @@ fn date_exclusions_guard_live_calendar_and_picker_routes_in_both_backends() {
         assert_eq!(scene.find("calendar").unwrap().date("date"), Some(date(6)));
     }
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let friday = Date::new(2024, 3, 1).unwrap();
     let mut aot = CalendarDemo::new();
     aot.set_selected(friday);
@@ -2229,11 +2116,7 @@ fn preview_color_hex_blocks_confirmation_until_the_draft_is_valid() {
     use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::KeyEvent;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = ColorDemo::new();
     let mut preview = PreviewScene::new(Box::new(ui.as_weak().upgrade().unwrap()));
     ui.set_picker_open(true);
@@ -2267,11 +2150,7 @@ fn preview_double_press_selects_a_word_and_drag_extends_to_whole_words() {
     use xrack_renderer_wgpu::preview::{PointerContact, PreviewScene};
     use xrack_runtime::{KeyEvent, KeyModifiers, PointerButton, PointerEvent};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = EditorSelectionDemo::new();
     ui.set_document("alpha beta gamma".into());
     let mut preview = PreviewScene::new(Box::new(ui.as_weak().upgrade().unwrap()));
@@ -2616,11 +2495,7 @@ fn preview_mouse_selection_modes_match_between_interpreter_and_aot() {
         }
     }
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let program = interpret_example("examples/form/form.xr");
     for mode in [
         MouseSelectionMode::Characters,
@@ -2706,11 +2581,7 @@ fn persistent_text_selection_survives_toolbar_focus_in_both_backends() {
         assert_eq!(description(&preview), "Selected: · Recorded:e\u{301}");
     }
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let aot = PersistentSelectionDemo::new();
     let mut control = aot.as_weak().upgrade().unwrap();
     exercise(&mut renderer, Box::new(aot), move || {
@@ -2729,11 +2600,7 @@ fn persistent_text_selection_survives_toolbar_focus_in_both_backends() {
 
 #[test]
 fn retained_selection_is_painted_after_editor_focus_moves() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let ui = form_ui::PersistentSelectionDemo::new();
     let scene = ui.render_shared();
     let mut input = Interaction::default();
@@ -2861,11 +2728,7 @@ fn long_text_drag_autoscrolls_without_more_pointer_events_in_both_backends() {
         assert_eq!(selected(), released);
     }
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let program = interpret_example("examples/form/form.xr");
     for (horizontal, mode) in [
         (false, MouseSelectionMode::Characters),
@@ -3188,11 +3051,7 @@ fn single_line_drag_scrolls_ltr_and_rtl_in_both_backends() {
         assert_eq!(selected(), expanded);
     }
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let program = interpret_example("examples/form/form.xr");
     let arabic = "نص عربي طويل لاختبار التحديد عند حافة حقل النص ".repeat(12);
     for rtl in [false, true] {
@@ -3282,11 +3141,7 @@ fn pattern_validation_preserves_prefixes_and_rechecks_dynamic_rules_in_both_back
         assert_eq!(read(), ("甲乙-304".into(), true, 1, Acceptable));
     }
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let aot = PatternValidationDemo::new();
     let control = aot.as_weak().upgrade().unwrap();
     let mut setter = aot.as_weak().upgrade().unwrap();
@@ -3367,11 +3222,7 @@ fn text_commands_edit_unfocused_fields_in_order_and_undo_in_both_backends() {
         assert_eq!(values().0, "Éclair 👩‍💻");
     }
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let aot = TextOperationsDemo::new();
     let control = aot.as_weak().upgrade().unwrap();
     exercise(&mut renderer, Box::new(aot), || {
@@ -3473,11 +3324,7 @@ fn preview_overwrite_and_select_word_match_between_interpreter_and_aot() {
         );
     }
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut aot = EditorSelectionDemo::new();
     aot.set_document(ORIGINAL.into());
     aot.set_overwrite(true);
@@ -3499,11 +3346,7 @@ fn preview_word_shortcuts_preserve_unicode_and_use_the_clients_platform() {
     use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::{KeyEvent, KeyModifiers};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = EditorSelectionDemo::new();
     let mut preview = PreviewScene::new(Box::new(ui.as_weak().upgrade().unwrap()));
     let original = "alpha e\u{301}clair 👩‍💻";
@@ -3584,11 +3427,7 @@ fn preview_links_keyboard_tabs_and_middle_button_swipe_pages() {
     use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::KeyEvent;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let ui = TabBarDemo::new();
     let mut preview = PreviewScene::new(Box::new(ui.as_weak().upgrade().unwrap()));
     preview.render_animated(&mut renderer).unwrap();
@@ -3619,11 +3458,7 @@ fn preview_stack_renders_slides_and_routes_keyboard_back_to_the_current_stack() 
     use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::{Component, KeyEvent, KeyModifiers};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let ui = StackDemo::new();
     let (_, layout) = renderer.prepare_scene(
         &ui,
@@ -3671,11 +3506,7 @@ fn preview_selects_a_table_delegate_cell_before_clicking_its_button() {
     use xrack_runtime::Component;
 
     let ui = DelegateTableDemo::new();
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let input = Interaction::default();
     let size = Size::new(620.0, 338.0);
     let (_, layout) = renderer.prepare_scene(&ui, ui.render_shared(), size, &input);
@@ -3703,11 +3534,7 @@ fn preview_touch_scroll_cancels_the_captured_area_before_release() {
     use xrack_runtime::{PointerEvent, PointerEventKind};
 
     let ui = PointerDemo::new();
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut preview = PreviewScene::new(Box::new(ui.as_weak().upgrade().unwrap()));
     preview.render_animated(&mut renderer).unwrap();
     let start = Point { x: 80.0, y: 128.0 };
@@ -3735,11 +3562,7 @@ fn preview_touch_scroll_cancels_the_captured_area_before_release() {
 fn frameless_title_area_covers_the_resized_client_width() {
     use layout_ui::FramelessDemo;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let scene = FramelessDemo::new().render();
     let input = Interaction::default();
     for width in [540, 720] {
@@ -3755,11 +3578,7 @@ fn a_state_animates_instance_layout_and_repaints_the_component_input() {
     use std::time::Duration;
     use xrack_runtime::SceneTransition;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let input = Interaction::default();
     let mut ui = ComponentStatesDemo::new();
     let start = ui.render();
@@ -3785,11 +3604,7 @@ fn state_exit_retargets_from_the_current_frame_and_restores_the_live_base() {
     use std::time::Duration;
     use xrack_runtime::{Length, SceneTransition};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let input = Interaction::default();
     let mut ui = StatesDemo::new();
     let start = ui.render();
@@ -3839,11 +3654,7 @@ fn moving_hand_draws_and_picks_the_same_card_in_both_backends() {
     use std::time::Duration;
     use xrack_runtime::{Component, SceneTransition};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let input = Interaction::default();
     let mut exercise = |ui: &mut dyn Component, backend: &str| {
         let start = ui.render_shared();
@@ -3882,11 +3693,7 @@ fn moving_hand_draws_and_picks_the_same_card_in_both_backends() {
 #[test]
 #[ignore = "Manual 60 fps frame export for the deal example"]
 fn deal_sequence_record_forward_and_reverse() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let output = std::path::PathBuf::from(std::env::var_os("TEST_UNDECLARED_OUTPUTS_DIR").unwrap());
     let mut app = deal_ui::DealDemo::new();
     app.set_automatic(false);
@@ -3914,11 +3721,7 @@ fn deal_sequence_record_forward_and_reverse() {
 #[test]
 fn deal_sequence_matches_pixels_while_dealing_and_flipping() {
     use xrack_runtime::Component;
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut live = interpret_example("examples/layout/deal.xr")
         .create("DealDemo")
         .unwrap();
@@ -3975,11 +3778,7 @@ fn easing_delay_and_independent_updates_render_on_one_scene_clock() {
     use std::time::Duration;
     use xrack_runtime::SceneTransition;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = AnimationsDemo::new();
     let input = Interaction::default();
     let start = ui.render();
@@ -4036,11 +3835,7 @@ fn easing_delay_and_independent_updates_render_on_one_scene_clock() {
 
 #[test]
 fn accepting_drop_area_paints_above_its_child_and_clears_on_cancel() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let component = DragDropDemo::new();
     let scene = component.render();
     let mut input = Interaction::default();
@@ -4064,11 +3859,7 @@ fn file_drag_highlight_tracks_the_accepting_area() {
     use std::sync::Arc;
     use xrack_layout::FileDragInput;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let component = FileDropDemo::new();
     let scene = component.render();
     let mut input = Interaction::default();
@@ -4153,11 +3944,7 @@ fn bundled_font_collection_shapes_and_paints_without_system_fonts() {
 fn font_picker_prepares_system_and_embedded_families_and_paints_the_draft() {
     use xrack_runtime::{Length, Node, SpinAction, SpinDecimal};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = FontPickerDemo::new();
     ui.set_picker_open(true);
     let original = ui.get_selected();
@@ -4244,11 +4031,7 @@ fn font_picker_prepares_system_and_embedded_families_and_paints_the_draft() {
 
 #[test]
 fn window_fonts_update_layout_gpu_paint_and_editor_geometry_together() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = FontsDemo::new();
     let input = Interaction::default();
     let scene = ui.render_shared();
@@ -4340,11 +4123,7 @@ fn grid_view_paints_selection_and_reuses_frames_for_offscreen_value_changes() {
     use std::rc::Rc;
     use xrack_runtime::Property;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut demo = GridDemo::new();
     demo.set_records(
         (0..50_000)
@@ -4395,11 +4174,7 @@ fn grid_view_paints_selection_and_reuses_frames_for_offscreen_value_changes() {
 
 #[test]
 fn page_paints_bands_and_clips_the_body_across_resize_and_visibility() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut demo = PageDemo::new();
     let input = Interaction::default();
     let mut scene = demo.render();
@@ -4427,11 +4202,7 @@ fn page_paints_bands_and_clips_the_body_across_resize_and_visibility() {
 
 #[test]
 fn item_delegates_paint_selection_and_trailing_check_indicators() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = UiDriver::new(
         ItemDelegatesDemo::new(),
         xrack_renderer_wgpu::TextSystem::system().unwrap(),
@@ -4464,11 +4235,7 @@ fn standard_list_reads_only_visible_labels_and_paints_model_row_updates() {
     use std::rc::Rc;
     use xrack_runtime::Property;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = StandardListDemo::new();
     ui.set_records(
         (0..50_000)
@@ -4519,11 +4286,7 @@ fn custom_progress_artwork_mirrors_and_uses_the_indicator_clock() {
     use std::time::Duration;
     use xrack_runtime::Value;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut generated = controls_ui::CustomProgressDemo::new();
     let interpreted = interpret_example("examples/controls/controls.xr")
         .create("CustomProgressDemo")
@@ -4607,11 +4370,7 @@ fn indicators_use_explicit_snapshot_time_and_stop_requesting_frames_when_static(
     use std::time::Duration;
     use xrack_renderer_wgpu::Snapshot;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = IndicatorsDemo::new();
     let input = Interaction::default();
     let scene = ui.render_shared();
@@ -4695,11 +4454,7 @@ fn increased_contrast_strengthens_default_editor_edges_focus_and_scroll_thumb() 
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
     }
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let ui = ThemeDemo::new();
     let scene = ui.render_shared();
     let input = Interaction::default();
@@ -4799,11 +4554,7 @@ fn increased_contrast_strengthens_default_editor_edges_focus_and_scroll_thumb() 
 fn window_palette_updates_controls_and_overlays_without_rebuilding_the_scene() {
     use xrack_runtime::ColorScheme;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = ThemeDemo::new();
     let scene = ui.render_shared();
     let mut input = Interaction::default();
@@ -4851,11 +4602,7 @@ fn window_palette_updates_controls_and_overlays_without_rebuilding_the_scene() {
 
 #[test]
 fn color_picker_paints_channel_gradients_and_alpha_over_checkerboard() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = ColorDemo::new();
     ui.set_picker_open(true);
     let input = Interaction::default();
@@ -4893,11 +4640,7 @@ fn color_picker_paints_channel_gradients_and_alpha_over_checkerboard() {
 fn hsv_color_picker_paints_its_plane_and_synchronizes_hex() {
     use xrack_layout::ColorPlaneGeometry;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = ColorDemo::new();
     ui.set_plane_visible(true);
     ui.set_picker_open(true);
@@ -4942,11 +4685,7 @@ fn application_window_keeps_its_bands_outside_the_scrolled_content() {
     use navigation_ui::ApplicationWindowDemo;
     use xrack_runtime::Component;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let ui = ApplicationWindowDemo::new();
     let scene = ui.render();
     let mut input = Interaction::default();
@@ -4974,11 +4713,7 @@ fn round_toolbar_paints_the_button_cutout_and_both_separator_orientations() {
     use menu_ui::RoundToolbarDemo;
     use xrack_runtime::Component;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let scene = RoundToolbarDemo::new().render();
     let input = Interaction::default();
     let frame = renderer.snapshot(&scene, 480, 280, 1.0, &input).unwrap();
@@ -5011,11 +4746,7 @@ fn pane_and_frame_paint_their_surfaces_and_clip_children_to_rounded_bounds() {
     use controls_ui::PaneFrameDemo;
     use xrack_runtime::{Component, Length, Node};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let ui = PaneFrameDemo::new();
     let input = Interaction::default();
     let scene = ui.render();
@@ -5040,11 +4771,7 @@ fn pane_and_frame_paint_their_surfaces_and_clip_children_to_rounded_bounds() {
 
 #[test]
 fn disabled_group_preserves_the_content_geometry_and_draws_disabled_text() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = GroupBoxDemo::new();
     let input = Interaction::default();
     let scene = ui.render_shared();
@@ -5071,11 +4798,7 @@ fn disabled_group_preserves_the_content_geometry_and_draws_disabled_text() {
 #[test]
 fn checkbox_paints_distinct_unchecked_partial_and_checked_marks() {
     use xrack_runtime::CheckState;
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = CheckStateDemo::new();
     let input = Interaction::default();
     let unchecked = renderer
@@ -5100,11 +4823,7 @@ fn checkbox_paints_distinct_unchecked_partial_and_checked_marks() {
 fn delay_button_fills_only_the_elapsed_part_of_its_width() {
     use std::time::{Duration, Instant};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let ui = DelayDemo::new();
     let scene = ui.render_shared();
     let mut input = Interaction::default();
@@ -5130,11 +4849,7 @@ fn tumbler_paints_a_drag_preview_without_committing_the_index() {
     use std::time::{Duration, Instant};
     use xrack_layout::ScrollGestureKind;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let ui = TumblerDemo::new();
     let scene = ui.render_shared();
     let mut input = Interaction::default();
@@ -5181,11 +4896,7 @@ fn tumbler_paints_a_drag_preview_without_committing_the_index() {
 fn path_view_draws_the_selected_record_on_the_curve_and_the_line() {
     use navigation_ui::PathViewDemo;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = PathViewDemo::new();
     let input = Interaction::default();
     let curved = renderer
@@ -5224,11 +4935,7 @@ fn custom_tumbler_artwork_paints_visible_rows_and_follows_drag_displacement() {
     use std::time::{Duration, Instant};
     use xrack_layout::ScrollGestureKind;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = RecordTumblerDemo::new();
     let scene = ui.render_shared();
     let mut input = Interaction::default();
@@ -5324,11 +5031,7 @@ fn editor_insets_share_geometry_and_keep_placeholder_ink_separate() {
         y.any(|y| (24..408).any(|x| a.pixel(x, y) != b.pixel(x, y)))
     }
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut aot = EditorInsetsDemo::new();
     let parsed = interpret_example("examples/form/form.xr");
     let interpreter = parsed.create("EditorInsetsDemo").unwrap();
@@ -5390,11 +5093,7 @@ fn editor_insets_share_geometry_and_keep_placeholder_ink_separate() {
 
 #[test]
 fn password_rendering_and_hit_testing_use_the_same_grapheme_mask() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = PasswordDemo::new();
     let secret = "e\u{301}👩‍💻界";
     ui.set_secret(secret.into());
@@ -5624,11 +5323,7 @@ fn time_field_preserves_hidden_seconds_and_rechecks_the_open_popup_range() {
         assert_eq!(label(&preview, 2), "Ready to submit");
     }
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let aot = TimeFieldDemo::new();
     let mut handle = aot.as_weak().upgrade().unwrap();
     exercise(&mut renderer, Box::new(aot), |value| {
@@ -5743,11 +5438,7 @@ fn date_field_keeps_drafts_separate_and_shares_keyboard_and_picker_rules() {
         assert_eq!(validation(&preview), "Ready to submit");
     }
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let aot = DateFieldDemo::new();
     let closed = aot.model_closed_dates();
     let weak = aot.as_weak();
@@ -5798,11 +5489,7 @@ fn password_echo_uses_the_preview_deadline_in_both_backends() {
         assert_eq!(preview.render_animated(renderer).unwrap(), &hidden);
     }
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut aot = PasswordDemo::new();
     aot.set_briefly_reveal(true);
     exercise(&mut renderer, Box::new(aot));
@@ -5815,11 +5502,7 @@ fn password_echo_uses_the_preview_deadline_in_both_backends() {
 
 #[test]
 fn search_field_paints_the_matching_candidate_popup() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = AsyncDemo::new();
     ui.set_suggestions(vec!["candidate for XRack".into()]);
     ui.set_result_query("older query".into());
@@ -5842,11 +5525,7 @@ fn search_field_paints_the_matching_candidate_popup() {
 
 #[test]
 fn decimal_spin_box_paints_its_configured_decimal_separator() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = DecimalSpinDemo::new();
     let input = Interaction::default();
     let before = renderer
@@ -5868,11 +5547,7 @@ fn decimal_spin_box_paints_its_configured_decimal_separator() {
 fn custom_calendar_content_paints_and_updates_the_corresponding_date() {
     use xrack_layout::CalendarGeometry;
     use xrack_runtime::Date;
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = CalendarAgendaDemo::new();
     let input = Interaction::default();
     let scene = ui.render_shared();
@@ -5941,11 +5616,7 @@ fn custom_calendar_content_paints_and_updates_the_corresponding_date() {
 fn month_grid_renders_a_selected_adjacent_day_with_composed_headers() {
     use xrack_layout::CalendarGeometry;
     use xrack_runtime::{CalendarAction, Date};
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = MonthGridDemo::new();
     let input = Interaction::default();
     let scene = ui.render_shared();
@@ -5980,11 +5651,7 @@ fn calendar_draws_the_selected_leap_day_using_its_hit_geometry() {
     use xrack_layout::CalendarGeometry;
     use xrack_runtime::{CalendarAction, Date};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = CalendarDemo::new();
     let input = Interaction::default();
     let scene = ui.render();
@@ -6027,11 +5694,7 @@ fn date_picker_popup_draws_the_leap_day_draft_before_commit() {
     use xrack_layout::CalendarGeometry;
     use xrack_runtime::{CalendarAction, Date};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = CalendarDemo::new();
     let input = Interaction::default();
     let original = ui.get_selected();
@@ -6063,11 +5726,7 @@ fn date_picker_popup_draws_the_leap_day_draft_before_commit() {
 
 #[test]
 fn time_popup_paints_visible_wheels_and_the_draft_before_accepting() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = TimeDemo::new();
     let input = Interaction::default();
     let capture = |ui: &TimeDemo, renderer: &mut Renderer| {
@@ -6109,11 +5768,7 @@ fn source_cell_scroll_paints_the_queued_record_after_its_source_index_moves() {
     use table_ui::{RowVisibilityDemo, RowVisibilityFlags, RowVisibilityRecord};
     use xrack_runtime::ScrollRequests;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = RowVisibilityDemo::new();
     ui.set_records(
         (0..64)
@@ -6168,11 +5823,7 @@ fn source_cell_scroll_paints_the_queued_record_after_its_source_index_moves() {
 fn filtered_list_and_grid_draw_the_next_visible_record_in_the_freed_slot() {
     use list_ui::ListVisibilityDemo;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = ListVisibilityDemo::new();
     let viewport = Size::new(660.0, 320.0);
     let input = Interaction::default();
@@ -6198,11 +5849,7 @@ fn filtered_list_and_grid_draw_the_next_visible_record_in_the_freed_slot() {
 fn hidden_tree_subtrees_release_their_gpu_row_slots() {
     use tree_ui::VisibilityTreeDemo;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = VisibilityTreeDemo::new();
     ui.invoke_initialize();
     let viewport = Size::new(540.0, 312.0);
@@ -6231,11 +5878,7 @@ fn hidden_tree_subtrees_release_their_gpu_row_slots() {
 fn hidden_table_records_release_their_slots_in_both_gpu_views() {
     use table_ui::RowVisibilityDemo;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let ui = RowVisibilityDemo::new();
     let viewport = Size::new(720.0, 320.0);
     let input = Interaction::default();
@@ -6269,11 +5912,7 @@ fn hidden_table_records_release_their_slots_in_both_gpu_views() {
 fn hiding_a_frozen_column_repaints_the_next_visible_column_at_the_left_edge() {
     use table_ui::WideTableDemo;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = WideTableDemo::new();
     let viewport = Size::new(620.0, 320.0);
     let input = Interaction::default();
@@ -6306,11 +5945,7 @@ fn hiding_a_frozen_column_repaints_the_next_visible_column_at_the_left_edge() {
 fn table_heading_artwork_uses_the_column_slot_and_keeps_the_semantic_title() {
     use xrack_runtime::Component;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let ui = table_ui::KeyedTableDemo::new();
     let interpreted = interpret_example("examples/table/table.xr")
         .create("KeyedTableDemo")
@@ -6370,11 +6005,7 @@ fn wide_table_draws_newly_materialized_columns_beside_its_frozen_column() {
     use table_ui::WideTableDemo;
     use xrack_runtime::Orientation;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let ui = WideTableDemo::new();
     let viewport = Size::new(620.0, 320.0);
     let mut input = Interaction::default();
@@ -6555,11 +6186,7 @@ fn mixed_table_text_matches_after_prewarming_between_the_frozen_panes() {
     use table_ui::WideTableDemo;
     use xrack_runtime::{Orientation, TextHorizontalAlignment};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     // Keep the reference atlas independent of the one being prewarmed.
     let mut reference = pollster::block_on(Renderer::new(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
@@ -6654,11 +6281,7 @@ fn mixed_table_text_matches_after_prewarming_between_the_frozen_panes() {
 fn table_background_clear_matches_regular_paint() {
     use xrack_runtime::{Color, Length, Node, TableHeader};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let input = Interaction::default();
     for (wrapped, width, background) in [
         (false, 180.0, None),
@@ -6722,11 +6345,7 @@ fn table_header_dividers_share_a_batch_with_identical_pixels() {
         ColorScheme, LayoutDirection, Length, Node, Orientation, TableHeader, TableSort,
     };
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut scene = Node::new("TableView", None);
     scene
         .properties
@@ -6864,11 +6483,7 @@ fn nested_virtual_list_scroll_repaints_only_its_own_viewport() {
     use list_ui::NestedListsDemo;
     use xrack_runtime::{Component, Orientation};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let ui = NestedListsDemo::new();
     let interpreted = interpret_example("examples/list/list.xr")
         .create("NestedListsDemo")
@@ -6947,11 +6562,7 @@ fn nested_virtual_list_scroll_repaints_only_its_own_viewport() {
 fn list_view_only_builds_visible_rows_and_selects_absolute_indices() {
     use std::{cell::Cell, rc::Rc};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = ListDemo::new();
     let evaluations = Rc::new(Cell::new(0));
     let count = evaluations.clone();
@@ -7045,7 +6656,6 @@ fn list_view_only_builds_visible_rows_and_selects_absolute_indices() {
     assert_eq!(records.list.unwrap().first_row, 0);
     assert_eq!(records.children.len(), 4);
 }
-use xrack_renderer_wgpu::Renderer;
 use xrack_runtime::{
     Color, Component, ControlAction, DialInputMode, DialogRole, Length, Node, Orientation,
     RangeAction, RowSelection, SceneTransition, SelectionTarget, SpinAction, TableSelectionAction,
@@ -7054,11 +6664,7 @@ use xrack_runtime::{
 
 #[test]
 fn flow_layout_rewraps_the_command_bar_and_keeps_hit_targets_in_sync() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut demo = FlowDemo::new();
     let scene = demo.render_shared();
     let mut input = Interaction::default();
@@ -7094,11 +6700,7 @@ fn flow_layout_rewraps_the_command_bar_and_keeps_hit_targets_in_sync() {
 fn editable_combo_clips_completion_and_ime_preedit_to_its_entry() {
     use xrack_layout::ComboGeometry;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = EditableChoiceDemo::new();
     ui.set_draft("Re".into());
     let scene = ui.render_shared();
@@ -7168,11 +6770,7 @@ fn editable_combo_clips_completion_and_ime_preedit_to_its_entry() {
 fn check_group_master_repaints_mixed_and_checked_marks() {
     use controls_ui::CheckGroupDemo;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = UiDriver::new(
         CheckGroupDemo::new(),
         xrack_renderer_wgpu::TextSystem::system().unwrap(),
@@ -7203,11 +6801,7 @@ fn check_group_master_repaints_mixed_and_checked_marks() {
 fn radio_selection_paints_across_independent_layout_columns() {
     use selection_ui::GroupedRadiosDemo;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = UiDriver::new(
         GroupedRadiosDemo::new(),
         xrack_renderer_wgpu::TextSystem::system().unwrap(),
@@ -7239,11 +6833,7 @@ fn radio_selection_paints_across_independent_layout_columns() {
 
 #[test]
 fn styled_combo_popup_paints_the_panel_border_and_scroll_indicator() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let viewport = Size::new(420.0, 304.0);
     let mut generated = UiDriver::new(
         selection_ui::ComboPopupStyleDemo::new(),
@@ -7326,11 +6916,7 @@ fn styled_combo_popup_paints_the_panel_border_and_scroll_indicator() {
 
 #[test]
 fn system_choice_marks_separate_the_selection_from_keyboard_highlight_in_both_directions() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let program = interpret_example("examples/selection/selection.xr");
     for rtl in [false, true] {
         let viewport = Size::new(420.0, 304.0);
@@ -7391,11 +6977,7 @@ fn system_choice_marks_separate_the_selection_from_keyboard_highlight_in_both_di
 fn combo_option_artwork_matches_between_backends_and_reflects_popup_state() {
     use selection_ui::RecordComboDemo;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = UiDriver::new(
         RecordComboDemo::new(),
         xrack_renderer_wgpu::TextSystem::system().unwrap(),
@@ -7560,11 +7142,7 @@ fn combo_option_artwork_matches_between_backends_and_reflects_popup_state() {
 fn editor_context_menu_is_drawn_over_the_form_and_clears_on_escape() {
     use form_ui::EditorMenuDemo;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = UiDriver::new(
         EditorMenuDemo::new(),
         xrack_renderer_wgpu::TextSystem::system().unwrap(),
@@ -7589,11 +7167,7 @@ fn editor_context_menu_is_drawn_over_the_form_and_clears_on_escape() {
 
 #[test]
 fn exclusive_action_group_repaints_both_toolbar_choices_after_a_shortcut() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = UiDriver::new(
         ActionGroupDemo::new(),
         xrack_renderer_wgpu::TextSystem::system().unwrap(),
@@ -7624,11 +7198,7 @@ fn exclusive_action_group_repaints_both_toolbar_choices_after_a_shortcut() {
 
 #[test]
 fn cascaded_menu_panels_render_and_stay_inside_the_viewport() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = UiDriver::new(
         MenuDemo::new(),
         xrack_renderer_wgpu::TextSystem::system().unwrap(),
@@ -7716,11 +7286,7 @@ fn custom_split_handles_paint_their_own_templates_and_state() {
     use split_ui::CustomSplitDemo;
     use xrack_runtime::Color;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = CustomSplitDemo::new();
     let mut input = Interaction::default();
     let viewport = Size::new(640.0, 240.0);
@@ -7758,11 +7324,7 @@ fn custom_split_handles_paint_their_own_templates_and_state() {
 fn fill_split_keeps_the_side_divider_in_place_after_window_resize() {
     use split_ui::FillSplitDemo;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = FillSplitDemo::new();
     let mut input = Interaction::default();
     let viewport = Size::new(680.0, 320.0);
@@ -7832,11 +7394,7 @@ fn fill_split_keeps_the_side_divider_in_place_after_window_resize() {
 
 #[test]
 fn split_view_renders_the_dragged_divider_and_nested_panels() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = SplitDemo::new();
     let viewport = Size::new(760.0, 420.0);
     let work = [0, 2];
@@ -7929,11 +7487,7 @@ fn split_view_renders_the_dragged_divider_and_nested_panels() {
 
 #[test]
 fn tooltip_overlay_renders_custom_content_inside_the_window() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let ui = TooltipDemo::new();
     let viewport = Size::new(510.0, 260.0);
     let mut input = Interaction::default();
@@ -7982,11 +7536,7 @@ fn tooltip_overlay_renders_custom_content_inside_the_window() {
 fn programmatic_tree_expansion_paints_the_requested_deep_node() {
     use xrack_runtime::{ScrollRequests, TreeCommand};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = TreeCommandsDemo::new();
     let mut input = Interaction::default();
     let viewport = Size::new(610.0, 440.0);
@@ -8027,11 +7577,7 @@ fn programmatic_tree_expansion_paints_the_requested_deep_node() {
 fn rooted_tree_views_paint_shared_rows_with_relative_indentation() {
     use xrack_runtime::TreeCommand;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = TreeBranchesDemo::new();
     ui.invoke_initialize();
     assert!(ui.command_tree("branch", TreeCommand::ExpandTo(103)));
@@ -8072,11 +7618,7 @@ fn rooted_tree_views_paint_shared_rows_with_relative_indentation() {
 
 #[test]
 fn tree_view_renders_disclosures_and_indents_expanded_rows() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = TreeDemo::new();
     let viewport = Size::new(600.0, 370.0);
     let path = [0, 1];
@@ -8221,11 +7763,7 @@ fn tree_view_renders_disclosures_and_indents_expanded_rows() {
 
 #[test]
 fn anchored_popup_flips_above_near_the_window_edge_and_only_dims_when_modal() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = PopupDemo::new();
     let input = Interaction::default();
     let capture = |ui: &PopupDemo, renderer: &mut Renderer| {
@@ -8255,11 +7793,7 @@ fn anchored_popup_flips_above_near_the_window_edge_and_only_dims_when_modal() {
 fn label_elision_changes_gpu_pixels_and_keeps_the_measured_line_plan() {
     use xrack_layout::LabelLayout;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = LabelsDemo::new();
     let scene = ui.render_shared();
     let input = Interaction::default();
@@ -8305,11 +7839,7 @@ fn label_elision_changes_gpu_pixels_and_keeps_the_measured_line_plan() {
 fn flexbox_wrap_and_reverse_share_gpu_geometry_with_hit_testing() {
     use xrack_runtime::FlexboxLayoutDirection;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = FlexDemo::new();
     let mut input = Interaction::default();
     let scene = ui.render_shared();
@@ -8352,11 +7882,7 @@ fn timer_tick_updates_the_progress_indicator_in_the_next_gpu_frame() {
     use std::time::{Duration, Instant};
     use xrack_runtime::TimerQueue;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let ui = TimerDemo::new();
     let scene = ui.render_shared();
     let input = Interaction::default();
@@ -8385,11 +7911,7 @@ fn swipe_delegate_paints_only_the_exposed_part_of_the_action_panel() {
     use xrack_layout::ScrollGestureKind;
     use xrack_runtime::SwipeSide;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = SwipeDemo::new();
     ui.set_messages(vec!["Mail preview".into()]);
     let viewport = Size::new(560.0, 370.0);
@@ -8479,11 +8001,7 @@ fn swipe_delegate_paints_only_the_exposed_part_of_the_action_panel() {
 
 #[test]
 fn standard_dialog_button_box_wraps_and_distinguishes_danger_on_gpu() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = StandardDialogDemo::new();
     ui.set_settings_open(true);
     let scene = ui.render_shared();
@@ -8539,11 +8057,7 @@ fn record_height_changes_move_the_painted_boundary_of_a_virtual_list() {
         },
     ]);
     let model = ui.model_entries();
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut driver = UiDriver::new(
         ui,
         xrack_renderer_wgpu::TextSystem::system().unwrap(),
@@ -8570,11 +8084,7 @@ fn resizing_a_table_row_repaints_the_new_boundary() {
     ui.set_resize_rows(true);
     ui.set_pinned(1);
     ui.set_records(vec!["A".into(), "B".into(), "C".into()]);
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let path = [0, 2];
     let viewport = Size::new(560.0, 370.0);
     let mut input = Interaction::default();
@@ -8621,11 +8131,7 @@ fn frozen_table_pane_clips_scrolled_and_transformed_cell_pixels() {
     let mut ui = TableDemo::new();
     ui.set_pinned(1);
     ui.set_records(vec!["A".into(), "B".into()]);
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let path = [0, 2];
     let viewport = Size::new(560.0, 370.0);
     let mut input = Interaction::default();
@@ -8684,11 +8190,7 @@ fn table_row_numbers_paint_a_fixed_gutter_and_selection_state() {
     let mut ui = TableDemo::new();
     ui.set_row_header_size(xrack_runtime::Length(64.0));
     ui.set_records(vec!["A".into(), "B".into()]);
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let path = [0, 2];
     let viewport = Size::new(560.0, 370.0);
     let mut input = Interaction::default();
@@ -8757,11 +8259,7 @@ fn row_reorder_insertion_line_spans_the_gutter_and_frozen_panes() {
             })
             .collect(),
     );
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let path = [0, 1];
     let mut input = Interaction::default();
     let (scene, layout) =
@@ -8817,11 +8315,7 @@ fn row_reorder_insertion_line_spans_the_gutter_and_frozen_panes() {
 fn moved_table_columns_repaint_their_cells_below_the_new_header_positions() {
     let mut ui = TableDemo::new();
     ui.set_records(vec!["A".into(), "B".into()]);
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let path = [0, 2];
     let mut input = Interaction::default();
     let viewport = Size::new(560.0, 370.0);
@@ -8870,11 +8364,7 @@ fn standard_table_paints_projected_cells_and_ignores_offscreen_value_edits() {
     use std::rc::Rc;
     use xrack_runtime::{Property, Time};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = StandardTableDemo::new();
     ui.set_inventory(
         (0..50_000)
@@ -8936,11 +8426,7 @@ fn standard_table_paints_projected_cells_and_ignores_offscreen_value_edits() {
 #[test]
 fn standard_table_shows_the_invalid_typed_draft_until_it_is_corrected() {
     use xrack_runtime::{Component, FocusRequests, ScrollRequests};
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = StandardTableDemo::new();
     ui.set_edit_columns(true);
     ui.set_inventory(vec![InventoryRow {
@@ -9012,11 +8498,7 @@ fn standard_table_shows_the_invalid_typed_draft_until_it_is_corrected() {
 
 #[test]
 fn shared_table_model_paints_independent_sorted_views() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = TableSortViewsDemo::new();
     ui.invoke_initialize();
     let input = Interaction::default();
@@ -9045,11 +8527,7 @@ fn shared_table_model_paints_independent_sorted_views() {
 fn programmatic_sort_marks_the_same_header_after_column_reordering() {
     use xrack_runtime::Time;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = StandardTableDemo::new();
     ui.set_inventory(
         [10, 4, 8]
@@ -9106,11 +8584,7 @@ fn programmatic_sort_marks_the_same_header_after_column_reordering() {
 
 #[test]
 fn table_header_stays_above_partially_scrolled_rows_on_gpu() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = TableDemo::new();
     ui.set_records((0..100).map(|row| format!("History {row:03}")).collect());
     let viewport = Size::new(560.0, 370.0);
@@ -9270,11 +8744,7 @@ fn table_header_stays_above_partially_scrolled_rows_on_gpu() {
 fn table_cell_draft_draws_before_the_model_changes() {
     use std::time::Instant;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = TableDemo::new();
     ui.set_records(vec!["待编辑的名称".into(), "另一条记录".into()]);
     let mut input = Interaction::default();
@@ -9321,11 +8791,7 @@ fn table_cell_draft_draws_before_the_model_changes() {
 fn record_table_renders_field_updates_and_draft_independently() {
     use xrack_runtime::FocusRequests;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = RecordTableDemo::new();
     ui.set_editing_tools(true);
     let model = ui.model_records();
@@ -9371,11 +8837,7 @@ fn record_table_renders_field_updates_and_draft_independently() {
 
 #[test]
 fn record_table_renders_numeric_toggle_and_range_edits() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = RecordTableDemo::new();
     let viewport = Size::new(760.0, 330.0);
     let input = Interaction::default();
@@ -9410,11 +8872,7 @@ fn record_table_renders_numeric_toggle_and_range_edits() {
 
 #[test]
 fn table_multiselection_paints_disjoint_rows() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = TableDemo::new();
     ui.set_records(
         ["Draft", "In progress", "已审核", "Archived"]
@@ -9461,11 +8919,7 @@ fn table_multiselection_paints_disjoint_rows() {
 
 #[test]
 fn table_grid_selection_paints_only_the_selected_cells_and_headers() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = TableDemo::new();
     ui.set_records(["Draft", "已审核", "Archived"].map(str::to_owned).to_vec());
     let viewport = Size::new(560.0, 370.0);
@@ -9528,11 +8982,7 @@ fn table_drag_selection_previews_only_the_clipped_table_body() {
     use std::time::{Duration, Instant};
     use xrack_layout::ScrollGestureKind;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = TableDemo::new();
     ui.set_target(SelectionTarget::Cells);
     ui.set_records(["first", "second", "third"].map(str::to_owned).to_vec());
@@ -9636,11 +9086,7 @@ fn authored_selection_handles_paint_their_background_and_children() {
     use table_ui::SelectionHandlesDemo;
     use xrack_runtime::{ControlAction, TableSelectionAction};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = SelectionHandlesDemo::new();
     let mut input = Interaction::default();
     let viewport = Size::new(632.0, 310.0);
@@ -9684,11 +9130,7 @@ fn authored_selection_handles_paint_their_background_and_children() {
 
 #[test]
 fn stack_layout_paints_only_the_selected_item() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut window = xrack_runtime::Node::new("Window", None);
     let mut layers = xrack_runtime::Node::new("StackLayout", None);
     for packed in [0xc8482aff, 0x3577d0ff] {
@@ -9722,11 +9164,7 @@ fn stack_layout_paints_only_the_selected_item() {
 
 #[test]
 fn counter_click_updates_both_bindings_and_the_frame() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = UiDriver::new(
         Counter::new(),
         xrack_renderer_wgpu::TextSystem::system().unwrap(),
@@ -9768,11 +9206,7 @@ fn modal_dialogs_capture_input_and_restore_focus_in_order() {
         input.pointer_press();
         assert_eq!(input.pointer_release_target().unwrap().path, path);
     }
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = DialogDemo::new();
     let mut input = Interaction::default();
     let viewport = Size::new(640.0, 390.0);
@@ -9886,11 +9320,7 @@ fn drawer_swipe_opens_the_panel_and_shades_the_window() {
     use std::time::{Duration, Instant};
     use xrack_layout::{Rect, ScrollGestureKind};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = DialogDemo::new();
     let viewport = Size::new(640.0, 390.0);
     let mut input = Interaction::default();
@@ -9993,11 +9423,7 @@ fn drawer_swipe_opens_the_panel_and_shades_the_window() {
 
 #[test]
 fn bidi_editor_uses_shaped_glyph_edges_for_hit_testing_selection_and_vertical_movement() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = BidiEditorDemo::new();
     let value = "AאבB";
     let document = format!("{value}\n{value}\nمرحبا 123");
@@ -10108,11 +9534,7 @@ fn bidi_editor_uses_shaped_glyph_edges_for_hit_testing_selection_and_vertical_mo
 
 #[test]
 fn multiline_editor_draws_selection_and_preedit_then_commits_text() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = NotesDemo::new();
     let note = format!("{}\n{}", ui.get_note(), "文档还有下一行。\n".repeat(18));
     ui.set_note(note.clone());
@@ -10236,11 +9658,7 @@ fn multiline_editor_draws_selection_and_preedit_then_commits_text() {
 
 #[test]
 fn editable_list_delegates_keep_state_by_model_row_identity() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = DelegatesDemo::new();
     ui.set_records((0..1_000).map(|i| format!("History {i}")).collect());
     let model = ui.model_records();
@@ -10365,11 +9783,7 @@ fn editable_list_delegates_keep_state_by_model_row_identity() {
 fn large_string_model_updates_one_visible_row_without_losing_selection() {
     use std::{cell::Cell, rc::Rc};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = AsyncDemo::new();
     let model = VecModel::from(
         (0..100_000)
@@ -10450,11 +9864,7 @@ fn stack_slide_rebases_on_the_presented_frame_and_preserves_keyboard_navigation(
     use xrack_layout::{ScrollGestureKind, StackTransitions};
     use xrack_runtime::StackNavigation;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = StackDemo::new();
     let calls = Rc::new(RefCell::new(Vec::new()));
     let capture = calls.clone();
@@ -10563,8 +9973,6 @@ fn stack_slide_rebases_on_the_presented_frame_and_preserves_keyboard_navigation(
 #[test]
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn compute_lane_outlives_the_render_device() -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_wgpu::RenderDevice;
-
     // Do not retain a separate instance. On DX12 that would mask a backend
     // unload while the last native compute queue is still being released.
     let instance =
@@ -10587,7 +9995,6 @@ fn compute_lane_outlives_the_render_device() -> Result<(), Box<dyn std::error::E
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn renderers_share_live_pipelines_only_within_one_device() -> Result<(), Box<dyn std::error::Error>>
 {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node};
 
     let instance =
@@ -10679,10 +10086,7 @@ fn repeated_vector_contours_match_an_unshared_outline() -> Result<(), Box<dyn st
         Brush, Color, GradientStop, Length, LoadedVectorPath, Node, VectorSegment,
     };
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let mut renderer = test_renderer()?;
     renderer.set_vector_mask_cache_enabled(false);
     let input = Interaction::default();
     let mut scene = Node::new("Window", None);
@@ -10761,7 +10165,6 @@ fn repeated_vector_contours_match_an_unshared_outline() -> Result<(), Box<dyn st
 #[test]
 fn retained_vector_paths_follow_paint_and_geometry_changes()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, StaticVectorPath, VectorSegment};
 
     const COMMANDS: &str = "M2 2 H22 V22 H2 Z";
@@ -10775,10 +10178,7 @@ fn retained_vector_paths_follow_paint_and_geometry_changes()
             VectorSegment::Close,
         ],
     };
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut renderer = Renderer::with_device(gpu.clone())?;
     let input = Interaction::default();
     let mut scene = Node::new("Window", None);
@@ -10830,10 +10230,7 @@ fn retained_vector_paths_follow_paint_and_geometry_changes()
 fn coincident_vector_contours_keep_one_translucent_fringe() -> Result<(), Box<dyn std::error::Error>>
 {
     use xrack_runtime::{Color, Length, Node};
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let mut renderer = test_renderer()?;
     let input = Interaction::default();
     let mut scene = Node::new("Window", None);
     scene.set_property("background", Color(0x000000ff).into());
@@ -10873,13 +10270,9 @@ fn coincident_vector_contours_keep_one_translucent_fringe() -> Result<(), Box<dy
 
 #[test]
 fn vector_masks_match_translucent_paint_and_clipping() -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Brush, Color, GradientStop, Length, Node};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut cached = Renderer::with_device(gpu.clone())?;
     let mut direct = Renderer::with_device(gpu)?;
     direct.set_vector_mask_cache_enabled(false);
@@ -11117,13 +10510,9 @@ fn vector_masks_match_translucent_paint_and_clipping() -> Result<(), Box<dyn std
 #[test]
 fn changing_vector_contours_only_cache_masks_when_they_settle()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut cached = Renderer::with_device(gpu.clone())?;
     let mut direct = Renderer::with_device(gpu)?;
     direct.set_vector_mask_cache_enabled(false);
@@ -11169,15 +10558,11 @@ fn changing_vector_contours_only_cache_masks_when_they_settle()
 #[test]
 fn clipped_long_styled_text_preserves_selection_ink_through_transforms()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Length, Orientation, TextCommand};
 
     let size = Size::new(480.0, 320.0);
     let mut scene = long_styled_text_scene(size, 300)?;
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut renderer = Renderer::with_device(gpu.clone())?;
     let mut direct = Renderer::with_device(gpu)?;
     direct.set_styled_text_culling_enabled(false);
@@ -11263,13 +10648,9 @@ fn clipped_long_styled_text_preserves_selection_ink_through_transforms()
 fn batched_rectangles_preserve_clipping_and_paint_order() -> Result<(), Box<dyn std::error::Error>>
 {
     use rectangle_animation_ui::RectangleAnimation;
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Component, Length};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut optimized = Renderer::with_device(gpu.clone())?;
     let mut preview = Renderer::with_device(gpu.clone())?;
     let mut direct = Renderer::with_device(gpu)?;
@@ -11409,10 +10790,7 @@ fn moving_card_groups_batch_plain_lines_and_preserve_wrapped_fallbacks()
 fn moving_card_groups_keep_clip_stack_and_overlapping_text_pixels()
 -> Result<(), Box<dyn std::error::Error>> {
     use xrack_runtime::{Color, Length, Node};
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let mut renderer = test_renderer()?;
     let input = Interaction::default();
     let mut window = Node::new("Window", None);
     window
@@ -11477,13 +10855,9 @@ fn moving_card_groups_keep_clip_stack_and_overlapping_text_pixels()
 #[test]
 fn fractional_window_rectangles_batch_inside_unpainted_groups()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, update_profile};
 
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = test_device()?;
     let mut compositor = Renderer::with_device(device.clone())?;
     let mut palette = Renderer::with_device(device)?;
     palette.set_cached_layer_compositing_enabled(false);
@@ -11553,13 +10927,9 @@ fn fractional_window_rectangles_batch_inside_unpainted_groups()
 #[test]
 fn window_rectangle_instances_grow_and_keep_the_unchanged_prefix()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, update_profile};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut compositor = Renderer::with_device(gpu.clone())?;
     let mut palette = Renderer::with_device(gpu)?;
     compositor.set_opaque_layer_caching_enabled(false);
@@ -11625,13 +10995,9 @@ fn window_rectangle_instances_grow_and_keep_the_unchanged_prefix()
 #[test]
 fn rounded_atlas_reuses_fractional_tiles_across_frames() -> Result<(), Box<dyn std::error::Error>> {
     use rectangle_animation_ui::RectangleAnimation;
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Component, Length};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut retained = Renderer::with_device(gpu.clone())?;
     let mut reset = Renderer::with_device(gpu)?;
     reset.set_fractional_rounded_tile_retention_enabled(false);
@@ -11665,13 +11031,9 @@ fn rounded_atlas_reuses_fractional_tiles_across_frames() -> Result<(), Box<dyn s
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn uncached_fractional_rounded_rectangles_share_an_opacity_atlas()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let input = Interaction::default();
     let mut scene = Node::new("Window", None);
     scene
@@ -11813,13 +11175,9 @@ fn compare_direct_opacity_pixels(actual: &[u8], expected: &[u8], width: u32, sca
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn instanced_rounded_fills_keep_overlapping_colors_in_paint_order()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let input = Interaction::default();
     let mut scene = Node::new("Window", None);
     scene
@@ -11884,13 +11242,9 @@ fn instanced_rounded_fills_keep_overlapping_colors_in_paint_order()
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn mixed_instanced_rounded_fills_preserve_overlapping_siblings()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut renderer = Renderer::with_device(gpu.clone())?;
     let mut painter = Renderer::with_device(gpu)?;
     painter.set_rectangle_optimization_enabled(false);
@@ -11985,11 +11339,7 @@ fn mixed_instanced_rounded_fills_preserve_overlapping_siblings()
 fn opaque_window_background_clear_matches_the_regular_painter() {
     use xrack_runtime::{Brush, Color, Length, Node};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let input = Interaction::default();
     let mut scene = Node::new("Window", None);
     let mut child = Node::new("Rectangle", None);
@@ -12045,10 +11395,7 @@ fn opaque_window_background_clear_matches_the_regular_painter() {
 fn rounded_viewport_background_preserves_paint_order() -> Result<(), Box<dyn std::error::Error>> {
     use xrack_runtime::{Color, Length, Node};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let mut renderer = test_renderer()?;
     renderer.set_cached_layer_compositing_enabled(false);
     let input = Interaction::default();
     let size = Size::new(80.0, 48.0);
@@ -12183,11 +11530,7 @@ fn fractional_label_bands_keep_their_scissor_coverage() {
 fn subpixel_glyph_edges_survive_mask_atlas_warmup() {
     use xrack_runtime::{Color, Length, Node};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut scene = Node::new("Window", None);
     for (column, text) in ["Perspective", "Orthographic", "Off-axis frustum"]
         .into_iter()
@@ -12411,14 +11754,9 @@ fn outline_labels_batch_around_clipped_labels_with_matching_pixels() {
 
 #[test]
 fn long_wrapped_label_measurements_follow_font_changes() {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Length, Node, TextWrap};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let gpu = test_device().unwrap();
     let mut warm = Renderer::with_device(gpu.clone()).unwrap();
     let input = Interaction::default();
     let mut scene = Node::new("Window", None);
@@ -12461,14 +11799,9 @@ fn long_wrapped_label_measurements_follow_font_changes() {
 #[test]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn multiline_label_keeps_visible_glyphs_when_culling_outside_the_target() {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, TextVerticalAlignment, TextWrap};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let gpu = test_device().unwrap();
     let mut batch = Renderer::with_device(gpu.clone()).unwrap();
     let mut direct = Renderer::with_device(gpu).unwrap();
     direct.set_display_batching_enabled(false);
@@ -12525,14 +11858,9 @@ fn multiline_label_keeps_visible_glyphs_when_culling_outside_the_target() {
 #[test]
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn positioned_unicode_labels_preserve_bidi_and_fallback_font_order() {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, TextHorizontalAlignment, TextWrap};
 
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let device = test_device().unwrap();
     let mut cached = Renderer::with_device(device.clone()).unwrap();
     let mut direct = Renderer::with_device(device).unwrap();
     direct.set_display_batching_enabled(false);
@@ -12618,14 +11946,9 @@ fn positioned_unicode_labels_preserve_bidi_and_fallback_font_order() {
 
 #[test]
 fn shared_label_reuses_layout_until_its_window_font_changes() {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let gpu = test_device().unwrap();
     let mut renderer = Renderer::with_device(gpu.clone()).unwrap();
     let input = Interaction::default();
     let mut scene = Node::new("Window", None);
@@ -12683,14 +12006,9 @@ fn shared_label_reuses_layout_until_its_window_font_changes() {
 
 #[test]
 fn retained_label_layout_matches_fresh_rendering_after_text_style_and_size_changes() {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, LayoutDirection, Length, Node, TextOverflow, TextWrap};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let gpu = test_device().unwrap();
     let mut renderer = Renderer::with_device(gpu.clone()).unwrap();
     let input = Interaction::default();
     let mut scene = Node::new("Window", None);
@@ -12795,11 +12113,7 @@ const ALPHA_TEST_BLUE_PNG: &[u8] = &[
 fn window_batches_opaque_rectangles_and_pngs_in_paint_order() {
     use xrack_runtime::{Color, Image, ImageFormat, Length, LoadedImage, Node};
 
-    let gpu = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let gpu = test_device().unwrap();
     let mut native = Renderer::with_device(gpu.clone()).unwrap();
     let mut canvas = Renderer::with_device(gpu).unwrap();
     canvas.set_cached_layer_compositing_enabled(false);
@@ -12887,10 +12201,7 @@ fn color_quads_apply_source_alpha_once_for_straight_and_premultiplied_textures()
     use xrack_renderer_wgpu::painter::{
         Canvas, Color, ImageFlags, Quad, imgref::Img, renderer::WGPURenderer, rgb::RGBA8,
     };
-    let renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let renderer = test_renderer()?;
     let mut canvas = Canvas::new(WGPURenderer::new(
         renderer.device.clone(),
         renderer.queue.clone(),
@@ -12957,11 +12268,7 @@ fn distinct_pngs_share_an_image_batch_without_changing_pixels() {
         ImageVerticalAlignment, Length, LoadedImage, Node, Orientation,
     };
 
-    let gpu = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let gpu = test_device().unwrap();
     let mut renderer = Renderer::with_device(gpu.clone()).unwrap();
     let mut scene = Node::new("Window", None);
     scene
@@ -13789,11 +13096,7 @@ fn distinct_pngs_share_an_image_batch_without_changing_pixels() {
 fn faded_pngs_share_mixed_display_lists_in_paint_order() {
     use xrack_runtime::{Color, Image, ImageFormat, Length, LoadedImage, Node};
 
-    let gpu = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let gpu = test_device().unwrap();
     let mut renderer = Renderer::with_device(gpu.clone()).unwrap();
     let mut scene = Node::new("Window", None);
     scene
@@ -13923,11 +13226,7 @@ fn check_image_atlas_recycling([x_offset, y_offset]: [f64; 2]) {
     ];
     const SIDE: usize = 15;
     const TILES: usize = SIDE * SIDE;
-    let gpu = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let gpu = test_device().unwrap();
     let mut renderer = Renderer::with_device(gpu.clone()).unwrap();
     let mut direct = Renderer::with_device(gpu).unwrap();
     direct.set_display_batching_enabled(false);
@@ -13983,11 +13282,7 @@ fn check_image_atlas_recycling([x_offset, y_offset]: [f64; 2]) {
 fn opacity_groups_share_a_capture_atlas_in_paint_order() {
     use xrack_runtime::{Color, Image, ImageFormat, LayoutDirection, Length, LoadedImage, Node};
 
-    let gpu = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let gpu = test_device().unwrap();
     let mut renderer = Renderer::with_device(gpu.clone()).unwrap();
     let mut scene = Node::new("Window", None);
     scene
@@ -14200,13 +13495,9 @@ fn opacity_groups_share_a_capture_atlas_in_paint_order() {
 fn moving_opacity_layers_match_fresh_rasters_and_refresh_after_changes()
 -> Result<(), Box<dyn std::error::Error>> {
     use rectangle_animation_ui::LayerMotion;
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Component, Length};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut aot_renderer = Renderer::with_device(gpu.clone())?;
     let mut interpreter_renderer = Renderer::with_device(gpu.clone())?;
     let mut fresh = Renderer::with_device(gpu)?;
@@ -14284,13 +13575,9 @@ fn moving_opacity_layers_match_fresh_rasters_and_refresh_after_changes()
 fn groups_with_changing_pixel_phases_share_a_capture_and_retain_after_settling()
 -> Result<(), Box<dyn std::error::Error>> {
     use rectangle_animation_ui::LayerMotion;
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Component, Length, Node};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut compiled_renderer = Renderer::with_device(gpu.clone())?;
     let mut interpreted_renderer = Renderer::with_device(gpu.clone())?;
     let mut direct = Renderer::with_device(gpu)?;
@@ -14355,13 +13642,9 @@ fn groups_with_changing_pixel_phases_share_a_capture_and_retain_after_settling()
 fn hinted_layer_reuses_fractional_translation_and_refreshes_content()
 -> Result<(), Box<dyn std::error::Error>> {
     use rectangle_animation_ui::LayerMotion;
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Component, Length};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut aot_renderer = Renderer::with_device(gpu.clone())?;
     let mut interpreter_renderer = Renderer::with_device(gpu)?;
     let mut aot = LayerMotion::new();
@@ -14420,13 +13703,9 @@ fn hinted_layer_reuses_fractional_translation_and_refreshes_content()
 fn hinted_layers_share_textures_without_sharing_placement_or_lifetime()
 -> Result<(), Box<dyn std::error::Error>> {
     use rectangle_animation_ui::LayerMotion;
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut shared = Renderer::with_device(gpu.clone())?;
     let mut separate = Renderer::with_device(gpu)?;
     separate.set_hinted_layer_sharing_enabled(false);
@@ -14484,13 +13763,9 @@ fn hinted_layers_share_textures_without_sharing_placement_or_lifetime()
 #[test]
 fn opaque_rectangle_composition_matches_the_palette_without_uploading_it()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, update_profile};
 
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = test_device()?;
     let mut composed = Renderer::with_device(device.clone())?;
     let mut palette = Renderer::with_device(device)?;
     palette.set_cached_layer_compositing_enabled(false);
@@ -14546,13 +13821,9 @@ fn opaque_rectangle_composition_matches_the_palette_without_uploading_it()
 #[test]
 fn compositor_culls_clear_color_and_fully_occluded_layers() -> Result<(), Box<dyn std::error::Error>>
 {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, update_profile};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut optimized = Renderer::with_device(gpu.clone())?;
     let mut direct = Renderer::with_device(gpu)?;
     direct.set_cached_layer_compositing_enabled(false);
@@ -14652,13 +13923,9 @@ fn compositor_culls_clear_color_and_fully_occluded_layers() -> Result<(), Box<dy
 #[test]
 fn compositor_batches_pixel_aligned_opacity_groups_without_cache_hints()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, update_profile};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut batched = Renderer::with_device(gpu.clone())?;
     let mut separate = Renderer::with_device(gpu)?;
     separate.set_cached_layer_compositing_enabled(false);
@@ -14740,15 +14007,11 @@ fn compositor_batches_pixel_aligned_opacity_groups_without_cache_hints()
 fn cached_layer_compositor_preserves_order_across_mixed_display_lists()
 -> Result<(), Box<dyn std::error::Error>> {
     use xrack_layout::Rect;
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{
         Color, Image, ImageFit, ImageFormat, Length, LoadedImage, Node, update_profile,
     };
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut batched = Renderer::with_device(gpu.clone())?;
     let mut separate = Renderer::with_device(gpu)?;
     separate.set_cached_layer_compositing_enabled(false);
@@ -14970,13 +14233,9 @@ fn cached_layer_compositor_preserves_order_across_mixed_display_lists()
 #[test]
 fn changing_solid_and_capsule_layers_batch_in_paint_order() -> Result<(), Box<dyn std::error::Error>>
 {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, update_profile};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut optimized = Renderer::with_device(gpu.clone())?;
     let mut direct = Renderer::with_device(gpu)?;
     direct.set_cached_layer_compositing_enabled(false);
@@ -15276,13 +14535,9 @@ fn changing_solid_and_capsule_layers_batch_in_paint_order() -> Result<(), Box<dy
 #[test]
 fn translated_rounded_viewport_reuses_mask_and_subtree_rasters()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, update_profile};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut retained = Renderer::with_device(gpu.clone())?;
     let mut direct = Renderer::with_device(gpu.clone())?;
     direct.set_cached_layer_compositing_enabled(false);
@@ -15508,13 +14763,9 @@ fn translated_rounded_viewport_reuses_mask_and_subtree_rasters()
 
 #[test]
 fn cached_layers_flatten_nested_panels_in_paint_order() -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, update_profile};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let node = |kind, [x, y, width, height]: [f64; 4]| {
         let mut item = Node::new(kind, None);
         for (name, value) in [("x", x), ("y", y), ("width", width), ("height", height)] {
@@ -15671,14 +14922,9 @@ fn cached_layers_flatten_nested_panels_in_paint_order() -> Result<(), Box<dyn st
 #[test]
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn moving_opacity_tiles_require_equal_paint_and_pixel_phase() {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let gpu = test_device().unwrap();
     let mut shared = Renderer::with_device(gpu.clone()).unwrap();
     let mut separate = Renderer::with_device(gpu).unwrap();
     // This test isolates sharing within one temporary atlas submission.
@@ -15747,13 +14993,9 @@ fn moving_opacity_tiles_require_equal_paint_and_pixel_phase() {
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn transient_shadow_tiles_share_identical_captures_without_sharing_different_content()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut shared = Renderer::with_device(gpu.clone())?;
     let mut separate = Renderer::with_device(gpu)?;
     separate.set_opacity_tile_sharing_enabled(false);
@@ -15831,13 +15073,9 @@ fn transient_shadow_tiles_share_identical_captures_without_sharing_different_con
 fn shadowed_groups_reuse_filtered_pixels_and_track_visible_changes()
 -> Result<(), Box<dyn std::error::Error>> {
     use rectangle_animation_ui::LayerMotion;
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Component, Length};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut compiled_renderer = Renderer::with_device(gpu.clone())?;
     let mut interpreter_renderer = Renderer::with_device(gpu.clone())?;
     let mut direct = Renderer::with_device(gpu)?;
@@ -15953,11 +15191,7 @@ fn fractional_rectangles_share_the_transient_opacity_atlas() {
     viewport.children = scene.children.clone();
     clipped.children.push(viewport);
     for scale in [1.0, 1.25, 2.0, 3.0] {
-        let mut renderer = pollster::block_on(Renderer::new(
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-            None,
-        ))
-        .unwrap();
+        let mut renderer = test_renderer().unwrap();
         let width = (124.0 * scale) as u32;
         let height = (84.0 * scale) as u32;
         let input = Interaction::default();
@@ -16021,11 +15255,7 @@ fn fractional_rectangles_share_the_transient_opacity_atlas() {
 fn fractional_square_backgrounds_batch_without_reusing_pixel_phases() {
     use xrack_runtime::{Color, Length, Node};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut scene = Node::new("Window", None);
     scene
         .properties
@@ -16091,13 +15321,9 @@ fn fractional_square_backgrounds_batch_without_reusing_pixel_phases() {
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn initial_shadow_masks_match_individual_captures() -> Result<(), Box<dyn std::error::Error>> {
     use rectangle_animation_ui::InitialShadowBatch;
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Component};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let program = interpret_example("tests/rendering/gpu/rectangle_animation.xr");
     let instance = program.create("InitialShadowBatch")?;
     let mut ui = InitialShadowBatch::new();
@@ -16141,13 +15367,9 @@ fn initial_shadow_masks_match_individual_captures() -> Result<(), Box<dyn std::e
 fn shadow_masks_preserve_fractional_coverage_across_device_scales()
 -> Result<(), Box<dyn std::error::Error>> {
     use rectangle_animation_ui::LayerMotion;
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Component, Length};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut cached = Renderer::with_device(gpu.clone())?;
     let mut interpreted = Renderer::with_device(gpu.clone())?;
     let mut direct = Renderer::with_device(gpu)?;
@@ -16211,13 +15433,9 @@ fn shadow_masks_preserve_fractional_coverage_across_device_scales()
 fn transient_opacity_atlas_preserves_order_across_an_interleaved_capture()
 -> Result<(), Box<dyn std::error::Error>> {
     use rectangle_animation_ui::TransientOpacityAtlasDemo;
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Component, Length, Node, update_profile};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut optimized = Renderer::with_device(gpu.clone())?;
     let mut interpreted = Renderer::with_device(gpu.clone())?;
     interpreted.set_atlas_batching_enabled(false);
@@ -16283,13 +15501,9 @@ fn transient_opacity_atlas_preserves_order_across_an_interleaved_capture()
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn moving_groups_share_an_opacity_atlas_under_a_rounded_viewport()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, Orientation};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut optimized = Renderer::with_device(gpu.clone())?;
     let mut reference = Renderer::with_device(gpu)?;
     optimized.set_cached_layer_compositing_enabled(false);
@@ -16495,13 +15709,9 @@ fn moving_groups_share_an_opacity_atlas_under_a_rounded_viewport()
 #[test]
 fn window_compositor_combines_retained_and_clipped_opacity_groups()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, Orientation, update_profile};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut composited = Renderer::with_device(gpu.clone())?;
     let mut canvas = Renderer::with_device(gpu)?;
     canvas.set_cached_layer_compositing_enabled(false);
@@ -16666,16 +15876,12 @@ fn window_compositor_combines_retained_and_clipped_opacity_groups()
 #[test]
 fn styled_text_incremental_layout_matches_fresh_renders_after_edits()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{MarkdownStream, Orientation, StyledText};
 
     let size = Size::new(640.0, 480.0);
     let prefix = long_styled_text_markdown(200)?;
     let mut scene = long_styled_text_scene(size, 200)?;
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut renderer = Renderer::with_device(gpu.clone())?;
     let mut direct = Renderer::with_device(gpu)?;
     direct.set_styled_text_incremental_enabled(false);
@@ -16749,10 +15955,7 @@ fn styled_text_reuses_selection_geometry_on_resize_and_invalidates_on_font_chang
 
     let size = Size::new(640.0, 480.0);
     let mut scene = long_styled_text_scene(size, 200)?;
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let mut renderer = test_renderer()?;
     let input = Interaction::default();
     let initial = renderer.layout_with_input(&scene, size, &input);
 
@@ -16793,10 +15996,7 @@ fn styled_text_reuses_a_layout_across_certified_widths() -> Result<(), Box<dyn s
 
     let size = Size::new(900.0, 480.0);
     let mut scene = long_styled_text_scene(size, 240)?;
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let mut renderer = test_renderer()?;
     let input = Interaction::default();
     let layout_at = |renderer: &mut Renderer, scene: &mut Node, width| {
         scene.children[0].children[0]
@@ -16831,7 +16031,6 @@ fn styled_text_reuses_a_layout_across_certified_widths() -> Result<(), Box<dyn s
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn large_styled_text_keeps_culling_and_selection_after_reflow_and_append()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Length, Orientation, StyledText, TextCommand, ViewportHandle};
 
     let size = Size::new(480.0, 320.0);
@@ -16844,10 +16043,7 @@ fn large_styled_text_keeps_culling_and_selection_after_reflow_and_append()
         |_| {},
     );
     scene.children[0].set_viewport_handle(&handle);
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     let mut optimized = Renderer::with_device(gpu.clone())?;
     let mut direct = Renderer::with_device(gpu)?;
     direct.set_styled_text_culling_enabled(false);
@@ -16903,11 +16099,7 @@ fn large_styled_text_keeps_culling_and_selection_after_reflow_and_append()
 fn a_vetoed_stack_navigation_paints_the_confirmation_over_the_same_page() {
     use xrack_runtime::StackNavigation;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = StackGuardDemo::new();
     assert!(ui.navigate_stack("navigation", StackNavigation::Push("editor")));
     ui.set_draft("新的界面设计".into());
@@ -16941,11 +16133,7 @@ fn navigation_stack_renders_only_the_top_and_rejects_a_stale_back_action() {
     use std::{cell::RefCell, rc::Rc};
     use xrack_runtime::StackNavigation;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = StackDemo::new();
     let calls = Rc::new(RefCell::new(Vec::new()));
     let capture = calls.clone();
@@ -17023,11 +16211,7 @@ fn navigation_stack_renders_only_the_top_and_rejects_a_stale_back_action() {
 
 #[test]
 fn numeric_drafts_and_choice_overlays_reach_generated_bindings() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = SelectionDemo::new();
     let mut input = Interaction::default();
     let scene = ui.render_shared();
@@ -17165,11 +16349,7 @@ fn wheel_adjustment_moves_the_numeric_thumb_in_the_rendered_frame() {
     use xrack_layout::WheelAdjustment;
     use xrack_runtime::{Length, WheelEvent};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = WheelControlsDemo::new();
     let mut input = Interaction::default();
     let size = Size::new(460.0, 310.0);
@@ -17208,11 +16388,7 @@ fn controls_state_matrix_keeps_aot_and_interpreter_pixels_and_focus_in_sync() {
     use std::time::Duration;
     use xrack_runtime::Component;
 
-    let device = pollster::block_on(xrack_renderer_wgpu::RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let device = test_device().unwrap();
     let mut generated = Renderer::with_device(device.clone()).unwrap();
     let mut interpreted = Renderer::with_device(device).unwrap();
     let mut ui = ControlsDemo::new();
@@ -17288,11 +16464,7 @@ fn controls_state_matrix_keeps_aot_and_interpreter_pixels_and_focus_in_sync() {
 
 #[test]
 fn range_controls_share_pointer_keyboard_and_rendering() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = ControlsDemo::new();
     let mut input = Interaction::default();
     let scene = ui.render();
@@ -17404,11 +16576,7 @@ fn preview_drag_commits_deferred_numeric_values_only_on_release() {
     use xrack_runtime::{Component, Orientation};
 
     let ui = SnapSlidersDemo::new();
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let (_, layout) = renderer.prepare_scene(
         &ui,
         ui.render_shared(),
@@ -17441,11 +16609,7 @@ fn preview_drag_commits_deferred_numeric_values_only_on_release() {
 
 #[test]
 fn deferred_slider_paints_the_snapped_preview_before_the_model_changes() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = SnapSlidersDemo::new();
     let scene = ui.render_shared();
     let mut input = Interaction::default();
@@ -17480,11 +16644,7 @@ fn deferred_slider_paints_the_snapped_preview_before_the_model_changes() {
 
 #[test]
 fn range_slider_keeps_order_and_lets_overlapping_handles_separate() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = ControlsDemo::new();
     ui.on_interval_caption(|lower, upper| format!("Range {lower:.1} – {upper:.1}"));
     let mut input = Interaction::default();
@@ -17593,11 +16753,7 @@ fn range_slider_keeps_order_and_lets_overlapping_handles_separate() {
 
 #[test]
 fn dials_handle_limits_wrap_and_relative_dragging() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = ControlsDemo::new();
     let mut input = Interaction::default();
     let rotary = [7, 3];
@@ -17772,11 +16928,7 @@ fn dials_handle_limits_wrap_and_relative_dragging() {
 
 #[test]
 fn form_links_text_and_reflows_imported_grid_and_model() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut form = FormDemo::new();
     let scene = form.render();
     assert!(scene.find("preview").is_none());
@@ -17900,11 +17052,7 @@ fn input_backspace_preserves_unicode_grapheme_boundaries() {
 
 #[test]
 fn layout_example_reflows_instances_and_paints_aligned_cards() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .expect("GPU test requires an adapter and installed fonts");
+    let mut renderer = test_renderer().expect("GPU test requires an adapter and installed fonts");
     let mut demo = LayoutDemo::new();
     let input = Interaction::default();
     let scene = demo.render();
@@ -17942,11 +17090,7 @@ fn scroll_view_bars_reveal_a_button_at_the_far_corner() {
     use std::time::{Duration, Instant};
     use xrack_layout::ScrollGestureKind;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = LayoutDemo::new();
     let viewport = Size::new(620.0, 590.0);
     let mut input = Interaction::default();
@@ -18070,11 +17214,7 @@ fn scroll_view_bars_reveal_a_button_at_the_far_corner() {
 
 #[test]
 fn real_gpu_rendering_unicode_clicks_dpi_and_clipping() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .expect("GPU test requires an adapter and installed fonts");
+    let mut renderer = test_renderer().expect("GPU test requires an adapter and installed fonts");
     eprintln!("GPU adapter: {:?}", renderer.adapter.get_info());
     let shaped = renderer.text.shape("XRack 中文计数", 20.0).unwrap();
     assert!(!shaped.glyphs.is_empty());
@@ -18156,11 +17296,7 @@ fn real_gpu_rendering_unicode_clicks_dpi_and_clipping() {
 
 #[test]
 fn gallery_renders_typed_gradients_and_individual_corners() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .expect("GPU test requires an adapter and installed fonts");
+    let mut renderer = test_renderer().expect("GPU test requires an adapter and installed fonts");
     let mut gallery = Gallery::new();
     let input = Interaction::default();
     let before = renderer
@@ -18205,11 +17341,7 @@ fn a_fixed_image_paints_its_new_source_with_the_previous_layout() {
     use media_ui::NineSliceDemo;
     use xrack_runtime::{Length, Node};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut scene = Node::new("Window", None);
     let mut image = Node::new("Image", None);
     image.properties.insert("x", Length(8.0).into());
@@ -18237,11 +17369,7 @@ fn a_fixed_image_paints_its_new_source_with_the_previous_layout() {
 fn media_renders_embedded_images_and_vector_paths() {
     use xrack_runtime::Component;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .expect("GPU test requires an adapter and installed fonts");
+    let mut renderer = test_renderer().expect("GPU test requires an adapter and installed fonts");
     let mut demo = MediaDemo::new();
     let mut interpreted = interpret_example("examples/media/media.xr")
         .create("MediaDemo")
@@ -18388,11 +17516,7 @@ fn media_renders_embedded_images_and_vector_paths() {
 fn styled_editor_uses_the_same_glyph_positions_for_display_and_hits() {
     use xrack_layout::Rect;
     use xrack_runtime::{Color, Length, Node, StyledRun, StyledText, TextStyle};
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let text = "Hello Hello\n北 e\u{301} 👩‍💻\nאבג English";
     let mut window = Node::new("Window", None);
     let mut area = Node::new("TextArea", Some("body"));
@@ -18478,11 +17602,7 @@ fn styled_text_shapes_bidi_spans_and_elides_without_losing_the_source_text() {
     use xrack_renderer_wgpu::Snapshot;
     use xrack_runtime::{Color, StyledRun, StyledText, TextStyle};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = StyledTextDemo::new();
     let initial = ui.get_body();
     assert!(initial.text().contains("Bold, Italic, xrackc"));
@@ -18584,11 +17704,7 @@ fn text_selection_colors_keep_shaping_and_match_between_backends() {
             .count()
     }
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut aot = SelectionColorsDemo::new();
     let interpreted = interpret_example("examples/form/form.xr")
         .create("SelectionColorsDemo")
@@ -18738,11 +17854,7 @@ fn selectable_styled_text_keeps_link_activation_and_copies_plain_text_in_both_ba
         assert_eq!(read().1, "#target");
     }
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let intro = "**Bold** [long link](#target), éclair and `code`.\n\nمرحبا XRack";
     let long = format!(
         "{intro}\n\n{}",
@@ -18781,10 +17893,7 @@ fn retained_styled_text_paints_selection_and_replays_a_prepared_frame()
 -> Result<(), Box<dyn std::error::Error>> {
     use xrack_runtime::{ControlAction, Length, StyledText, TextCommand};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let mut renderer = test_renderer()?;
     assert!(renderer.set_retained_styled_text_enabled(true));
     let text = "**Bold** [long link](#target), éclair and `code`.\n\nمرحبا XRack 🌐";
     let document = StyledText::from_markdown(text)?;
@@ -18885,7 +17994,6 @@ fn retained_styled_text_paints_selection_and_replays_a_prepared_frame()
 #[cfg(not(any(target_os = "android", target_os = "ios", target_arch = "wasm32")))]
 fn retained_styled_text_reuses_prefix_and_replays_an_edited_tail()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Length, MarkdownStream, Orientation, ViewportHandle};
 
     let viewport = Size::new(640.0, 480.0);
@@ -18916,10 +18024,7 @@ fn retained_styled_text_reuses_prefix_and_replays_an_edited_tail()
         ))?,
     );
 
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = test_device()?;
     let mut renderer = Renderer::with_device(device.clone())?;
     renderer.set_retained_styled_text_enabled(true);
     let input = Interaction::default();
@@ -18954,11 +18059,7 @@ fn wrapped_text_link_geometry_tracks_gpu_paint_and_focus() {
     use layout_ui::StyledTextDemo;
     use xrack_runtime::StyledText;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = StyledTextDemo::new();
     ui.set_body(StyledText::from_markdown(
         "See [**wrapping links** follow the paint geometry across lines of inline text](#wrapped).",
@@ -19009,11 +18110,7 @@ fn nine_slice_preserves_asymmetric_corners_and_tiles_each_axis() {
     use media_ui::NineSliceDemo;
     use xrack_runtime::{ImageTileMode, Length, NineSlice, Node};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = NineSliceDemo::new();
     let input = Interaction::default();
     let snapshot = |renderer: &mut Renderer, ui: &NineSliceDemo| {
@@ -19114,11 +18211,7 @@ fn animated_gif_samples_composited_frames_and_freezes_offscreen_and_when_paused(
     use std::time::{Duration, Instant};
     use xrack_runtime::{Image, ImagePlaybackQueue};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = AnimatedImageDemo::new();
     ui.set_passes(0);
     let mut playback = ImagePlaybackQueue::default();
@@ -19234,11 +18327,7 @@ fn interpreted_and_compiled_gif_paint_the_same_frames_and_completion() {
     use std::time::{Duration, Instant};
     use xrack_runtime::{Component, ImagePlaybackQueue};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let interpreted = interpret_example("examples/media/media.xr")
         .create("AnimatedImageDemo")
         .unwrap();
@@ -19293,11 +18382,7 @@ fn sprite_atlas_clips_before_layout_fit_and_isolates_gpu_sampling() {
     use media_ui::{NineSliceDemo, SpriteAtlasDemo};
     use xrack_runtime::{ImageFit, ImageRendering, ImageTileMode};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = SpriteAtlasDemo::new();
     let input = Interaction::default();
     let capture = |renderer: &mut Renderer, ui: &SpriteAtlasDemo| {
@@ -19381,11 +18466,7 @@ fn image_colorize_preserves_alpha_and_source_gradients_across_shared_textures() 
     use media_ui::{ImageColorizeDemo, NineSliceDemo};
     use xrack_runtime::{Brush, Color, GradientStop, ImageTileMode};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = ImageColorizeDemo::new();
     let input = Interaction::default();
     let capture = |renderer: &mut Renderer, ui: &ImageColorizeDemo| {
@@ -19490,11 +18571,7 @@ fn image_colorize_preserves_alpha_and_source_gradients_across_shared_textures() 
 fn whole_subtree_opacity_and_sibling_z_match_gpu_and_input() {
     use layout_ui::CompositingDemo;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = CompositingDemo::new();
     let mut input = Interaction::default();
     let scene = ui.render_shared();
@@ -19580,11 +18657,7 @@ fn rectangle_shadows_respect_alpha_rounding_and_ancestor_clips() {
     use layout_ui::RectangleShadowDemo;
     use xrack_runtime::{Brush, Color, GradientStop, Length};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = RectangleShadowDemo::new();
     let input = Interaction::default();
     let capture = |renderer: &mut Renderer, ui: &RectangleShadowDemo| {
@@ -19715,11 +18788,7 @@ fn rectangle_clip_and_overflow_share_geometry_with_pointer_routing() {
     use layout_ui::ClippingDemo;
     use xrack_runtime::Length;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = ClippingDemo::new();
     let mut input = Interaction::default();
     let frame = |renderer: &mut Renderer, scene: &xrack_runtime::Node| {
@@ -19794,11 +18863,7 @@ fn rectangle_clip_and_overflow_share_geometry_with_pointer_routing() {
 fn transformed_controls_keep_layout_geometry_and_share_exact_hit_coordinates() {
     use layout_ui::TransformDemo;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = TransformDemo::new();
     let mut input = Interaction::default();
     let scene = ui.render_shared();
@@ -19864,10 +18929,7 @@ fn transformed_controls_keep_layout_geometry_and_share_exact_hit_coordinates() {
 #[test]
 fn transformed_clip_pixels_and_input_match_between_backends()
 -> Result<(), Box<dyn std::error::Error>> {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let mut renderer = test_renderer()?;
     let mut aot = layout_ui::TransformDemo::new();
     let mut interpreted = interpret_example("examples/layout/layout.xr").create("TransformDemo")?;
     let mut clicks = 0;
@@ -19937,11 +18999,7 @@ fn transformed_clip_pixels_and_input_match_between_backends()
 fn programmatic_selection_and_cursor_use_independent_gpu_markers() {
     use xrack_runtime::{RowSelection, TableSelectionAction, Time};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = StandardTableDemo::new();
     ui.set_inventory(
         (0..4)
@@ -19993,11 +19051,7 @@ fn table_cell_positioning_draws_the_last_virtual_row_beside_a_frozen_column() {
     use xrack_runtime::{
         Component, Length, ScrollAlignment, ScrollRequests, SelectionTarget, Time,
     };
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = StandardTableDemo::new();
     ui.set_inventory(
         (0..50_000)
@@ -20070,11 +19124,7 @@ fn preview_range_gesture_mouse_and_touch_match_in_both_backends() {
     use xrack_renderer_wgpu::preview::{PointerContact, PreviewScene};
     use xrack_runtime::{PointerEvent, Value};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut exercise = |mut preview: PreviewScene| {
         let mut frames = Vec::new();
         // Deliver queued gestures on the preview clock before comparing
@@ -20160,11 +19210,7 @@ fn preview_routes_swipe_and_two_finger_transforms_without_an_extra_click() {
     use xrack_renderer_wgpu::preview::{PointerContact, PreviewScene};
     use xrack_runtime::{Length, PointerEvent};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let swipe = SwipeGestureDemo::new();
     let mut preview = PreviewScene::new(Box::new(swipe.as_weak().upgrade().unwrap()));
     preview.render_animated(&mut renderer).unwrap();
@@ -20228,11 +19274,7 @@ fn preview_uses_shared_internal_and_file_drop_routing() {
     use xrack_renderer_wgpu::preview::{PointerContact, PreviewScene};
     use xrack_runtime::{DragAction, KeyModifiers, PointerEvent};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let card = DragDropDemo::new();
     let mut preview = PreviewScene::new(Box::new(card.as_weak().upgrade().unwrap()));
     preview.render_animated(&mut renderer).unwrap();
@@ -20282,11 +19324,7 @@ fn preview_table_range_drag_supports_copy_and_followup_keyboard_selection() {
     let mut ui = TableDemo::new();
     ui.set_records(["first", "second", "third"].map(str::to_owned).to_vec());
     ui.set_target(SelectionTarget::Cells);
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let (_, layout) = renderer.prepare_scene(
         &ui,
         ui.render_shared(),
@@ -20356,11 +19394,7 @@ fn preview_scrollbar_keeps_capture_until_release_and_uses_keyboard_focus() {
 
     let mut ui = StandaloneScrollDemo::new();
     ui.set_snap_on_release(true);
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut preview = PreviewScene::new(Box::new(ui.as_weak().upgrade().unwrap()));
     let contact = PointerContact {
         id: 1,
@@ -20398,11 +19432,7 @@ fn preview_table_column_resize_updates_the_live_layout_after_pointer_capture() {
 
     let mut ui = TableDemo::new();
     ui.set_records((0..20).map(|row| format!("Row {row}")).collect());
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let viewport = Size::new(560.0, 370.0);
     let input = Interaction::default();
     let (_, layout) = renderer.prepare_scene(&ui, ui.render_shared(), viewport, &input);
@@ -20455,11 +19485,7 @@ fn preview_table_header_reorder_keeps_unclaimed_clicks_and_alt_sort() {
         let sorts = sorts.clone();
         move |column, descending| sorts.borrow_mut().push((column, descending))
     });
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let size = Size::new(560.0, 370.0);
     let input = Interaction::default();
     let path = [0, 2];
@@ -20540,11 +19566,7 @@ fn preview_table_row_reorder_keeps_the_moved_key_and_cancels_without_reordering(
     ui.set_move_rows(true);
     ui.set_current(0);
     let first = ui.model_inventory().row_key(0).unwrap();
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let size = Size::new(620.0, 380.0);
     let input = Interaction::default();
     let path = [0, 1];
@@ -20623,11 +19645,7 @@ fn preview_composition_paints_without_writing_and_commits_once_to_the_original_e
     let mut ui = BidiEditorDemo::new();
     ui.set_line("original".into());
     ui.set_document("other editor".into());
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let (_, layout) = renderer.prepare_scene(
         &ui,
         ui.render_shared(),
@@ -20706,11 +19724,7 @@ fn preview_places_the_text_caret_and_preserves_drag_and_shift_anchors() {
     ui.set_line("abcdef".into());
     let document = "alpha\nβeta\ngamma";
     ui.set_document(document.into());
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let size = Size::new(520.0, 300.0);
     let input = Interaction::default();
     let (scene, layout) = renderer.prepare_scene(&ui, ui.render_shared(), size, &input);
@@ -20836,11 +19850,7 @@ fn preview_multiline_editor_uses_shaped_vertical_navigation_and_wheel_scroll() {
 
     let mut ui = BidiEditorDemo::new();
     ui.set_document("same\nsame\nlast".into());
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let path = [0, 3];
     let point_at = |renderer: &mut Renderer, ui: &BidiEditorDemo, offset| {
         let input = Interaction::default();
@@ -20928,11 +19938,7 @@ fn preview_multiline_editor_uses_shaped_vertical_navigation_and_wheel_scroll() {
 fn media_texture_updates_pixels_without_affecting_layout() {
     use xrack_runtime::{MediaFrame, MediaSlot, Node};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut root = Node::new("Window", None);
     let mut media = Node::new("MediaPlayer", Some("video"));
     let slot = std::rc::Rc::new(MediaSlot::default());
@@ -20957,11 +19963,7 @@ fn inherited_text_alignment_keeps_drawn_text_links_and_editor_hits_in_sync() {
     use xrack_renderer_wgpu::PointerCaret;
     use xrack_runtime::Component;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
 
     fn exercise(renderer: &mut Renderer, ui: &mut impl Component) -> [Vec<u8>; 2] {
         let size = Size::new(500.0, 300.0);
@@ -21118,11 +20120,7 @@ fn inherited_rtl_mirrors_slider_fill_and_preserves_interval_fill() {
 fn rtl_tab_headers_paint_on_the_selected_logical_side_in_both_backends() {
     use xrack_runtime::Orientation;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut native = navigation_ui::DirectionalTabsDemo::new();
     let filename = "examples/navigation/navigation.xr";
     let source = include_str!("../../../examples/navigation/navigation.xr");
@@ -21277,11 +20275,7 @@ fn system_switch_labels_follow_state_and_direction_in_both_backends() {
     use controls_ui::DirectionalFeedbackDemo;
     use xrack_layout::ToggleGeometry;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = DirectionalFeedbackDemo::new();
     let interpreter = interpret_example("examples/controls/controls.xr")
         .create("DirectionalFeedbackDemo")
@@ -21354,11 +20348,7 @@ fn switch_thumb_follows_the_drag_before_the_bound_value_changes() {
     use std::time::{Duration, Instant};
     use xrack_layout::{ScrollGestureKind, ToggleGeometry};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let native = controls_ui::DirectionalFeedbackDemo::new();
     let source = include_str!("../../../examples/controls/controls.xr");
     let compiled =
@@ -21442,11 +20432,7 @@ fn switch_thumb_follows_the_drag_before_the_bound_value_changes() {
 fn switch_thumb_paints_above_its_custom_track_in_both_backends() {
     use std::time::{Duration, Instant};
     use xrack_layout::ScrollGestureKind;
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let native = controls_ui::DirectionalFeedbackDemo::new();
     let source = include_str!("../../../examples/controls/controls.xr");
     let compiled =
@@ -21518,11 +20504,7 @@ fn a_virtual_switch_thumb_drag_bypasses_cached_geometry_for_its_row() {
     use std::time::{Duration, Instant};
     use xrack_layout::ScrollGestureKind;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let ui = ItemDelegatesDemo::new();
     let mut input = Interaction::default();
     let size = Size::new(644.0, 398.0);
@@ -21558,11 +20540,7 @@ fn a_virtual_switch_thumb_drag_bypasses_cached_geometry_for_its_row() {
 #[test]
 fn rtl_combo_paints_inline_completions_on_each_drafts_visual_side() {
     use xrack_layout::TextEdit;
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut native = selection_ui::DirectionalChoiceDemo::new();
     let interpreted = interpret_example("examples/selection/selection.xr")
         .create("DirectionalChoiceDemo")
@@ -21617,11 +20595,7 @@ fn rtl_combo_paints_inline_completions_on_each_drafts_visual_side() {
 
 #[test]
 fn rtl_menus_paint_mirrored_icons_and_cascades_in_both_backends() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let size = Size::new(620.0, 366.0);
     let text = xrack_renderer_wgpu::TextSystem::system().unwrap();
     let mut native = MenuDemo::new();
@@ -21720,11 +20694,7 @@ fn rtl_calendar_templates_paint_the_same_day_on_the_mirrored_cell() {
 
 #[test]
 fn rtl_custom_split_handles_keep_their_scene_index_and_theme() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut native = split_ui::CustomSplitDemo::new();
     native.set_rtl(true);
     let interpreter = interpret_example("examples/split/split.xr")
@@ -21774,11 +20744,7 @@ fn animated_button_press_paints_in_the_absence_of_pointer_input() {
         .unwrap()
         .create("ProgrammaticButtonsDemo")
         .unwrap();
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     fn render(
         renderer: &mut Renderer,
         ui: &impl Component,
@@ -21820,11 +20786,7 @@ fn button_appearance_uses_accent_neutral_and_flat_surfaces_in_both_backends() {
     let mut interpreted = interpret_example("examples/menu/menu.xr")
         .create("ButtonAppearanceDemo")
         .unwrap();
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let size = Size::new(440.0, 250.0);
     let mut input = Interaction::default();
     fn render(
@@ -21901,11 +20863,7 @@ fn button_display_paints_stacked_tint_and_mirrors_beside_mode_in_both_backends()
     let interpreted = interpret_example("examples/menu/menu.xr")
         .create("ButtonDisplayDemo")
         .unwrap();
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let input = Interaction::default();
     let size = Size::new(475.0, 300.0);
     for rtl in [false, true] {
@@ -21965,11 +20923,7 @@ fn button_display_paints_stacked_tint_and_mirrors_beside_mode_in_both_backends()
 fn radio_group_title_paints_at_the_logical_start_edge() {
     use xrack_runtime::{LayoutDirection, Length, Node};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let input = Interaction::default();
     let mut scene = Node::new("Window", None);
     let mut group = Node::new("RadioGroup", None);
@@ -22034,11 +20988,7 @@ fn rtl_tree_paints_the_collapsed_arrow_toward_its_children() {
         frame
     }
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let native = tree_ui::DirectionalTreeDemo::new();
     let interpreted = interpret_example("examples/tree/tree.xr")
         .create("DirectionalTreeDemo")
@@ -22053,11 +21003,7 @@ fn preview_renames_the_selected_rtl_tree_record_with_f2() {
     use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::KeyEvent;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let ui = interpret_example("examples/tree/tree.xr")
         .create("DirectionalTreeDemo")
         .unwrap();
@@ -22096,11 +21042,7 @@ fn preview_plays_nonvisual_sound_effect_from_click_and_shortcut() {
     use xrack_runtime::KeyEvent;
 
     xrack_media::install();
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let ui = interpret_example("examples/sound_effect/sound_effect.xr")
         .create("SoundDemo")
         .unwrap();
@@ -22174,11 +21116,7 @@ fn tree_disclosure_replaces_the_native_triangle_and_repaints_on_expansion() {
         (scene, frame)
     }
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut native = tree_ui::TreeDisclosureDemo::new();
     let mut interpreted = interpret_example("examples/tree/tree.xr")
         .create("TreeDisclosureDemo")
@@ -22210,11 +21148,7 @@ fn preview_grid_keeps_modifier_selection_separate_from_item_activation() {
     use xrack_renderer_wgpu::preview::{PointerContact, PreviewScene};
     use xrack_runtime::{KeyEvent, KeyModifiers, PointerButton, PointerEvent};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let ui = interpret_example("examples/list/list.xr")
         .create("MultiSelectDemo")
         .unwrap();
@@ -22273,11 +21207,7 @@ fn preview_list_typeahead_accepts_committed_text_and_cancels_an_old_focus_sessio
     use xrack_renderer_wgpu::preview::PreviewScene;
     use xrack_runtime::KeyEvent;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let ui = interpret_example("examples/list/list.xr")
         .create("TypeaheadDemo")
         .unwrap();
@@ -22342,11 +21272,7 @@ fn sectioned_list_paints_a_pinned_heading_above_virtual_rows_in_both_backends() 
         capture
     }
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let native = list_ui::SectionedListDemo::new();
     let interpreted = interpret_example("examples/list/list.xr")
         .create("SectionedListDemo")
@@ -22388,11 +21314,7 @@ fn rtl_scroll_canvas_starts_at_its_right_edge_and_grid_paints_on_the_same_side()
         frame
     }
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut native = list_ui::DirectionalScrollDemo::new();
     let interpreted = interpret_example("examples/list/list.xr")
         .create("DirectionalScrollDemo")
@@ -22408,11 +21330,7 @@ fn rtl_scroll_canvas_starts_at_its_right_edge_and_grid_paints_on_the_same_side()
 
 #[test]
 fn rtl_table_keeps_frozen_and_virtualized_cells_on_their_rendered_columns() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let native = table_ui::DirectionalTableDemo::new();
     let interpreted = interpret_example("examples/table/table.xr")
         .create("DirectionalTableDemo")
@@ -22452,11 +21370,7 @@ fn rtl_table_keeps_frozen_and_virtualized_cells_on_their_rendered_columns() {
 fn custom_scroll_artwork_moves_with_the_thumb_and_hides_with_the_viewport() {
     use list_ui::ScrollVisualMetricsDemo;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let program = interpret_example("examples/list/list.xr");
     let inputs = Interaction::default();
     for (rtl, visible, left, right) in [
@@ -22503,11 +21417,7 @@ fn custom_scroll_artwork_moves_with_the_thumb_and_hides_with_the_viewport() {
 
 #[test]
 fn custom_scroll_thumb_repaints_while_captured() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = UiDriver::new(
         list_ui::ScrollVisualMetricsDemo::new(),
         xrack_renderer_wgpu::TextSystem::system().unwrap(),
@@ -22542,13 +21452,9 @@ fn custom_scroll_thumb_repaints_while_captured() {
 fn long_scroll_viewports_preserve_shadows_and_returning_layers()
 -> Result<(), Box<dyn std::error::Error>> {
     use std::{cell::Cell, rc::Rc};
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node, Orientation, ScrollBarPolicy, ViewportHandle};
 
-    let gpu = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let gpu = test_device()?;
     for kind in ["ScrollView", "Flickable"] {
         let mut full = Renderer::with_device(gpu.clone())?;
         let mut reference = Renderer::with_device(gpu.clone())?;
@@ -22637,11 +21543,7 @@ fn long_scroll_viewports_preserve_shadows_and_returning_layers()
 
 #[test]
 fn reserved_scroll_view_gutters_clip_contents_and_mirror_in_rtl() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut generated = list_ui::ScrollGuttersDemo::new();
     let interpreted = interpret_example("examples/list/list.xr")
         .create("ScrollGuttersDemo")
@@ -22684,11 +21586,7 @@ fn native_custom_item_paints_identically_in_both_backends() {
     }
 
     let _registration = register_custom_item("level-meter", Meter).unwrap();
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let aot = NativeControlDemo::new();
     let interpreted = interpret_example("examples/layout/layout.xr")
         .create("NativeControlDemo")
@@ -22712,13 +21610,9 @@ fn native_custom_item_paints_identically_in_both_backends() {
 #[test]
 fn fullscreen_viewport_blit_matches_canvas_and_preserves_transparent_fallback()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node};
 
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = test_device()?;
     let mut renderer = Renderer::with_device(device.clone())?;
     let mut reference = Renderer::with_device(device)?;
     reference.set_cached_layer_compositing_enabled(false);
@@ -22775,13 +21669,9 @@ fn fullscreen_viewport_blit_matches_canvas_and_preserves_transparent_fallback()
 #[test]
 fn offscreen_viewport_frames_keep_their_color_until_readers_release_them()
 -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_renderer_wgpu::RenderDevice;
     use xrack_runtime::{Color, Length, Node};
 
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = test_device()?;
     let mut renderer = Renderer::with_device(device)?;
     let mut viewport = Node::new("SceneView3D", None);
     viewport
@@ -22882,11 +21772,7 @@ fn retained_custom_item_updates_and_reuses_paths_in_both_backends() {
         }
     }
     let _registration = register_custom_item_factory("level-meter", || Meter).unwrap();
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut aot = layout_ui::NativeControlDemo::new();
     let live = interpret_example("examples/layout/layout.xr")
         .create("NativeControlDemo")

@@ -25,7 +25,8 @@ impl Layout {
         for v in views {
             match v {
                 View::Buffer(_, access) | View::Image(_, _, access, ..)
-                    if access.writes()
+                    if (access.writes()
+                        || matches!(v, View::Image(_, _, Access::StorageRead, ..)))
                         && fields.reads == 0
                         && fields.uniforms == 0
                         && fields.samplers == 0 =>

@@ -3,7 +3,6 @@
 use super::super::*;
 use std::{collections::HashMap, sync::Arc};
 use wgpu::{Buffer, BufferUsages as Use, Device};
-use xrack_painter::renderer::programs::DevicePrograms as _;
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TrianglePath {
@@ -61,20 +60,14 @@ impl Pipelines {
                 include_str!("triangles.wgsl")
             )
         };
-        let module = d.cached_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Scene triangle visibility"),
-            source: wgpu::ShaderSource::Wgsl(code.into()),
-        });
-        let make = |name| {
-            d.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(name),
-                layout: None,
-                module: &module,
-                entry_point: Some(name),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        };
+        let module = crate::rdg::ComputeModule::new(
+            d,
+            wgpu::ShaderModuleDescriptor {
+                label: Some("Scene triangle visibility"),
+                source: wgpu::ShaderSource::Wgsl(code.into()),
+            },
+        );
+        let make = |name| module.pipeline(d, name);
         Self {
             classify: make("classify_triangles"),
             scan: make("prefix_triangles"),
@@ -147,6 +140,7 @@ impl Pipelines {
         for job in dispatches {
             enc.clear_buffer(&job.masks, 0, None);
         }
+        let _stage = crate::viewport_gpu_timing::deferred::group("Classify", &["Prefix", "Emit"]);
         let mut pass = crate::viewport_gpu_timing::compute_pass(
             enc,
             &wgpu::ComputePassDescriptor {
@@ -476,7 +470,10 @@ fn resident_indices_observe_world_depth_and_keep_the_source_order()
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: crate::rdg::ComputeModule::features(&adapter),
+        ..Default::default()
+    }))?;
     let kernels = Pipelines::new(&device, false);
     // One fully occluded triangle, then two frontmost ones. The output
     // must preserve remapped indices rather than renumbering the survivors.

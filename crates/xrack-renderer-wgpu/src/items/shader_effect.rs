@@ -108,7 +108,10 @@ impl ShaderProgram {
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack 2D shader effect"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Owned(wgsl)),
+            source: crate::rdg::shader_values::source(
+                device,
+                wgpu::ShaderSource::Wgsl(Cow::Owned(wgsl)),
+            ),
         });
         let mut entries = vec![
             uniform_entry(0, 16),

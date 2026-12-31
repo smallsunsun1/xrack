@@ -718,6 +718,11 @@ impl PostProcess {
             .bloom
             .and_then(|_| crate::feature_profile::begin("bloom"));
         debug_assert!(self.pending_bloom.is_empty());
+        let _batch = (settings.bloom.is_some()
+            && settings.flare.is_none()
+            && settings.fxaa.is_none()
+            && settings.metering.is_none())
+        .then(|| crate::viewport_gpu_timing::deferred::consecutive(ctx.encoder));
         let defer_bloom = crate::rdg::adaptive()
             && !retain_display
             && settings.fxaa.is_none()
@@ -1603,6 +1608,16 @@ impl PostProcess {
     }
 }
 impl DisplayDraw {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn bind_packets(
+        &mut self,
+        start: usize,
+        packets: &[crate::viewport_gpu_timing::deferred::Packet],
+    ) {
+        if let Some(prefix) = &mut self.prefix {
+            prefix.bind_packets(start, packets);
+        }
+    }
     pub(crate) fn pending(&self) -> bool {
         self.pending.is_some()
     }
@@ -1764,8 +1779,8 @@ impl ToneMap {
                     size: ctx.size,
                 }),
             });
-            // Timed viewports must encode inside their original scopes.
-            // Keep the declaration for the window without moving the draw.
+            // Timed views reserve their labels, queries and command counts
+            // below. The pass body can still be sealed for the window.
             if *defer {
                 return;
             }
@@ -1773,6 +1788,9 @@ impl ToneMap {
         for filter in filters.drain(..) {
             filter.encode(ctx.encoder);
         }
+        let _stage = window_target
+            .filter(|(t, _)| t == ctx.target)
+            .map(|_| crate::viewport_gpu_timing::deferred::phase("display transform"));
         Self::encode(
             &self.pipeline,
             ctx.encoder,

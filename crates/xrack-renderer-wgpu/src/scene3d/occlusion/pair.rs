@@ -116,6 +116,7 @@ impl AmbientOcclusion {
             None
         };
         let merge = choice.as_ref().is_none_or(|s| s.value);
+        let _stage = crate::viewport_gpu_timing::deferred::group("Evaluate", &["Soften"]);
         pair.record(
             d,
             enc,

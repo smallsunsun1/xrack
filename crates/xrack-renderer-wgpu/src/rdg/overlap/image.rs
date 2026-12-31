@@ -7,6 +7,7 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub(in crate::rdg) struct Change {
     pub peer: Access,
+    pub source_clear: bool,
     pub split: bool,
     pub signal: Option<Arc<vulkan::Signal>>,
 }
@@ -14,6 +15,7 @@ impl Change {
     fn immediate(peer: Access) -> Self {
         Self {
             peer,
+            source_clear: false,
             split: false,
             signal: None,
         }
@@ -21,12 +23,14 @@ impl Change {
 }
 #[derive(Clone)]
 pub(in crate::rdg) struct States {
+    pub initialize: bool,
     pub enter: Option<Change>,
     pub exit: Option<Change>,
 }
 impl Default for States {
     fn default() -> Self {
         Self {
+            initialize: false,
             enter: Some(Change::immediate(Access::CopyDst)),
             exit: Some(Change::immediate(Access::CopyDst)),
         }
@@ -55,18 +59,35 @@ impl Images {
         for (_, group) in &region.joins {
             // The queue can reorder disconnected components. Never rely on
             // the order between command lists in distinct component groups.
-            let mut prev = BTreeMap::<schedule::ViewKey, (usize, usize, Access)>::new();
+            // A slot can change logical owner inside this submission.
+            // Track the actual image, including the outgoing view's state.
+            let mut prev = BTreeMap::new();
             for (position, &i) in group.iter().enumerate() {
-                for u in &stages[i].uses {
-                    let id = schedule::ViewKey::of(u);
-                    if matches!(region.kinds[region.slots[&id]], Kind::Buffer { .. }) {
+                for (u, &id) in stages[i].uses.iter().zip(&region.operands[i]) {
+                    if matches!(region.kinds[region.slots[&id]], Kind::Buffer { .. })
+                        || result.jobs[i].contains_key(&id)
+                    {
                         continue;
                     }
                     let mut state = States::default();
-                    if let Some((j, last, from)) = prev.insert(id, (i, position, u.access)) {
+                    let slot = region.slots[&id];
+                    if let Some((j, last, from, old)) =
+                        prev.insert(slot, (i, position, u.access, id))
+                    {
+                        // The initial handoff already initialized this slot.
+                        // Elide only the second clear when every destination
+                        // invocation stores a texel with no dependence on it.
+                        state.initialize = old != id && !region.full_store.contains(&id);
+                        debug_assert!(
+                            !state.initialize
+                                || (region.reused_images.contains(&id)
+                                    && u.access == Access::StorageWrite)
+                        );
                         let (hazard, opportunity) = policy::queue_image_barrier(
                             from.writes(),
                             u.access.writes(),
+                            from != Access::Sample,
+                            u.access != Access::Sample,
                             (position - last - 1) as u64,
                         );
                         let mut signal = None;
@@ -76,14 +97,16 @@ impl Images {
                         } else {
                             opportunity
                         };
-                        if let Some(prior) = result.jobs[j].get_mut(&id) {
+                        if let Some(prior) = result.jobs[j].get_mut(&old) {
                             prior.exit = split.then(|| Change {
                                 peer: u.access,
+                                source_clear: prior.initialize,
                                 split,
                                 signal: signal.clone(),
                             });
                             state.enter = hazard.then_some(Change {
                                 peer: from,
+                                source_clear: prior.initialize,
                                 split,
                                 signal,
                             });

@@ -184,6 +184,7 @@ impl Kernels {
 pub(super) fn encode(
     program: &super::super::graph::LightProgram,
     encoder: &mut wgpu::CommandEncoder,
+    (base, logical): (usize, &[WorldPass]),
     select_grid: &impl Fn(&mut wgpu::CommandEncoder, u8),
     ([inject, bounce, accumulate], kernels): ([&Compute; 3], &mut Kernels),
     regions: &[scene::ProbeRegion; 4],
@@ -201,6 +202,18 @@ pub(super) fn encode(
                 albedo,
                 finish,
             } => {
+                // One physical XRG kernel may finish several logical GI
+                // stages. Preserve the level and the exact covered interval.
+                let start = logical
+                    .iter()
+                    .position(|p| *p == WorldPass::ProbeGrid(level))
+                    .ok_or("missing world propagation level")?
+                    + 1;
+                let end = if finish { bounces + 1 } else { last };
+                let _stage = crate::viewport_gpu_timing::deferred::resident(
+                    base + start + first as usize,
+                    (end + 1 - first) as usize,
+                );
                 let region = regions[level as usize];
                 let [x, y, z] = region.groups(volume);
                 if let Some(engine) = &mut kernels.generated {

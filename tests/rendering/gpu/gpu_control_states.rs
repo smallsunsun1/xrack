@@ -1,19 +1,15 @@
 //! Compare retained and newly prepared controls without maintaining
 //! OS-specific font bitmaps. Use time zero for deterministic marks.
-use super::{assert_same_pixels, interpret_example};
+use super::{assert_same_pixels, interpret_example, test_device};
 use control_states_ui::InteractionStates;
 use std::time::Duration;
 use xrack_layout::{Interaction, NavigationKey, Size};
-use xrack_renderer_wgpu::{EmbeddedTouchPhase, EmbeddedView, RenderDevice, Renderer, Snapshot};
+use xrack_renderer_wgpu::{EmbeddedTouchPhase, EmbeddedView, Renderer, Snapshot};
 use xrack_runtime::{Component, KeyEvent};
 use xrack_testing::UiDriver;
 
 fn renderers() -> (Renderer, Renderer) {
-    let device = pollster::block_on(RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let device = test_device().unwrap();
     let mut a = Renderer::with_device(device.clone()).unwrap();
     let mut b = Renderer::with_device(device).unwrap();
     a.set_render_thread(true).unwrap();

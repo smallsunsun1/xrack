@@ -265,6 +265,8 @@ impl Layout {
             d.pair?
                 .prepare(key.size, d.retained, &b.graph, &plan, output)
         });
+        #[cfg(not(target_family = "wasm"))]
+        b.graph.preserve_aliases(&plan)?;
         Ok(Self {
             key,
             forward: forward.map(|ids| ids[0]),
@@ -438,7 +440,13 @@ impl Frames {
         let mut entries = Vec::with_capacity(12);
         let target = attachment.resolve_target.unwrap_or(attachment.view).clone();
         let mut output = Some(attachment);
-        for draw in &layout.draws {
+        let uninterrupted = probe.is_none();
+        for (i, draw) in layout.draws.iter().enumerate() {
+            let _stage = if uninterrupted {
+                crate::viewport_gpu_timing::deferred::pure(draw.entry, i, layout.draws.len())
+            } else {
+                crate::viewport_gpu_timing::deferred::phase(draw.entry)
+            };
             let pass = program.pipeline(d, draw.entry, key, projection, clip, stats)?;
             entries.clear();
             for &(binding, slot) in &draw.inputs {

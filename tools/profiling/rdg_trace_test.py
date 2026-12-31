@@ -419,6 +419,51 @@ class TraceTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             rdg_trace.export(frame)
 
+    def test_window_threads_reuse_one_clock_and_keep_exact_pass_links(self):
+        frame = capture()
+        plan = frame["graphs"][0]["plan"]
+        plan["plan_key"] = "scene"
+        group = {
+            "type": "recording",
+            "mode": "window scene",
+            "plan_key": "scene",
+            "offset_ns": 2000,
+            "threads": 1,
+            "elapsed_ns": 250,
+            "ranges": [[0, 1]],
+            "spans": [
+                {
+                    "worker": 0,
+                    "thread_id": "T7",
+                    "start_ns": 50,
+                    "end_ns": 150,
+                    "tasks": [2, 8],
+                }
+            ],
+        }
+        frame["events"] = [group, dict(group, offset_ns=1000)]
+        spans = [
+            e
+            for e in rdg_trace.export(frame)["traceEvents"]
+            if e.get("cat") == "xrack.cpu"
+        ]
+        self.assertEqual([s["ts"] for s in spans], [1.05, 2.05])
+        self.assertEqual(spans[0]["pid"], spans[1]["pid"])
+        self.assertEqual(spans[0]["tid"], spans[1]["tid"])
+        self.assertEqual(spans[0]["args"]["pass_ids"], [2, 8])
+        self.assertEqual(
+            spans[0]["args"]["labels"], [t["label"] for t in plan["tasks"]]
+        )
+        for bad in [
+            dict(group, offset_ns=-2),
+            dict(group, spans=[dict(group["spans"][0], tasks=[8, 8])]),
+            dict(group, spans=[dict(group["spans"][0], tasks=[123])]),
+            dict(group, spans=[dict(group["spans"][0], thread_id=False)]),
+        ]:
+            with self.subTest(value=bad), self.assertRaises(ValueError):
+                frame["events"] = [bad]
+                rdg_trace.export(frame)
+
     def test_invalid_input(self):
         with self.assertRaises(ValueError):
             rdg_trace.export({"format": "xrack.rdg.v2"})

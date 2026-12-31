@@ -164,13 +164,14 @@ impl<'a> Surroundings<'a> {
         if source.depth.disabled {
             post.focus = None;
         }
-        let trace_rays = !offscreen
+        let ray_view = !offscreen
             && !source.diagnostic.active()
             && !source.depth.disabled
             && source.inline_origin().is_none()
             && !source.load_color()
-            && contents.has_objects
+            && (contents.has_objects || source.ground_grid.is_some())
             && ray::enabled(source.node, ctx.device);
+        let trace_rays = ray_view && contents.has_objects;
         let retain_depth = trace_rays
             || source.depth.shared.is_some()
             || !source.target.panels.is_empty()
@@ -216,9 +217,10 @@ impl<'a> Surroundings<'a> {
         } else {
             None
         };
-        // A ray pass needs linear color, which the reconstruction input
-        // already provides. Decide eligibility before forcing the intermediate.
-        if trace_rays {
+        // Keep grid blending in the same linear target while a loader
+        // mounts or removes the first mesh. An empty grid view needs no
+        // ray dispatch. Decide reconstruction eligibility before this step.
+        if ray_view {
             post.require_linear_intermediate();
         }
         let retain_depth = retain_depth || reconstruction.as_ref().is_some_and(|p| p.vendor);

@@ -2019,11 +2019,12 @@ impl Renderer {
         let capture = |renderer: &mut Self| {
             // Named 3D producers can record into the scene encoder before the
             // isolated Canvas frame starts and resets its recording state.
-            if let Some(commands) = renderer.finish_scene_encoder() {
+            if let Some((commands, chunks)) = renderer.finish_scene_encoder(None) {
                 let stage = crate::render_graph::Stage::Canvas;
                 crate::render_graph::Submission::default()
                     .set(stage, Some(commands))
                     .with_prefix(stage, renderer.scene3d.reconstruction.take_prefix())
+                    .append(stage, chunks)
                     .submit(&renderer.queue);
             }
             let previous_origin = std::mem::replace(&mut renderer.canvas_text_origin, text_origin);

@@ -56,14 +56,12 @@ fn check_visibility(profile: bool) -> std::result::Result<(), Box<dyn std::error
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    let (d, q) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-        required_features: if profile {
-            wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
-        } else {
-            wgpu::Features::empty()
-        },
-        ..Default::default()
-    }))?;
+    let features = if profile {
+        wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
+    } else {
+        wgpu::Features::empty()
+    };
+    let (d, q) = crate::rdg::ComputeModule::test_device(&adapter, features)?;
     eprintln!(
         "Visibility validation on {:?} {:?}",
         adapter.get_info().name,
@@ -306,7 +304,7 @@ fn queued_poses_match_direct_sampling_and_offscreen_casters()
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    let (d, q) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let (d, q) = crate::rdg::ComputeModule::test_device(&adapter, wgpu::Features::empty())?;
     let module = shader(&d, "pose test", include_str!("../pose.wgsl"));
     let n = 2051u32;
     let joints = 17u32;

@@ -293,16 +293,7 @@ impl ScenePyramid {
                 return None;
             }
             let module = shader(d, "Scene Hi-Z", include_str!("../hiz.wgsl"));
-            let make = |name| {
-                d.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some(name),
-                    layout: None,
-                    module: &module,
-                    entry_point: Some(name),
-                    compilation_options: Default::default(),
-                    cache: None,
-                })
-            };
+            let make = |name| module.pipeline(d, name);
             let seed = make(if samples > 1 { "seed_ms" } else { "seed" });
             let reduce = make("reduce_depth");
             let intervals = storage(d, "Scene depth intervals", bytes, Use::empty());
@@ -589,7 +580,7 @@ impl Meshlets {
                 label: Some("Occluder depth"),
                 layout: None,
                 vertex: wgpu::VertexState {
-                    module: &src,
+                    module: src.graphics(device),
                     entry_point: Some(if clustered {
                         "cut_depth"
                     } else {
@@ -632,20 +623,10 @@ impl Meshlets {
             bind(device, &depth[k].get_bind_group_layout(0), &inputs)
         });
         let hz = shader(device, "Hi-Z reduction", include_str!("../hiz.wgsl"));
-        let make = |module: &wgpu::ShaderModule, name: &str| {
-            device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(name),
-                layout: None,
-                module,
-                entry_point: Some(name),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        };
-        let seed = make(&hz, "seed");
-        let reduce = make(&hz, "reduce_depth");
-        let test = make(&src, "test_meshlets");
-        let select = make(&src, "select_meshlets");
+        let seed = hz.pipeline(device, "seed");
+        let reduce = hz.pipeline(device, "reduce_depth");
+        let test = src.pipeline(device, "test_meshlets");
+        let select = src.pipeline(device, "select_meshlets");
         let grid = storage(
             device,
             "Meshlet refinement dispatch",
@@ -718,7 +699,7 @@ impl Meshlets {
         Ok(Self {
             select,
             selection,
-            cut: clustered.then(|| make(&src, "occlude_cut")),
+            cut: clustered.then(|| src.pipeline(device, "occlude_cut")),
             grid,
             stride,
             clusters,
@@ -810,19 +791,19 @@ impl Meshlets {
             },
         );
         let k = usize::from(p.reverse);
-        let mut raw = pass.untracked();
+        let mut raw = pass;
         raw.set_pipeline(&self.depth[k]);
         raw.set_bind_group(0, &self.raster[k], &[]);
         if self.cut.is_some() {
-            raw.draw_indirect(&self.args, 0);
+            raw.indirect(&self.args, 0, false);
             for peer in peers {
                 raw.set_pipeline(&peer.pipeline);
                 raw.set_bind_group(0, &peer.raster, &[]);
-                raw.draw_indirect(&peer.args, 0);
+                raw.indirect(&peer.args, 0, false);
             }
         } else {
             for &offset in &self.occluders {
-                raw.draw_indirect(indirect, offset);
+                raw.indirect(indirect, offset, false);
             }
         }
         drop(raw);
@@ -900,6 +881,7 @@ impl Meshlets {
     pub fn cull(&self, enc: &mut wgpu::CommandEncoder, count: u32) -> Result<()> {
         let p = self.pyramid.as_ref().ok_or("missing meshlet pyramid")?;
         enc.clear_buffer(&self.args, 0, None);
+        let _batch = crate::viewport_gpu_timing::deferred::consecutive(enc);
         if count > 0 {
             enc.clear_buffer(&self.grid, 0, None);
             dispatch(
@@ -956,6 +938,7 @@ fn record_levels(
             },
         ],
     });
+    let _batch = crate::viewport_gpu_timing::deferred::consecutive(enc);
     for l in stages {
         let (pipeline, group) = l
             .group
@@ -977,14 +960,15 @@ fn fused_depth_preserves_every_interval() -> std::result::Result<(), Box<dyn std
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let (device, queue) =
+        crate::rdg::ComputeModule::test_device(&adapter, wgpu::Features::empty())?;
     let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
         label: None,
         source: wgpu::ShaderSource::Wgsl(
             r#"
             @vertex fn plane(@builtin(vertex_index) vertex:u32)->@builtin(position) vec4f{
-              let p=array<vec2f,3>(vec2f(-1.,-1.),vec2f(3.,-1.),vec2f(-1.,3.));
-              return vec4f(p[vertex],select(0.25,0.75,vertex==1u),1.);
+              let uv=vec2f(f32((vertex<<1u)&2u),f32(vertex&2u));
+              return vec4f(uv*2.-1.,select(0.25,0.75,vertex==1u),1.);
             }
         "#
             .into(),
@@ -1014,16 +998,7 @@ fn fused_depth_preserves_every_interval() -> std::result::Result<(), Box<dyn std
     });
 
     let module = super::shader(&device, "intervals", include_str!("../hiz.wgsl"));
-    let [seed, reduce] = ["seed", "reduce_depth"].map(|name| {
-        device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some(name),
-            layout: None,
-            module: &module,
-            entry_point: Some(name),
-            compilation_options: Default::default(),
-            cache: None,
-        })
-    });
+    let [seed, reduce] = ["seed", "reduce_depth"].map(|name| module.pipeline(&device, name));
     for size in [[1, 1], [17, 1], [1, 67], [258, 515], [1025, 511]] {
         let depth = crate::scene3d::attachment_view(
             &device,

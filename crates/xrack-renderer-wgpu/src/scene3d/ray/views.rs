@@ -324,6 +324,7 @@ mod tests {
         let adapter = pollster::block_on(crate::GpuSelection::from_env()?.select(&instance, None))?;
         let mut descriptor = w::DeviceDescriptor::default();
         let query = native::request(&mut descriptor, &adapter);
+        descriptor.required_features |= crate::rdg::ComputeModule::features(&adapter);
         let (d, queue) = pollster::block_on(adapter.request_device(&descriptor))?;
         let camera = SceneCamera::new(0., 0., 6., [96., 96.]).ok_or("scene camera")?;
         let cube = |x| {

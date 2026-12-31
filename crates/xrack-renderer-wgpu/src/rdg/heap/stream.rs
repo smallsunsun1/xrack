@@ -4,10 +4,53 @@
 use super::*;
 use std::sync::Arc;
 
+/// Run after the native acquire and before any partial copy, resolve or
+/// storage write. No uninitialized plane can expose the previous owner.
+pub(in crate::rdg) fn prime(
+    encoder: &mut wgpu::CommandEncoder,
+    texture: &wgpu::Texture,
+    unit: u64,
+) {
+    let mips = u64::from(texture.mip_level_count());
+    let view = texture.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2),
+        base_mip_level: (unit % mips) as u32,
+        mip_level_count: Some(1),
+        base_array_layer: (unit / mips) as u32,
+        array_layer_count: Some(1),
+        usage: Some(wgpu::TextureUsages::RENDER_ATTACHMENT),
+        ..Default::default()
+    });
+    let depth = texture.format().is_depth_stencil_format();
+    let color = [Some(wgpu::RenderPassColorAttachment {
+        view: &view,
+        depth_slice: None,
+        resolve_target: None,
+        ops: wgpu::Operations {
+            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+            store: wgpu::StoreOp::Store,
+        },
+    })];
+    let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("XRack initialize transient image"),
+        color_attachments: if depth { &[] } else { &color },
+        depth_stencil_attachment: depth.then_some(wgpu::RenderPassDepthStencilAttachment {
+            view: &view,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(0.),
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        ..Default::default()
+    });
+}
+
 pub(in crate::rdg) struct Ownership {
     markers: Markers,
     before: BTreeSet<usize>,
     after: BTreeSet<usize>,
+    initialize: BTreeMap<usize, Vec<(Resource, Vec<Range<u64>>)>>,
     #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
     releases: BTreeMap<usize, Vec<Resource>>,
     // Drop native objects before releasing the device's backend library.
@@ -25,6 +68,21 @@ impl Ownership {
         }
         let mut before = BTreeSet::new();
         let mut after = BTreeSet::new();
+        let mut initialize = BTreeMap::<_, Vec<_>>::new();
+        for slot in report.slots.iter().filter(|s| !s.initialize.is_empty()) {
+            let id = plan
+                .resources
+                .iter()
+                .flatten()
+                .filter(|life| life.slot == Some(slot.slot))
+                .min_by_key(|life| life.first)
+                .map(|life| life.id)
+                .ok_or("missing new image owner")?;
+            initialize
+                .entry(slot.first)
+                .or_default()
+                .push((id, slot.initialize.clone()));
+        }
         #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
         let mut releases = BTreeMap::<usize, Vec<Resource>>::new();
         for s in &report.switches {
@@ -49,6 +107,7 @@ impl Ownership {
         Ok(Some(Arc::new(Self {
             device: device.clone(),
             markers,
+            initialize,
             before,
             after,
             #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
@@ -60,6 +119,7 @@ impl Ownership {
             .iter()
             .copied()
             .chain(self.after.iter().map(|&i| i + 1))
+            .chain(self.initialize.keys().copied())
     }
 }
 
@@ -161,7 +221,7 @@ impl<'a> Encoder<'a> {
         }
         Ok(())
     }
-    pub fn before(&mut self, pos: usize) {
+    pub fn before(&mut self, arena: &Arena, pos: usize) -> Result<(), String> {
         if self
             .commands
             .timeline
@@ -170,6 +230,20 @@ impl<'a> Encoder<'a> {
         {
             self.cut(pos);
         }
+        if let Some(inits) = self
+            .commands
+            .timeline
+            .as_ref()
+            .and_then(|t| t.initialize.get(&pos))
+        {
+            for (id, ranges) in inits {
+                let texture = arena.texture(*id)?;
+                for unit in ranges.iter().cloned().flatten() {
+                    prime(&mut self.current, texture, unit);
+                }
+            }
+        }
+        Ok(())
     }
     pub fn after(&mut self, _arena: &Arena, pos: usize) -> Result<(), String> {
         let Some(t) = &self.commands.timeline else {
@@ -218,7 +292,7 @@ impl<'a> Encoder<'a> {
             return arena.record(&passes[range], &mut self.current, record);
         }
         for pos in range {
-            self.before(pos);
+            self.before(arena, pos)?;
             arena.record(&passes[pos..=pos], &mut self.current, &mut record)?;
             self.after(arena, pos)?;
         }

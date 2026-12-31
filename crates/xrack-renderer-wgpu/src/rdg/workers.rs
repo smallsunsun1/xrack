@@ -34,6 +34,7 @@ pub(super) fn pool() -> Option<&'static ThreadPool> {
 /// allocation. The normal non-capture path allocates no slots.
 pub(crate) struct Timeline {
     start: std::time::Instant,
+    binding: Option<(String, Vec<Vec<usize>>)>,
     spans: Vec<OnceLock<(std::thread::ThreadId, u64, u64)>>,
 }
 pub(crate) struct Span<'a> {
@@ -51,8 +52,20 @@ impl Timeline {
     pub(crate) fn new(start: std::time::Instant, count: usize) -> Option<Self> {
         super::capturing().then(|| Self {
             start,
+            binding: None,
             spans: (0..count).map(|_| OnceLock::new()).collect(),
         })
+    }
+    pub(crate) fn bind(
+        mut self,
+        plan: &super::Plan,
+        indices: impl Fn(usize) -> Vec<usize>,
+    ) -> Self {
+        self.binding = Some((
+            plan.trace_key(),
+            (0..self.spans.len()).map(indices).collect(),
+        ));
+        self
     }
     fn elapsed(&self) -> u64 {
         self.start.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64
@@ -72,6 +85,7 @@ impl Timeline {
         labels: &[&str],
     ) {
         let elapsed = self.elapsed();
+        let offset = super::inspect::frame::offset(self.start);
         super::event(|| {
             let mut threads = Vec::new();
             let mut ranges = Vec::new();
@@ -85,9 +99,13 @@ impl Timeline {
                     threads.len() - 1
                 });
                 ranges.push(range(i));
-                spans.push(serde_json::json!({"worker":worker,"start_ns":start,"end_ns":end,"name":labels.get(i)}));
+                let mut span = serde_json::json!({"worker":worker,"thread_id":format!("{id:?}"),"start_ns":start,"end_ns":end,"name":labels.get(i)});
+                if let Some((_, tasks)) = &self.binding {
+                    span["tasks"] = serde_json::json!(tasks[i]);
+                }
+                spans.push(span);
             }
-            serde_json::json!({"type":kind,"mode":mode,"threads":threads.len(),
+            serde_json::json!({"type":kind,"mode":mode,"offset_ns":offset,"plan_key":self.binding.as_ref().map(|v|&v.0),"threads":threads.len(),
                 "elapsed_ns":elapsed,"ranges":ranges,"spans":spans})
         });
     }

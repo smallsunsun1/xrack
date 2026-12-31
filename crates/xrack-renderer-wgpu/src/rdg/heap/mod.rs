@@ -11,7 +11,7 @@ mod images;
 pub use buffers::PlacedBuffer;
 pub(super) use buffers::allocate as allocate_buffers;
 mod stream;
-pub(super) use stream::{Commands, Encoder, Ownership};
+pub(super) use stream::{Commands, Encoder, Ownership, prime};
 mod layout;
 mod pool;
 pub(super) use pool::Pool;
@@ -44,6 +44,8 @@ pub struct PlacedSlot {
     pub samples: u32,
     pub mips: u32,
     pub layers: u32,
+    /// Additional clears required before the first declared access.
+    pub initialize: Vec<Range<u64>>,
     pub bytes: u64,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -258,8 +260,8 @@ impl HeapArena {
     ///
     /// # Safety
     /// Use the device queue. Only access resources declared for the current
-    /// task, exactly as declared. On activation, fully clear every mip and
-    /// layer of the placed attachment before recording any other access.
+    /// task, exactly as declared. On activation, honor every declared
+    /// attachment clear. The encoder initializes other planes before use.
     /// Do not retain any handle, view, binding, encoder or closure that can
     /// access a transient after this callback. Do not submit or write from it.
     pub unsafe fn submit(
@@ -280,7 +282,7 @@ impl HeapArena {
         let mut stream = Encoder::new(&self.device, timeline.as_ref());
         stream.record(&self.arena, 0..plan.passes.len(), &mut record)?;
         let last = stream.finish().submit(queue)?;
-        self.report.emit(&self.device);
+        self.report.emit(&self.device, plan);
         observe("native heap", plan);
         if let Some(boundary) = boundary {
             boundary.finish(&self.arena, plan);
@@ -290,15 +292,15 @@ impl HeapArena {
 }
 
 impl HeapReport {
-    pub(super) fn emit(&self, device: &wgpu::Device) {
+    pub(super) fn emit(&self, device: &wgpu::Device, plan: &Plan) {
         event(|| {
             serde_json::json!({
-                "type":"heap","backend":format!("{:?}",device.adapter_info().backend),
+                "type":"heap","plan_key":plan.trace_key(),"backend":format!("{:?}",device.adapter_info().backend),
                 "before":self.unaliased_bytes,"after":self.heap_bytes,"total":self.total_bytes,"recycled_bytes":self.recycled_bytes,
                 "buffer_before":self.buffer_payload_bytes,"buffer_after":self.buffer_heap_bytes,
                 "buffers":self.buffers.iter().map(|b|serde_json::json!({"slot":b.slot,"backing":b.backing,"offset":b.offset,"bytes":b.bytes,"alignment":b.alignment,"first":b.first,"last":b.last})).collect::<Vec<_>>(),
                 "slots":self.slots.iter().map(|s|serde_json::json!({
-                    "slot":s.slot,"heap":s.heap,"samples":s.samples,"mips":s.mips,"layers":s.layers,"offset":s.offset,"alignment":s.alignment,"first":s.first,"last":s.last,"format":format!("{:?}",s.format),"bytes":s.bytes
+                    "slot":s.slot,"heap":s.heap,"samples":s.samples,"mips":s.mips,"layers":s.layers,"initialize":s.initialize.iter().map(|r|[r.start,r.end]).collect::<Vec<_>>(),"offset":s.offset,"alignment":s.alignment,"first":s.first,"last":s.last,"format":format!("{:?}",s.format),"bytes":s.bytes
                 })).collect::<Vec<_>>(),
                 "switches":self.switches.iter().map(|v|serde_json::json!({"from":v.previous,"to":v.next,"last_use":v.last_use,"release":v.release,"acquire":v.acquire,"split":v.split()})).collect::<Vec<_>>()
             })

@@ -2,7 +2,6 @@
 //! reference a resident pair of endpoints instead of carrying a new float.
 //! All other changes, including poses of child meshes, keep their exact bits.
 use super::*;
-use xrack_painter::renderer::programs::DevicePrograms as _;
 use xrack_runtime::TranslationSample;
 
 const AXES_PER_WORD: usize = 30;
@@ -282,18 +281,16 @@ impl VertexTransfers {
         }
         let cache = &mut self.interpolation;
         let pipe = cache.pipeline.get_or_insert_with(|| {
-            let module = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("Scene motion segments"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("../instance_compact.wgsl").into()),
-            });
-            device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("Interpolate scene motion"),
-                layout: None,
-                module: &module,
-                entry_point: Some("interpolate_rows"),
-                compilation_options: Default::default(),
-                cache: None,
-            })
+            let module = crate::rdg::ComputeModule::new(
+                device,
+                wgpu::ShaderModuleDescriptor {
+                    label: Some("Scene motion segments"),
+                    source: wgpu::ShaderSource::Wgsl(
+                        include_str!("../instance_compact.wgsl").into(),
+                    ),
+                },
+            );
+            module.pipeline(device, "interpolate_rows")
         });
         // Keep both storage buffers and their binding across fixed ticks.
         // A new interval only transfers its changed record range.

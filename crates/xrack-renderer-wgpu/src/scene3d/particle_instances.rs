@@ -88,7 +88,10 @@ impl ModelInstanceGenerator {
             source.push_str(include_str!("particle_instances.wgsl"));
             device.cached_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("XRack model particle compute"),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
+                source: crate::rdg::shader_values::source(
+                    device,
+                    wgpu::ShaderSource::Wgsl(source.into()),
+                ),
             })
         });
         let geometry = if input.surface.is_some() {

@@ -324,16 +324,21 @@ pub(super) fn composite_pipeline(
     });
     let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("XRack 3D transparency composite"),
-        source: wgpu::ShaderSource::Wgsl(if linked {
-            concat!(
-                include_str!("transparency.wgsl"),
-                "\n",
-                include_str!("linked_resolve.wgsl")
+        source: if linked {
+            crate::rdg::shader_values::source(
+                device,
+                wgpu::ShaderSource::Wgsl(
+                    concat!(
+                        include_str!("transparency.wgsl"),
+                        "\n",
+                        include_str!("linked_resolve.wgsl")
+                    )
+                    .into(),
+                ),
             )
-            .into()
         } else {
-            include_str!("transparency.wgsl").into()
-        }),
+            wgpu::ShaderSource::Wgsl(include_str!("transparency.wgsl").into())
+        },
     });
     device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some("XRack 3D transparency composite"),

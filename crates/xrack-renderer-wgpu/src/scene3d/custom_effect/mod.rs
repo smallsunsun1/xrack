@@ -1367,25 +1367,33 @@ fn neighborhood_pipeline(
 ) -> Result<wgpu::ComputePipeline, String> {
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let truncate = truncate_effect_stores(device, &source);
-    let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
+    let options = wgpu::PipelineCompilationOptions {
+        constants: if truncate {
+            &[(TRUNCATE_STORE, 1.)]
+        } else {
+            &[]
+        },
+        ..Default::default()
+    };
+    let desc = wgpu::ShaderModuleDescriptor {
         label: Some("XRS neighborhood"),
         source,
-    });
-    let pipeline = device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("XRS neighborhood"),
-        layout: None,
-        module: &shader,
-        entry_point: Some("xrs_neighborhood"),
-        compilation_options: wgpu::PipelineCompilationOptions {
-            constants: if truncate {
-                &[(TRUNCATE_STORE, 1.)]
-            } else {
-                &[]
-            },
-            ..Default::default()
-        },
-        cache: None,
-    });
+    };
+    // Only the in-process XRS builder supplies IR here. A package supplied
+    // by the application retains the ordinary wgpu shader-module path.
+    let pipeline = if matches!(desc.source, wgpu::ShaderSource::Naga(_)) {
+        crate::rdg::ComputeModule::new(device, desc).specialize(device, "xrs_neighborhood", options)
+    } else {
+        let shader = device.cached_shader_module(desc);
+        device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("XRS neighborhood"),
+            layout: None,
+            module: &shader,
+            entry_point: Some("xrs_neighborhood"),
+            compilation_options: options,
+            cache: None,
+        })
+    };
     if let Some(error) = pollster::block_on(scope.pop()) {
         return Err(error.to_string());
     }
@@ -1740,7 +1748,7 @@ impl Program {
         ];
         let wgsl = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label,
-            source: shader_source,
+            source: crate::rdg::shader_values::source(device, shader_source),
         });
         let vertex_constants = [("XR_EFFECT_REVERSE_DEPTH", f64::from(reverse_depth))];
         let pipeline = device.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {

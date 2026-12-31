@@ -261,7 +261,7 @@ impl Interval {
                                 buffers.push(ordinary.finish());
                                 tail = heap::Encoder::new(d, timeline);
                             }
-                            tail.before(pos);
+                            tail.before(arena, pos)?;
                             if let Some(draw) = draw {
                                 stamps.record(p.index, &mut tail, |enc| draw.record(enc, true))?;
                             } else if let Some(copy) = copy {

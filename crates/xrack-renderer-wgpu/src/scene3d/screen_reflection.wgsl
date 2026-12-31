@@ -257,9 +257,9 @@ fn reflect_from(surface: vec4<f32>, origin: vec3<f32>) -> TraceOutput {
     var weight = 1.0;
     if spread > 0 {
         let z = view_depth(hit, scene_depth(hit));
-        let taps = array<vec2<i32>, 4>(vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1));
+        let offsets = vec4i(1, -1, 0, 0);
         for (var tap = 0; tap < 4; tap += 1) {
-            let at = clamp(hit + taps[tap] * spread, vec2<i32>(0), vec2<i32>(settings.extents.xy) - 1);
+            let at = clamp(hit + vec2i(offsets[tap], offsets.zwxy[tap]) * spread, vec2<i32>(0), vec2<i32>(settings.extents.xy) - 1);
             let raw = scene_depth(at);
             if !is_clear_clip_depth(raw) && abs(view_depth(at, raw) - z) <= settings.trace.y * 2.0 {
                 color += textureLoad(radiance, at, 0).rgb;

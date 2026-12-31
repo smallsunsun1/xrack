@@ -24,7 +24,7 @@ fn sample_source(uv: vec2<f32>) -> vec4<f32> {
 }
 
 @vertex fn xrack_vertex(@builtin(vertex_index) index: u32) -> XrShaderVertex {
-    let corner = array<vec2<f32>, 3>(vec2(0.0, 0.0), vec2(2.0, 0.0), vec2(0.0, 2.0))[index];
+    let corner = vec2<f32>(f32((index << 1u) & 2u), f32(index & 2u));
     return XrShaderVertex(vec4(corner * vec2(2.0, -2.0) + vec2(-1.0, 1.0), 0.0, 1.0), corner);
 }
 

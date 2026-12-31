@@ -1,6 +1,5 @@
 //! Build camera-independent ribbon paths before the first view consumes them.
 use std::num::NonZeroU64;
-use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use super::{
     linked_transparency::PARTICLE_TRAIL_BINDING,
@@ -118,18 +117,17 @@ impl TrailGenerator {
                         },
                     ),
             );
-            let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("XRack particle ribbon sampling"),
-                source: wgpu::ShaderSource::Wgsl(source.into()),
-            });
-            device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("XRack sample and trim ribbon paths"),
-                layout: None,
-                module: &shader,
-                entry_point: Some("compute_trail"),
-                compilation_options: Default::default(),
-                cache: None,
-            })
+            let shader = crate::rdg::ComputeModule::new(
+                device,
+                wgpu::ShaderModuleDescriptor {
+                    label: Some("XRack particle ribbon sampling"),
+                    source: crate::rdg::shader_values::source(
+                        device,
+                        wgpu::ShaderSource::Wgsl(source.into()),
+                    ),
+                },
+            );
+            shader.pipeline(device, "compute_trail")
         });
         let mut bindings = Vec::with_capacity(7);
         for (binding, buffer) in [

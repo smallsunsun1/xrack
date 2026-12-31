@@ -158,21 +158,30 @@ impl Recorder {
         let ns = wall.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
         self.costs.finish(&plan, ns);
         if let Some(trace) = trace {
-            trace.report(
-                "recording",
-                if self.primary {
-                    "physical groups"
-                } else if self.window {
-                    "graphics inside compute fork"
-                } else {
-                    "compute intervals"
-                },
-                |i| {
+            trace
+                .bind(arena.plan(), |i| {
                     let r = &ranges[i];
-                    [self.units[r.start].start, self.units[r.end - 1].end]
-                },
-                &[],
-            );
+                    let indices = self.units[r.start].start..self.units[r.end - 1].end;
+                    arena.plan().passes[indices]
+                        .iter()
+                        .map(|p| p.index)
+                        .collect()
+                })
+                .report(
+                    "recording",
+                    if self.primary {
+                        "physical groups"
+                    } else if self.window {
+                        "graphics inside compute fork"
+                    } else {
+                        "compute intervals"
+                    },
+                    |i| {
+                        let r = &ranges[i];
+                        [self.units[r.start].start, self.units[r.end - 1].end]
+                    },
+                    &[],
+                );
         }
         Ok((packets, ranges.len()))
     }

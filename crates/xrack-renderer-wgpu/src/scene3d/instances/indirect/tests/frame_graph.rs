@@ -234,6 +234,28 @@ fn rdg_offscreen_frame_lease_tracks_a_real_view_and_its_post_chain() -> Result<(
         });
         run?;
         assert!(insights.issues.is_empty(), "{:?}", insights.issues);
+        if crate::viewport_gpu_timing::deferred::available() && i == 1 {
+            let linked = insights
+                .graphs
+                .iter()
+                .find(|(s, _)| s == "planned submission")
+                .ok_or("no retained plan")?;
+            assert!(
+                linked
+                    .1
+                    .passes
+                    .iter()
+                    .any(|p| p.name.ends_with("/Forward") && !p.recorded)
+            );
+            assert!(
+                insights
+                    .events
+                    .iter()
+                    .any(|e| e["type"] == "display_handoff"
+                        && e["late_scene"] == true
+                        && e["revision"].as_u64().is_some_and(|r| r > 0))
+            );
+        }
         let (_, joined) = insights
             .graphs
             .iter()

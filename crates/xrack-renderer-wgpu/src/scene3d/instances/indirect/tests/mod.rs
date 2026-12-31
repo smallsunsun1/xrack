@@ -1943,6 +1943,19 @@ fn rdg_forward_world_depth_rebinds_when_the_viewport_resizes() -> Result<()> {
         let pyramid = task("/DepthPyramid")?;
         let cull = task("/MeshletCull")?;
         let draw = task("/Forward")?;
+        if crate::viewport_gpu_timing::deferred::available() {
+            for name in [
+                "/Classify",
+                "/Compact",
+                "/Occluders",
+                "/DepthPyramid",
+                "/MeshletCull",
+                "/ClearDemand",
+                "/Forward",
+            ] {
+                assert!(!task(name)?.recorded, "expected deferred {name}");
+            }
+        }
         assert!(pyramid.dependencies.contains(&task("/Occluders")?.index));
         assert!(cull.dependencies.contains(&pyramid.index));
         assert!(
@@ -1998,6 +2011,20 @@ fn rdg_forward_world_depth_rebinds_when_the_viewport_resizes() -> Result<()> {
                     .iter()
                     .any(|v| v["name"] == "Scene")
             );
+            if crate::viewport_gpu_timing::deferred::available() {
+                let tasks = json["events"]
+                    .as_array()
+                    .and_then(|es| es.iter().find(|e| e["mode"] == "window scene"))
+                    .ok_or("missing linked world spans")?;
+                assert!(tasks["offset_ns"].is_u64());
+                assert!(
+                    tasks["spans"]
+                        .as_array()
+                        .is_some_and(|spans| spans.iter().any(|s| s["name"]
+                            .as_str()
+                            .is_some_and(|n| n.ends_with("/DepthPyramid"))))
+                );
+            }
             report.save_test("window-worker")?;
         }
         let pixels = crate::PixelReadback::begin(&renderer.device, &renderer.queue, &target)
@@ -2733,8 +2760,8 @@ fn transparent_overlay(ctx: &crate::SceneExtensionRender<'_>) -> wgpu::RenderPip
             source: wgpu::ShaderSource::Wgsl(
                 r#"
             @vertex fn plane(@builtin(vertex_index) vertex:u32)->@builtin(position) vec4f{
-                let p=array<vec2f,3>(vec2f(-1.,-1.),vec2f(3.,-1.),vec2f(-1.,3.));
-                return vec4f(p[vertex],0.,1.);
+                let uv=vec2f(f32((vertex<<1u)&2u),f32(vertex&2u));
+                return vec4f(uv*2.-1.,0.,1.);
             }
             @fragment fn clear()->@location(0) vec4f { return vec4f(0.); }
         "#

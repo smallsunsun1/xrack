@@ -84,7 +84,7 @@ fn tile_layout(v: &View, depth: &super::super::world::ViewDepth) -> Option<[u32;
     (end <= depth.intervals.size() / 8).then_some([u32::try_from(offset).ok()?, stride])
 }
 pub(super) struct Demand {
-    shader: wgpu::ShaderModule,
+    shader: crate::rdg::ComputeModule,
     hiz: Option<wgpu::ComputePipeline>,
     pipeline: wgpu::ComputePipeline,
     counts: wgpu::Buffer,
@@ -95,18 +95,14 @@ pub(super) struct Demand {
 }
 impl Demand {
     pub fn new(d: &wgpu::Device) -> Self {
-        let module = d.cached_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Directional shadow page requests"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("receivers.wgsl").into()),
-        });
-        let pipeline = d.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("Visible receiver histogram"),
-            layout: None,
-            module: &module,
-            entry_point: Some("vote"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let module = crate::rdg::ComputeModule::new(
+            d,
+            wgpu::ShaderModuleDescriptor {
+                label: Some("Directional shadow page requests"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("receivers.wgsl").into()),
+            },
+        );
+        let pipeline = module.pipeline(d, "vote");
         let make = |label, size, usage| {
             d.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -144,16 +140,8 @@ impl Demand {
         layout: Option<[u32; 2]>,
     ) {
         let pipeline = if layout.is_some() {
-            self.hiz.get_or_insert_with(|| {
-                d.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some("Hi-Z shadow receiver histogram"),
-                    layout: None,
-                    module: &self.shader,
-                    entry_point: Some("vote_hiz"),
-                    compilation_options: Default::default(),
-                    cache: None,
-                })
-            })
+            self.hiz
+                .get_or_insert_with(|| self.shader.pipeline(d, "vote_hiz"))
         } else {
             &self.pipeline
         };
@@ -354,8 +342,8 @@ fn shared_hiz_preserves_receiver_histograms() -> Result<(), Box<dyn std::error::
         source: wgpu::ShaderSource::Wgsl(
             r#"
         @vertex fn plane(@builtin(vertex_index) i:u32)->@builtin(position) vec4f{
-            let p=array<vec2f,3>(vec2f(-1.,-1.),vec2f(3.,-1.),vec2f(-1.,3.));
-            return vec4f(p[i],0.4,1.);
+            let uv=vec2f(f32((i<<1u)&2u),f32(i&2u));
+            return vec4f(uv*2.-1.,0.4,1.);
         }"#
             .into(),
         ),

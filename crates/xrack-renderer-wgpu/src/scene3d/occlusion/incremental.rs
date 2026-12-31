@@ -234,8 +234,8 @@ fn gpu_delta_matches_full_ao_across_motion_and_resets() -> Result<(), Box<dyn st
         source: wgpu::ShaderSource::Wgsl(
             r#"
             @vertex fn plane(@builtin(vertex_index) vertex:u32)->@builtin(position) vec4f{
-              let p=array<vec2f,3>(vec2f(-1.,-1.),vec2f(3.,-1.),vec2f(-1.,3.));
-              return vec4f(p[vertex],0.41,1.);
+              let uv=vec2f(f32((vertex<<1u)&2u),f32(vertex&2u));
+              return vec4f(uv*2.-1.,0.41,1.);
             }
         "#
             .into(),

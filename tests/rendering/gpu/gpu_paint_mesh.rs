@@ -1,4 +1,4 @@
-use super::{Interaction, Renderer, assert_same_pixels, interpret_example};
+use super::{Interaction, assert_same_pixels, interpret_example, test_renderer};
 use xrack_runtime::Component as _;
 use xrack_runtime::{
     Color, CustomItem, CustomItemData, CustomItemRect, ImageAsset, LoadedImage, PaintGeometry,
@@ -86,11 +86,7 @@ fn indexed_mesh_is_shared_across_instances_and_material_changes() {
         texture: texture.clone(),
     })
     .unwrap();
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut aot = layout_ui::NativeControlDemo::new();
     let live = interpret_example("examples/layout/layout.xr")
         .create("NativeControlDemo")
@@ -169,11 +165,7 @@ fn indexed_mesh_keeps_screen_and_layer_placement_and_opacity() {
         texture: texture.clone(),
     })
     .unwrap();
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     // A worker must publish geometry statistics even when the frame contains
     // only custom meshes and no ordinary retained subtree draws.
     #[cfg(not(target_family = "wasm"))]
@@ -294,11 +286,7 @@ fn patch_indexed_mesh_and_update_wgsl_without_mutating_other_frames() {
     let _guard =
         register_custom_item_factory(NAME, || Panel(std::cell::RefCell::new(quad(80., false))))
             .unwrap();
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut scene = Node::new(ItemKind::Window, None);
     scene.set_property("background", Color(0x000000ff).into());
     let handle = GeometryHandle::default();

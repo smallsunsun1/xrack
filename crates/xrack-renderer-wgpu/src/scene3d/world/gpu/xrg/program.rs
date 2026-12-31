@@ -48,7 +48,7 @@ pub(super) struct Engine {
     solids_class: usize,
     model: Model,
     decision: Decision,
-    module: wgpu::ShaderModule,
+    module: crate::rdg::ComputeModule,
     program: &'static xrg_plans::graph::shader::Program,
     device: Device,
     common: BTreeMap<u32, Buffer>,
@@ -94,10 +94,13 @@ impl Engine {
             })
             .as_ref()
             .map_err(Clone::clone)?;
-        let module = d.cached_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("XRS probe kernels"),
-            source: wgpu::ShaderSource::Naga(std::borrow::Cow::Borrowed(&program.module)),
-        });
+        let module = crate::rdg::ComputeModule::new(
+            d,
+            wgpu::ShaderModuleDescriptor {
+                label: Some("XRS probe kernels"),
+                source: wgpu::ShaderSource::Naga(std::borrow::Cow::Borrowed(&program.module)),
+            },
+        );
         let common = [
             (0, b.uniforms),
             (1, b.lights),

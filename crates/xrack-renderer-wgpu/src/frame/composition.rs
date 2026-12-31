@@ -1,23 +1,26 @@
 //! Device-only composition. A window transfers one ordered list for the
 //! entire pass. A synchronous capture writes directly into its own encoder.
 use super::layer_compositor::{ImageDraw, begin_composition};
+use super::viewport_gpu_timing::deferred::{Packet, Scope};
 use std::ops::Range;
 use xrack_runtime::Color;
 
-/// The final display packet and its verified Bloom draws can travel with
-/// the unfinished encoder. Drain them before another producer can recycle
-/// any HDR, Bloom or effect attachment.
+/// A viewport ends in a continuation encoder. Seal its display before
+/// another viewport can reuse HDR, Bloom or effect attachments.
 #[derive(Default)]
 pub(crate) struct SceneEncoder {
     encoder: Option<wgpu::CommandEncoder>,
     display: Option<crate::scene3d::DisplayDraw>,
+    separate: Option<wgpu::Device>,
+    packets: Vec<Packet>,
     #[cfg(not(target_family = "wasm"))]
     recorded: Vec<RecordedDisplay>,
 }
 /// Keep physical identities only until the window plan has been linked.
-/// The command itself already belongs to the fixed scene encoder.
+/// An earlier view can be sealed here and recorded later by the worker.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) struct RecordedDisplay {
+    pub packet: Option<usize>,
     pub direct: bool,
     pub output: wgpu::Texture,
     pub inputs: Vec<wgpu::Texture>,
@@ -28,6 +31,7 @@ pub(crate) struct RecordedDisplay {
 impl From<&crate::scene3d::DisplayDraw> for RecordedDisplay {
     fn from(draw: &crate::scene3d::DisplayDraw) -> Self {
         Self {
+            packet: None,
             direct: draw.direct(),
             output: draw.output().clone(),
             inputs: draw.inputs().to_vec(),
@@ -40,21 +44,65 @@ impl SceneEncoder {
         self.encoder.is_none()
     }
 
-    pub(crate) fn window_display(&mut self, draw: crate::scene3d::DisplayDraw) {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn packet_count(&self) -> usize {
+        self.packets.len()
+    }
+    pub(crate) fn has_packets(&self) -> bool {
+        !self.packets.is_empty() || self.separate.is_some()
+    }
+    pub(crate) fn window_display(
+        &mut self,
+        device: &wgpu::Device,
+        scope: Option<Scope>,
+        mut draw: Option<crate::scene3d::DisplayDraw>,
+    ) {
         debug_assert!(self.encoder.is_some() && self.display.is_none());
+        let separate = scope.is_some();
+        #[cfg(not(target_family = "wasm"))]
+        let mut sealed = None;
+        if let Some(scope) = scope {
+            let packets = scope.take();
+            #[cfg(not(target_family = "wasm"))]
+            if let Some(draw) = &mut draw {
+                sealed = packets
+                    .iter()
+                    .position(|p| p.phase.name == "display transform")
+                    .map(|i| i + self.packets.len());
+                draw.bind_packets(self.packets.len(), &packets);
+            }
+            self.packets.extend(packets);
+        }
+        let Some(draw) = draw.take() else { return };
         if draw.pending() {
+            self.separate = separate.then(|| device.clone());
             self.display = Some(draw);
             return;
         }
         #[cfg(not(target_family = "wasm"))]
-        self.recorded.push(RecordedDisplay::from(&draw));
+        self.recorded.push(RecordedDisplay {
+            packet: sealed,
+            ..RecordedDisplay::from(&draw)
+        });
     }
 
     pub(crate) fn commands(&mut self) -> &mut Option<wgpu::CommandEncoder> {
         if let (Some(encoder), Some(draw)) = (&mut self.encoder, self.display.take()) {
-            #[cfg(not(target_family = "wasm"))]
-            self.recorded.push(RecordedDisplay::from(&draw));
-            draw.encode(encoder);
+            if let Some(device) = self.separate.take() {
+                #[cfg(not(target_family = "wasm"))]
+                self.recorded.push(RecordedDisplay {
+                    packet: Some(self.packets.len()),
+                    producer: draw.prefix().cloned(),
+                    ..RecordedDisplay::from(&draw)
+                });
+                let before =
+                    std::mem::replace(encoder, device.create_command_encoder(&Default::default()));
+                self.packets.push(Packet::display(before, draw));
+            } else {
+                #[cfg(not(target_family = "wasm"))]
+                self.recorded.push(RecordedDisplay::from(&draw));
+                draw.encode(encoder);
+            }
         }
         &mut self.encoder
     }
@@ -72,11 +120,11 @@ impl SceneEncoder {
         std::mem::take(&mut self.recorded)
     }
 
-    pub(crate) fn take(&mut self) -> Option<wgpu::CommandEncoder> {
+    pub(crate) fn take(&mut self) -> Option<(Vec<Packet>, wgpu::CommandEncoder)> {
         let result = self.commands().take();
         #[cfg(not(target_family = "wasm"))]
         self.recorded.clear();
-        result
+        result.map(|enc| (std::mem::take(&mut self.packets), enc))
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -86,11 +134,14 @@ impl SceneEncoder {
         Option<wgpu::CommandEncoder>,
         Option<crate::scene3d::DisplayDraw>,
         Vec<RecordedDisplay>,
+        Vec<Packet>,
     ) {
+        self.separate = None;
         (
             self.encoder.take(),
             self.display.take(),
             std::mem::take(&mut self.recorded),
+            std::mem::take(&mut self.packets),
         )
     }
 }

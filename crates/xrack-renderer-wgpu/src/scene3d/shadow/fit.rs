@@ -154,10 +154,13 @@ impl Dispatch {
         atlas: &ShadowAtlas,
     ) {
         let device = ctx.device;
-        let module = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Directional caster bounds"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("fit.wgsl").into()),
-        });
+        let module = crate::rdg::ComputeModule::new(
+            device,
+            wgpu::ShaderModuleDescriptor {
+                label: Some("Directional caster bounds"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("fit.wgsl").into()),
+            },
+        );
         let input = buffer(device, "Live shadow tiles", &self.params, Use::STORAGE);
         let partial = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Light-space extrema"),
@@ -176,14 +179,7 @@ impl Dispatch {
             ("finish", "Fit directional shadow maps", self.lights, 1),
         ]
         .map(|(entry, label, x, y)| {
-            let pipeline = device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(label),
-                layout: None,
-                module: &module,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: None,
-            });
+            let pipeline = module.pipeline(device, entry);
             let layout = pipeline.get_bind_group_layout(0);
             (entry, label, pipeline, layout, [x, y, 1])
         });

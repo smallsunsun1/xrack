@@ -453,6 +453,8 @@ impl AmbientOcclusion {
                     path = choice;
                 }
                 if path == 0 {
+                    let _stage =
+                        crate::viewport_gpu_timing::deferred::group("Evaluate", &["Soften"]);
                     history.run(device, encoder, frame, mode, bytes);
                     if let Some(probe) = probe {
                         probe.finish(encoder);
@@ -490,6 +492,7 @@ impl AmbientOcclusion {
                 (&frame.raw, crate::rdg::Access::StorageWrite),
                 (&uniform, crate::rdg::Access::Uniform),
             ]);
+            let _stage = crate::viewport_gpu_timing::deferred::phase("Evaluate");
             evaluator.dispatch(
                 device,
                 encoder,
@@ -530,6 +533,7 @@ impl AmbientOcclusion {
                 (&frame.map, crate::rdg::Access::StorageWrite),
                 (&uniform, crate::rdg::Access::Uniform),
             ]);
+            let _stage = crate::viewport_gpu_timing::deferred::phase("Soften");
             softener.dispatch(
                 device,
                 encoder,

@@ -116,18 +116,14 @@ impl Resources {
                 usage: Use::COPY_SRC | Use::STORAGE,
                 mapped_at_creation: false,
             });
-            let test = device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("Pick world geometry"),
-                layout: None,
-                module: &module,
-                entry_point: Some(if selection.is_some() {
+            let test = module.pipeline(
+                device,
+                if selection.is_some() {
                     "pick_clusters"
                 } else {
                     "pick_actor"
-                }),
-                cache: None,
-                compilation_options: Default::default(),
-            });
+                },
+            );
             let reduce = Compute::new(
                 device,
                 &module,

@@ -3,12 +3,12 @@
 //! lifetime of the matching command list.
 use super::*;
 
-fn address(v: wgpu::AddressMode) -> Result<D3D12_TEXTURE_ADDRESS_MODE, String> {
+fn address(v: wgpu::AddressMode) -> D3D12_TEXTURE_ADDRESS_MODE {
     match v {
-        wgpu::AddressMode::ClampToEdge => Ok(D3D12_TEXTURE_ADDRESS_MODE_CLAMP),
-        wgpu::AddressMode::Repeat => Ok(D3D12_TEXTURE_ADDRESS_MODE_WRAP),
-        wgpu::AddressMode::MirrorRepeat => Ok(D3D12_TEXTURE_ADDRESS_MODE_MIRROR),
-        _ => Err("unsupported native sampler address mode".into()),
+        wgpu::AddressMode::ClampToEdge => D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+        wgpu::AddressMode::Repeat => D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+        wgpu::AddressMode::MirrorRepeat => D3D12_TEXTURE_ADDRESS_MODE_MIRROR,
+        wgpu::AddressMode::ClampToBorder => D3D12_TEXTURE_ADDRESS_MODE_BORDER,
     }
 }
 fn sampler(s: &wgpu::SamplerDescriptor<'_>) -> Result<D3D12_SAMPLER_DESC, String> {
@@ -16,13 +16,26 @@ fn sampler(s: &wgpu::SamplerDescriptor<'_>) -> Result<D3D12_SAMPLER_DESC, String
     let mag = i32::from(s.mag_filter == wgpu::FilterMode::Linear);
     let mip = i32::from(s.mipmap_filter == wgpu::MipmapFilterMode::Linear);
     Ok(D3D12_SAMPLER_DESC {
-        Filter: D3D12_FILTER((min << 4) | (mag << 2) | mip | (i32::from(s.compare.is_some()) << 7)),
-        AddressU: address(s.address_mode_u)?,
-        AddressV: address(s.address_mode_v)?,
-        AddressW: address(s.address_mode_w)?,
+        Filter: if s.anisotropy_clamp > 1 {
+            if s.compare.is_some() {
+                D3D12_FILTER_COMPARISON_ANISOTROPIC
+            } else {
+                D3D12_FILTER_ANISOTROPIC
+            }
+        } else {
+            D3D12_FILTER((min << 4) | (mag << 2) | mip | (i32::from(s.compare.is_some()) << 7))
+        },
+        BorderColor: match s.border_color {
+            Some(wgpu::SamplerBorderColor::OpaqueBlack) => [0., 0., 0., 1.],
+            Some(wgpu::SamplerBorderColor::OpaqueWhite) => [1.; 4],
+            _ => [0.; 4],
+        },
+        AddressU: address(s.address_mode_u),
+        AddressV: address(s.address_mode_v),
+        AddressW: address(s.address_mode_w),
         MinLOD: s.lod_min_clamp,
         MaxLOD: s.lod_max_clamp,
-        MaxAnisotropy: 1,
+        MaxAnisotropy: u32::from(s.anisotropy_clamp),
         ComparisonFunc: match s.compare.unwrap_or(wgpu::CompareFunction::Always) {
             wgpu::CompareFunction::Never => D3D12_COMPARISON_FUNC_NEVER,
             wgpu::CompareFunction::Less => D3D12_COMPARISON_FUNC_LESS,
@@ -135,6 +148,7 @@ pub(super) struct Table {
         D3D12_GPU_DESCRIPTOR_HANDLE,
         D3D12_CPU_DESCRIPTOR_HANDLE,
         ID3D12Resource,
+        bool,
     )>,
 }
 impl Table {
@@ -225,6 +239,7 @@ impl Table {
                                     },
                                     dst,
                                     raw.clone(),
+                                    false,
                                 ));
                             }
                         } else {
@@ -254,7 +269,7 @@ impl Table {
                             },
                         )
                     }
-                    View::Image(t, _, _, _, dim) => {
+                    View::Image(t, _, _, moves, dim) => {
                         let raw = t
                             .as_hal::<Dx12>()
                             .ok_or("missing DX12 image")?
@@ -295,31 +310,68 @@ impl Table {
                                 Some(&desc),
                                 dst,
                             );
+                            if moves.initialize {
+                                let float = matches!(
+                                    t.format().sample_type(None, None),
+                                    Some(wgpu::TextureSampleType::Float { .. })
+                                );
+                                clear.push((
+                                    D3D12_GPU_DESCRIPTOR_HANDLE {
+                                        ptr: gpu.ptr + (i * stride) as u64,
+                                    },
+                                    dst,
+                                    raw.clone(),
+                                    float,
+                                ));
+                            }
                         } else {
-                            let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
-                                Format: format,
-                                ViewDimension: if array {
-                                    D3D12_SRV_DIMENSION_TEXTURE2DARRAY
-                                } else {
-                                    D3D12_SRV_DIMENSION_TEXTURE2D
-                                },
-                                Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                                Anonymous: if array {
+                            use wgpu::TextureViewDimension as D;
+                            let (dimension, fields) = match dim {
+                                D::D2 => (
+                                    D3D12_SRV_DIMENSION_TEXTURE2D,
+                                    D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                                        Texture2D: D3D12_TEX2D_SRV {
+                                            MipLevels: levels,
+                                            ..Default::default()
+                                        },
+                                    },
+                                ),
+                                D::D2Array => (
+                                    D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
                                     D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
                                         Texture2DArray: D3D12_TEX2D_ARRAY_SRV {
                                             MipLevels: levels,
                                             ArraySize: layers,
                                             ..Default::default()
                                         },
-                                    }
-                                } else {
+                                    },
+                                ),
+                                D::Cube => (
+                                    D3D12_SRV_DIMENSION_TEXTURECUBE,
                                     D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
-                                        Texture2D: D3D12_TEX2D_SRV {
+                                        TextureCube: D3D12_TEXCUBE_SRV {
                                             MipLevels: levels,
                                             ..Default::default()
                                         },
-                                    }
-                                },
+                                    },
+                                ),
+                                D::CubeArray => (
+                                    D3D12_SRV_DIMENSION_TEXTURECUBEARRAY,
+                                    D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                                        TextureCubeArray: D3D12_TEXCUBE_ARRAY_SRV {
+                                            MipLevels: levels,
+                                            NumCubes: layers / 6,
+                                            ..Default::default()
+                                        },
+                                    },
+                                ),
+                                _ => return Err("unsupported native texture view".into()),
+                            };
+                            let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
+                                Format: format,
+                                ViewDimension: dimension,
+                                Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                Anonymous: fields,
                             };
                             d.CreateShaderResourceView(&raw, Some(&desc), dst);
                         }
@@ -420,8 +472,18 @@ impl Table {
                 }
             }
             if !self.clear.is_empty() {
-                for (visible, host, resource) in &self.clear {
-                    list.ClearUnorderedAccessViewUint(*visible, *host, resource, &[0; 4], &[]);
+                for (visible, host, resource, float) in &self.clear {
+                    if *float {
+                        list.ClearUnorderedAccessViewFloat(
+                            *visible,
+                            *host,
+                            resource,
+                            &[0.; 4],
+                            &[],
+                        );
+                    } else {
+                        list.ClearUnorderedAccessViewUint(*visible, *host, resource, &[0; 4], &[]);
+                    }
                 }
                 list.ResourceBarrier(&[D3D12_RESOURCE_BARRIER {
                     Type: D3D12_RESOURCE_BARRIER_TYPE_UAV,

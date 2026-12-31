@@ -2848,32 +2848,13 @@ fn stencil_stroke(
         }
     }
 
-    // clear stencil buffer
+    // Clear the stroke counters and preserve an active clip.
 
     pipeline_and_bindgroup_mapper.update_renderpass(
         render_pass_builder,
         None,
         wgpu::PrimitiveTopology::TriangleStrip,
-        StencilTest::Enabled {
-            stencil_state: wgpu::StencilState {
-                front: wgpu::StencilFaceState {
-                    compare: wgpu::CompareFunction::Always,
-                    fail_op: wgpu::StencilOperation::Zero,
-                    depth_fail_op: wgpu::StencilOperation::Zero,
-                    pass_op: wgpu::StencilOperation::Zero,
-                },
-                back: wgpu::StencilFaceState {
-                    compare: wgpu::CompareFunction::Always,
-                    fail_op: wgpu::StencilOperation::Zero,
-                    depth_fail_op: wgpu::StencilOperation::Zero,
-                    pass_op: wgpu::StencilOperation::Zero,
-                },
-                read_mask: !0,
-                // Clear the stroke counters; the clip bit is write-protected.
-                write_mask: if command.clip_active { 0x7f } else { !0 },
-            },
-            stencil_reference: 0,
-        },
+        clear_stencil(command.clip_active),
         Some(wgpu::Face::Back),
         &params1,
         images,
@@ -2914,32 +2895,27 @@ fn stroke(
     }
 }
 
+// Vulkan needs a dynamic reference even when the first stencil draw
+// unconditionally updates the winding count. Equal with a zero read mask
+// always passes and tells wgpu that the pipeline needs the reference.
 fn concave_winding(clip: bool) -> StencilTest {
     StencilTest::Enabled {
         stencil_state: wgpu::StencilState {
             front: wgpu::StencilFaceState {
                 // With a clip armed, winding accumulates only inside
                 // the clip and bit 7 stays write-protected.
-                compare: if clip {
-                    wgpu::CompareFunction::Equal
-                } else {
-                    wgpu::CompareFunction::Always
-                },
+                compare: wgpu::CompareFunction::Equal,
                 fail_op: wgpu::StencilOperation::Keep,
                 depth_fail_op: wgpu::StencilOperation::Keep,
                 pass_op: wgpu::StencilOperation::IncrementWrap,
             },
             back: wgpu::StencilFaceState {
-                compare: if clip {
-                    wgpu::CompareFunction::Equal
-                } else {
-                    wgpu::CompareFunction::Always
-                },
+                compare: wgpu::CompareFunction::Equal,
                 fail_op: wgpu::StencilOperation::Keep,
                 depth_fail_op: wgpu::StencilOperation::Keep,
                 pass_op: wgpu::StencilOperation::DecrementWrap,
             },
-            read_mask: if clip { 0x80 } else { !0 },
+            read_mask: if clip { 0x80 } else { 0 },
             write_mask: if clip { 0x7f } else { !0 },
         },
         stencil_reference: if clip { 0x80 } else { 0 },
@@ -3186,25 +3162,7 @@ fn clip_fill(
         render_pass_builder,
         None,
         wgpu::PrimitiveTopology::TriangleStrip,
-        StencilTest::Enabled {
-            stencil_state: wgpu::StencilState {
-                front: wgpu::StencilFaceState {
-                    compare: wgpu::CompareFunction::Always,
-                    fail_op: wgpu::StencilOperation::Zero,
-                    depth_fail_op: wgpu::StencilOperation::Zero,
-                    pass_op: wgpu::StencilOperation::Zero,
-                },
-                back: wgpu::StencilFaceState {
-                    compare: wgpu::CompareFunction::Always,
-                    fail_op: wgpu::StencilOperation::Zero,
-                    depth_fail_op: wgpu::StencilOperation::Zero,
-                    pass_op: wgpu::StencilOperation::Zero,
-                },
-                read_mask: 0xff,
-                write_mask: 0x7f,
-            },
-            stencil_reference: 0,
-        },
+        clear_stencil(true),
         None,
         &stencil_params,
         images,
@@ -3392,25 +3350,7 @@ fn clear_rect(
         // clear: the next one to attach it clears it as it loads.
         render_pass_builder.ensure_pass();
         let stencil_test = if render_pass_builder.stencil_buffer.is_some() {
-            StencilTest::Enabled {
-                stencil_state: wgpu::StencilState {
-                    front: wgpu::StencilFaceState {
-                        compare: wgpu::CompareFunction::Always,
-                        fail_op: wgpu::StencilOperation::Zero,
-                        depth_fail_op: wgpu::StencilOperation::Zero,
-                        pass_op: wgpu::StencilOperation::Zero,
-                    },
-                    back: wgpu::StencilFaceState {
-                        compare: wgpu::CompareFunction::Always,
-                        fail_op: wgpu::StencilOperation::Zero,
-                        depth_fail_op: wgpu::StencilOperation::Zero,
-                        pass_op: wgpu::StencilOperation::Zero,
-                    },
-                    read_mask: 0xff,
-                    write_mask: if keep_clip { 0x7f } else { 0xff },
-                },
-                stencil_reference: 0,
-            }
+            clear_stencil(keep_clip)
         } else {
             StencilTest::Disabled
         };
@@ -3448,6 +3388,53 @@ enum StencilTest {
         stencil_state: wgpu::StencilState,
         stencil_reference: u32,
     },
+}
+
+/// A zero read mask makes both sides of the comparison zero, including
+/// inside a clip. Only the write mask controls which bits get cleared.
+fn clear_stencil(keep_clip: bool) -> StencilTest {
+    let face = wgpu::StencilFaceState {
+        compare: wgpu::CompareFunction::Equal,
+        fail_op: wgpu::StencilOperation::Zero,
+        depth_fail_op: wgpu::StencilOperation::Zero,
+        pass_op: wgpu::StencilOperation::Zero,
+    };
+    StencilTest::Enabled {
+        stencil_state: wgpu::StencilState {
+            front: face,
+            back: face,
+            read_mask: 0,
+            write_mask: if keep_clip { 0x7f } else { 0xff },
+        },
+        stencil_reference: 0,
+    }
+}
+
+#[test]
+fn first_stencil_draw_sets_a_reference_and_preserves_clip_bits() {
+    for clip in [false, true] {
+        for (test, clear) in [(concave_winding(clip), false), (clear_stencil(clip), true)] {
+            let StencilTest::Enabled {
+                stencil_state: state,
+                stencil_reference: reference,
+            } = test
+            else {
+                panic!("winding and clearing require a stencil attachment");
+            };
+            assert!(state.is_enabled() && state.needs_ref_value());
+            assert_eq!(state.write_mask & 0xff, if clip { 0x7f } else { 0xff });
+            for face in [state.front, state.back] {
+                assert_eq!(face.compare, wgpu::CompareFunction::Equal);
+                if clear {
+                    assert_eq!(face.pass_op, wgpu::StencilOperation::Zero);
+                }
+            }
+            for value in 0..=0xff {
+                let passes = (value & state.read_mask) == (reference & state.read_mask);
+                assert_eq!(passes, clear || !clip || value & 0x80 != 0);
+            }
+        }
+    }
 }
 
 /// Stencil test for plain color draws under an armed clip plane: pass only

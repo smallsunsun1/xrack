@@ -105,3 +105,4 @@ path = "src/bin/gpu_trace.rs"
 [target.'cfg(all(target_arch = "x86_64", any(target_os = "linux", target_os = "windows")))'.dependencies]
 ash = { version = "0.38", default-features = false, features = ["std"] }
 libloading.workspace = true
+spirv = "0.4"

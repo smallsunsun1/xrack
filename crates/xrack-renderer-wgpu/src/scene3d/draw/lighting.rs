@@ -320,6 +320,7 @@ impl<'a> Passes<'_, 'a> {
         let shadow_marker = has_shadows
             .then(|| crate::feature_profile::begin("shadows"))
             .flatten();
+        let shadow_phase = crate::viewport_gpu_timing::deferred::phase("Shadow");
         let shadow = scene.shadows.prepare(
             ctx,
             queue,
@@ -338,6 +339,7 @@ impl<'a> Passes<'_, 'a> {
             },
             extensions.as_ref(),
         );
+        drop(shadow_phase);
         if let Some(m) = shadow_marker {
             m.finish("shadow atlas", None, 0);
         }

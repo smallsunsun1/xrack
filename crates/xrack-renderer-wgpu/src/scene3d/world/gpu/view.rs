@@ -146,14 +146,7 @@ impl ViewGeometryCache {
                             include_str!("../voxel_view.wgsl")
                         ),
                     );
-                    d.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                        label: Some("View geometry voxels"),
-                        layout: None,
-                        module: &module,
-                        entry_point: Some("voxelize_view"),
-                        compilation_options: Default::default(),
-                        cache: None,
-                    })
+                    module.pipeline(d, "voxelize_view")
                 });
                 let pos = buffer(d, "Local voxel vertices", &positions, Use::STORAGE);
                 let models = buffer(

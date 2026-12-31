@@ -28,6 +28,7 @@ mod inspect;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod measurements;
 mod probe;
+pub(crate) mod shader_values;
 #[cfg(xrg_live)]
 pub(crate) use common::Frozen;
 pub use common::{CommonGraph, CommonPlan, ValueId};
@@ -77,6 +78,8 @@ pub struct PipelineCoverage {
     pub late: u64,
 }
 mod batch;
+mod builtin;
+pub(crate) use builtin::ComputeModule;
 mod kernels;
 pub(crate) use batch::dispatches;
 pub use batch::{BatchPlan, BatchStats, ColorTarget, Command, DepthTarget, Dispatch, Draw};
@@ -132,6 +135,8 @@ pub(crate) mod tables;
 pub(crate) use submit::{Atlas, Attachments, PreparedSubmission, Submissions};
 #[cfg(not(target_family = "wasm"))]
 mod parallel;
+#[cfg(not(target_family = "wasm"))]
+mod scene;
 #[cfg(not(target_family = "wasm"))]
 mod setup;
 #[cfg(not(target_family = "wasm"))]

@@ -433,20 +433,30 @@ fn rdg_heap_depth_msaa_and_resolve_reuse_disjoint_attachment_lifetimes()
     let resolved = g.resource("display", attachment(512, Rgba8Unorm, 1), false);
     let shadow = g.resource("compact depth", attachment(1024, Depth16Unorm, 1), false);
     let out = g.resource("readback", Kind::Buffer { bytes: 7 * MIB + 4 }, true);
-    g.pass("depth", Pipe::Graphics, [z.all(Access::DepthWrite)], false);
-    g.pass(
+    let old = g.resource(
+        "prepass coverage",
+        attachment(512, wgpu::TextureFormat::Bgra8Unorm, 1),
+        false,
+    );
+    let depth = g.pass("depth", Pipe::Graphics, [z.all(Access::DepthWrite)], false);
+    let prepass = g.pass("coverage", Pipe::Graphics, [old.all(Access::Color)], true);
+    g.depends_on(prepass, depth)?;
+    let retire = g.pass(
         "read main depth",
         Pipe::Copy,
         [z.all(Access::CopySrc), out.at(0..4 * MIB, Access::CopyDst)],
         true,
     );
-    g.pass(
+    g.depends_on(retire, prepass)?;
+    let gap = g.pass(
         "gap",
         Pipe::Copy,
         [out.at(7 * MIB..7 * MIB + 4, Access::CopyDst)],
         true,
     );
     let aa = g.pass("MSAA", Pipe::Graphics, [color.all(Access::Color)], false);
+    g.depends_on(gap, retire)?;
+    g.depends_on(aa, gap)?;
     g.resolve_color(aa, color, resolved)?;
     g.discard_after(aa, color)?;
     g.pass(
@@ -508,13 +518,14 @@ fn rdg_heap_depth_msaa_and_resolve_reuse_disjoint_attachment_lifetimes()
             assert!(
                 p.slots
                     .iter()
-                    .all(|s| s.samples != 1 || s.format != Rgba8Unorm)
+                    .any(|s| s.samples == 1 && s.format == Rgba8Unorm && s.initialize == [0..1])
             );
             assert!(p.switches.iter().any(|s| s.split()));
         }
         heap.import_buffer(out, &read)?;
         let cmds = [
             ImageCommand::ClearDepth(value),
+            ImageCommand::Clear(wgpu::Color::BLACK),
             ImageCommand::Readback,
             ImageCommand::ClearBuffer,
             ImageCommand::Clear(wgpu::Color::GREEN),
@@ -729,7 +740,10 @@ fn rdg_heap_layer_mip_activation_sampling_and_readback() -> Result<(), Box<dyn s
         [temp.at(1..2, Access::Color)],
         true,
     );
-    assert!(Image::gather(&partial, &partial.compile(false)?, d).is_empty());
+    assert_eq!(
+        Image::gather(&partial, &partial.compile(false)?, d).len(),
+        1
+    );
     let mut arena = HeapArena::new(d, &g, None)?;
     let report = arena.report();
     println!(
@@ -984,6 +998,101 @@ fn rdg_heap_auto_merges_loaded_targets_up_to_resolve_and_explicit_cuts()
             assert!(bytes.iter().all(|&n| n == 255), "{:?}", &bytes[..4]);
             drop(bytes);
             read.unmap();
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a native graphics adapter"]
+fn rdg_heap_partial_plane_and_sparse_storage_activation_replay() -> Result<(), String> {
+    let renderer = super::super::tests::renderer()?;
+    let mut graph = FrameGraph::default();
+    let image = |format, layers, mips| Kind::Image {
+        size: [256, 256],
+        format,
+        layers,
+        mips,
+    };
+    let old = graph.resource(
+        "prior frame image",
+        image(wgpu::TextureFormat::Rgba16Float, 1, 1),
+        false,
+    );
+    let partial = graph.resource(
+        "one uploaded mip",
+        image(wgpu::TextureFormat::Rgba8Unorm, 2, 3),
+        false,
+    );
+    let sparse = graph.resource(
+        "sparse store",
+        image(wgpu::TextureFormat::R32Uint, 1, 1),
+        false,
+    );
+    graph.upload_image("old", old.plane(0, 0), vec![0xc5; 256 * 256 * 8])?;
+    let previous = graph.read_image("retire", old.plane(0, 0))?;
+    let next = graph.upload_image(
+        "replace mip",
+        partial.plane(1, 1),
+        [25, 52, 11, 88].repeat(128 * 128),
+    )?;
+    graph.depends_on(next, previous)?;
+    let mip = graph.read_image("check selected mip", partial.plane(1, 1))?;
+    let shader = "@group(0) @binding(0) var dst:texture_storage_2d<r32uint,write>;
+        @compute @workgroup_size(1) fn mark(){textureStore(dst,vec2i(7,8),vec4u(41));}";
+    let fill = graph.dispatch_shader(
+        "single store",
+        shader,
+        "mark",
+        &[(0, 0, ShaderInput::Resource(sparse))],
+        Grid::Direct([1; 3]),
+    )?;
+    graph.depends_on(fill, mip)?;
+    let pixel = graph.read_image("check storage", sparse.plane(0, 0))?;
+    let mut exec = renderer.prepare_graph(&graph, GraphBudget::with_compute(0))?;
+    let report = exec.heap_report();
+    if cfg!(target_arch = "x86_64")
+        && crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native
+        && matches!(
+            renderer.device.adapter_info().backend,
+            wgpu::Backend::Vulkan | wgpu::Backend::Dx12
+        )
+    {
+        assert_eq!(report.slots.len(), 3, "{report:?}");
+        assert_eq!(report.switches.len(), 2);
+        assert!(
+            report
+                .slots
+                .iter()
+                .any(|s| s.layers == 2 && s.initialize == [0..4, 5..6])
+        );
+        assert!(
+            report
+                .slots
+                .iter()
+                .any(|s| s.format == wgpu::TextureFormat::R32Uint && s.initialize == [0..1])
+        );
+        assert!(report.heap_bytes < report.unaliased_bytes);
+        println!(
+            "placed images {:?} bytes={} heap={} switches={}",
+            renderer.device.adapter_info().backend,
+            report.unaliased_bytes,
+            report.heap_bytes,
+            report.switches.len()
+        );
+    }
+    for i in 0..3 {
+        let (submitted, trace) = capture(|| exec.submit_managed(QueuePolicy::Serial));
+        submitted?;
+        let bytes = exec.take_readback().ok_or("no alias output")?.wait()?;
+        assert!(bytes[&previous].iter().all(|x| *x == 0xc5));
+        assert!(bytes[&mip].chunks_exact(4).all(|v| v == [25, 52, 11, 88]));
+        for (i, v) in bytes[&pixel].chunks_exact(4).enumerate() {
+            let expected = if i == 8 * 256 + 7 { 41u32 } else { 0u32 };
+            assert_eq!(v, expected.to_ne_bytes(), "stale image data at {i}");
+        }
+        if i == 1 {
+            trace.save_test("heap-activation")?;
         }
     }
     Ok(())

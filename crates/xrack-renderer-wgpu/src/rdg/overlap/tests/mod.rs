@@ -67,8 +67,10 @@ fn main(@builtin(global_invocation_id) id:vec3u){
 fn graphics(d: &wgpu::Device, scale: u32) -> wgpu::RenderPipeline {
     let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("RDG graphics branch"),
-        source: wgpu::ShaderSource::Wgsl(
-            r#"
+        source: crate::rdg::shader_values::source(
+            d,
+            wgpu::ShaderSource::Wgsl(
+                r#"
         @vertex fn plane(@builtin(vertex_index) id:u32)->@builtin(position) vec4f{
             let p=array<vec2f,3>(vec2f(-1.,-1.),vec2f(3.,-1.),vec2f(-1.,3.));
             return vec4f(p[id],0.,1.);
@@ -80,8 +82,9 @@ fn graphics(d: &wgpu::Device, scale: u32) -> wgpu::RenderPipeline {
             }
             return vec4f(v,1.);
         }"#
-            .replace("i<64", &format!("i<{}", 64 * scale))
-            .into(),
+                .replace("i<64", &format!("i<{}", 64 * scale))
+                .into(),
+            ),
         ),
     });
     d.create_render_pipeline(&wgpu::RenderPipelineDescriptor {

@@ -6,7 +6,6 @@ use crate::scene3d::render_world::draws::{
     DrawTable, PartCommands, Table, bounds as append_bounds,
 };
 use wgpu::BufferUsages as Use;
-use xrack_painter::renderer::programs::DevicePrograms as _;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in super::super) enum Policy {
@@ -319,24 +318,18 @@ impl Compiler {
                 wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module))
             };
             let errors = device.push_error_scope(wgpu::ErrorFilter::Validation);
-            let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("XRG split instance culling"),
-                source,
-            });
+            let shader = crate::rdg::ComputeModule::new(
+                device,
+                wgpu::ShaderModuleDescriptor {
+                    label: Some("XRG split instance culling"),
+                    source,
+                },
+            );
             let wide = limits.max_compute_workgroup_size_x >= 128
                 && limits.max_compute_invocations_per_workgroup >= 128
                 && std::env::var_os("XRACK_WIDE_CULL").is_none_or(|v| v != "0");
-            let kernels =
-                ["short_runs", if wide { "wide_runs" } else { "long_runs" }].map(|name| {
-                    device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                        label: Some(name),
-                        layout: None,
-                        module: &shader,
-                        entry_point: Some(name),
-                        compilation_options: Default::default(),
-                        cache: None,
-                    })
-                });
+            let kernels = ["short_runs", if wide { "wide_runs" } else { "long_runs" }]
+                .map(|name| shader.pipeline(device, name));
             if let Some(err) = pollster::block_on(errors.pop()) {
                 tracing::warn!(%err,"XRG instance pipeline fallback");
                 return None;
