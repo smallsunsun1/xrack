@@ -407,6 +407,37 @@ class CompareTest(unittest.TestCase):
         self.assertNotIn("gpu", a["metrics"])
         self.assertLess(b["metrics"]["gpu"]["median_reduction_pct"], 0)
         self.assertGreater(a["metrics"]["submit"]["median_reduction_pct"], 0)
+        observations = [
+            {
+                "candidates": i * 2,
+                "primary": i,
+                "independent": i,
+                "rejected": 0,
+                "bytes": i * 1024,
+                "retired": i,
+                "winner": "Serial",
+                "medians_ns": [24, 100, 120],
+            }
+            for i in range(14)
+        ]
+        trial = {"arms": ["primary", "auto"], "queue": observations}
+        queued = rdg_compare.parse_scene_recording(
+            "branch", entry(False, **trial) + entry(True, **trial)
+        )
+        first = rdg_compare.summarize(queued, start=2, count=1)["groups"][0]
+        self.assertEqual(first["mode"], "rdg-scene-auto")
+        self.assertEqual(first["processes"][0]["queue"]["independent"], 1)
+        self.assertEqual(first["processes"][0]["queue"]["bytes"], 1024)
+        for broken in [
+            {"queue": observations[:-1]},
+            {"queue": observations[:-1] + [dict(observations[-1], independent=4)]},
+            {"arms": ["primary", "graphics"]},
+        ]:
+            with self.assertRaises(ValueError):
+                rdg_compare.parse_scene_recording(
+                    "bad branch",
+                    entry(False, **trial) + entry(True, **{**trial, **broken}),
+                )
         for invalid in [
             {"missing": 1},
             {"verified": 2},

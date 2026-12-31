@@ -10,13 +10,13 @@ import { ReplayTrack } from "studio/replay.xr";
 import { AtlasPanel, AtlasForm } from "studio/atlas.xr";
 import { FrameTimeline, TimingForm, FrameThumb, SpriteSample } from "studio/timing.xr";
 import { SkillBar, PlayerPointer, PlayerView, PlayerBoard, Board2D, AtlasSheet, ActorStamp, ArtLayer, CollisionLines, CollisionOverlay } from "studio/board.xr";
-import { PlaySetup, ShapeView, FrameBar, SceneLamp, DistantBatch, GroundTile, Grove, RegionTile, CellBadge, Branch, PeerCursor, Usage, LogicEntry, MaterialField, GameAsset, Entry, Knot, PickValue, InspectorField, GraphCard, GraphEdge, MotionReadout, MotionProbe, RuleCard, AxisArrow, SpaceLayer, SpaceMix, JointEdit, Marker, RecentPlace, ContentItem, AxisInput, Dependent, ReviewRow, ColliderPreview, FxBurst, FxLayer, BlendCard, BenchData, ExtensionItem, NetworkBar, LabDot, BoneMarker, FilmShot, FilmLane, XrSample, XrField, XrCard, DockCell, WorkerBar, SampleBar, Projection, WorkspaceProfile } from "studio/records.xr";
+import { RdgRow, RdgLink, RdgReport, PlaySetup, ShapeView, FrameBar, SceneLamp, DistantBatch, GroundTile, Grove, RegionTile, CellBadge, Branch, PeerCursor, Usage, LogicEntry, MaterialField, GameAsset, Entry, Knot, PickValue, InspectorField, GraphCard, GraphEdge, MotionReadout, MotionProbe, RuleCard, AxisArrow, SpaceLayer, SpaceMix, JointEdit, Marker, RecentPlace, ContentItem, AxisInput, Dependent, ReviewRow, ColliderPreview, FxBurst, FxLayer, BlendCard, BenchData, ExtensionItem, NetworkBar, LabDot, BoneMarker, FilmShot, FilmLane, XrSample, XrField, XrCard, DockCell, WorkerBar, SampleBar, Projection, WorkspaceProfile } from "studio/records.xr";
 import { Tool, IconTool } from "studio/controls.xr";
 import { TickBar, LogicRow, DependencyFile, DependentModel, BenchRow } from "studio/rows.xr";
 import { PaletteTile, ContentCard, ShelfCard, AxisEditor, TreeItem, RowItem, FieldRow } from "studio/inspector.xr";
 import { PlayLabWindow, ObjectDetailsWindow, LayersWindow, EditorToolWindow, ProjectBlueprints, LogicLibrary, Sequencer } from "studio/panels.xr";
 import { Workbench, ReviewPanel } from "studio/workbench.xr";
-import { XrSampleBar, XrWatch, XrStop, XrFieldRow, XrBox, GraphBox, MaterialParameter } from "studio/graph.xr";
+import { FrameInspector, XrSampleBar, XrWatch, XrStop, XrFieldRow, XrBox, GraphBox, MaterialParameter } from "studio/graph.xr";
 import { SurfaceView, PinnedAsset, AssetWindow, SurfaceWindow, DockStrip, StackHandle, LibraryWindow, PerformanceWindow, DiagnosticsWindow } from "studio/windows.xr";
 import { LevelSurface, OrthoPanel, UsageCard } from "studio/viewport.xr";
 import { RegionPicker, LandscapeTools } from "studio/terrain.xr";
@@ -1233,6 +1233,9 @@ export component Studio inherits Window {
     in property <int> link-from;
     in property <bool> graph-attached;
     in property <string> graph-info;
+    in property <RdgReport> rdg;
+    rdg-clock := Timer {interval:250;repeat:true;running <- root.panel==7 && root.rdg.opened && root.rdg.pending;
+        triggered=>{root.issue.emit("rdg-poll",0,0,0,0);}}
     in property <string> pool-info;
     in property <int> panel;
     in property <string> scene-label;
@@ -2328,7 +2331,7 @@ export component Studio inherits Window {
                     Text { x: 21px; y <- root.panel==1 ? 16px : 6px;
                         text <- root.panel == 9 ? @tr("material-editor") : root.panel == 8 ? @tr("extensions-2") : root.panel == 1 ? (root.play-setup.opened ? @tr("play-config-title") : @tr("project-assets")) : (root.panel == 2 || root.panel == 5) ? @tr("behavior-tree") : root.panel == 3 ? @tr("ecs-diagnostics") : root.panel == 7 ? @tr("render-graph") : @tr("state-machine"); font-size: 18px; font-weight: 720; color: #e4eff3; }
                     Text { x <- root.panel==1 ? 186px : 21px; y <- root.panel==1 ? 20px : 32px;
-                        width <- root.panel==1 ? 263px : root.panel==7 ? 467px : 190px; height:20px; max-lines: 1; overflow: elide; text <- root.panel == 1 ? (root.play-setup.opened ? "play.json" : root.file-name) : root.panel == 7 ? @tr("current-thread-total-submissions") : root.panel-actor; font-size: 13px; color: #90c8d2; }
+                        width <- root.panel==1 ? 263px : root.panel==7 ? 467px : 190px; height:20px; max-lines: 1; overflow: elide; text <- root.panel == 1 ? (root.play-setup.opened ? "play.json" : root.file-name) : root.panel == 7 ? (root.rdg.opened ? (root.rdg.timeout ? @tr("rdg-timeout") : root.rdg.graphs>0 ? @tr("rdg-summary",bytes:root.rdg.memory,transfer:root.rdg.transfer,heap:root.rdg.native) : root.rdg.pending ? @tr("rdg-pending") : @tr("rdg-empty")) : @tr("current-thread-total-submissions")) : root.panel-actor; font-size: 13px; color: #90c8d2; }
                     open-profiler := Tool {visible <- root.panel==3;x:282px;y:12px;width:122px;title <- @tr("profiler");accent:true;run=>{root.profile-open=true;root.action("close-panel");}}
                     detach-monitor := Tool { visible <- root.panel == 3; x: 413px; y:12px; width:95px;
                         title <- root.detached ? @tr("collapse-2") : @tr("float-monitor"); run => { root.detached=!root.detached; if root.detached {root.action("close-panel");} } }
@@ -2460,7 +2463,11 @@ export component Studio inherits Window {
                         inspect-package => { package-picker.open(); }
                         issue(verb,a,b,c,d) => { root.send(verb,a,b,c,d); }
                     }
-                    Rectangle { visible <- (root.panel >= 5 && root.panel <= 7) || root.panel == 9; x: 0px; y: 58px; width: 720px; height: 422px; background: #101a22;
+                    rdg-inspector := FrameInspector {visible <- root.panel==7 && root.rdg.opened; x:0px;y:58px;
+                        report <- root.rdg;command(verb,key)=>{root.issue.emit(verb,key,0,0,0);}}
+                    Rectangle { visible <- (root.panel >= 5 && root.panel <= 6) || (root.panel==7 && !root.rdg.opened) || root.panel == 9; x: 0px; y: 58px; width: 720px; height: 422px; background: #101a22;
+                        rdg-capture := Tool {visible <- root.panel==7;x:560px;y:5px;width:145px;height:29px;accent:true;
+                            title <- @tr("rdg-inspect");run=>{root.issue.emit("rdg-capture",0,0,0,0);}}
                         Text {visible <- root.panel!=6 || !root.graph-attached;x:15px;y:13px;width:266px;font-size:12px;color:#a5c7d5;text <- root.graph-info;}
                         motion-query-box := LineEdit {visible <- root.panel==6 && root.graph-attached;x:12px;y:5px;width:195px;height:29px;
                             font-size:13px;text <-> root.motion-query;accessible-name <- @tr("motion-find-title");placeholder-text <- @tr("motion-find",count:Model.count(root.graph-nodes));

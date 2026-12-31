@@ -1070,15 +1070,11 @@ impl Renderer {
                 [output.texture.width(), output.texture.height()],
                 false,
             );
-            if submit_early && let Some((commands, chunks)) = self.finish_scene_encoder(None) {
+            if submit_early && !self.custom_encoder.is_none() {
                 let _queue = crate::encoding::span(crate::encoding::Phase::SceneSubmit);
                 xrack_runtime::update_profile::submit_gpu();
                 let stage = crate::render_graph::Stage::Scene;
-                crate::render_graph::Submission::default()
-                    .set(stage, Some(commands))
-                    .with_prefix(stage, self.scene3d.reconstruction.take_prefix())
-                    .append(stage, chunks)
-                    .submit(&self.queue);
+                self.submit_scene_prefix(stage);
                 self.viewport_submitted_early = true;
                 self.viewport_gpu_timing.submitted_scene();
             }
@@ -1430,6 +1426,16 @@ impl Renderer {
             self.scene3d.arm_window_display(view, defer);
         }
         let prior_commands = self.custom_encoder.has_packets();
+        #[cfg(not(target_family = "wasm"))]
+        let placement = if late_scene && self.scene_budget() != crate::rdg::GraphBudget::default() {
+            crate::rdg::ViewAllocator::new(
+                &self.compute,
+                self.scene_budget(),
+                self.custom_encoder.previous_heap(),
+            )
+        } else {
+            None
+        };
         let encoder = native_encoder(&mut self.custom_encoder, &self.device);
         let scope = crate::viewport_gpu_timing::deferred::Scope::start(
             &self.device,
@@ -1437,6 +1443,10 @@ impl Renderer {
             late_scene,
             prior_commands,
         );
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(active) = &scope {
+            active.configure(self.scene_queue.enabled(&self.compute), placement);
+        }
         let (frame, extension_redraw) = self.scene3d.draw(
             node,
             GpuPaintContext {

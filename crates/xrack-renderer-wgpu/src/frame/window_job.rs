@@ -75,7 +75,7 @@ impl Renderer {
             None,
         )
         .map(|shape| shape.with_packets(packets.len()));
-        let plan = self.submissions.prepare(
+        let mut plan = self.submissions.prepare(
             &[
                 (Stage::Rounded, rounded.is_some()),
                 (Stage::OpacitySource, source.is_some()),
@@ -115,6 +115,11 @@ impl Renderer {
             true,
             scene_shape,
         );
+        let prefix = self.scene3d.reconstruction.take_prefix();
+        plan.scene_position(Stage::Scene, prefix.is_some());
+        if prefix.is_none() {
+            plan.enable_queue(&self.compute, &self.scene_queue);
+        }
         #[cfg(xrg_live)]
         if let Some(controller) = self.scene3d.frame_controller.as_mut() {
             controller.submission(plan.mask, true);
@@ -128,7 +133,7 @@ impl Renderer {
             opacity,
             scene,
             packets,
-            prefix: self.scene3d.reconstruction.take_prefix(),
+            prefix,
             display,
             passes: std::mem::take(&mut self.window_passes),
             coverage,
@@ -147,7 +152,7 @@ impl WindowJob {
     }
 
     pub(crate) fn submit<T>(
-        self,
+        mut self,
         backend: &mut RenderBackend,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
@@ -245,13 +250,12 @@ impl WindowJob {
                     ],
                 );
             }
-            batch
+            submit(batch, self.plan)
         };
-        let batch = match self.trace {
+        let result = match self.trace {
             Some(receipt) => receipt.record(work),
             None => work(),
         };
-        let result = submit(batch, self.plan);
         if let Some(done) = self.retire {
             queue.on_submitted_work_done(move || done.store(true, Ordering::Release));
         }

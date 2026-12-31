@@ -45,6 +45,7 @@ struct Task {
 #[derive(Default)]
 pub struct RenderFeatureGraph {
     feature: Option<crate::RenderFeature>,
+    passes: Option<crate::rdg::FeaturePasses>,
     slices: std::collections::BTreeSet<&'static str>,
     storage: BTreeMap<&'static str, u64>,
     tasks: Vec<Task>,
@@ -55,6 +56,52 @@ pub struct RenderFeatureGraph {
 }
 
 impl RenderFeatureGraph {
+    /// Declare ordinary RDG operations for the pre-color part of this
+    /// extension. Registered programs record into the viewport encoder.
+    /// A raw pass calls the plugin's prepare method with scoped bindings.
+    pub fn passes(&mut self) -> &mut crate::rdg::FrameGraph {
+        &mut self.passes.get_or_insert_default().graph
+    }
+    /// Import one of the single-sample attachments listed in captures().
+    pub fn capture_texture(
+        &mut self,
+        name: &str,
+        kind: crate::rdg::Kind,
+        input: SceneExtensionCaptureInput,
+    ) -> Result<crate::rdg::Resource, String> {
+        self.passes
+            .get_or_insert_default()
+            .capture(name, kind, input)
+    }
+    /// Seal a post-color callback. Each callback consumes the prior color,
+    /// plus the explicit graph views listed here, in declaration order.
+    pub fn color_pass(
+        &mut self,
+        name: &str,
+        reads: impl IntoIterator<Item = crate::rdg::Use>,
+        depth: bool,
+    ) -> Result<(), String> {
+        self.passes.get_or_insert_default().draw(name, reads)?;
+        self.depth |= depth;
+        Ok(())
+    }
+    /// Inspect the compiled producer and callback schedule before registration.
+    pub fn plan(&self) -> Result<crate::rdg::Plan, String> {
+        if self.feature.is_some() {
+            return Err("built-in render features are planned for a concrete view".into());
+        }
+        if let Some(p) = &self.passes {
+            self.check_pass_mode()?;
+            return p.preview(self.limit);
+        }
+        Ok(self.compile()?.plan)
+    }
+    fn check_pass_mode(&self) -> Result<(), String> {
+        if !self.tasks.is_empty() || !self.storage.is_empty() || self.feature.is_some() {
+            return Err("a frame graph owns all feature storage and callbacks".into());
+        }
+        Ok(())
+    }
     /// Declare a built-in group, authored graph or offline package. The
     /// renderer owns its execution, so no prepare or color hook is required.
     pub fn feature(&mut self, feature: crate::RenderFeature) -> Result<(), String> {
@@ -444,6 +491,45 @@ fn feature_graph_reflected_slices_hold_only_live_bytes() -> Result<(), String> {
     Ok(())
 }
 
+#[test]
+fn feature_graph_pass_validation_precedes_resource_allocation() -> Result<(), String> {
+    use crate::rdg::{Access, Kind, Pipe};
+    let mut f = RenderFeatureGraph::default();
+    let kind = Kind::Buffer { bytes: 16 };
+    let a = f.passes().resource("data", kind, false);
+    assert!(
+        f.color_pass("invalid", [a.all(Access::StorageWrite)], false)
+            .is_err()
+    );
+    assert!(f.plan().is_err());
+    f.passes().clear_buffer("clear", a, 0..16)?;
+    f.color_pass("use", [a.all(Access::StorageRead)], false)?;
+    assert_eq!(f.plan()?.passes.len(), 2);
+    f.scratch_limit(15);
+    assert!(f.plan().is_err());
+    f.scratch_limit(16);
+    f.passes().pass("late", Pipe::Copy, [], true);
+    assert!(f.plan().is_err());
+    let mut g = RenderFeatureGraph::default();
+    let image = g.passes().resource(
+        "external",
+        Kind::Image {
+            size: [1, 1],
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            mips: 1,
+            layers: 1,
+        },
+        true,
+    );
+    g.color_pass("read", [image.all(Access::Sample)], false)?;
+    assert!(g.plan().is_err());
+    let mut mixed = RenderFeatureGraph::default();
+    mixed.storage("native", 16)?;
+    mixed.color_pass("color", [], false)?;
+    assert!(mixed.plan().is_err());
+    Ok(())
+}
+
 struct Layout {
     slices: BTreeMap<&'static str, u64>,
     plan: crate::rdg::Plan,
@@ -454,51 +540,105 @@ struct Layout {
     bytes: u64,
 }
 
-/// Buffers are scoped to the task. Record writes with the supplied encoder.
-/// Retaining a handle or using a queue write would bypass lifetime ordering.
+/// Access only the input views and outputs declared for this pass. All
+/// writes belong to the supplied encoder. Retaining a handle or performing
+/// an out-of-band queue write would bypass the verified lifetime.
 #[derive(Clone, Copy)]
 pub struct FeatureResources<'a> {
-    task: &'a Task,
-    layout: &'a Layout,
-    buffers: &'a [Arc<wgpu::Buffer>],
+    name: &'a str,
+    source: FeatureBindings<'a>,
 }
-impl FeatureResources<'_> {
-    pub fn buffer(&self, name: &str) -> Result<&wgpu::Buffer, String> {
-        if self.layout.slices.contains_key(name) {
-            return Err(format!("use storage_binding for {name}"));
+#[derive(Clone, Copy)]
+enum FeatureBindings<'a> {
+    Storage {
+        task: &'a Task,
+        layout: &'a Layout,
+        buffers: &'a [Arc<wgpu::Buffer>],
+    },
+    Graph {
+        bindings: crate::rdg::Bindings<'a>,
+        bytes: u64,
+    },
+}
+impl<'a> FeatureResources<'a> {
+    fn storage(task: &'a Task, layout: &'a Layout, buffers: &'a [Arc<wgpu::Buffer>]) -> Self {
+        Self {
+            name: task.name,
+            source: FeatureBindings::Storage {
+                task,
+                layout,
+                buffers,
+            },
         }
-        self.backing(name)
     }
-    pub fn storage_binding(&self, name: &str) -> Result<wgpu::BufferBinding<'_>, String> {
-        let buffer = self.backing(name)?;
-        let size = self
-            .layout
-            .slices
-            .get(name)
-            .copied()
-            .unwrap_or_else(|| buffer.size());
-        Ok(wgpu::BufferBinding {
-            buffer,
-            offset: 0,
-            size: wgpu::BufferSize::new(size),
-        })
-    }
-    fn backing(&self, name: &str) -> Result<&wgpu::Buffer, String> {
-        if !self.task.reads.contains(&name) && !self.task.writes.contains(&name) {
-            return Err(format!(
-                "undeclared access to {name:?} by {}",
-                self.task.name
-            ));
+    fn graph(name: &'a str, bindings: crate::rdg::Bindings<'a>, bytes: u64) -> Self {
+        Self {
+            name,
+            source: FeatureBindings::Graph { bindings, bytes },
         }
-        self.layout
+    }
+    pub fn buffer(&self, name: &str) -> Result<&'a wgpu::Buffer, String> {
+        match self.source {
+            FeatureBindings::Graph { bindings, .. } => bindings.named_buffer(name),
+            FeatureBindings::Storage { layout, .. } if layout.slices.contains_key(name) => {
+                Err(format!("use storage_binding for {name}"))
+            }
+            FeatureBindings::Storage { .. } => self.backing(name),
+        }
+    }
+    pub fn storage_binding(&self, name: &str) -> Result<wgpu::BufferBinding<'a>, String> {
+        match self.source {
+            FeatureBindings::Graph { bindings, .. } => bindings.named_storage(name),
+            FeatureBindings::Storage { layout, .. } => {
+                let buffer = self.backing(name)?;
+                let size = layout
+                    .slices
+                    .get(name)
+                    .copied()
+                    .unwrap_or_else(|| buffer.size());
+                Ok(wgpu::BufferBinding {
+                    buffer,
+                    offset: 0,
+                    size: wgpu::BufferSize::new(size),
+                })
+            }
+        }
+    }
+    /// Narrow the view to the mip and layer interval of this pass.
+    pub fn texture_view(
+        &self,
+        name: &str,
+        dimension: wgpu::TextureViewDimension,
+    ) -> Result<wgpu::TextureView, String> {
+        match self.source {
+            FeatureBindings::Graph { bindings, .. } => bindings.named_texture(name, dimension),
+            FeatureBindings::Storage { .. } => Err(format!("no texture declared for {name}")),
+        }
+    }
+    fn backing(&self, name: &str) -> Result<&'a wgpu::Buffer, String> {
+        let FeatureBindings::Storage {
+            task,
+            layout,
+            buffers,
+        } = self.source
+        else {
+            return Err("missing storage declarations".into());
+        };
+        if !task.reads.contains(&name) && !task.writes.contains(&name) {
+            return Err(format!("undeclared access to {name:?} by {}", task.name));
+        }
+        layout
             .bindings
             .get(name)
-            .and_then(|&i| self.buffers.get(i))
+            .and_then(|&i| buffers.get(i))
             .map(Arc::as_ref)
             .ok_or_else(|| format!("unbound feature buffer {name:?}"))
     }
     pub fn scratch_bytes(&self) -> u64 {
-        self.layout.bytes
+        match self.source {
+            FeatureBindings::Storage { layout, .. } => layout.bytes,
+            FeatureBindings::Graph { bytes, .. } => bytes,
+        }
     }
 }
 
@@ -598,12 +738,9 @@ impl Kernel {
                 .iter()
                 .any(|(i, _)| *i >= limits.max_bindings_per_bind_group)
         {
-            return Err(format!(
-                "{} exceeds device compute limits",
-                resources.task.name
-            ));
+            return Err(format!("{} exceeds device compute limits", resources.name));
         }
-        let label = Some(resources.task.name);
+        let label = Some(resources.name);
         let shader = d.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label,
             source: wgpu::ShaderSource::Wgsl(self.source.as_str().into()),
@@ -664,11 +801,7 @@ impl PreparedFeature {
                     (
                         i,
                         k,
-                        FeatureResources {
-                            task: &graph.tasks[i],
-                            layout,
-                            buffers: &buffers,
-                        },
+                        FeatureResources::storage(&graph.tasks[i], layout, &buffers),
                     )
                 })
             })
@@ -777,11 +910,7 @@ impl<P: RenderFeaturePlugin> SceneRenderExtension for Plugin<P> {
         for batch in &prepared.batches {
             for &i in &batch.tasks {
                 let task = &self.graph.tasks[i];
-                let resources = FeatureResources {
-                    task,
-                    layout: &self.layout,
-                    buffers: &prepared.buffers,
-                };
+                let resources = FeatureResources::storage(task, &self.layout, &prepared.buffers);
                 for &name in &task.writes {
                     let target = resources.storage_binding(name)?;
                     ctx.encoder
@@ -790,11 +919,7 @@ impl<P: RenderFeaturePlugin> SceneRenderExtension for Plugin<P> {
             }
             let task = &self.graph.tasks[batch.tasks[0]];
             if batch.kernels.is_empty() {
-                let resources = FeatureResources {
-                    task,
-                    layout: &self.layout,
-                    buffers: &prepared.buffers,
-                };
+                let resources = FeatureResources::storage(task, &self.layout, &prepared.buffers);
                 crate::feature_profile::record(task.name, "plugin prepare", || {
                     self.plugin.prepare(task.name, &mut ctx, resources)
                 })?;
@@ -804,11 +929,8 @@ impl<P: RenderFeaturePlugin> SceneRenderExtension for Plugin<P> {
                     let mut first = std::collections::BTreeSet::new();
                     for &i in &batch.tasks {
                         let task = &self.graph.tasks[i];
-                        let resources = FeatureResources {
-                            task,
-                            layout: &self.layout,
-                            buffers: &prepared.buffers,
-                        };
+                        let resources =
+                            FeatureResources::storage(task, &self.layout, &prepared.buffers);
                         for (set, access) in
                             [(&task.reads, StorageRead), (&task.writes, StorageWrite)]
                         {
@@ -856,16 +978,118 @@ impl<P: RenderFeaturePlugin> SceneRenderExtension for Plugin<P> {
                     self.plugin.execute(
                         task.name,
                         &mut ctx,
-                        FeatureResources {
-                            task,
-                            layout: &self.layout,
-                            buffers,
-                        },
+                        FeatureResources::storage(task, &self.layout, buffers),
                     )
                 })?;
             }
         }
         Ok(())
+    }
+}
+
+/// A graph feature uses the same program objects, subresource checks and
+/// in-encoder commands as a renderer pass. It never submits its own queue.
+struct GraphPlugin<P> {
+    label: String,
+    plugin: P,
+    program: crate::rdg::FeaturePasses,
+    depth: bool,
+    required: wgpu::Features,
+    limit: Option<u64>,
+    resident: RefCell<Option<(wgpu::Device, crate::rdg::OverlapArena)>>,
+}
+impl<P: RenderFeaturePlugin> SceneRenderExtension for GraphPlugin<P> {
+    fn needs_depth(&self) -> bool {
+        self.depth
+    }
+    fn capture_inputs(&self) -> &'static [SceneExtensionCaptureInput] {
+        self.plugin.captures()
+    }
+    fn prepare(&self, mut ctx: SceneExtensionPrepare<'_>) -> Result<(), String> {
+        if !ctx.device.features().contains(self.required) {
+            return Err("unsupported feature device requirements".into());
+        }
+        let mut cache = self
+            .resident
+            .try_borrow_mut()
+            .map_err(|_| "recursive graph feature")?;
+        let hit = cache.as_ref().is_some_and(|(d, _)| d == ctx.device);
+        if !hit {
+            *cache = Some((
+                ctx.device.clone(),
+                self.program.executor(ctx.device, ctx.queue, self.limit)?,
+            ));
+        }
+        let (_, exec) = cache.as_mut().ok_or("missing feature program")?;
+        self.program.release(exec);
+        if let Err(error) = self.program.bind(exec, &ctx) {
+            self.program.release(exec);
+            return Err(error);
+        }
+        let plan = exec.arena().plan();
+        let color = self.program.split(plan)?;
+        crate::rdg::observe(&self.label, plan);
+        crate::rdg::event(|| {
+            serde_json::json!({"type":"feature_recording","scope":self.label,
+            "prepared":color,"colors":plan.passes.len()-color,"cached":hit,
+            "scratch_bytes":plan.allocated_bytes,"culled":plan.culled.len()})
+        });
+        // Native callbacks can reach arbitrary commands. A successful
+        // program cannot grant motion across that side-effect boundary.
+        crate::viewport_gpu_timing::deferred::cut(ctx.encoder);
+        let result = plan.passes[..color]
+            .iter()
+            .enumerate()
+            .try_for_each(|(pos, task)| {
+                crate::feature_profile::record(&task.name, "feature graph", || {
+                    if let Some(bindings) = exec.inline_pass(pos, ctx.encoder)? {
+                        self.plugin.prepare(
+                            &task.name,
+                            &mut ctx,
+                            FeatureResources::graph(&task.name, bindings, plan.allocated_bytes),
+                        )?;
+                    }
+                    Ok::<_, String>(())
+                })
+            });
+        crate::viewport_gpu_timing::deferred::cut(ctx.encoder);
+        if result.is_err() {
+            self.program.release(exec);
+        }
+        result
+    }
+    fn render(&self, mut ctx: SceneExtensionRender<'_>) -> Result<(), String> {
+        let mut cache = self
+            .resident
+            .try_borrow_mut()
+            .map_err(|_| "recursive graph color callback")?;
+        let (_, exec) = cache
+            .as_mut()
+            .filter(|(d, _)| d == ctx.device)
+            .ok_or("unprepared feature program")?;
+        let plan = exec.arena().plan();
+        let start = self.program.split(plan)?;
+        crate::viewport_gpu_timing::deferred::cut(ctx.encoder);
+        let result = plan
+            .passes
+            .iter()
+            .enumerate()
+            .skip(start)
+            .try_for_each(|(pos, task)| {
+                let bindings = exec
+                    .inline_pass(pos, ctx.encoder)?
+                    .ok_or("missing viewport color hook")?;
+                crate::feature_profile::record(&task.name, "graph color", || {
+                    self.plugin.execute(
+                        &task.name,
+                        &mut ctx,
+                        FeatureResources::graph(&task.name, bindings, plan.allocated_bytes),
+                    )
+                })
+            });
+        crate::viewport_gpu_timing::deferred::cut(ctx.encoder);
+        self.program.release(exec);
+        result
     }
 }
 
@@ -875,6 +1099,24 @@ pub fn register_render_plugin(
 ) -> Result<SceneExtensionRegistration, String> {
     let mut graph = RenderFeatureGraph::default();
     plugin.declare(&mut graph)?;
+    if let Some(program) = graph.passes.take() {
+        graph.check_pass_mode()?;
+        program.validate(plugin.captures(), graph.limit)?;
+        let name = name.into();
+        let label = format!("feature/{name}");
+        return register_scene_extension(
+            name,
+            GraphPlugin {
+                label,
+                plugin,
+                program,
+                depth: graph.depth,
+                required: graph.required,
+                limit: graph.limit,
+                resident: RefCell::default(),
+            },
+        );
+    }
     if let Some(feature) = graph.feature.take() {
         if !graph.tasks.is_empty()
             || !graph.storage.is_empty()

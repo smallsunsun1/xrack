@@ -69,6 +69,41 @@ def fixture() -> dict:
 
 
 class ReplayTest(unittest.TestCase):
+    def test_frame_memory_accounts_for_heap_replacement_and_queue_caps(self) -> None:
+        event = {
+            "compute_limit": 64,
+            "transfer_limit": 16,
+            "transient_target": 112,
+            "total_target": 128,
+            "memory": {
+                "image_bytes": 192,
+                "native_payload": 160,
+                "native_bytes": 64,
+                "native_separate": 180,
+                "recycled_bytes": 64,
+                "frame_input_bytes": 8,
+                "buffer_bytes": 8,
+                "primary_bytes": 112,
+                "compute_bytes": 16,
+                "transfer_bytes": 16,
+                "total_bytes": 128,
+                "over_target": 0,
+            },
+        }
+        rdg_replay.check_frame_memory(event)
+        for key in (
+            "total_bytes",
+            "native_payload",
+            "recycled_bytes",
+            "transfer_bytes",
+        ):
+            bad = copy.deepcopy(event)
+            bad["memory"][key] += 1
+            with self.subTest(field=key), self.assertRaises(ValueError):
+                rdg_replay.check_frame_memory(bad)
+        with self.assertRaisesRegex(ValueError, "budget"):
+            rdg_replay.check_frame_memory(dict(event, total_target=100))
+
     def test_intervals_and_frame_limits(self) -> None:
         data = {
             "format": "xrack.rdg.v4",

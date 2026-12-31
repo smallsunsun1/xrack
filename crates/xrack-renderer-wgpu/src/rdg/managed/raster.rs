@@ -340,6 +340,7 @@ impl FrameGraph {
             name,
             uses,
             Shader {
+                builtin: false,
                 full_store: None,
                 source: command.source.into(),
                 bindings,

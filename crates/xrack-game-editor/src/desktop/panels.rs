@@ -19,6 +19,7 @@ pub(super) struct Panels {
     pub detached: bool,
     selected_frame: Option<u64>,
     render_stage: usize,
+    pub rdg: super::render_inspector::Inspector,
     pub last_view: Option<xrack_runtime::RenderStats3D>,
     pub capture: crate::desktop::profiler::Capture,
     pub graph: super::nodes::Selection,
@@ -309,6 +310,9 @@ impl Editor {
             state.last_view = Some(view);
         }
         ui.set_panel(state.mode as i64);
+        if state.mode != 7 {
+            state.rdg.close(ui);
+        }
         let latest = self.session.as_ref().and_then(|s| s.sample.as_ref());
         let detailed = ui.get_profile_open();
         if detailed || state.mode == 3 || state.detached {

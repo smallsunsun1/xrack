@@ -23,6 +23,10 @@ struct Session {
     packets: Vec<Packet>,
     block: Option<usize>,
     last_cut: usize,
+    #[cfg(not(target_family = "wasm"))]
+    queue: bool,
+    #[cfg(not(target_family = "wasm"))]
+    allocator: Option<crate::rdg::ViewAllocator>,
 }
 
 #[must_use]
@@ -48,6 +52,10 @@ impl Scope {
             packets: Vec::new(),
             block: None,
             last_cut: 0,
+            #[cfg(not(target_family = "wasm"))]
+            queue: false,
+            #[cfg(not(target_family = "wasm"))]
+            allocator: None,
         }));
         Some(Self {
             prior,
@@ -57,6 +65,55 @@ impl Scope {
     pub(crate) fn take(self) -> Vec<Packet> {
         SESSION.take().map_or_else(Vec::new, |s| s.packets)
     }
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn configure(&self, queue: bool, allocator: Option<crate::rdg::ViewAllocator>) {
+        SESSION.with_borrow_mut(|current| {
+            if let Some(s) = current.as_mut().filter(|s| s.enabled) {
+                s.queue = queue;
+                s.allocator = allocator;
+            }
+        })
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn allocator(enc: &CommandEncoder) -> Option<crate::rdg::ViewAllocator> {
+    SESSION.with_borrow(|current| {
+        current
+            .as_ref()
+            .filter(|s| s.encoder == std::ptr::from_ref(enc).addr())
+            .and_then(|s| s.allocator.clone())
+    })
+}
+
+/// Seal the encoder at the ownership change, even when all work on
+/// both sides uses the same consecutive recording block.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn activate(
+    enc: &mut CommandEncoder,
+    item: crate::rdg::Activation,
+) -> Result<(), String> {
+    SESSION.with_borrow_mut(|current| {
+        let session = current
+            .as_mut()
+            .filter(|s| s.allocator.is_some() && s.encoder == std::ptr::from_ref(enc).addr())
+            .ok_or("viewport activation lost its recording scope")?;
+        let next = session.device.create_command_encoder(&Default::default());
+        let before = std::mem::replace(enc, next);
+        session.packets.push(Packet {
+            phase: Stage {
+                name: "heap activation",
+                rest: &[],
+                region: None,
+                movable: false,
+                resident: None,
+                producer: None,
+            },
+            command: Command::Heap(before.finish(), Some(Box::new(item))),
+        });
+        session.last_cut = session.packets.len();
+        Ok(())
+    })
 }
 
 impl Drop for Scope {
@@ -68,7 +125,8 @@ impl Drop for Scope {
 
 /// Only use inside a region whose commands all use the recording wrappers.
 /// Untyped encoders, query resolution and callbacks end a run. An explicit
-/// block permits sharing an encoder, never a change of execution order.
+/// block permits sharing an encoder. Moving a command also requires a
+/// complete, typed schedule and validated packet bindings.
 #[must_use]
 pub(crate) struct Block {
     encoder: usize,
@@ -82,7 +140,7 @@ pub(crate) fn consecutive(enc: &CommandEncoder) -> Option<Block> {
             .filter(|s| s.enabled && s.encoder == std::ptr::from_ref(enc).addr())?;
         Some(Block {
             encoder: s.encoder,
-            prior: s.block.replace(s.packets.len()),
+            prior: s.block.replace(s.block.unwrap_or(s.packets.len())),
         })
     })
 }
@@ -118,6 +176,54 @@ pub(crate) struct Stage {
     pub(crate) region: Option<[usize; 2]>,
     pub(crate) movable: bool,
     pub(crate) resident: Option<[usize; 2]>,
+    pub(crate) producer: Option<Producer>,
+}
+
+/// Only internal operations with a closed set of writable resources can
+/// participate in the forward permutation. A matching debug label alone
+/// must never grant movement to a pass or an extension.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
+pub(crate) enum Producer {
+    Depth,
+    Evaluate,
+    Filter,
+    Soften,
+    Shadow,
+    TriangleClear,
+    Triangles,
+    MaskClear,
+    Clusters,
+    MaskCopy,
+    Forward,
+}
+
+impl Producer {
+    pub(crate) fn keys(self) -> (&'static str, &'static [&'static str]) {
+        match self {
+            Self::Depth => ("Depth", &[]),
+            Self::Evaluate => ("Evaluate", &[]),
+            Self::Filter => ("Evaluate", &["Soften"]),
+            Self::Soften => ("Soften", &[]),
+            Self::Shadow => ("Shadow", &[]),
+            Self::TriangleClear => ("clear triangle masks", &[]),
+            Self::Triangles => ("Classify", &["Prefix", "Emit"]),
+            Self::MaskClear => ("clear cluster masks", &[]),
+            Self::Clusters => ("Clusters", &[]),
+            Self::MaskCopy => ("copy cluster masks", &[]),
+            Self::Forward => ("Forward", &[]),
+        }
+    }
+    pub(crate) fn enter(self) -> Phase {
+        let (name, rest) = self.keys();
+        let scope = group(name, rest);
+        if let Some(mut stage) = PHASE.get()
+            && stage.resident.is_none()
+        {
+            stage.producer = Some(self);
+            PHASE.set(Some(stage));
+        }
+        scope
+    }
 }
 
 /// Use the key from the declaration site. Debug labels are not graph IDs.
@@ -136,6 +242,7 @@ pub(crate) fn group(name: &'static str, rest: &'static [&'static str]) -> Phase 
         region: None,
         movable: false,
         resident: None,
+        producer: None,
     })))
 }
 pub(crate) fn pure(name: &'static str, index: usize, count: usize) -> Phase {
@@ -148,6 +255,7 @@ pub(crate) fn series(name: &'static str, index: usize, count: usize, movable: bo
         region: Some([index, count]),
         movable,
         resident: None,
+        producer: None,
     })))
 }
 /// The resident region is the first block linked by the forward planner.
@@ -159,6 +267,7 @@ pub(crate) fn resident(start: usize, count: usize) -> Phase {
         region: None,
         movable: false,
         resident: Some([start, count]),
+        producer: None,
     })))
 }
 
@@ -171,6 +280,66 @@ pub(crate) fn clear(encoder: &mut CommandEncoder, buffer: &Buffer) {
         ));
     } else {
         encoder.clear_buffer(buffer, 0, None);
+    }
+}
+
+/// A geometry batch has one logical clear, even when several meshes
+/// contribute masks. Its writes stay together across worker cuts.
+pub(crate) fn clear_batch<'a>(
+    encoder: &mut CommandEncoder,
+    buffers: impl Iterator<Item = &'a Buffer>,
+) {
+    if let Some(stage) = phase_for(encoder) {
+        drop(Commit::new(
+            encoder,
+            stage,
+            Operation::Clears(buffers.cloned().collect()),
+        ));
+    } else {
+        for b in buffers {
+            encoder.clear_buffer(b, 0, None);
+        }
+    }
+}
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn wants_bindings() -> bool {
+    SESSION.with_borrow(|current| current.as_ref().is_some_and(|s| s.queue))
+}
+
+/// A local split/merge probe would seal the very pair the queue controller
+/// needs to compare. Defer that probe only for a real shadow in this block.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn pending_shadow(encoder: &CommandEncoder) -> bool {
+    SESSION.with_borrow(|current| {
+        let Some(s) = current
+            .as_ref()
+            .filter(|s| s.queue && s.encoder == std::ptr::from_ref(encoder).addr())
+        else {
+            return false;
+        };
+        s.block.is_some_and(|first| {
+            s.packets[first.max(s.last_cut)..]
+                .iter()
+                .any(|p| p.producer() == Some(Producer::Shadow))
+        })
+    })
+}
+
+pub(crate) fn copy(
+    encoder: &mut CommandEncoder,
+    from: &Buffer,
+    to: &Buffer,
+    offset: u64,
+    bytes: u64,
+) {
+    if let Some(stage) = phase_for(encoder) {
+        drop(Commit::new(
+            encoder,
+            stage,
+            Operation::Copy(from.clone(), to.clone(), offset, bytes),
+        ));
+    } else {
+        encoder.copy_buffer_to_buffer(from, 0, to, offset, bytes);
     }
 }
 impl Drop for Phase {
@@ -189,6 +358,26 @@ fn phase_for(encoder: &CommandEncoder) -> Option<Stage> {
     })
 }
 
+pub(crate) fn accepts(encoder: &CommandEncoder) -> bool {
+    phase_for(encoder).is_some()
+}
+
+pub(crate) fn split(index: usize, count: usize) -> Option<Phase> {
+    let current = PHASE.get()?;
+    if count == 2 && current.producer == Some(Producer::Filter) {
+        Some(
+            if index == 0 {
+                Producer::Evaluate
+            } else {
+                Producer::Soften
+            }
+            .enter(),
+        )
+    } else {
+        None
+    }
+}
+
 #[cfg(test)]
 thread_local! {static INLINE: Cell<bool> = const { Cell::new(false) };}
 #[cfg(test)]
@@ -201,6 +390,30 @@ pub(crate) fn inline<T>(work: impl FnOnce() -> T) -> T {
     }
     let _guard = Restore(INLINE.replace(true));
     work()
+}
+
+pub(crate) fn active(encoder: &CommandEncoder) -> bool {
+    SESSION.with_borrow(|current| {
+        current
+            .as_ref()
+            .is_some_and(|s| s.enabled && s.encoder == std::ptr::from_ref(encoder).addr())
+    })
+}
+
+pub(crate) fn queue_enabled(encoder: &CommandEncoder) -> bool {
+    #[cfg(not(target_family = "wasm"))]
+    {
+        SESSION.with_borrow(|current| {
+            current
+                .as_ref()
+                .is_some_and(|s| s.queue && s.encoder == std::ptr::from_ref(encoder).addr())
+        })
+    }
+    #[cfg(target_family = "wasm")]
+    {
+        let _ = encoder;
+        false
+    }
 }
 
 pub(crate) fn available() -> bool {
@@ -238,6 +451,8 @@ impl Head {
 enum Command {
     Pass(Head, Operation),
     Native(wgpu::CommandBuffer),
+    #[cfg(not(target_family = "wasm"))]
+    Heap(wgpu::CommandBuffer, Option<Box<crate::rdg::Activation>>),
 }
 
 /// A native reconstruction splits the primary encoder at the call site.
@@ -268,6 +483,7 @@ pub(crate) fn native_prefix(
                     region: None,
                     movable: false,
                     resident: None,
+                    producer: None,
                 },
                 command: Command::Native(cmd),
             });
@@ -281,7 +497,14 @@ enum Operation {
     Raster(Raster),
     Compute(Kernel),
     Clear(Buffer),
+    Clears(Vec<Buffer>),
+    Copy(Buffer, Buffer, u64, u64),
     Display(crate::scene3d::DisplayDraw),
+    #[cfg(not(target_family = "wasm"))]
+    Boundary {
+        fork: bool,
+        stamp: Option<(wgpu::QuerySet, u32)>,
+    },
 }
 
 impl Operation {
@@ -292,11 +515,174 @@ impl Operation {
             }
             Self::Compute(c) => c.encode(enc),
             Self::Clear(b) => enc.clear_buffer(&b, 0, None),
+            Self::Clears(buffers) => {
+                for b in buffers {
+                    enc.clear_buffer(&b, 0, None);
+                }
+            }
+            Self::Copy(from, to, offset, bytes) => {
+                enc.copy_buffer_to_buffer(&from, 0, &to, offset, bytes)
+            }
             Self::Display(d) => d.encode(enc),
+            #[cfg(not(target_family = "wasm"))]
+            Self::Boundary { stamp, .. } => {
+                if let Some((set, index)) = stamp {
+                    enc.write_timestamp(&set, index);
+                }
+            }
         }
     }
 }
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn offer(
+    encoder: &CommandEncoder,
+    producer: Producer,
+    build: impl FnOnce() -> crate::rdg::scene_queue::Request,
+) {
+    SESSION.with_borrow_mut(|current| {
+        if let Some(s) = current.as_mut()
+            && s.queue
+            && s.encoder == std::ptr::from_ref(encoder).addr()
+            && let Some(p) = s.packets.last_mut()
+            && p.producer() == Some(producer)
+            && let Command::Pass(_, Operation::Compute(kernel)) = &mut p.command
+        {
+            kernel.request = Some(Box::new(build()));
+        }
+    })
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) struct Body(Operation);
+#[cfg(not(target_family = "wasm"))]
+impl Body {
+    pub(crate) fn record(self, encoder: &mut CommandEncoder) {
+        self.0.encode(encoder);
+    }
+    /// Evaluation runs independently. The selected filter keeps its original
+    /// pipeline, workgroup, bindings and live specialization.
+    pub(crate) fn after_first_grid(&self) -> Result<Self, String> {
+        let Operation::Compute(k) = &self.0 else {
+            return Err("expected a compute body".into());
+        };
+        let end = k
+            .commands
+            .iter()
+            .position(|op| matches!(op, Dispatch::Grid(_)))
+            .ok_or("missing dispatch")?;
+        Ok(Self(Operation::Compute(Kernel {
+            label: k.label.clone(),
+            commands: k.commands[end + 1..].to_vec(),
+            stamp: None,
+            request: None,
+        })))
+    }
+    pub(crate) fn duplicate(&self) -> Self {
+        Self(match &self.0 {
+            Operation::Raster(r) => Operation::Raster(r.clone()),
+            Operation::Clear(b) => Operation::Clear(b.clone()),
+            Operation::Clears(b) => Operation::Clears(b.clone()),
+            Operation::Copy(a, b, i, n) => Operation::Copy(a.clone(), b.clone(), *i, *n),
+            _ => unreachable!("only closed graphics and transfer commands may be duplicated"),
+        })
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
 impl Packet {
+    pub(crate) fn request(&mut self) -> Option<Box<crate::rdg::scene_queue::Request>> {
+        let Command::Pass(_, Operation::Compute(kernel)) = &mut self.command else {
+            return None;
+        };
+        kernel.request.take()
+    }
+    pub(crate) fn placed(&self) -> &[crate::rdg::Resource] {
+        match &self.command {
+            Command::Heap(_, Some(v)) => v.resources(),
+            _ => &[],
+        }
+    }
+    pub(crate) fn activation(&self) -> Option<&crate::rdg::Activation> {
+        match &self.command {
+            Command::Heap(_, Some(v)) => Some(v),
+            _ => None,
+        }
+    }
+    pub(crate) fn take_activation(&mut self) -> Option<Box<crate::rdg::Activation>> {
+        match &mut self.command {
+            Command::Heap(_, slot) => slot.take(),
+            _ => None,
+        }
+    }
+    pub(crate) fn stamp(&self) -> Option<Stamp> {
+        let Command::Pass(_, Operation::Compute(k)) = &self.command else {
+            return None;
+        };
+        k.stamp.clone()
+    }
+    pub(crate) fn depth_target(&self) -> Option<(&wgpu::Texture, usize)> {
+        let Command::Pass(_, Operation::Raster(r)) = &self.command else {
+            return None;
+        };
+        let depth = r.depth.as_ref()?;
+        if !matches!(depth.depth?.load, wgpu::LoadOp::Clear(_)) {
+            return None;
+        }
+        Some((depth.view.texture(), r.commands.len()))
+    }
+    pub(crate) fn detach(&mut self, fork: bool, stamp: Option<(wgpu::QuerySet, u32)>) -> Body {
+        let Command::Pass(_, body) = &mut self.command else {
+            unreachable!("native cut was checked")
+        };
+        let mut op = std::mem::replace(body, Operation::Boundary { fork, stamp });
+        if let Operation::Compute(k) = &mut op {
+            k.stamp = None;
+        }
+        Body(op)
+    }
+    pub(crate) fn fork(&self) -> bool {
+        matches!(
+            self.command,
+            Command::Heap(..) | Command::Pass(_, Operation::Boundary { fork: true, .. })
+        )
+    }
+}
+impl Packet {
+    /// A split kernel, a raw pass or a multi-draw atlas needs a different
+    /// command map. Do not infer its coverage from a shared stage name.
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn producer(&self) -> Option<Producer> {
+        let producer = self.phase.producer?;
+        let Command::Pass(_, body) = &self.command else {
+            return None;
+        };
+        let ok = match (producer, body) {
+            (Producer::Depth | Producer::Shadow, Operation::Raster(pass)) => {
+                pass.depth.is_some() && pass.colors.iter().all(Option::is_none)
+            }
+            (Producer::Forward, Operation::Raster(pass)) => pass.colors.iter().any(Option::is_some),
+            (Producer::TriangleClear, Operation::Clears(v)) => !v.is_empty(),
+            (Producer::MaskClear, Operation::Clear(_)) => true,
+            (Producer::MaskCopy, Operation::Copy(..)) => true,
+            (stage, Operation::Compute(k)) => {
+                let n = k
+                    .commands
+                    .iter()
+                    .filter(|op| matches!(op, Dispatch::Grid(_)))
+                    .count();
+                match stage {
+                    Producer::Filter => n == 2,
+                    Producer::Triangles => n > 0 && n.is_multiple_of(3),
+                    Producer::Evaluate | Producer::Soften | Producer::Clusters => n == 1,
+                    _ => false,
+                }
+            }
+            _ => false,
+        };
+        ok.then_some(producer)
+    }
+
     pub(crate) fn display(before: CommandEncoder, draw: crate::scene3d::DisplayDraw) -> Self {
         Self {
             phase: Stage {
@@ -305,6 +691,7 @@ impl Packet {
                 region: None,
                 movable: false,
                 resident: None,
+                producer: None,
             },
             command: Command::Pass(Head::Fixed(before), Operation::Display(draw)),
         }
@@ -327,7 +714,17 @@ impl Packet {
         current: &mut Option<CommandEncoder>,
         join: bool,
     ) -> Option<wgpu::CommandBuffer> {
+        #[cfg(not(target_family = "wasm"))]
+        let join = join && !self.fork();
         match self.command {
+            #[cfg(not(target_family = "wasm"))]
+            Command::Heap(buffer, marker) => {
+                assert!(
+                    marker.is_none() && current.is_none(),
+                    "missing viewport ownership cut"
+                );
+                Some(buffer)
+            }
             Command::Native(buffer) => {
                 debug_assert!(current.is_none());
                 Some(buffer)
@@ -346,6 +743,11 @@ impl Packet {
     }
     pub(crate) fn finish(self) -> wgpu::CommandBuffer {
         match self.command {
+            #[cfg(not(target_family = "wasm"))]
+            Command::Heap(buffer, marker) => {
+                assert!(marker.is_none(), "unclaimed viewport activation");
+                buffer
+            }
             Command::Native(buffer) => buffer,
             Command::Pass(head, operation) => {
                 let mut before = head.encoder(None);
@@ -429,12 +831,14 @@ impl<T: Into<Operation>> Drop for Commit<'_, T> {
     }
 }
 
+#[derive(Clone)]
 struct Color {
     view: TextureView,
     slice: Option<u32>,
     resolve: Option<TextureView>,
     ops: wgpu::Operations<wgpu::Color>,
 }
+#[derive(Clone)]
 struct Depth {
     view: TextureView,
     depth: Option<wgpu::Operations<f32>>,
@@ -443,6 +847,7 @@ struct Depth {
 // Reserve the query on the originating viewport. The worker only writes
 // its two assigned indices. All query resolves follow the scene stage.
 type Stamp = (wgpu::QuerySet, Option<u32>, Option<u32>);
+#[derive(Clone)]
 struct Raster {
     stamp: Option<Stamp>,
     label: Option<String>,
@@ -463,6 +868,7 @@ fn owned(slice: BufferSlice<'_>) -> Slice {
         slice.offset()..slice.offset() + slice.size(),
     )
 }
+#[derive(Clone)]
 enum Draw {
     Pipeline(wgpu::RenderPipeline),
     Bind(u32, Option<BindGroup>, Vec<u32>),
@@ -701,15 +1107,19 @@ struct Kernel {
     stamp: Option<Stamp>,
     label: Option<String>,
     commands: Vec<Dispatch>,
+    #[cfg(not(target_family = "wasm"))]
+    request: Option<Box<crate::rdg::scene_queue::Request>>,
 }
 impl From<Kernel> for Operation {
     fn from(v: Kernel) -> Self {
         Self::Compute(v)
     }
 }
+#[derive(Clone)]
 enum Dispatch {
     Pipeline(wgpu::ComputePipeline),
     Bind(u32, Option<BindGroup>, Vec<u32>),
+    Kernel(std::sync::Arc<crate::rdg::KernelGroup>),
     Grid([u32; 3]),
     Indirect(Buffer, u64),
 }
@@ -728,6 +1138,7 @@ impl Kernel {
         for cmd in self.commands {
             match cmd {
                 Dispatch::Pipeline(pipeline) => p.set_pipeline(&pipeline),
+                Dispatch::Kernel(group) => p.set_bind_group(0, group.bind(), &[]),
                 Dispatch::Bind(index, b, offsets) => p.set_bind_group(index, b.as_ref(), &offsets),
                 Dispatch::Grid([x, y, z]) => p.dispatch_workgroups(x, y, z),
                 Dispatch::Indirect(b, offset) => p.dispatch_workgroups_indirect(&b, offset),
@@ -741,12 +1152,20 @@ enum ComputeTarget<'a> {
 }
 pub(super) struct Compute<'a>(ComputeTarget<'a>);
 impl<'a> Compute<'a> {
+    pub fn set_kernel_group(&mut self, group: std::sync::Arc<crate::rdg::KernelGroup>) {
+        match &mut self.0 {
+            ComputeTarget::Immediate(p) => p.set_bind_group(0, group.bind(), &[]),
+            ComputeTarget::Pending(v) => v.body().commands.push(Dispatch::Kernel(group)),
+        }
+    }
     pub fn new(enc: &'a mut CommandEncoder, d: &wgpu::ComputePassDescriptor<'_>) -> Self {
         if let Some(stage) = phase_for(enc) {
             return Self(ComputeTarget::Pending(Commit::new(
                 enc,
                 stage,
                 Kernel {
+                    #[cfg(not(target_family = "wasm"))]
+                    request: None,
                     stamp: d.timestamp_writes.as_ref().map(|w| {
                         (
                             w.query_set.clone(),

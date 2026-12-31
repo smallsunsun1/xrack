@@ -118,23 +118,29 @@ impl Producers {
             std::array::from_fn(|i| graph.resource(names[i], kinds[i], true))
         });
         let ao = key.occlusion.map(|(depth, bytes)| {
-            let visibility = graph.resource("AO visibility", Kind::Buffer { bytes }, true);
+            let visibility = graph.history("AO visibility", Kind::Buffer { bytes });
             // The raw map remains in the AO cache. A softness-only edit
             // consumes a previous frame's raw map without evaluating again.
             let raw = if key.view.soften {
-                graph.resource("AO raw samples", Kind::Buffer { bytes }, true)
+                graph.history("AO raw samples", Kind::Buffer { bytes })
             } else {
                 visibility
             };
-            (graph.resource("AO depth", depth, true), raw, visibility)
+            let params = graph.frame_input(
+                "AO parameters",
+                Kind::Buffer {
+                    bytes: (super::super::screen_depth::UNIFORM_BYTES + 32) as u64,
+                },
+            );
+            (graph.history("AO depth", depth), raw, visibility, params)
         });
         if (key.view.evaluate || key.view.soften) && ao.is_none() {
             return Err("missing AO producer resources".into());
         }
         let shadow = atlas.as_ref().map(|a| {
             (
-                graph.resource("shadow depth array", a.depth, true),
-                graph.resource("packed shadow rows", Kind::Buffer { bytes: a.bytes }, true),
+                graph.history("shadow depth array", a.depth),
+                graph.history("packed shadow rows", Kind::Buffer { bytes: a.bytes }),
                 a.writes.as_slice(),
             )
         });
@@ -200,15 +206,17 @@ impl Producers {
                     uses.push(buffer.all(Access::StorageRead));
                 }
             }
-            if let Some((depth, raw, visibility)) = ao {
+            if let Some((depth, raw, visibility, params)) = ao {
                 match pass {
                     Depth => uses.push(depth.all(Access::DepthWrite)),
                     Evaluate => {
                         uses.push(depth.all(Access::Sample));
+                        uses.push(params.all(Access::Uniform));
                         uses.push(raw.all(Access::StorageWrite));
                     }
                     Soften => {
                         uses.push(raw.all(Access::StorageRead));
+                        uses.push(params.all(Access::Uniform));
                         uses.push(visibility.all(Access::StorageWrite));
                     }
                     Forward => uses.push(visibility.all(Access::StorageRead)),
@@ -455,6 +463,7 @@ impl ScreenLighting {
         shadow: Option<(&ShadowAtlas, &[AtlasWrite])>,
         lights: &wgpu::Buffer,
         masks: Option<u64>,
+        queue_grid: bool,
         size: [u32; 2],
         workload: impl std::hash::Hash,
     ) -> bool {
@@ -464,6 +473,7 @@ impl ScreenLighting {
         };
         let mut key = cache.entries[selected].key;
         let first = if masks.is_some()
+            && !queue_grid
             && !key.ao_first
             && (key.view.evaluate || key.view.soften)
             && crate::rdg::adaptive()

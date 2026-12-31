@@ -1,4 +1,4 @@
-import { MaterialField, Entry, GraphCard, XrSample, XrField, XrCard } from "records.xr";
+import { MaterialField, Entry, GraphCard, XrSample, XrField, XrCard, RdgReport, RdgRow, RdgLink } from "records.xr";
 import { Tool } from "controls.xr";
 
 export component XrSampleBar inherits Rectangle {
@@ -192,5 +192,139 @@ export component MaterialParameter inherits Rectangle {
         maximum <- root.control.maximum; step:1;
         enabled <- !root.readonly;value <-> root.draft;
         released(value)=>{root.commit.emit(value);}
+    }
+}
+
+// Each item uses the normal focus and activation rules, including items
+// produced by the two repeaters below.
+component RdgItem inherits Button {
+    in property <RdgRow> item;
+    signal pick();
+    width:400px; height:31px; y <- root.item.line*33px;
+    text <- root.item.name; accessible-name <- root.caption;
+    private property <string> caption <- root.item.waits > 0 ?
+        @tr("rdg-row-wait",name:root.item.name,queue:root.item.tag,n:root.item.waits) : root.item.name+"  "+root.item.tag;
+    border-radius:4px; padding:0px;
+    border-width <- root.item.chosen ? 1px : 0px; border-color:#5482ae;
+    background <- self.pressed ? #355677 : root.item.chosen ? #254262 : hover.hovered ? #23364a : #182532;
+    clicked=>{root.pick.emit();}
+    Tooltip {text <- root.caption;delay:350;}
+    ButtonContent {
+        hover := HoverHandler {width:100%;height:100%;}
+        Rectangle {x:8px;y:10px;width:7px;height:7px;border-radius:3px;
+            background <- root.item.waits>0 ? #f2b464 : root.item.compute ? #66dec6 : #8abdf4;}
+        Text {x:22px;y:5px;width:252px;height:19px;font-size:12px;color:#e6f0fc;max-lines:1;overflow:elide;text <- root.item.name;}
+        Text {x:275px;y:5px;width:116px;height:19px;font-size:12px;horizontal-alignment:right;max-lines:1;overflow:elide;
+            color <- root.item.waits>0 ? #f9c981 : root.item.compute ? #7de5cc : #b4cce6;
+            text <- root.item.waits>0 ? @tr("rdg-waits",n:root.item.waits) : root.item.tag;}
+        Rectangle {visible <- root.item.span>0;x:9px;y:25px;width:382px;height:3px;background:#354b60;
+            Rectangle {x <- root.item.start*380px;width <- Math.max(2px,root.item.span*380px);height:3px;
+                background <- root.item.compute ? #66dec6 : root.item.chosen ? #93c8ff : #5689bb;}
+        }
+    }
+}
+
+component RdgRelated inherits Button {
+    in property <RdgLink> item;
+    signal go();
+    width:250px;height:44px;y <- root.item.line*46px; padding:0px;
+    background <- self.pressed ? #355677 : pointer.hovered ? #2c4059 : #1d2c3e;
+    border-radius:4px; border-width:0px;
+    private property <string> caption <- root.item.relation=="Wait" ? @tr("rdg-wait",name:root.item.name)
+          : root.item.relation=="Dependency" ? @tr("rdg-dep",name:root.item.name)
+          : root.item.relation=="Reuse" ? @tr("rdg-reuse",name:root.item.name)
+          : root.item.relation=="Handoff" ? @tr("rdg-switch",name:root.item.name)
+          : root.item.relation+" · "+root.item.name;
+    text <- root.caption;
+    accessible-name <- root.caption+"  "+root.item.detail;
+    Tooltip {text <- root.caption+"  "+root.item.detail;delay:350;}
+    clicked=>{root.go.emit();}
+    ButtonContent {
+        pointer := HoverHandler {width:100%;height:100%;}
+        Text {x:8px;y:3px;width:232px;height:20px;font-size:12px;max-lines:1;overflow:elide;text <- root.caption;
+            color <- root.item.relation=="Wait" ? #ffcb79 : root.item.resource ? #82ddc7 : #c5dcf9;}
+        Text {x:8px;y:22px;width:232px;height:19px;font-size:11px;max-lines:1;overflow:elide;text <- root.item.detail;color:#afc2d9;}
+    }
+}
+
+export component FrameInspector inherits Rectangle {
+    in property <RdgReport> report;
+    private property <string> decision <- root.report.reason!="" ? @tr("rdg-queue-blocked",reason:root.report.reason) : root.report.policy!="" ?
+        @tr("rdg-queue-chosen",mode:root.report.policy) : root.report.over!="" ? @tr("rdg-over",bytes:root.report.over) : "";
+    signal command(verb:string,key:int);
+    width:720px;height:422px;background:#101923;
+    rdg-stages := Tool {x:12px;y:8px;width:78px;height:30px;title <- @tr("rdg-stages");run=>{root.command.emit("rdg-stages",0);}}
+    rdg-refresh := Tool {x:96px;y:8px;width:78px;height:30px;title <- @tr("rdg-refresh");accent:true;
+        available <- !root.report.pending && !root.report.live;run=>{root.command.emit("rdg-capture",0);}}
+    rdg-live := Tool {x:180px;y:8px;width:78px;height:30px;title <- root.report.live ? @tr("rdg-paused") : @tr("rdg-live");
+        active <- root.report.live;run=>{root.command.emit("rdg-live",0);}}
+    rdg-older := Tool {x:270px;y:8px;width:29px;height:30px;title:"‹";description <- @tr("rdg-older");
+        available <- root.report.older;run=>{root.command.emit("rdg-older",0);}}
+    Text {x:301px;y:14px;width:87px;height:19px;font-size:12px;color:#e2eefc;horizontal-alignment:center;
+        text <- root.report.frame==0 ? "—" : @tr("rdg-frame",n:root.report.frame);}
+    rdg-newer := Tool {x:390px;y:8px;width:29px;height:30px;title:"›";description <- @tr("rdg-newer");
+        available <- root.report.newer;run=>{root.command.emit("rdg-newer",0);}}
+    rdg-prev := Tool {x:432px;y:8px;width:29px;height:30px;title:"‹";description <- @tr("rdg-prev-scope");
+        available <- root.report.graph>1;run=>{root.command.emit("rdg-prev",0);}}
+    Text {x:467px;y:5px;width:205px;height:20px;font-size:12px;color:#cadbee;max-lines:1;overflow:elide;
+        text <- root.report.scope;horizontal-alignment:center;
+        Tooltip {text <- @tr("rdg-scope",n:root.report.graph,count:root.report.graphs,name:root.report.scope);}
+    }
+    Text {x:467px;y:23px;width:205px;height:19px;font-size:11px;color:#8fb2d5;horizontal-alignment:center;
+        text <- root.report.graphs>0 ? root.report.phase+"   "+root.report.graph+" / "+root.report.graphs : "";}
+    rdg-next := Tool {x:679px;y:8px;width:29px;height:30px;title:"›";description <- @tr("rdg-next-scope");
+        available <- root.report.graph<root.report.graphs;run=>{root.command.emit("rdg-next",0);}}
+
+    Text {visible <- root.report.graphs==0;x:32px;y:180px;width:656px;height:56px;wrap:word-wrap;horizontal-alignment:center;
+        font-size:15px;color:#c0d4e8;text <- root.report.timeout ? @tr("rdg-timeout") : root.report.pending ? @tr("rdg-pending") : @tr("rdg-empty");}
+    Rectangle {visible <- root.report.graphs>0;x:12px;y:49px;width:696px;height:364px;background:#00000000;
+        rdg-tasks := Tool {width:112px;height:29px;label-size:12px;title <- @tr("rdg-tasks",n:root.report.passes);
+            active <- !root.report.show-resources;run=>{root.command.emit("rdg-tasks",0);}}
+        rdg-resources := Tool {x:118px;width:128px;height:29px;label-size:12px;title <- @tr("rdg-resources",n:root.report.resources);
+            active <- root.report.show-resources;run=>{root.command.emit("rdg-resources",0);}}
+        Text {x:252px;y:7px;width:148px;height:18px;font-size:11px;color:#a5bfd6;horizontal-alignment:right;
+            text <- @tr("rdg-ranks");}
+        Text {visible <- root.report.pages==0;y:155px;width:400px;font-size:14px;color:#c0d4e8;text <- @tr("rdg-no-rows");horizontal-alignment:center;}
+        Rectangle {y:37px;width:400px;height:295px;background:#00000000;
+            for item in root.report.rows : RdgItem {item <- item;pick=>{root.command.emit("rdg-pick",item.key);}}
+        }
+        rdg-up := Tool {y:335px;width:32px;height:29px;title:"‹";description <- @tr("rdg-prev-page");
+            available <- root.report.page>1;run=>{root.command.emit("rdg-up",0);}}
+        Text {x:33px;y:343px;width:104px;height:17px;font-size:11px;horizontal-alignment:center;color:#c0d4e8;
+            text <- root.report.pages==0 ? "—" : @tr("rdg-page",n:root.report.page,count:root.report.pages);}
+        rdg-down := Tool {x:138px;y:335px;width:32px;height:29px;title:"›";description <- @tr("rdg-next-page");
+            available <- root.report.page<root.report.pages;run=>{root.command.emit("rdg-down",0);}}
+        Text {x:175px;y:343px;width:111px;height:18px;font-size:12px;horizontal-alignment:right;color:#f4c17a;text <- @tr("rdg-waits",n:root.report.waits);}
+        Text {x:290px;y:343px;width:110px;height:18px;font-size:12px;horizontal-alignment:right;color:#7de5cc;text <- @tr("rdg-aliases",n:root.report.aliases);}
+
+        Rectangle {x:412px;width:284px;height:364px;background:#182534;border-radius:6px;
+            Text {x:12px;y:11px;width:260px;height:37px;wrap:word-wrap;max-lines:2;overflow:elide;font-size:14px;font-weight:650;color:#e3efff;
+                text <- root.report.name;Tooltip {text <- root.report.name;}}
+            Text {x:12px;y:49px;width:260px;height:19px;font-size:12px;color:#9ebad7;max-lines:1;overflow:elide;
+                text <- root.report.kind;Tooltip {text <- root.report.kind;}}
+            Text {x:12px;y:69px;width:260px;height:20px;font-size:12px;color:#7ddfc6;max-lines:1;overflow:elide;
+                text <- root.report.placement=="External" ? @tr("rdg-external") : root.report.placement=="FrameInput" ? @tr("rdg-input")
+                    : root.report.placement=="History" ? @tr("rdg-history") : root.report.placement=="Transient" ? @tr("rdg-transient")
+                    : root.report.placement;}
+            Text {x:135px;y:69px;width:137px;height:19px;font-size:12px;color:#bdd7f4;horizontal-alignment:right;
+                text <- root.report.slot>=0 ? @tr("rdg-slot",slot:root.report.slot) : "";}
+            Text {x:12px;y:90px;width:260px;height:35px;font-size:12px;color:#ccdeef;wrap:word-wrap;
+                text <- root.report.name=="" ? "" : root.report.show-resources ?
+                    (root.report.first>0 ? @tr("rdg-life",first:root.report.first,last:root.report.last,size:root.report.bytes) : @tr("rdg-unused",size:root.report.bytes))
+                    : root.report.order=="Stage" ? @tr("rdg-order-stage") : root.report.order=="Attachment" ? @tr("rdg-order-attachment")
+                    : root.report.order=="EncoderBoundary" ? @tr("rdg-order-encoder") : root.report.order=="PacketGroup" ? @tr("rdg-order-packet")
+                    : root.report.order=="Recorded" ? @tr("rdg-order-recorded") : root.report.order=="Movable" ? @tr("rdg-order-move")
+                    : root.report.order=="Declared" ? @tr("rdg-order-declared") : root.report.order=="Effect" ? @tr("rdg-order-effect")
+                    : @tr("rdg-order-dependencies");}
+            rdg-decision := Text {x:12px;y:125px;width:260px;height:45px;font-size:12px;wrap:word-wrap;max-lines:3;overflow:elide;color:#f5c47e;
+                text <- root.decision;Tooltip {text <- root.decision;}}
+            Text {x:12px;y:174px;width:264px;height:19px;font-size:12px;font-weight:600;color:#98b9dd;text <- @tr("rdg-links",n:root.report.link-count);}
+            rdg-links := ScrollView {x:10px;y:197px;width:250px;height:157px;content-width:250px;content-height <- root.report.link-count*46px;
+                vertical-scroll-bar-policy <- always-off;horizontal-scroll-bar-policy <- always-off;
+                for entry in root.report.links : RdgRelated {item <- entry;go=>{root.command.emit(entry.resource?"rdg-resource":"rdg-task",entry.key);}}
+            }
+            rdg-scroll := ScrollBar {target <- rdg-links;x:263px;y:197px;width:16px;height:157px;
+                accessible-name <- @tr("rdg-links",n:root.report.link-count);}
+        }
     }
 }

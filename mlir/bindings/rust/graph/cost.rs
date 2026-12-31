@@ -178,6 +178,10 @@ mod tests {
         assert!(beam_key(7, u64::MAX, u128::MAX) < beam_key(8, 0, 0));
         assert!(release_key(4, 9) > release_key(9, 4));
         assert!(release_key(7, 9) > release_key(2, 4));
+        assert!(recording_key(0, 0, 2) > recording_key(0, 0, 1));
+        assert!(recording_key(8, 2, 0) > recording_key(0, 0, 3));
+        assert!(recording_key(1, 2, 0) > recording_key(2, 2, 9));
+        assert_eq!(recording_key(1, 0, 0), recording_key(1, 0, 1));
         assert!(!prefer_queue_plan(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1024));
         assert!(prefer_queue_plan(2, 10, 256, 1, 2, 3, 12, 512, 2, 3, 512));
         assert!(!prefer_queue_plan(2, 10, 256, 1, 2, 3, 12, 512, 2, 3, 511));

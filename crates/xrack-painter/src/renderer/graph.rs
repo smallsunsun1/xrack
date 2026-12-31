@@ -256,7 +256,18 @@ impl Submission {
         queue.submit(self.ordered(plan).chain(tail.into_iter().flatten()));
     }
 
-    fn ordered(mut self, plan: Option<&SubmissionOrder>) -> impl Iterator<Item = CommandBuffer> {
+    fn ordered(self, plan: Option<&SubmissionOrder>) -> impl Iterator<Item = CommandBuffer> {
+        self.command_stream(plan).map(|(_, buffer)| buffer)
+    }
+
+    /// Retain stage identities when the renderer inserts a queue fork
+    /// between two command buffers of one stage. Native prefixes precede
+    /// the stage's own commands in both submission paths.
+    #[doc(hidden)]
+    pub fn command_stream(
+        mut self,
+        plan: Option<&SubmissionOrder>,
+    ) -> impl Iterator<Item = (Stage, CommandBuffer)> {
         let order = plan.map_or_else(|| schedule(), SubmissionOrder::stages);
         order
             .iter()
@@ -271,7 +282,13 @@ impl Submission {
                     counts[stage as usize] = counts[stage as usize].saturating_add(1);
                     c.set(counts);
                 });
-                Some(prefix.into_iter().flatten().chain(std::iter::once(buffer)))
+                Some(
+                    prefix
+                        .into_iter()
+                        .flatten()
+                        .chain(std::iter::once(buffer))
+                        .map(move |b| (stage, b)),
+                )
             })
             .flatten()
     }

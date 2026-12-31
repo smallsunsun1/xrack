@@ -35,6 +35,21 @@ export struct InspectorField { inherited: string, prefab: string, modified: bool
 
 export struct GraphCard { swatch:color, key: int, x: int, y: int, title: string, tag: string, chosen: bool, running: bool, output: bool }
 
+// Position and span are fractions of the active graph's execution order.
+export struct RdgRow {
+    line:int, key:int, name:string, tag:string, chosen:bool, compute:bool,
+    waits:int, start:float, span:float
+}
+export struct RdgLink { line:int, key:int, resource:bool, relation:string, name:string, detail:string }
+export struct RdgReport {
+    opened:bool, pending:bool, live:bool, timeout:bool, frame:int, older:bool, newer:bool,
+    scope:string, graph:int, graphs:int, phase:string, passes:int, resources:int, waits:int,
+    aliases:int, memory:string, over:string, transfer:string, native:string,
+    show-resources:bool, page:int, pages:int, rows:[RdgRow],
+    name:string, kind:string, placement:string, order:string, reason:string, policy:string, slot:int,
+    first:int, last:int, bytes:string, links:[RdgLink], link-count:int
+}
+
 export struct MotionReadout {
     state: int, cause: string, tick: int, path: string, input-pose: string, guard: string,
     elapsed: int, blend: int, source: string, target: string, frame: int, weight: int

@@ -112,6 +112,41 @@ def checked_transitions(
                 )
 
 
+def check_frame_memory(event: dict) -> None:
+    """Reconcile placed heap bytes, queue reservations and the scene target."""
+    m: dict[str, int] = {k: number(v) for k, v in event["memory"].items()}
+    primary: int = (
+        m["image_bytes"]
+        - m["native_payload"]
+        + m["native_bytes"]
+        + m["buffer_bytes"]
+        + m["frame_input_bytes"]
+    )
+    total: int = primary + m["compute_bytes"]
+    if (
+        m["native_payload"] > m["image_bytes"]
+        or m["native_bytes"] > m["native_separate"]
+        or m["recycled_bytes"] > m["native_bytes"]
+        or m["primary_bytes"] != primary
+        or m["total_bytes"] != total
+    ):
+        raise ValueError("invalid physical scene memory totals")
+    for name in ("compute", "transfer"):
+        limit = event[name + "_limit"]
+        if limit is not None and m[name + "_bytes"] > number(limit):
+            raise ValueError(f"scene exceeds {name} allowance")
+    over: int = max(
+        [0]
+        + [
+            value - number(event[key])
+            for key, value in (("transient_target", primary), ("total_target", total))
+            if event[key] is not None
+        ]
+    )
+    if over != m["over_target"] or (over and m["compute_bytes"]):
+        raise ValueError("incorrect scene budget decision")
+
+
 def replay_plan(plan: dict) -> dict:
     """Check the captured order, including disjoint ranges and both queue clocks."""
     tasks = by_id(plan["tasks"])
@@ -250,6 +285,24 @@ def replay_plan(plan: dict) -> dict:
     for key in ("transitions", "waits", "recorded", "read_bytes", "write_bytes"):
         if min(totals[key], (1 << 64) - 1) != plan["metrics"][key]:
             raise ValueError(f"incorrect {key} total")
+    memory = plan["metrics"].get("memory")
+    if memory is not None:
+        classes: Counter[str] = Counter()
+        for resource in resources.values():
+            owner = resource["residency"]
+            if owner not in ("Transient", "FrameInput", "External", "History") or (
+                (owner == "Transient") == resource["imported"]
+            ):
+                raise ValueError("resource ownership disagrees with import")
+            classes[owner] += number(resource["bytes"])
+        if (
+            classes["Transient"] != logical
+            or classes["History"] != memory["history_bytes"]
+            or classes["External"] != memory["external_bytes"]
+            or classes["FrameInput"] != memory["frame_input_bytes"]
+            or memory["image_bytes"] + memory["buffer_bytes"] != plan["allocated_bytes"]
+        ):
+            raise ValueError("incorrect scene resource class totals")
     return {
         "passes": len(tasks),
         "culled": len(plan["culled"]),
@@ -266,6 +319,9 @@ def reports(capture: dict, frame: int | None, scope: str | None) -> dict:
     for number_id, data in rdg_trace.frames_for(capture, frame):
         if data["issues"] or data["pending_workers"]:
             raise ValueError(f"incomplete recording for frame {number_id}")
+        for event in data.get("events", []):
+            if event["type"] == "scene_memory":
+                check_frame_memory(event)
         indices: Counter[str] = Counter()
         for graph in data["graphs"]:
             name = graph["scope"]

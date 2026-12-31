@@ -18,6 +18,8 @@ mod shader_cost;
 pub use fusion::{FragmentGraph, FusedFragment};
 pub use shader_cost::FusionCost;
 mod link;
+mod memory;
+pub use memory::{Residency, SceneMemory};
 mod reflection;
 mod region;
 pub(crate) use link::RecordedRegion;
@@ -67,7 +69,8 @@ pub(crate) use inspect::frame::{
 };
 pub(crate) use inspect::observe;
 pub(crate) use inspect::record_images;
-pub use inspect::{FrameHistory, GpuSpan, Insights, capture};
+pub(crate) use inspect::requested;
+pub use inspect::{CaptureRequest, FrameHistory, GpuSpan, Insights, capture};
 #[derive(Default, Debug, Clone, Copy)]
 pub struct PipelineCoverage {
     pub draws: u64,
@@ -83,8 +86,12 @@ pub(crate) use builtin::ComputeModule;
 mod kernels;
 pub(crate) use batch::dispatches;
 pub use batch::{BatchPlan, BatchStats, ColorTarget, Command, DepthTarget, Dispatch, Draw};
-pub(crate) use kernels::{Argument, ComputeChain, Kernel, Launch};
+pub(crate) use kernels::{
+    Argument, ComputeChain, Kernel, KernelGroup, KernelGroups, Launch, Parameters,
+};
 mod heap;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use heap::scene::{Activation, ViewAllocator, ViewImages};
 pub use heap::{
     HeapArena, HeapCacheStats, HeapReport, HeapSwitch, ImageCommand, ImageInput, PlacedBuffer,
     PlacedSlot,
@@ -103,6 +110,7 @@ pub use overlap::{
 mod compiler;
 mod packing;
 mod pixels;
+mod recording;
 // Desktop builds compile the MLIR policy as part of the build. Other targets
 // use its byte-for-byte export, checked by //mlir/xrg:runtime-schedules.
 #[cfg(xrg_bindings)]
@@ -119,6 +127,10 @@ mod tests;
 use execute::Physical;
 pub use execute::{Arena, Bindings};
 mod external;
+mod history;
+mod inline;
+pub use history::HistoryResources;
+pub(crate) use inline::FeaturePasses;
 mod managed;
 pub use managed::{
     ColorOutput, DepthOutput, DrawWork, Grid, IndexStream, Raster, ShaderArgument, ShaderInput,
@@ -137,6 +149,10 @@ pub(crate) use submit::{Atlas, Attachments, PreparedSubmission, Submissions};
 mod parallel;
 #[cfg(not(target_family = "wasm"))]
 mod scene;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) mod scene_queue;
+#[cfg(not(target_family = "wasm"))]
+pub use scene_queue::SceneQueueStats;
 #[cfg(not(target_family = "wasm"))]
 mod setup;
 #[cfg(not(target_family = "wasm"))]
@@ -348,6 +364,7 @@ struct Declaration {
     name: String,
     kind: Kind,
     imported: bool,
+    residency: Residency,
     exported: bool,
 }
 #[derive(Debug, Clone, Hash)]
@@ -440,6 +457,20 @@ pub struct Transition {
     pub to: Access,
     pub alias: Option<Resource>,
 }
+/// The recording constraint supplied to the planner. Queue eligibility
+/// and the final selected GPU lane are independent of this constraint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PassOrder {
+    Dependencies,
+    Effect,
+    Recorded,
+    Stage,
+    Attachment,
+    PacketGroup,
+    EncoderBoundary,
+    Movable,
+    Declared,
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scheduled {
     pub uses: Vec<Use>,
@@ -452,6 +483,7 @@ pub struct Scheduled {
     pub recorded: bool,
     /// True only for work assigned to the independent compute queue.
     pub on_compute: bool,
+    pub order: PassOrder,
     pub dependencies: Vec<usize>,
     pub waits: Vec<usize>,
     pub barriers: Vec<Transition>,
@@ -461,6 +493,8 @@ pub struct Scheduled {
 pub struct Lifetime {
     pub kind: Kind,
     pub imported: bool,
+    /// Ownership of the allocation, independent of its first and last use.
+    pub residency: Residency,
     pub exported: bool,
     id: Resource,
     pub name: String,
@@ -468,6 +502,12 @@ pub struct Lifetime {
     pub last: usize,
     pub slot: Option<usize>,
     pub bytes: u64,
+}
+impl Lifetime {
+    /// The declaration ID is stable across scheduling and command batching.
+    pub fn resource(&self) -> Resource {
+        self.id
+    }
 }
 #[derive(Debug, Clone)]
 pub struct Plan {
@@ -512,6 +552,11 @@ impl FrameGraph {
             name: name.into(),
             kind,
             imported,
+            residency: if imported {
+                Residency::External
+            } else {
+                Residency::Transient
+            },
             exported: false,
             sized_binding: false,
             dedicated: false,
@@ -761,13 +806,20 @@ impl FrameGraph {
     /// Compile at a scene layout cache miss. The renderer exposes only
     /// still-unrecorded pure commands with a complete binding contract.
     pub(crate) fn compile_recording(&self, scope: &str, movable: &[usize]) -> Result<Plan, String> {
-        #[cfg(xrg_live)]
+        self.compile_bound(scope, movable, &[])
+    }
+
+    fn compile_bound(
+        &self,
+        scope: &str,
+        movable: &[usize],
+        jobs: &[window::WindowJob],
+    ) -> Result<Plan, String> {
         if self.tasks.len() > 1
             && crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native
         {
-            return self.recording_order(scope, movable);
+            return self.recording_order(scope, movable, jobs);
         }
-        let _ = (scope, movable);
         self.compile(false)
     }
 
@@ -1119,6 +1171,7 @@ impl FrameGraph {
                 let life = resources[ri].get_or_insert_with(|| Lifetime {
                     id: r.id,
                     imported: r.imported,
+                    residency: r.residency,
                     exported: r.exported,
                     kind: r.kind,
                     name: r.name.clone(),
@@ -1167,6 +1220,13 @@ impl FrameGraph {
                 pipe: p.pipe,
                 on_compute: lane(i),
                 recorded: p.recorded,
+                order: if p.recorded {
+                    PassOrder::Recorded
+                } else if p.keep && p.program.is_none() {
+                    PassOrder::Effect
+                } else {
+                    PassOrder::Dependencies
+                },
                 dependencies: deps.iter().copied().collect(),
                 waits: deps
                     .iter()

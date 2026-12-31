@@ -75,6 +75,7 @@ mod balance;
 pub use balance::{apply_balance_sheet, balance_sheet};
 mod preflight;
 mod profiler;
+mod render_inspector;
 pub use preflight::{
     Preflight, PreflightReport, ReleasePreset, ReleaseTools, TrialBatch, preflight_project,
     preflight_with_frames, preflight_with_preset, preflight_with_tools,

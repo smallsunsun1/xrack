@@ -54,11 +54,17 @@ impl Layout {
     }
 }
 
-fn lower(native: &ComputeCode, layout: Layout) -> Result<ID3DBlob, String> {
+fn lower(native: &ComputeCode, layout: Layout) -> Result<Vec<u8>, String> {
+    let dxc = dxc::current();
     let module = &native.module;
     let info = &native.info;
     let mut options = hlsl::Options {
         fake_missing_bindings: false,
+        shader_model: if dxc.is_some() {
+            hlsl::ShaderModel::V6_0
+        } else {
+            hlsl::ShaderModel::V5_1
+        },
         ..Default::default()
     };
     if layout.samplers != 0 {
@@ -103,6 +109,9 @@ fn lower(native: &ComputeCode, layout: Layout) -> Result<ID3DBlob, String> {
         .pop()
         .ok_or("no DX12 entry")?
         .map_err(|e| e.to_string())?;
+    if let Some(library) = dxc {
+        return dxc::compile(&library, &text, &entry);
+    }
     let symbol = std::ffi::CString::new(entry).map_err(|e| e.to_string())?;
     let mut code = None;
     let mut messages: Option<ID3DBlob> = None;
@@ -129,7 +138,8 @@ fn lower(native: &ComputeCode, layout: Layout) -> Result<ID3DBlob, String> {
             |msg| String::from_utf8_lossy(bytes(msg)).into_owned(),
         )
     })?;
-    code.ok_or_else(|| "DX12 compiler produced no program".to_owned())
+    let blob = code.ok_or_else(|| "DX12 compiler produced no program".to_owned())?;
+    Ok(bytes(&blob).to_vec())
 }
 
 pub(super) fn build(
@@ -224,8 +234,8 @@ pub(super) fn build(
     let mut desc = D3D12_COMPUTE_PIPELINE_STATE_DESC {
         pRootSignature: ManuallyDrop::new(Some(signature.clone())),
         CS: D3D12_SHADER_BYTECODE {
-            pShaderBytecode: bytes(&code).as_ptr().cast(),
-            BytecodeLength: bytes(&code).len(),
+            pShaderBytecode: code.as_ptr().cast(),
+            BytecodeLength: code.len(),
         },
         ..Default::default()
     };

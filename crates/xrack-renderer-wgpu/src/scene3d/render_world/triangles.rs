@@ -37,11 +37,13 @@ struct Dispatch {
     groups: [wgpu::BindGroup; 3],
     masks: Buffer,
     blocks: u32,
+    #[cfg(not(target_family = "wasm"))]
+    queued: Option<Box<[Vec<(u32, Buffer)>; 3]>>,
 }
 
 impl Pipelines {
-    pub(in crate::scene3d) fn new(d: &Device, stream: bool) -> Self {
-        let code = if stream {
+    fn source(stream: bool) -> &'static str {
+        if stream {
             concat!(
                 include_str!("../world/shared.wgsl"),
                 "\n",
@@ -59,7 +61,10 @@ impl Pipelines {
                 "\n",
                 include_str!("triangles.wgsl")
             )
-        };
+        }
+    }
+    pub(in crate::scene3d) fn new(d: &Device, stream: bool) -> Self {
+        let code = Self::source(stream);
         let module = crate::rdg::ComputeModule::new(
             d,
             wgpu::ShaderModuleDescriptor {
@@ -117,7 +122,8 @@ impl Pipelines {
             buffers.push((8, samples));
         }
         let classify = run(&self.classify, &buffers);
-        let scan = run(&self.scan, &[inputs[0], (5, &out.masks), (7, &out.args)]);
+        let prefix = [inputs[0], (5, &out.masks), (7, &out.args)];
+        let scan = run(&self.scan, &prefix);
         let mut index = vec![(5, &out.masks), (6, &out.elements)];
         if !self.stream {
             index.extend([inputs[0], inputs[2]]);
@@ -127,6 +133,16 @@ impl Pipelines {
             groups: [classify, scan, emit],
             masks: out.masks.clone(),
             blocks,
+            #[cfg(not(target_family = "wasm"))]
+            queued: (!self.stream && crate::viewport_gpu_timing::deferred::wants_bindings()).then(
+                || {
+                    Box::new([buffers.as_slice(), &prefix, index.as_slice()].map(|set| {
+                        set.iter()
+                            .map(|&(binding, b)| (binding, b.clone()))
+                            .collect()
+                    }))
+                },
+            ),
         }
     }
 
@@ -137,10 +153,13 @@ impl Pipelines {
         if dispatches.is_empty() {
             return;
         }
-        for job in dispatches {
-            enc.clear_buffer(&job.masks, 0, None);
+        use crate::viewport_gpu_timing::deferred::{self, Producer};
+        let _block = deferred::consecutive(enc);
+        {
+            let _stage = Producer::TriangleClear.enter();
+            deferred::clear_batch(enc, dispatches.iter().map(|job| &job.masks));
         }
-        let _stage = crate::viewport_gpu_timing::deferred::group("Classify", &["Prefix", "Emit"]);
+        let _stage = Producer::Triangles.enter();
         let mut pass = crate::viewport_gpu_timing::compute_pass(
             enc,
             &wgpu::ComputePassDescriptor {
@@ -158,6 +177,49 @@ impl Pipelines {
                 pass.dispatch_workgroups(if stage == 1 { 1 } else { job.blocks }, 1, 1);
             }
         }
+        drop(pass);
+        #[cfg(not(target_family = "wasm"))]
+        if dispatches.iter().all(|d| d.queued.is_some()) {
+            deferred::offer(enc, Producer::Triangles, || Self::branch(dispatches));
+        }
+    }
+    #[cfg(not(target_family = "wasm"))]
+    fn branch(dispatches: &[Dispatch]) -> crate::rdg::scene_queue::Request {
+        use crate::rdg::scene_queue::{Call, Input, Purpose, Request};
+        let mut request = Request {
+            purpose: Purpose::Geometry,
+            inputs: Vec::new(),
+            calls: Vec::new(),
+        };
+        let mut ids = HashMap::new();
+        for (step, entry) in ["classify_triangles", "prefix_triangles", "emit_triangles"]
+            .into_iter()
+            .enumerate()
+        {
+            for d in dispatches {
+                let Some(groups) = &d.queued else { continue };
+                let bindings = groups[step]
+                    .iter()
+                    .map(|(binding, buffer)| {
+                        // Non-indexed meshes and views without a depth pyramid
+                        // use the same read-only handle for multiple bindings.
+                        let id = ids.entry(buffer).or_insert_with(|| {
+                            let id = request.inputs.len();
+                            request.inputs.push(Input::Buffer(buffer.clone()));
+                            id
+                        });
+                        (*binding, *id)
+                    })
+                    .collect();
+                request.calls.push(Call {
+                    entry,
+                    source: Self::source(false),
+                    bindings,
+                    groups: [if step == 1 { 1 } else { d.blocks }, 1, 1],
+                });
+            }
+        }
+        request
     }
 }
 pub(in crate::scene3d) struct Packet {
@@ -181,11 +243,11 @@ impl Packet {
             })
         };
         Self {
-            masks: allocate("Color block masks", 12 * n, Use::COPY_DST),
+            masks: allocate("Color block masks", 12 * n, Use::COPY_DST | Use::COPY_SRC),
             elements: allocate(
                 "Ordered GPU elements",
                 96 * 4 * n,
-                Use::INDEX | Use::COPY_SRC,
+                Use::INDEX | Use::COPY_SRC | Use::COPY_DST,
             ),
             args: allocate(
                 "Color index count",
@@ -417,7 +479,12 @@ impl Native {
                 ready.insert(draw.source, entry.packet.clone());
                 continue;
             }
-            let info = buffer(d, "Resident triangle projection", &params, Use::UNIFORM);
+            let info = buffer(
+                d,
+                "Resident triangle projection",
+                &params,
+                Use::UNIFORM | Use::COPY_SRC,
+            );
             entry.projection = params;
             stats.gpu_triangle_tests += 1;
             stats.gpu_triangle_depth_tests += u64::from(depth.is_some());

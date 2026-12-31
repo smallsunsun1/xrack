@@ -1,11 +1,13 @@
 // A resident block and a streamed leaf use the same 32-triangle address
 // space. Three dispatches preserve authored primitive order, including ties.
-struct BlockMask { kept:atomic<u32>, sampled:atomic<u32>, first:u32 }
+struct BlockMask { kept:u32, sampled:u32, first:u32 }
 @group(0) @binding(5) var<storage,read_write> masks:array<BlockMask>;
 @group(0) @binding(6) var<storage,read_write> elements:array<u32>;
 @group(0) @binding(7) var<storage,read_write> command:array<u32>;
 
 var<workgroup> projected:array<vec4f,96>;
+var<workgroup> kept_bits:atomic<u32>;
+var<workgroup> sampled_bits:atomic<u32>;
 fn visible_triangle(block:u32,lane:u32)->u32 {
     let k=lane*3u;
     if k>=block_size(block){return 0u;}
@@ -52,11 +54,17 @@ fn visible_triangle(block:u32,lane:u32)->u32 {
 
 @compute @workgroup_size(32)
 fn classify_triangles(@builtin(workgroup_id) g:vec3u,@builtin(local_invocation_index) lane:u32){
+    if lane==0u {
+        atomicStore(&kept_bits,0u);
+        atomicStore(&sampled_bits,0u);
+    }
     for(var i=lane;i<block_size(g.x);i+=32u){projected[i]=clip_vertex(g.x,i);}
     workgroupBarrier();
     let mode=visible_triangle(g.x,lane);
-    if mode!=0u{atomicOr(&masks[g.x].kept,1u<<lane);}
-    if mode==2u{atomicOr(&masks[g.x].sampled,1u<<lane);}
+    if mode!=0u{atomicOr(&kept_bits,1u<<lane);}
+    if mode==2u{atomicOr(&sampled_bits,1u<<lane);}
+    workgroupBarrier();
+    if lane==0u {masks[g.x]=BlockMask(atomicLoad(&kept_bits),atomicLoad(&sampled_bits),0u);}
 }
 var<workgroup> ranks:array<vec2u,64>;
 @compute @workgroup_size(64)
@@ -67,7 +75,7 @@ fn prefix_triangles(@builtin(local_invocation_index) lane:u32){
     let end=min(start+span,total);
     var count=vec2u(0u);
     for(var i=start;i<end;i++){
-        count+=vec2u(countOneBits(atomicLoad(&masks[i].kept)),countOneBits(atomicLoad(&masks[i].sampled)));
+        count+=vec2u(countOneBits(masks[i].kept),countOneBits(masks[i].sampled));
     }
     ranks[lane]=count;
     workgroupBarrier();
@@ -88,15 +96,15 @@ fn prefix_triangles(@builtin(local_invocation_index) lane:u32){
     var at=ranks[lane].x;
     for(var i=start;i<end;i++){
         masks[i].first=at;
-        at+=countOneBits(atomicLoad(&masks[i].kept));
+        at+=countOneBits(masks[i].kept);
     }
 }
 @compute @workgroup_size(32)
 fn emit_triangles(@builtin(workgroup_id) g:vec3u,@builtin(local_invocation_index) lane:u32){
-    let bits=atomicLoad(&masks[g.x].kept);
+    let bits=masks[g.x].kept;
     let bit=1u<<lane;
     if (bits&bit)==0u{return;}
     let base=3u*(masks[g.x].first+countOneBits(bits&(bit-1u)));
-    let flag=select(0u,0x80000000u,(atomicLoad(&masks[g.x].sampled)&bit)!=0u);
+    let flag=select(0u,0x80000000u,(masks[g.x].sampled&bit)!=0u);
     for(var j=0u;j<3u;j++){elements[base+j]=flag|color_index(g.x,3u*lane+j);}
 }

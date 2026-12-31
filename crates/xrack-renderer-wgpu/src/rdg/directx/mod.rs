@@ -18,6 +18,7 @@ use windows::{
 mod bind;
 mod clock;
 mod compiler;
+mod dxc;
 
 fn error(e: windows::core::Error) -> String {
     format!("DX12 compute queue: {e}")

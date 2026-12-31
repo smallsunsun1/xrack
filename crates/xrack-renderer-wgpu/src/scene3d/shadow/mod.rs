@@ -861,7 +861,9 @@ impl Shadows {
                         .position(|(key, _)| key == path)
                         .and_then(|i| self.receiver_maps.remove(i))
                         .unwrap_or_else(|| (path.to_vec(), receivers::Demand::new(ctx.device)));
+                    crate::viewport_gpu_timing::deferred::cut(ctx.encoder);
                     let cells = entry.1.sample(ctx, path, source, &plan, lights);
+                    crate::viewport_gpu_timing::deferred::cut(ctx.encoder);
                     self.receiver_maps.truncate(1);
                     self.receiver_maps.push_front(entry);
                     cells
@@ -1041,7 +1043,9 @@ impl Shadows {
         }) + compact.as_ref().map_or(0, wgpu::Buffer::size);
         let bindings = create_atlas(depth, packed, &plan, &addresses, bytes);
         if let Some(fit) = &plan.fit {
+            crate::viewport_gpu_timing::deferred::cut(ctx.encoder);
             fit.encode(ctx, geometry.instances, &bindings);
+            crate::viewport_gpu_timing::deferred::cut(ctx.encoder);
             self.gpu_fits += u64::from(fit.lights);
         }
         let mut layers = std::array::from_fn(|_| None);
@@ -1094,6 +1098,7 @@ impl Shadows {
                     (old.address, address, &prior_compact, &compact)
                     && old.size == next.size
                 {
+                    crate::viewport_gpu_timing::deferred::cut(ctx.encoder);
                     ctx.encoder.copy_buffer_to_buffer(
                         src,
                         u64::from(old.offset) * 4,
@@ -1179,6 +1184,9 @@ impl Shadows {
                 .particle_batches
                 .iter()
                 .filter_map(|index| index.checked_sub(particles.len()).map(|slot| &worlds[slot]));
+            if !worlds.is_empty() {
+                crate::viewport_gpu_timing::deferred::cut(ctx.encoder);
+            }
             super::world::ShadowBatch::prepare_view(
                 casters,
                 ctx.device,
@@ -1196,6 +1204,7 @@ impl Shadows {
             } else {
                 pipelines.camera_group(ctx.device, &camera, [tile.size; 2])
             };
+            let stage = crate::viewport_gpu_timing::deferred::Producer::Shadow.enter();
             let mut pass = crate::viewport_gpu_timing::render_pass(
                 ctx.encoder,
                 &wgpu::RenderPassDescriptor {
@@ -1316,12 +1325,15 @@ impl Shadows {
                     self.writes.push(write);
                 }
             }
+            drop(stage);
             if let Address::Packed(tile) = address
                 && let Some(output) = &compact
             {
+                crate::viewport_gpu_timing::deferred::cut(ctx.encoder);
                 self.packer
                     .get_or_insert_with(|| DepthPacker::new(ctx.device))
                     .encode(ctx.device, ctx.encoder, &view, output, tile);
+                crate::viewport_gpu_timing::deferred::cut(ctx.encoder);
                 self.writes.push(AtlasWrite::packed(tile, false));
                 self.packed_passes = self.packed_passes.saturating_add(1);
             }

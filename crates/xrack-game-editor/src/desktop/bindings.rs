@@ -416,6 +416,15 @@ impl Issue<'_> {
         )
     }
     fn dispatch(self, editor: &mut Editor, ui: &mut Studio) {
+        if self.action.starts_with("rdg-") {
+            if editor.panels.mode == 7 {
+                editor
+                    .panels
+                    .rdg
+                    .dispatch(ui, self.action, self.args[0] as usize);
+            }
+            return;
+        }
         if self.playback(editor, ui) || self.workspace(editor, ui) || self.terrain(editor, ui) {
             return;
         }

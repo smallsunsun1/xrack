@@ -28,6 +28,8 @@ pub(super) struct Placement {
     pub display: Display,
     size: [u32; 2],
     levels: [Option<usize>; MAX_LEVELS],
+    #[cfg(not(target_family = "wasm"))]
+    pub slots: [Option<usize>; MAX_LEVELS],
     reuse_radiance: bool,
     pub saved: u64,
 }
@@ -155,8 +157,14 @@ impl Targets {
             Ok(Some(slot))
         };
         let mut levels = [None; MAX_LEVELS];
+        #[cfg(not(target_family = "wasm"))]
+        let mut slots = [None; MAX_LEVELS];
         for (i, id) in self.levels.into_iter().enumerate() {
             levels[i] = previous(id)?;
+            #[cfg(not(target_family = "wasm"))]
+            {
+                slots[i] = plan.lifetime(id).and_then(|r| r.slot);
+            }
         }
         let reuse_radiance = if let Some(input) = self.fxaa.and_then(|id| plan.lifetime(id))
             && input.imported
@@ -172,6 +180,8 @@ impl Targets {
             display: self.display,
             size: self.size,
             levels,
+            #[cfg(not(target_family = "wasm"))]
+            slots,
             reuse_radiance,
             saved,
         })
@@ -201,8 +211,19 @@ impl Released<'_> {
         let mut shared = [None; MAX_LEVELS];
         let mut saved = 0u64;
         for (i, &slot) in layout.levels.iter().enumerate() {
-            let Some(slot) = slot else { continue };
-            let view = self.texture(slot)?;
+            // A private native pyramid level never enters the reusable
+            // display cache. The exposed, retained head stays ordinary.
+            #[cfg(not(target_family = "wasm"))]
+            let placed = layout.slots[i].and_then(|s| self.placed.and_then(|set| set.get(s)));
+            #[cfg(target_family = "wasm")]
+            let placed: Option<&wgpu::TextureView> = None;
+            let view = if let Some(id) = slot {
+                self.texture(id)?
+            } else if let Some(v) = placed {
+                v
+            } else {
+                continue;
+            };
             if (i == 0 && retained)
                 || leases.contains(view)
                 || (storage & (1 << i) != 0
@@ -213,7 +234,10 @@ impl Released<'_> {
             {
                 return None;
             }
-            saved += u64::from(view.texture().width()) * u64::from(view.texture().height()) * 8;
+            // Physical heap savings are reported once by the allocator.
+            if slot.is_some() {
+                saved += u64::from(view.texture().width()) * u64::from(view.texture().height()) * 8;
+            }
             shared[i] = Some(view);
         }
         crate::rdg::event(|| {

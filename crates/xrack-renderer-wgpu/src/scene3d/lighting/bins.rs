@@ -1,7 +1,6 @@
 //! Compact the high mask bits instead of halving spatial resolution when
 //! a transient light crosses the 32-light boundary. Index order is stable.
 use super::{CELLS, DENSE_GRID, GRID, PAIR_GRID, UNIFORM_BYTES};
-use xrack_painter::renderer::programs::DevicePrograms as _;
 const BYTES: u64 = (CELLS * 16) as u64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,10 +60,8 @@ impl Grid {
     }
 }
 
-/// Each invocation owns one 3D cell. Its low word is private. Adjacent
-/// authors of an overflow word only ever OR disjoint bits. There is no
-/// readback, sorting or change of the shader ABI. The copy is ordered in
-/// the same encoder before any stage consumes the uniform.
+/// Each invocation owns one 3D cell. A workgroup combines disjoint high
+/// bits before publishing each overflow word with one storage write.
 pub(super) struct Builder {
     pipeline: wgpu::ComputePipeline,
     output: wgpu::Buffer,
@@ -72,18 +69,14 @@ pub(super) struct Builder {
 }
 impl Builder {
     pub fn new(device: &wgpu::Device) -> Self {
-        let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Forward+ cluster classifier"),
-            source: wgpu::ShaderSource::Wgsl(KERNEL.into()),
-        });
-        let pipeline = device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("Forward+ cluster classifier"),
-            layout: None,
-            module: &shader,
-            entry_point: Some("classify"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let shader = crate::rdg::ComputeModule::new(
+            device,
+            wgpu::ShaderModuleDescriptor {
+                label: Some("Forward+ cluster classifier"),
+                source: wgpu::ShaderSource::Wgsl(KERNEL.into()),
+            },
+        );
+        let pipeline = shader.pipeline(device, "classify");
         let output = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Forward+ ordered light masks"),
             size: BYTES,
@@ -143,7 +136,12 @@ impl Dispatch {
     }
 
     pub fn record(self, e: &mut wgpu::CommandEncoder) {
-        e.clear_buffer(&self.output, 0, None);
+        use crate::viewport_gpu_timing::deferred::{self, Producer};
+        let _block = deferred::consecutive(e);
+        {
+            let _stage = Producer::MaskClear.enter();
+            deferred::clear(e, &self.output);
+        }
         crate::rdg::compute_ranges([
             (
                 &self.lights,
@@ -152,7 +150,7 @@ impl Dispatch {
             ),
             (&self.output, 0..BYTES, crate::rdg::Access::StorageReadWrite),
         ]);
-        let _stage = crate::viewport_gpu_timing::deferred::phase("Clusters");
+        let stage = Producer::Clusters.enter();
         let mut pass = crate::viewport_gpu_timing::compute_pass(
             e,
             &wgpu::ComputePassDescriptor {
@@ -164,9 +162,28 @@ impl Dispatch {
         pass.set_bind_group(0, &self.group, &[]);
         pass.dispatch_workgroups((CELLS * 4).div_ceil(64) as u32, 1, 1);
         drop(pass);
-        e.copy_buffer_to_buffer(
+        drop(stage);
+        #[cfg(not(target_family = "wasm"))]
+        deferred::offer(e, Producer::Clusters, || {
+            use crate::rdg::scene_queue::{Call, Input, Purpose, Request};
+            Request {
+                purpose: Purpose::LightGrid,
+                inputs: vec![
+                    Input::Buffer(self.lights.clone()),
+                    Input::Buffer(self.output.clone()),
+                ],
+                calls: vec![Call {
+                    source: KERNEL,
+                    entry: "classify",
+                    bindings: vec![(0, 0), (1, 1)],
+                    groups: [(CELLS * 4).div_ceil(64) as u32, 1, 1],
+                }],
+            }
+        });
+        let _stage = Producer::MaskCopy.enter();
+        deferred::copy(
+            e,
             &self.output,
-            0,
             &self.lights,
             UNIFORM_BYTES as u64 - BYTES,
             BYTES,
@@ -178,9 +195,11 @@ const KERNEL: &str = concat!(
     include_str!("../light_eval.wgsl"),
     r#"
 @group(0) @binding(0) var<uniform> lighting: Lighting;
-@group(0) @binding(1) var<storage,read_write> bins:array<atomic<u32>>;
+@group(0) @binding(1) var<storage,read_write> bins:array<u32>;
+var<workgroup> overflow:array<u32,64>;
 @compute @workgroup_size(64)
-fn classify(@builtin(global_invocation_id) invocation: vec3u){
+fn classify(@builtin(global_invocation_id) invocation: vec3u,
+            @builtin(local_invocation_index) lane:u32){
     let index=invocation.x;
     let tag=u32(lighting.cluster_origin.w);
     let bits=u32(lighting.cluster_scale.w);
@@ -189,10 +208,10 @@ fn classify(@builtin(global_invocation_id) invocation: vec3u){
     else if tag==1u {extent=vec3u(20,3,16);}
     else if tag==2u {extent=vec3u(16,3,10);}
     let size=extent.x*extent.y*extent.z;
-    if index>=size{return;}
     let cell=vec3f(vec3u(index%extent.x,(index/extent.x)%3u,index/(extent.x*3u)));
     var mask=vec4u(0);
-    for(var light=0u;light<u32(lighting.settings.x);light++){
+    let count=select(0u,u32(lighting.settings.x),index<size);
+    for(var light=0u;light<count;light++){
         let pos=lighting.lights[light].position_kind;
         let inv=lighting.lights[light].axis_inverse_range.w;
         if pos.w!=0. && inv>0. {
@@ -208,10 +227,20 @@ fn classify(@builtin(global_invocation_id) invocation: vec3u){
         mask |= select(vec4u(0u),vec4u(1u << (light&31u)),word);
     }
     if bits!=0u {
-        atomicStore(&bins[index],mask.x);
-        if mask.y!=0u {atomicOr(&bins[size+((index*bits)>>5u)],mask.y<<((index*bits)&31u));}
-    } else {
-        for(var w=0u;w<tag;w++){atomicStore(&bins[index*tag+w],mask[w]);}
+        // Widths 2, 4, 8 and 16 all divide 32. Each overflow word
+        // lies entirely within one 64-cell workgroup, including the tail.
+        overflow[lane]=mask.y<<((index*bits)&31u);
+        workgroupBarrier();
+        if index>=size{return;}
+        bins[index]=mask.x;
+        let span=32u/bits;
+        if lane%span==0u {
+            var word=0u;
+            for(var j=0u;j<span;j++){word|=overflow[lane+j];}
+            bins[size+((index*bits)>>5u)]=word;
+        }
+    } else if index<size {
+        for(var w=0u;w<tag;w++){bins[index*tag+w]=mask[w];}
     }
 }
 "#

@@ -2,6 +2,101 @@
 
 This is a coverage and measurement record for XRack. [Epic's RDG overview](https://dev.epicgames.com/documentation/en-us/unreal-engine/render-dependency-graph-in-unreal-engine) describes engine-wide dependency analysis, scheduling, allocation and inspection. The timings compare XRack configurations on one machine. The Unreal reference describes capabilities only.
 
+## Forward packet scheduling
+
+### Windows comparison against the previous renderer
+
+On one RTX 4080, the [paired viewport benchmark](../../benchmarks/README.md#paired-viewport-recording)
+compared the renderer and painter from `ce7471d7` with the updated working
+tree. Both used the same dependency set and optimized Windows Rust builds
+with the Bazel toolchain. Each API ran eight rounds, alternating which
+executable started first. Each process warmed up for 12 pairs and collected
+192 pairs per mode at 1280 × 720. The two arms in each pair rendered the
+same two views with inline or deferred recording. The table compares the
+deferred arm across revisions, pooling 1,536 samples per revision, API and
+mode. All times are in microseconds.
+
+| Windows backend | Interval | Previous P50 | Updated P50 | Previous P95 | Updated P95 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Vulkan | Window preparation | 403.3 | 386.3 | 513.0 | 498.0 |
+| Vulkan | Preparation through submit | 849.7 | 831.5 | 1116.4 | 1082.7 |
+| Vulkan | Preparation through device wait | 1690.1 | 1661.1 | 2105.5 | 2076.2 |
+| Vulkan | GPU span | 667.65 | 662.53 | 863.23 | 852.99 |
+| DX12 | Window preparation | 495.5 | 444.8 | 625.9 | 566.4 |
+| DX12 | Preparation through submit | 1157.1 | 1087.2 | 1523.2 | 1398.1 |
+| DX12 | Preparation through device wait | 1875.3 | 1775.9 | 2361.0 | 2234.2 |
+| DX12 | GPU span | 568.32 | 557.06 | 642.05 | 614.40 |
+
+Preparation through submit fell in seven of eight rounds on each API.
+This includes the render worker and its handoff. The inline arm also
+benefited from reuse of AO storage and immutable inputs. The measurements
+cover the combined renderer changes. They do not isolate a compiler pass.
+For the CPU columns GPU timestamps were disabled. Separate timestamp runs
+measured the GPU span. Each process compared three inline/deferred image
+pairs in each mode, with 96 successful comparisons per API. The benchmark
+drains the device between submissions and excludes presentation. Background
+compilation was active. Small GPU differences may reflect clock variation.
+
+An earlier build without AO binding reuse increased DX12 submission time.
+In a separate six-round test of the reuse change, the median time through
+submit fell from 1175.8 to 1078.7 microseconds on DX12 and from 877.1 to
+826.5 on Vulkan. Every round improved on this workload.
+
+A separate image check used temporary copies of the benchmark to compare
+the two revisions byte for byte. It exercised camera movement, then changed
+AO distance, softness and sample count independently in the two views.
+The 24 frames ran with and without timestamp collection. All 48 deferred
+RGBA8 frames matched the previous renderer on each API. Each revision also
+matched its inline reference. Image readbacks from this check were excluded
+from the performance figures.
+
+### Command coverage
+
+The [two-view test](../../crates/xrack-renderer-wgpu/src/scene3d/instances/indirect/tests/highlights.rs) compares the image with inline recording, checks the AO parameters on both dispatches and compares the planned IDs with the commands that were actually recorded. The same 640 × 360 snapshot on Vulkan and DX12 placed depth and a combined AO packet ahead of an independent shadow draw. Both recorded swaps `[0, 1]` and `[1, 2]`. The first branch used IDs 6, 7, 8 and 5 in that order, then joined at 9. The second view reused the shadow map. A forced primary recording with two workers used 33 packets for 35 logical tasks and six command buffers. The earlier result below used seven buffers.
+
+On Windows with the RTX 4080, both live selections passed 224 checks. The Vulkan run with Khronos core and synchronization validation enabled repeated these checks without errors or warnings. Offline replay checked all 356 graph instances from 86 reports across both APIs. These are correctness and command coverage checks. No frame-rate comparison follows from a packet count.
+
+## Independent scene producers
+
+The [linked viewport tests](../../crates/xrack-renderer-wgpu/src/scene3d/instances/indirect/tests/highlights.rs) check submitted queue assignments, first consumers and pixels on Vulkan and DX12. The single refreshed shadow in a 640 × 360 dual view allows an independent AO dispatch. Its 160 × 180 depth plane and 224-byte uniform require 115,424 input bytes. The returned 230,416-byte map includes its 16-byte header. Avoiding a redundant snapshot of this map reduces round-trip traffic from 576,256 to 345,840 bytes. Two independent grid runs each returned 3,840 bytes. The small visibility fixture returned a single 12-byte mask.
+
+On the Windows RTX 4080 the [paired scene trial](../../benchmarks/README.md#paired-viewport-recording) used two 1280 × 720 renderers with matching animated casters, changing lights, 32 AO samples and separate caches. Forced compute-first, graphics-first and automatic trials each ran twice, once with viewport timestamps and once without them. Each comparison used 72 pairs after 12 warmups for forced orders or 96 warmups for the automatic policy. Every image including warmups matched on both APIs, 672 pairs per API. Using the graphics device's DXC for the private queue corrected a reproducible difference at pair index 67 with mixed DXC and FXC.
+
+Overlapping intervals were observed, but forcing a second queue increased the median viewport GPU span in this fixture. With GPU feedback, both APIs preferred the primary queue. The checks include pixel readbacks and exclude presentation. These results are workload-specific.
+
+## View memory under pressure
+
+The 1280 × 720 double-view test reuses the same native block for both views. The 3,932,160-byte block replaces individual driver allocations of 4,368,384 bytes on Vulkan and 4,390,912 bytes on DX12 for the participating slots. The block returned to the pool after the final command and was reused on the next two frames. For a window-worker frame with one fresh AO uniform, the scene's primary charge decreased from 4,914,304 to 4,853,984 bytes. History and external inputs are outside this charge. Neither figure is total process VRAM.
+
+The worker test also verifies the combined decision. With sufficient headroom, the frame allowed 1,382,640 additional compute bytes. Reducing the total target to the ordinary primary charge kept the smaller native heap, used the primary queue and recorded a budget rejection. Resetting the policy removed the placement. All outputs matched the ordinary path. The [history test](../../crates/xrack-renderer-wgpu/src/rdg/history.rs) covers transactional image and buffer publication, over-budget rejection, descriptor mismatch and clearing a generation while its readback is in flight.
+
+## Precompiled Windows recording and Studio
+
+On Windows the live and precompiled paths produced the same two-view swaps,
+35 logical IDs, 33 packets and six command buffers on the RTX 4080. The
+precompiled Windows checks covered Vulkan and DX12, including the worker
+budget transition. Both APIs passed the final 13 focused precompiled checks
+and 236 live renderer checks. Replay verified 93 precompiled and 279 live
+graph instances per API. Vulkan core and synchronization validation found
+no warnings or errors. During live tests the recorder also compares
+the unprofiled proposal against the precompiled ranking before grouping.
+
+The [window test](../../crates/xrack-renderer-wgpu/src/rdg/window.rs)
+`rdg_window_graph_records_complete_composition_chunks_in_order` writes two
+64 × 48 RGBA8 targets. The first target is cleared twice. In the Vulkan
+native control all three layer writes executed. Precompiled scheduling
+removed the unused first write on both APIs, reducing logical layer writes
+from 36,864 to 24,576 bytes. The test reads back both targets. These bytes
+describe the attachment operations. Hardware compression and fast clears
+can change physical traffic.
+
+The Studio checks use the same `studio.xr` root in generated Rust and a
+direct interpreter instance. They compare translated commands, disabled
+controls, clock ticks, selection, keyboard activation, touch scrolling and
+navigation to a shared allocation. The offscreen Windows check exercised
+single-frame capture, continuous capture, frame history and release on
+return to the stage view. It used a standalone Studio window on both APIs.
+
 ## Deferred views and native image ownership
 
 The [scene packets](../../crates/xrack-renderer-wgpu/src/frame/viewport_gpu_timing/deferred.rs) retain actual device handles and the encoder preceding each run. The [window binder](../../crates/xrack-renderer-wgpu/src/rdg/window.rs) links packets to logical pass IDs. Eligible screen-lighting draws move as directed by XRG. Copies, untracked callbacks, query resolves and native reconstruction preserve their position. A separate [reordering test](../../crates/xrack-renderer-wgpu/src/rdg/scene.rs) uses identical debug labels for three passes, moves the producing branch ahead of an independent draw, and checks both textures after an external copy.

@@ -31,42 +31,6 @@ impl FrameGraph {
         ))
     }
 
-    pub(super) fn recording_order(&self, scope: &str, movable: &[usize]) -> Result<Plan, String> {
-        if movable.windows(2).any(|w| w[0] >= w[1])
-            || movable.last().is_some_and(|&i| i >= self.tasks.len())
-        {
-            return Err("invalid movable work list".into());
-        }
-        let versions = self.versions()?;
-        let mut edges = versions.edges.clone();
-        // When every pass is fixed, the declared order is already a
-        // witness for anti-dependencies. Otherwise collect the hazards
-        // before letting XRG move any pending draw.
-        if movable.len() > 1 {
-            self.place(
-                QueueAssignment::Primary,
-                &versions,
-                &mut edges,
-                &versions.declared,
-                None,
-            )?;
-        }
-        let schedule = self.lower_frame(&versions, &edges, false, None, false, Some(movable))?;
-        let order = schedule.order.iter().map(|q| q.task).collect::<Vec<_>>();
-        let plan = self.place(
-            QueueAssignment::Primary,
-            &versions,
-            &mut edges,
-            &order,
-            Some(&schedule.predecessor),
-        )?;
-        event(|| {
-            serde_json::json!({"type":"xrg_recording","scope":scope,"movable":movable,
-            "reordered":order!=versions.declared,"order":order,"slots":plan.slots.len(),
-            "allocated_bytes":plan.allocated_bytes,"aliases":schedule.predecessor.iter().flatten().count()})
-        });
-        Ok(plan)
-    }
     pub(super) fn lower_frame(
         &self,
         versions: &Versions,
@@ -456,25 +420,5 @@ fn rdg_precompiled_order_must_prove_storage_and_yield_to_profiles() -> Result<()
             .iter()
             .any(|e| e["type"] == "xrg_storage_bound")
     );
-    Ok(())
-}
-
-#[test]
-fn rdg_xrg_moves_only_pending_commands_in_a_recording_region() -> Result<(), String> {
-    let mut g = FrameGraph::default();
-    let token = g.resource("a", Kind::Token, false);
-    let first = g.pass("prefix", Pipe::Copy, [], true);
-    g.recorded(first);
-    g.pass("independent", Pipe::Graphics, [], true);
-    g.pass("branch", Pipe::Graphics, [token.all(Access::Write)], true);
-    g.pass("consumer", Pipe::Graphics, [token.all(Access::Read)], true);
-    g.pass("present", Pipe::Graphics, [], true);
-    let order = |plan: Plan| plan.passes.iter().map(|p| p.index).collect::<Vec<_>>();
-    assert_eq!(
-        order(g.recording_order("test", &[0, 1, 2, 3])?),
-        [0, 2, 1, 3, 4]
-    );
-    assert_eq!(order(g.recording_order("test", &[1, 3])?), [0, 1, 2, 3, 4]);
-    assert!(g.recording_order("test", &[2, 1]).is_err());
     Ok(())
 }

@@ -12,6 +12,20 @@ use super::{append_floats, buffer, shadow::MAX_SHADOW_MAPS};
 
 const MAX_CACHED_LIGHT_SETS: usize = 8;
 const MAX_DIRECT_LIGHTS: usize = 16;
+
+pub(super) fn gpu_masks(device: &wgpu::Device, count: usize) -> bool {
+    #[cfg(test)]
+    let forced = TEST_GPU_GRID.get();
+    #[cfg(not(test))]
+    let forced = false;
+    (forced || Policy::selected() == Policy::Gpu)
+        && count > MAX_DIRECT_LIGHTS
+        && supports_gpu_grid(&device.limits())
+        && std::env::var_os("XRACK_TIGHT_LIGHTS").is_none_or(|v| v != "0")
+}
+
+#[cfg(test)]
+thread_local! {pub(super) static TEST_GPU_GRID: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};}
 mod bins;
 pub(super) use bins::Dispatch as ClusterDispatch;
 use bins::{Grid, Policy};
@@ -517,10 +531,7 @@ impl LightBuffers {
             self.uploads += 1;
             return (slot.buffer.clone(), None);
         }
-        let gpu = Policy::selected() == Policy::Gpu
-            && count > MAX_DIRECT_LIGHTS
-            && supports_gpu_grid(&device.limits())
-            && std::env::var_os("XRACK_TIGHT_LIGHTS").is_none_or(|v| v != "0");
+        let gpu = gpu_masks(device, count);
         let current = self
             .encoded
             .take()

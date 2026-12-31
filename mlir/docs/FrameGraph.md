@@ -94,7 +94,16 @@ The depth prepass, AO, shadow passes, forward raster, triangle preparation, ligh
 
 `renderer.pending_window_graph()` returns the plan between window preparation and dispatch. `recorded` marks already encoded work. A pending pass can still have a fixed position. `XRACK_RDG_SCENE=0` disables scene transcription for comparisons. `XRACK_RDG_PARALLEL=0` forces serial recording, while `XRACK_RDG_PARALLEL=1` requests two recording batches. Leave the variables unset for normal scheduling. The planner preserves branches and joins live exits before a later consumer.
 
-Repeated window writes go through [XRG scheduling](../lib/Dialect/XRG/Transforms/Schedule.cc) when the live compiler is available. Each deferred clear of a complete attachment creates a new version. Every sampled version remains a dependency of its reader, and the last version of every physical target escapes to the window or a cache. Only unused intermediate versions disappear. The worker maps the remaining jobs back to their original payloads. Recorded prefixes, partial writes, array views, native diagnostic mode and builds without a live compiler retain the declared draws.
+Repeated whole-attachment writes use [XRG scheduling](../lib/Dialect/XRG/Transforms/Schedule.cc) in a live build. Precompiled builds walk the same versions backwards from the final physical targets and their sampled inputs. Each full deferred clear starts a new version. A read keeps the version it sampled alive. The last version of every target escapes to the window or a cache. Only unused intermediate versions disappear. The worker maps retained jobs back to their original payloads. Recorded prefixes, partial writes, array views and native diagnostic mode retain their declared draws.
+
+For unprofiled recording on a host without a live compiler,
+[`@recording_key`](../lib/Dialect/XRG/Transforms/Policy.mlir) ranks ready
+work by bytes retired, bytes claimed and depth within a recording region.
+Depth breaks ties when both byte counts are zero. The runtime uses the same
+hazards, fixed commands, region boundaries and packet checks as the live
+planner. `xrg_recording.planner` reports `live` or `precompiled`. Only the
+live path produces a separate `xrg_variant` and proposed slot predecessors.
+The precompiled path verifies physical lifetimes locally.
 
 When screen-space lighting is disabled, an ordinary forward view still contributes its color and depth bindings. A direct output connects to Canvas without a synthetic display draw. If the tone map samples the forward output, that transform owns the next version. The synchronous offscreen path uses the same identity map. When capturing a snapshot, its readback names the actual texture and the padded destination byte count.
 
@@ -102,9 +111,38 @@ The [painter packet](../../crates/xrack-painter/src/renderer/wgpu/worker.rs) des
 
 ### Mapping a recorded command to its passes
 
+The [forward binder](../../crates/xrack-renderer-wgpu/src/scene3d/draw/lighting.rs) can leave the position of a full AO refresh to the window compiler. Depth, evaluation, filtering and a single shadow writer form two branches with a common forward consumer. Cached AO, incremental history, atlas updates that require a copy, world callbacks and timing resolves keep the corresponding boundaries. The grid clear, classification and copy to the light uniform have distinct logical IDs. A triangle batch also retains its mask clear and the three dispatch IDs.
+
+The recorder matches typed producers to unique declarations and checks their actual operations. The window compiler ranks logical passes. Within each contiguous run, the first dispatch sets the rank of a combined packet. Its remaining dispatches keep their relative order. The executor rechecks every hazard after grouping and recalculates slot ownership when the proposal changes. An invalid grouping keeps the declared order. Compare the `xrg_variant` proposal, the `xrg_recording` order with its `packet_adjustment` flag and the `scene_recording` swaps. An eligible pass may have only one legal position.
+
+[Compute chains](../../crates/xrack-renderer-wgpu/src/rdg/kernels.rs) retain the pipeline layout, launch grid and reflected arguments through recording. AO parameters are immutable for a view. The first materialized group creates the uniform once, including when two recording workers consume it. An abandoned view needs no uniform allocation. An inspection that tracks physical handles can materialize the uniform earlier.
+
+Each resident AO entry can retain one immutable parameter block and the
+last binding for each of the two dispatches. A hit requires the same device,
+identical parameter bytes, a matching layout and identical views at every
+binding. A change creates a new binding, leaving any previously recorded
+packet intact. Recycling an entry for another view reuses the filtered
+buffer only on a full overwrite at the same resolution. The renderer holds
+at most three such entries. Discarding the resident maps drops their cache.
+The frame still includes the logical parameter size in its storage charge.
+
 Each movable region starts at a packet boundary. The recorder checks that the region is complete, indexes its packet positions once and applies the same permutation to the CPU trace. Multiple logical passes may refer to the same packet. A missing packet, a duplicate, a gap or a move across an encoder boundary fails validation.
 
 The [Bloom tile compiler](../../crates/xrack-renderer-wgpu/src/scene3d/bloom/tiles/mod.rs) can replace extraction and one or more reductions with a single dispatch. A split kernel produces separate packets. Both arrangements keep the original logical pass IDs. The window checks the sequence against the portion of the pyramid preceding the display job's raster suffix. A timestamp resolve ends the current batch. It does not make the entire pyramid ineligible for deferred recording.
+
+### Scheduling scene producers on two queues
+
+`Renderer::set_scene_queue_policy` applies to subsequently prepared windows and snapshots. `Auto` observes a repeated shape before preparing the candidate. It compares the complete GPU interval, including the input snapshot, primary work, synchronization and publication. A retained primary decision can skip the split until the next probe. A missing device capability, incomplete packet, load of prior depth contents or unknown encoder boundary keeps the original commands. The `Serial`, `Overlap` and `GraphicsFirst` policies are useful for comparisons. Read `scene_queue_stats()` after the submission callback. A positive count of independent submissions does not establish simultaneous GPU work.
+
+| Work on a private queue | Independent primary work | First consumer |
+| --- | --- | --- |
+| Full AO evaluation | One shadow depth pass | The selected AO filter, including a specialized window |
+| Forward+ mask classification | A depth pass | Copy into the light uniform |
+| Resident triangle classification | A depth pass | Ordered prefix scans, then index emission |
+
+The [scene executor](../../crates/xrack-renderer-wgpu/src/rdg/scene_queue/mod.rs) carries immutable bindings through the window handoff. Every original encoder prefix precedes the corresponding snapshot. A full AO writer defines the header, padding and every sample. Only its depth and parameters need an initial copy. Incremental history and partial dispatches keep their normal preservation rules. Mask aggregation uses bounded workgroup storage. Independent DX12 compilation uses a dynamic DXC library already loaded on the process for DXC configurations and keeps FXC available for installations without DXC.
+
+The original recording proposal remains visible under `planned submission`. Inspect `submission` for the final logical queue assignments and cross-queue dependencies, and `queue submission` for each independent interval's private storage and physical commands. An original compute timestamp pair that spans a split brackets the fork and join on the primary queue. Use the calibrated queue samples for individual durations and overlap.
 
 ## Executable regions and shader reflection
 
@@ -130,11 +168,50 @@ A full renderer cache trim releases motion state, ray histories, acceleration st
 
 The [managed plugin regression](../../crates/xrack-renderer-wgpu/src/scene3d/instances/indirect/tests/dispatch.rs) demonstrates three live kernels, a dead kernel, a 512-byte scratch limit, a mandatory alias cut and GPU readback.
 
+### Declaring a viewport feature with the RDG API
+
+Inside `RenderFeaturePlugin::declare`, obtain a normal `rdg::FrameGraph` with
+`feature.passes()`. Declare texture planes, buffer ranges, transfers, registered
+shaders and raw callbacks on this graph. In the [viewport example](../../crates/xrack-renderer-wgpu/src/scene3d/instances/indirect/tests/mod.rs),
+`feature_graph_executes_registered_views_and_scoped_native_callbacks` samples
+mip 1, writes bytes 256 through 271 and uses that exact range in a callback.
+The registered dispatch runs in the viewport encoder. A raw pass calls
+`prepare` with the declared views, and forms an ordering boundary.
+
+Declare all these operations before any `color_pass`. These final callbacks
+run in order, consume viewport color and expose their declared read-only
+bindings to `execute`. For a viewport capture, list the attachment in
+`captures()` and import it with `capture_texture`. The descriptor must
+match the supplied single-sample texture. Use `FeatureResources::texture_view`
+and `storage_binding` inside a callback to retrieve just its declared views.
+Use `plan()` to inspect the producer schedule and `scratch_limit` to bound it.
+Registration checks the capture list and binding declarations. A plugin
+chooses one declaration API per registration. The original named-storage
+and built-in feature APIs remain supported.
+
+The plugin returns its result through viewport color. Standalone submissions
+own exports, readbacks and independent queue policy. Explicit scene callbacks
+remain ordering boundaries in the enclosing frame.
+
 ## Linking regions and retaining outputs
 
 Use `FrameGraph::link(scope, &child, &[(local_import, parent_version)])` to assemble a frame from feature declarations. It remaps explicit dependencies, exact ranges and discards. Unbound imports stay external. A child export is an available result. Export only the required final outputs from the assembled graph, so unused intermediate branches can be culled. A discard invalidates the written attachment ranges. Each affected layer and mip must be written before its next read. Other subresources keep their prior versions. `dedicate` excludes a private allocation from aliasing.
 
 `Handoff::build` preserves the command order and the predecessor's physical slots. It rejects a layout that would require rebinding a live local slot. For distinct Bloom and lens-flare pyramids, the [highlight planner](../../crates/xrack-renderer-wgpu/src/scene3d/bloom/paired/mod.rs) prepares the legal extraction and paired-mip layouts alongside the lighting layout. The GPU controller can then select a prepared variant without moving its measurement outside the actual highlight passes. The host checks the source, dimensions, mode and retention at use. Capture includes overlapping region and combined layouts. Do not add their byte counts.
+
+### Cross-frame resources
+
+Use `FrameGraph::history` to import retained data and `frame_input` for an input that the caller allocated for the current frame. A child history cannot be bound to a transient parent slot. `HistoryResources::advance` validates and publishes one complete generation of private, exported textures and buffers. Duplicate names, a borrowed handle, a failed export or a generation over the supplied byte limit leave the prior generation intact. `import` adds a history binding only on the original device and with the requested descriptor. Seed a new result after a resize or a device change. Queued readers can finish using their prior handles.
+
+The scene graph classifies cached AO data, shadow atlas storage and resident geometry separately from per-frame inputs such as a projection or AO uniform. `Plan::memory()` describes a logical graph. Several declarations can identify the same retained data in different views. The sums for history and external resources are logical sizes and are excluded from the scene scratch target.
+
+### Frame memory policy
+
+`Renderer::set_scene_budget(GraphBudget { .. })` affects subsequent scene submissions. `Renderer::scene_memory()` returns the last submitted view group's accounting. Read it after the completion callback for worker submissions. The default uses normal slot reuse. Setting a transient or total target lets the [view allocator](../../crates/xrack-renderer-wgpu/src/rdg/heap/scene.rs) consider physical heap placement under pressure. Use `set_scene_budget(GraphBudget::default())` to restore ordinary placement.
+
+* The mandatory charge includes ordinary image and buffer slots and frame inputs. Placed images replace their slot estimates with actual driver heap sizes. A block lent to another view in this submission is counted once. The transfer counter measures bytes copied.
+* The transient and total limits are targets for mandatory work. When a lossless plan cannot meet a target, the primary renderer still produces the frame, reports `over_target` and suppresses extra compute storage. The independent queue is admitted only within the remaining total, compute and transfer allowances across all branches. The explicit `submit_graph` API retains hard allocation limits.
+* The lighting composite ends the first image lifetime. Only private pyramid levels can then reuse its bytes. The retained head, externally visible results, histories, unsupported formats and already shared logical slots stay out of this placement. A subsequent view can borrow an identical allocation from the preceding sealed view. Each activation has fresh wrappers, explicit ownership barriers and defined initial contents. The last queue submission, including the display tail, owns the leases until retirement.
 
 ## Native placed images
 
@@ -367,6 +444,31 @@ The `frame submissions` graph joins observed renderer commands and completed gra
 The `frame attachments` graph follows concrete image and buffer handles through the instrumented commands. It captures color, depth, final resolves, vertex and index buffers, indirect arguments, AO, shadow and forward bindings, plus declared postprocessing reads. Opaque callbacks and bind groups without registrations stay opaque. Resources observed after allocation are imports. Their sizes must not be added to the per-feature scratch estimates. Directional shadow atlas layers share the full-array identity with forward sampling. Known transient views retain the same parent ID and the selected mip and layer ranges across color, depth and sampling operations. Packed shadows use their exact buffer ranges. Separate views with unknown layer or mip coverage remain distinct. Inspect `issues` if a frame graph is missing.
 
 `FrameHistory::new(24)` keeps a bounded ring of up to 256 frames. Use `history.record(&mut renderer, |r| ...)` around a draw and `history.poll(&mut renderer)` during normal device progress. The recording ring starts with 512 pass pairs per active slot. Additional pages are allocated as scene and UI passes arrive. A slot resolves only the occupied prefix and refuses late writes after the final resolve. `history.compare(a, b)` matches repeated GPU pass labels by domain and occurrence. Missing timings remain absent. The map groups passes by dependency level. Selecting a pass highlights its direct edges, binding ranges, waits and transitions. A complete ordered timeline matching every frame pass enables duration-weighted path selection. The path weight sums pass durations and can include overlap. A partial or reordered capture uses pass count and leaves the time blank. `Insights::gpu_span` unions overlapping intervals, identifies uncovered intervals and reports the largest gap. An uncovered span can include uninstrumented work. The interactive `html()` view includes the frame distribution, comparisons, dependencies, culled work, resource lifetimes, memory owners, pipeline activity and controller decisions. JSON schemas are `xrack.history.v4` and `xrack.rdg.v4`.
+
+### Studio frame inspector
+
+Open **ECS diagnostics → Render graph → Inspect frame**. The initial stage
+diagram remains available under **Stages**. Each capture requests the next
+GPU draw of that Studio window. The UI polls its receipt without blocking
+the render worker. **Live** samples at most four times per second and keeps
+eight captures in the panel. Browsing older frames pauses capture. Leaving
+the inspector cancels pending work and releases this history.
+
+The first graph is the actual submission when available. Use the graph
+arrows to inspect the plan, queue batches, viewport heaps and local graphs
+independently. A pass row shows its actual lane and incoming waits. Select it
+to see the recording constraint, policy or fallback reason and follow a
+dependency or binding. Preferred queue policy can differ from the lane used
+by a sampling frame. Resource rows span the inclusive first and last pass
+positions. They show schedule order, independent of GPU duration. Select a
+resource to follow a reader, writer, slot peer or native heap handoff.
+The summary uses the frame memory event when available. Per-graph totals
+are local and may reference resources also visible in the parent graph.
+
+The application API is `rdg::CaptureRequest::next(element_id)` on the thread
+that prepares the window. Keep it alive through the matching draw. Call
+`take()` to retrieve the completed `Insights` once. GPU timing samples can
+still be pending. Dropping the request cancels it.
 
 ### Trace explorer
 

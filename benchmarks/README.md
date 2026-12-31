@@ -138,6 +138,18 @@ Two renderers follow the same animated camera path with separate caches. After t
 
 `ui` measures window preparation. `worker` measures work from the start of the callback through queue submission. `submit` spans both stages and the intervening handoff. `retire` additionally includes the device wait. `gpu` measures the span between the earliest and latest recorded GPU timestamps in the instrumented run. The four CPU measurements overlap, and presentation is excluded.
 
+For a queue comparison on the same deferred window path, add
+`--test_env=XRACK_RDG_SCENE_TRIAL=auto` to this command. The other
+settings are `compute`, `graphics` and `control` for compute-first,
+graphics-first and two primary recordings. The views animate the shadow
+caster and light so a cached atlas cannot remove every independent draw.
+The adaptive run uses 96 warmup pairs. The comparison tool reports actual
+forks, primary decisions and copied bytes in the selected pair window.
+Only retired GPU samples contribute to a queue winner. Set
+`--test_env=XRACK_RDG_VERIFY_FRAMES=1` to compare every image, including
+warmup. Keep these correctness runs separate from timing runs because
+reading pixels back between frames affects subsequent submissions.
+
 ## Incremental scene projection
 
 `bazel run --config=fast-ui //benchmarks:scene_delta` updates a fixed

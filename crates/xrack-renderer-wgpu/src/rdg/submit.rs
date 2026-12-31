@@ -142,6 +142,8 @@ pub(crate) struct PreparedSubmission {
     pub mask: u16,
     stages: Option<&'static SubmissionOrder>,
     layout: Option<std::sync::Arc<Compiled>>,
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) execution: scene_queue::Execution,
 }
 impl Submissions {
     pub fn prepare(
@@ -158,6 +160,8 @@ impl Submissions {
             mask,
             stages: schedule(mask),
             layout: None,
+            #[cfg(not(target_family = "wasm"))]
+            execution: Default::default(),
         };
         if window.is_none()
             && attachments.coverage.is_none()
@@ -268,12 +272,18 @@ impl PreparedSubmission {
     }
 
     pub fn order(&self, actual: u16) -> Option<&SubmissionOrder> {
+        self.stage_order(actual, true)
+    }
+
+    pub(super) fn stage_order(&self, actual: u16, publish: bool) -> Option<&SubmissionOrder> {
         // A canvas packet may encode to no commands. The actual occupancy
         // always wins, including empty stages carrying transitive edges.
         if actual == self.mask
             && let Some(layout) = &self.layout
         {
-            observe("submission", &layout.plan);
+            if publish {
+                observe("submission", &layout.plan);
+            }
             return Some(&layout.order);
         }
         if actual == self.mask && !inspect::active() {
@@ -359,15 +369,50 @@ fn expand(
         handles.insert(stage, result);
     }
     graph.export(*handles.get(&Stage::Readback).ok_or("missing output")?)?;
-    let plan = if scene.is_some() {
+    let mut plan = if scene.is_some() {
         let movable = jobs
             .iter()
             .filter_map(|job| job.movable.then_some(job.pass))
             .collect::<Vec<_>>();
-        graph.compile_recording("window", &movable)?
+        graph.compile_bound("window", &movable, &jobs)?
     } else {
         graph.compile(false)?
     };
+    let mut counts = BTreeMap::new();
+    let mut owners = BTreeMap::new();
+    for &(packet, id) in &links {
+        *counts.entry(packet).or_insert(0usize) += 1;
+        owners.insert(id, packet);
+    }
+    for p in &mut plan.passes {
+        if p.recorded {
+            continue;
+        }
+        let job = jobs
+            .binary_search_by_key(&p.index, |j| j.pass)
+            .ok()
+            .map(|i| &jobs[i]);
+        p.order = if markers.contains_key(&p.index) {
+            PassOrder::Stage
+        } else if owners
+            .get(&p.index)
+            .is_some_and(|packet| counts[packet] > 1)
+        {
+            PassOrder::PacketGroup
+        } else if let Some(job) = job {
+            if !job.movable {
+                PassOrder::Attachment
+            } else if crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native {
+                PassOrder::Movable
+            } else {
+                PassOrder::Declared
+            }
+        } else if owners.contains_key(&p.index) {
+            PassOrder::EncoderBoundary
+        } else {
+            p.order
+        };
+    }
     Ok(Expanded {
         plan,
         markers,

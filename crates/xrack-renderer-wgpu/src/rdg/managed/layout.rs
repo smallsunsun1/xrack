@@ -343,7 +343,7 @@ fn view_limits(
     Ok((mip as u32, (end - mip) as u32, a as u32, layers as u32))
 }
 
-pub(super) fn view(
+pub(in crate::rdg) fn view(
     arena: &Arena,
     u: &Use,
     dim: wgpu::TextureViewDimension,

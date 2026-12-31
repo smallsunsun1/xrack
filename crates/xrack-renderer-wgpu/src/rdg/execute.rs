@@ -26,6 +26,55 @@ pub struct Bindings<'a> {
     task: &'a Task,
 }
 impl<'a> Bindings<'a> {
+    fn usage(&self, name: &str) -> Result<Use, String> {
+        let mut matches = self
+            .task
+            .uses
+            .iter()
+            .filter(|u| self.arena.desc[u.resource.0].name == name);
+        let first = matches
+            .next()
+            .ok_or_else(|| format!("undeclared access to {name:?} by {}", self.task.name))?;
+        if matches.next().is_some() {
+            return Err(format!("ambiguous binding {name:?}"));
+        }
+        let mut u = first.clone();
+        u.range.end = u.range.end.min(self.arena.desc[u.resource.0].kind.units());
+        Ok(u)
+    }
+    pub(crate) fn named_buffer(&self, name: &str) -> Result<&'a wgpu::Buffer, String> {
+        let u = self.usage(name)?;
+        if u.range != (0..self.arena.desc[u.resource.0].kind.units()) {
+            return Err(format!("use storage_binding for the range of {name}"));
+        }
+        self.buffer(u.resource)
+    }
+    pub(crate) fn named_storage(&self, name: &str) -> Result<wgpu::BufferBinding<'a>, String> {
+        let u = self.usage(name)?;
+        self.storage_range(u.resource, u.range)
+    }
+    pub(crate) fn named_texture(
+        &self,
+        name: &str,
+        dimension: wgpu::TextureViewDimension,
+    ) -> Result<wgpu::TextureView, String> {
+        let u = self.usage(name)?;
+        if !matches!(
+            u.access,
+            Access::Sample | Access::StorageRead | Access::StorageWrite | Access::StorageReadWrite
+        ) {
+            return Err(format!("{name} is not a shader binding"));
+        }
+        let t = self.texture(u.resource)?;
+        use wgpu::TextureViewDimension as V;
+        if !matches!(dimension, V::D2 | V::D2Array | V::Cube | V::CubeArray)
+            || matches!(dimension, V::Cube | V::CubeArray) && t.width() != t.height()
+            || t.sample_count() != 1 && dimension != V::D2
+        {
+            return Err(format!("invalid feature texture dimension for {name}"));
+        }
+        managed::shader_view(self.arena, &u, dimension)
+    }
     /// The actual registered compute program for this scheduled pass.
     /// A fused pass keeps its tail's ID but has a different shader.
     pub fn kernel(&self) -> Option<(&'a str, Grid)> {
@@ -377,6 +426,7 @@ impl Arena {
                     if a.id == b.id
                         && a.kind == b.kind
                         && a.imported == b.imported
+                        && a.residency == b.residency
                         && a.exported == b.exported =>
                 {
                     match (a.slot, b.slot) {
@@ -570,6 +620,17 @@ impl Arena {
             self.handles[id.0] = None;
         }
     }
+
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn release_import(&mut self, id: Resource) {
+        if self
+            .desc
+            .get(id.0)
+            .is_some_and(|d| d.id == id && d.imported)
+        {
+            self.handles[id.0] = None;
+        }
+    }
     pub(super) fn offset(&self, id: Resource) -> u64 {
         if self.offsets.is_empty() {
             return 0;
@@ -623,6 +684,20 @@ impl Arena {
             .exported
             .then(|| self.texture(id).ok())
             .flatten()
+    }
+    pub(super) fn begin_inline(
+        &self,
+        p: &Scheduled,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<Bindings<'_>, String> {
+        if self.sealed {
+            return Err("placed resources require managed submission".into());
+        }
+        self.transitions(p, encoder)?;
+        Ok(Bindings {
+            arena: self,
+            task: &self.tasks[p.index],
+        })
     }
     fn transitions(&self, p: &Scheduled, encoder: &mut wgpu::CommandEncoder) -> Result<(), String> {
         let mut buffers = Vec::new();

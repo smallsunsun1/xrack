@@ -10,6 +10,8 @@ pub(super) mod formats;
 mod images;
 pub use buffers::PlacedBuffer;
 pub(super) use buffers::allocate as allocate_buffers;
+#[cfg(not(target_family = "wasm"))]
+pub(super) mod scene;
 mod stream;
 pub(super) use stream::{Commands, Encoder, Ownership, prime};
 mod layout;

@@ -80,6 +80,8 @@ impl GraphAllocation {
 pub struct Extracted {
     buffers: BTreeMap<Resource, wgpu::Buffer>,
     textures: BTreeMap<Resource, wgpu::Texture>,
+    pub(super) kinds: BTreeMap<Resource, Kind>,
+    pub(super) device: Option<wgpu::Device>,
 }
 impl Extracted {
     pub fn buffer(&self, id: Resource) -> Option<&wgpu::Buffer> {
@@ -97,6 +99,10 @@ impl Extracted {
             .flatten()
             .filter(|r| r.exported)
         {
+            if !r.imported && r.kind != Kind::Token {
+                out.kinds.insert(r.id, r.kind);
+                out.device.get_or_insert_with(|| arena.device.clone());
+            }
             if let Some(buffer) = arena.output_buffer(r.id) {
                 out.buffers.insert(r.id, buffer.clone());
             }

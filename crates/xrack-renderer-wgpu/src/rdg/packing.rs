@@ -218,18 +218,35 @@ impl FrameGraph {
         edges: &[BTreeSet<usize>],
         priority: impl Fn(usize) -> K,
     ) -> Option<Vec<usize>> {
+        let regions = self.regions(live, |i| self.observable(i));
+        self.ranked_order(live, edges, &regions, priority)
+    }
+
+    fn regions(&self, live: &[usize], pinned: impl Fn(usize) -> bool) -> Vec<usize> {
+        let mut regions = vec![0usize; self.tasks.len()];
+        let mut region = 0;
+        for &i in live {
+            let boundary = usize::from(pinned(i));
+            region += boundary;
+            regions[i] = region;
+            region += boundary;
+        }
+        regions
+    }
+
+    fn ranked_order<K: Ord>(
+        &self,
+        live: &[usize],
+        edges: &[BTreeSet<usize>],
+        regions: &[usize],
+        priority: impl Fn(usize) -> K,
+    ) -> Option<Vec<usize>> {
         use std::cmp::Reverse;
         use std::collections::BinaryHeap;
         let mut next = vec![Vec::new(); self.tasks.len()];
         let mut pending = vec![0usize; self.tasks.len()];
-        let mut regions = vec![0usize; self.tasks.len()];
-        let mut region = 0;
         let mut ready = BinaryHeap::new();
         for &i in live {
-            let boundary = usize::from(self.observable(i));
-            region += boundary;
-            regions[i] = region;
-            region += boundary;
             pending[i] = edges[i].len();
             if pending[i] == 0 {
                 ready.push((Reverse(regions[i]), priority(i), Reverse(i)));
@@ -251,14 +268,7 @@ impl FrameGraph {
         (order.len() == live.len()).then_some(order)
     }
 
-    /// Rank wide graphs by how much private storage a pass could retire.
-    /// These first and last uses are estimates in the original order. The
-    /// candidate goes back through place() for the actual lifetime proof.
-    pub(super) fn pressure_order(
-        &self,
-        live: &[usize],
-        edges: &[BTreeSet<usize>],
-    ) -> Option<Vec<usize>> {
+    fn pressure(&self, live: &[usize]) -> Vec<(u128, u128)> {
         let mut lifetimes = vec![None; self.resources.len()];
         for &i in live {
             for u in &self.tasks[i].uses {
@@ -277,10 +287,55 @@ impl FrameGraph {
                 pressure[last].1 += u128::from(bytes);
             }
         }
+        pressure
+    }
+
+    /// Rank wide graphs by how much private storage a pass could retire.
+    /// These first and last uses are estimates in the original order. The
+    /// candidate goes back through place() for the actual lifetime proof.
+    pub(super) fn pressure_order(
+        &self,
+        live: &[usize],
+        edges: &[BTreeSet<usize>],
+    ) -> Option<Vec<usize>> {
+        let pressure = self.pressure(live);
         self.ready_order(live, edges, |i| {
             policy::release_key(pressure[i].0, pressure[i].1)
         })
         .filter(|p| p.as_slice() != live)
+    }
+
+    /// Apply PlanFrame's unprofiled priority on hosts without a compiler.
+    /// An explicitly movable full write may target an imported attachment.
+    /// A recorded command or an unverified task always starts a new region.
+    #[cfg(any(not(xrg_live), test))]
+    pub(super) fn portable_recording(
+        &self,
+        live: &[usize],
+        edges: &[BTreeSet<usize>],
+        movable: &[usize],
+    ) -> Result<Vec<usize>, String> {
+        if movable.len() < 2 || live.len() < 2 {
+            return Ok(live.to_vec());
+        }
+        let regions = self.regions(live, |i| {
+            self.tasks[i].recorded || movable.binary_search(&i).is_err()
+        });
+        let mut depth = vec![0u32; self.tasks.len()];
+        for &i in live.iter().rev() {
+            for &prior in &edges[i] {
+                if regions[prior] == regions[i] {
+                    depth[prior] = depth[prior].max(depth[i].saturating_add(1));
+                }
+            }
+        }
+        let pressure = self.pressure(live);
+        let narrow = |v: u128| v.min(u64::MAX.into()) as u64;
+        self.ranked_order(live, edges, &regions, |i| {
+            let (claim, release) = pressure[i];
+            policy::recording_key(narrow(claim), narrow(release), depth[i])
+        })
+        .ok_or_else(|| "cycle in portable recording order".into())
     }
 
     pub(super) fn orders(

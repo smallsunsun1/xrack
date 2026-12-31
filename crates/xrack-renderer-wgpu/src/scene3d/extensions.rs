@@ -1108,6 +1108,9 @@ impl ViewExtensions {
                 }
                 Err(error) => {
                     world_lighting.truncate(pending);
+                    crate::rdg::event(
+                        || serde_json::json!({"type":"feature_error","feature":entry.name,"phase":"prepare","reason":error}),
+                    );
                     world_regions.truncate(prepared);
                     world_depth.truncate(depth_start);
                     world_casters.truncate(caster_start);
@@ -1338,6 +1341,9 @@ impl PreparedExtensions<'_> {
             });
             if let Err(error) = result {
                 self.frame.redraw.set(already_requested);
+                crate::rdg::event(
+                    || serde_json::json!({"type":"feature_error","feature":entry.name,"phase":"color","reason":error}),
+                );
                 tracing::warn!(extension = %entry.name, %error, "XRack scene render extension recording failed");
             }
         }

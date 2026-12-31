@@ -78,12 +78,30 @@ impl Layout {
         self.packets.iter().any(|p| p.build.is_some())
     }
     pub fn declare(&self, graph: &mut FrameGraph) -> Bindings {
+        let mut retained = vec![false; self.buffers.len()];
+        let mut parameters = vec![false; self.buffers.len()];
+        for p in &self.packets {
+            retained[p.indices] = true;
+            retained[p.args] = true;
+            if let Some(build) = &p.build {
+                parameters[build.projection] = true;
+                retained[build.masks] = true;
+            }
+        }
         let ids = self
             .buffers
             .iter()
             .enumerate()
             .map(|(i, &(name, bytes))| {
-                graph.resource(format!("geometry {i}/{name}"), Kind::Buffer { bytes }, true)
+                let label = format!("geometry {i}/{name}");
+                let kind = Kind::Buffer { bytes };
+                if parameters[i] {
+                    graph.frame_input(label, kind)
+                } else if retained[i] {
+                    graph.history(label, kind)
+                } else {
+                    graph.resource(label, kind, true)
+                }
             })
             .collect::<Vec<_>>();
         let mut uses = Bindings::default();

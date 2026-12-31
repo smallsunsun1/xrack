@@ -449,6 +449,8 @@ pub struct Renderer {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     compute: rdg::ComputeLane,
+    #[cfg(not(target_family = "wasm"))]
+    scene_queue: rdg::scene_queue::Runtime,
     backend: wgpu::Backend,
     canvas: Canvas<WGPURenderer>,
     canvas_font_context: Rc<()>,
@@ -1002,6 +1004,8 @@ impl Renderer {
             queue,
             compute,
             backend,
+            #[cfg(not(target_family = "wasm"))]
+            scene_queue: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             compilation,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1148,6 +1152,8 @@ impl Renderer {
     /// Call between frames, on the thread that owns this renderer. In-flight
     /// submissions keep GPU resources alive until the device completes them.
     pub fn trim_render_caches(&mut self) {
+        #[cfg(not(target_family = "wasm"))]
+        self.scene_queue.trim();
         self.submit_opacity_atlas();
         self.retained_layers.trim(&mut self.canvas);
         self.images.trim(&mut self.canvas);
@@ -1402,8 +1408,7 @@ impl Renderer {
             let submit = |batch: render_graph::Submission, prepared: rdg::PreparedSubmission| {
                 let (ending, token) = tail();
                 if batch.mask() != 0 || ending.iter().any(Option::is_some) {
-                    let order = prepared.order(batch.mask());
-                    batch.submit_planned_with_tail(&queue, order, ending);
+                    prepared.submit(batch, &queue, ending);
                 }
                 token
             };
@@ -1975,21 +1980,23 @@ impl Renderer {
             self.device.limits().max_texture_dimension_2d,
         )?;
         self.sync_scene_producers(scene);
-        self.paint_window(
-            scene,
-            layout,
-            target,
-            PaintFrame {
-                input,
-                scale,
-                theme: self.palette(scene),
-                transitions: Some(transitions),
-                indicator_phase: Some(indicator_phase(self.clock.elapsed())),
-                cleared_background: None,
-                damage: None,
-                prepared_layout,
-            },
-        )
+        rdg::requested(scene, || {
+            self.paint_window(
+                scene,
+                layout,
+                target,
+                PaintFrame {
+                    input,
+                    scale,
+                    theme: self.palette(scene),
+                    transitions: Some(transitions),
+                    indicator_phase: Some(indicator_phase(self.clock.elapsed())),
+                    cleared_background: None,
+                    damage: None,
+                    prepared_layout,
+                },
+            )
+        })
     }
 
     /// Set the development overlay for the next frame in window coordinates.
@@ -2657,7 +2664,7 @@ impl Renderer {
 
     fn finish_scene_encoder(
         &mut self,
-        _plan: Option<&rdg::PreparedSubmission>,
+        _plan: &mut rdg::PreparedSubmission,
     ) -> Option<(wgpu::CommandBuffer, Vec<wgpu::CommandBuffer>)> {
         let (packets, encoder) = self.custom_encoder.take()?;
         self.scene3d.finish_uploads(&encoder);
@@ -2665,18 +2672,35 @@ impl Renderer {
             return Some((encoder.finish(), Vec::new()));
         }
         #[cfg(not(target_family = "wasm"))]
-        if let Some(plan) = _plan {
-            let mut commands = plan
-                .record_scene(packets)
-                .into_iter()
-                .chain(std::iter::once_with(|| encoder.finish()));
-            return Some((commands.next()?, commands.collect()));
-        }
+        let mut commands = _plan
+            .record_scene(packets)
+            .into_iter()
+            .chain(std::iter::once_with(|| encoder.finish()));
+        #[cfg(target_family = "wasm")]
         let mut commands = packets
             .into_iter()
             .map(|p| p.finish())
             .chain(std::iter::once_with(|| encoder.finish()));
         Some((commands.next()?, commands.collect()))
+    }
+
+    fn submit_scene_prefix(&mut self, stage: render_graph::Stage) -> bool {
+        let mut plan = rdg::PreparedSubmission::default();
+        let Some((first, rest)) = self.finish_scene_encoder(&mut plan) else {
+            return false;
+        };
+        let prefix = self.scene3d.reconstruction.take_prefix();
+        #[cfg(not(target_family = "wasm"))]
+        plan.scene_position(stage, prefix.is_some());
+        let batch = render_graph::Submission::default()
+            .set(stage, Some(first))
+            .with_prefix(stage, prefix)
+            .append(stage, rest);
+        #[cfg(not(target_family = "wasm"))]
+        plan.submit(batch, &self.queue, [None, None]);
+        #[cfg(target_family = "wasm")]
+        batch.submit(&self.queue);
+        true
     }
 
     fn submit_canvas_with_transfer(
@@ -2730,7 +2754,7 @@ impl Renderer {
         };
         #[cfg(target_family = "wasm")]
         let shape = None;
-        let prepared = self.submissions.prepare(
+        let mut prepared = self.submissions.prepare(
             &[
                 (Stage::Rounded, rounded.is_some()),
                 (Stage::OpacitySource, opacity[0].is_some()),
@@ -2756,8 +2780,15 @@ impl Renderer {
         #[cfg(not(target_family = "wasm"))]
         let recording =
             coverage.map(|p| rdg::start_coverage(p, &self.device, &self.queue, true, &prepared));
+        let native_prefix = self.scene3d.reconstruction.take_prefix();
+        #[cfg(not(target_family = "wasm"))]
+        prepared.scene_position(Stage::Scene, native_prefix.is_some());
+        #[cfg(not(target_family = "wasm"))]
+        if native_prefix.is_none() {
+            prepared.enable_queue(&self.compute, &self.scene_queue);
+        }
         let (commands, chunks) = self
-            .finish_scene_encoder(Some(&prepared))
+            .finish_scene_encoder(&mut prepared)
             .map_or((None, Vec::new()), |(first, rest)| (Some(first), rest));
         #[cfg(target_family = "wasm")]
         let image_coverage = coverage.map(|p| p.encode(&self.device, &self.queue));
@@ -2796,7 +2827,7 @@ impl Renderer {
             .set(Stage::OpacitySource, source)
             .set(Stage::Opacity, mask)
             .set(Stage::Scene, commands)
-            .with_prefix(Stage::Scene, self.scene3d.reconstruction.take_prefix())
+            .with_prefix(Stage::Scene, native_prefix)
             .append(Stage::Scene, chunks)
             .set(Stage::Coverage, image_coverage)
             .set(Stage::Canvas, canvas)
@@ -2806,8 +2837,14 @@ impl Renderer {
         if let Some(controller) = self.scene3d.frame_controller.as_mut() {
             controller.submission(batch.mask(), false);
         }
-        let order = prepared.order(batch.mask());
-        self.offscreen_submission = Some(batch.submit_planned(&self.queue, order));
+        #[cfg(not(target_family = "wasm"))]
+        let index = prepared.submit(batch, &self.queue, [None, None]);
+        #[cfg(target_family = "wasm")]
+        let index = {
+            let order = prepared.order(batch.mask());
+            batch.submit_planned(&self.queue, order)
+        };
+        self.offscreen_submission = Some(index);
     }
 
     fn paint(
@@ -4362,7 +4399,9 @@ impl Renderer {
         layout: Option<LayoutNode>,
         frame: PaintFrame<'_>,
     ) -> Result<Snapshot, String> {
-        let (readback, layout) = self.begin_snapshot_frame(scene, width, height, layout, frame)?;
+        let (readback, layout) = rdg::requested(scene, || {
+            self.begin_snapshot_frame(scene, width, height, layout, frame)
+        })?;
         let rgba = readback.wait(&self.device)?;
         self.poll_viewport_gpu_timing();
         Ok(Snapshot {

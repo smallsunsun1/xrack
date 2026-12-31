@@ -287,6 +287,8 @@ pub(super) struct Frames {
     pub(super) forward: super::forward::Cache,
     plans: VecDeque<Layout>,
     textures: Vec<Option<Attachment>>,
+    #[cfg(not(target_family = "wasm"))]
+    placed: Option<crate::rdg::ViewImages>,
     display: Option<Display>,
     finished: Option<(usize, wgpu::TextureView)>,
 }
@@ -302,6 +304,8 @@ pub(in crate::scene3d) struct Released<'a> {
     pub radiance: Option<&'a wgpu::TextureView>,
     pub display: Option<&'a Placement>,
     slots: &'a [Option<Attachment>],
+    #[cfg(not(target_family = "wasm"))]
+    pub placed: Option<&'a crate::rdg::ViewImages>,
 }
 
 impl Released<'_> {
@@ -322,10 +326,16 @@ impl ScreenLighting {
             display: layout.display.as_ref(),
             view,
             slots: &self.frames.textures,
+            #[cfg(not(target_family = "wasm"))]
+            placed: self.frames.placed.as_ref(),
         })
     }
     pub(in crate::scene3d) fn begin_view(&mut self, display: Option<Display>) {
         self.frames.finished = None;
+        #[cfg(not(target_family = "wasm"))]
+        {
+            self.frames.placed = None;
+        }
         self.frames.forward.clear();
         #[cfg(test)]
         let display = display.filter(|_| !super::super::bloom::TEST_DISJOINT.get());
@@ -405,7 +415,45 @@ impl Frames {
                 .guaranteed_format_features(d.features())
                 .allowed_usages
                 .contains(T::STORAGE_BINDING);
+        #[cfg(not(target_family = "wasm"))]
+        {
+            use crate::viewport_gpu_timing::deferred;
+            self.placed = None;
+            if let Some(placement) = &layout.display
+                && placement.display.pair.is_none()
+                && placement.display.mask != 0
+                && let Some(allocator) = deferred::allocator(enc)
+            {
+                match allocator.plan(
+                    d,
+                    &layout.plan,
+                    layout.lighting_slots,
+                    &placement.slots,
+                    storage,
+                ) {
+                    Ok(Some(mut images)) => {
+                        deferred::activate(
+                            enc,
+                            images
+                                .begin
+                                .take()
+                                .ok_or("missing screen heap activation")?,
+                        )?;
+                        self.placed = Some(images);
+                    }
+                    Ok(None) => {}
+                    Err(reason) => crate::rdg::event(
+                        || serde_json::json!({"type":"heap_rejected","reason":reason}),
+                    ),
+                }
+            }
+        }
         for (i, (slot, kind)) in self.textures.iter_mut().zip(&layout.plan.slots).enumerate() {
+            #[cfg(not(target_family = "wasm"))]
+            if self.placed.as_ref().and_then(|p| p.get(i)).is_some() {
+                *slot = None;
+                continue;
+            }
             let Kind::Image { size, format, .. } = *kind else {
                 return Err("invalid lighting slot".into());
             };
@@ -431,6 +479,10 @@ impl Frames {
             }
         }
         let view = |i: usize| {
+            #[cfg(not(target_family = "wasm"))]
+            if let Some(v) = self.placed.as_ref().and_then(|p| p.get(i)) {
+                return Ok(v);
+            }
             self.textures
                 .get(i)
                 .and_then(Option::as_ref)
@@ -481,6 +533,13 @@ impl Frames {
             {
                 p.finish(enc);
             }
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(images) = self.placed.as_mut() {
+            crate::viewport_gpu_timing::deferred::activate(
+                enc,
+                images.end.take().ok_or("missing pyramid heap activation")?,
+            )?;
         }
         self.finished = Some((index, target));
         Ok(())

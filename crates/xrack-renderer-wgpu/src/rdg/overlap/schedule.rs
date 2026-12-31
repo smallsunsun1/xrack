@@ -397,7 +397,13 @@ impl Fork {
                         .logical_bytes
                         .checked_add(bytes)
                         .ok_or("private storage size overflow")?;
-                    if u.access != Access::StorageWrite || desc.imported {
+                    // A renderer-owned full-buffer store can publish without
+                    // first copying the old contents. External partial writes
+                    // must preserve every byte not covered by the dispatch.
+                    let full_buffer = matches!(slice.kind, Kind::Buffer { .. })
+                        && region.full_store.contains(&id)
+                        && slice.span == (0..desc.kind.units());
+                    if u.access != Access::StorageWrite || (desc.imported && !full_buffer) {
                         region.snapshots.insert(id);
                         region.upload_bytes += bytes;
                     }

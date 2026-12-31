@@ -199,6 +199,20 @@ module {
     return %key, %area : i128, i128
   }
 
+  // Unprofiled recording order in PlanFrame. A recording region and the
+  // declaration index are the outer and inner tie-breakers respectively.
+  func.func @recording_key(%claim: i64, %release: i64, %depth: i32) -> (i64, i64, i32) {
+    %zero = arith.constant 0 : i64
+    %none = arith.constant 0 : i32
+    %max = arith.constant 18446744073709551615 : i64
+    %small = arith.subi %max, %claim : i64
+    %no_claim = arith.cmpi eq, %claim, %zero : i64
+    %no_release = arith.cmpi eq, %release, %zero : i64
+    %neutral = arith.andi %no_claim, %no_release : i1
+    %local = arith.select %neutral, %depth, %none : i32
+    return %release, %small, %local : i64, i64, i32
+  }
+
   // Bias the signed release-minus-claim delta to an unsigned sort key.
   func.func @release_key(%claim: i128, %release: i128) -> (i128, i128) {
     %bias = arith.constant 170141183460469231731687303715884105728 : i128

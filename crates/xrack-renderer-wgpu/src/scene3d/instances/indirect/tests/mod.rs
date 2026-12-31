@@ -1,5 +1,5 @@
 use super::*;
-#[cfg(all(xrg_live, not(target_family = "wasm")))]
+#[cfg(not(target_family = "wasm"))]
 mod compiler;
 #[cfg(not(target_family = "wasm"))]
 mod dispatch;
@@ -1599,16 +1599,23 @@ fn render_feature_native_groups_match_authored_views() -> Result<()> {
 #[ignore = "requires a storage-capable graphics adapter"]
 fn render_feature_geometry_path_is_view_local() -> Result<()> {
     use crate::{RenderFeature, gpu_world::TrianglePath, register_render_feature};
-    use xrack_runtime::{
-        VecModel,
-        scene3d::{SceneGeometryInput, SceneNodeDefinition, model_nodes},
-    };
     let mut renderer = setup()?;
     renderer.set_triangle_path(TrianglePath::Hardware);
     let _hybrid = register_render_feature(
         "test/hybrid",
         RenderFeature::geometry_group(TrianglePath::Hybrid, false),
     )?;
+    let mut window = scene(1, false);
+    camera(&mut window, 0., false);
+    window.children[0].set_property("model", single_triangle()?);
+    check_geometry_path(renderer, window)
+}
+
+fn single_triangle() -> Result<Value> {
+    use xrack_runtime::{
+        VecModel,
+        scene3d::{SceneGeometryInput, SceneNodeDefinition, model_nodes},
+    };
     let mesh = triangle_mesh(true)?;
     let model = model_nodes(&VecModel::from(vec![0usize]), |_| {
         SceneNodeDefinition {
@@ -1628,9 +1635,10 @@ fn render_feature_geometry_path_is_view_local() -> Result<()> {
         }
         .prepare(|_| None, true)
     });
-    let mut window = scene(1, false);
-    camera(&mut window, 0., false);
-    window.children[0].set_property("model", Value::SceneObjects(model));
+    Ok(Value::SceneObjects(model))
+}
+
+fn check_geometry_path(mut renderer: Renderer, mut window: Node) -> Result<()> {
     let draw = |r: &mut Renderer, scene: &Node| {
         r.snapshot(scene, 640, 360, 1., &Interaction::default())
             .map(|p| p.rgba)
@@ -1662,6 +1670,186 @@ fn render_feature_geometry_path_is_view_local() -> Result<()> {
     let stats = renderer.scene_draw_stats();
     assert!(stats.gpu_triangle_batches > before.gpu_triangle_batches);
     assert!(stats.screen_indirect_resolves > before.screen_indirect_resolves);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU for typed extension passes"]
+fn feature_graph_executes_registered_views_and_scoped_native_callbacks() -> Result<()> {
+    use crate::rdg::{Access as A, Grid, Kind, Pipe, ShaderInput};
+    use crate::{
+        FeatureResources, RenderFeatureGraph, RenderFeaturePlugin, SceneExtensionPrepare,
+        SceneExtensionRender, register_render_plugin,
+    };
+    use std::{cell::RefCell, rc::Rc};
+    struct Feature {
+        events: Rc<RefCell<Vec<String>>>,
+        read: wgpu::Buffer,
+    }
+    impl RenderFeaturePlugin for Feature {
+        fn declare(&self, f: &mut RenderFeatureGraph) -> std::result::Result<(), String> {
+            let g = f.passes();
+            let tex = g.resource(
+                "color mip",
+                Kind::Image {
+                    size: [4, 4],
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    mips: 2,
+                    layers: 1,
+                },
+                false,
+            );
+            let numbers = g.resource("values", Kind::Buffer { bytes: 272 }, false);
+            let copied = g.resource("public copy", Kind::Buffer { bytes: 16 }, false);
+            let unused = g.resource("discardable", Kind::Buffer { bytes: 4096 }, false);
+            g.upload_buffer("culled", unused, 0, vec![3; 4096])?;
+            g.upload_image("seed", tex.plane(1, 0), [41, 25, 3, 255].repeat(4))?;
+            g.dispatch_shader(
+                "registered kernel",
+                r#"
+                @group(0) @binding(2) var input_image:texture_2d<f32>;
+                @group(0) @binding(5) var<storage,read_write> result:array<vec4u>;
+                @compute @workgroup_size(1) fn sample_mip() {
+                    result[0]=vec4u(round(255.0*textureLoad(input_image,vec2i(0),0)));
+                }"#,
+                "sample_mip",
+                &[
+                    (0, 2, ShaderInput::Plane(tex.plane(1, 0))),
+                    (0, 5, ShaderInput::Range(numbers, 256..272)),
+                ],
+                Grid::Direct([1; 3]),
+            )?;
+            g.copy_buffer("copy", numbers, 256..272, copied, 0)?;
+            g.pass(
+                "inspect",
+                Pipe::Compute,
+                [numbers.at(256..272, A::StorageRead)],
+                true,
+            );
+            f.color_pass(
+                "resolve",
+                [tex.at(1..2, A::Sample), copied.all(A::CopySrc)],
+                true,
+            )?;
+            f.color_pass("finish", [], false)?;
+            f.scratch_limit(512);
+            Ok(())
+        }
+        fn prepare(
+            &self,
+            pass: &str,
+            _: &mut SceneExtensionPrepare<'_>,
+            r: FeatureResources<'_>,
+        ) -> std::result::Result<(), String> {
+            assert_eq!(pass, "inspect");
+            assert!(r.buffer("values").is_err());
+            assert!(r.buffer("public copy").is_err());
+            let view = r.storage_binding("values")?;
+            assert_eq!((view.offset, view.size.map(|s| s.get())), (256, Some(16)));
+            self.events.borrow_mut().push(pass.into());
+            Ok(())
+        }
+        fn execute(
+            &self,
+            pass: &str,
+            ctx: &mut SceneExtensionRender<'_>,
+            r: FeatureResources<'_>,
+        ) -> std::result::Result<(), String> {
+            assert!(r.scratch_bytes() <= 512);
+            if pass == "resolve" {
+                assert!(ctx.depth.is_some());
+                let view = r.texture_view("color mip", wgpu::TextureViewDimension::D2)?;
+                assert_eq!(view.texture().width(), 4);
+                ctx.encoder
+                    .copy_buffer_to_buffer(r.buffer("public copy")?, 0, &self.read, 0, 16);
+            } else {
+                assert_eq!(pass, "finish");
+                assert!(r.buffer("public copy").is_err());
+                assert!(
+                    r.texture_view("color mip", wgpu::TextureViewDimension::D2)
+                        .is_err()
+                );
+            }
+            self.events.borrow_mut().push(pass.into());
+            Ok(())
+        }
+    }
+    let mut r = setup()?;
+    let read = r.device.create_buffer(&wgpu::BufferDescriptor {
+        size: 16,
+        label: None,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let feature = Feature {
+        events: events.clone(),
+        read: read.clone(),
+    };
+    let mut declarations = RenderFeatureGraph::default();
+    feature.declare(&mut declarations)?;
+    let plan = declarations.plan()?;
+    assert!(plan.culled.iter().any(|(_, name)| name == "culled"));
+    assert_eq!(plan.passes.last().unwrap().name, "finish");
+    let _reg = register_render_plugin("custom/typed", feature)?;
+    let mut root = scene(3, false);
+    root.children[0].set_property(
+        "render-extensions",
+        Value::StringList(vec!["custom/typed".into()]),
+    );
+    for i in 0..2 {
+        events.borrow_mut().clear();
+        camera(&mut root, i as f64, false);
+        let (image, report) =
+            crate::rdg::capture(|| r.snapshot(&root, 640, 360, 1., &Interaction::default()));
+        image?;
+        let failures = report
+            .events
+            .iter()
+            .filter(|v| v["type"] == "feature_error")
+            .collect::<Vec<_>>();
+        assert!(failures.is_empty(), "feature failed {failures:?}");
+        assert_eq!(
+            *events.borrow(),
+            ["inspect", "resolve", "finish"],
+            "feature events {:?}",
+            report
+                .events
+                .iter()
+                .filter(|e| e["type"] == "feature_recording")
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            report
+                .graphs
+                .iter()
+                .any(|(s, p)| s == "feature/custom/typed" && p.allocated_bytes <= 512)
+        );
+        assert!(
+            report
+                .events
+                .iter()
+                .any(|e| e["type"] == "feature_recording" && e["cached"] == (i != 0))
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        read.slice(..)
+            .map_async(wgpu::MapMode::Read, move |result| {
+                let _ = tx.send(result);
+            });
+        r.device.poll(wgpu::PollType::wait_indefinitely())?;
+        rx.recv()??;
+        let data = read.slice(..).get_mapped_range()?;
+        let values = data
+            .chunks_exact(4)
+            .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
+            .collect::<Vec<_>>();
+        assert_eq!(values, [41, 25, 3, 255]);
+        drop(data);
+        read.unmap();
+        if i == 1 {
+            report.save_test("registered-feature")?;
+        }
+    }
     Ok(())
 }
 

@@ -114,6 +114,7 @@ fn compute(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     if all(id.xy == vec2<u32>(0u)) {
         output_samples.size = size;
+        output_samples.padding = vec2<u32>(0u);
     }
     output_samples.samples[pixel.y * size.x + pixel.x] = evaluate(vec2<i32>(pixel), vec2<i32>(size));
 }

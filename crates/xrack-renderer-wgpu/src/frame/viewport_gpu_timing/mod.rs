@@ -1256,6 +1256,9 @@ pub(crate) struct RecordedComputePass<'a> {
 }
 
 impl RecordedComputePass<'_> {
+    pub(crate) fn set_kernel_group(&mut self, group: std::sync::Arc<crate::rdg::KernelGroup>) {
+        self.pass.set_kernel_group(group);
+    }
     pub fn set_bind_group<'b, BG>(&mut self, index: u32, group: BG, offsets: &[u32])
     where
         Option<&'b wgpu::BindGroup>: From<BG>,

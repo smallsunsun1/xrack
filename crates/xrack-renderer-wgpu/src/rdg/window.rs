@@ -14,6 +14,7 @@ pub(crate) struct FrozenScene {
     lighting_end: usize,
     late: Vec<(usize, Option<SceneSlot>)>,
     packet_passes: Vec<(usize, usize)>,
+    placed: Vec<Resource>,
     pending: usize,
     bloom: Option<Resource>,
 }
@@ -25,6 +26,7 @@ impl PartialEq for FrozenScene {
             && self.pending == rhs.pending
             && self.late == rhs.late
             && self.packet_passes == rhs.packet_passes
+            && self.placed == rhs.placed
     }
 }
 impl Eq for FrozenScene {}
@@ -59,6 +61,7 @@ impl FrozenScene {
             lighting_end: count,
             late: Vec::new(),
             packet_passes: Vec::new(),
+            placed: Vec::new(),
             pending: 0,
             bloom: bloom.map(|v| v.1),
         }
@@ -124,6 +127,10 @@ impl FrozenScene {
         packets: &[crate::viewport_gpu_timing::deferred::Packet],
     ) {
         let tasks = &self.graph.tasks[..self.lighting_end];
+        self.placed = packets
+            .iter()
+            .flat_map(|p| p.placed().iter().copied())
+            .collect();
         let mut late = BTreeMap::new();
         let mut links = BTreeSet::new();
         for (index, packet) in packets.iter().enumerate() {
@@ -181,6 +188,7 @@ impl FrozenScene {
                 break;
             }
         }
+        Self::bind_producers(tasks, offset, packets, &links, &mut late);
         if self.bloom.is_some() {
             // The display command already owns the verified raster suffix.
             // Match only the preceding logical filters, including multiple
@@ -213,6 +221,79 @@ impl FrozenScene {
         }
         self.late = late.into_iter().collect();
         self.packet_passes = links.into_iter().collect();
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn bind_producers(
+        tasks: &[Task],
+        offset: usize,
+        packets: &[crate::viewport_gpu_timing::deferred::Packet],
+        links: &BTreeSet<(usize, usize)>,
+        late: &mut BTreeMap<usize, Option<SceneSlot>>,
+    ) {
+        use crate::viewport_gpu_timing::deferred::Producer;
+        let mut owners = vec![0; tasks.len()];
+        for &(_, id) in links {
+            owners[id] += 1;
+        }
+        // Each run is contiguous in both declaration and command space.
+        // The first encoder stays in place. A later encoder starts a new
+        // run even when the surrounding resource IDs happen to match.
+        let mut run = None;
+        for (i, packet) in packets.iter().enumerate() {
+            let index = offset + i;
+            let Some(stage) = packet.producer() else {
+                run = None;
+                continue;
+            };
+            let (key, rest) = stage.keys();
+            let Some(&(_, first)) = links.range((index, 0)..=(index, usize::MAX)).next() else {
+                run = None;
+                continue;
+            };
+            let end = first + 1 + rest.len();
+            if end > tasks.len()
+                || !std::iter::once(key)
+                    .chain(rest.iter().copied())
+                    .enumerate()
+                    .all(|(j, name)| {
+                        let id = first + j;
+                        owners[id] == 1 && tasks[id].name == name && links.contains(&(index, id))
+                    })
+                || stage == Producer::Forward
+                || (stage == Producer::Shadow
+                    && tasks[first]
+                        .uses
+                        .iter()
+                        .filter(|u| u.access == Access::DepthWrite || u.access == Access::DepthLoad)
+                        .count()
+                        != 1)
+            {
+                run = None;
+                continue;
+            }
+            let region = match run {
+                Some((region, prior))
+                    if packet.follows()
+                        && tasks.get(prior..first).is_some_and(|gap| {
+                            gap.iter().all(|t| {
+                                // A cached shadow contributes only a completion
+                                // token. It owns no command or atlas write.
+                                t.name == "Shadow"
+                                    && t.uses.len() == 1
+                                    && t.uses[0].access == Access::Write
+                            })
+                        }) =>
+                {
+                    region
+                }
+                _ => index,
+            };
+            for id in first..end {
+                late.insert(id, Some(SceneSlot { region, index }));
+            }
+            run = Some((region, end));
+        }
     }
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn pending_filters(&self) -> usize {
@@ -304,7 +385,102 @@ pub(super) struct WindowJob {
     pub movable: bool,
     table: Option<Resource>,
 }
+
+/// Project XRG's logical ordering onto indivisible encoder operations.
+/// Preserve the first dispatch's rank inside each verified run and the
+/// original order inside a command. An intervening fixed command, native
+/// prefix or view boundary always starts a different run.
+pub(super) fn packet_order(
+    declared: &[usize],
+    proposed: &[usize],
+    jobs: &[WindowJob],
+    edges: &[BTreeSet<usize>],
+) -> Result<Vec<usize>, String> {
+    let mut rank = vec![usize::MAX; edges.len()];
+    for (pos, &id) in proposed.iter().enumerate() {
+        let at = rank.get_mut(id).ok_or("unknown scheduled task")?;
+        if *at != usize::MAX {
+            return Err("duplicate scheduled task".into());
+        }
+        *at = pos;
+    }
+    if declared.len() != proposed.len()
+        || declared
+            .iter()
+            .any(|&id| rank.get(id).is_none_or(|&i| i == usize::MAX))
+        || jobs.windows(2).any(|w| w[0].pass >= w[1].pass)
+    {
+        return Err("incomplete scheduled task map".into());
+    }
+    let mut order = declared.to_vec();
+    for run in jobs.chunk_by(|a, b| {
+        a.movable
+            && b.movable
+            && b.pass == a.pass + 1
+            && a.scene.map(|s| s.region) == b.scene.map(|s| s.region)
+    }) {
+        if run.len() < 2 {
+            continue;
+        }
+        let first = run[0].pass;
+        let begin = declared.partition_point(|&id| id < first);
+        let end = declared.partition_point(|&id| id <= run[run.len() - 1].pass);
+        if run[0].scene.is_some() {
+            if end - begin != run.len() {
+                return Err("culled member of a deferred scene packet".into());
+            }
+            for pair in run.windows(2) {
+                if pair[0].scene == pair[1].scene {
+                    rank[pair[1].pass] = rank[pair[0].pass];
+                }
+            }
+        }
+        order[begin..end].sort_unstable_by_key(|&id| (rank[id], id));
+    }
+    // Moving an early consumer of one dispatch can invalidate a later
+    // dispatch in its packet. Keep the verified declaration in this case.
+    // Placement is recomputed for any changed permutation by the caller.
+    rank.fill(usize::MAX);
+    for (pos, &id) in order.iter().enumerate() {
+        if edges[id].iter().any(|&prior| rank[prior] >= pos) {
+            return Ok(declared.to_vec());
+        }
+        rank[id] = pos;
+    }
+    Ok(order)
+}
+
 type Producer = Option<(FrozenScene, usize, Option<usize>)>;
+
+#[test]
+fn rdg_packet_order_keeps_compound_work_and_prefixes_intact() -> Result<(), String> {
+    let jobs = [(0, 0), (0, 1), (0, 1), (0, 2), (3, 3), (3, 4)]
+        .into_iter()
+        .enumerate()
+        .map(|(pass, (region, index))| WindowJob {
+            pass,
+            scene: Some(SceneSlot { region, index }),
+            table: None,
+            movable: true,
+        })
+        .collect::<Vec<_>>();
+    let all = [0, 1, 2, 3, 4, 5];
+    let mut edges = vec![BTreeSet::new(); all.len()];
+    edges[2].insert(1);
+    // Two regions, each with independent work. Dispatch 2 travels with 1,
+    // and a new prefix before 4 remains after the first three commands.
+    assert_eq!(
+        packet_order(&all, &[5, 1, 0, 4, 3, 2], &jobs, &edges)?,
+        [1, 2, 0, 3, 5, 4]
+    );
+    // Pass 2 needs 0. Original physical order is the valid witness.
+    edges[2].insert(0);
+    assert_eq!(packet_order(&all, &[1, 0, 2, 3, 4, 5], &jobs, &edges)?, all);
+    assert!(packet_order(&all, &[0, 1, 1, 3, 4, 5], &jobs, &edges).is_err());
+    assert!(packet_order(&all, &[0, 1, 2, 3, 4], &jobs, &edges).is_err());
+    assert!(packet_order(&[0, 1, 3, 4, 5], &[1, 0, 3, 4, 5], &jobs, &edges).is_err());
+    Ok(())
+}
 #[derive(Clone, PartialEq, Eq)]
 struct CanvasGroup {
     samples: Vec<usize>,
@@ -652,6 +828,11 @@ impl WindowShape {
                 prefix.graph.as_ref()
             };
             let linked = graph.link(scope, child, &[(prefix.output, ids[*source])])?;
+            for &id in &prefix.placed {
+                // The driver already assigned a physical range to this
+                // view. Another view must not count the same reuse twice.
+                graph.dedicate(linked.resource(id)?)?;
+            }
             for &(packet, local) in &prefix.packet_passes {
                 if local < child.tasks.len() {
                     links.push((packet, linked.pass(local)?));
@@ -815,9 +996,7 @@ impl WindowShape {
     /// a new version and all final versions escape to the window or its caches.
     /// XRG decides which intermediate versions have readers. The original
     /// declaration order still protects physical read/write hazards.
-    #[cfg(xrg_live)]
     fn retained_draws(&self) -> Result<Option<Vec<bool>>, String> {
-        use xrg_plans::graph::{Op, RenderGraph};
         if self.jobs.len() < 2
             || crate::RenderOptimizer::configured() == crate::RenderOptimizer::Native
         {
@@ -844,6 +1023,40 @@ impl WindowShape {
         if !overwrite {
             return Ok(None);
         }
+        #[cfg(not(xrg_live))]
+        return self.retained_versions(written).map(Some);
+        #[cfg(xrg_live)]
+        {
+            let selected = self.compiled_versions()?;
+            #[cfg(test)]
+            assert_eq!(selected, self.retained_versions(written)?);
+            Ok(Some(selected))
+        }
+    }
+
+    /// All final versions escape, including cached targets outside the
+    /// canvas. Only reads of retained draws can keep earlier versions live.
+    #[cfg(any(test, not(xrg_live)))]
+    fn retained_versions(&self, mut needed: Vec<bool>) -> Result<Vec<bool>, String> {
+        let mut selected = vec![false; self.jobs.len()];
+        for (i, job) in self.jobs.iter().enumerate().rev() {
+            let (output, reads) = job
+                .operands
+                .split_last()
+                .ok_or("window draw has no output")?;
+            if std::mem::take(&mut needed[output.slot]) {
+                selected[i] = true;
+                for input in reads {
+                    needed[input.slot] = true;
+                }
+            }
+        }
+        Ok(selected)
+    }
+
+    #[cfg(xrg_live)]
+    fn compiled_versions(&self) -> Result<Vec<bool>, String> {
+        use xrg_plans::graph::{Op, RenderGraph};
         let mut versions = vec![None; self.resources.len()];
         let mut graph = RenderGraph::default();
         for (i, job) in self.jobs.iter().enumerate() {
@@ -866,7 +1079,7 @@ impl WindowShape {
         for id in compiled.order {
             selected[id.index()] = true;
         }
-        Ok(Some(selected))
+        Ok(selected)
     }
 
     pub(super) fn append(
@@ -918,10 +1131,7 @@ impl WindowShape {
                 stage.push(edge.all(Access::Read));
             }
         }
-        #[cfg(xrg_live)]
         let retained = self.retained_draws()?;
-        #[cfg(not(xrg_live))]
-        let retained: Option<Vec<bool>> = None;
         let start = graph
             .tasks
             .len()
@@ -1314,8 +1524,7 @@ fn rdg_window_graph_records_complete_composition_chunks_in_order() -> Result<(),
         .iter()
         .filter(|p| p.name == "cached layers")
         .collect::<Vec<_>>();
-    let optimized =
-        cfg!(xrg_live) && crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native;
+    let optimized = crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native;
     assert_eq!(jobs.len(), if optimized { 2 } else { 3 });
     let order = plan.window_order().ok_or("no recording order")?;
     if optimized {
@@ -1366,7 +1575,6 @@ fn rdg_window_graph_records_complete_composition_chunks_in_order() -> Result<(),
     Ok(())
 }
 
-#[cfg(all(test, xrg_live))]
 #[test]
 fn rdg_window_culling_preserves_intermediate_readers_and_partial_views() -> Result<(), String> {
     use wgpu::TextureFormat::Rgba8Unorm;

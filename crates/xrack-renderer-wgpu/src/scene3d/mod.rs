@@ -1649,7 +1649,9 @@ impl<const LIMIT: usize> UniformUploads<LIMIT> {
                     device,
                     label,
                     bytes,
-                    wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    wgpu::BufferUsages::UNIFORM
+                        | wgpu::BufferUsages::COPY_DST
+                        | wgpu::BufferUsages::COPY_SRC,
                 ),
                 true,
             );
@@ -1659,7 +1661,9 @@ impl<const LIMIT: usize> UniformUploads<LIMIT> {
             buffer: device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
                 size: size.get(),
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                usage: wgpu::BufferUsages::UNIFORM
+                    | wgpu::BufferUsages::COPY_DST
+                    | wgpu::BufferUsages::COPY_SRC,
                 mapped_at_creation: false,
             }),
             contents: Vec::with_capacity(bytes.len()),
@@ -5681,7 +5685,7 @@ fn mesh_buffer(
         && mesh.influences().is_none()
         && mesh.morph_geometry().is_none()
     {
-        wgpu::BufferUsages::STORAGE
+        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC
     } else {
         wgpu::BufferUsages::empty()
     };

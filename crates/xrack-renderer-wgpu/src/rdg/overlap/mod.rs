@@ -199,6 +199,58 @@ pub(super) enum Backing<'a> {
 }
 
 impl OverlapArena {
+    /// Encode inside a viewport without taking ownership of the caller's
+    /// encoder or submitting an early queue. Registered operations share
+    /// the primary executor with ordinary standalone graphs.
+    pub(in crate::rdg) fn release_inline(&mut self, id: Resource) {
+        self.programs.invalidate(&self.arena, id);
+        self.arena.release_image(id);
+    }
+    pub(in crate::rdg) fn bind_inline(&mut self) -> Result<(), String> {
+        if self.io.sizes().1 != 0 || self.timeline.is_some() || self.independent() {
+            return Err(
+                "an inline feature cannot submit, read back or own an independent heap".into(),
+            );
+        }
+        let device = &self.lane.device;
+        for job in self.primary.values_mut() {
+            job.bind(device, &self.arena)?;
+        }
+        for draw in self.draws.values_mut() {
+            draw.bind(device, &self.arena)?;
+        }
+        self.programs.bind(&self.arena, false)?;
+        self.io.begin(device)?;
+        Ok(())
+    }
+
+    pub(crate) fn inline_pass(
+        &self,
+        pos: usize,
+        encoder: &mut wgpu::CommandEncoder,
+    ) -> Result<Option<Bindings<'_>>, String> {
+        let arena = &self.arena;
+        let p = arena.plan().passes.get(pos).ok_or("invalid feature pass")?;
+        let b = arena.begin_inline(p, encoder)?;
+        if self.programs.has(p.index) {
+            self.programs
+                .record(arena, p, false, false, &self.io, encoder)?;
+        } else if self.io.has(p.index) {
+            self.io.record(p, b, encoder, None, false, false)?;
+        } else if let Some(job) = self.primary.get(&p.index) {
+            job.record(arena, encoder, &p.name)?;
+        } else if let Some(draw) = self.draws.get(&p.index) {
+            draw.record(encoder, false)?;
+        } else if let Some(copy) = self.transfers.get(&p.index) {
+            copy.record(arena, encoder, None)?;
+        } else if arena.tasks[p.index].program.is_none() {
+            return Ok(Some(b));
+        } else {
+            return Err(format!("missing feature command for {}", p.name));
+        }
+        Ok(None)
+    }
+
     /// Compile once. Only fully registered graphs can retain a native
     /// placement recipe because the executor owns all alias transitions.
     pub(super) fn compile(
@@ -1064,6 +1116,44 @@ impl OverlapArena {
         )))]
         {
             false
+        }
+    }
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn poll_scene(&mut self) -> Option<QueueSample> {
+        if self.pending.is_some() {
+            self.poll()
+        } else {
+            None
+        }
+    }
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn scene_trial(&mut self) -> bool {
+        self.can_compare()
+            && !self.trial.reuse_serial()
+            && (self.pending.is_none() || self.trial.winner() != 0)
+    }
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn check_scene_inputs(&self) -> Result<(), String> {
+        if !self.available() {
+            return Err("queue work in flight or unsupported transfer usage".into());
+        }
+        Ok(())
+    }
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn release_scene(&mut self, inputs: &[Resource]) {
+        for &id in inputs {
+            self.programs.invalidate(&self.arena, id);
+            for p in self
+                .intervals
+                .iter_mut()
+                .flat_map(|w| &mut w.producers)
+                .chain(self.primary.values_mut())
+            {
+                if p.inputs.contains(&id) {
+                    p.group = None;
+                }
+            }
+            self.arena.release_import(id);
         }
     }
     fn available(&self) -> bool {

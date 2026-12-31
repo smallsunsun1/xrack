@@ -7,6 +7,7 @@ mod encode;
 mod initialize;
 pub(super) use initialize::{clear_prefix, clear_usage, initial_writes};
 mod layout;
+pub(super) use layout::view as shader_view;
 #[cfg(all(
     target_arch = "x86_64",
     any(target_os = "windows", target_os = "linux")
@@ -69,6 +70,9 @@ enum KindOfProgram {
 #[derive(Clone, Debug, Hash)]
 pub(super) struct Shader {
     pub(in crate::rdg) full_store: Option<usize>,
+    // Only set for the closed set of engine-owned scene programs.
+    // An application-provided shader always uses the public wgpu path.
+    pub(in crate::rdg) builtin: bool,
     source: Arc<str>,
     bindings: Vec<Binding>,
     op: KindOfProgram,
@@ -157,6 +161,7 @@ impl FrameGraph {
             }
         };
         let shader = Shader {
+            builtin: false,
             full_store: coverage::full_store(self, &module, entry, grid, &bindings, &uses),
             source: source.into(),
             bindings,

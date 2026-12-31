@@ -374,7 +374,7 @@ impl Passes<'_, '_> {
             .all(|s| matches!(s, blending::Step::Screen(_)));
         let block =
             screen_only.then(|| crate::viewport_gpu_timing::deferred::consecutive(ctx.encoder));
-        let forward_phase = crate::viewport_gpu_timing::deferred::phase("Forward");
+        let forward_phase = crate::viewport_gpu_timing::deferred::Producer::Forward.enter();
         let (mut pass, opaque_output) = opaque_stage.begin(
             ctx.encoder,
             ctx.size,

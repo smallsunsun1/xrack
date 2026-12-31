@@ -42,13 +42,15 @@ struct Prepared {
 impl Prepared {
     fn compile(device: &wgpu::Device, name: &str, shader: &Arc<Shader>) -> Result<Self, String> {
         checked(device, || {
-            let module = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(name),
-                source: crate::rdg::shader_values::source(
-                    device,
-                    wgpu::ShaderSource::Wgsl(shader.source.as_ref().into()),
-                ),
-            });
+            let module = || {
+                device.cached_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some(name),
+                    source: crate::rdg::shader_values::source(
+                        device,
+                        wgpu::ShaderSource::Wgsl(shader.source.as_ref().into()),
+                    ),
+                })
+            };
             let pipeline = match &shader.op {
                 KindOfProgram::Dispatch { entry, count } => {
                     if let DispatchCount::Direct(groups) = count
@@ -58,18 +60,31 @@ impl Prepared {
                     {
                         return Err("dispatch exceeds device limit".into());
                     }
-                    Pipeline::Compute(device.cached_compute_pipeline(
-                        &wgpu::ComputePipelineDescriptor {
-                            label: Some(name),
-                            module: &module,
-                            entry_point: Some(entry),
-                            layout: None,
-                            cache: None,
-                            compilation_options: Default::default(),
-                        },
-                    ))
+                    if shader.builtin {
+                        let code = ComputeModule::new(
+                            device,
+                            wgpu::ShaderModuleDescriptor {
+                                label: Some(name),
+                                source: wgpu::ShaderSource::Wgsl(shader.source.as_ref().into()),
+                            },
+                        );
+                        Pipeline::Compute(code.pipeline(device, entry))
+                    } else {
+                        let module = module();
+                        Pipeline::Compute(device.cached_compute_pipeline(
+                            &wgpu::ComputePipelineDescriptor {
+                                label: Some(name),
+                                module: &module,
+                                entry_point: Some(entry),
+                                layout: None,
+                                cache: None,
+                                compilation_options: Default::default(),
+                            },
+                        ))
+                    }
                 }
                 KindOfProgram::Render(r) => {
+                    let module = module();
                     let streams = r
                         .streams
                         .iter()

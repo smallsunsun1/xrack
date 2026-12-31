@@ -13,6 +13,7 @@ pub(super) struct Order {
     count: usize,
     swaps: Vec<(usize, usize)>,
     links: Vec<(usize, usize)>,
+    regions: Vec<Option<usize>>,
     costs: workers::Costs,
 }
 
@@ -85,8 +86,8 @@ impl Order {
         if jobs.is_empty() && count == 0 {
             return Ok(None);
         }
-        let declared = jobs.iter().filter_map(|j| j.scene).collect::<Vec<_>>();
-        let ordered = plan
+        let mut declared = jobs.iter().filter_map(|j| j.scene).collect::<Vec<_>>();
+        let mut ordered = plan
             .passes
             .iter()
             .filter_map(|p| {
@@ -94,9 +95,18 @@ impl Order {
                 jobs[i].scene
             })
             .collect::<Vec<_>>();
+        // The graph retains a node per dispatch. A physical command can
+        // own several adjacent nodes, but is always submitted exactly once.
+        declared.dedup();
+        ordered.dedup();
         let swaps = permutation(count, &declared, &ordered, &mut links)?;
+        let mut regions = vec![None; count];
+        for slot in declared {
+            regions[slot.index] = Some(slot.region);
+        }
         Ok(Some(Self {
             links,
+            regions,
             count,
             swaps,
             costs: workers::Costs::new(count),
@@ -108,9 +118,22 @@ struct Batch {
     start: usize,
     work: Vec<Packet>,
     output: Vec<wgpu::CommandBuffer>,
+    cuts: Vec<(usize, usize)>,
 }
 impl PreparedSubmission {
-    pub(crate) fn record_scene(&self, mut packets: Vec<Packet>) -> Vec<wgpu::CommandBuffer> {
+    pub(crate) fn record_scene(&mut self, mut packets: Vec<Packet>) -> Vec<wgpu::CommandBuffer> {
+        let mut execution = std::mem::take(&mut self.execution);
+        execution.claim(&mut packets);
+        let result = self.encode_scene(packets, &mut execution);
+        self.execution = execution;
+        result
+    }
+
+    fn encode_scene(
+        &self,
+        mut packets: Vec<Packet>,
+        execution: &mut super::scene_queue::Execution,
+    ) -> Vec<wgpu::CommandBuffer> {
         if packets.is_empty() {
             return Vec::new();
         }
@@ -124,6 +147,9 @@ impl PreparedSubmission {
         for &(a, b) in &plan.swaps {
             let (left, right) = packets.split_at_mut(b);
             left[a].swap_body(&mut right[0]);
+        }
+        if let Some(graph) = self.planned() {
+            execution.prepare(graph, &plan.regions, &plan.links, &mut packets);
         }
         let width = match std::env::var("XRACK_RDG_PARALLEL").as_deref() {
             Ok("0") => 1,
@@ -162,6 +188,7 @@ impl PreparedSubmission {
                 start: r.start,
                 work: iter.by_ref().take(r.len()).collect(),
                 output: Vec::with_capacity(r.len()),
+                cuts: Vec::new(),
             })
             .collect::<Vec<_>>();
         debug_assert_eq!(iter.len(), 0);
@@ -173,7 +200,11 @@ impl PreparedSubmission {
                 let _time = trace.as_ref().map(|t| t.begin(index));
                 let clock = Instant::now();
                 let join = work.peek().is_some_and(|(_, next)| next.follows());
+                let fork = p.fork();
                 batch.output.extend(p.append(&mut encoder, join));
+                if fork {
+                    batch.cuts.push((index, batch.output.len()));
+                }
                 plan.costs.observe(index, clock.elapsed().as_nanos() as u64);
             }
         };
@@ -215,7 +246,14 @@ impl PreparedSubmission {
                 || serde_json::json!({"type":"scene_recording","plan_key":graph.trace_key(),"commands":plan.count,"buffers":batches.iter().map(|b|b.output.len()).sum::<usize>(),"swaps":plan.swaps,"batches":batches.len()}),
             );
         }
-        batches.into_iter().flat_map(|b| b.output).collect()
+        let mut commands = Vec::new();
+        for batch in batches {
+            for (index, offset) in batch.cuts {
+                execution.cut(index, commands.len() + offset);
+            }
+            commands.extend(batch.output);
+        }
+        commands
     }
 }
 
@@ -274,7 +312,7 @@ fn rdg_scene_reversed_regions_keep_every_pass_on_its_packet() -> Result<(), Stri
     Ok(())
 }
 
-#[cfg(all(test, xrg_live))]
+#[cfg(all(test, not(target_family = "wasm")))]
 #[test]
 #[ignore = "requires a GPU"]
 fn rdg_scene_executes_compiler_permutation_before_an_external_encoder_cut() -> Result<(), String> {
@@ -385,7 +423,7 @@ fn rdg_scene_executes_compiler_permutation_before_an_external_encoder_cut() -> R
         .with_packets(packets.len());
     let mut cache = Submissions::default();
     let ((prepared, commands), trace) = capture(|| {
-        let prepared = cache.prepare(
+        let mut prepared = cache.prepare(
             &[(Stage::Scene, true), (Stage::Canvas, true)],
             Attachments {
                 canvas: Some(Kind::attachment(&b)),

@@ -330,6 +330,17 @@ rust_test(
     size = "small",
 )
 
+rust_test(
+    name = "rdg_inspector_test",
+    crate = ":desktop",
+    crate_features = ["desktop", "bazel_ui"],
+    size = "medium",
+    args = ["desktop::render_inspector::"],
+    data = [":studio_sources", ":translations", "ui/studio.xr"],
+    rustc_flags = studio_link_flags(),
+    deps = ["//crates/xrack-testing:xrack_testing"],
+)
+
 [
     rust_test(
         name = "devtools" + suffix + "_test",

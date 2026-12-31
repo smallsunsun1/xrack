@@ -426,6 +426,15 @@ impl Markers {
         q: &wgpu::Queue,
         pieces: Vec<(usize, wgpu::CommandBuffer)>,
     ) -> Result<wgpu::SubmissionIndex, String> {
+        self.submit_epoch(d, q, pieces, false)
+    }
+    pub fn submit_epoch(
+        &self,
+        d: &wgpu::Device,
+        q: &wgpu::Queue,
+        pieces: Vec<(usize, wgpu::CommandBuffer)>,
+        prior_view: bool,
+    ) -> Result<wgpu::SubmissionIndex, String> {
         // SAFETY: use the same graphics queue as the device that owns the events.
         let raw_queue = unsafe { d.as_hal::<Vulkan>() }
             .ok_or("expected Vulkan device")?
@@ -439,7 +448,7 @@ impl Markers {
         }
         let mut buffers = Vec::with_capacity(pieces.len() * 2);
         for (start, commands) in pieces {
-            if start != 0 {
+            if start != 0 || prior_view {
                 // A separate command buffer puts the memory dependency before
                 // wgpu's submission-time UNDEFINED-to-attachment transition.
                 let mut marker = d.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -455,6 +464,20 @@ impl Markers {
                 unsafe {
                     marker.as_hal_mut::<Vulkan, _, _>(|v| {
                         let cmd = v?.raw_handle();
+                        // A new view has fresh image handles sharing a
+                        // previous view's bytes. Complete every old access
+                        // before the first UNDEFINED layout transition.
+                        if prior_view && start == 0 {
+                            self.raw.cmd_pipeline_barrier(
+                                cmd,
+                                stage,
+                                stage,
+                                vk::DependencyFlags::empty(),
+                                &barriers,
+                                &[],
+                                &[],
+                            );
+                        }
                         for &(a, b, event) in &self.edges {
                             if a == start
                                 && let Some(ev) = event

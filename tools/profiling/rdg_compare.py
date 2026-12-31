@@ -422,6 +422,40 @@ def parse_graph(name: str, log: str) -> Run:
 SCENE_FIELDS = ("ui", "worker", "submit", "retire", "gpu")
 
 
+def scene_details(data: dict) -> tuple[str, dict]:
+    """Keep each queue trial separate from the command recording comparison."""
+    details: dict = {k: data[k] for k in ("warmup", "verified", "timed", "arms")}
+    arms = data["arms"]
+    if arms == ["inline", "scene"]:
+        return "rdg-scene", details
+    if (
+        not isinstance(arms, list)
+        or len(arms) != 2
+        or arms[0] != "primary"
+        or arms[1] not in ("compute", "graphics", "auto", "control")
+    ):
+        raise ValueError("unknown scene benchmark arms")
+    rows = data.get("queue")
+    warmup: int = data["warmup"]
+    if not isinstance(rows, list) or len(rows) != data["pairs"] + warmup:
+        raise ValueError("incomplete scene queue trace")
+    fields = ("candidates", "primary", "independent", "bytes", "retired", "rejected")
+    prior: dict[str, int] = dict.fromkeys(fields, 0)
+    for row in rows:
+        if (
+            any(type(row[k]) is not int or row[k] < prior[k] for k in fields)
+            or row["independent"] + row["primary"] != row["candidates"]
+            or row["rejected"] > row["primary"]
+            or row["winner"] not in ("Serial", "GraphicsFirst", "Overlap", "Auto")
+        ):
+            raise ValueError("inconsistent scene queue counters")
+        prior = row
+    # These counters include earlier frames on the same renderer. Use the
+    # final warmup snapshot as the baseline for the exact reporting window.
+    details["queue"] = rows[warmup - 1 :]
+    return "rdg-scene-" + arms[1], details
+
+
 def parse_scene_recording(name: str, log: str) -> list[Run]:
     """Separate timestamp instrumentation from the ordinary UI/worker path."""
     records = [
@@ -438,7 +472,6 @@ def parse_scene_recording(name: str, log: str) -> list[Run]:
             type(timed) is not bool
             or data["fields"] != list(SCENE_FIELDS)
             or data["quantiles"] != [50, 95]
-            or data["arms"] != ["inline", "scene"]
             or data["verified"] < 3
             or not raw
             or len(raw) != data["pairs"]
@@ -447,6 +480,7 @@ def parse_scene_recording(name: str, log: str) -> list[Run]:
             or any(type(n) is not int or n < 1 for n in [width, height, data["warmup"]])
         ):
             raise ValueError("invalid or incomplete scene benchmark")
+        mode, details = scene_details(data)
         for pair in raw:
             if len(pair) != 2:
                 raise ValueError("missing scene arm")
@@ -474,15 +508,16 @@ def parse_scene_recording(name: str, log: str) -> list[Run]:
                 data.get("device", "unreported"),
                 data["backend"],
                 f"{width}x{height}",
-                "rdg-scene-timed" if timed else "rdg-scene",
+                mode + ("-timed" if timed else ""),
                 None,
                 pairs,
-                details={k: data[k] for k in ("warmup", "verified", "timed", "arms")},
+                details=details,
             )
         )
     if (
         len(result) != 2
         or len({r.mode for r in result}) != 2
+        or len({r.mode.removesuffix("-timed") for r in result}) != 1
         or len({(r.device, r.backend, r.size, len(r.pairs)) for r in result}) != 1
     ):
         raise ValueError("expected matching timed and ordinary scene runs")
@@ -566,7 +601,7 @@ def summarize(runs: list[Run], start: int = 1, count: int | None = None) -> dict
         handoff = mode.startswith("sampled-")
         graph = mode.startswith("rdg-")
         metrics = ("submit", "gpu") if graph else ("gpu",) if handoff else METRICS
-        if mode in ("rdg-scene", "rdg-scene-timed"):
+        if mode.startswith("rdg-scene"):
             metrics = SCENE_FIELDS if mode.endswith("-timed") else SCENE_FIELDS[:-1]
         if mode.endswith("-handoff"):
             metrics += ("bloom",)
@@ -579,7 +614,23 @@ def summarize(runs: list[Run], start: int = 1, count: int | None = None) -> dict
                 raise ValueError(f"no complete pairs in {run.name}")
             pooled.extend(sample)
             if graph:
-                metadata = run.details
+                metadata = dict(run.details or {})
+                if "queue" in metadata:
+                    samples = metadata.pop("queue")
+                    a, b = samples[start - 1], samples[end]
+                    metadata["queue"] = {
+                        k: b[k] - a[k]
+                        for k in (
+                            "candidates",
+                            "independent",
+                            "primary",
+                            "rejected",
+                            "bytes",
+                            "retired",
+                        )
+                    }
+                    metadata["queue"]["winner"] = b["winner"]
+                    metadata["queue"]["medians_ns"] = b["medians_ns"]
             elif handoff:
                 metadata = {
                     "output_copy_bytes_avoided": run.reused_bytes,

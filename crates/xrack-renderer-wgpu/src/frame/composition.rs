@@ -48,6 +48,10 @@ impl SceneEncoder {
     pub(crate) fn packet_count(&self) -> usize {
         self.packets.len()
     }
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn previous_heap(&self) -> Option<&crate::rdg::Activation> {
+        self.packets.iter().rev().find_map(Packet::activation)
+    }
     pub(crate) fn has_packets(&self) -> bool {
         !self.packets.is_empty() || self.separate.is_some()
     }

@@ -4,6 +4,9 @@ mod access;
 mod analysis;
 pub(crate) mod frame;
 mod history;
+mod request;
+pub use request::CaptureRequest;
+pub(crate) use request::requested;
 mod viewer;
 pub use analysis::GpuSpan;
 pub use history::FrameHistory;
@@ -160,7 +163,7 @@ impl Plan {
             }
         }
         for r in self.resources.iter().flatten() {
-            (r.id.0, r.kind, &r.name, r.slot).hash(&mut h);
+            (r.id.0, r.kind, &r.name, r.slot, r.residency).hash(&mut h);
         }
         format!("{:016x}", h.finish())
     }
@@ -197,11 +200,11 @@ impl Plan {
             }).collect();
             json!({"id":p.index,"gpu_ns":time,"uses":uses,"resolves":p.resolves.iter().map(|(a,b)|[a.0,b.0]).collect::<Vec<_>>(),"discard":p.discard.iter().map(|v|v.0).collect::<Vec<_>>(),"label":p.name,"pipe":format!("{:?}",p.pipe),"queue":if p.on_compute{"Compute"}else{"Primary"},"wave":p.wave,
                    "read_bytes":bytes.read,"write_bytes":bytes.written,"causes":causes,
-                   "recorded":p.recorded,"dependencies":p.dependencies,"waits":p.waits,"transitions":transitions})
+                   "recorded":p.recorded,"order":format!("{:?}",p.order),"dependencies":p.dependencies,"waits":p.waits,"transitions":transitions})
         }).collect();
         let resources:Vec<_>=self.resources.iter().enumerate().filter_map(|(i,r)|{
             let r=r.as_ref()?;
-            Some(json!({"id":i,"kind":format!("{:?}",r.kind),"units":r.kind.units(),"imported":r.imported,"exported":r.exported,"label":r.name,"first":r.first,"last":r.last,"slot":r.slot,"bytes":r.bytes}))
+            Some(json!({"id":i,"kind":format!("{:?}",r.kind),"units":r.kind.units(),"imported":r.imported,"residency":format!("{:?}",r.residency),"exported":r.exported,"label":r.name,"first":r.first,"last":r.last,"slot":r.slot,"bytes":r.bytes}))
         }).collect();
         let culled: Vec<_> = self
             .culled
@@ -209,6 +212,7 @@ impl Plan {
             .map(|(id, name)| json!({"id":id,"label":name}))
             .collect();
         stats["read_bytes"] = json!(traffic.read);
+        stats["memory"] = self.memory().json();
         stats["write_bytes"] = json!(traffic.written);
         stats["recorded"] = json!(self.passes.iter().filter(|p| p.recorded).count());
         json!({"plan_key":self.trace_key(),"timing_id":self.timing_id,"tasks":tasks,"metrics":stats,"culled":culled,"resources":resources,"logical_bytes":self.logical_bytes,
@@ -305,7 +309,9 @@ impl Insights {
                     | "lighting and Bloom"
                     | "lighting and FXAA"
                     | "screen lighting" => "planned",
-                    "submission" | "native heap" | "queue submission" => "submitted",
+                    "submission" | "native heap" | "viewport heap" | "queue submission" => {
+                        "submitted"
+                    }
                     _ => "region",
                 };
                 let commands = plan

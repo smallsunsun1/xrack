@@ -2,6 +2,10 @@
 use super::*;
 
 pub(super) fn scene_lights() -> Value {
+    scene_lights_at(5.)
+}
+
+pub(super) fn scene_lights_at(yaw: f64) -> Value {
     let rows = (0..20)
         .map(|i| {
             RecordValue::new(
@@ -14,7 +18,7 @@ pub(super) fn scene_lights() -> Value {
                     ("x", Value::Float((i % 6) as f64 - 2.5)),
                     ("y", Value::Float((i / 6) as f64 - 1.)),
                     ("z", Value::Float(1.)),
-                    ("yaw", Value::Float(5.)),
+                    ("yaw", Value::Float(yaw)),
                     ("elevation", Value::Float(40.)),
                     ("inner-angle", Value::Float(0.)),
                     ("outer-angle", Value::Float(30.)),
@@ -37,6 +41,7 @@ pub(super) fn scene_lights() -> Value {
     )))
 }
 
+#[cfg(xrg_live)]
 fn workload(width: u32, height: u32) -> (Node, [Value; 2]) {
     let (mut root, models) = moving_ao_scene(width, height);
     root.children[0].set_properties([
@@ -52,6 +57,7 @@ fn workload(width: u32, height: u32) -> (Node, [Value; 2]) {
     (root, models)
 }
 
+#[cfg(xrg_live)]
 #[test]
 #[ignore = "requires live MLIR, timestamp queries and tune mode for view, AO and Bloom"]
 fn benchmark_compiled_families() -> Result<()> {

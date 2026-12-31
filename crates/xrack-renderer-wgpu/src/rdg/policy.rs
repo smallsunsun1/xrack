@@ -202,6 +202,20 @@ pub fn beam_key(v0: u64, v1: u64, v2: u128) -> (u128, u128) {
 
 #[rustfmt::skip]
 #[inline]
+pub fn recording_key(v0: u64, v1: u64, v2: u32) -> (u64, u64, u32) {
+    let v3: u64 = 0;
+    let v4: u32 = 0;
+    let v5: u64 = 18446744073709551615;
+    let v6: u64 = v5.wrapping_sub(v0);
+    let v7: bool = v0 == v3;
+    let v8: bool = v1 == v3;
+    let v9: bool = v7 & v8;
+    let v10: u32 = if v9 { v2 } else { v4 };
+    (v1, v6, v10)
+}
+
+#[rustfmt::skip]
+#[inline]
 pub fn release_key(v0: u128, v1: u128) -> (u128, u128) {
     let v2: u128 = 170141183460469231731687303715884105728;
     let v3: u128 = v2.wrapping_add(v1);

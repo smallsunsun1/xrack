@@ -703,26 +703,477 @@ fn shared_ao_filter() -> Result<()> {
     Ok(())
 }
 
-#[cfg(all(xrg_live, not(target_family = "wasm")))]
 #[test]
 #[ignore = "requires native window handoff"]
 fn rdg_forward_view_and_deferred_display_share_the_window_graph() -> Result<()> {
     check_linked_views(false, false, true)
 }
-#[cfg(all(xrg_live, not(target_family = "wasm")))]
 #[test]
 #[ignore = "requires two native viewports"]
 fn rdg_forward_two_viewports_keep_both_display_versions() -> Result<()> {
     check_linked_views(true, false, true)
 }
-#[cfg(all(xrg_live, not(target_family = "wasm")))]
+
+#[test]
+#[ignore = "requires a graphics adapter and window worker"]
+fn rdg_forward_capture_request_includes_the_actual_window_and_snapshot() -> Result<()> {
+    use std::{rc::Rc, time::Duration};
+    use xrack_layout::{Size, StackTransitions};
+    let mut r = setup()?;
+    let (mut root, target) = linked_scene(&r, 640, 360, true, false, true)?;
+    root.children
+        .push(Node::new("Rectangle", Some("rdg-inspector".into())));
+    let input = Interaction::default();
+    let mut shot = crate::rdg::CaptureRequest::next("rdg-inspector");
+    r.snapshot(&root, 640, 360, 1., &input)?;
+    let frame = shot.take().ok_or("missing snapshot receipt")?;
+    assert!(
+        frame.graphs.iter().any(|(name, p)| name == "submission"
+            && p.passes.iter().any(|s| s.name.ends_with("/Forward")))
+    );
+    assert!(shot.take().is_none());
+    r.set_render_thread(true)?;
+    if !r.canvas.renderer().has_render_thread() || !r.supports_window_handoff() {
+        return Ok(());
+    }
+    camera(&mut root, 11., true);
+    let layout = Rc::new(r.layout_with_input(&root, Size::new(640., 360.), &input));
+    let mut request = crate::rdg::CaptureRequest::next("rdg-inspector");
+    r.arm_window_handoff();
+    r.arm_window_underlay(&target);
+    r.draw_window_prepared(
+        &root,
+        &layout,
+        &target,
+        1.,
+        &input,
+        &StackTransitions::default(),
+    )?;
+    assert!(request.take().is_none());
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    r.dispatch_window(move |_, _| {
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(Duration::from_secs(30))?;
+    let report = request
+        .take()
+        .ok_or("window worker did not resolve the report")?;
+    let json = report.json();
+    assert_eq!(json["pending_workers"], 0);
+    assert!(
+        json["graphs"]
+            .as_array()
+            .is_some_and(
+                |graphs| graphs.iter().any(|g| g["scope"] == "worker/submission"
+                    && g["plan"]["tasks"]
+                        .as_array()
+                        .is_some_and(|tasks| tasks.iter().any(|t| t["order"] == "Stage")))
+            )
+    );
+    report.save_test("editor-request")?;
+    Ok(())
+}
+#[test]
+#[ignore = "requires two hardware queues"]
+fn rdg_forward_ao_forks_with_the_shadow_raster_and_rejoins_before_shading() -> Result<()> {
+    check_scene_queue(false)
+}
+
+#[test]
+#[ignore = "requires native image placement"]
+fn rdg_forward_native_lighting_and_bloom_retire_after_the_last_view() -> Result<()> {
+    use crate::rdg::{GraphBudget, QueuePolicy};
+    if !crate::viewport_gpu_timing::deferred::available() {
+        return Ok(());
+    }
+    let mut primary = setup()?;
+    let mut candidate = setup()?;
+    let native = cfg!(all(
+        target_arch = "x86_64",
+        any(target_os = "windows", target_os = "linux")
+    )) && matches!(
+        candidate.device.adapter_info().backend,
+        wgpu::Backend::Vulkan | wgpu::Backend::Dx12
+    );
+    for r in [&mut primary, &mut candidate] {
+        r.set_scene_queue_policy(QueuePolicy::Serial);
+        r.scene3d.screen_lighting.force_shared_trace = Some(true);
+    }
+    candidate.set_scene_budget(GraphBudget {
+        transient: Some(1),
+        ..Default::default()
+    });
+    let (w, h) = (1280, 720);
+    let (mut root, _) = linked_scene(&primary, w, h, true, false, true)?;
+    let input = Interaction::default();
+    for i in 0..3 {
+        camera(&mut root, 2. + i as f64, true);
+        let original = primary.snapshot(&root, w, h, 1., &input)?;
+        let (result, report) = crate::rdg::capture(|| candidate.snapshot(&root, w, h, 1., &input));
+        let image = result?;
+        candidate.device.poll(wgpu::PollType::wait_indefinitely())?;
+        let m = candidate.scene_memory();
+        println!(
+            "scene heap {i} {:?} {m:?}",
+            candidate.device.adapter_info().backend
+        );
+        if i == 0 {
+            report.save_test("scene-heap")?;
+        }
+        if i == 2 {
+            report.save_test("scene-heap-reused")?;
+        }
+        assert!(
+            original.rgba == image.rgba,
+            "new scene owner changed pixels in frame {i}"
+        );
+        assert!(report.issues.is_empty(), "{:?}", report.issues);
+        assert!(m.over_target > 0, "mandatory work must be reported");
+        if native {
+            assert!(
+                m.native_bytes > 0 && m.switches > 0 && m.native_bytes < m.native_separate,
+                "{m:?}"
+            );
+            assert!(m.native_payload <= m.image_bytes);
+            assert!(m.native_bytes < m.native_payload);
+            let original_bytes = primary.scene_memory().primary();
+            assert!(
+                m.shared_between_views > 0 && m.primary() < original_bytes,
+                "ordinary={original_bytes}, placed={m:?}"
+            );
+            assert_eq!(candidate.compute.heap_cache_stats().in_flight, 0);
+            if i > 0 {
+                assert!(m.recycled_bytes > 0);
+            }
+        }
+    }
+    candidate.set_scene_budget(GraphBudget::default());
+    let a = primary.snapshot(&root, w, h, 1., &input)?;
+    let b = candidate.snapshot(&root, w, h, 1., &input)?;
+    assert!(a.rgba == b.rgba);
+    assert_eq!(candidate.scene_memory().native_bytes, 0);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a hardware graphics adapter"]
+fn rdg_forward_budget_reserves_the_frame_before_a_queue_fork() -> Result<()> {
+    use crate::rdg::{GraphBudget, QueuePolicy};
+    if !crate::viewport_gpu_timing::deferred::available() {
+        return Ok(());
+    }
+    let mut primary = setup()?;
+    primary.set_scene_queue_policy(QueuePolicy::Serial);
+    let (root, _) = linked_scene(&primary, 640, 360, true, false, true)?;
+    let draw = |r: &mut Renderer| r.snapshot(&root, 640, 360, 1., &Interaction::default());
+    let expected = draw(&mut primary)?;
+    let baseline = primary.scene_memory();
+    assert!(
+        baseline.image_bytes > 0 && baseline.frame_input_bytes > 0 && baseline.history_bytes > 0,
+        "{baseline:?}"
+    );
+    for budget in [
+        GraphBudget {
+            total: Some(baseline.primary() + 4),
+            ..Default::default()
+        },
+        GraphBudget {
+            transfer: Some(4),
+            ..Default::default()
+        },
+    ] {
+        // Reusing a clean AO history removes the dispatch from the next
+        // frame. Exercise both limits with the same initially dirty input.
+        let mut candidate = setup()?;
+        candidate.set_scene_queue_policy(QueuePolicy::Overlap);
+        candidate.set_scene_budget(budget);
+        let (image, report) = crate::rdg::capture(|| draw(&mut candidate));
+        assert!(
+            image?.rgba == expected.rgba,
+            "storage pressure changed output"
+        );
+        let memory = candidate.scene_memory();
+        assert_eq!(memory.compute_bytes, 0);
+        assert_eq!(candidate.scene_queue_stats().independent, 0);
+        if candidate.compute.independent() {
+            assert!(
+                memory.limited > 0,
+                "{memory:?} {:?}",
+                candidate.scene_queue_stats()
+            );
+        }
+        assert!(report.events.iter().any(|e| e["type"] == "scene_memory"));
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires native window handoff"]
+fn rdg_forward_memory_worker_tracks_two_views_and_the_compute_budget() -> Result<()> {
+    use crate::rdg::{GraphBudget, QueuePolicy};
+    use std::{rc::Rc, time::Duration};
+    use xrack_layout::{Size, StackTransitions};
+    if !crate::viewport_gpu_timing::deferred::available() {
+        return Ok(());
+    }
+    let mut r = setup()?;
+    r.set_render_thread(true)?;
+    if !r.canvas.renderer().has_render_thread() || !r.supports_window_handoff() {
+        return Ok(());
+    }
+    let mut reference = setup()?;
+    for renderer in [&mut r, &mut reference] {
+        renderer.scene3d.screen_lighting.force_shared_trace = Some(true);
+        renderer.set_lod_timing_enabled(false);
+    }
+    reference.set_scene_queue_policy(QueuePolicy::Serial);
+    r.set_scene_queue_policy(QueuePolicy::Overlap);
+    let input = Interaction::default();
+    let (w, h) = (1280, 720);
+    let (mut root, target) = linked_scene(&r, w, h, true, false, true)?;
+    for index in 0..3 {
+        let lights = super::compiler::scene_lights_at(19. + index as f64);
+        for view in &mut root.children[..2] {
+            view.set_property("lights", lights.clone());
+            view.set_property("camera-yaw", Value::Float(index as f64 * 1.3));
+        }
+        let layout =
+            Rc::new(reference.layout_with_input(&root, Size::new(w as f32, h as f32), &input));
+        let expected =
+            reference.snapshot_prepared(&root, layout.as_ref().clone(), w, h, 1., &input)?;
+        let before = reference.scene_memory();
+        let mut budget = GraphBudget::default();
+        if index < 2 {
+            budget.transient = Some(before.primary().saturating_sub(1024));
+            budget.total = Some(if index == 0 {
+                before.primary() + 2_000_000
+            } else {
+                before.primary()
+            });
+        }
+        r.set_scene_budget(budget);
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        let (submitted, report) = crate::rdg::capture(|| -> Result<()> {
+            r.arm_window_handoff();
+            r.arm_window_underlay(&target);
+            r.draw_window_prepared(
+                &root,
+                &layout,
+                &target,
+                1.,
+                &input,
+                &StackTransitions::default(),
+            )?;
+            r.dispatch_window(move |_, _| {
+                let _ = tx.send(std::thread::current().id());
+            });
+            Ok(())
+        });
+        submitted?;
+        assert_ne!(
+            rx.recv_timeout(Duration::from_secs(30))?,
+            std::thread::current().id()
+        );
+        let pixels = crate::PixelReadback::begin(&r.device, &r.queue, &target).wait(&r.device)?;
+        assert!(pixels == expected.rgba, "window heap changed frame {index}");
+        assert_eq!(report.pending_workers(), 0);
+        let state = r.scene_memory();
+        let stats = r.scene_queue_stats();
+        println!("memory worker {index} {state:?} {stats:?}");
+        if index == 0 {
+            report.save_test("worker-heap-queue")?
+        }
+        if index == 1 {
+            report.save_test("worker-heap-limited")?
+        }
+        if index < 2
+            && cfg!(all(
+                target_arch = "x86_64",
+                any(target_os = "windows", target_os = "linux")
+            ))
+            && matches!(
+                r.device.adapter_info().backend,
+                wgpu::Backend::Dx12 | wgpu::Backend::Vulkan
+            )
+        {
+            assert!(state.shared_between_views > 0 && state.primary() < before.primary());
+            assert_eq!(state.over_target, 0);
+            assert!(state.total() <= budget.total.unwrap());
+            if r.compute.independent() && index == 1 {
+                assert_eq!(stats.independent, 0);
+                assert!(state.limited > 0);
+            }
+        }
+        if index == 2 {
+            assert_eq!(state.native_bytes, 0);
+        }
+        assert_eq!(r.compute.heap_cache_stats().in_flight, 0);
+    }
+    Ok(())
+}
+#[test]
+#[ignore = "requires two hardware queues"]
+fn rdg_forward_grid_overlaps_independent_ao_depth() -> Result<()> {
+    use crate::scene3d::lighting::TEST_GPU_GRID;
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_GPU_GRID.set(false)
+        }
+    }
+    let _guard = Reset;
+    TEST_GPU_GRID.set(true);
+    check_scene_queue(true)
+}
+fn check_scene_queue(grid: bool) -> Result<()> {
+    use crate::rdg::QueuePolicy;
+    use xrack_layout::Size;
+    if !crate::viewport_gpu_timing::deferred::available() {
+        return Ok(());
+    }
+    let mut primary = setup()?;
+    let mut candidate = setup()?;
+    if !candidate.compute.independent() {
+        return Ok(());
+    }
+    primary.set_scene_queue_policy(QueuePolicy::Serial);
+    candidate.set_scene_queue_policy(QueuePolicy::Overlap);
+    let (w, h) = (640, 360);
+    let (root, _) = linked_scene(&primary, w, h, true, false, true)?;
+    let input = Interaction::default();
+    let draw = |r: &mut Renderer| {
+        let scene = r.layout_with_input(&root, Size::new(w as f32, h as f32), &input);
+        r.snapshot_prepared(&root, scene, w, h, 1., &input)
+    };
+    let reference = draw(&mut primary)?;
+    let (image, trace) = crate::rdg::capture(|| draw(&mut candidate));
+    let image = image?;
+    let events = trace
+        .events
+        .iter()
+        .filter(|e| e["type"] == "scene_queue")
+        .collect::<Vec<_>>();
+    let stats = candidate.scene_queue_stats();
+    println!(
+        "scene queues {:?} {stats:?} {events:?}",
+        candidate.device.adapter_info().backend
+    );
+    assert_eq!(primary.scene_queue_stats().independent, 0);
+    assert!(
+        image.rgba == reference.rgba,
+        "independent lighting changed output"
+    );
+    trace.save_test(if grid {
+        "scene-cluster-queue"
+    } else {
+        "scene-ambient-queue"
+    })?;
+    assert!(trace.issues.is_empty(), "{:?}", trace.issues);
+    assert!(
+        stats.independent > 0,
+        "expected an independent lighting fork: {stats:?} {events:?}"
+    );
+    let fork = events
+        .iter()
+        .find(|v| {
+            v["independent"] == true
+                && v["producer"]
+                    == if grid {
+                        "light clustering"
+                    } else {
+                        "ambient occlusion"
+                    }
+        })
+        .ok_or("missing independent run")?;
+    let frame = trace
+        .graphs
+        .iter()
+        .find(|(k, _)| k == "submission")
+        .ok_or("no linked submission")?;
+    let producer = fork["compute"][0].as_u64().ok_or("missing producer")? as usize;
+    let consumer = fork["consumer"].as_u64().ok_or("missing reader")? as usize;
+    assert!(
+        frame
+            .1
+            .passes
+            .iter()
+            .any(|p| p.index == producer && p.on_compute)
+    );
+    assert!(
+        frame
+            .1
+            .passes
+            .iter()
+            .any(|p| p.index == consumer && p.waits.contains(&producer))
+    );
+    Ok(())
+}
 #[test]
 #[ignore = "requires a GPU window"]
 fn rdg_forward_direct_color_and_tone_map_without_screen_lighting() -> Result<()> {
     check_linked_views(false, true, false)?;
     check_linked_views(false, true, true)
 }
-#[cfg(all(xrg_live, not(target_family = "wasm")))]
+
+#[test]
+#[ignore = "requires native compute and graphics"]
+fn rdg_forward_triangle_visibility_overlaps_the_depth_branch() -> Result<()> {
+    use crate::{
+        RenderFeature, gpu_world::TrianglePath, rdg::QueuePolicy, register_render_feature,
+    };
+    if !crate::viewport_gpu_timing::deferred::available() {
+        return Ok(());
+    }
+    let mut candidate = setup()?;
+    if !candidate.compute.independent() {
+        return Ok(());
+    }
+    let _reg = register_render_feature(
+        "rdg/triangle-queue",
+        RenderFeature::geometry_group(TrianglePath::Hybrid, false),
+    )?;
+    let (mut root, _) = linked_scene(&candidate, 640, 360, false, false, true)?;
+    root.children[0].set_properties([
+        (
+            "render-extensions",
+            Value::StringList(vec!["rdg/triangle-queue".into()]),
+        ),
+        ("model", single_triangle()?),
+        ("frustum-culling", Value::Bool(false)),
+        ("ray-tracing", Value::Bool(false)),
+    ]);
+    let mut reference = setup()?;
+    candidate.set_scene_queue_policy(QueuePolicy::Overlap);
+    reference.set_scene_queue_policy(QueuePolicy::Serial);
+    let input = Interaction::default();
+    let expected = reference.snapshot(&root, 640, 360, 1., &input)?;
+    let (result, trace) = crate::rdg::capture(|| candidate.snapshot(&root, 640, 360, 1., &input));
+    let image = result?;
+    let stats = candidate.scene_draw_stats();
+    let queues = trace
+        .events
+        .iter()
+        .filter(|e| e["type"] == "scene_queue")
+        .collect::<Vec<_>>();
+    println!(
+        "visibility tests={} queues={queues:?}",
+        stats.gpu_triangle_tests
+    );
+    trace.save_test("scene-visibility-queue")?;
+    assert!(stats.gpu_triangle_tests > 0);
+    assert!(
+        image.rgba == expected.rgba,
+        "visibility changed color output"
+    );
+    assert!(
+        queues
+            .iter()
+            .any(|e| e["producer"] == "triangle visibility" && e["independent"] == true),
+        "{queues:?}"
+    );
+    assert!(trace.issues.is_empty(), "{:?}", trace.issues);
+    Ok(())
+}
 fn linked_scene(
     r: &Renderer,
     w: u32,
@@ -790,10 +1241,10 @@ fn linked_scene(
 /// Compare the same two animated viewports with and without scene packet
 /// recording. Each arm owns its history. Alternate order every pair and
 /// drain the device after each submission so work cannot leak into a peer.
-#[cfg(all(xrg_live, not(target_family = "wasm")))]
 #[test]
 #[ignore = "manual paired window benchmark"]
 fn rdg_benchmark_scene_recording() -> Result<()> {
+    use crate::rdg::QueuePolicy;
     use crate::viewport_gpu_timing::deferred;
     use std::{rc::Rc, time::Duration};
     use xrack_layout::{Size, StackTransitions};
@@ -823,6 +1274,31 @@ fn rdg_benchmark_scene_recording() -> Result<()> {
     ];
     let (w, h) = (1280, 720);
     let (mut root, target) = linked_scene(&arms[0], w, h, true, false, true)?;
+    let choice = std::env::var("XRACK_RDG_SCENE_TRIAL").ok();
+    let verify_all = std::env::var_os("XRACK_RDG_VERIFY_FRAMES").is_some();
+    let policies = match choice.as_deref() {
+        None => None,
+        Some("control") => Some(QueuePolicy::Serial),
+        Some("auto") => Some(QueuePolicy::Auto),
+        Some("compute") => Some(QueuePolicy::Overlap),
+        Some("graphics") => Some(QueuePolicy::GraphicsFirst),
+        _ => return Err("unsupported scene queue trial".into()),
+    };
+    let motion = policies.map(|policy| {
+        arms[0].set_scene_queue_policy(QueuePolicy::Serial);
+        arms[1].set_scene_queue_policy(policy);
+        for view in &mut root.children[..2] {
+            view.set_properties([
+                ("shadows", Value::Bool(true)),
+                ("ambient-occlusion", Value::Bool(true)),
+                ("shadow-map-size", Value::Int(1024)),
+                ("ao-sample-rate", Value::Int(4)),
+                ("cache-rendering", Value::Bool(false)),
+                ("ray-tracing", Value::Bool(false)),
+            ]);
+        }
+        moving_ao_scene(w, h).1
+    });
     let pairs = std::env::var("XRACK_RDG_SCENE_PAIRS")
         .ok()
         .and_then(|n| n.parse::<usize>().ok())
@@ -830,19 +1306,31 @@ fn rdg_benchmark_scene_recording() -> Result<()> {
         .clamp(8, 1024);
     let input = Interaction::default();
     let stack = StackTransitions::default();
-    let warmup = 12;
+    let warmup = if policies == Some(QueuePolicy::Auto) {
+        96
+    } else {
+        12
+    };
     for timed in [false, true] {
+        let mut observations = vec![];
         let mut rows = Vec::with_capacity(pairs);
         let mut misses = 0;
         let mut verified = 0;
         for i in 0..warmup + pairs {
             let id = (i + 1) as u64;
             camera(&mut root, (i % 12) as f64 * 0.4 + 1.0, true);
+            if let Some(models) = &motion {
+                let lights = super::compiler::scene_lights_at(5.0 + (i % 128) as f64 * 0.27);
+                for view in &mut root.children[..2] {
+                    view.set_property("model", models[i % 2].clone());
+                    view.set_property("lights", lights.clone());
+                }
+            }
             root.children[1].set_property("camera-yaw", Value::Float(-8. - (i % 12) as f64 * 0.35));
             let layout =
                 Rc::new(arms[0].layout_with_input(&root, Size::new(w as f32, h as f32), &input));
             let mut pair = [[0u64; 5]; 2];
-            let mut pixels = None;
+            let mut pixels: Option<Vec<u8>> = None;
             for arm in [i % 2, 1 - i % 2] {
                 let r = &mut arms[arm];
                 let (tx, rx) = std::sync::mpsc::sync_channel(1);
@@ -853,7 +1341,7 @@ fn rdg_benchmark_scene_recording() -> Result<()> {
                     r.draw_window_prepared(&root, &layout, &target, 1., &input, &stack)
                 };
                 let start = Instant::now();
-                if arm == 0 {
+                if arm == 0 && policies.is_none() {
                     deferred::inline(draw)?;
                 } else {
                     draw()?;
@@ -868,7 +1356,11 @@ fn rdg_benchmark_scene_recording() -> Result<()> {
                         .iter()
                         .filter(|p| p.name.ends_with("/Forward"))
                         .collect::<Vec<_>>();
-                    if stages.len() != 2 || stages.iter().any(|p| p.recorded != (arm == 0)) {
+                    if stages.len() != 2
+                        || stages
+                            .iter()
+                            .any(|p| p.recorded != (arm == 0 && policies.is_none()))
+                    {
                         return Err(
                             "scene benchmark did not apply the requested recording path".into()
                         );
@@ -892,16 +1384,42 @@ fn rdg_benchmark_scene_recording() -> Result<()> {
                     ns(done - start),
                     last - first,
                 ];
-                if i == warmup - 1 || i == warmup || i == warmup + pairs - 1 {
+                if verify_all || i == warmup - 1 || i == warmup || i == warmup + pairs - 1 {
                     let rgba = crate::PixelReadback::begin(&r.device, &r.queue, &target)
                         .wait(&r.device)?;
                     if let Some(previous) = &pixels {
-                        assert!(previous == &rgba, "scene recording changed frame {i}");
+                        if previous != &rgba {
+                            let diff = previous
+                                .iter()
+                                .zip(&rgba)
+                                .enumerate()
+                                .filter_map(|(at, (a, b))| (a != b).then_some((at, *a, *b)))
+                                .collect::<Vec<_>>();
+                            return Err(format!(
+                                "frame {i}, {} different channels, first {:?}, max {:?}",
+                                diff.len(),
+                                diff.first(),
+                                diff.iter().map(|(_, a, b)| a.abs_diff(*b)).max()
+                            )
+                            .into());
+                        }
                         verified += 1;
                     } else {
                         pixels = Some(rgba);
                     }
                 }
+            }
+            if policies.is_some() {
+                let stats = arms[1].scene_queue_stats();
+                observations.push(serde_json::json!({
+                    "candidates":stats.candidates,"independent":stats.independent,"primary":stats.primary,
+                    "rejected":stats.rejected,"bytes":stats.transfer_bytes,"retired":stats.measurements,
+                    "medians_ns":stats.last_medians_ns,"winner":format!("{:?}",stats.last_preferred),
+                    "sample":stats.last_sample.map(|m|serde_json::json!({
+                        "policy":format!("{:?}",m.policy),"gpu_ns":m.gpu_ns,"overlap_ns":m.overlap_ns,
+                        "compute_ns":m.compute_ns,"graphics_ns":m.graphics_ns
+                    }))
+                }));
             }
             if i >= warmup {
                 if timed && pair.iter().any(|row| row[4] == 0) {
@@ -930,14 +1448,14 @@ fn rdg_benchmark_scene_recording() -> Result<()> {
                 "device":arms[0].device.adapter_info().name,
                 "timed":timed,"pairs":rows.len(),"missing":misses,"verified":verified,"warmup":warmup,
                 "fields":["ui","worker","submit","retire","gpu"],"quantiles":[50,95],
-                "arms":["inline","scene"],"ns":summaries,"raw_ns":rows
+                "arms":if let Some(name)=choice.as_deref(){["primary",name]}else{["inline","scene"]},
+                "queue":observations,"ns":summaries,"raw_ns":rows
             })
         );
     }
     Ok(())
 }
 
-#[cfg(all(xrg_live, not(target_family = "wasm")))]
 fn check_linked_views(pair: bool, plain: bool, hdr: bool) -> Result<()> {
     use std::rc::Rc;
     use xrack_layout::{Size, StackTransitions};
@@ -1060,6 +1578,72 @@ fn check_linked_views(pair: bool, plain: bool, hdr: bool) -> Result<()> {
             let observed = recording["spans"]
                 .as_array()
                 .ok_or("missing packet spans")?;
+            for view in ["view 1", "view 2"] {
+                let lookup = |stage: &str| {
+                    compiled
+                        .1
+                        .passes
+                        .iter()
+                        .find(|p| p.name == format!("{view}/{stage}"))
+                        .ok_or_else(|| format!("missing {view}/{stage}"))
+                };
+                let depth = lookup("Depth")?;
+                let ao = lookup("Evaluate")?;
+                let filter = lookup("Soften")?;
+                let shadow = lookup("Shadow")?;
+                let forward = lookup("Forward")?;
+                assert!(ao.dependencies.contains(&depth.index));
+                assert!(filter.dependencies.contains(&ao.index));
+                assert!(forward.dependencies.contains(&filter.index));
+                assert!(forward.dependencies.contains(&shadow.index));
+                if !shadow.recorded {
+                    // Logical IDs retain declaration order. Compare the executed
+                    // sequence to the physical packets, including a shared AO pair.
+                    let ids = [
+                        depth.index,
+                        ao.index,
+                        filter.index,
+                        shadow.index,
+                        forward.index,
+                    ];
+                    let logical = compiled
+                        .1
+                        .passes
+                        .iter()
+                        .filter_map(|p| ids.contains(&p.index).then_some(p.index))
+                        .collect::<Vec<_>>();
+                    let physical = observed
+                        .iter()
+                        .flat_map(|s| s["tasks"].as_array().into_iter().flatten())
+                        .filter_map(|id| id.as_u64().map(|n| n as usize))
+                        .filter(|i| ids.contains(i))
+                        .collect::<Vec<_>>();
+                    assert_eq!(physical, logical);
+                    if logical.windows(2).any(|p| p[0] > p[1]) {
+                        assert!(trace.events.iter().any(|e| e["type"] == "scene_recording"
+                            && e["swaps"].as_array().is_some_and(|v| !v.is_empty())));
+                    }
+                }
+                let parameters = compiled
+                    .1
+                    .resources
+                    .iter()
+                    .flatten()
+                    .find(|r| r.name == format!("{view}/AO parameters"))
+                    .ok_or("unbound AO parameters")?;
+                for pass in [ao, filter] {
+                    assert!(
+                        pass.uses
+                            .contains(&parameters.resource().all(crate::rdg::Access::Uniform))
+                    );
+                    assert!(!pass.recorded);
+                    assert!(observed.iter().any(|span| {
+                        span["tasks"]
+                            .as_array()
+                            .is_some_and(|ids| ids.iter().any(|id| id == pass.index))
+                    }));
+                }
+            }
             for p in compiled.1.passes.iter().filter(|p| {
                 p.name.ends_with("/Forward")
                     || p.name.ends_with("/display transform")

@@ -102,14 +102,46 @@ struct Inner {
     _device: wgpu::Device,
 }
 
+#[derive(Default)]
+struct Epoch {
+    // These leases come only from the preceding sealed view of this same
+    // submission. Taking a lease removes it until this epoch is complete.
+    previous: Vec<Lease>,
+    current: Vec<(Lease, bool)>,
+}
 #[derive(Clone)]
-pub(in crate::rdg) struct Pool(Arc<Inner>);
+pub(in crate::rdg) struct Pool(Arc<Inner>, Option<Arc<Mutex<Epoch>>>);
 impl Pool {
     pub fn new(device: &wgpu::Device) -> Self {
-        Self(Arc::new(Inner {
-            blocks: Mutex::new(Ledger::new(64 << 20)),
-            _device: device.clone(),
-        }))
+        Self(
+            Arc::new(Inner {
+                blocks: Mutex::new(Ledger::new(64 << 20)),
+                _device: device.clone(),
+            }),
+            None,
+        )
+    }
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn view(&self, previous: &[Lease]) -> Self {
+        Self(
+            self.0.clone(),
+            Some(Arc::new(Mutex::new(Epoch {
+                previous: previous
+                    .iter()
+                    .filter(|l| l.0.pool.ptr_eq(&Arc::downgrade(&self.0)))
+                    .cloned()
+                    .collect(),
+                current: Vec::new(),
+            }))),
+        )
+    }
+    #[cfg(not(target_family = "wasm"))]
+    pub(super) fn reservations(&self) -> (Vec<Lease>, Vec<bool>) {
+        self.1
+            .as_ref()
+            .and_then(|e| e.lock().ok())
+            .map(|e| e.current.iter().cloned().unzip())
+            .unwrap_or_default()
     }
     pub fn stats(&self) -> Stats {
         self.0.blocks.lock().map_or(Stats::new(0), |b| b.stats)
@@ -132,6 +164,15 @@ impl Pool {
         key: Key,
         allocate: impl FnOnce() -> Result<Block, String>,
     ) -> Result<(Block, Lease, bool), String> {
+        if let Some(epoch) = &self.1 {
+            let mut e = epoch.lock().map_err(|_| "view pool unavailable")?;
+            if let Some(index) = e.previous.iter().position(|l| l.0.key == key) {
+                let lease = e.previous.swap_remove(index);
+                let handle = lease.0.handle.clone().ok_or("empty viewport heap")?;
+                e.current.push((lease.clone(), true));
+                return Ok((handle, lease, false));
+            }
+        }
         let cached = self
             .0
             .blocks
@@ -139,7 +180,7 @@ impl Pool {
             .map_err(|_| "transient pool unavailable")?
             .take(key);
         let hit = cached.is_some();
-        let mut lease = Lease {
+        let mut lease = Reservation {
             pool: Arc::downgrade(&self.0),
             key,
             handle: None,
@@ -150,16 +191,32 @@ impl Pool {
             allocate()?
         };
         lease.handle = Some(handle.clone());
+        let lease = Lease(Arc::new(lease));
+        if let Some(epoch) = &self.1 {
+            epoch
+                .lock()
+                .map_err(|_| "view pool unavailable")?
+                .current
+                .push((lease.clone(), false));
+        }
         Ok((handle, lease, hit))
     }
 }
 
-pub(super) struct Lease {
+#[derive(Clone)]
+pub(super) struct Lease(Arc<Reservation>);
+#[cfg(not(target_family = "wasm"))]
+impl Lease {
+    pub(super) fn bytes(&self) -> u64 {
+        self.0.key.bytes
+    }
+}
+struct Reservation {
     pool: Weak<Inner>,
     key: Key,
     handle: Option<Block>,
 }
-impl Drop for Lease {
+impl Drop for Reservation {
     fn drop(&mut self) {
         if let Some(pool) = self.pool.upgrade() {
             let expired = if let Ok(mut b) = pool.blocks.lock() {

@@ -178,7 +178,17 @@ struct Entry {
     size: [u32; 2],
     depth: wgpu::TextureView,
     map: wgpu::Buffer,
+    filter: FilterCache,
+}
+
+/// Owned by the resident AO entry. At most one immutable input and one
+/// pair of groups per entry survive between frames. Camera motion changes
+/// the depth contents more often than it changes the projection constants.
+#[derive(Default)]
+struct FilterCache {
     softened: Option<(f32, wgpu::Buffer)>,
+    uniform: Option<crate::rdg::Parameters>,
+    bindings: crate::rdg::KernelGroups<2>,
 }
 
 impl AmbientOcclusion {
@@ -306,7 +316,7 @@ impl AmbientOcclusion {
                         .then(|| self.entries.pop_back())
                         .flatten()
                 });
-            let (depth, map) = evicted.filter(|entry| entry.size == size).map_or_else(
+            let (depth, map, filter) = evicted.filter(|entry| entry.size == size).map_or_else(
                 || {
                     let depth = attachment_view(
                         device,
@@ -314,7 +324,8 @@ impl AmbientOcclusion {
                         DEPTH_FORMAT,
                         1,
                         wgpu::TextureUsages::RENDER_ATTACHMENT
-                            | wgpu::TextureUsages::TEXTURE_BINDING,
+                            | wgpu::TextureUsages::TEXTURE_BINDING
+                            | wgpu::TextureUsages::COPY_SRC,
                         "XRack half-resolution ambient occlusion depth",
                     );
                     let map = occlusion_buffer(
@@ -322,9 +333,18 @@ impl AmbientOcclusion {
                         map_bytes,
                         "XRack half-resolution ambient occlusion samples",
                     );
-                    (depth, map)
+                    (depth, map, FilterCache::default())
                 },
-                |entry| (entry.depth, entry.map),
+                |entry| {
+                    // A different view may recycle the filtered buffer
+                    // only when both dispatches overwrite the full map.
+                    let filter = if settings.softness > 0. && area == [0, 0, size[0], size[1]] {
+                        entry.filter
+                    } else {
+                        FilterCache::default()
+                    };
+                    (entry.depth, entry.map, filter)
+                },
             );
             Entry {
                 projection: source.projection.map(Arc::downgrade),
@@ -344,7 +364,7 @@ impl AmbientOcclusion {
                 size,
                 depth,
                 map,
-                softened: None,
+                filter,
             }
         });
         let occlusion_dirty = depth_dirty || entry.parameters != parameters || entry.area != area;
@@ -354,10 +374,11 @@ impl AmbientOcclusion {
         entry.objects = source.objects.clone();
         let (map, softening_dirty) = if settings.softness > 0.0 {
             let invalid = entry
+                .filter
                 .softened
                 .as_ref()
                 .is_none_or(|(amount, _)| *amount != settings.softness);
-            let (amount, filtered) = entry.softened.get_or_insert_with(|| {
+            let (amount, filtered) = entry.filter.softened.get_or_insert_with(|| {
                 (
                     settings.softness,
                     occlusion_buffer(
@@ -370,7 +391,7 @@ impl AmbientOcclusion {
             *amount = settings.softness;
             (filtered.clone(), invalid || occlusion_dirty)
         } else {
-            entry.softened = None;
+            entry.filter = FilterCache::default();
             (entry.map.clone(), false)
         };
         let frame = OcclusionFrame {
@@ -466,19 +487,32 @@ impl AmbientOcclusion {
                 history.invalidate();
             }
         }
-        let uniform = buffer(
-            device,
-            "XRack ambient occlusion settings",
-            &bytes,
-            wgpu::BufferUsages::UNIFORM,
-        );
+        let cached = self
+            .entries
+            .iter_mut()
+            .find(|entry| entry.map == frame.raw)
+            .map(|entry| &mut entry.filter);
+        let parameters = if let Some(p) = cached.as_ref().and_then(|c| c.uniform.as_ref())
+            && p.matches(device, &bytes)
+        {
+            p.clone()
+        } else {
+            let fresh =
+                crate::rdg::Parameters::new(device, "XRack ambient occlusion settings", bytes);
+            if let Some(c) = cached {
+                c.bindings = Default::default();
+                c.uniform = Some(fresh.clone());
+            }
+            fresh
+        };
         if frame.occlusion_dirty
             && frame.softening_dirty
             && probe.is_none()
-            && self.record_pair(device, encoder, frame, camera, settings, &uniform)
+            && self.record_pair(device, encoder, frame, camera, settings, &parameters)
         {
             return;
         }
+        let uniform = parameters.buffer();
         let inputs = wgpu::BindGroupEntry {
             binding: 1,
             resource: uniform.as_entire_binding(),
@@ -490,9 +524,9 @@ impl AmbientOcclusion {
             crate::rdg::sample_images([&frame.depth]);
             crate::rdg::compute_buffers([
                 (&frame.raw, crate::rdg::Access::StorageWrite),
-                (&uniform, crate::rdg::Access::Uniform),
+                (uniform, crate::rdg::Access::Uniform),
             ]);
-            let _stage = crate::viewport_gpu_timing::deferred::phase("Evaluate");
+            let _stage = crate::viewport_gpu_timing::deferred::Producer::Evaluate.enter();
             evaluator.dispatch(
                 device,
                 encoder,
@@ -531,9 +565,9 @@ impl AmbientOcclusion {
             crate::rdg::compute_buffers([
                 (&frame.raw, crate::rdg::Access::StorageRead),
                 (&frame.map, crate::rdg::Access::StorageWrite),
-                (&uniform, crate::rdg::Access::Uniform),
+                (uniform, crate::rdg::Access::Uniform),
             ]);
-            let _stage = crate::viewport_gpu_timing::deferred::phase("Soften");
+            let _stage = crate::viewport_gpu_timing::deferred::Producer::Soften.enter();
             softener.dispatch(
                 device,
                 encoder,
@@ -585,7 +619,9 @@ fn occlusion_buffer(device: &wgpu::Device, bytes: u64, label: &str) -> wgpu::Buf
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
         size: bytes,
-        usage: wgpu::BufferUsages::STORAGE,
+        usage: wgpu::BufferUsages::STORAGE
+            | wgpu::BufferUsages::COPY_SRC
+            | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
 }

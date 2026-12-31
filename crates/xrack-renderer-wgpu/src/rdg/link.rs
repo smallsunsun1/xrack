@@ -279,6 +279,7 @@ impl FrameGraph {
                 .ok_or("link destination belongs to another graph")?;
             if src.kind != dst.kind
                 || dst.sized_binding
+                || src.residency == Residency::History && dst.residency != Residency::History
                 || imports.insert(local, outer).is_some()
                 || !destinations.insert(outer)
             {
@@ -297,6 +298,7 @@ impl FrameGraph {
                 let resource = &mut self.resources[id.0];
                 resource.sized_binding = r.sized_binding;
                 resource.dedicated = r.dedicated;
+                resource.residency = r.residency;
                 id
             });
             ids.push((r.id, outer));

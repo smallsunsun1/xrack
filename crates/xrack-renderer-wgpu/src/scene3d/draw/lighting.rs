@@ -270,13 +270,37 @@ impl<'a> Passes<'_, 'a> {
             joint
         };
 
+        // The view controller decides whether to expose a reorderable
+        // branch. In a complete live region hand the declaration order to
+        // the window compiler, so its decision reaches the actual commands.
+        // A serial trial must keep its chosen order.
+        let late = frame
+            .table_draw
+            .map_or(&[][..], |draw| draw.after_shadows.as_slice());
+        let full_ao = forward.is_some()
+            && extensions.is_none()
+            && ao_frame
+                .as_ref()
+                .is_some_and(|f| f.depth_dirty && f.softening_dirty);
+        let queue_grid = full_ao
+            && crate::viewport_gpu_timing::deferred::queue_enabled(ctx.encoder)
+            && super::super::lighting::gpu_masks(ctx.device, lights.lights().len());
+        let schedule_ao = joint.ao_first
+            && full_ao
+            && has_shadows
+            && late.is_empty()
+            && crate::viewport_gpu_timing::deferred::active(ctx.encoder)
+            && !super::super::lighting::gpu_masks(ctx.device, lights.lights().len());
         let joint = screen_lighting.plan_forward(
             extensions
                 .as_ref()
                 .filter(|e| e.managed_world())
                 .map_or(&[], |e| e.world_regions.as_slice()),
             forward,
-            joint,
+            render_world::Plan {
+                ao_first: joint.ao_first && !schedule_ao && !queue_grid,
+                ..joint
+            },
             ao_frame.as_ref(),
             targets.screen.as_ref(),
             targets.allocated.depth,
@@ -289,6 +313,13 @@ impl<'a> Passes<'_, 'a> {
             stats,
         };
 
+        // Only the early resident classifier is independent of current
+        // depth. Late Hi-Z consumers keep their original encoder boundary.
+        let geometry_block = (joint.geometry_first
+            && extensions.is_none()
+            && crate::viewport_gpu_timing::deferred::queue_enabled(ctx.encoder)
+            && (has_shadows || full_ao))
+            .then(|| crate::viewport_gpu_timing::deferred::consecutive(ctx.encoder));
         let early_triangles = triangles.early(
             ctx,
             &mut gpu,
@@ -307,6 +338,12 @@ impl<'a> Passes<'_, 'a> {
             lod_fade,
         };
 
+        // A full AO refresh owns its depth and both maps. Its commands
+        // can share a recording region with native, non-extension shadows.
+        // Partial updates may copy history between dispatches.
+        let auxiliary_block = (full_ao && (schedule_ao || joint.ao_first))
+            .then(|| crate::viewport_gpu_timing::deferred::consecutive(ctx.encoder))
+            .flatten();
         if joint.ao_first {
             crate::feature_profile::record("ambient-occlusion", "early", || {
                 occlusion.record(ctx, &mut gpu, &mut scene.occlusion)
@@ -314,9 +351,6 @@ impl<'a> Passes<'_, 'a> {
         }
         let sampler = scene.shadows.sampler.clone();
         let reuse = scene.planner.as_ref().is_some_and(|p| p.reuse);
-        let late = frame
-            .table_draw
-            .map_or(&[][..], |draw| draw.after_shadows.as_slice());
         let shadow_marker = has_shadows
             .then(|| crate::feature_profile::begin("shadows"))
             .flatten();
@@ -344,6 +378,14 @@ impl<'a> Passes<'_, 'a> {
             m.finish("shadow atlas", None, 0);
         }
         let writes = shadow.writes;
+        // Keep the next light-table upload outside the verified region.
+        if schedule_ao {
+            crate::feature_profile::record("ambient-occlusion", "late", || {
+                occlusion.record(ctx, &mut gpu, &mut scene.occlusion)
+            });
+        }
+        drop(auxiliary_block);
+        drop(geometry_block);
         for job in late {
             job.encode(ctx.encoder);
         }
@@ -413,19 +455,20 @@ impl<'a> Passes<'_, 'a> {
             auxiliary::LightStorage::Shaded {
                 cache_rendering: source.node.boolean("cache-rendering", false),
             }
-        } else if scene.uploads.replay
-            && direct_lighting
-            && illumination.global_directional_count.is_some()
-            && !view.offscreen
-            && !view.depthless
-            && view.inline_origin.is_none()
-            && !source.node.boolean("cache-rendering", false)
-            && (illumination.compact_view
-                || rows
-                    .plans
-                    .color
-                    .as_ref()
-                    .is_some_and(|plan| plan.indirect.is_some()))
+        } else if super::super::lighting::gpu_masks(ctx.device, lights.lights().len())
+            || scene.uploads.replay
+                && direct_lighting
+                && illumination.global_directional_count.is_some()
+                && !view.offscreen
+                && !view.depthless
+                && view.inline_origin.is_none()
+                && !source.node.boolean("cache-rendering", false)
+                && (illumination.compact_view
+                    || rows
+                        .plans
+                        .color
+                        .as_ref()
+                        .is_some_and(|plan| plan.indirect.is_some()))
         {
             auxiliary::LightStorage::Direct
         } else {
@@ -453,13 +496,16 @@ impl<'a> Passes<'_, 'a> {
             has_shadows.then_some((shadow, writes)),
             &lights,
             clusters.as_ref().map(|job| job.bytes()),
+            queue_grid,
             raster_size,
             (source.node.element_id(), output.sample_count),
         );
+        let cluster_block = (clusters.is_some() && full_ao && !joint.ao_first && !schedule_ao)
+            .then(|| crate::viewport_gpu_timing::deferred::consecutive(ctx.encoder));
         if clusters_first && let Some(job) = clusters.take() {
             job.record(ctx.encoder);
         }
-        if !joint.ao_first {
+        if !joint.ao_first && !schedule_ao {
             if ao.is_some() {
                 crate::feature_profile::record("ambient-occlusion", "late", || {
                     occlusion.record(ctx, &mut gpu, &mut scene.occlusion)
@@ -472,6 +518,7 @@ impl<'a> Passes<'_, 'a> {
         if let Some(job) = clusters {
             job.record(ctx.encoder);
         }
+        drop(cluster_block);
         #[cfg(xrg_live)]
         trace_stages.mark("auxiliary");
 

@@ -136,7 +136,7 @@ impl OcclusionPass<'_> {
                 reverse_depth: self.view.reverse_depth,
                 lod_fade: self.lod_fade,
             };
-            let _stage = crate::viewport_gpu_timing::deferred::phase("Depth");
+            let _stage = crate::viewport_gpu_timing::deferred::Producer::Depth.enter();
             let (commands, shared) = depth_draws.depth_prepass(
                 (gpu.meshes, depth),
                 (gpu.device, gpu.queue),
