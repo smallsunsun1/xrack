@@ -1362,7 +1362,7 @@ mod tests {
         let mut broken = data.clone();
         broken["blocks"][1]["asset"] = 1.into();
         assert!(decode_document(&broken.to_string()).is_err());
-        for invalid in [0, 1, 2, 3, 4, 6] {
+        for invalid in (0..DOCUMENT_VERSION).chain([DOCUMENT_VERSION + 1]) {
             let mut wrong = data.clone();
             wrong["version"] = invalid.into();
             assert!(decode_document(&wrong.to_string()).is_err());
