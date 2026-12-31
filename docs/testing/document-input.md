@@ -154,6 +154,19 @@ The test types into its own windows and inspects the actual X11 candidate popup.
 
 An XIM server may keep preedit in its popup and omit marked-text events. XRack resets that input context when the editing target changes. The X11 backend sends a spot at the bottom of the caret because the window system drops its height. Backends with rectangle support keep the original caret rectangle.
 
+### Wayland with Fcitx 5 Pinyin
+
+Install the same private X server and Pinyin dependencies, Sway with its X11 backend and `swaymsg`, plus Fcitx's Wayland and Wayland input method modules. The compositor runs inside Xvfb with a private runtime directory, a software renderer and XWayland disabled. Only the outer display receives test keystrokes. Draft and the input method connect to the nested Wayland socket with no X display.
+
+```sh
+python3 examples/document-editor/check-linux.py "$bin/examples/document-editor/document-editor" \
+  --wayland-pinyin --records "$bin/examples/table/records"
+```
+
+The probe checks the focused XDG surface and compares text-input-v3 cursor rectangles against AT-SPI character extents in window coordinates. It reads the protocol log only for the synthetic document and table processes. The temporary directory holds these logs until the run exits. The test covers cancellation, a single styled commit and undo, switching windows and switching between identical owner cells.
+
+Reproduce the focus case by typing `zhong` in the body, clicking the search field and typing `nihao` followed by Space. Do not press Escape before switching. The search field must contain only `你好` and the body must stay unchanged. On a shared Wayland surface XRack disables and enables the native input context when switching directly between editing targets. This clears the pending mark before the first key in the new field. The compositor controls the final popup position.
+
 The canonical Bazel build applies a small [AccessKit consumer patch](../../bazel/accesskit_consumer_text_formats.patch) so format navigation stops at changes in italic style and link destination. A stock Cargo build using `accesskit_consumer` 0.39.2 can report correct attributes for individual characters but extend the range across adjacent text. For an equivalent Cargo check, apply the patch with `patch -p1` to a private copy of that dependency and pass a Cargo [path override](https://doc.rust-lang.org/cargo/reference/overriding-dependencies.html#paths-overrides) to the build. Keep the registry cache intact.
 
 ## Mobile candidate and prediction checks

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
+import re
 import secrets
 import select
 import shutil
@@ -13,6 +15,7 @@ import time
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from pathlib import Path
+from typing import BinaryIO
 
 import dbus
 import gi
@@ -25,8 +28,10 @@ TEXT = "06:20 wind 中文 👩‍💻 العربية"
 
 
 @contextmanager
-def child(*command: str) -> Iterator[subprocess.Popen[bytes]]:
-    process = subprocess.Popen(command, stdout=subprocess.PIPE)
+def child(
+    *command: str, env: dict[str, str] | None = None, stderr: BinaryIO | None = None
+) -> Iterator[subprocess.Popen[bytes]]:
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, env=env, stderr=stderr)
     try:
         yield process
     finally:
@@ -223,7 +228,9 @@ def key(window: str, *names: str) -> None:
     settle()
 
 
-def focus(window: str, node: Atspi.Accessible) -> None:
+def focus(
+    window: str, node: Atspi.Accessible, origin: tuple[int, int] = (0, 0)
+) -> None:
     run("xdotool", "windowraise", window, "windowfocus", window)
     settle()
     node.clear_cache()
@@ -233,8 +240,8 @@ def focus(window: str, node: Atspi.Accessible) -> None:
         "mousemove",
         "--window",
         window,
-        str(rect.x + 12),
-        str(rect.y + rect.height // 2),
+        str(origin[0] + rect.x + 12),
+        str(origin[1] + rect.y + rect.height // 2),
         "click",
         "1",
     )
@@ -357,50 +364,57 @@ def check_table(executable: Path, desktop: Atspi.Accessible) -> None:
         nodes = read_window(desktop, app, "Network team")
         window = window_id(app, "Inventory")
         run("xdotool", "windowfocus", window)
-        cells = [
-            node
-            for node in nodes
-            if node.get_role() == Atspi.Role.TABLE_CELL
-            and node.get_name() == "Network team"
-        ]
-        if len(cells) != 2:
-            raise AssertionError(
-                "Expected two equal owner cells in the inventory example"
-            )
-        for cell, syllables in zip(cells, ("zhong", "nihao"), strict=True):
-            rect = Atspi.Component.get_extents(cell, Atspi.CoordType.WINDOW)
-            run(
-                "xdotool",
-                "mousemove",
-                "--window",
-                window,
-                str(rect.x + 8),
-                str(rect.y + rect.height // 2),
-                "click",
-                "--repeat",
-                "2",
-                "--delay",
-                "92",
-                "1",
-            )
-            settle()
-            cell.clear_cache()
-            if (
-                not cell.get_state_set().contains(Atspi.StateType.FOCUSED)
-                or candidate()
-            ):
-                raise AssertionError("Changing rows failed to close the old candidate")
-            activate_pinyin(window)
+        exercise_cells(window, nodes)
+
+
+def exercise_cells(
+    window: str, nodes: list[Atspi.Accessible], trace: Path | None = None
+) -> None:
+    cells = [
+        node
+        for node in nodes
+        if node.get_role() == Atspi.Role.TABLE_CELL
+        and node.get_name() == "Network team"
+    ]
+    if len(cells) != 2:
+        raise AssertionError("Expected two equal owner cells in the inventory example")
+    for cell, syllables in zip(cells, ("zhong", "nihao"), strict=True):
+        rect = Atspi.Component.get_extents(cell, Atspi.CoordType.WINDOW)
+        run(
+            "xdotool",
+            "mousemove",
+            "--window",
+            window,
+            str(rect.x + 8),
+            str(rect.y + rect.height // 2),
+            "click",
+            "--repeat",
+            "2",
+            "--delay",
+            "92",
+            "1",
+        )
+        settle()
+        cell.clear_cache()
+        if not cell.get_state_set().contains(Atspi.StateType.FOCUSED) or (
+            trace is None and candidate()
+        ):
+            raise AssertionError("Changing rows failed to close the old candidate")
+        activate_pinyin(window)
+        if trace is not None:
+            wayland_mark(window, trace, syllables)
+        else:
             key(window, *syllables)
-            if not candidate():
-                raise AssertionError("Missing candidate on the active table cell")
-        key(window, "space")
-        key(window, "Return")
-        for cell in cells:
-            cell.clear_cache()
-        if [cell.get_name() for cell in cells] != ["Network team", "你好"]:
-            raise AssertionError("The candidate was committed to the wrong table cell")
-        print("Passed X11 Pinyin switching between two equal table cells.")
+        if trace is None and not candidate():
+            raise AssertionError("Missing candidate on the active table cell")
+    key(window, "space")
+    key(window, "Return")
+    for cell in cells:
+        cell.clear_cache()
+    if [cell.get_name() for cell in cells] != ["Network team", "你好"]:
+        raise AssertionError("The candidate was committed to the wrong table cell")
+    protocol = "Wayland" if trace else "X11"
+    print(f"Passed {protocol} Pinyin switching between two equal table cells.")
 
 
 def exercise_pinyin(
@@ -487,6 +501,237 @@ def exercise_pinyin(
             )
         if records:
             check_table(records.resolve(), desktop)
+
+
+@contextmanager
+def wayland_session(path: Path) -> Iterator[tuple[str, Path, dict[str, str]]]:
+    """Nest Sway inside our authenticated test display, without XWayland."""
+    if (
+        Path(os.environ["XDG_RUNTIME_DIR"]) != path
+        or Path(os.environ["XAUTHORITY"]) != path / "Xauthority"
+    ):
+        raise RuntimeError("Expected a private test display")
+    config = path / "sway.conf"
+    config.write_text(
+        "xwayland disable\noutput * mode 1280x800\nfocus_follows_mouse no\n"
+        "seat seat0 fallback true\ndefault_border none\n",
+        encoding="utf8",
+    )
+    env = dict(os.environ)
+    for variable in ("WAYLAND_DISPLAY", "WAYLAND_SOCKET", "SWAYSOCK", "I3SOCK"):
+        env.pop(variable, None)
+    env.update(
+        WLR_BACKENDS="x11",
+        WLR_RENDERER="pixman",
+        WLR_X11_OUTPUTS="1",
+        XDG_SESSION_TYPE="wayland",
+        XDG_CURRENT_DESKTOP="sway",
+    )
+    with child("sway", "-c", str(config), env=env) as server:
+        deadline = time.monotonic() + 18
+        while time.monotonic() < deadline:
+            if server.poll() is not None:
+                raise RuntimeError("The nested Wayland compositor exited early")
+            display = next((p for p in path.glob("wayland-*") if p.is_socket()), None)
+            ipc = next(
+                (
+                    p
+                    for p in path.glob(f"sway-ipc.*.{server.pid}.sock")
+                    if p.is_socket()
+                ),
+                None,
+            )
+            if display and ipc:
+                break
+            poll()
+        else:
+            raise TimeoutError("Missing private Wayland sockets")
+        settle()
+        # Only the root window and Sway's single output are visible here.
+        windows = run(
+            "xdotool", "search", "--onlyvisible", "--maxdepth", "1", "--name", ".*"
+        ).splitlines()
+        if len(windows) != 2:
+            raise RuntimeError("Expected exactly one visible nested output")
+        output = windows[1]
+        run("xdotool", "windowraise", output, "windowfocus", output)
+        env["WAYLAND_DISPLAY"] = display.name
+        for name in (
+            "DISPLAY",
+            "XAUTHORITY",
+            "XMODIFIERS",
+            "GTK_IM_MODULE",
+            "QT_IM_MODULE",
+            "WINIT_UNIX_BACKEND",
+        ):
+            env.pop(name, None)
+        yield output, ipc, env
+
+
+def wait_for_surface(ipc: Path, app: subprocess.Popen[bytes]) -> tuple[int, int]:
+    """Require a mapped, focused surface before sending the first click."""
+    deadline = time.monotonic() + 20
+    while app.poll() is None and time.monotonic() < deadline:
+        tree = json.loads(run("swaymsg", "-s", str(ipc), "-r", "-t", "get_tree"))
+        pending = [tree]
+        while pending:
+            entry = pending.pop()
+            if entry.get("pid") == app.pid and entry.get("focused"):
+                if entry["shell"] != "xdg_shell":
+                    raise AssertionError("The app did not open a native Wayland window")
+                settle()
+                rect = entry["rect"]
+                return rect["x"], rect["y"]
+            pending.extend(entry["nodes"])
+            pending.extend(entry["floating_nodes"])
+        poll()
+    raise TimeoutError("Missing focused Wayland surface")
+
+
+def wayland_mark(window: str, trace: Path, syllables: str) -> str:
+    start = trace.stat().st_size
+    key(window, *syllables)
+    with trace.open("rb") as events:
+        events.seek(start)
+        protocol = events.read().decode("utf8", "replace")
+    marks = re.findall(r'zwp_text_input_v3[@#]\d+\.preedit_string\("([^"]+)"', protocol)
+    if not marks or marks[-1].replace(" ", "") != syllables:
+        raise AssertionError(f"Expected Wayland preedit {syllables}, got {marks}")
+    return protocol
+
+
+def wayland_compose(
+    window: str, node: Atspi.Accessible, index: int, trace: Path, syllables: str
+) -> None:
+    original = body(node)
+    if not Atspi.Text.set_caret_offset(node, index):
+        raise AssertionError("Cannot place the test caret")
+    settle()
+    glyph = Atspi.Text.get_character_extents(node, index, Atspi.CoordType.WINDOW)
+    protocol = wayland_mark(window, trace, syllables)
+    rects = re.findall(
+        r"zwp_text_input_v3[@#]\d+\.set_cursor_rectangle\((-?\d+), (-?\d+), (\d+), (\d+)\)",
+        protocol,
+    )
+    if not rects:
+        raise AssertionError("Missing Wayland cursor rectangle")
+    if body(node) != original:
+        raise AssertionError("Wayland preedit changed the committed document")
+    x, y, width, height = map(int, rects[-1])
+    distance = min(abs(x - glyph.x), abs(x - glyph.x - glyph.width))
+    if (
+        distance > 4
+        or abs(y - glyph.y) > 3
+        or width <= 0
+        or abs(height - glyph.height) > 3
+    ):
+        raise AssertionError(
+            f"Unexpected cursor {rects[-1]} at {index} for {glyph.x}, {glyph.y}, {glyph.width}, {glyph.height}"
+        )
+    print(f"Wayland cursor at {x}, {y}, {width}, {height} for character {index}")
+
+
+def exercise_wayland(
+    executable: Path, path: Path, desktop: Atspi.Accessible, records: Path | None
+) -> None:
+    first = path / "wayland.md"
+    first.write_text("**ABC** 中文 👩‍💻 العربية", encoding="utf8")
+    trace = path / "wayland-editor.log"
+    with (
+        wayland_session(path) as (window, ipc, env),
+        child(
+            "fcitx5",
+            "-u",
+            "classicui",
+            "--disable",
+            "xcb,xim,clipboard,notifications,notificationitem,kimpanel,spell",
+            env=env,
+        ) as engine,
+    ):
+        wait_for_input_method(engine)
+        with (
+            trace.open("wb") as messages,
+            child(
+                str(executable),
+                "--locale",
+                "en-US",
+                str(first),
+                env=dict(env, WAYLAND_DEBUG="client"),
+                stderr=messages,
+            ) as app,
+        ):
+            nodes = read_window(desktop, app, "Show character count")
+            text = next(n for n in nodes if n.get_name() == "Document")
+            search = next(n for n in nodes if n.get_name() == "Find in document")
+            wait_for_surface(ipc, app)
+            original = body(text)
+            focus(window, text)
+            activate_pinyin(window)
+            for offset in (1, 5, 10, 14):
+                wayland_compose(window, text, offset, trace, "nihao")
+                key(window, "Escape")
+                if body(text) != original:
+                    raise AssertionError("Escape changed the Wayland document")
+            wayland_compose(window, text, 1, trace, "nihao")
+            key(window, "space")
+            if body(text) != "A你好BC 中文 👩‍💻 العربية":
+                raise AssertionError("Wayland did not commit exactly one candidate")
+            attrs, start, end = Atspi.Text.get_attribute_run(text, 1, False)
+            if attrs.get("weight") != "700" or (start, end) != (0, 5):
+                raise AssertionError("The Wayland commit lost its style")
+            key(window, "ctrl+z")
+            if body(text) != original:
+                raise AssertionError("One undo did not restore the Wayland document")
+            wayland_compose(window, text, 1, trace, "zhong")
+            focus(window, search)
+            activate_pinyin(window)
+            # No intervening Escape or Space to discard the first mark.
+            key(window, *"nihao")
+            key(window, "space")
+            if body(search) != "你好" or body(text) != original:
+                raise AssertionError(
+                    f"Composition crossed Wayland fields: {body(search)!r}"
+                )
+            print(
+                "Passed Wayland Pinyin rectangles, cancellation, styled commit, undo and field switch."
+            )
+            focus(window, text)
+            activate_pinyin(window)
+            wayland_compose(window, text, 1, trace, "zhong")
+            with child(
+                str(executable), "--locale", "en-US", str(first), env=env
+            ) as other:
+                other_nodes = read_window(desktop, other, "Show character count")
+                destination = next(n for n in other_nodes if n.get_name() == "Document")
+                origin = wait_for_surface(ipc, other)
+                focus(window, destination, origin)
+                if not Atspi.Text.set_caret_offset(destination, 2):
+                    raise AssertionError("Cannot place second Wayland caret")
+                activate_pinyin(window)
+                key(window, *"nihao")
+                key(window, "space")
+                if (
+                    body(text) != original
+                    or body(destination) != "AB你好C 中文 👩‍💻 العربية"
+                ):
+                    raise AssertionError(
+                        f"Composition crossed surfaces: {body(text)!r}, {body(destination)!r}"
+                    )
+                print("Passed Wayland Pinyin switching between two native windows.")
+        if records:
+            table_trace = path / "wayland-table.log"
+            with (
+                table_trace.open("wb") as output,
+                child(
+                    str(records.resolve()),
+                    "--cells",
+                    env=dict(env, WAYLAND_DEBUG="client"),
+                    stderr=output,
+                ) as table,
+            ):
+                cells = read_window(desktop, table, "Network team")
+                wait_for_surface(ipc, table)
+                exercise_cells(window, cells, table_trace)
 
 
 def check_rich_notes(
@@ -673,6 +918,11 @@ def main() -> None:
         help="Use a private Xvfb display and exercise Fcitx 5 Pinyin",
     )
     parser.add_argument(
+        "--wayland-pinyin",
+        action="store_true",
+        help="Check native Wayland composition in a Sway compositor inside a private Xvfb display",
+    )
+    parser.add_argument(
         "--records",
         type=Path,
         help="Also test the inventory table from //examples/table:records",
@@ -683,9 +933,9 @@ def main() -> None:
         help="Read the rich editor with Orca using a private X display and file-only speech output",
     )
     args = parser.parse_args()
-    args.private_display |= args.orca
-    if args.records and not args.pinyin:
-        parser.error("--records requires --pinyin")
+    args.private_display |= args.orca or args.wayland_pinyin
+    if args.records and not (args.pinyin or args.wayland_pinyin):
+        parser.error("--records requires --pinyin or --wayland-pinyin")
     os.environ["GSETTINGS_BACKEND"] = "memory"
     meter = "显示字符数" if args.locale == "zh-CN" else "Show character count"
     with tempfile.TemporaryDirectory(prefix="xrack-atspi-") as folder:
@@ -727,6 +977,8 @@ def main() -> None:
                 )
             if args.pinyin:
                 exercise_pinyin(args.executable.resolve(), path, desktop, args.records)
+            if args.wayland_pinyin:
+                exercise_wayland(args.executable.resolve(), path, desktop, args.records)
 
 
 if __name__ == "__main__":

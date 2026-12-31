@@ -5,6 +5,7 @@ use xrack_layout::{CustomEditContext, TextEditContext};
 #[cfg(not(target_os = "android"))]
 pub(crate) enum ImeBackend {
     Rectangle,
+    Wayland(Option<Box<Target>>),
     Xim(Option<Box<Target>>),
 }
 
@@ -19,16 +20,18 @@ impl ImeBackend {
         use winit::raw_window_handle::RawWindowHandle;
         match handle {
             Some(RawWindowHandle::Xlib(_) | RawWindowHandle::Xcb(_)) => Self::Xim(None),
+            Some(RawWindowHandle::Wayland(_)) => Self::Wayland(None),
             _ => Self::Rectangle,
         }
     }
 
-    // XIM may keep the entire preedit in its own popup and deliver only
-    // the final commit. Switching directly between editors in one window
-    // must retire that native input context, even without a Preedit event.
+    // XIM can keep a preedit entirely in its popup. On Wayland a single
+    // text-input object serves all fields in a surface. Without disable +
+    // enable, Fcitx can append the next field's keystrokes to the old mark.
     pub(super) fn requires_reset(&mut self, next: Option<&Target>) -> bool {
-        let Self::Xim(previous) = self else {
-            return false;
+        let previous = match self {
+            Self::Xim(previous) | Self::Wayland(previous) => previous,
+            Self::Rectangle => return false,
         };
         if previous.as_deref() == next {
             return false;
@@ -43,7 +46,7 @@ impl ImeBackend {
     pub(crate) fn origin(&self, caret: xrack_layout::Rect) -> LogicalPosition<f32> {
         let y = match self {
             Self::Xim(_) => caret.y + caret.height,
-            Self::Rectangle => caret.y,
+            Self::Rectangle | Self::Wayland(_) => caret.y,
         };
         LogicalPosition::new(caret.x, y)
     }
@@ -217,9 +220,9 @@ impl<C: Component> Application<C> {
 
 #[cfg(all(test, not(target_os = "android")))]
 #[test]
-fn xim_retires_a_changed_editor_and_positions_the_popup_below_text() {
+fn linux_ime_resets_on_target_change_with_a_spot_on_x11_and_a_rectangle_on_wayland() {
     use winit::raw_window_handle::{
-        RawWindowHandle, Win32WindowHandle, XcbWindowHandle, XlibWindowHandle,
+        RawWindowHandle, WaylandWindowHandle, Win32WindowHandle, XcbWindowHandle, XlibWindowHandle,
     };
 
     let caret = xrack_layout::Rect::new(15.5, 31.25, 1., 24.75);
@@ -228,12 +231,19 @@ fn xim_retires_a_changed_editor_and_positions_the_popup_below_text() {
     let other = Target::from_node(vec![1], &node, true, None);
     node.set_property("document-revision", 1_i64.into());
     let replacement = Target::from_node(vec![0], &node, true, None);
-    for raw in [
-        RawWindowHandle::Xlib(XlibWindowHandle::new(1)),
-        RawWindowHandle::Xcb(XcbWindowHandle::new(std::num::NonZeroU32::MIN)),
+    for (raw, y) in [
+        (RawWindowHandle::Xlib(XlibWindowHandle::new(1)), 56.),
+        (
+            RawWindowHandle::Xcb(XcbWindowHandle::new(std::num::NonZeroU32::MIN)),
+            56.,
+        ),
+        (
+            RawWindowHandle::Wayland(WaylandWindowHandle::new(std::ptr::NonNull::dangling())),
+            31.25,
+        ),
     ] {
         let mut backend = ImeBackend::from_handle(Some(raw));
-        assert_eq!(backend.origin(caret), LogicalPosition::new(15.5, 56.));
+        assert_eq!(backend.origin(caret), LogicalPosition::new(15.5, y));
         assert!(!backend.requires_reset(Some(&editor)));
         assert!(!backend.requires_reset(Some(&editor)));
         assert!(backend.requires_reset(Some(&replacement)));
