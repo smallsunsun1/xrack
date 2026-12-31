@@ -37,6 +37,8 @@ public final class ControlsProbe extends Instrumentation {
         scenario = arguments.getString("scenario", "controls");
         packageName = switch (scenario) {
             case "embedded-sdk", "embedded-accessibility-ime", "embedded-hardware-composition", "embedded-live-status", "embedded-gestures", "embedded-geometry", "embedded-edit-menu", "embedded-selection", "embedded-back", "embedded-restore", "embedded-windows", "embedded-keyboard", "embedded-haptics" -> "dev.xrack.sdk.consumer";
+            case "embedded-prediction" -> "dev.xrack.sdk.consumer";
+            case "standalone-prediction" -> "dev.xrack.keyboard_scroll";
             case "anchored-file-drag" -> arguments.getString("source", "dev.xrack.sdk.consumer");
             case "inventory" -> "dev.xrack.android_table";
             case "text", "traversal" -> "dev.xrack.android_demo";
@@ -51,6 +53,13 @@ public final class ControlsProbe extends Instrumentation {
             automation = getUiAutomation();
             String coverage;
             switch (scenario) {
+                case "embedded-prediction", "standalone-prediction" -> {
+                    AccessibilityServiceInfo service = automation.getServiceInfo();
+                    service.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
+                    automation.setServiceInfo(service);
+                    verifyPrediction("standalone-prediction".equals(scenario));
+                    coverage = scenario + " cursor markers, mixed preedit, floating keyboard and commit";
+                }
                 case "embedded-sdk" -> {
                     verifyEmbeddedSdk();
                     coverage = "embedded SDK button, slider, native IME, host callbacks and record models";
@@ -227,6 +236,67 @@ public final class ControlsProbe extends Instrumentation {
                     || find("Feedback unavailable: " + codes[i], node -> true) != null,
                     "the host did not handle feedback " + codes[i]);
         }
+    }
+
+    private int cursorInEditor(String field, int position, int mark) {
+        String key = "Caret " + position + " " + position + " " + mark + (mark < 0 ? " none" : " mixed");
+        AccessibilityNodeInfo label = waitForWindowNode("dev.xrack.share_test", key);
+        String[] point = String.valueOf(label.getText()).split(" ");
+        require(point.length == 3, "Expected insertion marker coordinates");
+        int x = Integer.parseInt(point[0]);
+        int top = Integer.parseInt(point[1]);
+        int bottom = Integer.parseInt(point[2]);
+        Rect frame = bounds(waitFor(field, AccessibilityNodeInfo::isFocused));
+        frame.inset(-2, -2);
+        require(bottom > top && frame.contains(x, top) && frame.contains(x, bottom - 1),
+                key + " marker outside editor " + frame + " at " + label.getText());
+        return x;
+    }
+
+    private void verifyPrediction(boolean standalone) {
+        String keyboard = "dev.xrack.share_test";
+        String field = standalone ? "Reading note" : "Rich paste destination";
+        int base = standalone ? 5 : 0;
+        tapWindowNode(waitFor(field, AccessibilityNodeInfo::isEditable));
+        click(waitForWindowNode(keyboard, "Watch"));
+        int initial = cursorInEditor(field, base, -1);
+        click(waitForWindowNode(keyboard, "Mark"));
+        int end = cursorInEditor(field, base + 4, base);
+        require(end > initial, "No advance after composing mixed text");
+        if (standalone) waitFor("Draft: [draft]", node -> true);
+
+        Rect before = bounds(waitForWindowNode(keyboard, "Watch"));
+        click(waitForWindowNode(keyboard, "Float"));
+        waitForWindowNode(keyboard, "Dock");
+        long deadline = SystemClock.uptimeMillis() + 5_000;
+        while (true) {
+            Rect moved = bounds(waitForWindowNode(keyboard, "Watch"));
+            if (moved.left > before.left && moved.top < before.top) break;
+            require(SystemClock.uptimeMillis() < deadline, "IME did not detach from the bottom edge");
+            SystemClock.sleep(60);
+        }
+        click(waitForWindowNode(keyboard, "Predict"));
+        int inside = cursorInEditor(field, base + 3, base);
+        require(inside > initial && inside < end, "Prediction caret did not move before the last glyph");
+        click(waitForWindowNode(keyboard, "Dock"));
+        waitForWindowNode(keyboard, "Float");
+        click(waitForWindowNode(keyboard, "Commit"));
+        cursorInEditor(field, base + 4, -1);
+        String expected = (standalone ? "draft" : "") + "你好🚀";
+        waitFor(field, node -> expected.equals(String.valueOf(node.getText())));
+        if (standalone) {
+            waitFor("Draft: [" + expected + "]", node -> true);
+            return;
+        }
+
+        // Keep one IME reference through an actual change of editor session.
+        tapWindowNode(waitFor("Paste destination", AccessibilityNodeInfo::isEditable));
+        waitFor("Paste destination", AccessibilityNodeInfo::isFocused);
+        click(waitForWindowNode(keyboard, "Retired"));
+        waitForWindowNode(keyboard, "Retired attempt sent");
+        click(waitForWindowNode(keyboard, "Commit"));
+        waitFor("Pasted: [" + expected + "]", node -> true);
+        waitFor(field, node -> expected.equals(String.valueOf(node.getText())));
     }
 
     private void verifyEmbeddedSdk() {
@@ -1116,7 +1186,8 @@ public final class ControlsProbe extends Instrumentation {
     private AccessibilityNodeInfo find(String label, Predicate<AccessibilityNodeInfo> state) {
         AccessibilityNodeInfo match = findInWindow(automation.getRootInActiveWindow(), label, state);
         if (match != null || !("embedded-edit-menu".equals(scenario) || "embedded-selection".equals(scenario)
-                || "embedded-windows".equals(scenario) || "standalone-accessibility-ime".equals(scenario))) return match;
+                || "embedded-windows".equals(scenario) || "standalone-accessibility-ime".equals(scenario)
+                || "embedded-prediction".equals(scenario) || "standalone-prediction".equals(scenario))) return match;
         // Android's floating ActionMode has a separate window from the focused editor.
         for (AccessibilityWindowInfo window : automation.getWindows()) {
             match = findInWindow(window.getRoot(), label, state);

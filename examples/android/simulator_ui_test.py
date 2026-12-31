@@ -853,8 +853,14 @@ def exercise_sharing(ui: Emulator, receiver: Path) -> None:
 
 
 @contextmanager
-def test_input_method(adb: Callable[..., bytes], keyboard_apk: Path) -> Iterator[None]:
-    keyboard = "dev.xrack.share_test/.TestInputMethodService"
+def test_input_method(
+    adb: Callable[..., bytes], keyboard_apk: Path, *, cursor_probe: bool = False
+) -> Iterator[None]:
+    keyboard = (
+        "dev.xrack.share_test/.CursorProbeInputMethodService"
+        if cursor_probe
+        else "dev.xrack.share_test/.TestInputMethodService"
+    )
     previous = (
         adb("shell", "settings", "get", "secure", "default_input_method")
         .decode()

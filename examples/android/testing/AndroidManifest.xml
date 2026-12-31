@@ -2,6 +2,16 @@
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36" />
     <application android:label="XRack Test Receiver">
         <service
+            android:name=".CursorProbeInputMethodService"
+            android:exported="true"
+            android:label="XRack Cursor Probe"
+            android:permission="android.permission.BIND_INPUT_METHOD">
+            <intent-filter>
+                <action android:name="android.view.InputMethod" />
+            </intent-filter>
+            <meta-data android:name="android.view.im" android:resource="@xml/xrack_test_ime" />
+        </service>
+        <service
             android:name=".TestInputMethodService"
             android:exported="true"
             android:label="XRack Test Keyboard"

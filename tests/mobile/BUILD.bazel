@@ -735,7 +735,10 @@ py_test(
         "local",
         "manual",
     ],
-    deps = ["//examples/android:uiautomator"],
+    deps = [
+        "//examples/android:simulator_ui_helpers",
+        "//examples/android:uiautomator",
+    ],
 )
 
 py_test(

@@ -17,6 +17,7 @@ from uuid import uuid4
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
+from examples.android.simulator_ui_test import test_input_method
 from examples.android.uiautomator import Device
 
 PACKAGE = "dev.xrack.sdk.consumer"
@@ -1413,6 +1414,18 @@ def verify_accessibility(device: Device, probe: Path, mode: str) -> None:
                 "embedded SDK commits marked text and delivers hardware keys",
             ),
         )
+    elif mode in ("embedded-prediction", "standalone-prediction"):
+        launch = (
+            (ACTIVITY, "--ez", "xrack-edit-menu", "true")
+            if mode == "embedded-prediction"
+            else ("dev.xrack.keyboard_scroll/dev.xrack.platform.XRackActivity",)
+        )
+        scenarios = (
+            (
+                mode,
+                f"{mode} cursor markers, mixed preedit, floating keyboard and commit",
+            ),
+        )
     elif mode == "edit-menu":
         launch = (ACTIVITY, "--ez", "xrack-edit-menu", "true")
         scenarios = (
@@ -1431,13 +1444,15 @@ def verify_accessibility(device: Device, probe: Path, mode: str) -> None:
     device.call("install", "-r", "-t", str(probe.resolve()))
     try:
         for scenario, coverage in scenarios:
-            device.call("shell", "am", "force-stop", PACKAGE)
             flags = (ACTIVITY,) if scenario == "embedded-sdk" else launch
+            device.call("shell", "am", "force-stop", flags[0].split("/", 1)[0])
             device.call("shell", "am", "start", "-W", "-n", *flags)
             if mode == "accessibility-ime":
                 device.find("Embedded input")
-            elif mode == "edit-menu":
+            elif mode in ("edit-menu", "embedded-prediction"):
                 device.find("Menu source")
+            elif mode == "standalone-prediction":
+                device.find("Reading note")
             result = device.call(
                 "shell",
                 "am",
@@ -2385,7 +2400,13 @@ def main() -> None:
     parser.add_argument("--visual-values", action="store_true")
     parser.add_argument("--record-models", action="store_true")
     accessibility = parser.add_mutually_exclusive_group()
-    for option in ("live-status", "accessibility-ime", "edit-menu"):
+    for option in (
+        "live-status",
+        "accessibility-ime",
+        "edit-menu",
+        "embedded-prediction",
+        "standalone-prediction",
+    ):
         accessibility.add_argument(
             f"--{option}", dest="probe_mode", action="store_const", const=option
         )
@@ -2415,6 +2436,7 @@ def main() -> None:
     parser.add_argument("--permission-observation", action="store_true")
     parser.add_argument("--screen-privacy-standalone-apk", type=Path)
     parser.add_argument("--probe-apk", type=Path)
+    parser.add_argument("--keyboard-apk", type=Path)
     parser.add_argument("--standalone-directory", action="store_true")
     parser.add_argument("--share-receiver-apk", type=Path)
     args = parser.parse_args()
@@ -2428,6 +2450,14 @@ def main() -> None:
         parser.error("--render-memory-pressure requires an orientation fixture")
     if not args.serial.startswith("emulator-"):
         parser.error("this test requires a dedicated Android emulator")
+    if args.probe_mode and args.probe_apk is None:
+        parser.error(f"--{args.probe_mode} requires --probe-apk")
+    prediction: bool = args.probe_mode in (
+        "embedded-prediction",
+        "standalone-prediction",
+    )
+    if prediction and args.keyboard_apk is None:
+        parser.error(f"--{args.probe_mode} requires --keyboard-apk")
     device = Device(args.adb, args.serial)
     if args.gradle_consumer:
         verify_gradle_consumer(device, args.apk.resolve(), voice_pcm=args.voice_pcm)
@@ -2583,12 +2613,26 @@ def main() -> None:
             device.call("shell", "rm", "-f", device.dump)
         return
     if args.probe_mode:
-        if args.probe_apk is None:
-            parser.error(f"--{args.probe_mode} requires --probe-apk")
+        package: str = (
+            "dev.xrack.keyboard_scroll"
+            if args.probe_mode == "standalone-prediction"
+            else PACKAGE
+        )
         try:
-            verify_accessibility(device, args.probe_apk, args.probe_mode)
+            if prediction:
+
+                def adb(*params: str) -> bytes:
+                    return device.call(*params).encode("utf-8")
+
+                with test_input_method(
+                    adb, args.keyboard_apk.resolve(), cursor_probe=True
+                ):
+                    verify_accessibility(device, args.probe_apk, args.probe_mode)
+            else:
+                verify_accessibility(device, args.probe_apk, args.probe_mode)
         finally:
-            device.call("shell", "am", "force-stop", PACKAGE)
+            device.call("shell", "am", "force-stop", package)
+            device.call("shell", "rm", "-f", device.dump)
         return
     if args.record_models:
         try:

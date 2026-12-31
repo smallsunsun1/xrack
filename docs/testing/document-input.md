@@ -208,6 +208,28 @@ Use `--config=android-x86_64` for an x86-64 image. On Windows include the host t
 
 The first menu probe cuts one word, checks the pasted result, sends both plain text and HTML through the Android clipboard, reads the rich destination through the SDK and checks that the password toolbar has no copy or cut action. The second holds the first word in **Menu source**, locates the rendered trailing handle inside the accessible field bounds, drags it past the last word and waits for the floating toolbar to reopen. Cutting must empty the entire source. Pasting into **Paste destination** and **Rich paste destination** must put `alpha beta` in each. The screenshot stays in memory. Host-side tests check the handle color, link and bold text in both the generated and interpreted screens.
 
+### Cross-process Android input
+
+The [test keyboard](../../examples/android/testing/dev/xrack/share_test/CursorProbeInputMethodService.java) runs in a separate Android process. It only handles commands in the SDK and keyboard scroll fixtures. Use a dedicated emulator with the software keyboard enabled. Each run installs an IME, switches to it and restores the previous keyboard in the cleanup path. The [accessibility probe](../../examples/android/testing/dev/xrack/accessibility_test/ControlsProbe.java) reads the coordinates received by the keyboard and compares them with the current input field. It checks both a rich embedded field and a standalone input.
+
+```sh
+bazel build --config=android --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
+  //tests/mobile:android_sdk_consumer //tests/mobile:android_keyboard_scroll \
+  //examples/android:share_receiver //examples/android:accessibility_probe
+out="$(bazel info --config=android --config=mobile-sdk bazel-bin)"
+for mode in embedded standalone; do
+  app=android_sdk_consumer
+  if [ "$mode" = standalone ]; then app=android_keyboard_scroll; fi
+  bazel test //tests/mobile:embedded_android_ui_test --test_output=all \
+    --test_arg=--serial=emulator-5570 --test_arg="--apk=$out/tests/mobile/$app.apk" \
+    --test_arg="--probe-apk=$out/examples/android/accessibility_probe.apk" \
+    --test_arg="--keyboard-apk=$out/examples/android/share_receiver.apk" \
+    --test_arg="--$mode-prediction"
+done
+```
+
+**Watch** subscribes to the insertion marker. **Mark** sends `拼🚀音` as preedit. **Float** moves the IME panel up and to the right, leaving only the panel touchable. **Predict** moves the caret after the emoji and before the final character. The IME must observe a caret between the initial and final positions with the original composing range. **Dock** and **Commit** restore the keyboard and replace the mark with `你好🚀`. The embedded test also sends an edit through a retired connection after switching fields. The newly focused field must receive just one commit from the current keyboard. The probe does not predict words. Test each shipping keyboard separately.
+
 ### Mobile keyboard and reader checks
 
 On Android, hold a word until the floating action mode appears. Moving beyond touch slop or cancelling the gesture before the timeout should not open a menu. Send a second action after dismissal, then replace the selection from inside an action callback. A delayed click must not execute twice or dismiss a newer menu. A protected editor must offer neither Copy nor Cut. Sending an unavailable command should leave the valid session intact.

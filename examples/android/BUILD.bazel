@@ -11,6 +11,7 @@ py_library(
     srcs = ["simulator_ui_test.py"],
     data = ["screen_text.swift"],
     visibility = [
+        "//tests/mobile:__pkg__",
         "//examples/mobile-autofill:__pkg__",
         "//examples/video:__pkg__",
     ],
@@ -1463,6 +1464,7 @@ android_binary(
     name = "share_receiver",
     testonly = True,
     srcs = [
+        "testing/dev/xrack/share_test/CursorProbeInputMethodService.java",
         "testing/dev/xrack/share_test/ShareReceiverActivity.java",
         "testing/dev/xrack/share_test/TestInputMethodService.java",
     ],
