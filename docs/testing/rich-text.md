@@ -61,7 +61,8 @@ for build in reference candidate; do
     --cases mixed_tail:2048 styled:1536 grid:256 wrap:512 --output ".tools/$build/profile" || exit 1
 done
 python benchmarks/ui/rich_edit_guard.py .tools/candidate/profile/samples.json \
-  --baseline .tools/reference/profile/samples.json --require-gpu --report .tools/comparison.json
+  --baseline .tools/reference/profile/samples.json --require-gpu --frame-budget-ms 16.67 \
+  --report .tools/comparison.json
 ```
 
 Run a second comparison without `--gpu-passes` and `--require-gpu` for ordinary wall time. Query collection adds work. The [guard](../../benchmarks/ui/rich_edit_guard.py) can also validate a single capture without `--baseline`. It checks the recorded plan against the actual sample order, frame serials, operation counts, warm-up, input hashes, initial layout, adapter and process counters. Keep at least three rotations for a decision. A failed check returns 1 for a regression or 2 for an incomplete or mismatched capture. A report path must be new.
@@ -69,7 +70,7 @@ Run a second comparison without `--gpu-passes` and `--require-gpu` for ordinary 
 - Wall time ends at the fence. Host time sums the change, scene preparation and submission wall times. CPU consumption uses the process user and system clocks between checkpoints, amortized over all operations including warm-up. It includes readback, formatting the result and barrier work. Timer granularity can make one phase noisy.
 - The GPU columns come from completed UI render pass timestamps matched by frame serial. Busy time sums the passes. Span includes gaps. Fence waits remain separate. Unsupported devices have no GPU metrics. `--require-gpu` rejects them. In a supported capture all frames need a timestamp.
 - Memory reports the largest of five process samples and growth above the primed editor. Windows uses private bytes where available, other systems can use RSS. Short-lived allocations between samples can escape this check.
-- For frame times, compute median and P95 within a rotation after warm-up, then take the median of each statistic across rotations. Keep worst frames and single-load CPU readings for investigation. The default gate fails increases exceeding both 20% and the absolute tolerance of 0.15 ms, 0.5 ms of process CPU or 8 MiB. Tune with `--percent`, `--floor-ms`, `--cpu-ms` and `--floor-mib` after repeated runs on the target host.
+- For frame times, compute median and P95 within a rotation after warm-up, then take the median of each statistic across rotations. Keep single-load CPU readings for investigation. The optional `--frame-budget-ms` check takes the median of the slowest measured frame per rotation for each of edit, scroll and resize. This catches repeated stalls even when only one frame in 48 exceeds budget. It works without a baseline. The default relative gate fails increases exceeding both 20% and the absolute tolerance of 0.15 ms, 0.5 ms of process CPU or 8 MiB. Tune with `--percent`, `--floor-ms`, `--cpu-ms` and `--floor-mib` after repeated runs on the target host.
 - To isolate scroll replay, add `--compare-ink` to both runs. The second worker uses the same executable with replay disabled. The driver compares all four final textures byte for byte and records the number of captured and replayed rows plus retained bytes. Use the GPU tests below for frame-by-frame pixel checks at different scales.
 
 ## Inspecting results

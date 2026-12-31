@@ -236,7 +236,8 @@ def compare(
         for key in ("geometry", "source_sha256"):
             require(series[key] == previous[key], f"Different {key} for {case}")
         for name, value in series["median"].items():
-            # Worst frames and a single cold-load CPU tick are diagnostic only.
+            # A separate frame budget checks recurrent spikes. A cold-load
+            # CPU tick has insufficient resolution for a relative comparison.
             if name.endswith(".worst") or name == "load.process_cpu_ms":
                 continue
             floor = (
@@ -259,6 +260,35 @@ def compare(
                     }
                 )
     return failures
+
+
+def frame_budget(report: dict[str, Any], limit: float) -> list[dict[str, Any]]:
+    """Catch recurring one-frame stalls that can disappear below P95."""
+    require(measure(limit, "frame budget") > 0, "Require a positive frame budget")
+    over = []
+    for case, series in report["cases"].items():
+        for op in OPS[1:]:
+            metric = f"{op}.frame_ms.worst"
+            current = series["median"][metric]
+            if current > limit:
+                over.append(
+                    {
+                        "case": case,
+                        "metric": metric,
+                        "current": current,
+                        "limit": limit,
+                        "runs": [
+                            run
+                            for run, row in zip(
+                                report["manifest"]["runs"],
+                                series["trials"],
+                                strict=True,
+                            )
+                            if row[metric] > limit
+                        ],
+                    }
+                )
+    return over
 
 
 def read(path: Path, args: argparse.Namespace) -> dict[str, Any]:
@@ -286,9 +316,18 @@ def main() -> int:
     parser.add_argument("--floor-ms", type=float, default=0.15)
     parser.add_argument("--cpu-ms", type=float, default=0.5)
     parser.add_argument("--floor-mib", type=float, default=8.0)
+    parser.add_argument(
+        "--frame-budget-ms",
+        type=float,
+        help="Limit the median of the slowest edit, scroll or resize frame in each rotation. Excludes loading and warm-up.",
+    )
     args = parser.parse_args()
     try:
         report = read(args.samples, args)
+        over = []
+        if args.frame_budget_ms is not None:
+            over = frame_budget(report, args.frame_budget_ms)
+            report.update(frame_budget_ms=args.frame_budget_ms, over_budget=over)
         failures = []
         if args.baseline:
             previous = read(args.baseline, args)
@@ -333,7 +372,15 @@ def main() -> int:
                     **item
                 )
             )
-    return int(bool(failures))
+    if args.frame_budget_ms is not None:
+        print(len(over), "repeated frame budget violations")
+        for item in over:
+            print(
+                "{case} {metric} {current:.3f} ms (budget {limit:.3f} ms, runs {runs})".format(
+                    **item
+                )
+            )
+    return int(bool(failures or over))
 
 
 if __name__ == "__main__":

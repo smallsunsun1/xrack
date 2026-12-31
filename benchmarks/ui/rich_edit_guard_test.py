@@ -144,6 +144,20 @@ class TestGuard(unittest.TestCase):
         with self.assertRaises(ValueError):
             guard.summarize(plan, rows)
 
+    def test_frame_budget_catches_repeated_single_frame_stalls(self):
+        plan, rows = capture()
+        for index in (0, 1):
+            rows[index]["frames"][-1].update(wait=40, total=41)
+            summary = guard.summarize(plan, rows)
+            over = guard.frame_budget(summary, 16.67)
+            self.assertEqual(len(over), index)
+        self.assertEqual(over[0]["metric"], "width.frame_ms.worst")
+        self.assertEqual(over[0]["runs"], [0, 1])
+        self.assertEqual(guard.frame_budget(summary, 41.0), [])
+        for invalid in (-1, 0, float("nan"), float("inf")):
+            with self.assertRaises(ValueError):
+                guard.frame_budget(summary, invalid)
+
     def test_unsupported_is_never_zero(self):
         for timing in ("off", "unsupported"):
             summary = guard.summarize(*capture(timing))
