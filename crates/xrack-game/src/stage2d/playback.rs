@@ -36,13 +36,22 @@ pub struct Trigger {
     pub channel: String,
     pub event: vfx::Event,
 }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlSample {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub transitions: Vec<art::TransitionHit>,
+    pub state: String,
+    pub elapsed_ms: u64,
+    pub play: art::RigPlayback,
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Sample {
     pub tick: u32,
     pub camera: Point,
     pub anchors: Vec<Point>,
     pub clips: BTreeMap<String, ActiveClip>,
-    pub controllers: BTreeMap<String, BTreeMap<String, art::RigPlayback>>,
+    pub controllers: BTreeMap<String, BTreeMap<String, ControlSample>>,
     pub motion_events: Vec<AnimationEvent>,
     pub motion_cues: Vec<MotionCue>,
     /// Posed joints shared by sprite drawing, secondary motion and sockets.
@@ -94,6 +103,7 @@ pub struct Playback {
     springs: BTreeMap<(String, String), art::ChainSpring>,
     controllers: BTreeMap<(String, String), art::MotionReplay>,
     previous_anchors: Vec<Point>,
+    positions: Option<neighborhood::Positions>,
 }
 impl Plan<'_> {
     pub fn start(&self) -> Result<Playback> {
@@ -116,6 +126,11 @@ impl Plan<'_> {
             springs: BTreeMap::new(),
             controllers: BTreeMap::new(),
             previous_anchors: Vec::new(),
+            positions: self
+                .skills
+                .iter()
+                .any(|skill| skill.script.probes())
+                .then(neighborhood::Positions::default),
         };
         playback.sample_surface(self);
         playback.pose(self)?;
@@ -166,7 +181,15 @@ impl Playback {
                         .controllers
                         .entry(actor.id.clone())
                         .or_default()
-                        .insert(part.sprite.clone(), pass.play);
+                        .insert(
+                            part.sprite.clone(),
+                            ControlSample {
+                                transitions: pass.transitions,
+                                state: pass.state,
+                                elapsed_ms: pass.elapsed,
+                                play: pass.play,
+                            },
+                        );
                 } else if tick > 0
                     && let Some(key) = &actor.clip
                     && let Some(clip) = skin.motion.clips.get(key)
@@ -300,6 +323,10 @@ impl Playback {
             _ => None,
         };
         Ok(Inputs {
+            positions: self.positions.as_ref(),
+            scene: &plan.scene,
+            frame: &self.frame,
+            cast: source,
             tick: self.frame.tick.saturating_sub(cast.start),
             socket,
             target: cast.target,
@@ -350,19 +377,10 @@ impl Playback {
                 let lane = program
                     .attribute(field)
                     .ok_or("Missing spatial event field")?;
-                let [x, y, z, _] = particle.data[lane];
-                let data = if *kind == vfx::FieldType::Point {
-                    let [u, v] = inverse.map([x, y]);
-                    [u, v, z / projection.x[0]]
-                } else if e.fields.get(field).is_some_and(|b| {
-                    matches!(b.source, Source::Velocity | Source::RelativeVelocity)
-                }) {
-                    let [u, v] = inverse.vector([x, y]);
-                    [u, v, z / projection.x[0]]
-                } else {
-                    [x, y * projection.y[1].signum(), z]
-                };
-                particle.data[lane][..3].copy_from_slice(&data);
+
+                let value = kind.read(particle.data[lane])?;
+                let source = &e.fields.get(field).ok_or("Missing spatial binding")?.source;
+                particle.data[lane] = source.project(value, projection)?.values();
             }
         }
         self.frame.bindings.extend(rows);
@@ -570,6 +588,9 @@ impl Playback {
     fn step_inner(&mut self, plan: &Plan) -> Result<()> {
         let tick = self.frame.tick;
         yes(tick < plan.scene.duration, "End of stage")?;
+        if let Some(cache) = &mut self.positions {
+            cache.update(&plan.scene, tick);
+        }
         self.frame.triggers.clear();
         self.frame.values.clear();
         self.frame.bindings.clear();
@@ -593,20 +614,28 @@ impl Playback {
                 }
             }
             let target = cast.target.unwrap_or(anchor);
+
             let mut readings = vec![];
-            for (k, b) in &skill.script.bindings {
-                if cast.parameters.contains_key(k) {
-                    continue;
+            if !skill.script.bindings.is_empty() {
+                let inputs = self.inputs(plan, i, anchor, contact_layer(&skill.script.bindings))?;
+                let mut values = Vec::with_capacity(skill.script.bindings.len());
+                for (k, b) in &skill.script.bindings {
+                    if cast.parameters.contains_key(k) {
+                        continue;
+                    }
+                    let value = observe(&mut readings, format!("{}.{}", cast.id, k), b, &inputs)?;
+                    // Parameter literals and their defaults are graph values. Live points
+                    // and velocities share the same projection as typed event fields.
+                    let converted = if readings.last().is_some_and(|r| r.fallback)
+                        || matches!(b.source, Source::Value(_))
+                    {
+                        value
+                    } else {
+                        b.source.project(value, plan.placement(i, anchor))?
+                    };
+                    values.push((i, k.clone(), skill.program.typed(k, converted)?));
                 }
-                let value = observe(
-                    &mut readings,
-                    format!("{}.{}", cast.id, k),
-                    b,
-                    &self.inputs(plan, i, anchor, contact_layer(&skill.script.bindings))?,
-                )?;
-                self.frame
-                    .values
-                    .push((i, k.clone(), skill.program.typed(k, value)?));
+                self.frame.values.extend(values);
             }
             self.frame.bindings.extend(readings);
             for marker in &skill.script.cues[start..end] {

@@ -7,6 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 mod animation;
 pub use animation::*;
 mod inputs;
+mod neighborhood;
+pub use neighborhood::{Measure, Nearby, Neighborhood};
 mod streaming;
 pub use streaming::{StageView, Streaming};
 mod plan;

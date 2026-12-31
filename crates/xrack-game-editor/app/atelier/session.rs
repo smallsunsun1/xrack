@@ -27,7 +27,7 @@ pub(super) enum Mode {
     Stage,
 }
 impl Mode {
-    fn source(path: &Path) -> Result<Self> {
+    pub(super) fn source(path: &Path) -> Result<Self> {
         let ext = path
             .extension()
             .and_then(|v| v.to_str())
@@ -44,6 +44,7 @@ impl Mode {
     }
 }
 pub(super) struct Session {
+    pub(super) work: workshop::Work,
     pub production: production::Desk,
     locale: Option<String>,
     pub effect: Emitter,
@@ -84,9 +85,9 @@ impl Session {
             && options
                 .edits
                 .iter()
-                .any(|v| mode != Mode::Stage || !stage_selection(v))
+                .any(|v| !inspection(v) || (mode != Mode::Stage && v.starts_with("stage-")))
         {
-            return Err("Choose live playback before editing. You can select a stage context, item or inspection filter for a recording.".into());
+            return Err("Choose live playback before editing. Select a context, an item or an inspection tool to review this recording.".into());
         }
         let limits = if let Some(p) = options.profile {
             p.limits()
@@ -166,6 +167,7 @@ impl Session {
         }
         Ok(Self {
             locale: options.locale.clone(),
+            work: workshop::Work::new(options),
             effect,
             skin,
             map,
@@ -198,14 +200,14 @@ impl Session {
         }
         Ok(())
     }
-    fn frequency(&self) -> u32 {
+    pub(super) fn frequency(&self) -> u32 {
         if self.mode == Mode::Effect {
             self.effect.program.frequency
         } else {
             60
         }
     }
-    fn duration(&self) -> u64 {
+    pub(super) fn duration(&self) -> u64 {
         if self.mode == Mode::Stage {
             return self.production.duration();
         }
@@ -260,7 +262,8 @@ impl Session {
                 if self.production.dirty() {
                     return Err("Save the current stage first".into());
                 }
-                self.production = production::Desk::open(Some(file), None, 0)?;
+                self.production =
+                    production::Desk::open_in(Some(file), None, 0, self.work.scope(file))?;
             }
             Mode::Effect => {
                 if self.effect.doc.dirty() {
@@ -289,9 +292,10 @@ impl Session {
                 if self.map.dirty() {
                     return Err("Save the edited map before replacing it".into());
                 }
-                self.map = Terrain::load(Some(file), None)?;
+                self.map = Terrain::load(Some(file), self.work.scope(file))?;
             }
         }
+        self.work.document(file);
         self.activate(mode);
         Ok(())
     }
@@ -303,6 +307,7 @@ impl Session {
             Mode::Water => self.water.save(file, true)?,
             Mode::Stage => self.production.save(file, true)?,
         }
+        self.work.document(file);
         self.status = metric("save", file.display(), "", "");
         Ok(())
     }
@@ -331,7 +336,7 @@ impl Session {
         self.status = metric("cache", file.display(), "", "");
         Ok(())
     }
-    fn live(&mut self) -> Result<()> {
+    pub(super) fn live(&mut self) -> Result<()> {
         if self.mode == Mode::Effect
             && let Some(clip) = &self.effect.baked
         {
@@ -341,7 +346,7 @@ impl Session {
         }
         Ok(())
     }
-    fn seek(&mut self, tick: u64) -> Result<()> {
+    pub(super) fn seek(&mut self, tick: u64) -> Result<()> {
         match self.mode {
             Mode::Effect if self.effect.baked.is_some() => self
                 .effect
@@ -364,9 +369,16 @@ impl Session {
     }
     // Stage, rig and map inspection reads the committed CPU sample directly.
     pub(super) fn needs_probe(&self) -> bool {
-        self.mode == Mode::Effect && self.inspect && self.effect.baked.is_none()
+        !self.work.active()
+            && self.mode == Mode::Effect
+            && self.inspect
+            && self.effect.baked.is_none()
     }
     fn advance(&mut self, ui: &mut AtelierDesk, dt: f64) -> Result<()> {
+        if self.work.active() {
+            return self.pulse_work(ui, dt);
+        }
+
         if !dt.is_finite() || dt <= 0. {
             return Ok(());
         }
@@ -498,7 +510,7 @@ impl Session {
             self.tick = self.production.tick();
         }
         if self.mode == Mode::Skin {
-            if self.skin.posing() && self.tick > self.skin.period() {
+            if !self.work.active() && self.skin.posing() && self.tick > self.skin.period() {
                 self.tick %= self.skin.period();
             }
             self.skin.cursor = self.tick;
@@ -574,6 +586,9 @@ impl Session {
         ui.set_ramp(panel::curve(&self.history));
         self.revision = self.revision.wrapping_add(1);
         ui.set_ticks(self.tick as i64);
+        if all {
+            self.publish_work(ui)?;
+        }
         ui.set_update_id(self.revision);
         Ok(())
     }
@@ -597,9 +612,13 @@ impl Session {
                 "regions":self.map.source.map.regions().count(),"warnings":self.map.source.warnings})
             }
         };
-        json!({"document":self.document(),"tick":self.tick,"frequency":self.frequency(),"content":detail})
+        let mut summary = json!({"document":self.document(),"tick":self.tick,"frequency":self.frequency(),"content":detail});
+        if self.work.active() {
+            summary["workshop"] = self.work_summary(false);
+        }
+        summary
     }
-    fn step_history(&mut self, undo: bool) -> Result<()> {
+    pub(super) fn step_history(&mut self, undo: bool) -> Result<()> {
         match self.mode {
             Mode::Effect => {
                 if undo {
@@ -659,6 +678,12 @@ impl Session {
     pub fn command(&mut self, op: &str, id: i64) -> Result<()> {
         self.status = Metric::default();
         let i = usize::try_from(id).map_err(err)?;
+        if op.starts_with("work-") {
+            return self.work_command(op, i);
+        }
+        if self.work.active() {
+            return Err("Close the production panel before changing the workspace".into());
+        }
         if !matches!(op, "loop" | "view" | "seek") {
             self.live()?;
         }
@@ -947,6 +972,20 @@ impl Session {
         Ok(())
     }
     pub fn property(&mut self, key: &str, value: &str) -> Result<()> {
+        if matches!(key, "work-list" | "work-copy") {
+            return self.selection_file(key, Path::new(value));
+        }
+
+        if key == "work-report" {
+            return self.export_report(Path::new(value));
+        }
+        if key == "work" || key.starts_with("work-") {
+            return self.work_property(key, value);
+        }
+        if self.work.active() {
+            return Err("Close the production panel before editing another property".into());
+        }
+
         self.live()?;
         match self.mode {
             Mode::Effect => self.effect.edit(key, value),
@@ -968,6 +1007,15 @@ impl Session {
     }
     fn file(&mut self, op: &str, value: &str) -> Result<()> {
         let file = Path::new(value);
+        if matches!(op, "work-list" | "work-copy") {
+            return self.selection_file(op, file);
+        }
+        if op == "work-folder" {
+            return self.choose_folder(file);
+        }
+        if op == "work-report" {
+            return self.export_report(file);
+        }
         self.live()?;
         match op {
             "sheet" => {
@@ -1029,7 +1077,8 @@ pub(super) fn mount(mut initial: Session) -> Result<(AtelierDesk, SceneScope)> {
     let mut ui = AtelierDesk::new();
     initial.language(&mut ui)?;
     initial.publish(&mut ui, true)?;
-    ui.set_playing(true);
+    ui.set_playing(!initial.work.active());
+    initial.work.interactive = true;
     let state = Rc::new(RefCell::new(initial));
     let mut scope = SceneScope::new();
     let s = state.clone();
@@ -1043,6 +1092,9 @@ pub(super) fn mount(mut initial: Session) -> Result<(AtelierDesk, SceneScope)> {
                         ui.set_failure(e);
                     }
                     return;
+                }
+                if op.starts_with("work-") {
+                    ui.set_playing(false);
                 }
                 transaction(ui, &s, |state| state.command(op, *id));
             }),

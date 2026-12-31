@@ -355,21 +355,91 @@ impl Skin {
         if !play.enabled {
             return Ok(sample);
         }
-        if let Some(name) = play.clip.as_ref().or(self.motion.active.as_ref()) {
-            sample.mix(
-                self,
-                &MotionLayer {
-                    clip: name.clone(),
-                    time_ms: play.time_ms.unwrap_or(ms),
-                    weight: play.weight,
-                    root: None,
-                    mode: MixMode::Override,
-                },
-            )?;
+
+        if let Some(layer) = self.base_layer(play, ms) {
+            sample.mix(self, &layer)?;
         }
         for layer in &play.layers {
             sample.mix(self, layer)?;
         }
         Ok(sample)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LayerMix {
+    pub layer: MotionLayer,
+    /// A masked-out joint and an unwritten track are distinct from a weight
+    /// of zero. Cross-fades can write the bind pose on an unwritten track.
+    pub masked: bool,
+    pub keyed: bool,
+    /// Surviving coefficient after later non-additive blends.
+    pub contribution: f32,
+}
+impl Skin {
+    fn base_layer(&self, play: &RigPlayback, ms: u64) -> Option<MotionLayer> {
+        Some(MotionLayer {
+            clip: play.clip.as_ref().or(self.motion.active.as_ref())?.clone(),
+            time_ms: play.time_ms.unwrap_or(ms),
+            weight: play.weight,
+            root: None,
+            mode: MixMode::Override,
+        })
+    }
+    /// Inspect coefficients for one joint, in sampling order. Additive
+    /// layers contribute on top of the mix, so the sum can exceed one.
+    pub fn joint_mix(&self, play: &RigPlayback, ms: u64, joint: u16) -> Result<Vec<LayerMix>> {
+        require(usize::from(joint) < self.joints.len(), "Unknown joint")?;
+        if !play.enabled {
+            return Ok(Vec::new());
+        }
+        let mut rows = Vec::new();
+        let mut remaining = 1.;
+        for layer in self
+            .base_layer(play, ms)
+            .into_iter()
+            .chain(play.layers.iter().cloned())
+            .rev()
+        {
+            require(
+                (0.0..=1.).contains(&layer.weight)
+                    && layer
+                        .root
+                        .is_none_or(|i| usize::from(i) < self.joints.len()),
+                "Invalid rig layer weight or mask",
+            )?;
+            let clip = self
+                .motion
+                .clips
+                .get(&layer.clip)
+                .ok_or("Missing motion clip")?;
+            let keyed = clip.joint(joint, layer.time_ms).is_some();
+            let masked = layer.root.is_some_and(|root| !self.in_branch(root, joint));
+            let writes = !masked && (keyed || layer.mode == MixMode::CrossFade);
+            let contribution = if writes { remaining * layer.weight } else { 0. };
+            if writes && layer.mode != MixMode::Additive {
+                remaining *= 1. - layer.weight;
+            }
+            rows.push(LayerMix {
+                layer,
+                masked,
+                keyed,
+                contribution,
+            });
+        }
+        rows.reverse();
+        Ok(rows)
+    }
+    pub fn in_branch(&self, root: u16, mut joint: u16) -> bool {
+        for _ in 0..self.joints.len() {
+            if joint == root {
+                return true;
+            }
+            let Some(parent) = self.joints.get(usize::from(joint)).and_then(|v| v.parent) else {
+                return false;
+            };
+            joint = parent;
+        }
+        false
     }
 }

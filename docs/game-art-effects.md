@@ -15,6 +15,11 @@ Follow the [stage notification rules](stage2d.md#author-events-and-animation)
 when connecting footsteps or attack markers to gameplay. The stage clock
 delivers the same markers when advancing through a recorded take.
 
+[Atelier production tools](atelier-production.md) add batch preview and
+undo, saved resource sets, controller breakpoints, subgraph editing, live
+proximity inputs and stage-wide effect diagnostics. Launch the panel with
+**Ctrl+Shift+P** or add `--set work=monitor` to an Atelier preview.
+
 [Breakwater](../examples/beacon-relay/reef/) is a short playable example.
 The same authored sprite, terrain and effect files drive the native window,
 headless playthrough and GPU captures.

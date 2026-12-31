@@ -326,6 +326,12 @@ to exercise the runtime, the source watcher and the generated UI.
 
 ## Standalone asset editors
 
+For 2D artwork, skills and effect graphs, open the
+[Atelier production tools](../../docs/atelier-production.md). The
+`xrack-studio atelier` subcommand accepts the same arguments as
+`xrack-atelier`. Use **Ctrl+Shift+P** to review a batch, trace project
+references or inspect a simulation interval.
+
 **Tools → Assets** opens independent editors for material graphs
 (`.xrmaterial`), animation curves and clip maps (`.xranim`), particle systems
 (`.xreffect`) and four-bus mixes (`.xrmix`). Choose a glTF model for animation preview. Edit reflected

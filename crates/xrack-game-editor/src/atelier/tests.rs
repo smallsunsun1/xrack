@@ -645,3 +645,240 @@ fn stage_only_pack_collects_skills_types_and_pages_and_checks_the_live_graph() -
     assert_eq!(before, db);
     Ok(())
 }
+
+#[test]
+fn compound_selection_keeps_fan_out_layout_notes_and_results_across_calls() -> super::Result<()> {
+    use super::graph::{GraphEditor, Page};
+    use xrack_game::vfx::*;
+    let mut asset = EffectGraph {
+        emitters: vec![Layer {
+            burst: 1,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let g = &mut asset.emitters[0].spawn;
+    let inputs = (1..=4)
+        .map(|i| g.push(Operation::Pass, [Input::scalar(i as f32 / 32.)]))
+        .collect::<Vec<_>>();
+    let left = g.push(
+        Operation::Add,
+        [Input::Socket(inputs[0]), Input::Socket(inputs[1])],
+    );
+    let shared = g.push(Operation::Pass, [Input::Socket(inputs[0])]);
+    let right = g.push(
+        Operation::Add,
+        [Input::Socket(inputs[2]), Input::Socket(inputs[3])],
+    );
+    let out = g.push(Operation::Add, [Input::Socket(left), Input::Socket(right)]);
+    let end = g.push(
+        Operation::Multiply,
+        [Input::Socket(out), Input::scalar(0.5)],
+    );
+    g.push(Operation::Store(Attribute::Color), [Input::Socket(end)]);
+    let mut doc = GraphEditor::new(asset)?;
+    let tab = Page::Layer("source".into(), Stage::Spawn);
+    let group = Page::Group("shine".into());
+    let selected = [inputs[0], left, right, out, end].into();
+    doc.set_position(&tab, left, [82., 50.])?;
+    doc.set_position(&tab, end, [420., 50.])?;
+    doc.annotate(&tab, &[left].into(), Some("ink"), Some("mix"))?;
+    let sample = |d: &GraphEditor| -> super::Result<_> {
+        let mut fx = d.asset().compile(Limits::default())?.instance();
+        fx.step();
+        Ok(fx.particles()[0].color())
+    };
+    let color = sample(&doc)?;
+    assert_eq!(doc.extraction(&tab, &selected, end)?.1, [inputs[0]].into());
+    doc.extract(&tab, &selected, end, "shine")?;
+    assert_eq!(group.get(doc.asset())?.arguments.len(), 4);
+    assert!(
+        tab.get(doc.asset())?
+            .nodes
+            .iter()
+            .any(|v| v.id == shared && v.inputs == [Input::Socket(inputs[0])])
+    );
+    assert_eq!(doc.annotation(&group, left).note, "ink");
+    assert_eq!(doc.positions(&group)?[&left], [82., 50.]);
+    assert_eq!(sample(&doc)?, color);
+    let copy = doc.duplicate(&tab, &[end].into())?;
+    doc.rename_pin("shine", 0, "r")?;
+    let rev = doc.revision();
+    assert!(doc.rename_pin("shine", 1, "r").is_err());
+    assert_eq!(doc.revision(), rev);
+    doc.expose("shine", end, 1, "gain")?;
+    let calls = doc.callers("shine")?;
+    assert_eq!(calls.len(), 2);
+    for (page, id) in calls {
+        assert_eq!(
+            page.get(doc.asset())?
+                .nodes
+                .iter()
+                .find(|n| n.id == id)
+                .unwrap()
+                .inputs
+                .len(),
+            5
+        );
+    }
+    assert_eq!(sample(&doc)?, color);
+    doc.connect(&tab, end, 4, Input::scalar(1.))?;
+    assert_eq!(sample(&doc)?, color.map(|v| 2. * v));
+    let expanded = doc.inline_call(&tab, end)?;
+    assert!(expanded.contains(&end));
+    assert_eq!(
+        doc.callers("shine")?,
+        vec![(tab.clone(), *copy.first().unwrap())]
+    );
+    let ink = expanded
+        .iter()
+        .find(|id| doc.annotation(&tab, **id).note == "ink")
+        .unwrap();
+    assert_eq!(doc.positions(&tab)?[ink], [82., 50.]);
+    assert_eq!(sample(&doc)?, color.map(|v| 2. * v));
+    assert!(doc.undo()?);
+    assert_eq!(doc.callers("shine")?.len(), 2);
+    assert!(doc.redo()?);
+    assert_eq!(sample(&doc)?, color.map(|v| 2. * v));
+    Ok(())
+}
+#[test]
+fn grouping_cannot_shift_a_read_across_a_store() -> super::Result<()> {
+    use super::graph::{GraphEditor, Page};
+    use xrack_game::vfx::*;
+    let mut asset = EffectGraph {
+        emitters: vec![Layer::default()],
+        ..Default::default()
+    };
+    let g = &mut asset.emitters[0].spawn;
+    let old = g.push(Operation::Pass, [Input::Attribute(Attribute::Color)]);
+    g.push(Operation::Store(Attribute::Color), [Input::scalar(0.1)]);
+    let new = g.push(
+        Operation::Add,
+        [Input::Socket(old), Input::Attribute(Attribute::Color)],
+    );
+    let mut doc = GraphEditor::new(asset)?;
+    let rev = doc.revision();
+    let tab = Page::Layer("source".into(), Stage::Spawn);
+    assert!(
+        doc.extract(&tab, &[old, new].into(), new, "unsafe")
+            .is_err()
+    );
+    assert!(doc.asset().subgraphs.is_empty());
+    assert_eq!(doc.revision(), rev);
+    Ok(())
+}
+
+#[test]
+fn batch_preview_carries_waypoints_and_rejects_partial_or_overflowing_edits() -> super::Result<()> {
+    use super::batch::{Edit, Field};
+    use xrack_game::stage2d::*;
+    let a = |id: &str| Actor {
+        id: id.into(),
+        atlas: "fish.xratlas".into(),
+        path: vec![Waypoint {
+            tick: 12,
+            at: [10., 20.],
+        }],
+        ..Default::default()
+    };
+    let c = |id: &str, start| Cast {
+        id: id.into(),
+        skill: "spray.xrvfx".into(),
+        start,
+        ..Default::default()
+    };
+    let scene = Scene {
+        actors: vec![a("small"), a("big"), a("boat")],
+        casts: vec![c("one", 0), c("two", 20)],
+        duration: 48,
+        ..Default::default()
+    };
+    let ids = ["small".to_string(), "big".into()].into();
+    let draft = Edit {
+        field: Field::Move,
+        value: "-2, 3",
+        ids: &ids,
+    }
+    .stage(&scene)?;
+    assert_eq!(draft.changes.len(), 2);
+    assert_eq!(draft.value.actors[1].path[0].at, [8., 23.]);
+    assert_eq!(draft.value.actors[2], scene.actors[2]);
+    assert_eq!(scene.actors[1].at, [0., 0.]);
+    assert!(
+        Edit {
+            field: Field::Scale,
+            value: "0",
+            ids: &ids
+        }
+        .stage(&scene)
+        .is_err()
+    );
+    assert!(
+        Edit {
+            field: Field::Move,
+            value: "0,1",
+            ids: &["lost".to_owned()].into()
+        }
+        .stage(&scene)
+        .is_err()
+    );
+    let cast = ["one".to_string(), "two".into()].into();
+    assert!(
+        Edit {
+            field: Field::Delay,
+            value: "-1",
+            ids: &cast
+        }
+        .stage(&scene)
+        .is_err()
+    );
+    assert!(
+        Edit {
+            field: Field::Delay,
+            value: "28",
+            ids: &cast
+        }
+        .stage(&scene)
+        .is_err()
+    );
+    let next = Edit {
+        field: Field::Stagger,
+        value: "4",
+        ids: &cast,
+    }
+    .stage(&scene)?;
+    assert_eq!(next.value.casts[1].start, 24);
+    assert_eq!(next.value.casts[0].start, 0);
+    Ok(())
+}
+#[test]
+fn batch_opacity_survives_reimport_and_restore_preserves_other_art() -> super::Result<()> {
+    use super::batch::{Edit, Field};
+    let mut project = painted();
+    let ids = ["image".to_string()].into();
+    let change = |p: &Project, field, value| {
+        Edit {
+            field,
+            value,
+            ids: &ids,
+        }
+        .layers(p, "image")
+    };
+    let draft = change(&project, Field::Opacity, "50")?;
+    assert_eq!(project.recipe.layers["image"].opacity, None);
+    project.recipe = draft.value;
+    let alpha = project.build()?.book.exposures[0].parts[0].opacity;
+    assert!((alpha - 128. / 255.).abs() < 0.0001);
+    project.reimport(&png([8, 6], [0, 0, 0, 255]))?;
+    assert_eq!(project.recipe.layers["image"].opacity, Some(128));
+    project.recipe = change(&project, Field::Pivot, "0.5 1")?.value;
+    assert_eq!(project.recipe.layers["image"].pivot, Some([4., 6.]));
+    project.recipe = change(&project, Field::Restore, "")?.value;
+    let layer = &project.recipe.layers["image"];
+    assert!(
+        layer.opacity.is_none() && layer.skin.is_some() && layer.sockets.contains_key("lantern")
+    );
+    assert_eq!(project.build()?.book.exposures[0].parts[0].opacity, 1.);
+    Ok(())
+}

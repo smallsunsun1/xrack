@@ -70,6 +70,20 @@ fn collision_child_is_delayed_and_inherits_contact_and_custom_data() -> Result<(
     assert_eq!(system.traces()[0].stage, Stage::Impact);
     let children = system.step();
     assert_eq!((children.born, children.rejected), (3, 2));
+    assert_eq!(system.emitter_stats()[1].rejected, 2);
+    assert_eq!(system.emitter_stats()[0].rejected, 0);
+    let counts = system.emitter_stats().to_vec();
+    let snapshot = system.checkpoint()?.encode()?;
+    system.reset();
+    assert!(
+        system
+            .emitter_stats()
+            .iter()
+            .all(|p| *p == Statistics::default())
+    );
+    system.restore(&Snapshot::decode(&compiled, &snapshot)?)?;
+    assert_eq!(system.emitter_stats(), counts);
+
     for p in system.particles().iter().filter(|p| p.alive()) {
         assert_eq!(p.data[EXTRA][0], 7.);
         assert!((p.position()[0] + 0.02).abs() < 0.001);
@@ -118,7 +132,10 @@ fn limits_keep_important_emitters_and_report_overflow() -> Result<(), String> {
         (program.emitters[0].count, program.emitters[1].count),
         (0, 7)
     );
-    let stats = program.instance().step();
+    let mut engine = program.instance();
+    let stats = engine.step();
+    assert_eq!(engine.emitter_stats()[0], Statistics::default());
+    assert_eq!(engine.emitter_stats()[1], stats);
     assert_eq!((stats.rejected, stats.lost_events, stats.born), (13, 5, 7));
     Ok(())
 }
@@ -758,5 +775,44 @@ fn spatial_batches_filter_actual_bounds_and_survive_negative_cells() -> Result<(
     bus.spatial
         .publish("splash", vec![message(-1., Datum::Integer(4))])?;
     assert_eq!(bus.dispatch().delivered, 0);
+    Ok(())
+}
+
+#[test]
+fn wide_group_calls_inline_into_three_operand_instructions() -> Result<(), String> {
+    let mut root = one();
+    let mut group = Graph {
+        arguments: (0..MAX_ARGUMENTS).map(|i| format!("p{i}")).collect(),
+        ..Default::default()
+    };
+    let mut out = group.push(Operation::Pass, [Input::Argument("p0".into())]);
+    for i in 1..MAX_ARGUMENTS {
+        out = group.push(
+            Operation::Add,
+            [Input::Socket(out), Input::Argument(format!("p{i}"))],
+        );
+    }
+    group.result = Some(out);
+    root.subgraphs.insert("sum".into(), group);
+    let stage = &mut root.emitters[0].spawn;
+    let value = stage.push(
+        Operation::Call {
+            group: "sum".into(),
+            sockets: MAX_ARGUMENTS as u8,
+        },
+        (0..MAX_ARGUMENTS)
+            .map(|i| Input::scalar(i as f32 / 256.))
+            .collect::<Vec<_>>(),
+    );
+    stage.push(Operation::Store(Attribute::Color), [Input::Socket(value)]);
+    let mut sim = root.compile(Limits::desktop())?.instance();
+    sim.step();
+    assert_eq!(sim.particles()[0].color(), [120. / 256.; 4]);
+    root.subgraphs
+        .get_mut("sum")
+        .unwrap()
+        .arguments
+        .push("overflow".into());
+    assert!(root.validate().is_err());
     Ok(())
 }

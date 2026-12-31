@@ -21,6 +21,7 @@ mod tests;
 mod tile_art;
 mod tiles;
 mod wet;
+mod workshop;
 
 use atelier_ui::{AtelierDesk, FormValue, FxCard, FxPort, Metric, PanelItem, StrokeDot};
 use clap::{Args, ValueEnum};
@@ -87,13 +88,13 @@ pub struct Options {
     #[arg(long)]
     pub source: Option<PathBuf>,
     /// Apply an inspector edit such as layer/rate=40. Use --save-as to persist edits.
-    /// During stage replay, select the context, item or inspection filter only.
+    /// Use work=monitor, work=motion or work=space for read-only inspection.
     #[arg(long = "set", value_name = "PROPERTY=VALUE", conflicts_with = "sheet")]
     pub edits: Vec<String>,
     /// Initial display language. Leave empty to follow the system.
     #[arg(long)]
     pub locale: Option<String>,
-    /// Root for map references and the stages using a shared skill.
+    /// Root for project indexing, map references and shared skill owners.
     #[arg(long)]
     pub root: Option<PathBuf>,
     #[arg(long, value_enum, default_value = "aurora")]
@@ -147,13 +148,57 @@ pub struct Options {
     pub edit: bool,
 }
 
-pub(super) fn stage_selection(command: &str) -> bool {
-    matches!(
-        command.split_once('=').map(|v| v.0),
-        Some("stage-context" | "stage-filter" | "stage-item")
-    )
+/// Studio must not save a document merely because a tool was opened.
+pub(super) fn inspection(command: &str) -> bool {
+    let Some((k, v)) = command.split_once('=') else {
+        return false;
+    };
+    match k {
+        "stage-context" | "stage-filter" | "stage-item" | "work" | "work-report" | "work-query"
+        | "work-pick" | "work-mark" | "work-value" | "work-extra" | "work-seek" | "work-field"
+        | "work-copy" | "work-list" => true,
+        "work-do" => matches!(
+            v,
+            "all"
+                | "none"
+                | "capture"
+                | "mode"
+                | "facet"
+                | "drill"
+                | "up"
+                | "peak"
+                | "issue"
+                | "solo"
+                | "show-all"
+                | "pin"
+                | "at-pin"
+                | "previous-stop"
+                | "next-stop"
+                | "step-back"
+                | "step-next"
+                | "locate"
+                | "preview"
+                | "original"
+                | "proposed"
+                | "discard"
+                | "invert"
+                | "impact"
+                | "dependencies"
+                | "refresh"
+                | "rescan"
+                | "owner"
+                | "center"
+                | "sample"
+                | "tree"
+                | "enter"
+                | "back"
+                | "prev"
+                | "next"
+                | "close"
+        ),
+        _ => false,
+    }
 }
-
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }

@@ -22,6 +22,7 @@ component StageKey inherits Rectangle {
         }
     }
 }
+export struct WorkRow {id:int,title:string,detail:string,amount:string,tone:color,active:bool,marked:bool,fraction:float}
 export struct PanelItem { id:int, title:string, detail:string, active:bool, tone:color, topic:string, sockets:int }
 export struct FormValue { key:string, title:string, content:string, editable:bool, topic:string, ordinal:int }
 export struct FxCard {
@@ -87,6 +88,62 @@ component StackRow inherits Rectangle {
     tap := TouchArea {width:100%;height:100%;accessible-name <- root.caption;cursor-shape:pointer;clicked=>{root.pick.emit();}}
 }
 
+component ProductionRow inherits Rectangle {
+    in property <WorkRow> entry;
+    in property <bool> multi;
+    signal pick(); signal mark();
+    width:724px; height:46px; border-radius:6px;
+    background <- root.entry.active ? #1d393e : row-hit.has-hover ? #202c3a : #161e2b;
+    Rectangle {x:0px;y:10px;width:3px;height:26px;border-radius:1px;background <- root.entry.tone;}
+    if root.multi: DeskButton {x:13px;y:10px;width:26px;height:26px; selected <- root.entry.marked;
+        label <- root.entry.marked ? "✓" : "+"; go=>{root.mark.emit();}}
+    Text {x <- root.multi ? 54px:16px;y:4px;width:466px;height:19px;
+        text <- root.entry.title;font-size:13px;font-weight:600;color <- root.entry.active ? #a5f6df : #edf4ff;
+        vertical-alignment:center;max-lines:1;overflow <- elide;}
+    Text {x <- root.multi ? 54px:16px;y:25px;width:476px;height:16px;color:#9bacc5;font-size:11px;
+        text <- root.entry.detail;max-lines:1;overflow <- elide;}
+    Text {x:528px;y:5px;width:180px;height:26px;font-size:12px;font-weight:600;color <- root.entry.tone;
+        text <- root.entry.amount;horizontal-alignment:right;vertical-alignment:center;max-lines:1;overflow <- elide;}
+    if root.entry.fraction>0: Rectangle {x:608px;y:33px;width:100px;height:3px;background:#314052;border-radius:2px;
+        Rectangle {width <- root.entry.fraction*100px;height:3px;background <- root.entry.tone;border-radius:2px;}}
+    row-hit := TouchArea {x <- root.multi ? 44px:4px;width <- root.multi ? 680px:720px;height:46px;cursor-shape:pointer;
+        accessible-name <- root.entry.title;clicked=>{root.pick.emit();}}
+}
+component DependencyCard inherits Rectangle {
+    in property <FxCard> data;
+    signal follow();
+    x <- root.data.x*1px;y <- root.data.y*1px;height <- root.data.height*1px;width <- root.data.active?148px:136px;
+    background <- root.data.active ? #1d413e : link.has-hover ? #28405a : #192639;
+    border-radius:7px;border-color <- root.data.tone;border-width:1px;
+    Text {x:7px;width <- root.data.active?134px:122px;height:100%;text <- root.data.title;color <- root.data.tone;
+        font-size:12px;font-weight:600;vertical-alignment:center;horizontal-alignment:center;max-lines:1;overflow <- elide;}
+    link := TouchArea {width:100%;height:100%;visible <- root.data.id>=0;cursor-shape:pointer;
+        accessible-name <- root.data.title;clicked=>{root.follow.emit();}}
+}
+component ProductionDetail inherits Rectangle {
+    in property <PanelItem> info;
+    signal follow();
+    width:512px;height:30px;background <- tap.has-hover ? #213246 : #141c29;border-radius:3px;
+    Text {x:9px;y:3px;width:145px;height:24px;font-size:11px;font-weight:600;color:#96abc9;vertical-alignment:center;
+        text <- @tr("work-reading",code:root.info.topic);max-lines:1;overflow <- elide;}
+    Text {x <- root.info.topic==""?8px:159px;y:3px;width <- root.info.topic==""?494px:root.info.active?322px:344px;height:24px;
+        font-size:12px;text <- root.info.detail;color <- root.info.tone;vertical-alignment:center;max-lines:1;overflow <- elide;}
+    Text {x:488px;y:3px;width:16px;height:24px;visible <- root.info.active;text:"↗";color:#80dbc5;font-size:13px;vertical-alignment:center;}
+    tap := TouchArea {width:100%;height:100%;visible <- root.info.active;cursor-shape:pointer;accessible-name <- root.info.detail;
+        clicked=>{root.follow.emit();}}
+}
+component ProductionInput inherits Rectangle {
+    in property <string> caption;
+    in-out property <string> value;
+    in property <string> hint;
+    signal edit(value:string);
+    height:57px;background:#00000000;
+    Text {height:19px;width:100%;font-size:11px;color:#a4b5cd;text <- root.caption;max-lines:1;overflow <- elide;}
+    box := LineEdit {y:22px;width:100%;height:32px;font-size:13px;
+        background:#0d1420;color:#e7f1ff;border-color:#334157;border-width:1px;border-radius:5px;
+        text <-> root.value;accessible-name <- root.caption;placeholder-text <- root.hint;
+        edited=>{root.edit.emit(root.value);}}
+}
 component RecordLine inherits Rectangle {
     in property <FormValue> field;
     private property <string> caption <- root.field.topic=="" ? root.field.title :
@@ -171,6 +228,42 @@ export component AtelierDesk inherits Window {
     title <- @tr("fx-title");
     width: 1360px; height: 854px; background:#0e131c;
     in property <int> mode;
+    in property <bool> work-opened;
+    in property <bool> work-busy;
+    in property <bool> work-copying;
+    in property <int> work-copied;
+    in property <int> work-pending;
+    in property <bool> work-running;
+    in property <int> work-tab;
+    in property <string> work-title;
+    in property <string> work-subtitle;
+    in property <string> work-facet;
+    in property <string> work-option;
+    in property <int> work-option-id;
+    in-out property <string> work-query;
+    in-out property <string> work-value;
+    in-out property <string> work-extra;
+    in property <string> work-input;
+    in property <string> work-aux;
+    in property <string> work-status;
+    in property <int> work-count;
+    in property <int> work-total;
+    in property <int> work-marked;
+    in property <int> work-page;
+    in property <int> work-pages;
+    in property <bool> work-preview;
+    in property <string> work-source;
+    in property <string> work-path;
+    in property <[StrokeDot]> work-dots;
+    in property <string> work-plot;
+    in property <[StrokeDot]> work-flags;
+    in property <int> work-from;
+    in property <int> work-to;
+    in property <[PanelItem]> work-lines;
+    in property <[PanelItem]> work-actions;
+    in property <[WorkRow]> work-rows;
+    in property <[FxCard]> work-cards;
+    private property <bool> work-multi <- root.work-tab==0 || root.work-tab==1 || root.work-tab==3;
     in property <float> stage-width:800;
     in property <float> stage-height:308;
     in property <bool> stage-take;
@@ -329,15 +422,37 @@ export component AtelierDesk inherits Window {
     public function scrub-to(tick:int){
         root.playing=false;root.command.emit("seek",Math.clamp(tick,0,root.duration));
     }
-    Shortcut {sequence:"Primary+Z";activated=>{root.command.emit("undo",0);}}
-    Shortcut {sequence:"Primary+Shift+Z";activated=>{root.command.emit("redo",0);}}
-    Shortcut {sequence:"Primary+S";activated=>{save-file.open();}}
-    Shortcut {sequence:"Primary+O";activated=>{open-file.open();}}
+    private property <bool> work-edits <- root.work-tab==0 || root.work-tab==3 || root.work-tab==4;
+    private property <bool> work-span <- root.work-to>root.work-from;
+    private property <length> work-top <- root.work-preview ? 263px : 55px;
+    private property <length> work-list-top <- root.work-top + (root.work-span?63px:0px);
+    work-list := FileDialog {mode:open-file;title <- @tr("work-list");
+        accepted(paths)=>{root.io.emit("work-list",self.selected-file);}}
+    work-copy := FileDialog {mode:select-folder;title <- @tr("work-destination");
+        accepted(paths)=>{root.io.emit("work-copy",self.selected-file);}}
+    work-folder := FileDialog {mode:select-folder; title <- @tr("work-folder");
+        accepted(paths)=>{root.io.emit("work-folder",self.selected-file);}}
+    work-report := FileDialog {mode:save-file;title <- @tr("work-export");file-name:"atelier-report.json";
+        accepted(paths)=>{root.io.emit("work-report",self.selected-file);}}
+    Shortcut {sequence:"Primary+Shift+P";activated=>{
+        root.playing=false;
+        if root.work-opened {root.command.emit("work-close",0);} else {root.command.emit("work-open",0);}
+    }}
+    Shortcut {sequence:"Escape";activated=>{if root.work-opened {root.command.emit("work-close",0);}}}
+    Shortcut {sequence:"Primary+Z";activated=>{
+        if !root.work-opened{root.command.emit("undo",0);}else if root.work-edits{root.command.emit("work-undo",0);}
+    }}
+    Shortcut {sequence:"Primary+Shift+Z";activated=>{
+        if !root.work-opened{root.command.emit("redo",0);}else if root.work-edits{root.command.emit("work-redo",0);}
+    }}
+    Shortcut {sequence:"Primary+S";activated=>{if !root.work-opened {save-file.open();}}}
+    Shortcut {sequence:"Primary+O";activated=>{if !root.work-opened {open-file.open();}}}
     frame := FrameAnimation {
-        running <- (root.playing || root.probe-pending || root.mode==4) && !root.scrubbing;
+        running <- (root.work-opened ? (root.work-busy || root.work-running || root.work-copying) : root.playing || root.probe-pending || root.mode==4) && !root.scrubbing;
         triggered(delta,elapsed,tick)=>{root.pulse.emit(delta);}
     }
     page := ScrollView {
+        visible <- !root.work-opened;
         width:100%;height:100%;content-width:1360px;content-height:854px;
         Rectangle {width:1360px;height:854px;background:#0e131c;}
         Rectangle {x:0px;y:0px;width:1360px;height:60px;background:#171d28;}
@@ -692,9 +807,163 @@ export component AtelierDesk inherits Window {
                 }
             }
         }
-        Text {x:20px;y:822px;width:1260px;height:29px;font-size:12px;vertical-alignment:center;
+        work-open := DeskButton {x:1094px;y:821px;width:165px;height:28px;selected:true;
+            label <- @tr("work-open");go=>{root.playing=false;root.command.emit("work-open",0);}}
+        Text {x:20px;y:822px;width:1057px;height:29px;font-size:12px;vertical-alignment:center;
             text <- root.failure!="" ? root.failure : root.status.kind!="" ? root.metric(root.status) : root.mode==4&&root.stage-take?@tr("stage-take-hint"):root.mode==4?@tr("stage-help"):root.posing ? @tr("fx-motion-prep") : root.mode==2 && root.copying ? @tr("fx-stamp-guide") : root.mode==2 && root.lamp-mode ? @tr("fx-place-note") : root.hint;color <- root.failure==""?#98a8bf:#ffac98;max-lines:1;overflow <- elide;}
         Text {x:1270px;y:822px;width:68px;height:29px;font-size:11px;vertical-alignment:center;horizontal-alignment:right;
             text <- ""+root.frequency+" Hz";color:#8d9fb6;}
+    }
+    if root.work-opened: ScrollView {
+        width:100%;height:100%;content-width:1360px;content-height:854px;
+        Rectangle {width:1360px;height:854px;background:#0d131d;}
+        Rectangle {width:1360px;height:65px;background:#171f2c;}
+        Path {x:20px;y:21px;width:22px;height:22px;viewbox-width:22;viewbox-height:22;fill:#84ecd2;
+            commands:"M11 1 L13.3 8.7 L21 11 L13.3 13.3 L11 21 L8.7 13.3 L1 11 L8.7 8.7 Z";}
+        Text {x:55px;y:14px;width:142px;height:36px;text <- @tr("work-title");font-size:16px;font-weight:700;color:#f0f6ff;vertical-alignment:center;}
+        work-batch := DeskButton {x:194px;y:15px;width:132px;height:35px;quiet:true;
+            label <- @tr("work-batch");selected <- root.work-tab==0;available <- root.mode==0||root.mode==1||root.mode==4;
+            go=>{root.command.emit("work-tab",0);}}
+        work-assets := DeskButton {x:333px;y:15px;width:132px;height:35px;quiet:true;
+            label <- @tr("work-assets");selected <- root.work-tab==1;available <- true;
+            go=>{root.command.emit("work-tab",1);}}
+        work-motion := DeskButton {x:472px;y:15px;width:132px;height:35px;quiet:true;
+            label <- @tr("work-motion");selected <- root.work-tab==2;available <- root.mode==1||root.mode==4;
+            go=>{root.command.emit("work-tab",2);}}
+        work-groups := DeskButton {x:611px;y:15px;width:132px;height:35px;quiet:true;
+            label <- @tr("work-groups");selected <- root.work-tab==3;available <- root.mode==0;
+            go=>{root.command.emit("work-tab",3);}}
+        work-space := DeskButton {x:750px;y:15px;width:132px;height:35px;quiet:true;
+            label <- @tr("work-space");selected <- root.work-tab==4;available <- root.mode==4;
+            go=>{root.command.emit("work-tab",4);}}
+        work-monitor := DeskButton {x:889px;y:15px;width:132px;height:35px;quiet:true;
+            label <- @tr("work-monitor");selected <- root.work-tab==5;available <- root.mode==4||root.mode==0;
+            go=>{root.command.emit("work-tab",5);}}
+        DeskButton {x:1045px;y:17px;width:70px;quiet:true;label <- @tr("fx-other-language");go=>{root.command.emit("language",0);}}
+        work-export := DeskButton {x:1122px;y:17px;width:111px;available <- !root.work-busy;label <- @tr("work-export");go=>{work-report.open();}}
+        work-close := DeskButton {x:1243px;y:17px;width:99px;selected:true;label <- @tr("work-close");go=>{root.command.emit("work-close",0);}}
+        Text {x:24px;y:74px;width:433px;height:37px;text <- root.document;font-size:17px;font-weight:700;
+            color:#e4ebf6;vertical-alignment:center;max-lines:1;overflow <- elide;}
+        Text {x:468px;y:74px;width:862px;height:37px;font-size:13px;color:#a7b9d3;
+            text <- @tr("work-help",tab:root.work-tab);max-lines:2;vertical-alignment:center;horizontal-alignment:right;}
+        Rectangle {x:16px;y:121px;width:758px;height:681px;border-radius:10px;background:#161e2b;
+            work-search := LineEdit {x:17px;y:17px;width <- root.work-multi ? (root.work-facet==""?499px:293px):515px;height:33px;font-size:13px;
+                background:#0c1320;color:#e5eeff;border-color:#334157;border-width:1px;border-radius:6px;
+                placeholder-text <- @tr("work-search");accessible-name <- @tr("work-search");text <-> root.work-query;
+                edited=>{root.edited.emit("work-query",root.work-query);}}
+            work-category := DeskButton {x <- root.work-multi?319px:542px;y:17px;width:199px;height:33px;
+                visible <- root.work-facet!="";selected:true;
+                label <- @tr("work-label",code:root.work-facet,index:root.work-option-id);
+                go=>{root.command.emit("work-facet",0);}}
+            work-all := DeskButton {x:526px;y:17px;width:136px;height:33px;visible <- root.work-multi;
+                label <- root.work-tab==3 ? @tr("work-tree") : @tr("work-all");
+                go=>{root.command.emit(root.work-tab==3?"work-tree":"work-all",0);}}
+            work-none := DeskButton {x:670px;y:17px;width:71px;height:33px;visible <- root.work-multi;
+                label <- @tr("work-none");go=>{root.command.emit("work-none",0);}}
+            Text {x:19px;y:64px;width:480px;height:21px;font-size:12px;font-weight:600;color:#95a9c6;
+                text <- @tr("work-count",shown:root.work-count,total:root.work-total);vertical-alignment:center;}
+            Text {x:426px;y:64px;width:310px;height:21px;font-size:12px;color:#92ead6;horizontal-alignment:right;
+                vertical-alignment:center;text <- root.work-multi ? @tr("work-marked",count:root.work-marked) : @tr("work-column",tab:root.work-tab);}
+            Rectangle {x:17px;y:92px;width:724px;height:1px;background:#314055;}
+            for row[i] in root.work-rows: ProductionRow {x:17px;y <- 100px + i*50px;
+                entry <- row;multi <- root.work-multi;pick=>{root.command.emit("work-pick",row.id);}mark=>{root.command.emit("work-mark",row.id);}}
+            if root.work-count==0: Text {x:65px;y:237px;width:628px;height:136px;font-size:14px;color:#a8bed9;
+                vertical-alignment:center;horizontal-alignment:center;max-lines:4;
+                text <- root.work-busy ? @tr("work-loading") : root.work-query!="" ? @tr("work-no-match") : @tr("work-empty",tab:root.work-tab);}
+            Rectangle {x:17px;y:610px;width:724px;height:1px;background:#2c394b;}
+            work-prev := DeskButton {x:17px;y:629px;width:107px;available <- root.work-page>1;label <- @tr("work-prev");
+                go=>{root.command.emit("work-prev",0);}}
+            Text {x:129px;y:629px;width:126px;height:31px;text <- @tr("work-pages",page:root.work-page,pages:root.work-pages);
+                color:#c9d9eb;font-size:12px;vertical-alignment:center;horizontal-alignment:center;}
+            work-next := DeskButton {x:259px;y:629px;width:107px;available <- root.work-page<root.work-pages;label <- @tr("work-next");
+                go=>{root.command.emit("work-next",0);}}
+            work-restore := DeskButton {x:383px;y:629px;width:159px;visible <- root.work-tab==1;
+                label <- @tr("work-list");available <- !root.work-busy && !root.work-copying;
+                go=>{work-list.open();}}
+            work-collect := DeskButton {x:551px;y:629px;width:190px;visible <- root.work-tab==1;
+                label <- root.work-copying ? @tr("work-cancel") : @tr("work-copy");
+                selected:true;available <- !root.work-busy && (root.work-marked>0 || root.work-copying);
+                go=>{if root.work-copying{root.command.emit("work-cancel",0);}else{work-copy.open();}}}
+            work-step-back := DeskButton {x:383px;y:629px;width:48px;visible <- root.work-span;
+                label:"−1";go=>{root.command.emit("work-step-back",0);}}
+            work-step-next := DeskButton {x:437px;y:629px;width:48px;visible <- root.work-span;
+                label:"+1";go=>{root.command.emit("work-step-next",0);}}
+            work-run := DeskButton {x:494px;y:629px;width:149px;selected:true;visible <- root.work-span;
+                label <- root.work-running ? @tr("pause") : @tr("work-run");go=>{root.command.emit("work-run",0);}}
+            work-history-back := DeskButton {x:652px;y:629px;width:40px;quiet:true;visible <- root.work-edits;label <- @tr("undo");go=>{root.command.emit("work-undo",0);}}
+            work-history-forward := DeskButton {x:698px;y:629px;width:42px;quiet:true;visible <- root.work-edits;label <- @tr("redo");go=>{root.command.emit("work-redo",0);}}
+        }
+        Rectangle {x:788px;y:121px;width:556px;height:681px;border-radius:10px;background:#171f2d;
+            Text {x:22px;y:9px;width:500px;height:25px;font-size:15px;font-weight:700;color:#ebf5ff;
+                text <- root.work-title=="" ? @tr("work-title") : root.work-title;vertical-alignment:center;max-lines:1;overflow <- elide;}
+            Text {x:22px;y:34px;width:512px;height:18px;font-size:11px;color:#95a7c3;text <- root.work-subtitle;max-lines:1;overflow <- elide;}
+            if root.work-preview: Rectangle {x:22px;y:59px;width:512px;height:197px;background:#0b111b;border-radius:5px;clip:true;
+                if root.mode==0 && Model.count(root.work-cards)==0: EffectLayer2D {width:512px;height:197px;source <- root.work-source;frame <- root.update-id;}
+                if root.mode!=0 && Model.count(root.work-cards)==0: ArtLayer2D {
+                    x <- root.mode==4 ? (800 - root.stage-width)*0.32px:0px;
+                    y <- root.mode==4 ? (308 - root.stage-height)*0.32px:0px;
+                    source <- root.work-source;frame <- root.update-id;
+                    view-width <- root.mode==4 ? root.stage-width*0.64px:512px;
+                    view-height <- root.mode==4 ? root.stage-height*0.64px:197px;
+                }
+                Path {width:512px;height:197px;viewbox-width:512;viewbox-height:197;
+                    commands <- root.work-path;stroke:#8ef8dd;stroke-width:1.6px;fill:#00000000;}
+
+                for card in root.work-cards: DependencyCard {data <- card;
+                    follow=>{root.command.emit("work-link",card.id);}}
+                for dot in root.work-dots: Rectangle {x <- (dot.x - dot.radius)*1px;y <- (dot.y - dot.radius)*1px;
+                    width <- dot.radius*2px;height <- dot.radius*2px;border-radius <- dot.radius*1px;
+                    border-width:1px;border-color:#10202a;background <- dot.tone;}
+            }
+            if root.work-span: Rectangle {x:22px;y <- root.work-top + 2px;width:512px;height:54px;clip:true;
+                background:#0d1420;border-radius:5px;
+                Rectangle {x:0px;y:43px;width:512px;height:1px;background:#384257;}
+                Path {width:512px;height:52px;viewbox-width:512;viewbox-height:52;commands <- root.work-plot;
+                    stroke:#62cfb8;stroke-width:1.3px;fill:#00000000;}
+                for flag in root.work-flags: Rectangle {x <- (flag.x - flag.radius)*1px;y:3px;width:4px;height:7px;border-radius:1px;background <- flag.tone;}
+                Rectangle {x <- 509px*Math.clamp((root.ticks - root.work-from)*1.0/Math.max(1,root.work-to - root.work-from),0,1);
+                    width:2px;height:54px;background:#eef3ff;}
+                Text {x:8px;y:18px;width:200px;height:20px;vertical-alignment:center;font-size:11px;color:#dde9fe;
+                    text <- @tr("work-time",tick:root.ticks,start:root.work-from,end:root.work-to);}
+                track-hit := TouchArea {width:512px;height:54px;cursor-shape:pointer;accessible-name <- @tr("scrub");
+                    pointer-event(e)=>{if e.kind==PointerEventKind.up {
+                        root.command.emit("work-seek",root.work-from + Math.round(Math.clamp(e.x/512px,0,1)*(root.work-to - root.work-from)));
+                    }}}
+            }
+            ScrollView {x:22px;y <- root.work-list-top + 4px;width:518px;height <- 493px - root.work-list-top;
+                content-width:512px;content-height <- Math.max(493px - root.work-list-top, Model.count(root.work-lines)*31px);
+                for reading[i] in root.work-lines: ProductionDetail {y <- i*31px;info <- reading;
+                    follow=>{root.command.emit("work-link",reading.id);}}
+            }
+            Rectangle {x:22px;y:508px;width:512px;height:1px;background:#2d394b;}
+            work-choice := DeskButton {x:22px;y:541px;width:158px;height:32px;visible <- root.work-option!="";
+                label <- @tr("work-label",code:root.work-option,index:root.work-option-id);
+                selected:true; go=>{root.command.emit("work-mode",0);}}
+            work-primary := ProductionInput {
+                x <- root.work-option!=""?190px:22px;y:519px;
+                width <- root.work-option!=""?(root.work-aux!=""?170px:344px):(root.work-aux!=""?248px:512px);
+                visible <- root.work-input!="";value <-> root.work-value;
+                caption <- @tr("work-field",code:root.work-input);
+                edit(value)=>{root.edited.emit("work-value",value);}}
+            work-secondary := ProductionInput {x:370px;y:519px;width:164px;visible <- root.work-aux!="";
+                value <-> root.work-extra;caption <- @tr("work-field",code:root.work-aux);
+                hint <- root.work-aux=="plane-mask"?"*":"";
+                edit(value)=>{root.edited.emit("work-extra",value);}}
+            if root.work-tab==1: Text {x:24px;y:519px;width:502px;height:54px;
+                text <- root.work-copying ? @tr("work-progress",done:root.work-copied,count:root.work-pending) : @tr("work-disk");color:#a6bad4;vertical-alignment:center;font-size:12px;max-lines:2;}
+            for action[i] in root.work-actions: DeskButton {
+                x <- 22px + (i>=3?i - 3:i)*174px;y <- i>=3?632px:590px;
+                width:164px;height:34px;available <- action.active;
+                solid-accent <- action.active && (action.topic=="apply" || action.topic=="bind" || action.topic=="capture" || action.topic=="extract" || action.topic=="open-asset");
+                label <- @tr("work-action",code:action.topic);
+                go=>{if !root.work-copying{if action.topic=="folder"{work-folder.open();}else{root.command.emit("work-" + action.topic,action.id);}}}
+            }
+        }
+        Text {x:23px;y:812px;width:1140px;height:30px;vertical-alignment:center;max-lines:1;overflow <- elide;
+            font-size:12px;color <- root.failure!=""?#fda890:root.work-status!=""?#83e7ca:#a0b0c8;
+            text <- root.failure!="" ? root.failure : (root.work-busy && root.work-tab==1 ? @tr("work-loading") :
+                root.work-status!="" ? @tr("work-message",code:root.work-status) : @tr("work-foot",tab:root.work-tab));}
+        Text {x:1152px;y:812px;width:180px;height:30px;font-size:12px;color:#91a5c1;
+            text <- "" + root.ticks + "   /   " + root.frequency + " Hz";horizontal-alignment:right;vertical-alignment:center;}
     }
 }

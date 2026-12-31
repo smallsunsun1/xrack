@@ -7,6 +7,8 @@ use fx::DeviceTier;
 use std::sync::Arc;
 use xrack::game::stage2d as seq;
 mod bindings;
+mod spatial;
+pub(super) use spatial::SpatialPort;
 mod editing;
 mod owners;
 mod panel;
@@ -352,5 +354,43 @@ impl Desk {
             ui.invoke_play_cue(source.to_string_lossy().replace('\\', "/"));
         }
         Ok(())
+    }
+}
+
+impl Desk {
+    pub(super) fn revision(&self) -> u64 {
+        self.doc.revision()
+    }
+    pub(super) fn selected_id(&self) -> Option<String> {
+        self.actor()
+            .map(|i| self.scene().actors[i].id.clone())
+            .or_else(|| self.cast().map(|i| self.scene().casts[i].id.clone()))
+    }
+    pub(super) fn locate(&mut self, name: &str) -> Result<()> {
+        let s = self.scene();
+        let n = s
+            .actors
+            .iter()
+            .map(|v| &v.id)
+            .chain(s.casts.iter().map(|v| &v.id))
+            .position(|k| k == name)
+            .ok_or("Unknown actor or cast")?;
+        self.select(n + 1)
+    }
+
+    pub(super) fn preview(&self, scene: seq::Scene) -> Result<(String, effects::Binding)> {
+        self.require_owner()?;
+        let mut doc = self.doc.get().clone();
+        doc.scene = scene;
+        let candidate = doc.launch(&self.root, self.player.quality, self.player.frame.tick)?;
+        let key = registration("review");
+        let binding = candidate.bind(&key)?;
+        Ok((key, binding))
+    }
+    pub(super) fn apply_scene(&mut self, scene: seq::Scene) -> Result<()> {
+        self.change(|d| {
+            d.scene = scene;
+            Ok(())
+        })
     }
 }

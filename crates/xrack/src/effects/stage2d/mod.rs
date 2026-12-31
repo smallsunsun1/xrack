@@ -11,6 +11,18 @@ use std::{
 };
 mod paint;
 
+/// A read-only listener sees every effect substep, even when an effect
+/// runs faster than the 60 Hz stage. The initial sample is a baseline.
+pub trait Observer {
+    fn effect(&mut self, _tick: u32, _cast: usize, _clock: &vfx::Instance) {}
+    fn sample(
+        &mut self,
+        plan: &data::Plan<'_>,
+        frame: &data::Sample,
+        clocks: &[vfx::Instance],
+    ) -> Result<()>;
+}
+
 pub struct Production<'a> {
     pub plan: data::Plan<'a>,
     pub stage: Rc<RefCell<view::Stage>>,
@@ -366,6 +378,9 @@ impl<'a> Production<'a> {
         self.draw()
     }
     fn step(&mut self) -> Result<()> {
+        self.step_observed(|_, _| {})
+    }
+    fn step_observed(&mut self, mut visit: impl FnMut(usize, &vfx::Instance)) -> Result<()> {
         let at = self.frame.tick;
         let (before, blocked) = (self.frame.camera, self.frame.lighting_damage.len());
         if let Some(take) = &self.recording {
@@ -426,6 +441,7 @@ impl<'a> Production<'a> {
             }
             while engine.tick() < next {
                 engine.step();
+                visit(i, engine);
             }
             history.compact(next);
             if next.saturating_sub(p.simulated()) > 2048 {
@@ -435,6 +451,42 @@ impl<'a> Production<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Replay the exact live or recorded interval through the same terrain,
+    /// parameters and multi-rate effect clocks. No draws or audio per step.
+    /// On return the committed pose is restored even if a visitor fails.
+    pub fn inspect_range(&mut self, from: u32, to: u32, visitor: &mut impl Observer) -> Result<()> {
+        if from > to || to > self.plan.scene.duration {
+            return Err("Invalid stage inspection range".into());
+        }
+        let saved = self.frame.tick;
+        let cues = std::mem::take(&mut self.motion_cues);
+        let events = std::mem::take(&mut self.motion_events);
+        let sounds = std::mem::take(&mut self.sounds);
+        let inspected = (|| {
+            self.seek(from)?;
+            visitor.sample(&self.plan, &self.frame, &self.effect_clocks)?;
+            while self.frame.tick < to {
+                let tick = self.frame.tick + 1;
+                self.step_observed(|i, clock| visitor.effect(tick, i, clock))?;
+                visitor.sample(&self.plan, &self.frame, &self.effect_clocks)?;
+            }
+            Ok(())
+        })();
+        let restored = if inspected.is_err() {
+            self.restart().and_then(|()| self.seek(saved))
+        } else {
+            self.seek(saved)
+        };
+        self.motion_cues = cues;
+        self.motion_events = events;
+        self.sounds = sounds;
+        restored?;
+        inspected
+    }
+    pub fn instances(&self) -> &[vfx::Instance] {
+        &self.effect_clocks
     }
     pub fn particle_count(&self) -> u32 {
         self.effect_clocks.iter().map(|c| c.stats().alive).sum()

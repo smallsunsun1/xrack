@@ -2,7 +2,7 @@ use super::*;
 use xrack_runtime::Value;
 use xrack_testing::{Size, UiDriver};
 
-fn options(sample: Sample) -> Options {
+pub(super) fn options(sample: Sample) -> Options {
     Options {
         profile: None,
         source: None,
@@ -533,7 +533,7 @@ fn changing_accessories_keeps_the_body_and_uses_the_same_animated_socket() -> Re
     Ok(())
 }
 
-fn visible(n: &xrack_runtime::Node, label: &str) -> bool {
+pub(super) fn visible(n: &xrack_runtime::Node, label: &str) -> bool {
     n.text("text").is_some_and(|v| v.contains(label))
         || n.children.iter().any(|child| visible(child, label))
 }
@@ -1064,7 +1064,7 @@ fn selected_groups_templates_and_reference_comparisons_share_one_edit_session() 
     let n = ui.get_tools().len();
     s.property("query", "Multiply")?;
     s.publish(&mut ui, true)?;
-    assert!(ui.get_tools().len() > 0 && ui.get_tools().len() < n);
+    assert!(!ui.get_tools().is_empty() && ui.get_tools().len() < n);
     s.property("annotation", "Trail width")?;
     s.property("node-group", "Style")?;
     s.command("all-nodes", 0)?;

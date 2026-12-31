@@ -61,6 +61,9 @@ pub const MAX_PARTICLES: u32 = 1_048_576;
 pub const MAX_EVENTS: u32 = 65_536;
 pub const MAX_LAYERS: usize = 128;
 pub const MAX_NODES: usize = 128;
+/// Calls are expanded before CPU or GPU execution. Instructions still have
+/// at most three operands regardless of this authoring limit.
+pub const MAX_ARGUMENTS: usize = 16;
 pub const MAX_STEPS_PER_FRAME: u32 = 32;
 pub const MAX_TRAIL: usize = 64;
 pub const MAX_TRAIL_POINTS: usize = 2_097_152;

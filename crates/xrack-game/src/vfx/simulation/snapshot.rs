@@ -18,6 +18,7 @@ pub struct Snapshot {
     events: Vec<Event>,
     uniforms: Vec<V4>,
     stats: Statistics,
+    by_emitter: Vec<Statistics>,
     scene: Option<Vec<Collider>>,
     fields: Option<Vec<(String, VectorField)>>,
     voxels: Vec<(u32, Voxel)>,
@@ -75,6 +76,7 @@ impl Snapshot {
             + self.events.capacity() * size_of::<Event>()
             + self.uniforms.capacity() * 16
             + self.serials.capacity() * 4
+            + self.by_emitter.capacity() * size_of::<Statistics>()
             + custom
             + shapes
     }
@@ -88,6 +90,8 @@ impl Snapshot {
                 && (0.0..1.).contains(&self.carry)
                 && self.slots <= program.count
                 && self.serials.len() == program.emitters.len()
+                && self.by_emitter.len() == program.emitters.len()
+                && Statistics::together(&self.by_emitter) == self.stats
                 && self.uniforms.len() == program.parameters.len()
                 && self
                     .uniforms
@@ -108,7 +112,7 @@ impl Snapshot {
                     .all(|(_, v)| finite(v.width) && v.position.into_iter().all(finite)),
             "Invalid simulation cache state",
         )?;
-        let mut live = 0;
+        let mut live = vec![0u32; program.emitters.len()];
         for &(id, p) in &self.particles {
             let Some(layer) = program.emitters.get(p.tag[0] as usize) else {
                 return Err("Invalid particle emitter".into());
@@ -123,9 +127,23 @@ impl Snapshot {
                     && p.tag[2] <= MAX_DEPTH,
                 "Invalid cached particle or trail cursor",
             )?;
-            live += u32::from(p.alive());
+            live[p.tag[0] as usize] += u32::from(p.alive());
         }
-        check(live == self.stats.alive, "Live count mismatch")?;
+
+        let mut sent = vec![0u32; program.emitters.len()];
+        for e in &self.events {
+            let count = sent
+                .get_mut(e.particle.tag[0] as usize)
+                .ok_or("Unknown event owner")?;
+            *count += 1;
+        }
+        check(
+            self.by_emitter
+                .iter()
+                .enumerate()
+                .all(|(i, row)| row.alive == live[i] && row.events == sent[i]),
+            "Emitter counts disagree with cached particles or events",
+        )?;
         if let Some(colliders) = &self.scene {
             Scene::new(colliders.clone())?;
         }
@@ -172,6 +190,7 @@ impl Instance {
             events: self.pending.clone(),
             uniforms: self.uniforms.clone(),
             stats: self.stats,
+            by_emitter: self.by_emitter.clone(),
             scene: (self.scene.shapes != self.program.scene.shapes)
                 .then(|| self.scene.shapes.clone()),
             fields: (self.fields != self.program.fields).then(|| self.fields.clone()),
@@ -194,6 +213,7 @@ impl Instance {
         self.uniforms.clone_from(&snapshot.uniforms);
         self.pending.clone_from(&snapshot.events);
         self.stats = snapshot.stats;
+        self.by_emitter.clone_from(&snapshot.by_emitter);
         self.fields
             .clone_from(snapshot.fields.as_ref().unwrap_or(&self.program.fields));
         let scene = snapshot

@@ -56,6 +56,11 @@ fn sea(art: &mut view::Artwork, water: &data::Water, sample: &data::Sample) -> R
 }
 impl Production<'_> {
     pub fn draw(&self) -> Result<()> {
+        self.draw_instances(|_| true)
+    }
+    /// Filter presentation only. Hidden instances keep their simulation clocks,
+    /// input messages and history when an editor isolates a cast.
+    pub fn draw_instances(&self, visible: impl Fn(usize) -> bool) -> Result<()> {
         let mut view = self
             .stage
             .try_borrow_mut()
@@ -151,7 +156,7 @@ impl Production<'_> {
             sea(art, water, s)?;
         }
         for (i, (cast, player)) in scene.casts.iter().zip(&self.players).enumerate() {
-            if s.tick >= cast.start {
+            if s.tick >= cast.start && visible(i) {
                 player.place(self.plan.placement(i, s.anchors[i]))?;
                 art.effects.push(player.clone());
             }

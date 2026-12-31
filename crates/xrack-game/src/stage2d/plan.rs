@@ -448,22 +448,8 @@ impl<'a> Plan<'a> {
                 if let Some(rig) = self.rigs.get(&(actor.atlas.clone(), part.sprite.clone()))
                     && let Some(j) = rig.joints.iter().position(|v| &v.name == socket)
                 {
-                    if let Some(pose) = sample
-                        .poses
-                        .get(&actor.id)
-                        .and_then(|p| p.get(&part.sprite))
-                        && let Some(joint) = pose.get(j)
-                    {
-                        return Ok(joint.then(tr).map(c.offset));
-                    }
-                    let play = actor.motion(rig, &part.sprite, sample)?;
-                    let animation = rig.animate(&play, millis(tick))?;
-                    let mut rest = rig.rest();
-                    for (bone, d) in rest.iter_mut().zip(animation.deltas) {
-                        *bone = d.transform().then(*bone);
-                    }
-                    let pose = rig.pose(&rig.constrained(&rest, &Default::default())?)?;
-                    return Ok(pose.world[j].then(tr).map(c.offset));
+                    let pose = actor.posed(rig, &part.sprite, sample)?;
+                    return Ok(pose[j].then(tr).map(c.offset));
                 }
             }
         }

@@ -6,7 +6,7 @@ pub(super) const MINT: u32 = 0x7ae5c8ff;
 pub(super) const BLUE: u32 = 0x8ab8ffff;
 pub(super) const WARM: u32 = 0xffb572ff;
 pub(super) const PLUM: u32 = 0xbd9ff6ff;
-fn title(op: &Op) -> String {
+pub(super) fn title(op: &Op) -> String {
     match op {
         Op::Kernel { function, .. } => function.clone(),
         Op::Lookup(k) => format!("Read {k}"),
@@ -26,7 +26,7 @@ fn attribute(attr: &Attribute) -> String {
         format!("{attr:?}")
     }
 }
-fn binding(input: &Input) -> String {
+pub(super) fn binding(input: &Input) -> String {
     match input {
         Input::Parameter(k) => format!("$ {k}"),
         Input::Attribute(k) => attribute(k),
@@ -283,7 +283,19 @@ impl Emitter {
                     input: j as i64,
                     x: f64::from(px),
                     y: f64::from(py),
-                    title: binding(input),
+                    title: match &node.kind {
+                        Op::Call { group, .. } => self
+                            .doc
+                            .asset()
+                            .subgraphs
+                            .get(group)
+                            .and_then(|g| g.arguments.get(j))
+                            .map_or_else(
+                                || binding(input),
+                                |name| format!("{name} · {}", binding(input)),
+                            ),
+                        _ => binding(input),
+                    },
                     linked: matches!(input, Input::Socket(_)),
                 });
             }
