@@ -72,6 +72,7 @@ pub struct Instruction {
     pub group: Option<String>,
     pub op: Operation,
     pub input: [Operand; 3],
+    pub kernel_args: Vec<Operand>,
     /// Resolved lane, channel bit, or vector field index.
     pub address: usize,
 }
@@ -104,6 +105,7 @@ pub struct Compiled {
     pub types: BTreeMap<String, FieldType>,
     pub kernels: Vec<Formula>,
     pub tables: Vec<Table>,
+    pub table_names: Vec<String>,
     /// Canonical authoring input for portable simulation recordings.
     pub specification: Arc<[u8]>,
     pub signature: u64,
@@ -175,12 +177,10 @@ impl Compiled {
                     {
                         continue;
                     }
-                    if emitter
-                        .stages
-                        .iter()
-                        .flat_map(|s| &s.operations)
-                        .any(|op| op.input.contains(&Operand::Lane(lane)))
-                    {
+                    if emitter.stages.iter().flat_map(|s| &s.operations).any(|op| {
+                        op.input.contains(&Operand::Lane(lane))
+                            || op.kernel_args.contains(&Operand::Lane(lane))
+                    }) {
                         return false;
                     }
                     visited.insert(i);
@@ -260,12 +260,17 @@ fn resolve(attrs: &[String], field: &Attribute) -> Result<usize, String> {
         }
     })
 }
+struct Exports {
+    primary: usize,
+    ports: BTreeMap<String, usize>,
+}
 struct Lower<'a> {
     iteration: V4,
     graph: &'a EffectGraph,
     plan: Plan,
     stack: Vec<&'a str>,
     arguments: Vec<Operand>,
+    exports: HashMap<usize, BTreeMap<String, usize>>,
     signal_mask: u32,
     groups: usize,
 }
@@ -282,6 +287,7 @@ impl<'a> Lower<'a> {
             iteration: [0., 1., 0., 0.],
             graph,
             plan: Plan::default(),
+            exports: HashMap::new(),
             stack: vec![],
             arguments: vec![Operand::Constant([0.; 4]); src.arguments.len().min(MAX_ARGUMENTS)],
             signal_mask: 0,
@@ -308,8 +314,14 @@ impl<'a> Lower<'a> {
         }
         Ok(l.plan)
     }
-    fn graph(&mut self, g: &'a Graph) -> Result<Option<usize>, String> {
+    fn graph(&mut self, g: &'a Graph) -> Result<Option<Exports>, String> {
         symbols(g.arguments.iter(), MAX_ARGUMENTS, "subgraph argument")?;
+        symbols(g.outputs.keys(), MAX_OUTPUTS - 1, "subgraph output")?;
+        check(
+            g.outputs.is_empty() || g.result.is_some(),
+            "Named ports require a primary result",
+        )?;
+
         if g.result.is_some() {
             check(
                 g.nodes.iter().all(|n| !n.kind.writes()),
@@ -338,12 +350,24 @@ impl<'a> Lower<'a> {
             self.lower(g, i, &nodes, &mut state)
                 .map_err(|e| format!("Node {}: {e}", g.nodes[i].id))?;
         }
-        g.result
-            .map(|k| {
-                let index = *nodes.get(&k).ok_or("Missing subgraph result node")?;
-                state[index].ok_or_else(|| "Subgraph has no value".to_owned())
-            })
-            .transpose()
+
+        let Some(primary) = g.result else {
+            return Ok(None);
+        };
+        let position = |k: &u32| -> Result<usize, String> {
+            let idx = *nodes
+                .get(k)
+                .ok_or_else(|| format!("Missing subgraph result node {k}"))?;
+            state[idx].ok_or("Subgraph has no value".into())
+        };
+        let mut ports = BTreeMap::new();
+        for (label, id) in &g.outputs {
+            ports.insert(label.clone(), position(id)?);
+        }
+        Ok(Some(Exports {
+            primary: position(&primary)?,
+            ports,
+        }))
     }
     // Follow resolved operands across nested calls, including identities
     // inserted for group results. Grouping cannot bypass a kernel signature.
@@ -399,14 +423,15 @@ impl<'a> Lower<'a> {
         state[i] = Some(usize::MAX);
         let n = &g.nodes[i];
         let call = matches!(n.kind, Operation::Call { .. });
-        let limit = if call { MAX_ARGUMENTS } else { 3 };
+        let kernel = matches!(n.kind, Operation::Kernel { .. });
+        let limit = if call || kernel { MAX_ARGUMENTS } else { 3 };
         check(
             n.kind.arity() == n.inputs.len() && n.inputs.len() <= limit,
             "Wrong effect socket count",
         )?;
         let mut args = [Operand::Constant([0.; 4]); 3];
         let mut pins = Vec::new();
-        let slots = if call {
+        let slots = if call || kernel {
             pins.resize(n.inputs.len(), Operand::Constant([0.; 4]));
             pins.as_mut_slice()
         } else {
@@ -440,6 +465,23 @@ impl<'a> Lower<'a> {
                         .position(|s| s == k)
                         .ok_or_else(|| format!("Unknown parameter '{k}'"))?,
                 ),
+
+                Input::Output { call, port } => {
+                    let j = *index
+                        .get(call)
+                        .ok_or_else(|| format!("Missing call {call}"))?;
+                    check(
+                        matches!(g.nodes[j].kind, Operation::Call { .. }),
+                        "Named outputs require a group call",
+                    )?;
+                    let p = self.lower(g, j, index, state)?;
+                    let slot = self
+                        .exports
+                        .get(&p)
+                        .and_then(|ports| ports.get(port))
+                        .ok_or_else(|| format!("Call {call} has no output '{port}'"))?;
+                    Operand::Temp(*slot)
+                }
                 Input::Socket(id) => {
                     let j = *index
                         .get(id)
@@ -470,7 +512,7 @@ impl<'a> Lower<'a> {
                     n.inputs.len() == kernel.inputs.len(),
                     "Extension signature changed",
                 )?;
-                for (&kind, operand) in kernel.inputs.iter().zip(args) {
+                for (&kind, &operand) in kernel.inputs.iter().zip(&pins) {
                     self.check_type(operand, kind)?;
                 }
                 graph
@@ -494,11 +536,16 @@ impl<'a> Lower<'a> {
                     "Subgraph interface mismatch",
                 )?;
                 self.stack.push(label.as_str());
-                let saved = std::mem::replace(&mut self.arguments, pins);
+                let saved = std::mem::replace(&mut self.arguments, std::mem::take(&mut pins));
                 let output = self.graph(child)?;
                 self.arguments = saved;
                 self.stack.pop();
-                if let Some(pos) = output {
+                if let Some(result) = output {
+                    if !result.ports.is_empty() {
+                        self.exports
+                            .insert(self.plan.operations.len(), result.ports);
+                    }
+                    let pos = result.primary;
                     op = Operation::Pass;
                     args = [
                         Operand::Temp(pos),
@@ -564,6 +611,7 @@ impl<'a> Lower<'a> {
             group: self.stack.last().map(|v| (*v).to_owned()),
             op,
             input: args,
+            kernel_args: pins,
             address: addr,
         });
         state[i] = Some(pos);
@@ -783,6 +831,7 @@ impl EffectGraph {
             kernels,
             types: self.types.clone(),
             tables: self.tables.values().cloned().collect(),
+            table_names: self.tables.keys().cloned().collect(),
             specification: specification.into(),
             source_key,
             signature,

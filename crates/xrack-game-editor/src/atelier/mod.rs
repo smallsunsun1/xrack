@@ -17,6 +17,7 @@ pub mod history;
 #[cfg(not(feature = "bazel_headless"))]
 pub mod library;
 pub mod material;
+pub mod presets;
 #[cfg(not(feature = "bazel_headless"))]
 pub mod production;
 #[cfg(not(feature = "bazel_headless"))]
@@ -63,3 +64,21 @@ pub fn blob(dir: &Path, kind: &str, bytes: &[u8]) -> Result<String> {
 
 #[cfg(test)]
 mod tests;
+
+// Coordinate stage saves and project maintenance, including headless jobs.
+fn lock_directory(dir: &Path) -> Result<fs::File> {
+    let root = std::env::temp_dir().join("xrack-stage-writers");
+    fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let dir = dir.canonicalize().map_err(|e| e.to_string())?;
+    let name = digest(dir.to_string_lossy().to_lowercase().as_bytes());
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(root.join(name))
+        .map_err(|e| e.to_string())?;
+    file.try_lock()
+        .map_err(|_| format!("Another writer is updating {}", dir.display()))?;
+    Ok(file)
+}

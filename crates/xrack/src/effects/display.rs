@@ -92,12 +92,22 @@ impl Canvas {
         pass.draw(0..3, 0..1);
     }
 }
+pub(super) struct Registration {
+    _handle: PaintRegistration,
+    canvas: std::rc::Rc<RefCell<Option<Canvas>>>,
+}
+impl Registration {
+    pub(super) fn reset(&self) {
+        self.canvas.borrow_mut().take();
+    }
+}
 pub(super) fn register(
     name: &str,
     render: impl Fn(GpuPaintContext<'_>, &w::Queue) -> Result<(), String> + 'static,
-) -> Result<PaintRegistration, String> {
-    let cache = RefCell::new(None::<Canvas>);
-    renderer::register_gpu_with_queue(name, move |ctx, queue| {
+) -> Result<Registration, String> {
+    let canvas = std::rc::Rc::new(RefCell::new(None::<Canvas>));
+    let cache = canvas.clone();
+    let handle = renderer::register_gpu_with_queue(name, move |ctx, queue| {
         if ctx.format != w::TextureFormat::Rgba8Unorm {
             return render(ctx, queue);
         }
@@ -124,5 +134,9 @@ pub(super) fn register(
         )?;
         target.resolve(ctx.encoder, ctx.target);
         Ok(())
+    })?;
+    Ok(Registration {
+        _handle: handle,
+        canvas,
     })
 }

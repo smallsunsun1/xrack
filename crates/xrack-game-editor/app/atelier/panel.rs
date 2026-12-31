@@ -35,6 +35,7 @@ pub(super) fn binding(input: &Input) -> String {
         Input::Random(n) => format!("Random {n}"),
         Input::Argument(k) => format!("In  ·  {k}"),
         Input::Socket(id) => format!("From #{id}"),
+        Input::Output { call, port } => format!("#{call}.{port}"),
         Input::Value(v) => {
             if v.iter().all(|&q| q == v[0]) {
                 format!("{:.3}", v[0])
@@ -273,8 +274,8 @@ impl Emitter {
             for (j, input) in node.inputs.iter().enumerate() {
                 let px = x + 10.;
                 let py = y + 49. + 25. * j as f32;
-                if let Input::Socket(k) = input
-                    && let Some([a, b]) = positions.get(k)
+                if let Some(k) = input.source()
+                    && let Some([a, b]) = positions.get(&k)
                 {
                     connect(&mut diagram.paths, [a + 158., b + 18.], [px + 7., py + 10.]);
                 }
@@ -296,7 +297,7 @@ impl Emitter {
                             ),
                         _ => binding(input),
                     },
-                    linked: matches!(input, Input::Socket(_)),
+                    linked: input.source().is_some(),
                 });
             }
         }

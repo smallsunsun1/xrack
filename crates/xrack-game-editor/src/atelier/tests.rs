@@ -882,3 +882,67 @@ fn batch_opacity_survives_reimport_and_restore_preserves_other_art() -> super::R
     assert_eq!(project.build()?.book.exposures[0].parts[0].opacity, 1.);
     Ok(())
 }
+
+#[test]
+fn named_outputs_preserve_consumers_and_inline_without_copying_a_shared_expression()
+-> super::Result<()> {
+    use super::graph::{GraphEditor, Page};
+    use xrack_game::vfx::*;
+    let mut asset = EffectGraph {
+        emitters: vec![Layer {
+            rate: 0,
+            burst: 1,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let stage = &mut asset.emitters[0].spawn;
+    let left = stage.push(Operation::Pass, [Input::scalar(0.25)]);
+    let right = stage.push(Operation::Add, [Input::Socket(left), Input::scalar(0.5)]);
+    stage.push(Operation::Store(Attribute::Color), [Input::Socket(right)]);
+    stage.push(Operation::Store(Attribute::Style), [Input::Socket(left)]);
+    let mut doc = GraphEditor::new(asset)?;
+    let page = Page::Layer("source".into(), Stage::Spawn);
+    let run = |d: &GraphEditor| -> super::Result<_> {
+        let mut sim = d.asset().compile(Limits::desktop())?.instance();
+        sim.step();
+        Ok(sim.particles()[0])
+    };
+    let original = run(&doc)?;
+    doc.extract_outputs(
+        &page,
+        &[left, right].into(),
+        right,
+        "pair",
+        &[("gain".into(), left)].into(),
+    )?;
+    assert_eq!(run(&doc)?, original);
+    assert_eq!(page.get(doc.asset())?.nodes.len(), 3);
+    doc.rename_output("pair", "gain", "alpha")?;
+    assert_eq!(run(&doc)?, original);
+    assert!(doc.result_pin("pair", "alpha", None).is_err());
+    // Re-extract a call with a live named result and rename the inner port.
+    doc.extract(&page, &[right].into(), right, "nested")?;
+    assert_eq!(run(&doc)?, original);
+    assert_eq!(doc.asset().subgraphs["nested"].nodes.len(), 2);
+    assert!(
+        doc.asset().subgraphs["nested"]
+            .outputs
+            .contains_key("alpha")
+    );
+    doc.rename_output("pair", "alpha", "opacity")?;
+    assert_eq!(run(&doc)?, original);
+    doc.inline_call(&page, right)?;
+    assert_eq!(run(&doc)?, original);
+    for _ in 0..3 {
+        doc.undo()?;
+    }
+    assert_eq!(run(&doc)?, original);
+
+    doc.inline_call(&page, right)?;
+    assert_eq!(run(&doc)?, original);
+    assert_eq!(page.get(doc.asset())?.nodes.len(), 4);
+    doc.undo()?;
+    assert_eq!(run(&doc)?, original);
+    Ok(())
+}

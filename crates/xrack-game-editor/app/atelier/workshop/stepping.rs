@@ -88,6 +88,11 @@ impl Session {
         self.scrub_work(next.clamp(from, to))
     }
     pub(in super::super) fn pulse_work(&mut self, ui: &mut AtelierDesk, dt: f64) -> Result<()> {
+        self.poll_assets(ui)?;
+        self.poll_gallery(ui)?;
+        if self.work.gallery_running() {
+            return self.pulse_gallery(ui, dt);
+        }
         self.poll_copy(ui)?;
         match self.poll_catalog() {
             Ok(true) => self.publish_work(ui)?,
@@ -96,6 +101,10 @@ impl Session {
                 return Err(e);
             }
             _ => {}
+        }
+
+        if self.work.live.device && (self.work.live.running || self.work.live.drain > 0) {
+            return self.live_pulse(ui, dt);
         }
         let Some(goal) = self.work.goal else {
             return Ok(());

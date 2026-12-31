@@ -1,5 +1,5 @@
 {
-  "checksum": "f78b7dc3710a90d0c01f32ec4a8434fdfd77c47fdde8e38af36293307271b32e",
+  "checksum": "38c5d4142e97c637211b0762f21434708b773a1c53810e5067d83cbf19a778e6",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -31892,6 +31892,10 @@
         ],
         "deps": {
           "common": [
+            {
+              "id": "naga 30.0.1",
+              "target": "naga"
+            },
             {
               "id": "serde 1.0.229",
               "target": "serde"

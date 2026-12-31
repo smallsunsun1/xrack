@@ -816,3 +816,321 @@ fn wide_group_calls_inline_into_three_operand_instructions() -> Result<(), Strin
     assert!(root.validate().is_err());
     Ok(())
 }
+
+#[test]
+fn wgsl_compiles_pure_math_and_rejects_side_effects_before_device_creation() -> Result<(), String> {
+    let code = "fn shade(tint:vec4f, phase:f32, boost:f32, gain:f32) -> vec4f {
+    let wave=smoothstep(0.0,1.0,phase);
+    let color=tint.bgr*wave;
+    return vec4f(color,select(boost,gain,phase>0.25));
+ }";
+    let k = Kernel::from_wgsl(code)?;
+    assert_eq!(
+        k.inputs,
+        [
+            FieldType::Vector,
+            FieldType::Scalar,
+            FieldType::Scalar,
+            FieldType::Scalar
+        ]
+    );
+    let formula = k.compile()?;
+    assert_eq!(
+        formula.evaluate([[0.25, 0.5, 0.75, 1.], [0.5; 4], [0.25; 4], [0.75; 4]]),
+        [0.375, 0.25, 0.125, 0.75]
+    );
+    let mut g = one();
+    g.kernels.insert("shade".into(), k);
+    let stage = &mut g.emitters[0].spawn;
+    let id = stage.push(
+        Operation::Kernel {
+            function: "shade".into(),
+            sockets: 4,
+        },
+        [
+            Input::scalar(1.),
+            Input::scalar(0.5),
+            Input::scalar(0.1),
+            Input::scalar(0.75),
+        ],
+    );
+    stage.push(Operation::Store(Attribute::Color), [Input::Socket(id)]);
+    let mut sim = EffectGraph::decode(&g.encode()?)?
+        .compile(Limits::desktop())?
+        .instance();
+    sim.step();
+    assert_eq!(sim.particles()[0].color(), [0.5, 0.5, 0.5, 0.75]);
+    for bad in [
+        "fn bad(x:f32)->f32 { if x>0.0 { return x;} return -x; }",
+        "fn bad(x:f32)->f32 {var z=x; z=z+1.0;return z;}",
+        "fn bad(x:f32)->f32 {loop {break;} return x;}",
+        "@group(0) @binding(0) var<uniform> x:f32; fn bad()->f32{return x;}",
+        "fn bad(x:f32)->f32{return ;}",
+        "fn bad(x:f32)->f32{return textureLoad(a,0,0);}",
+        "fn bad(a:f32)->f32 {return a;} fn other()->f32{return bad(0.0);}",
+    ] {
+        assert!(Kernel::from_wgsl(bad).is_err(), "{bad}");
+    }
+    Ok(())
+}
+#[test]
+fn named_results_are_shared_across_nested_calls_and_reject_wrong_ports() -> Result<(), String> {
+    let mut g = one();
+    let mut inner = Graph::default();
+    let value = inner.push(Operation::Pass, [Input::scalar(0.25)]);
+    let second = inner.push(
+        Operation::Multiply,
+        [Input::Socket(value), Input::scalar(3.)],
+    );
+    inner.result = Some(value);
+    inner.outputs.insert("triple".into(), second);
+    g.subgraphs.insert("pair".into(), inner);
+    let mut outer = Graph::default();
+    let call = outer.push(
+        Operation::Call {
+            group: "pair".into(),
+            sockets: 0,
+        },
+        [],
+    );
+    let extra = outer.push(
+        Operation::Pass,
+        [Input::Output {
+            call,
+            port: "triple".into(),
+        }],
+    );
+    outer.result = Some(call);
+    outer.outputs.insert("other".into(), extra);
+    g.subgraphs.insert("wrapper".into(), outer);
+    let code = &mut g.emitters[0].spawn;
+    let call = code.push(
+        Operation::Call {
+            group: "wrapper".into(),
+            sockets: 0,
+        },
+        [],
+    );
+    let dst = code.push(
+        Operation::Add,
+        [
+            Input::Output {
+                call,
+                port: "other".into(),
+            },
+            Input::Socket(call),
+        ],
+    );
+    code.push(Operation::Store(Attribute::Color), [Input::Socket(dst)]);
+    let p = g.compile(Limits::desktop())?;
+    assert_eq!(
+        p.emitters[0].stages[0]
+            .operations
+            .iter()
+            .filter(|v| v.group.as_deref() == Some("pair"))
+            .count(),
+        2
+    );
+    let mut sim = p.instance();
+    sim.step();
+    assert_eq!(sim.particles()[0].color(), [1.; 4]);
+    g.subgraphs
+        .get_mut("pair")
+        .unwrap()
+        .outputs
+        .remove("triple");
+    assert!(g.validate().unwrap_err().contains("triple"));
+    Ok(())
+}
+
+#[test]
+fn dynamic_data_checks_whole_ranges_and_checkpoints_retain_overrides() -> Result<(), String> {
+    let mut graph = one();
+    graph.tables.insert(
+        "live".into(),
+        Table::Data(DataGrid::filled(
+            [2, 2, 1],
+            Sampling::Linear,
+            Datum::Point([0.; 3]),
+        )?),
+    );
+    let program = graph.compile(Limits::desktop())?;
+    let mut engine = program.instance();
+    engine.pull("live", &mut |request: DataRequest<'_>| {
+        assert_eq!(request.size, [2, 2, 1]);
+        assert_eq!(request.tick, 0);
+        Ok((2, vec![Datum::Point([1., 2., 3.]); 2]))
+    })?;
+    assert_eq!(engine.sample_data("live", [0.5; 4])?, [0.5, 1., 1.5, 1.]);
+    let mut bad = DataWrite {
+        name: "live".into(),
+        first: 1,
+        values: vec![Datum::Point([3.; 3]), Datum::Scalar(0.)],
+    };
+    assert!(engine.write_data(&bad).is_err());
+    bad.first = 4;
+    bad.values.truncate(1);
+    assert!(engine.write_data(&bad).is_err());
+    assert_eq!(engine.sample_data("live", [0.5; 4])?, [0.5, 1., 1.5, 1.]);
+    let snapshot = engine.checkpoint()?.encode()?;
+    engine.reset();
+    assert_eq!(engine.sample_data("live", [0.5; 4])?, [0., 0., 0., 1.]);
+    engine.restore(&Snapshot::decode(&program, &snapshot)?)?;
+    assert_eq!(engine.sample_data("live", [0.5; 4])?, [0.5, 1., 1.5, 1.]);
+    assert!(DataGrid::filled([1; 3], Sampling::Linear, Datum::Flag(true)).is_err());
+    Ok(())
+}
+
+#[test]
+fn bounded_transport_limits_extrema_supports_midpoint_and_validates_controls() -> Result<(), String>
+{
+    for method in [Advection::Euler, Advection::Midpoint, Advection::MacCormack] {
+        let mut graph = hearth(Space::Canvas);
+        let m = graph.medium.as_mut().unwrap();
+        m.transport = Transport {
+            method,
+            substeps: 2,
+            viscosity: 0.02,
+            diffusivity: 0.01,
+            expansion: 0.3,
+            edge_loss: 3.,
+        };
+        m.grid.size = [18, 16, 1];
+        m.grid.origin = [-1.7, -1.5, 0.];
+        m.grid.step = [0.2, 0.2, 0.2];
+        m.jets.clear();
+        m.emitters.clear();
+        m.dissipation = 0.;
+        m.reaction = 0.;
+        m.cooling = 0.;
+        let p = graph.compile(Limits::desktop())?;
+        let mut instance = p.instance();
+        instance.inject(Injection {
+            center: [-0.4, 0.3, 0.],
+            radius: 0.52,
+            density: 45.,
+            heat: 80.,
+            acceleration: [90., -10., 0.],
+            ..Default::default()
+        })?;
+        instance.step();
+        let max = instance
+            .flow()
+            .unwrap()
+            .voxels()
+            .iter()
+            .map(|v| v.density)
+            .fold(0f32, f32::max);
+        assert!(max > 0.);
+        let cache = instance.checkpoint()?;
+        for _ in 0..15 {
+            instance.step();
+            assert!(
+                instance
+                    .flow()
+                    .unwrap()
+                    .voxels()
+                    .iter()
+                    .all(|v| v.density >= 0. && v.density <= max + 1e-5)
+            );
+        }
+        let last = instance.flow().unwrap().voxels().to_vec();
+        instance.restore(&cache)?;
+        for _ in 0..15 {
+            instance.step();
+        }
+        assert_eq!(last, instance.flow().unwrap().voxels());
+        graph.medium.as_mut().unwrap().transport.substeps = 0;
+        assert!(graph.validate().is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn volume_lights_and_profile_limits_are_checked_before_dispatch() -> Result<(), String> {
+    let mut g = hearth(Space::World);
+    let lamp = VolumeLight {
+        driver: Some("burner".into()),
+        ..Default::default()
+    };
+    g.medium.as_mut().unwrap().lights = vec![lamp.clone(); 8];
+    let c = g.compile(Limits::desktop())?;
+    assert_eq!(c.flow.as_ref().unwrap().light_drivers, vec![Some(0); 8]);
+    g.medium.as_mut().unwrap().lights.push(lamp.clone());
+    assert!(g.validate().is_err());
+    g.medium.as_mut().unwrap().lights = vec![VolumeLight {
+        direction: [0.; 3],
+        cone_degrees: 45.,
+        ..lamp
+    }];
+    assert!(g.validate().is_err());
+    g.medium.as_mut().unwrap().lights.clear();
+    g.medium.as_mut().unwrap().optics.kelvin = [10000., 500.];
+    assert!(g.validate().is_err());
+    Ok(())
+}
+
+#[test]
+fn recipes_generate_editable_repeatable_graphs_and_replay_in_both_spaces() -> Result<(), String> {
+    for pattern in Pattern::ALL {
+        for space in [Space::Canvas, Space::World] {
+            let r = pattern.recipe(space);
+            assert_eq!(EffectRecipe::decode(&r.encode()?)?, r);
+            let src = r.build()?;
+            assert_eq!(r.variant(0).build()?, src);
+            assert_eq!(EffectGraph::decode(&src.encode()?)?, src);
+            assert_eq!(r.variant(4), r.variant(4));
+            assert_ne!(r.variant(4).build()?, src);
+            let plan = src.compile(Limits {
+                volume_cells: 2048,
+                ..Limits::desktop()
+            })?;
+            let mut sim = plan.instance();
+            for _ in 0..12 {
+                sim.step();
+            }
+            if pattern.volume() {
+                assert!(sim.flow().unwrap().voxels().iter().any(|v| v.density > 0.));
+            } else {
+                assert!(sim.particles().iter().any(|p| p.alive() && p.age() > 0.));
+                assert!(
+                    sim.particles()
+                        .iter()
+                        .all(|p| p.data.iter().flatten().all(|v| v.is_finite()))
+                );
+            }
+        }
+    }
+    let bad = EffectRecipe {
+        arms: 0,
+        ..Default::default()
+    };
+    assert!(bad.build().is_err());
+    Ok(())
+}
+
+#[test]
+fn importing_a_named_procedural_recipe_qualifies_its_generated_dependencies() -> Result<(), String>
+{
+    let mut m = Module::default();
+    let mut host = Pattern::Fountain.recipe(Space::Canvas).build()?;
+    let shape = Pattern::Orbit.recipe(Space::Canvas);
+    let smoke = Pattern::Smoke.recipe(Space::Canvas);
+    m.recipes.insert("Arc".into(), shape.clone());
+    let data = serde_json::to_vec(&m).unwrap();
+    let lib = Library::fetch([("demo".into(), "gallery.xrvfxlib".into())].into(), |_| {
+        Ok(data.clone())
+    })?;
+    lib.recipes["demo/Arc"].append_to(&mut host, "OrbitA")?;
+    assert!(host.kernels.contains_key("OrbitA/trajectory"));
+    smoke.append_to(&mut host, "cloud")?;
+    assert_eq!(
+        host.medium.as_ref().unwrap().lights[0].driver.as_deref(),
+        Some("cloud/burner")
+    );
+    let valid = host.clone();
+    assert!(shape.append_to(&mut host, "OrbitA").is_err());
+    assert!(smoke.append_to(&mut host, "cloudB").is_err());
+    assert_eq!(host, valid);
+    Ok(())
+}

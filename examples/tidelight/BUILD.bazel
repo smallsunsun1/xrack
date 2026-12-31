@@ -52,9 +52,12 @@ rust_test(
     size = "small",
     srcs = glob(["*.rs"], exclude = ["build.rs", "web.rs", "render.rs"]),
     crate_root = "main.rs",
-    data = _ART + _CONTROLS + _LOCALES + ["tidelight.xr"],
+    data = _ART + _CONTROLS + _LOCALES + ["tidelight.xr"] + glob(["authoring/*"]),
     edition = "2024",
-    rustc_env = _ENV,
+    rustc_env = _ENV | {
+        "XRACK_PRISM": "$(rlocationpath authoring/Prism.xrvfx)",
+        "XRACK_WAVEBANK": "$(rlocationpath authoring/Wavebank.xrvfxlib)",
+    },
     deps = _DEPS + [
         "//crates/xrack-compiler:xrack_compiler",
         "//crates/xrack-interpreter:xrack_interpreter",

@@ -327,6 +327,15 @@ impl<'a> Plan<'a> {
                     Action::Sound { file } => {
                         uses(&asset(&c.skill, file)?, owner);
                     }
+
+                    Action::Montage(m) => {
+                        let actor = scene
+                            .actors
+                            .iter()
+                            .find(|a| Some(&a.id) == c.actor.as_ref())
+                            .ok_or("Montage needs an actor")?;
+                        m.preflight(actor, &books, &rigs)?;
+                    }
                     Action::Animate(motion) => {
                         let actor = scene
                             .actors
@@ -335,7 +344,7 @@ impl<'a> Plan<'a> {
                             .ok_or("Animation cue needs an attached actor")?;
                         motion.resolve(actor, &books, &rigs, skills.len(), c.start + cue.tick)?;
                     }
-                    Action::Resume { .. } => yes(
+                    Action::StopSlot { .. } | Action::Resume { .. } => yes(
                         c.actor.is_some(),
                         "A motion release needs an attached actor",
                     )?,

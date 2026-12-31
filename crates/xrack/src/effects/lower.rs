@@ -12,13 +12,59 @@ fn cast(ty: fx::FieldType, v: &str) -> String {
         Color | Vector => format!("({v})"),
     }
 }
-fn formula(def: &fx::Formula, args: [String; 3], i: usize, body: &mut String) -> String {
+fn formula(def: &fx::Formula, args: &[Operand], i: usize, body: &mut String) -> String {
     use fx::Math::*;
     for (k, eq) in def.ops.iter().enumerate() {
-        let [x, y, z] = eq.args.map(|v| format!("calc{i}_{v}"));
+        let names = eq.args.map(|v| format!("calc{i}_{v}"));
+        let [x, y, z, _] = &names;
         let value = match eq.op {
-            Arg(n) => cast(def.inputs[n], &args[n]),
+            Arg(n) => cast(def.inputs[n], &expression(args[n])),
             Number(n) => literal([n; 4]),
+            Pack(indices) => {
+                let expr = (0..4)
+                    .map(|k| format!("{}.{}", names[k], char::from(b"xyzw"[indices[k] as usize])))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!("vec4f({expr})")
+            }
+            Swizzle(pattern) => format!(
+                "{x}.{}",
+                pattern
+                    .map(|n| char::from(b"xyzw"[n as usize]))
+                    .iter()
+                    .collect::<String>()
+            ),
+            Inner(n) => {
+                let s = &"xyzw"[..n as usize];
+                format!("vec4f(dot({x}.{s},{y}.{s}))")
+            }
+            Magnitude(n) => format!("vec4f(length({x}.{}))", &"xyzw"[..n as usize]),
+            Direction(n) => {
+                let v = &"xyzw"[..n as usize];
+                format!("select(vec4f(0.),{x}/max(length({x}.{v}),1e-7),length({x}.{v})>=1e-7)")
+            }
+            Less | LessEqual | GreaterEqual | Equal | NotEqual => {
+                let test = match eq.op {
+                    Less => "<",
+                    LessEqual => "<=",
+                    GreaterEqual => ">=",
+                    Equal => "==",
+                    _ => "!=",
+                };
+                format!("select(vec4f(0.),vec4f(1.),{x}{test}{y})")
+            }
+            Clamp => format!("min(max({x},{y}),{z})"),
+            Smooth => {
+                let t = format!("saturate(({z}-{x})/max({y}-{x},vec4f(1e-7)))");
+                format!("({t}*{t}*(vec4f(3.)-2.*{t}))")
+            }
+            Ceil => format!("ceil({x})"),
+            Round => format!("round({x})"),
+            Sign => format!("sign({x})"),
+            InverseSqrt => format!("inverseSqrt(max({x},vec4f(1e-7)))"),
+            Fma => format!("fma({x},{y},{z})"),
+            Power => format!("pow(max({x},vec4f(0.)),{y})"),
+
             Add => format!("{x}+{y}"),
             Sub => format!("{x}-{y}"),
             Mul => format!("{x}*{y}"),
@@ -45,6 +91,13 @@ fn formula(def: &fx::Formula, args: [String; 3], i: usize, body: &mut String) ->
             Length => format!("vec4f(length({x}.xyz))"),
             Exp => format!("exp(clamp({x},vec4f(-15.),vec4f(15.)))"),
             Square => format!("{x}*{x}"),
+        };
+
+        let value = match eq.lanes {
+            1 => format!("vec4f(({value}).x)"),
+            2 => format!("vec4f(({value}).xy,0.,0.)"),
+            3 => format!("vec4f(({value}).xyz,0.)"),
+            _ => value,
         };
         body.push_str(&format!("let calc{i}_{k}={value}; if !all(abs(calc{i}_{k})<=vec4f(1e7)){{(*p).status=vec4u(0u);return true;}}\n"));
     }
@@ -86,9 +139,12 @@ fn execute(p:ptr<function,Particle>,stage:u32)->bool{
                 let [a, b, c] = node.input.map(expression);
                 let reference = format!("t{i}");
                 let expr = match &node.op {
-                    Op::Kernel { .. } => {
-                        formula(&program.kernels[node.address], [a, b, c], i, &mut body)
-                    }
+                    Op::Kernel { .. } => formula(
+                        &program.kernels[node.address],
+                        &node.kernel_args,
+                        i,
+                        &mut body,
+                    ),
                     Op::Lookup(_) => format!("read_table({}u,{a})", node.address),
                     Op::Pass | Op::Store(_) | Op::Kill | Op::Signal(_) => a,
                     Op::Add => format!("{a}+{b}"),
@@ -280,6 +336,9 @@ pub(super) fn constants(
     for (i, t) in program.tables.iter().enumerate() {
         let start = (stripe + i) * 16;
         tables[start..start + 3].copy_from_slice(&t.layout());
+        if let fx::Table::Data(grid) = t {
+            tables[start + 4] = grid.size[2];
+        }
         tables[start + 3] = u32::try_from(tables.len()).map_err(|e| e.to_string())?;
         tables.extend(t.values().iter().flatten().map(|v| v.to_bits()));
     }

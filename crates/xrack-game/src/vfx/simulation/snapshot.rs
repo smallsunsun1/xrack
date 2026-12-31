@@ -17,6 +17,8 @@ pub struct Snapshot {
     slots: u32,
     events: Vec<Event>,
     uniforms: Vec<V4>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    data: BTreeMap<usize, DataGrid>,
     stats: Statistics,
     by_emitter: Vec<Statistics>,
     scene: Option<Vec<Collider>>,
@@ -75,12 +77,29 @@ impl Snapshot {
             + self.voxels.capacity() * size_of::<(u32, Voxel)>()
             + self.events.capacity() * size_of::<Event>()
             + self.uniforms.capacity() * 16
+            + self
+                .data
+                .values()
+                .map(|g| g.values.capacity() * size_of::<V4>())
+                .sum::<usize>()
             + self.serials.capacity() * 4
             + self.by_emitter.capacity() * size_of::<Statistics>()
             + custom
             + shapes
     }
     fn validate(&self, program: &Compiled) -> Result<(), String> {
+        for (&index, grid) in &self.data {
+            grid.validate()?;
+            let Some(Table::Data(original)) = program.tables.get(index) else {
+                return Err("Unknown cached data interface".into());
+            };
+            check(
+                (grid.size, grid.sampling, grid.element)
+                    == (original.size, original.sampling, original.element),
+                "Mismatched cached grid signature",
+            )?;
+        }
+
         check(
             self.signature == program.signature,
             "Simulation cache does not match this graph or its layout",
@@ -163,7 +182,7 @@ impl Snapshot {
         check(
             indexed(&self.voxels, n)
                 && self.voxels.iter().all(|(_, v)| {
-                    [v.density, v.heat, v.fuel]
+                    [v.density, v.heat, v.fuel, v.burn]
                         .into_iter()
                         .all(|x| (0.0..=4096.).contains(&x))
                         && v.velocity.into_iter().all(finite)
@@ -189,6 +208,7 @@ impl Instance {
             slots: self.admitted(),
             events: self.pending.clone(),
             uniforms: self.uniforms.clone(),
+            data: self.data.clone(),
             stats: self.stats,
             by_emitter: self.by_emitter.clone(),
             scene: (self.scene.shapes != self.program.scene.shapes)
@@ -211,6 +231,7 @@ impl Instance {
         self.sequence.clone_from(&snapshot.serials);
         self.admit(snapshot.slots);
         self.uniforms.clone_from(&snapshot.uniforms);
+        self.data.clone_from(&snapshot.data);
         self.pending.clone_from(&snapshot.events);
         self.stats = snapshot.stats;
         self.by_emitter.clone_from(&snapshot.by_emitter);

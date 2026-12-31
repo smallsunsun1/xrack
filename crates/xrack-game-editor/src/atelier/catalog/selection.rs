@@ -65,7 +65,7 @@ impl Index {
         }
         Ok(selected.marked)
     }
-    fn unchanged(&self, key: &str) -> Result<PathBuf> {
+    pub(super) fn unchanged(&self, key: &str) -> Result<PathBuf> {
         let file = self.file(key)?;
         let measured = self.cache.get(key).ok_or("File was not indexed")?;
         let meta = file.metadata().map_err(|e| e.to_string())?;

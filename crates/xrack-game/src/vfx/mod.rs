@@ -7,18 +7,25 @@ pub use archive::{Archive, Drive};
 pub use budget::*;
 pub use channels::*;
 mod compile;
+mod data;
+pub use data::*;
 mod events;
 mod field;
 mod kernel;
 mod library;
 mod presentation;
 mod regions;
+mod wgsl;
 pub use library::{Interface, Library, Module};
 pub use presentation::*;
 pub use regions::*;
 mod medium;
+mod transport;
 pub use kernel::*;
+pub use transport::{Advection, Transport};
 mod presets;
+mod procedural;
+pub use procedural::{EffectRecipe, Pattern};
 mod simulation;
 mod spatial;
 pub use spatial::{Bounds, Delivery, DeliveryStatus, Message, Spatial, TraceDelivery};
@@ -61,9 +68,9 @@ pub const MAX_PARTICLES: u32 = 1_048_576;
 pub const MAX_EVENTS: u32 = 65_536;
 pub const MAX_LAYERS: usize = 128;
 pub const MAX_NODES: usize = 128;
-/// Calls are expanded before CPU or GPU execution. Instructions still have
-/// at most three operands regardless of this authoring limit.
+/// Calls are expanded once per invocation. Numeric extensions use the same pin budget.
 pub const MAX_ARGUMENTS: usize = 16;
+pub const MAX_OUTPUTS: usize = 16;
 pub const MAX_STEPS_PER_FRAME: u32 = 32;
 pub const MAX_TRAIL: usize = 64;
 pub const MAX_TRAIL_POINTS: usize = 2_097_152;
@@ -349,6 +356,10 @@ pub struct Graph {
     /// Named value sockets on a reusable expression.
     pub arguments: Vec<String>,
     pub result: Option<u32>,
+    /// Other named results of the same pure invocation. A consumer can
+    /// address any of them without evaluating the graph twice.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub outputs: BTreeMap<String, u32>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -365,11 +376,28 @@ pub enum Input {
     Parameter(String),
     Attribute(Attribute),
     Socket(u32),
+    Output {
+        call: u32,
+        port: String,
+    },
     Argument(String),
     Time,
     Random(u32),
 }
 impl Input {
+    pub fn source(&self) -> Option<u32> {
+        match self {
+            Self::Socket(k) | Self::Output { call: k, .. } => Some(*k),
+            _ => None,
+        }
+    }
+    pub fn source_mut(&mut self) -> Option<&mut u32> {
+        match self {
+            Self::Socket(k) | Self::Output { call: k, .. } => Some(k),
+            _ => None,
+        }
+    }
+
     pub fn scalar(n: f32) -> Self {
         Self::Value([n; 4])
     }

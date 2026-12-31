@@ -19,8 +19,9 @@ impl GpuSystem {
         let mut state = self.program.instance();
         state.restore(snapshot)?;
         let (scene, fields) = state.environment();
-        self.set_scene(scene.clone(), fields)?;
         self.reset(encoder);
+        self.live_data.clone_from(state.data_overrides());
+        self.set_scene(scene.clone(), fields)?;
         let d = &self.device;
         let mut events = state.stats().words().to_vec();
         for event in state.events() {

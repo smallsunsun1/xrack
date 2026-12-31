@@ -17,10 +17,16 @@ use xrack::game::stage2d as seq;
 mod animation;
 mod assets;
 mod batch;
+mod choreography;
+mod device;
+mod dials;
+mod extensions;
+mod gallery;
 mod groups;
 mod inspector;
 mod links;
 use links::Link;
+mod maintenance;
 mod monitor;
 mod motion;
 mod profiler;
@@ -31,6 +37,30 @@ mod tests;
 mod transfer;
 pub(super) use animation::{Probe, targets};
 
+/// Keep the target filename readable inside the inspector. Reports retain
+/// the complete canonical path for comparisons and automation.
+fn path_hint(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let plain = raw.strip_prefix("//?/").unwrap_or(&raw);
+    let text = plain
+        .strip_prefix("UNC/")
+        .map_or_else(|| plain.to_owned(), |v| format!("//{v}"));
+    let mut columns = 0;
+    let start = text.char_indices().rev().find_map(|(i, c)| {
+        columns += if c.is_ascii() { 1 } else { 2 };
+        (columns > 42).then_some(i + c.len_utf8())
+    });
+    let Some(first) = start else {
+        return text;
+    };
+    let end = &text[first..];
+    let tail = end.split_once('/').map_or(
+        end,
+        |(_, part)| if part.chars().count() > 13 { part } else { end },
+    );
+    let drive = text.get(..2).filter(|v| v.ends_with(':')).unwrap_or("");
+    format!("{drive}…/{tail}")
+}
 const PAGE: usize = 10;
 const TABS: [&str; 6] = ["batch", "assets", "motion", "groups", "space", "monitor"];
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -106,6 +136,7 @@ struct Sheet {
     cards: Vec<FxCard>,
     links: Vec<Link>,
     actions: Vec<PanelItem>,
+    shortcuts: Vec<PanelItem>,
     facet: String,
     mode: String,
     field: String,
@@ -118,6 +149,13 @@ struct Sheet {
     span: Option<(u64, u64)>,
 }
 impl Sheet {
+    fn shortcut(&mut self, topic: &str, selected: bool) {
+        self.shortcuts.push(PanelItem {
+            topic: topic.into(),
+            ..item(self.shortcuts.len(), "", "", selected, MINT)
+        });
+    }
+
     fn line(&mut self, key: &str, detail: impl ToString, tone: u32) {
         self.lines.push(PanelItem {
             topic: key.to_owned(),
@@ -136,6 +174,16 @@ impl Sheet {
 }
 #[derive(Default)]
 pub(super) struct Work {
+    gallery: gallery::Gallery,
+    maintenance: maintenance::Tasks,
+    mapping: Option<choreography::Mapping>,
+    cue_owner: String,
+    live: device::Live,
+    pane: String,
+    code: String,
+    wire: Option<fx::Input>,
+    multi_out: bool,
+
     tab: Option<Tab>,
     rows: Vec<Row>,
     results: Vec<usize>,
@@ -205,6 +253,11 @@ impl Work {
         };
         *self = Self {
             root: old.root,
+            gallery: gallery::Gallery {
+                saved: old.gallery.saved,
+                ..Default::default()
+            },
+            maintenance: old.maintenance.history_only(),
             catalog: old.catalog,
             worker: old.worker,
             interactive: old.interactive,
@@ -276,6 +329,7 @@ impl Work {
         Ok(())
     }
     fn invalidate(&mut self) {
+        self.maintenance.draft = None;
         self.review = None;
         self.message.clear();
     }
@@ -309,10 +363,12 @@ impl Session {
         if self.mode == Mode::Stage && self.work.solo.is_some() {
             self.production.player.draw()?;
         }
-        if tab == Tab::Groups {
-            self.effect.page()?;
-        }
+
+        self.stop_profile();
         self.work.reset(Some(tab));
+        if tab == Tab::Groups && self.effect.page().is_err() {
+            return self.open_gallery(true);
+        }
         let start = self.tick.saturating_sub(60);
         let end = self.duration().max(self.tick).min(start + 240);
         match tab {
@@ -379,6 +435,7 @@ impl Session {
         if self.work.solo.take().is_some() {
             self.production.player.draw()?;
         }
+        self.stop_profile();
         self.work.reset(None);
         Ok(())
     }
@@ -386,10 +443,15 @@ impl Session {
         let key = self.work.current().map(|v| v.key.clone());
         let rows = match self.work.tab {
             Some(Tab::Batch) => self.batch_rows(),
+            Some(Tab::Assets) if !self.work.pane.is_empty() => self.maintenance_rows(),
             Some(Tab::Assets) => self.asset_rows(),
+            Some(Tab::Groups) if self.work.gallery_mode() => self.gallery_rows(),
+            Some(Tab::Groups) if !self.work.pane.is_empty() => self.extension_rows(),
             Some(Tab::Groups) => self.group_rows()?,
             Some(Tab::Space) => self.space_rows(),
+            Some(Tab::Motion) if !self.work.pane.is_empty() => self.author_rows()?,
             Some(Tab::Motion) => self.motion_rows(),
+            Some(Tab::Monitor) if self.work.live.device => self.gpu_rows(),
             Some(Tab::Monitor) => self.monitor_rows(),
             None => return Ok(()),
         };
@@ -397,20 +459,29 @@ impl Session {
         self.work.filter(key.as_deref());
         Ok(())
     }
-    fn focus_changed(&mut self) {
+    fn focus_changed(&mut self) -> Result<()> {
+        if self.work.live.device {
+            self.work.live.drain = 4;
+        }
         match self.work.tab {
             Some(Tab::Space) => self.read_port(),
+            Some(Tab::Groups) if self.work.gallery_mode() => self.gallery_pick()?,
+            Some(Tab::Groups) if !self.work.pane.is_empty() => self.extension_pick(),
             Some(Tab::Groups) => self.work.mode = 0,
+            Some(Tab::Motion) if !self.work.pane.is_empty() => self.author_pick()?,
 
             _ => {}
         }
+        Ok(())
     }
     fn select_work(&mut self, id: usize, mark: bool) -> Result<()> {
         let row = self.work.rows.get(id).ok_or("Missing production row")?;
         let key = row.key.clone();
         self.work.focus_key(&key)?;
         if mark {
-            if !matches!(self.work.tab, Some(Tab::Batch | Tab::Groups | Tab::Assets)) {
+            if !matches!(self.work.tab, Some(Tab::Batch | Tab::Groups | Tab::Assets))
+                && self.work.pane != "machine"
+            {
                 return Err("This page uses single selection".into());
             }
             if !self.work.checked.remove(&key) {
@@ -421,13 +492,18 @@ impl Session {
                 self.relist()?;
             }
         }
-        if self.work.tab == Some(Tab::Motion) {
+        if self.work.tab == Some(Tab::Motion) && self.work.pane.is_empty() {
             self.motion_pick()?;
         }
-        self.focus_changed();
-        Ok(())
+        self.focus_changed()
     }
     pub(super) fn work_command(&mut self, op: &str, id: usize) -> Result<()> {
+        if self.work.maintenance.busy() {
+            if op == "work-cancel" {
+                self.work.maintenance.stop();
+            }
+            return Ok(());
+        }
         if let Some(copy) = &self.work.transfer {
             if op == "work-cancel" {
                 copy.stop();
@@ -446,7 +522,12 @@ impl Session {
             && self.production.player.baked()
             && matches!(
                 op,
-                "work-apply" | "work-bind" | "work-unbind" | "work-undo" | "work-redo"
+                "work-apply-motion"
+                    | "work-apply"
+                    | "work-bind"
+                    | "work-unbind"
+                    | "work-undo"
+                    | "work-redo"
             )
         {
             return Err("Switch to live playback to edit this take".into());
@@ -456,6 +537,11 @@ impl Session {
         }
         self.work.message.clear();
         match op {
+            "work-run" | "work-step-back" | "work-step-next" | "work-seek"
+                if self.work.gallery_mode() =>
+            {
+                return self.gallery_clock(op, id);
+            }
             "work-run" | "work-step-back" | "work-step-next" => return self.transport(op),
             "work-link" => return self.follow(id),
             "work-close" => return self.close_work(),
@@ -482,20 +568,39 @@ impl Session {
                 if next != self.work.page {
                     self.work.page = next;
                     self.work.focus = self.work.results.get(next * PAGE).copied();
-                    self.focus_changed();
+                    self.focus_changed()?;
                 }
                 return Ok(());
             }
             "work-undo" | "work-redo" => {
-                if !matches!(tab, Tab::Batch | Tab::Groups | Tab::Space) {
+                if !matches!(tab, Tab::Batch | Tab::Groups | Tab::Space)
+                    && !(tab == Tab::Motion && !self.work.pane.is_empty())
+                {
                     return Err("Only edit panels change history".into());
                 }
                 self.work.invalidate();
                 self.step_history(op == "work-undo")?;
+                if tab == Tab::Motion {
+                    let pane = self.work.pane.clone();
+                    self.change_author(&pane)?;
+                    self.work.message = "history".into();
+                    return Ok(());
+                }
                 if self.mode == Mode::Effect {
                     self.effect.synchronize()?;
                     if tab == Tab::Groups {
-                        self.reset_groups()?;
+                        if self.work.gallery_mode() {
+                            self.effect.select(0)?;
+
+                            if self.work.fluid_mode() {
+                                self.open_gallery(true)?;
+                            }
+                        } else if self.work.pane.is_empty() {
+                            self.reset_groups()?;
+                        } else {
+                            self.relist()?;
+                            self.extension_pick();
+                        }
                     }
                 }
                 if tab == Tab::Space {
@@ -510,6 +615,40 @@ impl Session {
                 }
                 self.scrub_work(t)?;
             }
+
+            "work-tune" if self.work.gallery_mode() => return self.tune(id),
+            "work-exchange" | "work-repair" | "work-recook" if tab == Tab::Assets => {
+                return self.maintenance_page(op.trim_start_matches("work-"));
+            }
+            "work-catalog" if tab == Tab::Assets => return self.begin_work(Tab::Assets as usize),
+            _ if tab == Tab::Assets && !self.work.pane.is_empty() => {
+                self.maintenance_command(op)?
+            }
+            "work-machine" | "work-retarget" | "work-sequencer" if tab == Tab::Motion => {
+                return self.change_author(op.trim_start_matches("work-"));
+            }
+            "work-analyze" if tab == Tab::Motion => return self.begin_work(Tab::Motion as usize),
+            _ if tab == Tab::Motion && !self.work.pane.is_empty() => self.author_command(op)?,
+
+            "work-generate" | "work-fluid" if tab == Tab::Groups => {
+                return self.open_gallery(op == "work-fluid");
+            }
+            "work-wgsl" | "work-data" if tab == Tab::Groups => {
+                return self.start_extension(op.trim_start_matches("work-"));
+            }
+            "work-graph" if tab == Tab::Groups => return self.begin_work(Tab::Groups as usize),
+            _ if tab == Tab::Groups && self.work.gallery_mode() => self.gallery_command(op)?,
+            _ if tab == Tab::Groups && !self.work.pane.is_empty() => self.extension_command(op)?,
+            "work-device" if tab == Tab::Monitor => return self.set_device(),
+            "work-counters" if tab == Tab::Monitor => {
+                self.stop_profile();
+                self.work.mode = 0;
+                self.work.page = 0;
+                self.work.focus = None;
+                self.work.query.clear();
+                self.work.extra.clear();
+            }
+            _ if self.work.live.device => return self.device_command(op),
             _ => match tab {
                 Tab::Batch => self.edit_batch(op)?,
                 Tab::Assets => self.manage_assets(op)?,
@@ -534,6 +673,9 @@ impl Session {
         Ok(())
     }
     pub(super) fn work_property(&mut self, key: &str, value: &str) -> Result<()> {
+        if self.work.maintenance.busy() {
+            return Ok(());
+        }
         let w = &mut self.work;
         w.goal = None;
         match key {
@@ -545,17 +687,44 @@ impl Session {
                 );
             }
             _ if !w.active() => return Err("Open a production panel first".into()),
+
+            "work-open-recipes" | "work-save-recipe" => {
+                return self.gallery_file(key, Path::new(value));
+            }
+            "work-measure" => return self.measure_effects(value.parse().map_err(err)?),
+            "work-code" => {
+                w.code = value.into();
+                if w.gallery_mode() {
+                    if !w.fluid_mode()
+                        && let Ok(r) = fx::EffectRecipe::decode(value.as_bytes())
+                    {
+                        w.extra = r.seed.to_string();
+                    }
+                    if let Some(p) = &mut w.gallery.preview {
+                        p.playing = false;
+                    }
+                    if w.pane == "generate" {
+                        w.pane = "recipe".into();
+                    } else if w.pane == "fluid" {
+                        w.pane = "medium".into();
+                    }
+                }
+                w.maintenance.draft = None;
+                w.mapping = None;
+                w.message.clear();
+            }
             "work-query" => {
                 w.query = value.into();
                 w.page = 0;
                 w.filter(None);
-                self.focus_changed();
+                self.focus_changed()?;
             }
             "work-value" | "work-extra" => {
+                w.mapping = None;
                 w.invalidate();
                 if key == "work-value" {
                     if w.value != value {
-                        if w.tab == Some(Tab::Motion) {
+                        if w.tab == Some(Tab::Motion) && w.pane.is_empty() {
                             let target = w.motion.as_ref().map(|t| t.target.key());
                             w.motion = None;
                             w.reference = None;
@@ -576,6 +745,15 @@ impl Session {
                     self.work.value = value.into();
                 } else {
                     w.extra = value.into();
+                    if w.gallery_mode() && !w.fluid_mode() && w.pane == "generate" {
+                        w.pane = "recipe".into();
+                        if let Some(p) = &mut w.gallery.preview {
+                            p.playing = false;
+                        }
+                    }
+                    if w.live.device {
+                        w.live.drain = 4;
+                    }
                 }
                 self.relist()?;
             }

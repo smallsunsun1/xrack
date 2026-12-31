@@ -67,6 +67,7 @@ pub struct Surface<'a> {
     pub clear: bool,
 }
 pub struct Streams<'a> {
+    pub values: &'a [fx::V4],
     pub program: &'a fx::Compiled,
     pub tick: u64,
     pub particles: &'a w::Buffer,
@@ -78,6 +79,7 @@ impl GpuSystem {
         Streams {
             program: &self.program,
             volume: self.volume_buffer(),
+            values: &self.values,
             tick: self.tick,
             particles: &self.particles,
             trails: &self.trails,
@@ -145,6 +147,7 @@ impl Upload {
         Streams {
             program: state.program(),
             volume: self.volume.as_ref(),
+            values: state.uniforms(),
             tick: state.tick(),
             particles: &self.particles,
             trails: &self.trails,
@@ -549,5 +552,37 @@ impl Painter {
             pass.draw(0..b.vertices, b.instances.clone());
         }
         Ok(batches.len())
+    }
+}
+
+impl Upload {
+    pub(super) fn resident_bytes(&self) -> super::ResidentBytes {
+        super::ResidentBytes {
+            particles: self.particles.size(),
+            trails: self.trails.size(),
+            fluid: self.volume.as_ref().map_or(0, w::Buffer::size),
+            ..Default::default()
+        }
+    }
+}
+impl Painter {
+    pub(super) fn account(&self, bytes: &mut super::ResidentBytes) {
+        bytes.meshes = self.stub.size() + self.meshes.values().map(|(v, _)| v.size()).sum::<u64>();
+        bytes.images = 4 + self
+            .images
+            .values()
+            .map(|v| {
+                let t = v.texture();
+                let (w, h) = t.format().block_dimensions();
+                let block = u64::from(t.format().block_copy_size(None).unwrap_or_default());
+                (0..t.mip_level_count())
+                    .map(|mip| {
+                        let x = (t.width() >> mip).max(1).div_ceil(w);
+                        let y = (t.height() >> mip).max(1).div_ceil(h);
+                        u64::from(x) * u64::from(y) * block * u64::from(t.depth_or_array_layers())
+                    })
+                    .sum::<u64>()
+            })
+            .sum::<u64>();
     }
 }

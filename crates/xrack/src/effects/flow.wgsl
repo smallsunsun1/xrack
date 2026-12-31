@@ -6,6 +6,7 @@ struct Controls {
     dims: vec4u, counts: vec4u,
     origin_dt: vec4f, step_limit: vec4f,
     wind_drag: vec4f, lift_loss: vec4f, burn: vec4f, cooling: vec4f,
+    transport:vec4f, schedule:vec4f,
     jets: array<Jet,64>, coupling: array<Exchange,128>
 }
 struct Voxel { v: vec4f, hot: vec4f }
@@ -96,14 +97,99 @@ fn couple(@builtin(global_invocation_id) gid:vec3u){
     let force=velocity.xyz*exchange.rates.w;
     let rates=array<f32,6>(force.x,force.y,force.z,exchange.rates.x,exchange.rates.y,exchange.rates.z);
     for(var k=0u;k<6u;k++){
-        let amount=i32(clamp(rates[k]*c.origin_dt.w*128.,-2047.,2047.));
+        let amount=i32(clamp(rates[k]*c.schedule.x*128.,-2047.,2047.));
         if amount!=0{atomicAdd(&injected[i].slots[k],amount);}
     }
     if exchange.drag.x>0.{
         let fluid=read_flow(at).v.xyz;
-        let v=velocity.xyz+(fluid-velocity.xyz)*min(c.origin_dt.w*exchange.drag.x,1.);
+        let v=velocity.xyz+(fluid-velocity.xyz)*min(c.schedule.x*exchange.drag.x,1.);
         particles[id].data[1]=vec4f(v,velocity.w);
     }
+}
+// The optional predictor occupies two vec4 slots per cell after curl.
+// Keep the storage binding count within the eight-buffer compute tier.
+fn trace(q:vec3u,i:u32,dt:f32)->vec3f {
+    let h=c.step_limit.xyz;
+    let p=c.origin_dt.xyz+vec3f(q)*h;
+    let v=grid[i].v.xyz;
+    if c.counts.w==0u{return (p-v*dt-c.origin_dt.xyz)/h;}
+    let mid=(p-v*(0.5*dt)-c.origin_dt.xyz)/h;
+    if blocked(mid){return vec3f(q);}
+    let back=(p-read_flow(mid).v.xyz*dt-c.origin_dt.xyz)/h;
+    if blocked(back){return vec3f(q);}
+    return back;
+}
+fn blocked(at:vec3f)->bool {
+    let q=floor(at+0.5);
+    if any(q<vec3f(0.))||any(q>=vec3f(c.dims.xyz)){return false;}
+    return mask[index(vec3u(q))].solid!=0u;
+}
+fn predictor_index(i:u32)->u32 {
+    return select(0u,c.dims.w,c.cooling.y>0.)+2u*i;
+}
+@compute @workgroup_size(64)
+fn predict(@builtin(global_invocation_id) gid:vec3u){
+    let i=gid.x;
+    if i>=c.dims.w{return;}
+    var value=Voxel();
+    if mask[i].solid==0u{
+        value=read_flow(trace(cell(i),i,c.origin_dt.w));
+    }
+    let offset=predictor_index(i);
+    vortex[offset]=value.v;
+    vortex[offset+1u]=value.hot;
+}
+fn correct(q:vec3u,i:u32,back:vec3f,dt:f32)->Voxel{
+    let hi=c.dims.xyz-vec3u(1);
+    let fwd=clamp(trace(q,i,-dt),vec3f(0.),vec3f(hi));
+    let base=vec3u(fwd);
+    let factors=fwd-vec3f(base);
+    let source=vec3u(clamp(back,vec3f(0.),vec3f(hi)));
+    var lo_v=vec4f(1e30);
+    var hi_v=vec4f(-1e30);
+    var lo_h=vec4f(1e30);
+    var hi_h=vec4f(-1e30);
+    var reverse=Voxel();
+    for(var k=0u;k<8u;k++){
+        let delta=vec3u(k&1u,(k>>1)&1u,(k>>2)&1u);
+        let a=grid[index(min(source+delta,hi))];
+        lo_v=min(lo_v,a.v);
+        hi_v=max(hi_v,a.v);
+        lo_h=min(lo_h,a.hot);
+        hi_h=max(hi_h,a.hot);
+        let t=select(1.-factors,factors,delta!=vec3u(0));
+        let w=t.x*t.y*t.z;
+        let at=predictor_index(index(min(base+delta,hi)));
+        reverse.v+=vortex[at]*w;
+        reverse.hot+=vortex[at+1u]*w;
+    }
+    let at=predictor_index(i);
+    return Voxel(clamp(vortex[at]+0.5*(grid[i].v-reverse.v),lo_v,hi_v),
+                 clamp(vortex[at+1u]+0.5*(grid[i].hot-reverse.hot),lo_h,hi_h));
+}
+fn carried(q:vec3u,i:u32,dt:f32)->Voxel{
+    let back=trace(q,i,dt);
+    var old=Voxel();
+    if c.counts.w==2u{old=correct(q,i,back,dt);}else{old=read_flow(back);}
+    if c.transport.x>0.||c.transport.y>0.{
+        var sum=Voxel();
+        var total=0.;
+        for(var axis=0u;axis<3u;axis++){
+            let a=dt/(c.step_limit[axis]*c.step_limit[axis]);
+            for(var k=0u;k<2u;k++){
+                let n=neighbor(q,axis,k==1u);
+                if n<c.dims.w{
+                    sum.v+=grid[n].v*a;
+                    sum.hot+=grid[n].hot*a;
+                    total+=a;
+                }
+            }
+        }
+        let amount=c.transport.xxxy;
+        old.v=(old.v+amount*sum.v)/(vec4f(1.)+total*amount);
+        old.hot=(old.hot+c.transport.y*sum.hot)/(1.+total*c.transport.y);
+    }
+    return old;
 }
 @compute @workgroup_size(64)
 fn advect(@builtin(global_invocation_id) gid:vec3u){
@@ -113,10 +199,9 @@ fn advect(@builtin(global_invocation_id) gid:vec3u){
     let q=cell(i);
     let p=c.origin_dt.xyz+vec3f(q)*c.step_limit.xyz;
     let dt=c.origin_dt.w;
-    let back=(p-grid[i].v.xyz*dt-c.origin_dt.xyz)/c.step_limit.xyz;
-    let old=read_flow(back);
+    let old=carried(q,i,dt);
     var d:array<f32,6>;
-    for(var k=0u;k<6u;k++){d[k]=f32(atomicLoad(&injected[i].slots[k]))/128.;}
+    for(var k=0u;k<6u;k++){d[k]=f32(atomicLoad(&injected[i].slots[k]))/(128.*c.schedule.y);}
     var velocity=old.v.xyz+vec3f(d[0],d[1],d[2]);
     var soot=old.v.w+d[3];
     var heat=old.hot.x+d[4];
@@ -151,7 +236,11 @@ fn advect(@builtin(global_invocation_id) gid:vec3u){
     for(var axis=0u;axis<3u;axis++){
         if neighbor(q,axis,true)==c.dims.w{velocity[axis]=0.;}
     }
-    next[i]=Voxel(vec4f(velocity,soot),vec4f(heat,fuel,0.,0.));
+
+    let span=min(q,c.dims.xyz-vec3u(1)-q);
+    let edge=select(vec3u(2),min(span,vec3u(2)),c.dims.xyz>vec3u(3));
+    let gain=1./(1.+dt*c.transport.w*(1.-0.5*f32(min(edge.x,min(edge.y,edge.z)))));
+    next[i]=Voxel(vec4f(velocity,soot*gain),vec4f(heat*gain,fuel*gain,min(consumed,4096.),0.));
 }
 @compute @workgroup_size(64)
 fn divergence(@builtin(global_invocation_id) gid:vec3u){
@@ -165,7 +254,7 @@ fn divergence(@builtin(global_invocation_id) gid:vec3u){
         if k<c.dims.w{prev=next[k].v[axis];}
         d+=(next[i].v[axis]-prev)/c.step_limit[axis];
     }
-    mask[i].divergence=d;
+    mask[i].divergence=d-c.transport.z*next[i].hot.z/c.origin_dt.w;
 }
 @compute @workgroup_size(64)
 fn relax(@builtin(global_invocation_id) gid:vec3u){

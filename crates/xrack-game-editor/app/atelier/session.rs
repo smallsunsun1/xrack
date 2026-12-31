@@ -82,10 +82,11 @@ impl Session {
             }
         };
         if options.replay.is_some()
-            && options
-                .edits
-                .iter()
-                .any(|v| !inspection(v) || (mode != Mode::Stage && v.starts_with("stage-")))
+            && options.edits.iter().any(|v| {
+                !inspection(v)
+                    || v == "work-do=stream"
+                    || (mode != Mode::Stage && v.starts_with("stage-"))
+            })
         {
             return Err("Choose live playback before editing. Select a context, an item or an inspection tool to review this recording.".into());
         }
@@ -1007,6 +1008,9 @@ impl Session {
     }
     fn file(&mut self, op: &str, value: &str) -> Result<()> {
         let file = Path::new(value);
+        if matches!(op, "work-open-recipes" | "work-save-recipe") {
+            return self.gallery_file(op, file);
+        }
         if matches!(op, "work-list" | "work-copy") {
             return self.selection_file(op, file);
         }

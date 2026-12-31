@@ -3,6 +3,7 @@
 use super::*;
 
 pub(super) enum Link {
+    Output(u32, String),
     Node(Page, u32),
     Asset(String),
     Socket(usize),
@@ -86,6 +87,15 @@ impl Session {
                 self.relist()?;
                 self.work.focus_key(&key.to_string())?;
                 self.work.mode = 0;
+            }
+            Link::Output(call, port) => {
+                self.work.extra = port.clone();
+                self.work.wire = Some(if port.is_empty() {
+                    fx::Input::Socket(call)
+                } else {
+                    fx::Input::Output { call, port }
+                });
+                self.work.message = "armed".into();
             }
             Link::Socket(i) => self.work.mode = i,
             Link::Tick(t) => self.scrub_work(t)?,

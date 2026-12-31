@@ -1,6 +1,6 @@
 //! Conditional publication of a stage and its sidecars. A watcher is a UI
 //! hint. File revisions used by saves live outside the undo history.
-use super::{Result, folder, publish, read};
+use super::{Result, folder, lock_directory, publish, read};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -74,23 +74,6 @@ fn safe(p: &Path) -> Result<()> {
     Ok(())
 }
 
-fn lock_directory(dir: &Path) -> Result<fs::File> {
-    // Use a process-shared file outside the exported tree. The OS releases
-    // its lock on process exit, including after a crash.
-    let root = std::env::temp_dir().join("xrack-stage-writers");
-    fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-    let name = digest(dir.to_string_lossy().to_lowercase().as_bytes());
-    let file = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(root.join(name))
-        .map_err(|e| e.to_string())?;
-    file.try_lock()
-        .map_err(|_| format!("A stage is being saved in {}", dir.display()))?;
-    Ok(file)
-}
 impl Batch {
     fn reserve(&mut self, file: &Path) -> Result<()> {
         safe(file)?;

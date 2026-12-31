@@ -150,6 +150,21 @@ impl Session {
             previous = next;
         }
         if let Some(f) = sample {
+            for (name, slot) in &f.slots {
+                let text = slot.active.as_ref().map_or_else(
+                    || format!("{name}   ·   ×{}", slot.layers()),
+                    |q| {
+                        format!(
+                            "{name} / {}    ·    {}    ·    {}/{}",
+                            q.name,
+                            q.section.clip,
+                            f.tick.saturating_sub(u64::from(q.start)),
+                            q.section.ticks
+                        )
+                    },
+                );
+                s.line("montage", text, PLUM);
+            }
             if let Some(j) = &f.joint {
                 let at = self.project(j.at);
                 let end = self.project(j.tip);
@@ -158,9 +173,30 @@ impl Session {
                 s.dot(end, WARM, 3.);
                 s.line(
                     "state",
-                    format!("{}   ·   {} ms", j.state, j.elapsed_ms),
+                    format!(
+                        "{}   ·   {} ms",
+                        if j.path.len() > 1 {
+                            j.path.join(" / ")
+                        } else {
+                            j.state.clone()
+                        },
+                        j.elapsed_ms
+                    ),
                     MINT,
                 );
+                for (name, profile) in &j.regions {
+                    s.line(
+                        "parallel",
+                        format!(
+                            "{}   ·   {}   ·   {} ms    ×{:.2}",
+                            name,
+                            j.region_paths[name].join(" / "),
+                            profile.elapsed_ms,
+                            profile.weight
+                        ),
+                        PLUM,
+                    );
+                }
                 s.pair(
                     "world",
                     format!("{:.2}, {:.2} px    ·    {:.2}°", j.at[0], j.at[1], j.angle),
@@ -188,8 +224,14 @@ impl Session {
                             "transition"
                         },
                         format!(
-                            "{} → {}    ·    {} ms    ·    #{}",
-                            v.from, v.to, edge.hit.at_ms, edge.hit.edge
+                            "{}{} → {}    ·    {} ms    ·    #{}",
+                            edge.region
+                                .as_ref()
+                                .map_or_else(String::new, |r| format!("{r} / ")),
+                            v.from,
+                            v.to,
+                            edge.hit.at_ms,
+                            edge.hit.edge
                         ),
                         WARM,
                     );
@@ -204,10 +246,18 @@ impl Session {
                         .cast
                         .and_then(|i| self.production.player.plan.scene.casts.get(i))
                         .map_or(&target.actor, |a| &a.id);
+
+                    let detail = match &cue.marker.track {
+                        art::CueTrack::Clip => cue.slot.as_ref().map_or_else(String::new, |s| {
+                            format!(" / {s} / {}", cue.section.as_deref().unwrap_or(""))
+                        }),
+                        art::CueTrack::Region(region) => format!(" / {region}"),
+                        art::CueTrack::Overlay(layer) => format!(" / #{layer}"),
+                    };
                     s.line(
                         "marker",
                         format!(
-                            "{owner}   ·   {:?}   /   {}",
+                            "{owner}{detail}   ·   {:?}   /   {}",
                             cue.marker.cue.kind, cue.marker.cue.name
                         ),
                         WARM,

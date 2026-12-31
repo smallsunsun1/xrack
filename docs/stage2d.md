@@ -154,6 +154,58 @@ Seeking and redrawing restore the sample without re-firing callbacks.
 Pause on a marker to see its name on the stage. In **Inspect**, the
 current frame lists each actor, clip, cue kind and clip-local time.
 
+### Chain actions on independent slots
+
+A skill marker can start a `Montage` on an actor. The section clock and
+fade windows use stage ticks at 60 Hz. Trim offsets use milliseconds.
+In the following example, the `weapon` slot starts with `Strike` and
+branches into `Surge` if the actor's recorded `chain` parameter is above
+0.5 at the end of the wind-up.
+
+~~~json
+{
+  "tick": 0,
+  "action": {
+    "Montage": {
+      "slot": "weapon", "priority": 2, "entry": "wind",
+      "sections": {
+        "wind": {
+          "clip": "Strike", "root": "swordArm",
+          "ticks": 18, "lock_ticks": 10, "fade_out": 4,
+          "branches": [{"gate": {"Above": ["chain", 0.5]}, "to": "surge"}]
+        },
+        "surge": {
+          "clip": "Surge", "ticks": 20, "speed": 1.5, "looping": true,
+          "fade_in": 4, "fade_out": 3
+        }
+      }
+    }
+  }
+}
+~~~
+
+`Actor.controller.changes` supplies parameter snapshots on the stage
+clock. Each section tests its branches in order at the boundary. The first
+match wins. Otherwise follow `next`, or leave the slot. Positive section
+durations allow cycles without infinite transitions in one step. A section
+can set `trim_ms`, playback `speed`, `looping`, a joint `root` and the mix
+`mode`. All named clips, masks and branch destinations must resolve.
+
+Slots are evaluated by name after the actor's regular clip or controller
+and the single `Animate` action. A lower priority cannot replace a playing
+section. The lock window also blocks an equal priority. A higher priority
+interrupts immediately. `{"StopSlot":{"slot":"weapon","fade_ticks":5}}`
+explicitly releases one slot.
+
+An outgoing section can continue to affect the pose during a fade. Only
+the active section owns new markers. Additive gestures retain underlying
+notifications. A full override can suppress them, and a masked override
+only suppresses the joints under its root. On a section boundary the new
+pose is available immediately. Its first interval owns the frame-zero
+cues. `motion_events` and `motion_cues` carry optional `slot` and `section`
+names. The authored skill and committed sections are checked when loading
+a take. Rebuild takes after changing a controller, clip or skill.
+
 ## Bind game data
 
 The strip under the timeline cycles through the selected event fields and

@@ -15,6 +15,7 @@ xrack-ecs.workspace = true
 xrack-runtime.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+naga = { version = "=30.0.1", default-features = false, features = ["wgsl-in"] }
 sha2 = "=0.11.1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

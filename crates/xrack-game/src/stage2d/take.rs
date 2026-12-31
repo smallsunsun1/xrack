@@ -1,4 +1,5 @@
 use super::*;
+use crate::art2d as art;
 use crate::asset_id::digest;
 
 /// Frozen contacts, fragments, water and bound particle inputs. A take is a
@@ -135,6 +136,7 @@ impl Take {
                 )?;
             }
             removed.clone_from(&frame.destroyed);
+            frame.validate_slots(plan)?;
             for (id, clip) in &frame.clips {
                 let actor = plan
                     .scene
@@ -158,6 +160,14 @@ impl Take {
             for event in &frame.motion_events {
                 yes(
                     event.tick <= frame.tick
+                        && montage::valid_marker(
+                            plan,
+                            Some(event.cast),
+                            &event.slot,
+                            &event.section,
+                            &event.clip,
+                            event.tick,
+                        )
                         && event.tick.saturating_add(1) >= frame.tick
                         && plan
                             .scene
@@ -180,35 +190,37 @@ impl Take {
                         .rigs
                         .get(&(actor.atlas.clone(), name.clone()))
                         .ok_or("Missing recorded controller rig")?;
-                    yes(
-                        rig.motion.graph.states.contains_key(&play.state)
-                            && play.elapsed_ms <= millis(frame.tick),
-                        "Invalid animation state or clock",
-                    )?;
 
-                    let mut previous: Option<(u64, &str)> = None;
-                    for hit in &play.transitions {
-                        let edge = rig
-                            .motion
-                            .graph
-                            .transitions
-                            .get(usize::from(hit.edge))
-                            .ok_or("Unknown controller edge")?;
+                    let graph = &rig.motion.graph;
+                    validate_path(
+                        graph,
+                        &play.state,
+                        play.elapsed_ms,
+                        &play.transitions,
+                        frame.tick,
+                    )?;
+                    yes(
+                        graph.regions.keys().eq(play.regions.keys()),
+                        "Missing or extra recorded parallel regions",
+                    )?;
+                    let empty = BTreeMap::new();
+                    let params = actor
+                        .controller
+                        .as_ref()
+                        .and_then(|s| s.changes.range(..=u64::from(frame.tick)).next_back())
+                        .map_or(&empty, |(_, v)| v);
+                    for (key, sample) in &play.regions {
+                        let region = &graph.regions[key];
                         yes(
-                            hit.at_ms >= millis(frame.tick.saturating_sub(1))
-                                && hit.at_ms <= millis(frame.tick)
-                                && hit.exit_ms <= hit.at_ms
-                                && previous.is_none_or(|(start, state)| {
-                                    hit.at_ms - hit.exit_ms == start && edge.from == state
-                                }),
-                            "Invalid controller transition path",
+                            sample.weight == region.weight(params),
+                            "Invalid recorded region weight",
                         )?;
-                        previous = Some((hit.at_ms, &edge.to));
-                    }
-                    if let Some((start, state)) = previous {
-                        yes(
-                            state == play.state && millis(frame.tick) - start == play.elapsed_ms,
-                            "Controller transition does not match the displayed state",
+                        validate_path(
+                            &region.graph,
+                            &sample.state,
+                            sample.elapsed_ms,
+                            &sample.transitions,
+                            frame.tick,
                         )?;
                     }
                     rig.animate(&play.play, millis(frame.tick))?;
@@ -309,4 +321,44 @@ impl Take {
         }
         Ok(())
     }
+}
+
+fn validate_path(
+    graph: &art::MotionGraph,
+    state: &str,
+    elapsed: u64,
+    hits: &[art::TransitionHit],
+    tick: u32,
+) -> Result<()> {
+    yes(
+        graph.states.contains_key(state) && elapsed <= millis(tick),
+        "Invalid animation state or clock",
+    )?;
+    let mut previous: Option<(u64, &str)> = None;
+    for hit in hits {
+        let edge = graph
+            .transitions
+            .get(usize::from(hit.edge))
+            .ok_or("Unknown controller edge")?;
+        yes(
+            hit.at_ms >= millis(tick.saturating_sub(1))
+                && hit.at_ms <= millis(tick)
+                && hit.exit_ms <= hit.at_ms
+                && previous.is_none_or(|(start, from)| {
+                    hit.at_ms - hit.exit_ms == start && graph.matches(&edge.from, from)
+                }),
+            "Invalid controller transition path",
+        )?;
+        previous = Some((
+            hit.at_ms,
+            graph.leaf(&edge.to).ok_or("Invalid state group entry")?,
+        ));
+    }
+    if let Some((start, shown)) = previous {
+        yes(
+            state == shown && millis(tick) - start == elapsed,
+            "Controller transition does not match the displayed state",
+        )?;
+    }
+    Ok(())
 }

@@ -51,11 +51,15 @@ pub fn targets(book: &art::Book, actor: &str, layer: Option<&str>, sequence: &st
 
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct Edge {
+    pub region: Option<String>,
     pub hit: art::TransitionHit,
     pub rule: art::Transition,
 }
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct Joint {
+    pub path: Vec<String>,
+    pub regions: BTreeMap<String, art::RegionSample>,
+    pub region_paths: BTreeMap<String, Vec<String>>,
     pub edges: Vec<Edge>,
     pub at: art::Point,
     pub tip: art::Point,
@@ -71,6 +75,7 @@ pub(super) struct Joint {
 }
 #[derive(Clone, Debug, Serialize)]
 pub(super) struct Moment {
+    pub slots: BTreeMap<String, seq::Slot>,
     pub tick: u64,
     pub joint: Option<Joint>,
     pub changed: bool,
@@ -143,21 +148,51 @@ fn joint(
         .map(|(_, m)| m.clone())
         .unwrap_or_default();
 
-    let edges = controller
-        .into_iter()
-        .flat_map(|c| &c.transitions)
-        .map(|hit| {
-            let rule = rig
-                .motion
-                .graph
-                .transitions
-                .get(usize::from(hit.edge))
-                .ok_or("Unknown controller edge")?
-                .clone();
-            Ok::<_, String>(Edge { hit: *hit, rule })
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let mut edges = Vec::new();
+    let graph = &rig.motion.graph;
+    let mut path = Vec::new();
+    let mut regions = BTreeMap::new();
+    let mut region_paths = BTreeMap::new();
+    if let Some(ctrl) = controller {
+        path = graph
+            .path(&ctrl.state)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let mut extend = |name: Option<&String>,
+                          g: &art::MotionGraph,
+                          hits: &[art::TransitionHit]|
+         -> Result<()> {
+            for hit in hits {
+                let rule = g
+                    .transitions
+                    .get(usize::from(hit.edge))
+                    .ok_or("Unknown controller edge")?
+                    .clone();
+                edges.push(Edge {
+                    region: name.cloned(),
+                    hit: *hit,
+                    rule,
+                });
+            }
+            Ok(())
+        };
+        extend(None, graph, &ctrl.transitions)?;
+        for (k, r) in &ctrl.regions {
+            let g = &graph.regions.get(k).ok_or("Missing motion region")?.graph;
+            extend(Some(k), g, &r.transitions)?;
+            region_paths.insert(
+                k.clone(),
+                g.path(&r.state).into_iter().map(str::to_owned).collect(),
+            );
+        }
+        edges.sort_by_key(|e| e.hit.at_ms);
+        regions.clone_from(&ctrl.regions);
+    }
     Ok(Some(Joint {
+        path,
+        regions,
+        region_paths,
         edges,
         at: matrix.offset,
         tip: matrix.map(rig.joints[j].tip),
@@ -273,13 +308,14 @@ impl Observer for Trace {
             .collect::<Vec<_>>();
         self.entries += cues.len()
             + actions.len()
-            + joint
-                .as_ref()
-                .map_or(0, |v| v.layers.len() + v.inputs.len() + v.edges.len());
+            + joint.as_ref().map_or(0, |v| {
+                v.layers.len() + v.inputs.len() + v.edges.len() + v.regions.len() + v.path.len()
+            });
         if self.entries > 262144 {
             return Err("Use a shorter motion inspection range".into());
         }
         self.frames.push(Moment {
+            slots: frame.montages.get(&actor.id).cloned().unwrap_or_default(),
             tick: frame.tick.into(),
             joint,
             changed,

@@ -339,6 +339,7 @@ fn two_views_share_one_clock_and_feedback_stream() -> Test {
                 ..Limits::desktop()
             },
         )?;
+        player.profile(true);
         player.feedback(4);
         player.configure_canvas(Some(36.));
         player.seek(3)?;
@@ -395,6 +396,30 @@ fn two_views_share_one_clock_and_feedback_stream() -> Test {
                     std::thread::yield_now();
                 }
             };
+
+        renderer.device.poll(w::PollType::wait_indefinitely())?;
+        let stats = player.device_profile()?;
+        assert_eq!((stats.requested, stats.simulated), (3, 3));
+        assert!(stats.bytes.particles > 0 && stats.bytes.total() >= stats.bytes.particles);
+        if stats.supported {
+            assert!(stats.latest(xrack::effects::Interval::Draw).is_some());
+            let sim = stats.latest(xrack::effects::Interval::Simulation);
+            assert_eq!(sim.is_some(), compute);
+            if let Some(v) = sim {
+                assert_eq!((v.from, v.tick), (0, 3));
+            }
+            assert!(stats.samples.iter().all(|s| s.nanoseconds >= 0.));
+            assert_eq!(
+                stats.simulation.count + stats.draw.count,
+                stats.samples.len() as u64
+            );
+            assert_eq!(stats.simulation.count, u64::from(compute));
+            assert!(stats.draw.mean_ns().is_some_and(
+                |v| v >= stats.draw.min_ns.unwrap() && v <= stats.draw.max_ns.unwrap()
+            ));
+        }
+        player.profile(false);
+        assert!(player.device_profile()?.samples.is_empty());
         let selected = sample(Some(0), 3)?;
         assert!(selected.particle.is_some_and(|p| p.alive()));
         assert_eq!(Some(selected.backend), player.backend());
@@ -534,14 +559,27 @@ fn skinned_sprites_masks_and_lights_match_picking_after_an_edit() -> Test {
 #[test]
 fn fluid_matches_reference_in_both_dimensions_and_survives_zero_particles() -> Test {
     let (d, q) = device()?;
-    for (space, emit) in [
-        (Space::World, true),
-        (Space::Canvas, true),
-        (Space::Canvas, false),
+    for (space, emit, method) in [
+        (Space::World, true, Advection::Euler),
+        (Space::Canvas, true, Advection::Euler),
+        (Space::Canvas, false, Advection::Euler),
+        (Space::Canvas, true, Advection::Midpoint),
+        (Space::World, true, Advection::MacCormack),
+        (Space::Canvas, false, Advection::MacCormack),
     ] {
         let mut graph = hearth(space);
         let m = graph.medium.as_mut().unwrap();
         m.iterations = if emit { 9 } else { 10 };
+        if method != Advection::Euler {
+            m.transport = Transport {
+                method,
+                substeps: 2,
+                viscosity: 0.005,
+                diffusivity: 0.003,
+                edge_loss: 1.7,
+                expansion: 0.2,
+            };
+        }
         if !emit {
             graph.emitters.clear();
             m.emitters.clear();
@@ -613,7 +651,7 @@ fn fluid_matches_reference_in_both_dimensions_and_survives_zero_particles() -> T
         }
         assert!(
             total > 1. && largest < 0.001,
-            "{space:?} {emit} {total} {largest}"
+            "{space:?} {emit} {method:?} {total} {largest}"
         );
         let capture = particles.poll()?.ok_or("Missing coupled particles")?;
         assert_eq!(capture.particles.len(), reference.particles().len());
@@ -642,6 +680,22 @@ fn smoke_and_fire_integrate_in_canvas_and_spatial_depth() -> Test {
         let mut g = hearth(space);
         g.emitters.clear();
         g.medium.as_mut().unwrap().emitters.clear();
+        g.parameters.insert("lantern".into(), [0., 0., 0., 1.]);
+        let m = g.medium.as_mut().unwrap();
+        m.lights.push(VolumeLight {
+            position: [0., 0., 2.],
+            direction: [0., 0., -1.],
+            cone_degrees: 65.,
+            range: 6.,
+            color: [0.02, 0.7, 1.],
+            intensity: 9.,
+            driver: Some("lantern".into()),
+            ..Default::default()
+        });
+        m.optics.thermal = 0.6;
+        m.optics.backward = 0.16;
+        m.optics.jitter = 0.4;
+        m.optics.secondary = 0.5;
         let program = g.compile(Limits {
             volume_cells: 4096,
             ..Limits::desktop()
@@ -661,8 +715,12 @@ fn smoke_and_fire_integrate_in_canvas_and_spatial_depth() -> Test {
         }
         let mut render = |reference: bool,
                           samples: u32,
-                          reverse: bool|
+                          reverse: bool,
+                          light: f32|
          -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+            let uniform = [0.25, -0.06, 0., light];
+            cpu.parameter("lantern", uniform)?;
+            gpu.parameter("lantern", uniform)?;
             let depth = (samples > 0).then(|| {
                 target(&d, w::TextureFormat::Depth32Float, samples).create_view(&Default::default())
             });
@@ -701,8 +759,23 @@ fn smoke_and_fire_integrate_in_canvas_and_spatial_depth() -> Test {
             assert_eq!(painter.draw(&mut e, state, surface, view)?, 1);
             take(&d, &q, &color, e)
         };
-        let real = render(false, 0, false)?;
-        let from_cpu = render(true, 0, false)?;
+        let real = render(false, 0, false, 1.)?;
+        let from_cpu = render(true, 0, false, 1.)?;
+        let dark = render(false, 0, false, 0.)?;
+        assert!(
+            real.iter()
+                .zip(&dark)
+                .filter(|(a, b)| a.abs_diff(**b) > 2)
+                .count()
+                > 20
+        );
+        assert!(
+            real.as_chunks::<4>()
+                .0
+                .iter()
+                .zip(dark.as_chunks::<4>().0)
+                .all(|(a, b)| a[3] == b[3])
+        );
         assert!(
             real.as_chunks::<4>()
                 .0
@@ -713,7 +786,7 @@ fn smoke_and_fire_integrate_in_canvas_and_spatial_depth() -> Test {
         );
         assert!(real.iter().zip(from_cpu).all(|(&a, b)| a.abs_diff(b) <= 4));
         for (n, reversed) in [(1, false), (4, true)] {
-            assert!(render(false, n, reversed)?.iter().all(|v| *v == 0));
+            assert!(render(false, n, reversed, 1.)?.iter().all(|v| *v == 0));
         }
     }
     Ok(())
@@ -2605,4 +2678,110 @@ fn nested_wide_expression_and_its_typed_parameter_match_the_device() -> Test {
     invalid.types.insert("weight".into(), FieldType::Scalar);
     assert!(invalid.validate().is_err());
     run(graph, 24)
+}
+
+#[test]
+fn wgsl_multi_output_and_streamed_volume_match_cpu_during_a_batched_upload() -> Test {
+    let (dev, q) = device()?;
+    let mut graph = EffectGraph {
+        space: Space::Canvas,
+        frequency: 60,
+        emitters: vec![Layer {
+            burst: 1,
+            rate: 0,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let table = DataGrid::filled([2, 2, 2], Sampling::Linear, Datum::Vector([0.; 4]))?;
+    graph.tables.insert("lights".into(), Table::Data(table));
+    graph.kernels.insert(
+        "grade".into(),
+        Kernel::from_wgsl(
+            "fn grade(x:vec4f,r:f32,g:f32,b:f32)->vec4f {
+    let mask=smoothstep(0.0,1.0,x.x);
+    let tint=vec3f(r,g,b);
+    return vec4f(mix(tint,tint.bgr,mask),select(0.25,1.0,x.x>=0.5));
+ }",
+        )?,
+    );
+    let mut child = Graph::default();
+    let light = child.push(Operation::Lookup("lights".into()), [Input::scalar(0.5)]);
+    let color = child.push(
+        Operation::Kernel {
+            function: "grade".into(),
+            sockets: 4,
+        },
+        [
+            Input::Socket(light),
+            Input::scalar(0.25),
+            Input::scalar(0.5),
+            Input::scalar(0.75),
+        ],
+    );
+    child.result = Some(color);
+    child.outputs.insert("sample".into(), light);
+    graph.subgraphs.insert("tone".into(), child);
+    let g = &mut graph.emitters[0].update;
+    let call = g.push(
+        Operation::Call {
+            group: "tone".into(),
+            sockets: 0,
+        },
+        [],
+    );
+    g.push(Operation::Store(Attribute::Color), [Input::Socket(call)]);
+    g.push(
+        Operation::Store(Attribute::Style),
+        [Input::Output {
+            call,
+            port: "sample".into(),
+        }],
+    );
+    let program = graph.compile(Limits::desktop())?;
+    let mut gpu = GpuSystem::new(&dev, program.clone())?;
+    let mut cpu = program.instance();
+    let mut enc = dev.create_command_encoder(&Default::default());
+    let mut reads = vec![];
+    for i in 0..3 {
+        let patch = DataWrite {
+            name: "lights".into(),
+            first: if i == 0 { 0 } else { 4 },
+            values: vec![
+                Datum::Vector([if i == 1 { 1. } else { 0.25 }; 4]);
+                if i == 0 { 8 } else { 4 }
+            ],
+        };
+        if i == 1 {
+            let mut provider = |req: DataRequest<'_>| {
+                assert_eq!(req.tick, 1);
+                assert_eq!(req.size, [2, 2, 2]);
+                Ok((patch.first, patch.values.clone()))
+            };
+            let source: &mut dyn DataInterface = &mut provider;
+            cpu.pull("lights", source)?;
+            gpu.pull(&mut enc, "lights", source)?;
+        } else {
+            cpu.write_data(&patch)?;
+            gpu.write_data(&mut enc, &patch)?;
+        }
+        cpu.step();
+        gpu.step(&mut enc, &[])?;
+        assert_eq!(
+            cpu.particles()[0].data[STYLE][0],
+            if i == 1 { 0.625 } else { 0.25 }
+        );
+        reads.push((cpu.particles()[0], gpu.snapshot(&mut enc, true)));
+        if i == 1 {
+            gpu.restore(&mut enc, &cpu.checkpoint()?)?;
+        }
+    }
+    q.submit([enc.finish()]);
+    let mut reads: Vec<_> = reads.into_iter().map(|(p, t)| (p, t.map())).collect();
+    dev.poll(w::PollType::wait_indefinitely())?;
+    for (expected, pending) in &mut reads {
+        let actual = pending.poll()?.ok_or("Pending grid probe")?;
+        compare(expected, &actual.particles[0]);
+    }
+    Ok(())
 }

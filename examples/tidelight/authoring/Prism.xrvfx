@@ -1,0 +1,166 @@
+{
+  "space": "Canvas",
+  "frequency": 60,
+  "event_capacity": 384,
+  "seed": 63217,
+  "imports": {
+    "Workshop": "Wavebank.xrvfxlib"
+  },
+  "tables": {
+    "Dye": {
+      "Data": {
+        "size": [2, 2, 2],
+        "element": "Color",
+        "sampling": "Linear",
+        "values": [
+          [0.005, 0.32, 1, 1],
+          [0.001, 0.04, 0.7, 1],
+          [0.13, 1, 0.45, 1],
+          [0.13, 0.88, 1, 1],
+          [0.88, 0.03, 0.35, 1],
+          [0.41, 0.21, 1, 1],
+          [1, 0.39, 0.04, 1],
+          [0.33, 0.04, 0.91, 1]
+        ]
+      }
+    }
+  },
+  "kernels": {
+    "Rim": {
+      "inputs": [
+        "Vector",
+        "Vector",
+        "Scalar",
+        "Scalar"
+      ],
+      "output": "Vector",
+      "expression": {
+        "wgsl": "fn glow(dye:vec4f, clock:vec4f, power:f32, falloff:f32)->vec4f {\n    let fade = 1.0 - smoothstep(0.08, 1.0, clock.x);\n    let pulse = 0.7 + 0.3 * cos(clock.y * falloff);\n    return vec4f(dye.rgb * power * pulse, dye.a * fade);\n}"
+      }
+    }
+  },
+  "subgraphs": {
+    "TintAndWidth": {
+      "arguments": [
+        "uv",
+        "clock"
+      ],
+      "nodes": [
+        {
+          "id": 1,
+          "kind": {"Lookup": "Dye"},
+          "inputs": [
+            {"Argument": "uv"}
+          ]
+        },
+        {
+          "id": 2,
+          "kind": {
+            "Kernel": {
+              "function": "Rim",
+              "sockets": 4
+            }
+          },
+          "inputs": [
+            {"Socket": 1},
+            {"Argument": "clock"},
+            {
+              "Value": [1.6, 1.6, 1.6, 1.6]
+            },
+            {
+              "Value": [5, 5, 5, 5]
+            }
+          ]
+        },
+        {
+          "id": 3,
+          "kind": "Multiply",
+          "inputs": [
+            {"Socket": 2},
+            {
+              "Value": [0, 0, 0, 10]
+            }
+          ]
+        },
+        {
+          "id": 4,
+          "kind": {
+            "Swizzle": [3, 0, 1, 2]
+          },
+          "inputs": [
+            {"Socket": 3}
+          ]
+        }
+      ],
+      "result": 2,
+      "outputs": {
+        "width": 4
+      }
+    }
+  },
+  "emitters": [
+    {
+      "name": "Prism",
+      "rate": 198,
+      "capacity": 456,
+      "burst": 28,
+      "lifetime": 2,
+      "size": 6,
+      "spread": [228, 87, 0],
+      "gravity": [0, -5, 0],
+      "outputs": [
+        {
+          "Sprite": {
+            "sheet": null,
+            "additive": true
+          }
+        },
+        {
+          "Ribbon": {
+            "samples": 10,
+            "width": 0.26,
+            "taper": 1
+          }
+        }
+      ],
+      "update": {
+        "arguments": [],
+        "result": null,
+        "nodes": [
+          {
+            "id": 1,
+            "kind": {
+              "Call": {
+                "group": "TintAndWidth",
+                "sockets": 2
+              }
+            },
+            "inputs": [
+              {"Random": 349},
+              "Time"
+            ]
+          },
+          {
+            "id": 2,
+            "kind": {"Store": "Color"},
+            "inputs": [
+              {"Socket": 1}
+            ]
+          },
+          {
+            "id": 3,
+            "kind": {"Store": "Style"},
+            "inputs": [
+              {
+                "Output": {
+                  "call": 1,
+                  "port": "width"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

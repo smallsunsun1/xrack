@@ -39,6 +39,7 @@ pub struct Trigger {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ControlSample {
+    pub regions: BTreeMap<String, art::RegionSample>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub transitions: Vec<art::TransitionHit>,
     pub state: String,
@@ -51,6 +52,8 @@ pub struct Sample {
     pub camera: Point,
     pub anchors: Vec<Point>,
     pub clips: BTreeMap<String, ActiveClip>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub montages: BTreeMap<String, BTreeMap<String, Slot>>,
     pub controllers: BTreeMap<String, BTreeMap<String, ControlSample>>,
     pub motion_events: Vec<AnimationEvent>,
     pub motion_cues: Vec<MotionCue>,
@@ -144,6 +147,7 @@ impl Playback {
     fn pose(&mut self, plan: &Plan) -> Result<()> {
         let tick = self.frame.tick;
         self.frame.controllers.clear();
+        let intervals = self.frame.advance_montages(plan)?;
         let mut poses: BTreeMap<String, BTreeMap<String, Vec<Transform>>> = BTreeMap::new();
         let mut active = BTreeSet::new();
         let mut sampled = BTreeSet::new();
@@ -175,7 +179,7 @@ impl Playback {
                         }
                         std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
                     };
-                    let pass = replay.step_sample(&skin.motion, u64::from(tick), HZ)?;
+                    let pass = replay.step_sample(skin, u64::from(tick), HZ)?;
                     events = pass.events;
                     self.frame
                         .controllers
@@ -185,6 +189,7 @@ impl Playback {
                             part.sprite.clone(),
                             ControlSample {
                                 transitions: pass.transitions,
+                                regions: pass.regions,
                                 state: pass.state,
                                 elapsed_ms: pass.elapsed,
                                 play: pass.play,
@@ -197,13 +202,19 @@ impl Playback {
                     let after = (tick > 1).then(|| millis(tick - 1));
                     for (at_ms, cue) in clip.events(after, millis(tick))? {
                         events.push(art::FiredCue {
+                            track: art::CueTrack::Clip,
                             at_ms,
                             clip: key.clone(),
                             cue: cue.clone(),
                         });
                     }
                 }
+                let base = self.frame.motion_cues.len();
                 self.frame.collect_cues(actor, &part.sprite, skin, events)?;
+                if let Some(spans) = intervals.get(&actor.id) {
+                    self.frame
+                        .slot_cues(actor, &part.sprite, skin, spans, base)?;
+                }
                 if skin.motion.springs.is_empty() {
                     continue;
                 }
@@ -607,8 +618,12 @@ impl Playback {
             };
             let start = skill.script.cues.partition_point(|q| q.tick < age);
             let end = skill.script.cues.partition_point(|q| q.tick <= age);
-            for m in &skill.script.cues[start..end] {
-                if matches!(m.action, Action::Animate(_) | Action::Resume { .. }) {
+            for (offset, m) in skill.script.cues[start..end].iter().enumerate() {
+                if matches!(m.action, Action::Montage(_) | Action::StopSlot { .. }) {
+                    self.frame
+                        .change_montage(plan, i, start + offset, &m.action)?;
+                    anchor = plan.anchor(cast, &self.frame)?;
+                } else if matches!(m.action, Action::Animate(_) | Action::Resume { .. }) {
                     self.frame.override_motion(plan, i, &m.action)?;
                     anchor = plan.anchor(cast, &self.frame)?;
                 }
@@ -640,7 +655,10 @@ impl Playback {
             self.frame.bindings.extend(readings);
             for marker in &skill.script.cues[start..end] {
                 match &marker.action {
-                    Action::Animate(_) | Action::Resume { .. } => {}
+                    Action::Montage(_)
+                    | Action::StopSlot { .. }
+                    | Action::Animate(_)
+                    | Action::Resume { .. } => {}
                     Action::Sound { file } => self.frame.sounds.push(asset(&cast.skill, file)?),
                     Action::Set { parameter, value } => self.frame.values.push((
                         i,

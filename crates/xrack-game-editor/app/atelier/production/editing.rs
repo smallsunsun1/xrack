@@ -184,7 +184,7 @@ impl Desk {
     }
     /// A change to an existing shared skill is immediately visible on every
     /// instance. A dropped bare effect receives its own skill on first edit.
-    pub(super) fn script(
+    pub(in super::super) fn script(
         &mut self,
         i: usize,
         run: impl FnOnce(&mut seq::Skill) -> Result<()>,

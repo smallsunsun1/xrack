@@ -1,10 +1,12 @@
 // Reconstruct a world ray per pixel. The same optical integration supports a
 // single slab in a 2D canvas and a finite grid viewed from inside or outside.
+struct LocalLight { position_range:vec4f, color_shadows:vec4f, direction:vec4f }
 struct View {
     clip:array<vec4f,4>, inverse:array<vec4f,4>,
     dimensions:vec4u, extent:vec4f, transform:vec4f,
     origin:vec4f, cell:vec4f, sun:vec4f, smoke:vec4f, fire:vec4f, scatter:vec4f,
     core:vec4f, detail:vec4f, drift:vec4f,
+    extra:vec4f, thermal:vec4f, lights:array<LocalLight,8>,
 }
 struct Voxel { velocity_density:vec4f, energy:vec4f }
 @group(0) @binding(0) var<uniform> camera:View;
@@ -42,10 +44,11 @@ fn medium(p:vec3f)->vec3f {
         let v=voxels[b.x+n.x*(b.y+n.y*b.z)];
         result+=vec3f(v.velocity_density.w,v.energy.xy)*(w.x*w.y*w.z);
     }
-    // Open volume boundary. Fade over the outer two cell centres to
+    // Fade at least the outer two cell centres of each active axis to
     // suppress a hard smoke rectangle while keeping single-slice effects.
     let edge=min(c+0.5,vec3f(n)-0.5-c);
-    let feather=select(smoothstep(vec3f(0.5),vec3f(2.5),edge),vec3f(1.),n<=vec3u(3));
+    let width=max(vec3f(2.5),vec3f(n)*camera.thermal.w);
+    let feather=select(smoothstep(vec3f(0.5),width,edge),vec3f(1.),n<=vec3u(3));
     return result*feather.x*feather.y*feather.z;
 }
 // The small-scale component lives in the medium's frame. The playhead,
@@ -77,16 +80,61 @@ fn perturb(p:vec3f, field:vec3f)->vec3f{
     let n=strength*(broad+0.45*fine);
     return field*max(vec3f(0.),1.+vec3f(0.52,1.,0.43)*n);
 }
-fn lighting(p:vec3f,l:vec3f)->f32{
+// Direct transport uses a normalized two-lobe phase function. The smaller
+// optical depth term approximates diffuse fill in the shadowed medium.
+fn lobe(g:f32,mu:f32)->f32{
+    return (1.-g*g)*pow(max(1.+g*g-2.*g*mu,0.0025),-1.5);
+}
+fn scatter(p:vec3f,l:vec3f,ray:vec3f,distance:f32,shadows:bool)->f32{
     let steps=u32(camera.scatter.y);
-    if steps==0u{return 1.;}
-    let travel=interval(p,l).y;
+    let g=camera.scatter.x;
+    let cosine=clamp(dot(l,ray),-1.,1.);
+    let phase=mix(lobe(g,cosine),lobe(-0.65*g,cosine),camera.extra.y);
+    if !shadows||steps==0u{return phase;}
+    let travel=min(distance,max(0.,interval(p,l).y));
     let stride=travel/f32(steps);
     var optical=0.;
     for(var i=0u;i<steps;i++){
         optical+=medium(p+l*(f32(i)+0.5)*stride).x*stride;
     }
-    return exp(-optical*camera.smoke.w);
+    let depth=optical*camera.smoke.w;
+    let direct=exp(-depth);
+    return direct*phase+camera.extra.x*(1.-direct)*exp(-0.33*depth);
+}
+fn radiance(p:vec3f,ray:vec3f,sun:vec3f)->vec3f {
+    var light=vec3f(camera.sun.w+scatter(p,sun,ray,1e20,true));
+    for(var i=0u;i<u32(camera.thermal.z);i++){
+        let source=camera.lights[i];
+        let d=source.position_range.xyz-p;
+        let r=length(d);
+        if r>=source.position_range.w{continue;}
+        let l=d/max(r,1e-6);
+        let f=r/source.position_range.w;
+        var atten=(1.-f*f)*(1.-f*f)/(1.+8.*f*f);
+        let cone=source.direction.w;
+        if cone> -0.999999 {
+            let angle=dot(-l,normalize(source.direction.xyz));
+            atten*=smoothstep(cone,mix(cone,1.,0.22),angle);
+        }
+        if atten>0.00001{
+            let visibility=scatter(p,l,ray,r,source.color_shadows.w>0.);
+            light+=source.color_shadows.xyz*(atten*visibility);
+        }
+    }
+    return light;
+}
+fn flame_color(strength:f32)->vec3f {
+    let factor=smoothstep(0.,camera.core.w,strength);
+    let palette=mix(camera.fire.xyz,camera.core.xyz,factor);
+    if camera.extra.z<=0.{return palette;}
+    // Evaluate Planck's law at three representative wavelengths, normalize
+    // to chromaticity, and retain the peak intensity of the authored ramp.
+    let t=mix(camera.thermal.x,camera.thermal.y,factor);
+    let nm=vec3f(610.,550.,460.);
+    let b=pow(610./nm,vec3f(5.))/(exp(vec3f(14387769.)/(nm*t))-vec3f(1.));
+    let peak=max(palette.x,max(palette.y,palette.z));
+    let tint=b*(peak/max(1e-24,max(b.x,max(b.y,b.z))));
+    return mix(palette,tint,camera.extra.z);
 }
 fn visible(p:vec3f,coord:vec2f)->f32{
     return 1.; // VISIBILITY
@@ -105,12 +153,11 @@ fn visible(p:vec3f,coord:vec2f)->f32{
     let count=u32(clamp(ceil(length(direction/camera.cell.xyz)*(span.y-span.x)*1.25),1.,f32(camera.dimensions.w)));
     let step_size=(span.y-span.x)/f32(count);
     let sun=select(vec3f(0.,0.,1.),normalize(camera.sun.xyz),dot(camera.sun.xyz,camera.sun.xyz)>1e-8);
-    let g=camera.scatter.x;
-    let phase=(1.-g*g)*pow(max(1.+g*g-2.*g*dot(sun,direction),0.01),-1.5);
+    let jitter=0.5+0.49*camera.extra.w*value(vec3i(vec2i(frag.xy),13));
     var result=vec3f(0.);
     var transmittance=1.;
     for(var i=0u;i<count;i++){
-        let p=start+direction*(span.x+(f32(i)+0.5)*step_size);
+        let p=start+direction*(span.x+(f32(i)+jitter)*step_size);
         let coverage=visible(p,frag.xy);
         if coverage==0.{break;}
         let field=perturb(p,medium(p));
@@ -121,15 +168,13 @@ fn visible(p:vec3f,coord:vec2f)->f32{
         let extinction=soot*camera.smoke.w+absorption;
         if extinction<=1e-6{continue;}
         let alpha=(1.-exp(-extinction*step_size))*coverage;
-        let light=lighting(p,sun);
-        let ambient=camera.sun.w;
-        let color=camera.smoke.xyz*(ambient+light*phase);
-        let flame=mix(camera.fire.xyz,camera.core.xyz,smoothstep(0.,camera.core.w,hot));
+        let color=camera.smoke.xyz*radiance(p,direction,sun);
+        let flame=flame_color(hot);
         let incandescence=(0.55+0.5*min(field.z,1.))*camera.fire.w;
         let source=color*(soot*camera.smoke.w)+flame*(absorption*incandescence);
         result+=transmittance*source*(alpha/max(extinction,1e-6));
         transmittance*=1.-alpha;
         if transmittance<0.004{break;}
     }
-    return vec4f(result,1.-transmittance);
+    return vec4f(min(result,vec3f(65504.)),1.-transmittance);
 }

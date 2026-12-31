@@ -48,6 +48,7 @@ impl Session {
             .ok_or("Unknown graph page")?;
         self.effect.select(slot)?;
         self.work.group_page = Some(page);
+        self.work.wire = None;
         self.work.focus = None;
         self.work.page = 0;
         self.work.mode = 0;
@@ -105,7 +106,7 @@ impl Session {
                 let users = g
                     .nodes
                     .iter()
-                    .filter(|m| m.inputs.contains(&Input::Socket(n.id)))
+                    .filter(|m| m.inputs.iter().any(|v| v.source() == Some(n.id)))
                     .count();
                 Row::new(
                     n.id,
@@ -121,6 +122,37 @@ impl Session {
             })
             .collect())
     }
+
+    fn outputs_for(
+        &self,
+        p: &Page,
+        selection: &BTreeSet<u32>,
+        main: u32,
+    ) -> Result<BTreeMap<String, u32>> {
+        if !self.work.multi_out {
+            return Ok(BTreeMap::new());
+        }
+        let g = p.get(self.effect.doc.asset())?;
+        let mut ports = BTreeMap::new();
+        for &id in selection {
+            if id == main {
+                continue;
+            }
+            let consumers = g
+                .nodes
+                .iter()
+                .filter(|n| n.inputs.iter().any(|pin| pin.source() == Some(id)))
+                .collect::<Vec<_>>();
+            if consumers.is_empty()
+                || consumers.iter().any(|n| !selection.contains(&n.id))
+                || g.outputs.values().any(|v| *v == id)
+                || g.result == Some(id)
+            {
+                ports.insert(format!("out{id}"), id);
+            }
+        }
+        Ok(ports)
+    }
     pub(super) fn group_sheet(&self, s: &mut Sheet) -> Result<()> {
         let p = self.group()?;
         s.title = p.label();
@@ -132,6 +164,48 @@ impl Session {
         let doc = &self.effect.doc;
         let mut valid = false;
         if let Some(n) = node {
+            let g = p.get(doc.asset())?;
+            s.shortcut("multi", self.work.multi_out);
+            if self.work.wire.is_some() {
+                s.shortcut("connect", true);
+            } else {
+                s.shortcut("arm", false);
+            }
+            if let Page::Group(_) = p
+                && g.result.is_some()
+            {
+                s.shortcut("result", g.outputs.values().any(|&id| id == n.id));
+            }
+            if let Some(src) = &self.work.wire {
+                s.line("armed", panel::binding(src), WARM);
+            }
+            if !n.kind.writes() {
+                s.reference(
+                    "primary",
+                    format!("#{}", n.id),
+                    MINT,
+                    Link::Output(n.id, String::new()),
+                );
+            }
+            if let Some(child) = called(n).and_then(|k| doc.asset().subgraphs.get(k)) {
+                for k in child.outputs.keys() {
+                    s.reference(
+                        "result",
+                        format!("#{}.{}", n.id, k),
+                        PLUM,
+                        Link::Output(n.id, k.clone()),
+                    );
+                }
+            }
+            for (k, id) in &g.outputs {
+                s.reference(
+                    "exposed",
+                    format!("{k}    ←    #{id}"),
+                    PLUM,
+                    Link::Node(p.clone(), *id),
+                );
+            }
+
             s.subtitle = format!("#{}   ·   {}", n.id, panel::title(&n.kind));
             if !n.inputs.is_empty() {
                 s.mode = "socket".into();
@@ -150,7 +224,11 @@ impl Session {
                 }
             }
             if !selection.is_empty() {
-                match doc.extraction(p, &selection, n.id) {
+                let outputs = self.outputs_for(p, &selection, n.id)?;
+                for (name, id) in &outputs {
+                    s.line("exposed", format!("{name}    ←    #{id}"), WARM);
+                }
+                match doc.extraction_with(p, &selection, n.id, &outputs) {
                     Ok((pins, shared)) => {
                         valid = true;
                         s.line("pins", pins.len(), MINT);
@@ -184,6 +262,9 @@ impl Session {
                 .iter()
                 .enumerate()
                 .map(|(i, v)| match v {
+                    Input::Output { call, .. } => {
+                        (panel::binding(v), Some(Link::Node(p.clone(), *call)))
+                    }
                     Input::Socket(id) => (
                         format!(
                             "{}   #{}",
@@ -203,7 +284,7 @@ impl Session {
             for other in graph
                 .nodes
                 .iter()
-                .filter(|m| m.inputs.contains(&Input::Socket(n.id)))
+                .filter(|m| m.inputs.iter().any(|v| v.source() == Some(n.id)))
             {
                 let name = format!("#{}   {}", other.id, panel::title(&other.kind));
                 s.reference("consumer", &name, PLUM, Link::Node(p.clone(), other.id));
@@ -265,6 +346,69 @@ impl Session {
         let slot = self.work.mode % n.inputs.len().max(1);
         let prior = self.effect.doc.revision();
         match op {
+            "work-multi" => {
+                self.work.multi_out = !self.work.multi_out;
+                return Ok(());
+            }
+            "work-arm" | "work-port" => {
+                if n.kind.writes() {
+                    return Err("Choose a node with a value".into());
+                }
+                let name = self.work.extra.trim();
+                let input = if op == "work-port" || (!name.is_empty() && called(&n).is_some()) {
+                    let group = called(&n).ok_or("Choose a group call")?;
+                    if !self.effect.doc.asset().subgraphs[group]
+                        .outputs
+                        .contains_key(name)
+                    {
+                        return Err("Choose a named result on this call".into());
+                    }
+                    Input::Output {
+                        call: n.id,
+                        port: name.into(),
+                    }
+                } else {
+                    Input::Socket(n.id)
+                };
+                self.work.wire = Some(input);
+                self.work.message = "armed".into();
+                return Ok(());
+            }
+            "work-connect" => {
+                let source = self.work.wire.clone().ok_or("Choose a source pin")?;
+                if n.id == source.source().unwrap_or_default() {
+                    self.work.wire = None;
+                    return Ok(());
+                }
+                self.effect.doc.connect(&p, n.id, slot, source)?;
+                self.work.wire = None;
+            }
+            "work-result" => {
+                let Page::Group(group) = &p else {
+                    return Err("Enter a pure group first".into());
+                };
+                let key = self.work.extra.trim();
+                let g = p.get(self.effect.doc.asset())?;
+                if let Some((old, _)) = g.outputs.iter().find(|(_, v)| **v == n.id) {
+                    let old = old.clone();
+                    if key.is_empty() {
+                        self.effect.doc.result_pin(group, &old, None)?;
+                    } else {
+                        self.effect.doc.rename_output(group, &old, key)?;
+                    }
+                } else {
+                    let key = if key.is_empty() {
+                        format!("out{}", n.id)
+                    } else {
+                        key.to_string()
+                    };
+                    if g.outputs.contains_key(&key) {
+                        return Err("Output name is already in use".into());
+                    }
+                    self.effect.doc.result_pin(group, &key, Some(n.id))?;
+                }
+                self.work.extra.clear();
+            }
             "work-mode" => {
                 self.work.mode = (slot + 1) % n.inputs.len().max(1);
                 return Ok(());
@@ -277,9 +421,10 @@ impl Session {
             }
             "work-extract" => {
                 let selected = self.checked_nodes()?;
+                let extra = self.outputs_for(&p, &selected, n.id)?;
                 self.effect
                     .doc
-                    .extract(&p, &selected, n.id, &self.work.value)?;
+                    .extract_outputs(&p, &selected, n.id, &self.work.value, &extra)?;
                 self.work.checked = [n.id.to_string()].into();
             }
             "work-enter" => {

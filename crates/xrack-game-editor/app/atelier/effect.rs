@@ -24,7 +24,7 @@ pub(super) struct Emitter {
     pub timeline: Timeline,
     pub rupture: Option<rupture::Preview>,
     pub binding: String,
-    _registration: effects::Binding,
+    pub(super) registration: effects::Binding,
     pub sample: Sample,
     pub path: Option<PathBuf>,
     pub page: usize,
@@ -48,6 +48,17 @@ fn clip(sample: Sample) -> EffectGraph {
     }
 }
 
+pub(super) fn view_scale(g: &EffectGraph) -> f32 {
+    if let Some(m) = &g.medium {
+        let height = m.grid.step[1] * m.grid.size[1] as f32;
+        let width = m.grid.step[0] * m.grid.size[0] as f32;
+        (288. / height).min(760. / width).clamp(0.01, 10000.)
+    } else if g.space == fx::Space::Canvas {
+        1.
+    } else {
+        79.
+    }
+}
 fn assets(doc: &GraphEditor, path: Option<&Path>) -> Result<effects::Assets> {
     atelier::library::resolve(doc.asset(), path.map_or_else(|| Path::new("."), folder))
 }
@@ -73,13 +84,7 @@ impl Emitter {
         }
         let program = g.compile(limits)?;
         let player = effects::Player::new(g.clone(), assets.clone(), limits)?;
-        let scale = if g.medium.is_some() {
-            72.
-        } else if g.space == fx::Space::Canvas {
-            1.
-        } else {
-            79.
-        };
+        let scale = view_scale(g);
         player.configure_canvas(Some(scale));
         let mut timeline = Timeline::new(program.clone());
         let rupture = if sample == Sample::Cascade {
@@ -117,7 +122,7 @@ impl Emitter {
             timeline,
             rupture,
             binding,
-            _registration: registered,
+            registration: registered,
             sample,
             path: path.map(Path::to_owned),
             page,
@@ -208,7 +213,18 @@ impl Emitter {
         let program = g.compile(limits)?;
         let assets = assets(&self.doc, self.path.as_deref())?;
         let next = effects::Player::new(g.clone(), assets.clone(), limits)?;
-        next.configure_canvas(Some(self.scale));
+        let scale = if g.space != self.program.space
+            || g.medium.is_some() != self.program.flow.is_some()
+            || g.medium
+                .as_ref()
+                .zip(self.program.flow.as_ref())
+                .is_some_and(|(m, p)| m.grid != p.medium.grid)
+        {
+            view_scale(g)
+        } else {
+            self.scale
+        };
+        next.configure_canvas(Some(scale));
         let mut timeline = Timeline::new(program.clone());
         if self.rupture.is_none() {
             timeline.inherit(&self.timeline)?;
@@ -236,9 +252,10 @@ impl Emitter {
         self.timeline = timeline;
         self.compare = None;
         self.player = next;
+        self.scale = scale;
         self.program = program;
         self.assets = assets;
-        self._registration = registration;
+        self.registration = registration;
         self.binding = key;
         if self.page().is_err() {
             self.select(0)?;
@@ -271,7 +288,7 @@ impl Emitter {
         self.player = player;
         self.assets = resolved;
         self.binding = key;
-        self._registration = handle;
+        self.registration = handle;
         self.baked = None;
         Ok(())
     }
@@ -363,6 +380,7 @@ impl Emitter {
             let mut surface = false;
             for input in self.timeline.inputs(t) {
                 match input {
+                    Command::Data(write) => self.player.write_data(write.clone())?,
                     Command::Set(name, v) => self.player.parameter(name, *v)?,
                     Command::Trigger(e) => self.player.send(*e)?,
                     Command::Puff(jet) => self.player.inject(*jet)?,

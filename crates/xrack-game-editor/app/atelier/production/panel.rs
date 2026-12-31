@@ -292,6 +292,8 @@ impl Desk {
                 let (name, color) = match &m.action {
                     Emit(e) => (e.channel.clone(), MINT),
                     Animate(a) => (a.clip.clone(), PLUM),
+                    Montage(m) => (format!("{} / {}", m.slot, m.entry), PLUM),
+                    StopSlot { slot, .. } => (format!("↩ {slot}"), PLUM),
                     Resume { .. } => ("↩".into(), PLUM),
                     Sound { file } => (file.clone(), WARM),
                     Projectile { channel, .. } => (format!("→ {channel}"), BLUE),

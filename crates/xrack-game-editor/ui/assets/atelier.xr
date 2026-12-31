@@ -39,13 +39,14 @@ component DeskButton inherits Button {
     in property <bool> selected;
     in property <bool> solid-accent;
     in property <bool> quiet;
+    in property <string> assist;
     in property <bool> available:true;
     signal go();
     width:84px; height:31px; border-radius:6px; padding:0px;
     enabled <- root.available;
     background <- root.solid-accent ? #79e4c7 : root.selected ? #21423f : root.quiet ? #171d28 : #252e3c;
     color <- root.solid-accent ? #0a2522 : root.selected ? #93f0d7 : #d8deeb;
-    text <- root.label; accessible-name <- root.label;
+    text <- root.label; accessible-name <- root.assist==""?root.label:root.assist;
     ButtonContent {
         Text {width:100%;height:100%;text <- root.label;font-size:12px;font-weight:600;
             color <- !root.available ? #576578 : root.solid-accent ? #102a27 : root.selected ? #95f4d9 : #dce4ef;
@@ -120,6 +121,28 @@ component DependencyCard inherits Rectangle {
     link := TouchArea {width:100%;height:100%;visible <- root.data.id>=0;cursor-shape:pointer;
         accessible-name <- root.data.title;clicked=>{root.follow.emit();}}
 }
+component EffectDial inherits Rectangle {
+    in property <WorkRow> setting;
+    private property <string> caption <- @tr("work-dial",code:root.setting.title);
+    signal changed(value:int);
+    width:249px;height:36px;background:#101925;border-radius:5px;
+    less := DeskButton {x:3px;y:3px;width:28px;height:30px;quiet:true;label:"−";available <- root.setting.marked;
+        assist <- @tr("work-decrease",name:root.caption);go=>{root.changed.emit(1001);}}
+    more := DeskButton {x:218px;y:3px;width:28px;height:30px;quiet:true;label:"+";available <- root.setting.active;
+        assist <- @tr("work-increase",name:root.caption);go=>{root.changed.emit(1002);}}
+    Text {x:39px;y:2px;width:106px;height:20px;vertical-alignment:center;color:#bfcde1;font-size:11px;
+        text <- root.caption;max-lines:1;overflow <- elide;}
+    Text {x:142px;y:2px;width:67px;height:20px;vertical-alignment:center;horizontal-alignment:right;
+        color <- root.setting.tone;font-size:12px;font-weight:600;text <- root.setting.amount;}
+    Rectangle {x:40px;y:26px;width:168px;height:3px;background:#303f54;border-radius:1px;}
+    Rectangle {x:40px;y:26px;width <- root.setting.fraction * 168px;height:3px;background <- root.setting.tone;}
+    Rectangle {x <- 37px + root.setting.fraction * 168px;y:24px;width:7px;height:7px;border-radius:4px;background <- root.setting.tone;}
+    dial-hit := TouchArea {x:39px;y:19px;width:170px;height:17px;accessible-name <- root.caption;cursor-shape:pointer;
+        pointer-event(e)=>{if e.kind==PointerEventKind.up {
+            root.changed.emit(Math.round(Math.clamp(e.x/170px,0,1)*1000));
+        }}}
+}
+
 component ProductionDetail inherits Rectangle {
     in property <PanelItem> info;
     signal follow();
@@ -260,10 +283,20 @@ export component AtelierDesk inherits Window {
     in property <int> work-from;
     in property <int> work-to;
     in property <[PanelItem]> work-lines;
+    in property <[WorkRow]> work-dials;
+    private property <length> work-dial-height <- Model.count(root.work-dials)>0 ? 164px : 0px;
     in property <[PanelItem]> work-actions;
+    in property <[PanelItem]> work-shortcuts;
+    in property <bool> work-gpu;
+    in property <string> work-pane;
+    in property <int> work-preview-tick:-1;
+    in property <int> work-preview-hz:60;
+    private property <int> work-cursor <- root.work-preview-tick>=0?root.work-preview-tick:root.ticks;
+    in-out property <string> work-code;
+    private property <bool> work-source-code <- root.work-pane=="wgsl" || root.work-pane=="data" || root.work-pane=="machine" || root.work-pane=="retarget" || root.work-pane=="sequencer" || root.work-pane=="repair" || root.work-pane=="recipe" || root.work-pane=="medium";
     in property <[WorkRow]> work-rows;
     in property <[FxCard]> work-cards;
-    private property <bool> work-multi <- root.work-tab==0 || root.work-tab==1 || root.work-tab==3;
+    private property <bool> work-multi <- root.work-pane=="machine" || root.work-tab==1 || ((root.work-tab==0 || root.work-tab==3) && root.work-pane=="");
     in property <float> stage-width:800;
     in property <float> stage-height:308;
     in property <bool> stage-take;
@@ -424,8 +457,16 @@ export component AtelierDesk inherits Window {
     }
     private property <bool> work-edits <- root.work-tab==0 || root.work-tab==3 || root.work-tab==4;
     private property <bool> work-span <- root.work-to>root.work-from;
-    private property <length> work-top <- root.work-preview ? 263px : 55px;
+    private property <length> work-top <- root.work-preview || root.work-source-code ? 263px : 55px;
     private property <length> work-list-top <- root.work-top + (root.work-span?63px:0px);
+    work-target := FileDialog {mode:select-folder;title <- @tr("work-action",code:"import-target");
+        accepted(paths)=>{root.work-value=self.selected-file;root.edited.emit("work-value",self.selected-file);}}
+    work-read-recipes := FileDialog {mode:open-file;title <- @tr("work-action",code:"open-recipes");name-filters:[@tr("work-library-filter")];
+        accepted(paths)=>{root.io.emit("work-open-recipes",self.selected-file);}}
+    work-write-recipe := FileDialog {mode:save-file;title <- @tr("work-action",code:"save-recipe");name-filters:[@tr("work-library-filter")];file-name:"Gallery.xrvfxlib";
+        accepted(paths)=>{root.io.emit("work-save-recipe",self.selected-file);}}
+    work-open-rig := FileDialog {mode:open-file;title <- @tr("work-field",code:"motion-source");name-filters:[@tr("work-rig-filter")];
+        accepted(paths)=>{root.work-value=self.selected-file;root.edited.emit("work-value",self.selected-file);}}
     work-list := FileDialog {mode:open-file;title <- @tr("work-list");
         accepted(paths)=>{root.io.emit("work-list",self.selected-file);}}
     work-copy := FileDialog {mode:select-folder;title <- @tr("work-destination");
@@ -842,10 +883,15 @@ export component AtelierDesk inherits Window {
         DeskButton {x:1045px;y:17px;width:70px;quiet:true;label <- @tr("fx-other-language");go=>{root.command.emit("language",0);}}
         work-export := DeskButton {x:1122px;y:17px;width:111px;available <- !root.work-busy;label <- @tr("work-export");go=>{work-report.open();}}
         work-close := DeskButton {x:1243px;y:17px;width:99px;selected:true;label <- @tr("work-close");go=>{root.command.emit("work-close",0);}}
-        Text {x:24px;y:74px;width:433px;height:37px;text <- root.document;font-size:17px;font-weight:700;
+        for shortcut[i] in root.work-shortcuts: DeskButton {
+            x <- 17px + i*130px;y:77px;width:124px;height:31px;selected <- shortcut.active;
+            label <- @tr("work-action",code:shortcut.topic);
+            go=>{root.command.emit("work-"+shortcut.topic,shortcut.id);}}
+        Text {visible <- Model.count(root.work-shortcuts)==0;x:24px;y:74px;width:433px;height:37px;text <- root.document;font-size:17px;font-weight:700;
             color:#e4ebf6;vertical-alignment:center;max-lines:1;overflow <- elide;}
-        Text {x:468px;y:74px;width:862px;height:37px;font-size:13px;color:#a7b9d3;
-            text <- @tr("work-help",tab:root.work-tab);max-lines:2;vertical-alignment:center;horizontal-alignment:right;}
+        Text {x <- Model.count(root.work-shortcuts)>6?1066px:Model.count(root.work-shortcuts)>3?808px:468px;
+            y:74px;width <- Model.count(root.work-shortcuts)>6?264px:Model.count(root.work-shortcuts)>3?522px:862px;height:37px;font-size:13px;color:#a7b9d3;
+            text <- Model.count(root.work-shortcuts)>6?@tr("work-wires-help"):root.work-pane!="" ? @tr("work-instructions",code:root.work-pane) : root.work-gpu ? @tr("work-gpu-help") : @tr("work-help",tab:root.work-tab);max-lines:2;vertical-alignment:center;horizontal-alignment:right;}
         Rectangle {x:16px;y:121px;width:758px;height:681px;border-radius:10px;background:#161e2b;
             work-search := LineEdit {x:17px;y:17px;width <- root.work-multi ? (root.work-facet==""?499px:293px):515px;height:33px;font-size:13px;
                 background:#0c1320;color:#e5eeff;border-color:#334157;border-width:1px;border-radius:6px;
@@ -863,13 +909,13 @@ export component AtelierDesk inherits Window {
             Text {x:19px;y:64px;width:480px;height:21px;font-size:12px;font-weight:600;color:#95a9c6;
                 text <- @tr("work-count",shown:root.work-count,total:root.work-total);vertical-alignment:center;}
             Text {x:426px;y:64px;width:310px;height:21px;font-size:12px;color:#92ead6;horizontal-alignment:right;
-                vertical-alignment:center;text <- root.work-multi ? @tr("work-marked",count:root.work-marked) : @tr("work-column",tab:root.work-tab);}
+                vertical-alignment:center;text <- root.work-multi ? @tr("work-marked",count:root.work-marked) : root.work-gpu ? @tr("work-gpu-column") : root.work-pane!="" ? @tr("work-detail-column",code:root.work-pane) : @tr("work-column",tab:root.work-tab);}
             Rectangle {x:17px;y:92px;width:724px;height:1px;background:#314055;}
             for row[i] in root.work-rows: ProductionRow {x:17px;y <- 100px + i*50px;
                 entry <- row;multi <- root.work-multi;pick=>{root.command.emit("work-pick",row.id);}mark=>{root.command.emit("work-mark",row.id);}}
             if root.work-count==0: Text {x:65px;y:237px;width:628px;height:136px;font-size:14px;color:#a8bed9;
                 vertical-alignment:center;horizontal-alignment:center;max-lines:4;
-                text <- root.work-busy ? @tr("work-loading") : root.work-query!="" ? @tr("work-no-match") : @tr("work-empty",tab:root.work-tab);}
+                text <- root.work-busy ? @tr("work-loading") : root.work-query!="" ? @tr("work-no-match") : root.work-pane!=""?@tr("work-no-items",code:root.work-pane): @tr("work-empty",tab:root.work-tab);}
             Rectangle {x:17px;y:610px;width:724px;height:1px;background:#2c394b;}
             work-prev := DeskButton {x:17px;y:629px;width:107px;available <- root.work-page>1;label <- @tr("work-prev");
                 go=>{root.command.emit("work-prev",0);}}
@@ -877,10 +923,10 @@ export component AtelierDesk inherits Window {
                 color:#c9d9eb;font-size:12px;vertical-alignment:center;horizontal-alignment:center;}
             work-next := DeskButton {x:259px;y:629px;width:107px;available <- root.work-page<root.work-pages;label <- @tr("work-next");
                 go=>{root.command.emit("work-next",0);}}
-            work-restore := DeskButton {x:383px;y:629px;width:159px;visible <- root.work-tab==1;
+            work-restore := DeskButton {x:383px;y:629px;width:159px;visible <- root.work-tab==1 && root.work-pane=="";
                 label <- @tr("work-list");available <- !root.work-busy && !root.work-copying;
                 go=>{work-list.open();}}
-            work-collect := DeskButton {x:551px;y:629px;width:190px;visible <- root.work-tab==1;
+            work-collect := DeskButton {x:551px;y:629px;width:190px;visible <- root.work-tab==1 && root.work-pane=="";
                 label <- root.work-copying ? @tr("work-cancel") : @tr("work-copy");
                 selected:true;available <- !root.work-busy && (root.work-marked>0 || root.work-copying);
                 go=>{if root.work-copying{root.command.emit("work-cancel",0);}else{work-copy.open();}}}
@@ -889,7 +935,7 @@ export component AtelierDesk inherits Window {
             work-step-next := DeskButton {x:437px;y:629px;width:48px;visible <- root.work-span;
                 label:"+1";go=>{root.command.emit("work-step-next",0);}}
             work-run := DeskButton {x:494px;y:629px;width:149px;selected:true;visible <- root.work-span;
-                label <- root.work-running ? @tr("pause") : @tr("work-run");go=>{root.command.emit("work-run",0);}}
+                label <- root.work-running ? @tr("pause") : root.work-preview-tick>=0 ? @tr("play") : @tr("work-run");go=>{root.command.emit("work-run",0);}}
             work-history-back := DeskButton {x:652px;y:629px;width:40px;quiet:true;visible <- root.work-edits;label <- @tr("undo");go=>{root.command.emit("work-undo",0);}}
             work-history-forward := DeskButton {x:698px;y:629px;width:42px;quiet:true;visible <- root.work-edits;label <- @tr("redo");go=>{root.command.emit("work-redo",0);}}
         }
@@ -897,8 +943,17 @@ export component AtelierDesk inherits Window {
             Text {x:22px;y:9px;width:500px;height:25px;font-size:15px;font-weight:700;color:#ebf5ff;
                 text <- root.work-title=="" ? @tr("work-title") : root.work-title;vertical-alignment:center;max-lines:1;overflow <- elide;}
             Text {x:22px;y:34px;width:512px;height:18px;font-size:11px;color:#95a7c3;text <- root.work-subtitle;max-lines:1;overflow <- elide;}
-            if root.work-preview: Rectangle {x:22px;y:59px;width:512px;height:197px;background:#0b111b;border-radius:5px;clip:true;
-                if root.mode==0 && Model.count(root.work-cards)==0: EffectLayer2D {width:512px;height:197px;source <- root.work-source;frame <- root.update-id;}
+
+            if root.work-source-code: Rectangle { x:22px;y:59px;width:512px;height:197px;
+                work-source-editor := TextEdit {
+                width:512px;height:197px;accessible-name <- @tr("work-code",code:root.work-pane);
+                font-size:13px;color:#d8f6ea;background:#0d1420;border-color:#375264;border-radius:6px;border-width:1px;
+                text <-> root.work-code;
+                edited(value)=>{root.edited.emit("work-code",value);}
+                }
+            }
+             if root.work-preview: Rectangle {x:22px;y:59px;width:512px;height:197px;background:#0b111b;border-radius:5px;clip:true;
+                if root.mode==0 && Model.count(root.work-cards)==0: EffectLayer2D {width:512px;height:197px;source <- root.work-source;frame <- root.update-id + Math.max(0,root.work-preview-tick);}
                 if root.mode!=0 && Model.count(root.work-cards)==0: ArtLayer2D {
                     x <- root.mode==4 ? (800 - root.stage-width)*0.32px:0px;
                     y <- root.mode==4 ? (308 - root.stage-height)*0.32px:0px;
@@ -921,18 +976,22 @@ export component AtelierDesk inherits Window {
                 Path {width:512px;height:52px;viewbox-width:512;viewbox-height:52;commands <- root.work-plot;
                     stroke:#62cfb8;stroke-width:1.3px;fill:#00000000;}
                 for flag in root.work-flags: Rectangle {x <- (flag.x - flag.radius)*1px;y:3px;width:4px;height:7px;border-radius:1px;background <- flag.tone;}
-                Rectangle {x <- 509px*Math.clamp((root.ticks - root.work-from)*1.0/Math.max(1,root.work-to - root.work-from),0,1);
+                Rectangle {x <- 509px*Math.clamp((root.work-cursor - root.work-from)*1.0/Math.max(1,root.work-to - root.work-from),0,1);
                     width:2px;height:54px;background:#eef3ff;}
                 Text {x:8px;y:18px;width:200px;height:20px;vertical-alignment:center;font-size:11px;color:#dde9fe;
-                    text <- @tr("work-time",tick:root.ticks,start:root.work-from,end:root.work-to);}
+                    text <- @tr("work-time",tick:root.work-cursor,start:root.work-from,end:root.work-to);}
                 track-hit := TouchArea {width:512px;height:54px;cursor-shape:pointer;accessible-name <- @tr("scrub");
                     pointer-event(e)=>{if e.kind==PointerEventKind.up {
                         root.command.emit("work-seek",root.work-from + Math.round(Math.clamp(e.x/512px,0,1)*(root.work-to - root.work-from)));
                     }}}
             }
             ScrollView {x:22px;y <- root.work-list-top + 4px;width:518px;height <- 493px - root.work-list-top;
-                content-width:512px;content-height <- Math.max(493px - root.work-list-top, Model.count(root.work-lines)*31px);
-                for reading[i] in root.work-lines: ProductionDetail {y <- i*31px;info <- reading;
+                content-width:512px;content-height <- Math.max(493px - root.work-list-top, root.work-dial-height + Model.count(root.work-lines)*31px);
+                for dial[i] in root.work-dials: EffectDial {
+                    x <- i<4 ? 0px : 255px; y <- (i<4?i:i - 4)*40px; setting <- dial;
+                    changed(value)=>{root.command.emit("work-tune",dial.id*1024 + value);}
+                }
+                for reading[i] in root.work-lines: ProductionDetail {y <- root.work-dial-height + i*31px;info <- reading;
                     follow=>{root.command.emit("work-link",reading.id);}}
             }
             Rectangle {x:22px;y:508px;width:512px;height:1px;background:#2d394b;}
@@ -949,21 +1008,21 @@ export component AtelierDesk inherits Window {
                 value <-> root.work-extra;caption <- @tr("work-field",code:root.work-aux);
                 hint <- root.work-aux=="plane-mask"?"*":"";
                 edit(value)=>{root.edited.emit("work-extra",value);}}
-            if root.work-tab==1: Text {x:24px;y:519px;width:502px;height:54px;
+            if root.work-tab==1 && root.work-pane=="": Text {x:24px;y:519px;width:502px;height:54px;
                 text <- root.work-copying ? @tr("work-progress",done:root.work-copied,count:root.work-pending) : @tr("work-disk");color:#a6bad4;vertical-alignment:center;font-size:12px;max-lines:2;}
             for action[i] in root.work-actions: DeskButton {
                 x <- 22px + (i>=3?i - 3:i)*174px;y <- i>=3?632px:590px;
                 width:164px;height:34px;available <- action.active;
-                solid-accent <- action.active && (action.topic=="apply" || action.topic=="bind" || action.topic=="capture" || action.topic=="extract" || action.topic=="open-asset");
+                solid-accent <- action.active && (action.topic=="preview-fx" || action.topic=="append-fx" || action.topic=="apply-medium" || action.topic=="publish-disk" || action.topic=="apply-motion" || action.topic=="apply" || action.topic=="bind" || action.topic=="capture" || action.topic=="extract" || action.topic=="open-asset");
                 label <- @tr("work-action",code:action.topic);
-                go=>{if !root.work-copying{if action.topic=="folder"{work-folder.open();}else{root.command.emit("work-" + action.topic,action.id);}}}
+                go=>{if !root.work-copying{if action.topic=="save-recipe"{work-write-recipe.open();}else if action.topic=="open-recipes"{work-read-recipes.open();}else if action.topic=="folder"{work-folder.open();}else if action.topic=="import-target"{work-target.open();}else if action.topic=="open-rig"{work-open-rig.open();}else{root.command.emit("work-" + action.topic,action.id);}}}
             }
         }
         Text {x:23px;y:812px;width:1140px;height:30px;vertical-alignment:center;max-lines:1;overflow <- elide;
             font-size:12px;color <- root.failure!=""?#fda890:root.work-status!=""?#83e7ca:#a0b0c8;
             text <- root.failure!="" ? root.failure : (root.work-busy && root.work-tab==1 ? @tr("work-loading") :
-                root.work-status!="" ? @tr("work-message",code:root.work-status) : @tr("work-foot",tab:root.work-tab));}
+                root.work-status!="" ? @tr("work-message",code:root.work-status) : root.work-pane!=""?@tr("work-instructions",code:root.work-pane):root.work-gpu ? @tr("work-gpu-foot") : @tr("work-foot",tab:root.work-tab));}
         Text {x:1152px;y:812px;width:180px;height:30px;font-size:12px;color:#91a5c1;
-            text <- "" + root.ticks + "   /   " + root.frequency + " Hz";horizontal-alignment:right;vertical-alignment:center;}
+            text <- "" + root.work-cursor + "   /   " + (root.work-preview-tick>=0 ? root.work-preview-hz : root.frequency) + " Hz";horizontal-alignment:right;vertical-alignment:center;}
     }
 }

@@ -1,7 +1,7 @@
 use super::*;
 use std::cmp::Reverse;
 
-fn size(bytes: u64) -> String {
+pub(super) fn size(bytes: u64) -> String {
     if bytes >= 1 << 30 {
         format!("{:.2} GiB", bytes as f64 / (1u64 << 30) as f64)
     } else if bytes >= 1 << 20 {
@@ -78,6 +78,7 @@ impl Session {
         self.work.checked.clear();
         self.work.asset_marks.clear();
         self.work.root = Some(file.into());
+        self.work.maintenance = Default::default();
         self.begin_work(Tab::Assets as usize)
     }
     pub(super) fn asset_rows(&self) -> Vec<Row> {
@@ -181,7 +182,7 @@ impl Session {
                 && key.is_some_and(|k| Mode::source(Path::new(k)).is_ok()),
         );
         if let Some(folder) = &w.copied {
-            s.line("copied", folder.display(), MINT);
+            s.line("copied", path_hint(folder), MINT);
         }
         if let Some(index) = w.catalog.as_ref()
             && !w.checked.is_empty()
@@ -196,7 +197,7 @@ impl Session {
             }
         }
         if let Some(root) = &w.root {
-            s.pair("root", root.display());
+            s.pair("root", path_hint(root));
         }
         if let Some((origin, _)) = &w.anchor {
             s.line("origin", origin, PLUM);

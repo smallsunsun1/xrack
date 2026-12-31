@@ -182,6 +182,36 @@ Run `ChainSpring::constrained_pose` with bumpers and the same time step.
 Hand the solved pose to the mounted art. Use this pose for sockets and
 shadows as well as visible skinning. Reset spring state on a discontinuity.
 
+### Hierarchy, parallel motion and retargeting
+
+A `MotionGraph` can name a group as its entry or a transition endpoint.
+`StateGroup.children` lists direct children. Its entry must be one of
+them. A node can have one parent. Up to 16 nested groups are supported.
+An ancestor transition applies to descendants. Its minimum time and
+`After` gate keep the elapsed time spent in sibling states. `Finished`
+uses the current leaf's clip. For simultaneous candidates the higher
+priority wins, then the nearer source and finally authored order.
+
+Use up to 16 named `MotionRegion` entries for independently advancing
+controllers. Each region has its own state hierarchy, transition clock,
+blend state, optional root mask, mode and weight parameter. Regions
+share the input snapshot and run in name order before single-clip
+overlays. They cannot themselves contain regions or overlays. At zero
+weight a region keeps time silently. Use `Animator::advance_rig` and
+`MotionReplay::sample_rig` when a rig is available. They suppress notifications
+anchored outside the source layer's branch. Global cues remain available.
+Bank-only sampling reports raw track markers. `FiredCue.track` distinguishes
+the base clip, overlays and named regions. `MotionReplay` restores pose and
+clock on rewind and reports committed transitions on forward steps.
+
+`Retarget::prepare` resolves a source rig onto a destination. It matches
+exact joint names plus explicit aliases, allows extra helper bones between
+matched ancestors, transforms translations through bind-space axes and
+length ratios, and remaps cue joints, morph tracks and masks. The profile
+can mirror motion, select and prefix clips or include the controller and
+solvers. It rejects duplicate destinations and incompatible chains.
+`Skin::transfer_motion` commits only after the complete candidate validates.
+
 ### Build a sprite material
 
 The color texture uses sRGB. Normal vectors and packed occlusion,
@@ -347,12 +377,38 @@ types and cyclic imports are rejected. See the [Tidelight graph](../examples/tid
 and its [shared library](../examples/tidelight/content/ember.xrvfxlib).
 
 Named passes run after a declared stage and can depend on earlier passes
-at that stage. Each can iterate 1 to 16 times. A `Kernel` takes up to
-three typed inputs and evaluates at most 64 postfix instructions. For
+at that stage. Each can iterate 1 to 16 times. `Graph.result` is the primary
+output. `Graph.outputs` holds additional named pins. Use `Input::Socket`
+for the primary value or `Input::Output { call, port }` for a named one.
+Expansion preserves a single evaluation of the group per invocation.
+
+A `Kernel` accepts up to 16 inputs and lowers to at most 192 numeric
+instructions. Postfix formulas address inputs with `a` through `p`. For
 example, `a b * 0.5 + sat` multiplies two values, adds one half and clamps
-the result. The compiler validates stack depth, types and operations before
-lowering to CPU and WGSL. Tables provide matrix, buffer and texture data.
-Artists can combine particle tint, dissolve, distortion and depth softness.
+the result. `Kernel::from_wgsl` uses Naga to parse and validate one pure
+function of up to 8192 bytes. Use `f32`, `vec2f`, `vec3f`, `vec4f`, immutable
+local bindings, vector construction and swizzles, arithmetic, supported
+math functions and `select`. Both execution paths consume the same lowered
+operations. Shader entry points, global resources, arbitrary calls,
+branches, loops and variable writes are rejected.
+
+`Table::Data` stores a typed grid with up to 1,048,576 entries in x-fastest
+order. `Index` uses a linear index. `Nearest` and `Linear` use normalized
+XYZ coordinates clamped to the grid. The latter interpolates up to eight
+neighbors. Flags and integers require discrete sampling. Implement
+`DataInterface::read` to return a first offset and a contiguous range of
+typed `Datum` values for the requested tick. Use `Instance::pull` or
+`Player::pull` with a typed provider or trait object. `GpuSystem::pull`
+records a copy in the active encoder. You can also submit a `DataWrite` directly. A fixed-clock input
+recording stores `Drive::Data`. Snapshots preserve overridden values.
+Changing a grid shape or element type requires a new definition.
+
+`Pattern::ALL` provides procedural sources for both spaces. Use
+`pattern.recipe(space)`, set the seed and call `variant(index)` for an
+order-independent variation. `build` creates an editable graph.
+`append_to` adds qualified nodes to an existing graph with the same
+coordinate space. A module's `recipes` map is available through
+`Library::recipes`. Mesh and texture files remain external.
 
 Use [`Director`](../crates/xrack/src/effects/director.rs) for scene-wide
 admission and inspection. Attach a unique player per source. A source can
@@ -414,6 +470,30 @@ ramp above ignition, with `core_heat` setting its upper endpoint.
 `detail` selects optical variation between zero and one. The detail
 field follows the simulation time, wind and buoyancy. The low profile
 disables the extra optical variation and shadow rays.
+
+`Medium.transport` selects Euler, midpoint backtracing or MacCormack
+advection. The latter reverse-traces the predicted field and clamps each
+correction to its source neighborhood. Use 1–8 substeps, nonnegative
+viscosity and scalar diffusivity, a combustion expansion coefficient and
+edge loss. Substeps share the particle deposits for one game tick. The
+pressure solve targets the divergence from fuel consumption. Edge loss
+is an absorbing band inside a closed velocity boundary. Medium quality
+limits substeps to two. Low quality uses one Euler step.
+
+A medium can include eight `VolumeLight` point or spot sources.
+`cone_degrees` is the half angle, with 180 for a point. An optional
+parameter translates the light with xyz and scales intensity with w.
+Each shadow ray integrates soot up to its light. Optical controls include
+a backward phase lobe, approximate diffuse fill under self-shadowing,
+temperature coloring sampled at three wavelengths, edge feathering and
+stable ray-start jitter. The diffuse term is an approximation to multiple
+scattering.
+
+For device measurements, enable `Player::profile(true)` and read
+`Player::device_profile` after submission. Time queries require
+`TIMESTAMP_QUERY` and `TIMESTAMP_QUERY_INSIDE_ENCODERS`. Unavailable
+intervals have no mean. The [Atelier monitor](atelier-production.md#trace-a-whole-system)
+describes scope, history, readback and memory accounting.
 
 ### Choose a device budget
 

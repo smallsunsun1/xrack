@@ -87,6 +87,7 @@ impl Archive {
                         v.validate()?;
                         check(program.flow.is_some(), "No replay volume")?;
                     }
+                    Drive::Data(d) => d.validate(program.grid(&d.name)?.1)?,
                     Drive::Set(k, v) => program.check_parameter(k, *v)?,
                     Drive::Colliders(s) => {
                         Scene::new(s.shapes.clone())?;
@@ -127,6 +128,7 @@ impl Archive {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Drive {
+    Data(DataWrite),
     Set(String, V4),
     Trigger(Event),
     Puff(Injection),
@@ -136,6 +138,7 @@ pub enum Drive {
 impl Drive {
     pub fn apply(&self, engine: &mut Instance) -> Result<(), String> {
         match self {
+            Self::Data(d) => engine.write_data(d),
             Self::Set(k, v) => engine.parameter(k, *v),
             Self::Trigger(e) => {
                 if engine.feed(*e) {

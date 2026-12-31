@@ -102,6 +102,10 @@ impl Skin {
             }
         }
         next.motion.graph.overlays.retain(|v| v.root != id);
+        next.motion.graph.regions.retain(|_, r| r.root != Some(id));
+        for r in next.motion.graph.regions.values_mut() {
+            r.root = r.root.map(remap);
+        }
         for layer in &mut next.motion.graph.overlays {
             layer.root = remap(layer.root);
         }
@@ -262,56 +266,16 @@ impl Skin {
         }
         Ok(changed)
     }
-    /// Reuse one motion library on rigs with the same joint names and
-    /// parentage. The mesh and rest pose belong to the destination.
+    /// Replace an entire motion library, leaving destination geometry intact.
     pub fn retarget(&mut self, source: &Skin) -> Result<()> {
-        self.validate()?;
-        source.validate()?;
-        let names = self
-            .joints
-            .iter()
-            .enumerate()
-            .map(|(i, j)| (&j.name, i as u16))
-            .collect::<BTreeMap<_, _>>();
-        let ids = source
-            .joints
-            .iter()
-            .map(|j| {
-                names
-                    .get(&j.name)
-                    .copied()
-                    .ok_or_else(|| format!("Missing target joint {}", j.name))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let map = |i: u16| ids[i as usize];
-        for (i, j) in source.joints.iter().enumerate() {
-            require(
-                self.joints[ids[i] as usize].parent == j.parent.map(map),
-                "Mismatched target hierarchy",
-            )?;
-        }
-        let mut next = self.clone();
-        next.motion = source.motion.clone();
-        for layer in &mut next.motion.graph.overlays {
-            layer.root = map(layer.root);
-        }
-        for c in next.motion.clips.values_mut() {
-            c.joints = std::mem::take(&mut c.joints)
-                .into_iter()
-                .map(|(k, t)| (map(k), t))
-                .collect();
-            for e in &mut c.cues {
-                e.joint = e.joint.map(map);
-            }
-        }
-        for c in &mut next.motion.constraints {
-            c.end = map(c.end);
-        }
-        for s in &mut next.motion.springs {
-            s.joint = map(s.joint);
-        }
-        next.validate()?;
-        *self = next;
+        let mut target = self.clone();
+        target.motion = MotionBank::default();
+        let profile = Retarget {
+            controller: true,
+            solvers: true,
+            ..Default::default()
+        };
+        self.motion = profile.prepare(source, &target)?.0;
         Ok(())
     }
 }

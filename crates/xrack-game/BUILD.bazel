@@ -5,6 +5,7 @@ exports_files(["src/studio/plugin_api.rs"], visibility = ["//crates/xrack-game-e
 _GAME_DEPS = [
     "//crates/xrack-ecs:xrack_ecs",
     "//crates/xrack-runtime:xrack_runtime",
+    "@crates//:naga",
     "@crates//:serde",
     "@crates//:serde_json",
     "@crates//:sha2",

@@ -44,9 +44,58 @@ pub struct Coupling {
     /// Rate at which the current flow entrains the particle.
     pub drag: f32,
 }
+/// Local point light or cone in the coordinates of the simulation.
+/// A vec4 driver translates xyz and multiplies the intensity by w.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct VolumeLight {
+    pub position: V3,
+    pub color: V3,
+    pub range: f32,
+    pub intensity: f32,
+    pub direction: V3,
+    /// Half angle. 180 degrees emits in all directions.
+    pub cone_degrees: f32,
+    pub shadows: bool,
+    pub driver: Option<String>,
+}
+impl Default for VolumeLight {
+    fn default() -> Self {
+        Self {
+            position: [0.; 3],
+            color: [1.; 3],
+            range: 2.,
+            intensity: 1.,
+            direction: [0., 1., 0.],
+            cone_degrees: 180.,
+            shadows: true,
+            driver: None,
+        }
+    }
+}
+impl VolumeLight {
+    fn valid(&self) -> bool {
+        self.position.into_iter().chain(self.direction).all(finite)
+            && self.color.into_iter().all(|v| (0.0..=65504.).contains(&v))
+            && (0.001..=1e5).contains(&self.range)
+            && (0.0..=4096.).contains(&self.intensity)
+            && (0.1..=180.).contains(&self.cone_degrees)
+            && (self.cone_degrees == 180. || dot(self.direction, self.direction) > 1e-8)
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Optics {
+    /// Additional soft edge width as a fraction of each grid extent.
+    pub feather: f32,
+    /// Approximate diffuse fill under self-shadowing and weight of the backward phase lobe.
+    pub secondary: f32,
+    pub backward: f32,
+    /// Blend artist colors with the chromaticity of a thermal radiator.
+    pub thermal: f32,
+    pub kelvin: [f32; 2],
+    /// Stationary subpixel ray-start jitter. No temporal history is required.
+    pub jitter: f32,
     pub smoke: V3,
     /// Linear RGB at the edge of the combustion zone and at peak heat.
     pub flame: V3,
@@ -65,6 +114,12 @@ pub struct Optics {
 impl Default for Optics {
     fn default() -> Self {
         Self {
+            feather: 0.,
+            secondary: 0.,
+            backward: 0.,
+            thermal: 0.,
+            kelvin: [1100., 3600.],
+            jitter: 0.,
             smoke: [0.35, 0.4, 0.48],
             flame: [2.7, 0.42, 0.07],
             core: [2.6, 1.7, 0.66],
@@ -84,6 +139,9 @@ impl Default for Optics {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Medium {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lights: Vec<VolumeLight>,
+    pub transport: Transport,
     pub grid: Grid,
     pub jets: Vec<Jet>,
     pub emitters: BTreeMap<String, Coupling>,
@@ -108,6 +166,8 @@ pub struct Medium {
 impl Default for Medium {
     fn default() -> Self {
         Self {
+            transport: Transport::default(),
+            lights: Vec::new(),
             grid: Grid {
                 size: [32; 3],
                 step: [0.125; 3],
@@ -135,6 +195,7 @@ impl Default for Medium {
 }
 #[derive(Clone, Debug)]
 pub struct FlowPlan {
+    pub light_drivers: Vec<Option<usize>>,
     pub medium: Medium,
     pub channels: Vec<Coupling>,
     pub drivers: Vec<Option<usize>>,
@@ -146,11 +207,20 @@ impl Medium {
         let o = self.optics;
         check(
             self.grid.size[0] >= 2
+                && self.transport.valid()
+                && (0.0..=0.5).contains(&o.feather)
+                && self.lights.len() <= 8
+                && self.lights.iter().all(VolumeLight::valid)
+                && [o.secondary, o.backward, o.thermal, o.jitter]
+                    .into_iter()
+                    .all(|x| (0.0..=1.).contains(&x))
+                && o.kelvin[0] <= o.kelvin[1]
+                && o.kelvin.into_iter().all(|x| (800.0..=12000.).contains(&x))
                 && self.grid.size[1] >= 2
                 && self.jets.len() <= 32
                 && (1..=80).contains(&self.iterations)
                 && (0.0..=50.).contains(&self.confinement)
-                && (0.0..=256.).contains(&self.turbulence)
+                && (0.0..=1e6).contains(&self.turbulence)
                 && (0.001..=512.).contains(&self.wave_number)
                 && self.wind.into_iter().chain(self.buoyancy).all(finite)
                 && [
@@ -212,6 +282,23 @@ impl Medium {
                 .transpose()?;
             drivers.push(driver);
         }
+
+        let light_drivers = self
+            .lights
+            .iter()
+            .map(|v| {
+                v.driver
+                    .as_ref()
+                    .map(|key| {
+                        asset
+                            .parameters
+                            .keys()
+                            .position(|n| n == key)
+                            .ok_or_else(|| format!("Unknown volume light parameter '{key}'"))
+                    })
+                    .transpose()
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let mut medium = self.clone();
         let min = if self.grid.size[2] == 1 {
             [2, 2, 1]
@@ -231,17 +318,21 @@ impl Medium {
             grid.size[i] = next;
         }
         if limits.quality <= Quality::Medium {
+            medium.transport.substeps = medium.transport.substeps.min(2);
             medium.iterations = medium.iterations.min(10);
             medium.optics.steps = medium.optics.steps.min(40);
             medium.optics.light_steps = medium.optics.light_steps.min(3);
         }
         if limits.quality == Quality::Low {
+            medium.transport.substeps = 1;
+            medium.transport.method = Advection::Euler;
             medium.optics.steps = medium.optics.steps.min(20);
             medium.optics.light_steps = 0;
             medium.optics.detail = 0.;
         }
         let cells = grid.count()?;
         Ok(FlowPlan {
+            light_drivers,
             medium,
             drivers,
             channels,
@@ -278,6 +369,8 @@ impl FlowPlan {
 }
 #[derive(Serialize, Deserialize, Default, Clone, Copy, Debug, PartialEq)]
 pub struct Voxel {
+    /// Fuel consumed during the most recent substep.
+    pub burn: f32,
     pub velocity: V3,
     pub density: f32,
     pub heat: f32,
@@ -286,18 +379,19 @@ pub struct Voxel {
 impl Voxel {
     pub fn words(self) -> [u32; 8] {
         let [x, y, z] = self.velocity;
-        [x, y, z, self.density, self.heat, self.fuel, 0., 0.].map(f32::to_bits)
+        [x, y, z, self.density, self.heat, self.fuel, self.burn, 0.].map(f32::to_bits)
     }
     pub fn from_words(words: [u32; 8]) -> Self {
-        let [x, y, z, density, heat, fuel, _, _] = words.map(f32::from_bits);
+        let [x, y, z, density, heat, fuel, burn, _] = words.map(f32::from_bits);
         Self {
             velocity: [x, y, z],
+            burn,
             density,
             heat,
             fuel,
         }
     }
-    fn accumulate(&mut self, v: Self, w: f32) {
+    pub(super) fn accumulate(&mut self, v: Self, w: f32) {
         self.velocity = add(self.velocity, scale(v.velocity, w));
         self.density += v.density * w;
         self.heat += v.heat * w;
@@ -309,6 +403,7 @@ impl Voxel {
         } else {
             0.
         };
+        self.burn = consumed.min(4096.);
         self.fuel = (self.fuel - consumed).clamp(0., 4096.);
         self.heat =
             ((self.heat + consumed * m.heat_yield) / (1. + dt * m.cooling)).clamp(0., 4096.);
@@ -329,7 +424,13 @@ impl Voxel {
 
 /// Neighbour indices along one axis. Missing and solid cells have no open
 /// face. Backward divergence reads the neighbour's positive-face velocity.
-fn side(g: &Grid, solid: &[u32], i: usize, axis: usize, positive: bool) -> Option<usize> {
+pub(super) fn side(
+    g: &Grid,
+    solid: &[u32],
+    i: usize,
+    axis: usize,
+    positive: bool,
+) -> Option<usize> {
     let step = match axis {
         0 => 1,
         1 => g.size[0] as usize,
@@ -355,14 +456,14 @@ fn divergence(g: &Grid, solid: &[u32], cells: &[Voxel], i: usize) -> f32 {
     }
     value
 }
-fn sample(g: &Grid, cells: &[Voxel], p: V3) -> Voxel {
+pub(super) fn sample(g: &Grid, cells: &[Voxel], p: V3) -> Voxel {
     let mut value = Voxel::default();
     for (i, w) in g.corners(p) {
         value.accumulate(cells[i], w);
     }
     value
 }
-fn cell(g: &Grid, p: V3) -> Option<usize> {
+pub(super) fn cell(g: &Grid, p: V3) -> Option<usize> {
     let mut id = 0;
     for i in (0..3).rev() {
         let k = ((p[i] - g.origin[i]) / g.step[i] + 0.5).floor();
@@ -379,9 +480,10 @@ fn cell(g: &Grid, p: V3) -> Option<usize> {
 #[derive(Clone)]
 pub struct Flow {
     pub(super) cells: Vec<Voxel>,
-    solid: Vec<u32>,
+    pub(super) solid: Vec<u32>,
     pub(super) queued: Vec<Injection>,
     scratch: Vec<Voxel>,
+    pub(super) predicted: Vec<Voxel>,
     deposits: Vec<[i32; 6]>,
     pressure: [Vec<f32>; 2],
     divergence: Vec<f32>,
@@ -397,6 +499,11 @@ impl Flow {
             solid: plan.obstacles(scene),
             queued: vec![],
             scratch: vec![Voxel::default(); n],
+            predicted: if plan.medium.transport.method == Advection::MacCormack {
+                vec![Voxel::default(); n]
+            } else {
+                vec![]
+            },
             deposits: vec![[0; 6]; n],
             pressure: [vec![0.; n], vec![0.; n]],
             divergence: vec![0.; n],
@@ -485,6 +592,9 @@ impl Flow {
         cross(n, xyz(self.vortex[i]))
     }
     fn advect(&mut self, m: &Medium, dt: f32, sources: &[Injection], time: f32) {
+        if m.transport.method == Advection::MacCormack {
+            self.predict(&m.grid, dt);
+        }
         if m.confinement > 0. {
             self.rotation(&m.grid);
         }
@@ -495,9 +605,9 @@ impl Flow {
                 continue;
             }
             let p = g.point(i);
-            let back = sub(p, scale(self.cells[i].velocity, dt));
-            let mut v = sample(g, &self.cells, back);
-            let [x, y, z, d, h, f] = self.deposits[i].map(|q| q as f32 / 128.);
+            let mut v = self.carried(g, i, dt, m.transport);
+            let [x, y, z, d, h, f] =
+                self.deposits[i].map(|q| q as f32 / (128. * m.transport.substeps as f32));
             v.velocity = add(v.velocity, [x, y, z]);
             v.density += d;
             v.heat += h;
@@ -529,6 +639,7 @@ impl Flow {
                 );
             }
             v.transport(m, dt);
+            v.edge(g, i, dt * m.transport.edge_loss);
             for axis in 0..3 {
                 if side(g, &self.solid, i, axis, true).is_none() {
                     v.velocity[axis] = 0.;
@@ -537,12 +648,13 @@ impl Flow {
             self.scratch[i] = v;
         }
     }
-    fn project(&mut self, m: &Medium) {
+    fn project(&mut self, m: &Medium, dt: f32) {
         let g = &m.grid;
         let inv = g.step.map(|h| 1. / (h * h));
         self.pressure[0].fill(0.);
         for (i, d) in self.divergence.iter_mut().enumerate() {
-            *d = divergence(g, &self.solid, &self.scratch, i);
+            *d = divergence(g, &self.solid, &self.scratch, i)
+                - m.transport.expansion * self.scratch[i].burn / dt;
         }
         self.before = self.divergence.iter().map(|v| v * v).sum::<f32>().sqrt();
         for step in 0..m.iterations as usize {
@@ -585,7 +697,11 @@ impl Flow {
         }
         std::mem::swap(&mut self.cells, &mut self.scratch);
         self.after = (0..self.cells.len())
-            .map(|i| divergence(g, &self.solid, &self.cells, i).powi(2))
+            .map(|i| {
+                (divergence(g, &self.solid, &self.cells, i)
+                    - m.transport.expansion * self.cells[i].burn / dt)
+                    .powi(2)
+            })
             .sum::<f32>()
             .sqrt();
     }
@@ -600,7 +716,16 @@ impl Flow {
         self.couple(plan, particles, dt);
         let sources = plan.sources(values, &self.queued);
         self.queued.clear();
-        self.advect(&plan.medium, dt, &sources, (tick % 1_000_000) as f32 * dt);
-        self.project(&plan.medium);
+        let steps = plan.medium.transport.substeps;
+        let delta = dt / steps as f32;
+        for step in 0..steps {
+            self.advect(
+                &plan.medium,
+                delta,
+                &sources,
+                (tick % 1_000_000) as f32 * dt + step as f32 * delta,
+            );
+            self.project(&plan.medium, delta);
+        }
     }
 }

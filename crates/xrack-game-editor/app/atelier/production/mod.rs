@@ -21,7 +21,7 @@ pub(super) struct Desk {
     doc: History<Document>,
     pub player: Production<'static>,
     pub binding: String,
-    _handle: effects::Binding,
+    pub(super) registration: effects::Binding,
     selection: usize,
     marker: Option<usize>,
     port: usize,
@@ -100,6 +100,8 @@ impl Desk {
                     matches!(
                         m.action,
                         seq::Action::Animate(_)
+                            | seq::Action::Montage(_)
+                            | seq::Action::StopSlot { .. }
                             | seq::Action::Resume { .. }
                             | seq::Action::Fracture { .. }
                             | seq::Action::BreakTile { .. }
@@ -140,7 +142,7 @@ impl Desk {
             doc: History::new(doc)?,
             player,
             binding,
-            _handle: handle,
+            registration: handle,
             selection,
             marker: None,
             port: 0,
@@ -201,7 +203,7 @@ impl Desk {
         let name = registration("stage");
         let binding = play.bind(&name)?;
         self.binding = name;
-        self._handle = binding;
+        self.registration = binding;
         self.player = play;
         self.watch = self.files();
         self.selection = self

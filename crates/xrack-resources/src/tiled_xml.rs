@@ -42,6 +42,83 @@ pub fn normalize_tiled_xml(path: &Path) -> Result<String, String> {
     Ok(Value::Object(data).to_string())
 }
 
+/// Patch external file fields while preserving unrelated XML formatting,
+/// object names, embedded tile data and comments in artist-owned maps.
+pub fn remap_tiled_xml(
+    bytes: &[u8],
+    names: &std::collections::BTreeMap<String, String>,
+) -> Result<Vec<u8>, String> {
+    if bytes.len() > MAX_FILE_BYTES {
+        return Err("Tiled XML exceeds the import size limit".into());
+    }
+    let input = std::str::from_utf8(bytes).map_err(|_| "Tiled XML must be UTF-8")?;
+    let xml = input.trim_start_matches('\u{feff}');
+    let doc = Document::parse_with_options(
+        xml,
+        ParsingOptions {
+            nodes_limit: 150_000,
+            ..ParsingOptions::default()
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    let mut ranges = vec![];
+    let mut used = std::collections::BTreeSet::new();
+    for elem in doc.descendants().filter(|n| n.is_element()) {
+        let field = match elem.tag_name().name() {
+            "tileset" | "image" => "source",
+            "object" => "template",
+            "property" if elem.attribute("type") == Some("file") => "value",
+            _ => continue,
+        };
+        let (old, range) = if let Some(a) = elem.attribute_node(field) {
+            (a.value(), a.range_value())
+        } else if field == "value"
+            && elem.children().count() == 1
+            && let Some(body) = elem.first_child().filter(|t| t.is_text())
+        {
+            (body.text().unwrap_or_default(), body.range())
+        } else {
+            continue;
+        };
+        let Some(next) = names.get(old) else {
+            continue;
+        };
+        let value = next
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&apos;");
+        used.insert(old);
+        ranges.push((range, value));
+    }
+    if used.len() != names.len() {
+        return Err("Missing Tiled reference fields".into());
+    }
+    let mut out = input[..input.len() - xml.len()].to_owned();
+    let mut cursor = 0;
+    for (range, next) in ranges {
+        out.push_str(
+            xml.get(cursor..range.start)
+                .ok_or("Invalid XML attribute range")?,
+        );
+        out.push_str(&next);
+        cursor = range.end;
+    }
+    out.push_str(xml.get(cursor..).ok_or("Invalid XML range")?);
+    if out.len() > MAX_FILE_BYTES {
+        return Err("Patched Tiled document too large".into());
+    }
+    Document::parse_with_options(
+        out.trim_start_matches('\u{feff}'),
+        ParsingOptions {
+            nodes_limit: 150_000,
+            ..ParsingOptions::default()
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(out.into_bytes())
+}
 type Fields = Map<String, Value>;
 
 fn children<'a, 'input>(

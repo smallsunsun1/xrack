@@ -53,20 +53,99 @@ impl Session {
     pub(super) fn sheet(&self, tab: Tab) -> Result<Sheet> {
         let mut sheet = Sheet::default();
         match tab {
-            Tab::Assets => self.asset_sheet(&mut sheet),
+            Tab::Assets => {
+                let m = self.work.pane.as_str();
+                for (k, active) in [
+                    ("catalog", m.is_empty()),
+                    ("exchange", m == "exchange"),
+                    ("recook", m == "recook"),
+                    ("repair", m == "repair"),
+                ] {
+                    sheet.shortcut(k, active);
+                }
+                if m.is_empty() {
+                    self.asset_sheet(&mut sheet);
+                } else {
+                    self.maintenance_sheet(&mut sheet);
+                }
+            }
             Tab::Batch => self.batch_sheet(&mut sheet),
-            Tab::Groups => self.group_sheet(&mut sheet)?,
+
+            Tab::Groups => {
+                let mode = self.work.pane.as_str();
+                for (code, active) in [
+                    ("graph", mode.is_empty()),
+                    ("wgsl", mode == "wgsl"),
+                    ("data", mode == "data"),
+                    ("generate", matches!(mode, "generate" | "recipe")),
+                    ("fluid", self.work.fluid_mode()),
+                ] {
+                    sheet.shortcut(code, active);
+                }
+                if mode.is_empty() {
+                    self.group_sheet(&mut sheet)?;
+                } else if self.work.gallery_mode() {
+                    self.gallery_sheet(&mut sheet);
+                } else {
+                    self.extension_sheet(&mut sheet);
+                }
+            }
+
             Tab::Space => self.space_sheet(&mut sheet)?,
-            Tab::Motion => self.motion_sheet(&mut sheet),
-            Tab::Monitor => self.monitor_sheet(&mut sheet),
+            Tab::Motion => {
+                let mode = self.work.pane.as_str();
+                sheet.shortcut("analyze", mode.is_empty());
+                if self.mode == Mode::Skin {
+                    sheet.shortcut("machine", mode == "machine");
+                    sheet.shortcut("retarget", mode == "retarget");
+                } else {
+                    sheet.shortcut("sequencer", mode == "sequencer");
+                }
+                if mode.is_empty() {
+                    self.motion_sheet(&mut sheet);
+                } else {
+                    self.author_sheet(&mut sheet)?;
+                }
+            }
+
+            Tab::Monitor => {
+                let active = self.work.live.device;
+                sheet.shortcut("counters", !active);
+                sheet.shortcut("device", active);
+                if active {
+                    self.gpu_sheet(&mut sheet);
+                } else {
+                    self.monitor_sheet(&mut sheet);
+                }
+            }
         }
         Ok(sheet)
     }
     pub(in super::super) fn publish_work(&self, ui: &mut AtelierDesk) -> Result<()> {
         let w = &self.work;
         ui.set_work_opened(w.active());
-        ui.set_work_busy(w.worker.is_some());
-        ui.set_work_running(w.goal.is_some());
+        ui.set_work_busy(w.worker.is_some() || w.maintenance.busy() || w.gallery.worker.is_some());
+        ui.set_work_preview_hz(
+            w.gallery
+                .preview
+                .as_ref()
+                .map_or(60, |p| i64::from(p.frequency)),
+        );
+        ui.set_work_preview_tick(if w.gallery_mode() {
+            w.gallery.preview.as_ref().map_or(0, |p| p.tick as i64)
+        } else {
+            -1
+        });
+        ui.set_work_running(
+            w.maintenance.busy()
+                || w.gallery_running()
+                || w.goal.is_some()
+                || w.live.running
+                || w.live.drain > 0,
+        );
+        ui.set_work_gpu(w.live.device);
+        ui.set_work_pane(w.pane.clone());
+        ui.set_work_code(w.code.clone());
         ui.set_work_copying(w.transfer.is_some());
         ui.set_work_copied(w.transfer.as_ref().map_or(0, |v| v.done()) as i64);
         ui.set_work_pending(w.transfer.as_ref().map_or(0, |v| v.total) as i64);
@@ -91,12 +170,15 @@ impl Session {
         ui.set_work_page((w.page + 1) as i64);
         ui.set_work_pages(w.page_count() as i64);
         ui.set_work_preview(s.preview);
-        let source = w
-            .review
-            .as_ref()
-            .filter(|v| !v.original)
-            .and_then(|v| v.preview.as_ref())
-            .map(|v| v.0.clone());
+        let source = if w.gallery_mode() {
+            w.gallery.preview.as_ref().map(|p| p.name.clone())
+        } else {
+            w.review
+                .as_ref()
+                .filter(|v| !v.original)
+                .and_then(|v| v.preview.as_ref())
+                .map(|v| v.0.clone())
+        };
         ui.set_work_source(source.unwrap_or_else(|| match self.mode {
             Mode::Stage => self.production.binding.clone(),
             Mode::Skin => self.skin.binding.clone(),
@@ -113,7 +195,9 @@ impl Session {
         ui.set_work_from(interval.0 as i64);
         ui.set_work_to(interval.1 as i64);
         ui.set_work_actions(s.actions);
+        ui.set_work_shortcuts(s.shortcuts);
         ui.set_work_lines(s.lines);
+        ui.set_work_dials(w.dials());
         ui.set_work_rows(
             w.results
                 .iter()
@@ -163,6 +247,13 @@ impl Session {
                 })
                 .collect::<Vec<_>>()
         );
+        data["pane"] = json!(&w.pane);
+        if w.gallery_mode() {
+            data["gallery"] = w.gallery_data();
+        }
+        if !w.pane.is_empty() && full {
+            data["draft"] = json!(&w.code);
+        }
         if let Ok(s) = self.sheet(tab) {
             data["facet"] = json!(s.facet);
             data["option"] = json!(s.mode);
@@ -175,6 +266,11 @@ impl Session {
         }
         match tab {
             Tab::Batch => data["review"] = json!(w.review.as_ref().map(|r| &r.changes)),
+
+            Tab::Monitor if w.live.device => {
+                data["device"] = self.gpu_json();
+                data["solo"] = json!(w.solo);
+            }
             Tab::Monitor => {
                 data["solo"] = json!(w.solo);
                 data["simulation"] = json!("cpu");
@@ -182,6 +278,9 @@ impl Session {
             }
             Tab::Motion => {
                 data["reference"] = json!(w.reference);
+                if let Some(preview) = &w.mapping {
+                    data["mapping"] = json!(preview.report);
+                }
                 if let Some(trace) = &w.motion {
                     data["probe"] = json!(trace.target);
                     data["sample"] = json!(trace.frames.iter().find(|v| v.tick == self.tick));
@@ -200,6 +299,9 @@ impl Session {
             }
             Tab::Assets => {
                 data["copy"] = json!(w.copied);
+                if !w.pane.is_empty() {
+                    data["maintenance"] = w.maintenance.report();
+                }
                 if let Some(idx) = &w.catalog {
                     data["index"] = json!({"bytes":idx.total_bytes,"skipped":idx.skipped,"refreshed":idx.refreshed,"reused":idx.reused,
                     "issues":idx.entries.values().filter(|v|v.problem.is_some()).count()});

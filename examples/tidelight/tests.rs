@@ -1149,3 +1149,182 @@ fn rig_markers_follow_joint_ownership_and_only_fire_on_forward_steps() -> Result
     }
     Ok(())
 }
+
+#[test]
+fn layered_combo_sections_branch_at_fixed_ticks_and_preserve_final_markers() -> Result<()> {
+    use xrack::game::stage2d::{
+        Action, AnimationPhase as Phase, Branch, Marker, Montage, Scene, Section, Skill,
+    };
+    let source = assets::Source::locate()?;
+    let mut scene = Scene::decode(&source.read("bridge.xrstage")?)?;
+    scene.actors.retain(|a| a.id == "Dawn");
+    scene.casts.truncate(1);
+    scene.casts[0].start = 0;
+    scene.duration = 54;
+    let mut skill = Skill::decode(&source.read("flare.xrskill")?)?;
+    let combo = Montage {
+        slot: "weapon".into(),
+        entry: "wind".into(),
+        priority: 2,
+        sections: [
+            (
+                "wind".into(),
+                Section {
+                    clip: "Strike".into(),
+                    ticks: 18,
+                    lock_ticks: 10,
+                    root: Some("swordArm".into()),
+                    branches: vec![Branch {
+                        gate: art::Gate::Above("chain".into(), 0.5),
+                        to: "surge".into(),
+                    }],
+                    fade_out: 4,
+                    ..Default::default()
+                },
+            ),
+            (
+                "surge".into(),
+                Section {
+                    clip: "Surge".into(),
+                    ticks: 20,
+                    speed: 1.5,
+                    looping: true,
+                    fade_in: 4,
+                    fade_out: 3,
+                    ..Default::default()
+                },
+            ),
+        ]
+        .into(),
+    };
+    let mut second = combo.clone();
+    second.slot = "breath".into();
+    second.sections.get_mut("wind").unwrap().mode = art::MixMode::Additive;
+    second.sections.get_mut("wind").unwrap().clip = "Watch".into();
+    second.sections.get_mut("wind").unwrap().branches.clear();
+    skill.cues = vec![
+        Marker {
+            tick: 0,
+            action: Action::Montage(combo.clone()),
+        },
+        Marker {
+            tick: 0,
+            action: Action::Montage(second),
+        },
+        Marker {
+            tick: 3,
+            action: Action::Montage(combo),
+        },
+        Marker {
+            tick: 9,
+            action: Action::StopSlot {
+                slot: "breath".into(),
+                fade_ticks: 3,
+            },
+        },
+    ];
+    for chain in [true, false] {
+        let mut controls = art::MotionInputs::default();
+        controls.changes.insert(0, [("speed".into(), 1.)].into());
+        if chain {
+            controls.changes.insert(18, [("chain".into(), 1.)].into());
+        }
+        scene.actors[0].controller = Some(controls);
+        let mut play =
+            effects::stage2d::Production::open(scene.clone(), fx::DeviceTier::Desktop, |name| {
+                if name == "flare.xrskill" {
+                    skill.encode()
+                } else {
+                    source.read(name)
+                }
+            })?;
+        play.advance(6)?;
+        assert_eq!(play.frame.montages["Dawn"].len(), 2);
+        assert!(
+            !play
+                .motion_events
+                .iter()
+                .any(|v| v.phase == Phase::Interrupted)
+        );
+        let mut cues = play.motion_cues.clone();
+        play.advance(12)?;
+        cues.extend(play.motion_cues.clone());
+        assert!(!play.frame.montages["Dawn"].contains_key("breath"));
+        let slot = &play.frame.montages["Dawn"]["weapon"];
+        assert_eq!(
+            slot.active.as_ref().map(|v| v.name.as_str()),
+            chain.then_some("surge")
+        );
+        assert_eq!(slot.layers(), if chain { 2 } else { 1 });
+        play.advance(30)?;
+        cues.extend(play.motion_cues.clone());
+        assert!(play.frame.montages.is_empty());
+        assert!(
+            cues.iter()
+                .any(|c| c.slot.as_deref() == Some("weapon") && c.marker.cue.name == "blade")
+        );
+        assert_eq!(
+            cues.iter().any(|c| c.section.as_deref() == Some("surge")),
+            chain
+        );
+        let mut take = play.plan.record()?;
+        take.validate(&play.plan)?;
+        let slot = &mut take.frames[4]
+            .montages
+            .get_mut("Dawn")
+            .unwrap()
+            .get_mut("weapon")
+            .unwrap()
+            .active
+            .as_mut()
+            .unwrap()
+            .section;
+        slot.ticks += 1;
+        assert!(take.validate(&play.plan).is_err());
+        let clean = play.plan.record()?;
+        play.use_take(Some(std::sync::Arc::new(clean)))?;
+        play.seek(0)?;
+        let mut repeated = vec![];
+        for _ in 0..48 {
+            play.advance(1)?;
+            repeated.extend(play.motion_cues.clone());
+        }
+        assert_eq!(repeated, cues);
+        play.seek(18)?;
+        assert!(play.motion_events.is_empty() && play.motion_cues.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn authored_prism_streams_tint_and_size_and_can_instantiate_a_linked_recipe() -> Check {
+    use runfiles::{Runfiles, rlocation};
+    let files = Runfiles::create()?;
+    let graph =
+        std::fs::read(rlocation!(files, env!("XRACK_PRISM")).ok_or("Missing Prism example")?)?;
+    let module =
+        std::fs::read(rlocation!(files, env!("XRACK_WAVEBANK")).ok_or("Missing Wavebank module")?)?;
+    let (g, lib) = fx::EffectGraph::link(&graph, |key| {
+        if key == "Wavebank.xrvfxlib" {
+            Ok(module.clone())
+        } else {
+            Err(format!("Unknown library {key}"))
+        }
+    })?;
+    assert_eq!(lib.recipes.len(), 3);
+    assert_eq!(lib.recipes["Workshop/Iris"].build()?.emitters.len(), 8);
+    let compiled = g.compile(fx::Limits::desktop())?;
+    let mut live = compiled.instance();
+    live.step();
+    live.pull("Dye", &mut |request: fx::DataRequest<'_>| {
+        assert_eq!(request.tick, 1);
+        assert_eq!(request.size, [2, 2, 2]);
+        Ok((0, vec![fx::Datum::Color([0.5, 0., 0., 1.]); 8]))
+    })?;
+    live.step();
+    let p = &live.particles()[0];
+    assert!(p.data[fx::COLOR][0] > 0.1);
+    assert_eq!(p.data[fx::COLOR][1], 0.);
+    assert_eq!(p.data[fx::STYLE][0], p.data[fx::COLOR][3] * 10.);
+    Ok(())
+}

@@ -45,6 +45,8 @@ pub enum AnimationPhase {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AnimationEvent {
+    pub slot: Option<String>,
+    pub section: Option<String>,
     pub actor: String,
     pub cast: usize,
     pub clip: String,
@@ -56,6 +58,8 @@ pub struct AnimationEvent {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MotionCue {
+    pub slot: Option<String>,
+    pub section: Option<String>,
     pub actor: String,
     pub part: String,
     pub cast: Option<usize>,
@@ -86,6 +90,16 @@ impl MotionCue {
                 && self.marker.at_ms <= millis(tick)
                 && self.marker.at_ms >= millis(tick - 1)
                 && clip.cues.contains(&self.marker.cue)
+                && self.marker.applies_to(part)
+                && (self.cast.is_none() || matches!(self.marker.track, art::CueTrack::Clip))
+                && montage::valid_marker(
+                    plan,
+                    self.cast,
+                    &self.slot,
+                    &self.section,
+                    &self.marker.clip,
+                    tick,
+                )
                 && self.cast.is_none_or(|i| {
                     plan.scene.casts.get(i).and_then(|c| c.actor.as_ref()) == Some(&self.actor)
                 }),
@@ -153,6 +167,8 @@ impl ActiveClip {
     fn event(&self, actor: &str, tick: u32, phase: AnimationPhase) -> AnimationEvent {
         AnimationEvent {
             actor: actor.into(),
+            slot: None,
+            section: None,
             cast: self.cast,
             clip: self.animation.clip.clone(),
             tick,
@@ -294,6 +310,8 @@ impl Sample {
                 "Too many animation markers in one step",
             )?;
             self.motion_cues.push(MotionCue {
+                slot: None,
+                section: None,
                 actor: actor.id.clone(),
                 part: part.into(),
                 tick: now,
@@ -326,6 +344,7 @@ impl Sample {
                 push(
                     Some(action.cast),
                     art::FiredCue {
+                        track: art::CueTrack::Clip,
                         at_ms: millis(action.start) + offset,
                         clip: action.animation.clip.clone(),
                         cue: cue.clone(),
@@ -390,6 +409,11 @@ impl Actor {
                 root,
                 mode: art::MixMode::CrossFade,
             });
+        }
+        if let Some(slots) = sample.montages.get(&self.id) {
+            for slot in slots.values() {
+                slot.pose(&mut play, rig, sample.tick);
+            }
         }
         Ok(play)
     }

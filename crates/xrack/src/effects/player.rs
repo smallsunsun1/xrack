@@ -119,6 +119,7 @@ struct Tracking {
     previous: Option<(TrackedObjects, [f32; 4])>,
 }
 struct Playback {
+    meter: super::meter::Meter,
     tracking: Option<Tracking>,
     source_key: u64,
     preference: Preference,
@@ -144,6 +145,7 @@ struct Playback {
     light_limit: usize,
     local_to_canvas: crate::game::art2d::Transform,
     uniforms: BTreeMap<(u64, String), fx::V4>,
+    data_writes: BTreeMap<u64, Vec<fx::DataWrite>>,
     pending: VecDeque<Pending>,
     feedback: VecDeque<Capture>,
     queue_limit: usize,
@@ -207,6 +209,7 @@ impl Playback {
             || self.queue_limit > 0
             || self.checkpoint.is_some()
             || !self.uniforms.is_empty()
+            || !self.data_writes.is_empty()
             || !self.inputs.is_empty()
             || !self.environment.is_empty()
             || !self.injections.is_empty()
@@ -391,6 +394,12 @@ impl Playback {
                     let mut compute = device.create_command_encoder(&w::CommandEncoderDescriptor {
                         label: Some("Shared effect steps"),
                     });
+                    let mut timer = self.meter.begin(
+                        device,
+                        &mut compute,
+                        super::Interval::Simulation,
+                        system.tick(),
+                    );
                     while system.tick() < self.target {
                         let t = system.tick();
                         if let Some(&limit) = self.slots.get(&t) {
@@ -399,6 +408,12 @@ impl Playback {
                         if let Some(env) = self.environment.get(&t) {
                             system.set_scene(env.scene.clone(), &env.fields)?;
                         }
+                        if let Some(updates) = self.data_writes.get(&t) {
+                            for update in updates {
+                                system.write_data(&mut compute, update)?;
+                            }
+                        }
+
                         if let Some(jets) = self.injections.get(&t) {
                             for &jet in jets {
                                 system.inject(jet)?;
@@ -421,10 +436,18 @@ impl Playback {
                             }
                         }
                         if system.tick() % 32 == 0 && system.tick() < self.target {
+                            self.meter.end(timer, queue, &mut compute, system.tick());
                             queue.submit([compute.finish()]);
                             compute = device.create_command_encoder(&Default::default());
+                            timer = self.meter.begin(
+                                device,
+                                &mut compute,
+                                super::Interval::Simulation,
+                                system.tick(),
+                            );
                         }
                     }
+                    self.meter.end(timer, queue, &mut compute, system.tick());
                     queue.submit([compute.finish()]);
                 }
                 Simulation::Host(system, upload) => {
@@ -439,6 +462,12 @@ impl Playback {
                                 system.field(key, value.clone())?;
                             }
                         }
+                        if let Some(updates) = self.data_writes.get(&t) {
+                            for update in updates {
+                                system.write_data(update)?;
+                            }
+                        }
+
                         if let Some(jets) = self.injections.get(&t) {
                             for &jet in jets {
                                 system.inject(jet)?;
@@ -491,9 +520,13 @@ impl Playback {
             Simulation::Gpu(g) => g.streams(),
             Simulation::Host(h, b) => b.streams(h),
         };
+        let timer = self
+            .meter
+            .begin(device, encoder, super::Interval::Draw, state.tick());
         state
             .painter
             .draw_placed(encoder, streams, target, projection, placement)?;
+        self.meter.end(timer, queue, encoder, state.tick());
         Ok(())
     }
 }
@@ -501,6 +534,42 @@ impl Playback {
 #[derive(Clone)]
 pub struct Player(Rc<RefCell<Playback>>);
 impl Player {
+    /// Record timestamps only while a consumer is attached. Disabling
+    /// collection also drops unread samples and their staging buffers.
+    pub fn profile(&self, enabled: bool) {
+        let mut player = self.0.borrow_mut();
+        if player.meter.enabled != enabled {
+            player.meter.enabled = enabled;
+            player.meter.clear();
+        }
+    }
+
+    /// Release retained device objects between independent preview renderers.
+    /// Native handles can compare equal across different wgpu instances.
+    /// The input journal and the simulation cursor remain authoritative.
+    pub fn release_device(&self) {
+        let mut p = self.0.borrow_mut();
+        p.resident = None;
+        p.pending.clear();
+        p.replay_start = p.target;
+        p.meter.clear();
+    }
+    pub fn device_profile(&self) -> Result<super::DeviceProfile, String> {
+        let backend = self.backend();
+        let mut player = self.0.try_borrow_mut().map_err(|_| "Busy effect player")?;
+        let mut report = player.meter.report();
+        report.backend = backend;
+        report.requested = player.target;
+        if let Some(state) = &player.resident {
+            report.simulated = state.tick();
+            report.bytes = match &state.sim {
+                Simulation::Gpu(g) => g.resident_bytes(),
+                Simulation::Host(_, b) => b.resident_bytes(),
+            };
+            state.painter.account(&mut report.bytes);
+        }
+        Ok(report)
+    }
     pub(super) fn shares_clock(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }
@@ -532,6 +601,7 @@ impl Player {
             }
         }
         Ok(Self(Rc::new(RefCell::new(Playback {
+            meter: Default::default(),
             source_key,
             tracking: None,
             graph,
@@ -557,6 +627,7 @@ impl Player {
             injections: BTreeMap::new(),
             environment: BTreeMap::new(),
             uniforms: BTreeMap::new(),
+            data_writes: BTreeMap::new(),
             pending: VecDeque::new(),
             feedback: VecDeque::new(),
             queue_limit: 0,
@@ -622,6 +693,7 @@ impl Player {
         p.allow_input()?;
         let program = p.graph.compile(p.limits)?;
         program.instance().restore(&state)?;
+        p.meter.clear();
         p.target = state.tick;
         p.lighting.clear();
         p.replay_start = state.tick;
@@ -641,6 +713,7 @@ impl Player {
             track.previous = None;
         }
         p.uniforms.clear();
+        p.data_writes.clear();
         Ok(())
     }
     pub(super) fn resume_lit(
@@ -678,6 +751,7 @@ impl Player {
             }
             p.pending.clear();
             p.feedback.clear();
+            p.meter.clear();
             p.inputs.retain(|&key, _| key < tick);
             p.lighting.rewind(tick);
             p.injections.retain(|&k, _| k < tick);
@@ -688,6 +762,7 @@ impl Player {
             p.dormant = p.dormant.filter(|&t| t <= tick);
             p.environment.retain(|&k, _| k < tick);
             p.uniforms.retain(|(key, _), _| *key < tick);
+            p.data_writes.retain(|t, _| *t < tick);
             p.replay_start = tick;
             if p.checkpoint.as_ref().is_some_and(|s| s.tick > tick) {
                 p.checkpoint = None;
@@ -701,6 +776,7 @@ impl Player {
     }
     pub fn reset(&self) {
         let mut p = self.0.borrow_mut();
+        p.meter.clear();
         p.target = 0;
         p.lighting.clear();
         p.baked_tick = None;
@@ -719,6 +795,7 @@ impl Player {
         }
         p.uniforms.clear();
         p.pending.clear();
+        p.data_writes.clear();
         p.feedback.clear();
         p.dropped = 0;
         p.replay_start = 0;
@@ -731,6 +808,7 @@ impl Player {
         // Observing or hiding a decorative source must remain reversible.
         p.interactive |= p.inputs.keys().any(|&t| t < tick)
             || p.uniforms.keys().any(|(t, _)| *t < tick)
+            || p.data_writes.keys().any(|t| *t < tick)
             || p.environment.keys().any(|&t| t < tick)
             || p.injections.keys().any(|&t| t < tick);
         p.lighting.compact(tick);
@@ -745,6 +823,22 @@ impl Player {
             p.graph.colliders = shapes;
         }
         p.environment.retain(|&k, _| k >= tick);
+
+        let keep = p.data_writes.split_off(&tick);
+        for update in std::mem::replace(&mut p.data_writes, keep)
+            .into_values()
+            .flatten()
+        {
+            if let Some(fx::Table::Data(grid)) = p.graph.tables.get_mut(&update.name) {
+                // Submitted ranges have already passed shape and type validation.
+                for (value, source) in grid.values[update.first as usize..]
+                    .iter_mut()
+                    .zip(&update.values)
+                {
+                    *value = source.values();
+                }
+            }
+        }
         let mut defaults = BTreeMap::new();
         p.uniforms.retain(|(k, name), v| {
             if *k >= tick {
@@ -781,6 +875,48 @@ impl Player {
         p.world = [origin[0], origin[1], origin[2], scale];
         p.softness = softness;
         Ok(())
+    }
+
+    /// Apply a typed patch at the player's next simulation boundary. This
+    /// journal survives view changes, deferred draws and device migration.
+    pub fn write_data(&self, write: fx::DataWrite) -> Result<(), String> {
+        let mut p = self.0.borrow_mut();
+        p.allow_input()?;
+        let Some(fx::Table::Data(grid)) = p.graph.tables.get(&write.name) else {
+            return Err("Unknown effect data interface".into());
+        };
+        write.validate(grid)?;
+        let tick = p.target;
+        p.data_writes.entry(tick).or_default().push(write);
+        Ok(())
+    }
+    pub fn pull(
+        &self,
+        name: &str,
+        provider: &mut (impl fx::DataInterface + ?Sized),
+    ) -> Result<(), String> {
+        let (tick, element, size, sampling) = {
+            let p = self.0.borrow();
+            let Some(fx::Table::Data(g)) = p.graph.tables.get(name) else {
+                return Err("Unknown data interface".into());
+            };
+            (p.target, g.element, g.size, g.sampling)
+        };
+        let (first, values) = provider.read(fx::DataRequest {
+            name,
+            tick,
+            element,
+            size,
+            sampling,
+        })?;
+        if self.target() != tick {
+            return Err("Player advanced during data sampling".into());
+        }
+        self.write_data(fx::DataWrite {
+            name: name.into(),
+            first,
+            values,
+        })
     }
     pub fn parameter(&self, name: &str, value: fx::V4) -> Result<(), String> {
         let mut p = self.0.borrow_mut();
@@ -1112,8 +1248,14 @@ impl Player {
 }
 #[must_use]
 pub struct Binding {
-    pub(super) _paint: renderer::PaintRegistration,
+    pub(super) _paint: super::display::Registration,
     pub scene: renderer::SceneExtensionRegistration,
+}
+impl Binding {
+    /// Release the intermediate HDR canvas when leaving a renderer.
+    pub fn release_canvas(&self) {
+        self._paint.reset();
+    }
 }
 impl SceneRenderExtension for Player {
     fn needs_depth(&self) -> bool {

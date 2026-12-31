@@ -156,7 +156,8 @@ pub(super) fn inspection(command: &str) -> bool {
     match k {
         "stage-context" | "stage-filter" | "stage-item" | "work" | "work-report" | "work-query"
         | "work-pick" | "work-mark" | "work-value" | "work-extra" | "work-seek" | "work-field"
-        | "work-copy" | "work-list" => true,
+        | "work-copy" | "work-list" | "work-measure" | "work-code" | "work-open-recipes"
+        | "work-save-recipe" => true,
         "work-do" => matches!(
             v,
             "all"
@@ -164,12 +165,65 @@ pub(super) fn inspection(command: &str) -> bool {
                 | "capture"
                 | "mode"
                 | "facet"
+                | "open"
+                | "tab"
+                | "run"
+                | "link"
+                | "cancel"
+                | "open-asset"
+                | "analyze"
+                | "machine"
+                | "retarget"
+                | "sequencer"
+                | "wrap-states"
+                | "layer-states"
+                | "inspect-map"
+                | "append-section"
+                | "stop-action"
+                | "generate"
+                | "fluid"
+                | "vary"
+                | "edit-fx"
+                | "preview-fx"
+                | "plus-jet"
+                | "plus-lamp"
+                | "change-integrator"
+                | "audit-fluid"
+                | "hide-field"
+                | "tune"
+                | "catalog"
+                | "exchange"
+                | "repair"
+                | "recook"
+                | "auto-link"
+                | "pair-link"
+                | "check-disk"
+                | "clear-draft"
+                | "publish-disk"
+                | "undo-disk"
+                | "redo-disk"
                 | "drill"
                 | "up"
                 | "peak"
                 | "issue"
                 | "solo"
                 | "show-all"
+                | "device"
+                | "graph"
+                | "wgsl"
+                | "data"
+                | "new-def"
+                | "reload-def"
+                | "stream"
+                | "multi"
+                | "arm"
+                | "port"
+                | "counters"
+                | "probe"
+                | "live"
+                | "freeze"
+                | "gpu-pin"
+                | "reset-device"
                 | "pin"
                 | "at-pin"
                 | "previous-stop"
@@ -330,6 +384,9 @@ fn capture(ui: AtelierDesk, path: &Path, state: &Session) -> Result<()> {
         frame = scene.snapshot_at_scale(&mut renderer, 1).map_err(err)?;
     }
     let mut png = Vec::new();
+    if state.work.active() {
+        state.release_measurement();
+    }
     frame.write_png(&mut png).map_err(err)?;
     atelier::publish(path, &png)
 }

@@ -221,7 +221,12 @@ impl MotionBank {
             self.graph
                 .overlays
                 .iter()
-                .all(|v| usize::from(v.root) < skin.joints.len()),
+                .all(|v| usize::from(v.root) < skin.joints.len())
+                && self
+                    .graph
+                    .regions
+                    .values()
+                    .all(|r| r.root.is_none_or(|id| usize::from(id) < skin.joints.len())),
             "Joint mask root is missing",
         )?;
         skin.validate_constraints()?;

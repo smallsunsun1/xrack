@@ -60,6 +60,8 @@ impl Interface {
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Module {
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub recipes: BTreeMap<String, EffectRecipe>,
     pub interface: Interface,
     pub imports: BTreeMap<String, String>,
     pub group: Option<Graph>,
@@ -72,6 +74,8 @@ pub struct Module {
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Library {
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub recipes: BTreeMap<String, EffectRecipe>,
     pub interfaces: BTreeMap<String, Interface>,
     pub imports: BTreeMap<String, String>,
     pub groups: BTreeMap<String, Graph>,
@@ -230,6 +234,18 @@ impl Library {
                 check(
                     lib.tables.insert(bind(&key, &name), table).is_none(),
                     "Duplicate library table",
+                )?;
+            }
+
+            for (key, recipe) in module.recipes {
+                let id = bind(&key, &name);
+                recipe.validate()?;
+                check(
+                    !key.trim().is_empty()
+                        && id.len() <= 160
+                        && lib.recipes.len() < 1024
+                        && lib.recipes.insert(id, recipe).is_none(),
+                    "Duplicate or invalid effect recipe",
                 )?;
             }
             for (key, preset) in module.presets {

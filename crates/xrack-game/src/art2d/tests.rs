@@ -1536,3 +1536,256 @@ fn controller_records_two_transitions_inside_one_fixed_step_even_when_state_retu
     );
     Ok(())
 }
+
+#[test]
+fn parent_expiry_survives_child_handoffs_and_parallel_fades_replay() -> Result<()> {
+    let mut skin = rig()?;
+    let b = &mut skin.motion;
+    let edge = |a: &str, z: &str, t: u32, fade_ms: u32| Transition {
+        from: a.into(),
+        to: z.into(),
+        gate: Gate::After(t),
+        priority: 1,
+        fade_ms,
+        minimum_ms: 0,
+        interrupt: Interrupt::Open,
+        curve: Ease::Linear,
+    };
+    let group = |entry: &str, children: &[&str]| StateGroup {
+        entry: entry.into(),
+        children: children.iter().map(|&s| s.to_owned()).collect(),
+    };
+    for (name, j) in [
+        ("stand", 0.),
+        ("stride", 0.),
+        ("fall", 0.),
+        ("arm", 0.4),
+        ("throw", 1.2),
+    ] {
+        let mut clip = RigClip {
+            duration_ms: 400,
+            ..Default::default()
+        };
+        if j > 0. {
+            for i in [0, 1] {
+                clip.joints.insert(
+                    i,
+                    vec![MotionKey {
+                        at_ms: 0,
+                        ease: Ease::Linear,
+                        value: JointDelta {
+                            radians: j,
+                            ..Default::default()
+                        },
+                    }],
+                );
+            }
+            clip.cues.push(Cue {
+                kind: CueKind::Hit,
+                name: name.into(),
+                joint: Some(1),
+                at_ms: 12,
+            });
+        }
+        b.clips.insert(name.into(), clip);
+    }
+    let g = &mut b.graph;
+    g.entry = "ground".into();
+    g.states = ["stand", "stride", "fall"]
+        .into_iter()
+        .map(|k| (k.into(), MotionState::single(k)))
+        .collect();
+    g.groups
+        .insert("move".into(), group("stand", &["stand", "stride"]));
+    g.groups.insert("ground".into(), group("move", &["move"]));
+    g.transitions = vec![
+        edge("stand", "stride", 25, 0),
+        edge("ground", "fall", 80, 15),
+    ];
+    let upper = MotionGraph {
+        entry: "arm".into(),
+        states: ["arm", "throw"]
+            .into_iter()
+            .map(|k| (k.into(), MotionState::single(k)))
+            .collect(),
+        transitions: vec![edge("arm", "throw", 20, 60)],
+        ..Default::default()
+    };
+    g.regions.insert(
+        "upper".into(),
+        MotionRegion {
+            graph: upper,
+            root: Some(1),
+            mode: MixMode::CrossFade,
+            parameter: Some("aim".into()),
+        },
+    );
+    g.rename_node("stride", "run")?;
+    assert_eq!(g.path("run"), ["ground", "move", "run"]);
+    skin.validate()?;
+    let mut replay = MotionReplay::default();
+    replay.record(0, [("aim".into(), 0.5)].into())?;
+    let f = replay.sample(&skin.motion, 3, 60)?;
+    assert_eq!(f.state, "run");
+    assert_eq!(f.regions["upper"].state, "throw");
+    assert_eq!(f.regions["upper"].transitions[0].at_ms, 20);
+    assert_eq!(
+        f.events.iter().map(|e| e.at_ms).collect::<Vec<_>>(),
+        [12, 32]
+    );
+    let pose = skin.animate(&f.play, 50)?;
+    assert_eq!(pose.deltas[0], JointDelta::default());
+    assert!((pose.deltas[1].radians - 0.4).abs() < 1e-5);
+    let f2 = replay.sample(&skin.motion, 6, 60)?;
+    assert_eq!(f2.transitions[0].at_ms, 80);
+    assert_eq!(f2.elapsed, 20);
+    assert_eq!(f2.state, "fall");
+    assert_eq!(f2.regions["upper"].elapsed_ms, 80);
+    let rewind = replay.sample(&skin.motion, 3, 60)?;
+    assert_eq!(rewind.play, f.play);
+    assert!(rewind.events.is_empty() && rewind.regions["upper"].transitions.is_empty());
+    assert_eq!(replay.sample(&skin.motion, 6, 60)?.play, f2.play);
+    let mut silent = Animator::default();
+    let muted = silent.advance(&skin.motion, 50)?;
+    assert!(muted.events.is_empty());
+    assert_eq!(muted.regions["upper"].state, "throw");
+    skin.motion
+        .graph
+        .groups
+        .get_mut("ground")
+        .unwrap()
+        .children
+        .insert("ground".into());
+    assert!(skin.validate().is_err());
+    Ok(())
+}
+
+#[test]
+fn named_transfer_changes_axis_length_and_shape_without_touching_the_target_on_error() -> Result<()>
+{
+    let mut source = rig()?;
+    source.sculpt("blink", [0., 0.], 0.5, [0., 1.])?;
+    let mut clip = RigClip::default();
+    clip.joints.insert(
+        0,
+        vec![MotionKey {
+            at_ms: 0,
+            ease: Ease::Linear,
+            value: JointDelta {
+                offset: [0., 1.5],
+                radians: 0.3,
+                ..Default::default()
+            },
+        }],
+    );
+    clip.morphs.insert(
+        "blink".into(),
+        vec![MotionKey {
+            at_ms: 0,
+            ease: Ease::Hold,
+            value: 0.6,
+        }],
+    );
+    clip.cues.push(Cue {
+        kind: CueKind::Signal,
+        name: "cast".into(),
+        joint: Some(0),
+        at_ms: 0,
+    });
+    source.motion.clips.insert("go".into(), clip);
+    source.motion.graph.entry = "casting".into();
+    source
+        .motion
+        .graph
+        .states
+        .insert("casting".into(), MotionState::single("go"));
+    let mut target = rig()?;
+    target.sculpt("wink", [0., 0.], 0.5, [0., 1.])?;
+    target.joints[0].name = "forearm".into();
+    target.joints[0].tip = [6., 0.];
+    let spec = Retarget {
+        joints: [("b0".into(), "forearm".into())].into(),
+        shapes: [("blink".into(), "wink".into())].into(),
+        controller: true,
+        prefix: "fx_".into(),
+        ..Default::default()
+    };
+    let before = target.clone();
+    let (candidate, report) = spec.prepare(&source, &target)?;
+    assert_eq!(before, target);
+    assert_eq!(report.keys, 2);
+    assert_eq!(target.transfer_motion(&source, &spec)?, report);
+    assert_eq!(candidate, target.motion);
+    assert_eq!(
+        target.motion.graph.states["casting"].points[0].clip,
+        "fx_go"
+    );
+    let out = &target.motion.clips["fx_go"];
+    assert_eq!(out.morphs["wink"][0].value, 0.6);
+    let d = out.joints[&0][0].value;
+    assert!(len(sub(d.offset, [3., 0.])) < 1e-5);
+    assert_eq!(d.radians, 0.3);
+    let keep = target.clone();
+    assert!(target.transfer_motion(&source, &spec).is_err());
+    let mut bad = spec;
+    bad.joints.insert("b1".into(), "forearm".into());
+    assert!(target.transfer_motion(&source, &bad).is_err());
+    assert_eq!(target, keep);
+    Ok(())
+}
+
+#[test]
+fn region_markers_are_qualified_filtered_by_joint_and_consistent_after_seek() -> Result<()> {
+    let mut skin = rig()?;
+    let mut clip = RigClip::default();
+    for (i, name, joint) in [
+        (5, "unrelated", Some(0)),
+        (7, "wrist", Some(1)),
+        (9, "voice", None),
+    ] {
+        clip.cues.push(Cue {
+            at_ms: i,
+            kind: CueKind::Signal,
+            name: name.into(),
+            joint,
+        });
+    }
+    let bank = &mut skin.motion;
+    bank.clips.insert("still".into(), RigClip::default());
+    bank.clips.insert("action".into(), clip);
+    let state = |key: &str| MotionGraph {
+        entry: "one".into(),
+        states: [("one".into(), MotionState::single(key))].into(),
+        ..Default::default()
+    };
+    bank.graph = state("still");
+    bank.graph.regions.insert(
+        "gesture".into(),
+        MotionRegion {
+            graph: state("action"),
+            mode: MixMode::Override,
+            root: Some(1),
+            parameter: None,
+        },
+    );
+    skin.validate()?;
+    let mut cursor = MotionReplay::default();
+    let markers = cursor.sample_rig(&skin, 1, 60)?.events;
+    assert_eq!(
+        markers
+            .iter()
+            .map(|v| v.cue.name.as_str())
+            .collect::<Vec<_>>(),
+        ["wrist", "voice"]
+    );
+    assert!(
+        markers
+            .iter()
+            .all(|q| q.track == CueTrack::Region("gesture".into()))
+    );
+    assert_eq!(cursor.last_cue(), markers.last());
+    assert!(cursor.sample_rig(&skin, 0, 60)?.events.is_empty());
+    assert_eq!(cursor.sample_rig(&skin, 1, 60)?.events, markers);
+    assert!(cursor.sample_rig(&skin, 1, 60)?.events.is_empty());
+    Ok(())
+}

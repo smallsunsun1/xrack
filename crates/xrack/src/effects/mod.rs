@@ -19,6 +19,8 @@ mod flow;
 pub use flipbook::Flipbook;
 mod inputs;
 mod lower;
+mod meter;
+pub use meter::{DeviceProfile, DeviceSample, Interval, IntervalStats, ResidentBytes};
 mod player;
 mod regions;
 pub use regions::{RegionPool, RegionStats};
@@ -101,6 +103,8 @@ pub struct GpuSystem {
     tick: u64,
     config: w::Buffer,
     tables: w::Buffer,
+    data_offsets: Vec<u64>,
+    live_data: std::collections::BTreeMap<usize, fx::DataGrid>,
     particles: w::Buffer,
     events: w::Buffer,
     requests: w::Buffer,
@@ -200,8 +204,11 @@ impl GpuSystem {
                 device,
                 "Effect colliders and fields",
                 &config_data.1,
-                Usage::STORAGE,
+                Usage::STORAGE | Usage::COPY_DST,
             ),
+
+            data_offsets: Self::offsets(&program, &config_data.1, program.scene.shapes.len()),
+            live_data: Default::default(),
             particles: storage(device, "Effect state", n * STRIDE),
             events: storage(
                 device,
@@ -257,8 +264,19 @@ impl GpuSystem {
         for f in fields {
             f.1.validate()?
         }
-        let tables = lower::constants(&self.program, &scene, fields)?;
+        let mut tables = lower::constants(&self.program, &scene, fields)?;
         Self::check_tables(&self.device, &tables)?;
+        self.data_offsets = Self::offsets(&self.program, &tables.1, scene.shapes.len());
+        for (&index, grid) in &self.live_data {
+            let start = (self.data_offsets[index] / 4) as usize;
+            for (slot, value) in tables.1[start..]
+                .iter_mut()
+                .zip(grid.values.iter().flatten())
+            {
+                *slot = value.to_bits();
+            }
+        }
+
         if let (Some(flow), Some(p)) = (&mut self.flow, &self.program.flow) {
             flow.scene(&self.device, p, &scene);
         }
@@ -267,7 +285,7 @@ impl GpuSystem {
             &self.device,
             "Effect colliders and fields",
             &tables.1,
-            Usage::STORAGE,
+            Usage::STORAGE | Usage::COPY_DST,
         );
         Ok(())
     }
@@ -286,6 +304,56 @@ impl GpuSystem {
     pub fn volume_buffer(&self) -> Option<&w::Buffer> {
         self.flow.as_ref().map(|v| &v.cells)
     }
+
+    fn offsets(program: &fx::Compiled, words: &[u32], shapes: usize) -> Vec<u64> {
+        let base = shapes + program.fields.len();
+        (0..program.tables.len())
+            .map(|i| 4 * u64::from(words[16 * (base + i) + 3]))
+            .collect()
+    }
+    fn upload_values(
+        &self,
+        encoder: &mut w::CommandEncoder,
+        index: usize,
+        first: u32,
+        values: &[fx::V4],
+    ) {
+        let words: Vec<u32> = values.iter().flatten().map(|v| v.to_bits()).collect();
+        let staging = data(&self.device, "Effect data update", &words, Usage::COPY_SRC);
+        encoder.copy_buffer_to_buffer(
+            &staging,
+            0,
+            &self.tables,
+            self.data_offsets[index] + 16 * u64::from(first),
+            staging.size(),
+        );
+    }
+
+    /// Fetch a typed slice for this system's current simulation boundary.
+    pub fn pull(
+        &mut self,
+        encoder: &mut w::CommandEncoder,
+        name: &str,
+        provider: &mut (impl fx::DataInterface + ?Sized),
+    ) -> Result<(), String> {
+        let write = self.program.read_data(name, self.tick, provider)?;
+        self.write_data(encoder, &write)
+    }
+    /// Record the copy at the command boundary. A later write to the same
+    /// grid can share this encoder without changing the previous tick.
+    pub fn write_data(
+        &mut self,
+        encoder: &mut w::CommandEncoder,
+        update: &fx::DataWrite,
+    ) -> Result<(), String> {
+        let (index, grid) = self.program.grid(&update.name)?;
+        update.validate(grid)?;
+        let entry = self.live_data.entry(index).or_insert_with(|| grid.clone());
+        update.apply(entry)?;
+        let values = update.values.iter().map(|v| v.values()).collect::<Vec<_>>();
+        self.upload_values(encoder, index, update.first, &values);
+        Ok(())
+    }
     pub fn admit(&mut self, slots: u32) {
         self.admissions = self.program.admissions(slots);
     }
@@ -296,6 +364,11 @@ impl GpuSystem {
             .inject(jet)
     }
     pub fn reset(&mut self, encoder: &mut w::CommandEncoder) {
+        for (&index, _) in &self.live_data {
+            self.upload_values(encoder, index, 0, self.program.tables[index].values());
+        }
+        self.live_data.clear();
+
         if let Some(flow) = &mut self.flow {
             flow.reset(encoder);
         }

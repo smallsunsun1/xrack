@@ -6318,6 +6318,7 @@ dependencies = [
 name = "xrack-game"
 version = "0.16.0"
 dependencies = [
+ "naga",
  "serde",
  "serde_json",
  "sha2",

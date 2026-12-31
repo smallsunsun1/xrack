@@ -96,6 +96,10 @@ fn sample_field(id:u32,p:vec3f,channels_n:u32)->vec3f{
 fn table_row(at:u32)->vec4f{
     return vec4f(field_v(at),field_f(at+3u));
 }
+
+fn cell_at(base:u32,d:vec3u,cell:vec3u)->vec4f{
+    return table_row(base+4u*(cell.x+d.x*(cell.y+d.y*cell.z)));
+}
 fn read_table(id:u32,p:vec4f)->vec4f{
     let loc=16u*(config.header.z+config.header.w+id);
     let kind=tables[loc];let width=tables[loc+1u];let height=tables[loc+2u];
@@ -107,6 +111,22 @@ fn read_table(id:u32,p:vec4f)->vec4f{
         let dim=vec2u(width,height);
         let xy=min(vec2u(saturate(p.xy)*vec2f(dim)),dim-vec2u(1u));
         return table_row(base+4u*(xy.x+width*xy.y));
+    }
+
+    if kind>=3u{
+        let d=vec3u(width,height,tables[loc+4u]);
+        if kind==3u{return table_row(base+4u*min(u32(max(0.,p.x)),d.x*d.y*d.z-1u));}
+        let extent=d-vec3u(1u);
+        let scaled=saturate(p.xyz)*vec3f(extent);
+        if kind==4u{return cell_at(base,d,min(vec3u(scaled+vec3f(0.5)),extent));}
+        let lo=vec3u(scaled);
+        let hi=min(lo+vec3u(1u),extent);
+        let f=fract(scaled);
+        let a=mix(cell_at(base,d,lo),cell_at(base,d,vec3u(hi.x,lo.y,lo.z)),f.x);
+        let b=mix(cell_at(base,d,vec3u(lo.x,hi.y,lo.z)),cell_at(base,d,vec3u(hi.xy,lo.z)),f.x);
+        let c=mix(cell_at(base,d,vec3u(lo.xy,hi.z)),cell_at(base,d,vec3u(hi.x,lo.y,hi.z)),f.x);
+        let e=mix(cell_at(base,d,vec3u(lo.x,hi.y,hi.z)),cell_at(base,d,hi),f.x);
+        return mix(mix(a,b,f.y),mix(c,e,f.y),f.z);
     }
     return table_row(base+4u*min(u32(max(0.,p.x)),width-1u));
 }

@@ -2214,11 +2214,14 @@ fn paused_stage_shows_rig_markers_and_filters_without_editing() -> Result<()> {
     let mut ui = AtelierDesk::new();
     ui.set_playing(false);
     let marker = |actor: &str, name: &str| MotionCue {
+        slot: None,
+        section: None,
         actor: actor.into(),
         part: "Hull".into(),
         tick,
         cast: None,
         marker: art::FiredCue {
+            track: art::CueTrack::Clip,
             at_ms: 100,
             clip: "Run".into(),
             cue: art::Cue {

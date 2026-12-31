@@ -6,6 +6,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 mod animation;
 pub use animation::*;
+mod montage;
+pub use montage::*;
 mod inputs;
 mod neighborhood;
 pub use neighborhood::{Measure, Nearby, Neighborhood};
@@ -342,6 +344,11 @@ pub struct Marker {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Action {
+    Montage(Montage),
+    StopSlot {
+        slot: String,
+        fade_ticks: u32,
+    },
     Animate(Animation),
     Resume {
         fade_ms: u32,
@@ -418,6 +425,8 @@ impl Skill {
         for cue in &self.cues {
             let valid = match &cue.action {
                 Action::Animate(clip) => clip.valid(),
+                Action::Montage(m) => m.valid(),
+                Action::StopSlot { slot, fade_ticks } => name(slot) && *fade_ticks <= 3600,
                 Action::Resume { fade_ms } => *fade_ms <= 60000,
                 Action::Sound { file } => name(file),
                 Action::Emit(e) => {

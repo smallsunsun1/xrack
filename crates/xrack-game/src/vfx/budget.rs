@@ -234,8 +234,7 @@ impl Compiled {
             + u64::from(self.event_capacity) * EVENT_WORDS as u64 * 4
             + self.trail_points as u64 * 16
             + self.flow.as_ref().map_or(0, |f| {
-                f.cells as u64
-                    * (32 * 2 + 8 + 8 + 24 + if f.medium.confinement > 0. { 16 } else { 0 })
+                f.cells as u64 * (32 * 2 + 8 + 8 + 24) + f.auxiliary_bytes()
             })
     }
 }

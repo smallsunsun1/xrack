@@ -119,31 +119,9 @@ pub(super) fn edit(
             }
         }
         "states-start" => graph.entry = value.into(),
-        "states-name" => {
-            if graph.states.contains_key(value) {
-                return Err("State already exists".into());
-            }
-            let item = graph.states.remove(&selected).ok_or("Missing state")?;
-            graph.states.insert(value.into(), item);
-            if graph.entry == selected {
-                graph.entry = value.into();
-            }
-            for layer in &mut graph.overlays {
-                for k in &mut layer.states {
-                    if k == &selected {
-                        *k = value.into();
-                    }
-                }
-            }
-            for t in &mut graph.transitions {
-                if t.from == selected {
-                    t.from = value.into();
-                }
-                if t.to == selected {
-                    t.to = value.into();
-                }
-            }
-        }
+        "states-name" => graph.rename_node(&selected, value)?,
+        "states-groups" => graph.groups = as_json(value)?,
+        "states-regions" => graph.regions = as_json(value)?,
         "states-axis" | "states-sync" => {
             let state = graph.states.get_mut(&selected).ok_or("Choose a state")?;
             if key == "states-axis" {
@@ -322,6 +300,12 @@ pub(super) fn fields_for(
                     .map_or("", |o| o.clip.as_str()),
             ),
             field("states-overlays", "Masked layers", json(&g.overlays)),
+            field("states-groups", "State groups", json(&g.groups)),
+            field(
+                "states-regions",
+                "Parallel state machines",
+                json(&g.regions),
+            ),
             field("states-links", "Transitions", json(&g.transitions)),
             field("states-data", "Controller", json(g)),
         ]);
@@ -405,7 +389,7 @@ impl Work {
         Ok(())
     }
     pub fn controller(&mut self, rig: &Skin, tick: u64) -> Result<art::RigPlayback> {
-        let sample = self.replay.sample(&rig.motion, tick, 60)?;
+        let sample = self.replay.sample_rig(rig, tick, 60)?;
         self.active = sample.state;
         self.elapsed = sample.elapsed;
         self.last_cue = self
@@ -525,7 +509,7 @@ impl Work {
     pub fn diagram(&self, graph: &art::MotionGraph, out: &mut Diagram) {
         let mut ids = BTreeMap::new();
         for (i, (name, s)) in graph.states.iter().enumerate() {
-            ids.insert(name, i);
+            ids.insert(name.as_str(), i);
             let label = s
                 .points
                 .iter()
@@ -534,7 +518,7 @@ impl Work {
                 .join(" / ");
             out.block(
                 i,
-                name,
+                &graph.path(name).join(" / "),
                 &label,
                 [252. + (i / 2) as f32 * 200., 26. + (i % 2) as f32 * 90.],
                 i == self.state,
@@ -542,8 +526,12 @@ impl Work {
             );
         }
         for t in &graph.transitions {
-            if let (Some(&from), Some(&to)) = (ids.get(&t.from), ids.get(&t.to)) {
-                out.link(from, to);
+            if let Some(&to) = graph.leaf(&t.to).and_then(|n| ids.get(n)) {
+                for (&leaf, &from) in &ids {
+                    if from != to && graph.matches(&t.from, leaf) {
+                        out.link(from, to);
+                    }
+                }
             }
         }
     }

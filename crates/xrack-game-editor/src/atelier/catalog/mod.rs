@@ -9,7 +9,11 @@ use std::{
     sync::Arc,
     time::SystemTime,
 };
+mod operations;
 mod references;
+pub use operations::{Revision, Summary, Transaction, WriteKind};
+mod maintenance;
+mod rewrite;
 mod selection;
 pub use selection::Selection;
 #[cfg(test)]
@@ -39,6 +43,7 @@ impl Entry {
 }
 #[derive(Default, Debug)]
 pub struct Index {
+    contexts: BTreeMap<String, BTreeSet<String>>,
     pub root: PathBuf,
     pub entries: BTreeMap<String, Entry>,
     pub refreshed: usize,
@@ -206,6 +211,10 @@ impl Index {
                 let Some(record) = self.cache.get(&key) else {
                     continue;
                 };
+                self.contexts
+                    .entry(key.clone())
+                    .or_default()
+                    .insert(base.clone());
                 let relative = matches!(
                     record.kind.as_str(),
                     "tmx" | "tsx" | "tmj" | "tsj" | "tx" | "tj" | "gltf"

@@ -1116,6 +1116,14 @@ impl Stage {
         self.stats = g.draw(queue, encoder, &self.art, surface, projection, plane)?;
         Ok(())
     }
+
+    /// Detach the backing GPU before switching to a new renderer instance.
+    pub fn release_device(&mut self) {
+        self.gpu = None;
+        for player in &self.art.effects {
+            player.release_device();
+        }
+    }
     pub fn register(name: &str, stage: Rc<RefCell<Self>>) -> Result<super::Binding> {
         let scene = renderer::register_scene_extension(name, StageWorld(stage.clone()))?;
         let paint = super::display::register(name, move |ctx, queue| {

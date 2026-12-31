@@ -66,6 +66,19 @@ lets you select an emitter and jump to its most recent event. Footsteps
 and lantern motes share regional players across the current view.
 Gameplay contacts remain on the fixed clock.
 
+## Inspect an effect graph
+
+Open [Prism](authoring/Prism.xrvfx) in Atelier. Its color and diameter
+come from different results of one subgraph. The group samples an eight-cell
+color grid and calls a pure four-argument WGSL function. Change the grid
+in **Node groups → Data interface** and publish it at a tick. **Presets**
+also lists the three recipes in [Wavebank](authoring/Wavebank.xrvfxlib).
+The example files are test inputs outside the shipped content tree.
+
+~~~sh
+bazel run //crates/xrack-game-editor:xrack-atelier -- --source "$PWD/examples/tidelight/authoring/Prism.xrvfx" --tick 56 --set work=groups --set work-do=data --edit
+~~~
+
 ## Follow a frame
 
 * [Game rules](game.rs) integrate motion, contacts, buffered jumps,

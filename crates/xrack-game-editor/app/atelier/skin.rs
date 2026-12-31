@@ -217,7 +217,7 @@ impl SkinDesk {
     fn key(&self) -> &str {
         &self.layers[self.active]
     }
-    fn selected(&self) -> Option<&Skin> {
+    pub(super) fn selected(&self) -> Option<&Skin> {
         self.project
             .recipe
             .layers
@@ -437,7 +437,7 @@ impl SkinDesk {
         self.work.reset();
         Ok(())
     }
-    fn rig_edit(&mut self, edit: impl FnOnce(&mut Skin) -> Result<()>) -> Result<()> {
+    pub(super) fn rig_edit(&mut self, edit: impl FnOnce(&mut Skin) -> Result<()>) -> Result<()> {
         let name = self.key().to_owned();
         let mut rig = self.selected().ok_or("Bind a skeleton first")?.clone();
         edit(&mut rig)?;

@@ -37,11 +37,13 @@ fn inverse(input: [[f32; 4]; 4]) -> Result<[[f32; 4]; 4], String> {
 }
 fn uniforms(
     device: &w::Device,
-    m: &fx::Medium,
+    plan: &fx::FlowPlan,
+    controls: &[fx::V4],
     size: [u32; 2],
     view: Projection,
     time: f32,
 ) -> Result<w::Buffer, String> {
+    let m = &plan.medium;
     let mut clip = view.clip;
     let canvas = clip[2][..3] == [0.; 3];
     if canvas {
@@ -87,6 +89,42 @@ fn uniforms(
     );
     let drift = std::array::from_fn(|i| m.wind[i] + 0.25 * m.buoyancy[i]);
     values.extend(row(drift, 0.));
+    values.extend(
+        [
+            optics.secondary,
+            optics.backward,
+            optics.thermal,
+            optics.jitter,
+        ]
+        .map(f32::to_bits),
+    );
+    values.extend(
+        [
+            optics.kelvin[0],
+            optics.kelvin[1],
+            m.lights.len() as f32,
+            optics.feather,
+        ]
+        .map(f32::to_bits),
+    );
+    for i in 0..8 {
+        let Some(light) = m.lights.get(i) else {
+            values.extend([0; 12]);
+            continue;
+        };
+        let driver = plan.light_drivers[i]
+            .and_then(|n| controls.get(n))
+            .copied()
+            .unwrap_or([0., 0., 0., 1.]);
+        let position = std::array::from_fn(|i| light.position[i] + driver[i]);
+        let color = light
+            .color
+            .map(|v| (v * light.intensity * driver[3].clamp(0., 1000.)).min(65504.));
+        values.extend(row(position, light.range));
+        values.extend(row(color, if light.shadows { 1. } else { 0. }));
+        values.extend(row(light.direction, light.cone_degrees.to_radians().cos()));
+    }
+
     Ok(data(
         device,
         "Volume projection and optics",
@@ -168,7 +206,7 @@ impl Painter {
             return Err("Invalid fluid storage".into());
         }
         let time = streams.tick as f32 * streams.program.step();
-        let uniform = uniforms(&self.device, &plan.medium, surface.size, view, time)?;
+        let uniform = uniforms(&self.device, plan, streams.values, surface.size, view, time)?;
         let samples = surface.depth.map_or(0, |s| s.sample_count);
         let pipe = self
             .volumes

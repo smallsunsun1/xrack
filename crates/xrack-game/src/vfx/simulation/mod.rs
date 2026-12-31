@@ -190,6 +190,7 @@ struct Context<'a> {
     program: &'a Compiled,
     fields: &'a [(String, VectorField)],
     uniforms: &'a [V4],
+    data: &'a BTreeMap<usize, DataGrid>,
     tick: u64,
     inspect: Option<Inspect>,
     trace: &'a mut Vec<Trace>,
@@ -209,7 +210,7 @@ impl Context<'_> {
         ];
         let mut kill = false;
         for (i, node) in code.operations.iter().enumerate() {
-            let [a, b, c] = node.input.map(|input| match input {
+            let resolve = |input| match input {
                 Operand::Constant(x) => x,
                 Operand::Uniform(id) => self.uniforms[id],
                 Operand::Lane(id) => p.data[id],
@@ -218,12 +219,18 @@ impl Context<'_> {
                 Operand::Random(salt) => {
                     random(p.tag[1] ^ program.seed ^ p.tag[0].wrapping_mul(0x85ebca6b) ^ salt)
                 }
-            });
+            };
+            let [a, b, c] = node.input.map(resolve);
             let binary = |f: fn(f32, f32) -> f32| std::array::from_fn(|k| f(a[k], b[k]));
             use Operation as O;
             let v = match &node.op {
-                O::Lookup(_) => program.tables[node.address].sample(a),
-                O::Kernel { .. } => program.kernels[node.address].evaluate([a, b, c]),
+                O::Lookup(_) => self
+                    .data
+                    .get(&node.address)
+                    .map_or_else(|| program.tables[node.address].sample(a), |g| g.sample(a)),
+                O::Kernel { .. } => {
+                    program.kernels[node.address].compute(|i| resolve(node.kernel_args[i]))
+                }
                 O::Pass => a,
                 O::Add => binary(|x, y| x + y),
                 O::Subtract => binary(|x, y| x - y),
@@ -423,6 +430,7 @@ pub struct Instance {
     pending: Vec<Event>,
     external: Vec<Event>,
     uniforms: Vec<V4>,
+    data: BTreeMap<usize, DataGrid>,
     scene: Scene,
     flow: Option<Flow>,
     fields: Vec<(String, VectorField)>,
@@ -447,6 +455,7 @@ impl Instance {
             stats: Statistics::default(),
             by_emitter: vec![Statistics::default(); program.emitters.len()],
             uniforms: program.uniforms(),
+            data: BTreeMap::new(),
             scene: program.scene.clone(),
             flow: program
                 .flow
@@ -481,6 +490,27 @@ impl Instance {
     }
     pub fn events(&self) -> &[Event] {
         &self.pending
+    }
+
+    pub fn write_data(&mut self, write: &DataWrite) -> Result<(), String> {
+        let (index, layout) = self.program.grid(&write.name)?;
+        write.validate(layout)?;
+        write.apply(self.data.entry(index).or_insert_with(|| layout.clone()))
+    }
+    pub fn pull(
+        &mut self,
+        name: &str,
+        source: &mut (impl DataInterface + ?Sized),
+    ) -> Result<(), String> {
+        let write = self.program.read_data(name, self.cursor, source)?;
+        self.write_data(&write)
+    }
+    pub fn data_overrides(&self) -> &BTreeMap<usize, DataGrid> {
+        &self.data
+    }
+    pub fn sample_data(&self, name: &str, coords: V4) -> Result<V4, String> {
+        let (index, default) = self.program.grid(name)?;
+        Ok(self.data.get(&index).unwrap_or(default).sample(coords))
     }
     pub fn parameter(&mut self, name: &str, value: V4) -> Result<(), String> {
         self.program.check_parameter(name, value)?;
@@ -547,6 +577,7 @@ impl Instance {
         self.carry = 0.;
         self.backlog = 0;
         self.sequence.fill(0);
+        self.data.clear();
         self.trace.clear();
         self.stats = Statistics::default();
         self.by_emitter.fill(Statistics::default());
@@ -627,6 +658,7 @@ impl Instance {
         let mut context = Context {
             program,
             uniforms: &self.uniforms,
+            data: &self.data,
             fields: &self.fields,
             tick: self.cursor,
             inspect: self.inspect,

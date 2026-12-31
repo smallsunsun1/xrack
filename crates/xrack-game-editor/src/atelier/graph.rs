@@ -226,6 +226,25 @@ impl GraphEditor {
             .ok_or("Unknown parameter preset")?;
         self.edit(|g| g.set_preset(&values))
     }
+    /// One undo item, including every replaced layout and annotation.
+    pub fn compose(
+        &mut self,
+        recipe: &xrack_game::vfx::EffectRecipe,
+        append: Option<&str>,
+    ) -> Result<()> {
+        self.doc.edit(|d| {
+            if let Some(prefix) = append {
+                recipe.append_to(&mut d.graph, prefix)?;
+            } else {
+                let mut graph = recipe.build()?;
+                d.lib.apply(&mut graph)?;
+                d.graph = graph;
+                d.layout.clear();
+                d.labels.clear();
+            }
+            d.validate()
+        })
+    }
     pub fn export_module(&self, page: &Page, out: &Path) -> Result<()> {
         if out.extension().is_none_or(|v| v != "xrvfxlib") {
             return Err("Choose a .xrvfxlib filename".into());
@@ -348,7 +367,7 @@ impl GraphEditor {
                 let mut copy = node(g, id)?.clone();
                 copy.id = next;
                 for edge in &mut copy.inputs {
-                    if let Input::Socket(old) = edge
+                    if let Some(old) = edge.source_mut()
                         && let Some(&new) = remap.get(old)
                     {
                         *old = new;
@@ -378,7 +397,7 @@ impl GraphEditor {
             g.nodes.retain(|n| !ids.contains(&n.id));
             for n in &mut g.nodes {
                 for input in &mut n.inputs {
-                    if let Input::Socket(old) = input
+                    if let Some(old) = input.source_mut()
                         && ids.contains(old)
                     {
                         *input = Input::scalar(0.);
@@ -516,7 +535,17 @@ impl GraphEditor {
         ids: &BTreeSet<u32>,
         output: u32,
     ) -> Result<(Vec<Input>, BTreeSet<u32>)> {
-        let fold = super::composition::fold(page.get(self.asset())?, ids, output, "preview")?;
+        self.extraction_with(page, ids, output, &BTreeMap::new())
+    }
+    pub fn extraction_with(
+        &self,
+        page: &Page,
+        ids: &BTreeSet<u32>,
+        output: u32,
+        extra: &BTreeMap<String, u32>,
+    ) -> Result<(Vec<Input>, BTreeSet<u32>)> {
+        let fold =
+            super::composition::fold(page.get(self.asset())?, ids, output, "preview", extra)?;
         let inputs = fold
             .parent
             .nodes
@@ -534,12 +563,22 @@ impl GraphEditor {
         output: u32,
         name: &str,
     ) -> Result<()> {
+        self.extract_outputs(page, ids, output, name, &BTreeMap::new())
+    }
+    pub fn extract_outputs(
+        &mut self,
+        page: &Page,
+        ids: &BTreeSet<u32>,
+        output: u32,
+        name: &str,
+        extra: &BTreeMap<String, u32>,
+    ) -> Result<()> {
         let positions = self.positions(page)?;
         self.doc.edit(|d| {
             if d.graph.subgraphs.contains_key(name) {
                 return Err("Use a new group name".into());
             }
-            let fold = super::composition::fold(page.get(&d.graph)?, ids, output, name)?;
+            let fold = super::composition::fold(page.get(&d.graph)?, ids, output, name, extra)?;
             let label = page.label();
             let group = Page::Group(name.into()).label();
             let mut placement = BTreeMap::new();
@@ -558,6 +597,52 @@ impl GraphEditor {
             *page.get_mut(&mut d.graph)? = fold.parent;
             d.graph.subgraphs.insert(name.into(), fold.child);
             d.validate()
+        })
+    }
+
+    /// Set a named result on this group or remove it when no caller uses it.
+    pub fn result_pin(&mut self, group: &str, name: &str, result: Option<u32>) -> Result<()> {
+        self.edit(|asset| {
+            let g = asset.subgraphs.get_mut(group).ok_or("Unknown subgraph")?;
+            if g.result.is_none() {
+                return Err("Open a pure expression group".into());
+            }
+            if let Some(id) = result {
+                if g.result == Some(id) || g.outputs.iter().any(|(k, v)| k != name && *v == id) {
+                    return Err("Each result must have a distinct source".into());
+                }
+                g.outputs.insert(name.into(), id);
+            } else if g.outputs.remove(name).is_none() {
+                return Err("Unknown output pin".into());
+            }
+            Ok(())
+        })
+    }
+    pub fn rename_output(&mut self, group: &str, old: &str, name: &str) -> Result<()> {
+        let callers = self.callers(group)?;
+        self.edit(|asset| {
+            let g = asset.subgraphs.get_mut(group).ok_or("Unknown group")?;
+            if g.outputs.contains_key(name) {
+                return Err("Duplicate output name".into());
+            }
+            let value = g.outputs.remove(old).ok_or("Unknown result pin")?;
+            g.outputs.insert(name.into(), value);
+            for (page, id) in callers {
+                for v in page
+                    .get_mut(asset)?
+                    .nodes
+                    .iter_mut()
+                    .flat_map(|n| &mut n.inputs)
+                {
+                    if let Input::Output { call, port } = v
+                        && *call == id
+                        && port == old
+                    {
+                        *port = name.into();
+                    }
+                }
+            }
+            Ok(())
         })
     }
     /// Expand just this instance. Other calls and the reusable definition are
@@ -644,7 +729,7 @@ impl GraphEditor {
                 .inputs
                 .get_mut(slot)
                 .ok_or("Unknown socket")?;
-            if matches!(src, Input::Argument(_) | Input::Socket(_)) {
+            if matches!(src, Input::Argument(_)) || src.source().is_some() {
                 return Err("Expose a value or attribute, not an internal connection".into());
             }
             let original = std::mem::replace(src, Input::Argument(name.into()));
@@ -674,8 +759,8 @@ fn arrange(graph: &Graph) -> Result<BTreeMap<u32, Point>> {
             }
             let mut depth = 0;
             let ready = n.inputs.iter().all(|input| {
-                let Input::Socket(k) = input else { return true };
-                let Some(column) = levels.get(k) else {
+                let Some(k) = input.source() else { return true };
+                let Some(column) = levels.get(&k) else {
                     return false;
                 };
                 depth = depth.max(column + 1usize);

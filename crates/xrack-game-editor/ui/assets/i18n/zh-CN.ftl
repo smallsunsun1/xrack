@@ -361,6 +361,8 @@ fx-tool-explain = { $code ->
    *[other] { $count } 个输入接口
     }
 fx-property = { $code ->
+    [states-groups] 状态层级
+    [states-regions] 并行状态机
     [light-ambient] 环境光颜色
     [light-position] 灯光位置
     [light-color] 线性 RGB
@@ -905,6 +907,15 @@ work-column = { $tab ->
    *[other] { "" }
     }
 work-message = { $code ->
+    [recipe-opened] 已打开预设库。
+    [recipe-stored] 预设已保存到库。
+    [fx-applied] 效果已应用。撤销会恢复之前的节点图和布局。
+    [disk-ready] 写入前请核对目标目录和变更。完整文件列表可导出查看。
+    [disk-saved] 文件已写入。编辑受影响的文档前请重新打开。可撤销最近一次写入。
+    [disk-undone] 已撤销最近一次文件变更。
+    [motion-updated] 动作已写入当前文档，可撤销。
+    [armed] 选中接收节点和输入后点“连接到此输入”。在原节点点击可取消连线。
+    [streamed] 已在当前帧写入数据，之前的取值保留在记录中。
     [restored] 已载入保存的资源选集。
     [copied] 已将选集和索引中的依赖复制到新目录。
     [cancelled] 已取消复制并清理本次未完成的文件。
@@ -916,6 +927,9 @@ work-message = { $code ->
    *[other] —
     }
 work-label = { $code ->
+    [compute-time] 按模拟耗时
+    [draw-time] 按绘制耗时
+    [residency] 按显存占用
     [collection] 当前选集
     [documents] 创作文档
     [systems] 全部系统
@@ -973,6 +987,21 @@ work-label = { $code ->
    *[other] { $code }
     }
 work-field = { $code ->
+    [recipe-key] 预设名 / 命名空间
+    [recipe-seed] 随机种子
+    [fix-file] 替换文件的项目相对路径
+    [import-project] 目标项目
+    [import-folder] 子目录
+    [group-key] 分组或并行层名称
+    [branch-root] 遮罩根关节（可选）
+    [motion-source] 源角色文件
+    [motion-layer] 源图层
+    [slot-name] 动作槽名称
+    [section-clip] 动作片段
+    [fn-name] 函数键名
+    [data-name] 数据键名
+    [coord] 采样坐标 X, Y, Z
+    [slot] 粒子槽位（可选）
     [move] 偏移 X, Y（像素）
     [scale] 缩放倍率
     [angle] 旋转增量（度）
@@ -1000,6 +1029,64 @@ work-field = { $code ->
    *[other] —
     }
 work-action = { $code ->
+    [hide-field] 显示调节项
+    [generate] 程序化预设
+    [fluid] 流体与体积光
+    [vary] 生成变体
+    [preview-fx] 预览草稿
+    [edit-fx] 编辑参数
+    [replace-fx] 替换整张图
+    [append-fx] 追加至当前图
+    [open-recipes] 打开预设库
+    [save-recipe] 保存到预设库
+    [apply-medium] 应用流体设置
+    [plus-jet] 添加流体源
+    [plus-lamp] 添加体积光
+    [change-integrator] 切换输运算法
+    [audit-fluid] 查看 CPU 场数据
+    [exchange] 跨项目导入
+    [recook] 批量重导入
+    [repair] 修复引用
+    [catalog] 资源索引
+    [check-disk] 预览变更
+    [publish-disk] 写入文件
+    [undo-disk] 撤销文件变更
+    [redo-disk] 重做文件变更
+    [clear-draft] 取消预览
+    [auto-link] 匹配唯一同名项
+    [pair-link] 指定替换路径
+    [import-target] 选择目标项目
+    [cancel] 取消
+    [analyze] 回放跟踪
+    [machine] 状态机
+    [retarget] 动作重定向
+    [sequencer] 动作编排
+    [wrap-states] 编为子状态机
+    [layer-states] 复制为并行层
+    [open-rig] 选择角色
+    [inspect-map] 预览映射
+    [append-section] 追加片段
+    [stop-action] 插入收招
+    [apply-motion] 写入文档
+    [multi] 多输出提取
+    [arm] 选取输出
+    [connect] 连接到此输入
+    [result] 编辑输出名
+    [graph] 图页
+    [wgsl] WGSL 函数
+    [data] 数据接口
+    [install] 写入定义
+    [insert-fn] 写入并插入节点
+    [new-def] 新建草稿
+    [reload-def] 重载定义
+    [stream] 发布到当前帧
+    [counters] CPU 模拟
+    [device] GPU 与显存
+    [live] 实时运行
+    [freeze] 冻结
+    [probe] 推进一帧
+    [gpu-pin] 固定显存基线
+    [reset-device] 清空采样
     [folder] 选择目录
     [refresh] 增量刷新
     [rescan] 完整重扫
@@ -1042,6 +1129,61 @@ work-action = { $code ->
    *[other] —
     }
 work-reading = { $code ->
+    [lattice] 网格 / 频率
+    [integrator] 输运算法
+    [jets] 流体源 / 局部灯
+    [rays] 视线 / 阴影步数
+    [mixing] 黏性 / 扩散
+    [pressure] 散度误差
+    [flow-max] 峰值速度 / 热量
+    [density] 帧 / 网格数 / 烟尘
+    [fuel] 燃料总量
+    [pattern] 形态 / 密度
+    [scale-trails] 缩放 / 拖尾点数
+    [spread-speed] 扩散 / 速度 / 扭转
+    [recipe-file] 预设库
+    [processed] 已暂存文件
+    [dependent] 引用方
+    [dependency] 依赖
+    [replacement] 候选文件
+    [sprite-count] 角色工程
+    [planned] 待写入
+    [committed] 已写入
+    [rolled-back] 已撤销
+    [writes] 文件数 / 大小
+    [create-file] 新增
+    [replace-file] 更新
+    [reuse-file] 复用
+    [report-total] 报告文件总数
+    [hierarchy] 分组 / 入口
+    [mapped] 已映射关节
+    [keys] 关键帧
+    [cue-count] 事件数
+    [replace-clip] 覆盖片段
+    [new-clip] 新增片段
+    [skill-users] 受影响的实例
+    [section] 动作段
+    [stop-slot] 收招
+    [montage] 动作槽
+    [parallel] 并行状态机
+    [armed] 待连接输出
+    [primary] 主输出
+    [result] 命名输出
+    [exposed] 子图输出
+    [signature] 引脚类型
+    [equations] 指令数
+    [compute-time] GPU 模拟
+    [draw-time] GPU 绘制
+    [residency] 本实例 / 总占用
+    [no-timestamps] 无时间戳支持
+    [no-device] 尚未驻留
+    [buffers] 粒子 / 拖尾 / 事件
+    [work-bytes] 工作区 / 数据 / 流体
+    [art-bytes] 图像 / 网格
+    [readbacks] 样本 / 待读 / 丢弃
+    [clock] 已模拟 / 目标
+    [slot] 粒子槽位
+    [velocity] 速度
     [instant] 本帧存活 / 出生 / 异常
     [bundle] 复制文件数 / 大小
     [copied] 复制到
@@ -1101,3 +1243,77 @@ work-reading = { $code ->
     [now] 存活 / 容量
    *[other] { "" }
     }
+
+work-gpu-help = 实时运行可采集 GPU 命令时间戳。选中实例可查看粒子槽位和驻留资源。
+work-gpu-foot = 时间戳区间以微秒计。显存包含驻留缓冲区和图像数据量，不含驱动开销。横杠表示尚无有效样本。
+work-gpu-column = 平均耗时或驻留大小
+
+work-code = { $code ->
+    [recipe] 生成配方 JSON
+    [medium] 流体与体积光 JSON
+    [repair] 缺失路径与替换路径 JSON
+    [machine] 动画状态图 JSON
+    [retarget] 重定向配置 JSON
+    [sequencer] 技能时间线 JSON
+    [wgsl] WGSL 函数源码
+   *[other] 数据网格源码
+    }
+work-instructions = { $code ->
+    [generate] 独立预演。可按名称追加，或替换整张图，支持撤销。
+    [recipe] 调整参数和 HDR 色板，预览后再应用。
+    [fluid] 比较流体求解、检查 CPU 场数据或调整光学与灯光。
+    [medium] 调整子步、输运算法、流体源与灯光。草稿不修改现有效果。
+    [repair] 按唯一同名文件匹配或指定替换，保留同名对象。
+    [exchange] 勾选源资源并选择已有的目标项目。相同内容自动复用。
+    [recook] 勾选角色或改动的素材，重建外置图集与索引。
+    [machine] 勾选同级状态并选中入口，可编组或复制到独立的遮罩层。
+    [retarget] 选择源角色并设置名称映射。预览会检查片段、事件关节和遮罩。
+    [sequencer] 在当前时间向同一动作槽追加片段。编辑共享技能会影响所有引用实例。
+    [wgsl] 编辑一个纯数值函数，最多 16 个浮点或向量输入。写入前会校验所有调用位置。
+    [data] 以 JSON 编辑网格。先写入定义，再在需要更新时发布采样值，录像会保留每次写入。
+   *[other] 选择一项查看或编辑。
+    }
+work-no-items = { $code ->
+    [repair] 该项目没有缺失的资源引用。
+    [recook] 项目中没有角色工程。
+    [machine] 还没有状态，可编辑草稿或在画布创建混合图。
+    [sequencer] 请先为带动画的角色绑定技能。
+    [wgsl] 尚无自定义函数。可直接修改右侧示例，写入或插入当前图页。
+    [data] 尚无数据网格。可直接试用示例，或修改尺寸、采样方式和数值。
+   *[other] 当前没有匹配项。
+    }
+
+work-rig-filter = 角色工程 (*.xrsprite)
+
+work-detail-column = { $code ->
+    [sequencer] 起始帧 / 标记数
+    [retarget] 关节编号
+    [wgsl] 调用次数
+   *[other] 详情
+    }
+
+work-library-filter = 特效模块 (*.xrvfxlib)
+
+work-increase = 增加{ $name }
+work-decrease = 减小{ $name }
+work-dial = { $code ->
+    [density] 密度
+    [arms] 分支 / 流体源
+    [speed] 速度
+    [scale] 缩放
+    [twist] 扭转
+    [spread] 扩散
+    [trails] 拖尾采样
+    [gain] 峰值颜色
+    [steps] 子步数
+    [pressure] 压力迭代
+    [turbulence] 湍流
+    [confinement] 涡度约束
+    [extinction] 消光
+    [exposure] 发光强度
+    [detail] 细节
+    [thermal] 热辐射混合
+   *[other] { $code }
+    }
+
+work-wires-help = 先选输出，再选接收端口。

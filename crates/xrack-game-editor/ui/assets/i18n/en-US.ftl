@@ -364,6 +364,8 @@ fx-tool-explain = { $code ->
         }
     }
 fx-property = { $code ->
+    [states-groups] State hierarchy
+    [states-regions] Parallel state machines
     [light-ambient] Ambient RGB
     [light-position] Light position
     [light-color] Linear RGB
@@ -908,6 +910,15 @@ work-column = { $tab ->
    *[other] { "" }
     }
 work-message = { $code ->
+    [recipe-opened] Opened a recipe library.
+    [recipe-stored] Saved the recipe to the library.
+    [fx-applied] Effect applied. Undo restores the earlier graph and its layout.
+    [disk-ready] Review destination and changes before writing. The full file list is in the report.
+    [disk-saved] Files written. Reopen affected documents before editing them. The latest write can be undone.
+    [disk-undone] Reverted the latest file changes.
+    [motion-updated] Motion changes applied. Undo is available until the document is closed.
+    [armed] Select the receiving node and input, then connect. Connect on the same node to cancel.
+    [streamed] Data committed at this tick. The journal retains earlier values.
     [restored] Restored the saved asset selection.
     [copied] Copied the selection and its indexed dependencies into a new folder.
     [cancelled] Copy cancelled. Only the unfinished output was removed.
@@ -919,6 +930,9 @@ work-message = { $code ->
    *[other] —
     }
 work-label = { $code ->
+    [compute-time] Simulation cost
+    [draw-time] Draw cost
+    [residency] Memory
     [collection] Selection
     [documents] Documents
     [systems] All systems
@@ -976,6 +990,21 @@ work-label = { $code ->
    *[other] { $code }
     }
 work-field = { $code ->
+    [recipe-key] Name / Namespace
+    [recipe-seed] Seed
+    [fix-file] Replacement path relative to project
+    [import-project] Destination project
+    [import-folder] Subfolder
+    [group-key] Group or region
+    [branch-root] Mask root (optional)
+    [motion-source] Source sprite
+    [motion-layer] Source layer
+    [slot-name] Slot name
+    [section-clip] Clip
+    [fn-name] Function key
+    [data-name] Data key
+    [coord] Sample X, Y, Z
+    [slot] Particle slot (optional)
     [move] Offset X, Y in px
     [scale] Multiplier
     [angle] Rotation delta (degrees)
@@ -1003,6 +1032,64 @@ work-field = { $code ->
    *[other] —
     }
 work-action = { $code ->
+    [hide-field] Show settings
+    [generate] Presets
+    [fluid] Volumes
+    [vary] New variation
+    [preview-fx] Run preview
+    [edit-fx] Edit settings
+    [replace-fx] Replace graph
+    [append-fx] Add to graph
+    [open-recipes] Open library
+    [save-recipe] Save to library
+    [apply-medium] Apply volume
+    [plus-jet] Add source
+    [plus-lamp] Add light
+    [change-integrator] Cycle solver
+    [audit-fluid] Inspect CPU field
+    [exchange] Cross-project
+    [recook] Reimport sprites
+    [repair] Repair references
+    [catalog] Asset index
+    [check-disk] Preview changes
+    [publish-disk] Write files
+    [undo-disk] Undo file changes
+    [redo-disk] Redo file changes
+    [clear-draft] Discard preview
+    [auto-link] Match unique names
+    [pair-link] Use replacement
+    [import-target] Choose project
+    [cancel] Cancel
+    [analyze] Playback trace
+    [machine] State machines
+    [retarget] Retarget
+    [sequencer] Action slots
+    [wrap-states] Group states
+    [layer-states] Parallel region
+    [open-rig] Choose sprite
+    [inspect-map] Preview mapping
+    [append-section] Append clip
+    [stop-action] Release slot
+    [apply-motion] Apply to document
+    [multi] Multi-output
+    [arm] Pick output
+    [connect] Connect here
+    [result] Edit result
+    [graph] Graph
+    [wgsl] WGSL function
+    [data] Data interface
+    [install] Save definition
+    [insert-fn] Save and insert
+    [new-def] New draft
+    [reload-def] Reload definition
+    [stream] Publish at tick
+    [counters] CPU simulation
+    [device] GPU & memory
+    [live] Start live
+    [freeze] Freeze
+    [probe] Advance one tick
+    [gpu-pin] Pin memory
+    [reset-device] Reset samples
     [folder] Choose folder
     [refresh] Refresh changes
     [rescan] Full rescan
@@ -1045,6 +1132,61 @@ work-action = { $code ->
    *[other] —
     }
 work-reading = { $code ->
+    [lattice] Grid / Clock
+    [integrator] Advection
+    [jets] Jets / Local lights
+    [rays] View / Shadow steps
+    [mixing] Viscosity / Diffusion
+    [pressure] Divergence error
+    [flow-max] Max speed / Heat
+    [density] Tick / Cells / Soot
+    [fuel] Total fuel
+    [pattern] Pattern / Density
+    [scale-trails] Scale / Trail samples
+    [spread-speed] Spread / Speed / Twist
+    [recipe-file] Recipe library
+    [processed] Staged files
+    [dependent] Used by
+    [dependency] Requires
+    [replacement] Candidate
+    [sprite-count] Sprite projects
+    [planned] Preview
+    [committed] Written
+    [rolled-back] Undone
+    [writes] Files / Bytes
+    [create-file] New
+    [replace-file] Update
+    [reuse-file] Same content
+    [report-total] All files in report
+    [hierarchy] Group / Entry
+    [mapped] Mapped joints
+    [keys] Keys
+    [cue-count] Markers
+    [replace-clip] Replace clip
+    [new-clip] Add clip
+    [skill-users] Affected casts
+    [section] Section
+    [stop-slot] Release
+    [montage] Montage slot
+    [parallel] Parallel region
+    [armed] Connect from
+    [primary] Primary output
+    [result] Named output
+    [exposed] Group result
+    [signature] Pin types
+    [equations] Instructions
+    [compute-time] GPU simulation
+    [draw-time] GPU draw
+    [residency] Resident / Total
+    [no-timestamps] Timing unavailable
+    [no-device] Not resident
+    [buffers] Particles / Trails / Events
+    [work-bytes] Work / Data / Fluid
+    [art-bytes] Images / Meshes
+    [readbacks] Samples / Queue / Lost
+    [clock] Simulated / Target
+    [slot] Particle slot
+    [velocity] Velocity
     [instant] Live / Born / Warnings
     [bundle] Files / Copy size
     [copied] Copied to
@@ -1104,3 +1246,77 @@ work-reading = { $code ->
     [now] Live / Capacity
    *[other] { "" }
     }
+
+work-gpu-help = Run live to collect command timestamps. Select an instance to inspect a particle and its resident allocations.
+work-gpu-foot = GPU intervals in µs. Buffer sizes plus texture payloads exclude driver overhead. A dash indicates missing data.
+work-gpu-column = Mean interval or resident size
+
+work-code = { $code ->
+    [recipe] Recipe JSON
+    [medium] Fluid and volume settings JSON
+    [repair] Missing path to replacement JSON
+    [machine] Motion graph JSON
+    [retarget] Retarget profile JSON
+    [sequencer] Skill markers JSON
+    [wgsl] WGSL function body
+   *[other] Data grid source
+    }
+work-instructions = { $code ->
+    [generate] Scrub the draft independently. Append a named group or replace the graph with one undo step.
+    [recipe] Edit parameters and HDR colors. Preview the result before applying.
+    [fluid] Compare fluid solvers, inspect the CPU field or edit optical settings and lights.
+    [medium] Adjust substeps, transport, jets and lights. The draft leaves your active effect unchanged.
+    [repair] Match unique names or assign a replacement. Only asset references change.
+    [exchange] Check source files and choose an existing destination project. Matching content is reused.
+    [recook] Check sprites or modified artwork to rebuild external atlas pages and indexes.
+    [machine] Check sibling states and select the entry. Group them or copy them to a masked region.
+    [retarget] Choose a sprite and map names. Preview checks clips, cue targets and masks before applying.
+    [sequencer] Append clips to one slot at the playhead. Editing a shared skill affects every cast using it.
+    [wgsl] Write one pure function with up to 16 f32 or vector inputs. Save or insert to validate all callers.
+    [data] Edit grid samples as JSON. Save the shape first, then publish changing values at any tick.
+   *[other] Select an item to inspect or edit it.
+    }
+work-no-items = { $code ->
+    [repair] No missing references in this project.
+    [recook] No sprite recipes in this project.
+    [machine] No states yet. Add states in the draft or create a blend graph on the canvas.
+    [sequencer] Attach a skill to an animated actor first.
+    [wgsl] No custom functions yet. Start with the example on the right.
+    [data] No data grids yet. Try the sample grid or edit its dimensions and values.
+   *[other] No matching items.
+    }
+
+work-rig-filter = Sprite projects (*.xrsprite)
+
+work-detail-column = { $code ->
+    [sequencer] Start / Markers
+    [retarget] Joint index
+    [wgsl] Call sites
+   *[other] Details
+    }
+
+work-library-filter = Effect modules (*.xrvfxlib)
+
+work-increase = Increase { $name }
+work-decrease = Decrease { $name }
+work-dial = { $code ->
+    [density] Density
+    [arms] Arms / Jets
+    [speed] Speed
+    [scale] Scale
+    [twist] Twist
+    [spread] Spread
+    [trails] Trail samples
+    [gain] Peak color
+    [steps] Substeps
+    [pressure] Pressure steps
+    [turbulence] Turbulence
+    [confinement] Vorticity
+    [extinction] Extinction
+    [exposure] Exposure
+    [detail] Detail
+    [thermal] Thermal blend
+   *[other] { $code }
+    }
+
+work-wires-help = Pick an output, then the receiving pin.

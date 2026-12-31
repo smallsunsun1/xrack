@@ -42,7 +42,7 @@ use std::{
     path::{Path, PathBuf},
 };
 pub use tile_atlas::pack_tile_atlas;
-pub use tiled_xml::normalize_tiled_xml;
+pub use tiled_xml::{normalize_tiled_xml, remap_tiled_xml};
 use xrack_mlir::{Module, OperationRef};
 use xrack_runtime::{Image, ImageAsset, ImageFormat, NineSlice, StyledText, VectorSegment};
 pub use xrack_scene_import::{install_mesh_importer, pack_mesh_image};

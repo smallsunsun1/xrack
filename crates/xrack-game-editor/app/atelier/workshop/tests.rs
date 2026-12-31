@@ -295,7 +295,10 @@ fn click<C: xrack_runtime::Component>(
     label: &str,
 ) -> Result<()> {
     fn find(n: &xrack_runtime::Node, key: &str, path: &mut Vec<usize>) -> bool {
-        if n.text("accessible-name") == Some(key) {
+        // Fluent can isolate interpolated captions with Unicode FSI/PDI.
+        if n.text("accessible-name")
+            .is_some_and(|v| v.replace(['\u{2068}', '\u{2069}'], "") == key)
+        {
             return true;
         }
         for (i, child) in n.children.iter().enumerate() {
@@ -309,7 +312,21 @@ fn click<C: xrack_runtime::Component>(
     }
     let mut path = vec![];
     if !find(driver.scene(), label, &mut path) {
-        return Err(format!("No control named {label}"));
+        fn choices(n: &xrack_runtime::Node, out: &mut Vec<String>) {
+            if let Some(text) = n.text("accessible-name")
+                && text.len() <= 56
+            {
+                out.push(text.to_string());
+            }
+            for child in &n.children {
+                choices(child, out);
+            }
+        }
+        let mut names = Vec::new();
+        choices(driver.scene(), &mut names);
+        return Err(format!(
+            "No control named {label}. Available controls {names:?}"
+        ));
     }
     driver.click_at_path(&path);
     Ok(())
@@ -411,6 +428,40 @@ fn interpreted_and_compiled_production_panel_agree_on_rows_tabs_and_command_orde
             vec![RecordValue::new("WorkRow", fields)],
         )),
     )?;
+
+    let controls = ["machine", "wgsl", "device", "generate", "exchange"];
+    compiled.set_work_shortcuts(
+        controls
+            .iter()
+            .enumerate()
+            .map(|(i, k)| tool(i, k, i == 0, MINT))
+            .collect(),
+    );
+    live.set(
+        "work-shortcuts",
+        Value::RecordList(RecordList::new(
+            "PanelItem",
+            controls
+                .iter()
+                .enumerate()
+                .map(|(i, key)| {
+                    RecordValue::new(
+                        "PanelItem",
+                        [
+                            ("id".into(), Value::Int(i as i64)),
+                            ("title".into(), Value::String(String::new())),
+                            ("detail".into(), Value::String(String::new())),
+                            ("active".into(), Value::Bool(i == 0)),
+                            ("topic".into(), Value::String(key.to_string())),
+                            ("sockets".into(), Value::Int(0)),
+                            ("tone".into(), Value::Color(Color(MINT))),
+                        ]
+                        .into(),
+                    )
+                })
+                .collect(),
+        )),
+    )?;
     let a = Rc::new(RefCell::new(Vec::new()));
     let b = Rc::new(RefCell::new(Vec::new()));
     let out = a.clone();
@@ -440,6 +491,33 @@ fn interpreted_and_compiled_production_panel_agree_on_rows_tabs_and_command_orde
             click(&mut right, target)?;
             assert_eq!(*a.borrow(), *b.borrow());
             assert_eq!(a.borrow().last(), Some(&(cmd.to_string(), 17)));
+        }
+
+        let labels = if locale == "en-US" {
+            [
+                "State machines",
+                "WGSL function",
+                "GPU & memory",
+                "Presets",
+                "Cross-project",
+            ]
+        } else {
+            [
+                "状态机",
+                "WGSL 函数",
+                "GPU 与显存",
+                "程序化预设",
+                "跨项目导入",
+            ]
+        };
+        for (i, label) in labels.into_iter().enumerate() {
+            click(&mut left, label)?;
+            click(&mut right, label)?;
+            assert_eq!(*a.borrow(), *b.borrow());
+            assert_eq!(
+                a.borrow().last(),
+                Some(&(format!("work-{}", controls[i]), i as i64))
+            );
         }
         for (id, op, n) in [
             ("work-assets", "work-tab", 1),
@@ -703,4 +781,338 @@ fn mounted_project_refresh_and_copy_finish_on_the_paused_window_clock() -> Resul
     assert!(!app.component().get_dirty() && !app.component().get_playing());
     assert!(dest.path().join("XRack-Assets-0001/smoke.xrvfx").exists());
     Ok(())
+}
+
+#[test]
+fn extension_editor_installs_checked_code_and_replays_streams_without_editing_source() -> Result<()>
+{
+    let mut s = Session::new(&options(Sample::Aurora))?;
+    s.property("work", "groups")?;
+    s.command("work-wgsl", 0)?;
+    s.property("work-value", "Rim")?;
+    s.property(
+        "work-code",
+        "fn mix_pure(a:vec4f,b:f32)->vec4f{return a*b;}",
+    )?;
+    s.command("work-install", 0)?;
+    let revision = s.effect.doc.revision();
+    assert_eq!(s.effect.doc.asset().kernels["Rim"].inputs.len(), 2);
+    s.property(
+        "work-code",
+        "fn invalid(a:vec4f)->vec4f{loop{break;}return a;}",
+    )?;
+    assert!(s.command("work-install", 0).is_err());
+    assert_eq!(s.effect.doc.revision(), revision);
+    s.command("work-reload-def", 0)?;
+    s.command("work-insert-fn", 0)?;
+    assert!(s.work.pane.is_empty());
+    s.command("work-data", 0)?;
+    s.property("work-value", "wind")?;
+    s.command("work-install", 0)?;
+    let before = s.effect.doc.revision();
+    let cursor = s.tick;
+    let d = fx::DataGrid {
+        size: [2, 1, 1],
+        sampling: fx::Sampling::Linear,
+        element: fx::FieldType::Color,
+        values: vec![[0.5; 4], [1.; 4]],
+    };
+    s.property("work-code", &pose::json(&d))?;
+    s.command("work-stream", 0)?;
+    assert_eq!(s.tick, cursor + 1);
+    assert_eq!(
+        s.effect.timeline.state().sample_data("wind", [0.5; 4])?,
+        [0.75; 4]
+    );
+    assert_eq!(s.effect.doc.revision(), before);
+    s.effect.timeline.seek(0)?;
+    assert_ne!(
+        s.effect.timeline.state().sample_data("wind", [0.5; 4])?,
+        [0.75; 4]
+    );
+    s.effect.timeline.seek(cursor + 1)?;
+    assert_eq!(
+        s.effect.timeline.state().sample_data("wind", [0.5; 4])?,
+        [0.75; 4]
+    );
+    Ok(())
+}
+
+#[test]
+fn device_panel_does_not_invent_values_for_a_headless_view() -> Result<()> {
+    let mut s = Session::new(&options(Sample::Aurora))?;
+    s.property("work", "monitor")?;
+    s.command("work-device", 0)?;
+    let p = &s.work.live.profiles[0];
+    assert_eq!(p.bytes.total(), 0);
+    assert_eq!(p.backend, None);
+    assert!(p.samples.is_empty());
+    assert_eq!(p.average_ns(effects::Interval::Simulation), None);
+    s.command("work-live", 0)?;
+    let before = s.tick;
+    s.pulse_work(&mut AtelierDesk::new(), 0.1)?;
+    assert!(s.tick > before);
+    s.command("work-freeze", 0)?;
+    s.command("work-counters", 0)?;
+    assert!(!s.effect.player.device_profile()?.enabled);
+    Ok(())
+}
+
+#[test]
+fn state_groups_parallel_layers_and_motion_transfer_are_validated_before_history() -> Result<()> {
+    let temp = tempfile::tempdir().unwrap();
+    let source = temp.path().join("source.xrsprite");
+    let mut s = Session::new(&options(Sample::Skin))?;
+    s.command("tool", 20)?;
+    s.canvas("blend-grid", 0, 0, 0., 0.)?;
+    s.save(&source)?;
+    let start = s.skin.selected().unwrap().motion.clone();
+    let root = s.skin.selected().unwrap().joints[0].name.clone();
+    s.property("work", "motion")?;
+    s.command("work-machine", 0)?;
+    s.property("work-value", "locomotion")?;
+    s.command("work-wrap-states", 0)?;
+    s.property("work-value", "head")?;
+    s.property("work-extra", &root)?;
+    s.command("work-layer-states", 0)?;
+    assert_eq!(s.skin.selected().unwrap().motion, start);
+    s.command("work-apply-motion", 0)?;
+    let g = &s.skin.selected().unwrap().motion.graph;
+    assert_eq!(g.regions["head"].root, Some(0));
+    assert!(g.groups.contains_key("locomotion"));
+    s.command("work-undo", 0)?;
+    assert_eq!(s.skin.selected().unwrap().motion, start);
+    s.command("work-redo", 0)?;
+    s.command("work-retarget", 0)?;
+    s.property("work-value", &source.to_string_lossy())?;
+    s.command("work-inspect-map", 0)?;
+    let preview = s.work.mapping.as_ref().unwrap();
+    assert_eq!(preview.report.clips.len(), start.clips.len());
+    s.property("work-extra", "none")?;
+    assert!(s.command("work-apply-motion", 0).is_err());
+    s.property("work-extra", "")?;
+    s.command("work-inspect-map", 0)?;
+    s.command("work-apply-motion", 0)?;
+    assert_eq!(
+        s.skin.selected().unwrap().motion.clips.len(),
+        2 * start.clips.len()
+    );
+    s.command("work-undo", 0)?;
+    s.command("work-analyze", 0)?;
+    s.property("work-value", "0..8")?;
+    s.command("work-capture", 0)?;
+    let sample = s.work.motion.as_ref().unwrap().frames[4]
+        .joint
+        .as_ref()
+        .unwrap();
+    assert!(sample.regions.contains_key("head"));
+    assert!(sample.path.contains(&"locomotion".to_string()));
+    Ok(())
+}
+
+#[test]
+fn existing_projects_receive_a_reviewed_transfer_and_undo_survives_a_tab_change() -> Result<()> {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    let mut s = Session::new(&scene(a.path(), 2, 60)?)?;
+    s.property("work", "assets")?;
+    s.property("work-mark", "work.xrstage")?;
+    s.command("work-exchange", 0)?;
+    s.property("work-value", &b.path().to_string_lossy())?;
+    s.property("work-extra", "art")?;
+    s.command("work-check-disk", 0)?;
+    assert_eq!(
+        s.work
+            .maintenance
+            .draft
+            .as_ref()
+            .unwrap()
+            .summary()
+            .changes(),
+        3
+    );
+    let f = b.path().join("art/work.xrstage");
+    assert!(!f.exists());
+    s.property("work-extra", "alternate")?;
+    assert!(s.command("work-publish-disk", 0).is_err());
+    s.property("work-extra", "art")?;
+    s.command("work-check-disk", 0)?;
+    s.command("work-publish-disk", 0)?;
+    assert!(production::Desk::open(Some(&f), None, 4).is_ok());
+    s.command("work-catalog", 0)?;
+    s.command("work-exchange", 0)?;
+    s.command("work-undo-disk", 0)?;
+    assert!(!f.exists());
+    s.command("work-redo-disk", 0)?;
+    assert!(f.is_file());
+    Ok(())
+}
+
+#[test]
+fn recipe_preview_variation_shared_module_and_undo_are_independent_of_the_live_timeline()
+-> Result<()> {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("cosmos.xrvfxlib");
+    let mut s = Session::new(&options(Sample::Aurora))?;
+    s.command("seek", 18)?;
+    let tick = s.tick;
+    let base = s.effect.doc.asset().clone();
+    s.property("work", "groups")?;
+    s.command("work-generate", 0)?;
+    s.property("work-pick", "Bloom")?;
+    s.command("work-seek", 30)?;
+    s.command("work-run", 0)?;
+    s.pulse_work(&mut AtelierDesk::new(), 0.12)?;
+    assert!(s.work.gallery.preview.as_ref().unwrap().tick > 30);
+    s.command("work-run", 0)?;
+    s.property("work-value", "Petals")?;
+    s.command("work-vary", 0)?;
+    let draft = s.work.code.clone();
+    s.property("work-save-recipe", path.to_str().unwrap())?;
+    assert_eq!(s.tick, tick);
+    assert_eq!(s.effect.doc.asset(), &base);
+    s.command("work-append-fx", 0)?;
+    assert!(
+        s.effect
+            .doc
+            .asset()
+            .kernels
+            .contains_key("Petals/trajectory")
+    );
+    s.command("work-undo", 0)?;
+    assert_eq!(s.effect.doc.asset(), &base);
+    s.property("work-open-recipes", path.to_str().unwrap())?;
+    assert_eq!(s.work.code, draft);
+    s.command("work-replace-fx", 0)?;
+    assert_eq!(
+        s.effect.doc.asset(),
+        &fx::EffectRecipe::decode(draft.as_bytes())?.build()?
+    );
+    s.command("work-undo", 0)?;
+    assert_eq!(s.effect.doc.asset(), &base);
+    Ok(())
+}
+#[test]
+fn fluid_authoring_reports_the_draft_and_rejects_invalid_jets_before_publication() -> Result<()> {
+    let mut s = Session::new(&options(Sample::Aurora))?;
+    s.property("work", "groups")?;
+    s.command("work-fluid", 0)?;
+    s.property("work-pick", "Nebula")?;
+    s.command("work-seek", 4)?;
+    s.command("work-change-integrator", 0)?;
+    s.command("work-plus-jet", 0)?;
+    s.command("work-plus-lamp", 0)?;
+    s.command("work-audit-fluid", 0)?;
+    assert_eq!(s.work.gallery_data()["field"]["tick"], 4);
+    assert!(s.work.gallery_data()["field"]["occupied"].as_u64().unwrap() > 0);
+    assert!(s.effect.doc.asset().medium.is_none());
+    s.command("work-apply-medium", 0)?;
+    let m = s.effect.doc.asset().medium.as_ref().unwrap();
+    assert_eq!(m.lights.len(), 3);
+    assert_eq!(m.transport.method, fx::Advection::Euler);
+    s.property("work-code", r#"{"transport":{"substeps":0}}"#)?;
+    assert!(s.command("work-preview-fx", 0).is_err());
+    assert!(s.command("work-apply-medium", 0).is_err());
+    assert_eq!(
+        s.effect.doc.asset().medium.as_ref().unwrap().lights.len(),
+        3
+    );
+    Ok(())
+}
+
+#[test]
+fn real_chooser_keeps_a_draft_private_until_apply_and_supports_undo() -> Result<()> {
+    use xrack_testing::{Size, UiDriver};
+    let mut setup = options(Sample::Aurora);
+    setup.locale = Some("en-US".into());
+    let (ui, _lease) = session::mount(Session::new(&setup)?)?;
+    let mut app = UiDriver::headless(ui, Size::new(1360., 854.));
+    app.click("work-open");
+    app.click("work-groups");
+    click(&mut app, "Presets")?;
+    click(&mut app, "Bloom")?;
+    let base = app.component().get_work_source();
+    click(&mut app, "New variation")?;
+    assert_ne!(base, app.component().get_work_source());
+    let cursor = app.component().get_work_preview_tick();
+    app.click("work-step-next");
+    assert_eq!(app.component().get_work_preview_tick(), cursor + 1);
+    assert_eq!(app.component().get_work_dials().len(), 8);
+    let before = app.component().get_work_dials()[0].amount.clone();
+    click(&mut app, "Increase Density")?;
+    assert_ne!(before, app.component().get_work_dials()[0].amount);
+    assert_eq!(app.component().get_work_preview_tick(), cursor + 1);
+
+    click(&mut app, "Edit settings")?;
+    assert_eq!(app.component().get_work_pane(), "recipe");
+    click(&mut app, "Run preview")?;
+    assert!(!app.component().get_dirty());
+    click(&mut app, "Replace graph")?;
+    assert_eq!(app.component().get_failure(), "");
+    assert!(app.component().get_dirty());
+    app.click("work-history-back");
+    assert!(!app.component().get_dirty());
+    Ok(())
+}
+
+#[test]
+fn studio_previews_leave_the_document_alone_and_only_apply_commands_request_a_save() {
+    for command in [
+        "work-open-recipes=palette.xrvfxlib",
+        "work-save-recipe=draft.xrvfxlib",
+        "work-do=machine",
+        "work-do=layer-states",
+        "work-do=retarget",
+        "work-do=inspect-map",
+        "work-do=analyze",
+        "work-do=sequencer",
+        "work-do=append-section",
+        "work-do=repair",
+        "work-do=auto-link",
+        "work-do=publish-disk",
+        "work-do=check-disk",
+        "work-do=exchange",
+        "work-do=recook",
+        "work-do=fluid",
+        "work-do=plus-jet",
+        "work-do=generate",
+        "work-do=change-integrator",
+        "work-do=edit-fx",
+        "work-do=preview-fx",
+        "work-do=vary",
+        "work-do=audit-fluid",
+    ] {
+        assert!(
+            inspection(command),
+            "Should not save the source document for {command}"
+        );
+    }
+    for op in [
+        "apply",
+        "apply-motion",
+        "connect",
+        "result",
+        "install",
+        "insert-fn",
+        "append-fx",
+        "replace-fx",
+        "apply-medium",
+    ] {
+        assert!(
+            !inspection(&format!("work-do={op}")),
+            "Expected an edit for {op}"
+        );
+    }
+}
+
+#[test]
+fn project_hints_keep_the_filename_in_both_locales() {
+    let s = path_hint(Path::new(
+        r"\\?\C:\Users\Someone\Documents\An excessively long project name\External\特效包.xrvfxlib",
+    ));
+    assert!(s.starts_with("C:…") && s.ends_with("/特效包.xrvfxlib"));
+    assert_eq!(
+        path_hint(Path::new("Rig/Compass.xrsprite")),
+        "Rig/Compass.xrsprite"
+    );
 }
