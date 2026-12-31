@@ -294,7 +294,7 @@ impl Interaction {
         action: EditAction<'_>,
         source: EditSource,
         now: Instant,
-        commit: impl FnOnce(&Target, String, Option<&StyledText>) -> bool,
+        commit: impl FnOnce(&Target, &str, Option<&StyledText>) -> bool,
     ) -> bool {
         let Some(target) = self.focused.clone() else {
             return false;
@@ -349,7 +349,7 @@ impl Interaction {
         scene: &Node,
         target: &Target,
         request: EditRequest<'_>,
-        commit: impl FnOnce(&Target, String, Option<&StyledText>) -> bool,
+        commit: impl FnOnce(&Target, &str, Option<&StyledText>) -> bool,
     ) -> bool {
         let (action, source, now) = (request.action, request.source, request.now);
         let Some(node) = scene.interactive_at_path(&target.path).filter(|node| {
@@ -464,8 +464,7 @@ impl Interaction {
             return false;
         }
         if draft.is_none()
-            && (!node.allows_text_edit(&edit.text)
-                || !commit(target, edit.text.clone(), updated.as_ref()))
+            && (!node.allows_text_edit(&edit.text) || !commit(target, &edit.text, updated.as_ref()))
         {
             *editor = previous;
             if !explicit {
@@ -641,7 +640,7 @@ impl Interaction {
         let restored = history.replay_document(&next, redo);
         if !node.allows_text_edit(&next)
             || document.is_some() != restored.is_some()
-            || !deliver_edit(component, scene, target, next.clone(), restored.as_ref())
+            || !deliver_edit(component, scene, target, &next, restored.as_ref())
         {
             return false;
         }

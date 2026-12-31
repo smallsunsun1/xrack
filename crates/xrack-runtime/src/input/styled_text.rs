@@ -515,12 +515,11 @@ impl StyledText {
         // and any coalescing of previously adjacent annotations.
         if runs.get(run).is_some_and(|r| r.start <= range.end)
             || links.get(link).is_some_and(|r| r.start <= range.end)
-            || runs
-                .windows(2)
-                .any(|r| r[0].end == r[1].start && r[0].style == r[1].style)
-            || links
-                .windows(2)
-                .any(|r| r[0].end == r[1].start && r[0].href == r[1].href)
+            // Only the splice builders set inline_edit, after merging or
+            // checking adjacent annotations. Imported values need one check.
+            || (self.cache().inline_edit.is_none() && (
+                runs.windows(2).any(|r| r[0].end == r[1].start && r[0].style == r[1].style)
+                || links.windows(2).any(|r| r[0].end == r[1].start && r[0].href == r[1].href)))
         {
             return None;
         }
@@ -545,9 +544,20 @@ impl StyledText {
             }
         }
         let mut result = Self::from_owned(updated.into(), runs, links);
-        result
-            .rebase_inline_metadata(self, range, replacement, true)
-            .then_some(result)
+        if !result.rebase_inline_metadata(self, range, replacement, true) {
+            return None;
+        }
+        // These flags depend only on marks. A plain gap changes neither
+        // their values nor their count, even when the last run moves.
+        let old = self.cache();
+        let new = result.cache();
+        if let Some(&flag) = old.typography.get() {
+            let _ = new.typography.set(flag);
+        }
+        if let Some(&flag) = old.highlighted.get() {
+            let _ = new.highlighted.set(flag);
+        }
+        Some(result)
     }
 
     /// Record a verified local edit. Neither the text nor the paragraph
@@ -1969,6 +1979,25 @@ mod tests {
         assert!(runs[2].style.monospace);
         assert_eq!(value(&runs[3]), "old");
         assert!(runs[3].style.strikethrough);
+    }
+
+    #[test]
+    fn plain_splices_keep_only_flags_that_describe_unchanged_annotations() {
+        let note = StyledText::from_html(
+            "left text <span style='background-color:#ffeeaa;font-size:24px'>end</span>",
+        )
+        .unwrap();
+        assert!(note.has_highlights() && note.has_typography());
+        let one = note.with_typed_text(2..2, "x", None).unwrap();
+        let two = one.with_typed_text(3..4, "", None).unwrap();
+        assert_eq!(two.cache().highlighted.get(), Some(&true));
+        assert_eq!(two.cache().typography.get(), Some(&true));
+        let tail = two.text().find("end").unwrap();
+        let plain = two
+            .with_typed_text(tail..two.text().len(), "", None)
+            .unwrap();
+        assert!(!plain.has_highlights() && !plain.has_typography());
+        assert_eq!(note.text(), "left text end");
     }
 
     #[test]

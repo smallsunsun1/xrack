@@ -98,13 +98,13 @@ pub(super) fn deliver_edit(
     component: &mut impl Component,
     scene: &Node,
     target: &Target,
-    text: String,
+    text: &str,
     document: Option<&StyledText>,
 ) -> bool {
     if let Some(document) = document {
         RoutedEvent::EditStyled(document).deliver_input(component, scene, &target.path)
     } else {
-        component.edit_at(scene, &target.path, text)
+        component.edit_at(scene, &target.path, text.to_owned())
     }
 }
 

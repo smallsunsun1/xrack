@@ -2075,11 +2075,25 @@ impl FontContext {
     }
 }
 
+// The styled projection already owns the verified text. Keep only one
+// source and avoid copying or comparing a second document-sized string.
+enum EditorContent {
+    Plain(String),
+    Styled(xrack_runtime::StyledText),
+}
+impl EditorContent {
+    fn matches(&self, text: &str, styles: Option<&xrack_runtime::StyledText>) -> bool {
+        match (self, styles) {
+            (Self::Styled(previous), Some(next)) => previous == next,
+            (Self::Plain(previous), None) => previous == text,
+            _ => false,
+        }
+    }
+}
 struct EditLayout {
     shapes: xrack_layout::EditorShapeCache,
     family: String,
-    styles: Option<xrack_runtime::StyledText>,
-    text: String,
+    content: EditorContent,
     size: f32,
     face: Option<StyledFace>,
     wrap: TextWrap,
@@ -3227,13 +3241,12 @@ impl TextSystem {
         let family = self.font_attributes(Some(node)).0;
         if let Some(last) = &*self.edit_layout.borrow()
             && last.family == family
-            && last.styles.as_ref() == styles
             && last.layout.area.width == area.width
             && last.size == size
             && last.face == face
             && last.wrap == wrap
             && last.alignment == alignment
-            && last.text == text
+            && last.content.matches(text, styles)
         {
             return last.layout.clone().with_viewport(area);
         }
@@ -3301,8 +3314,10 @@ impl TextSystem {
         self.edit_layout.replace(Some(EditLayout {
             shapes,
             family: family.to_owned(),
-            styles: styles.cloned(),
-            text: text.into(),
+            content: styles.map_or_else(
+                || EditorContent::Plain(text.to_owned()),
+                |v| EditorContent::Styled(v.clone()),
+            ),
             size,
             face,
             wrap,

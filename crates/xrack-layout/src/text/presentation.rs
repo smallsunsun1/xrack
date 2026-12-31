@@ -11,6 +11,7 @@ pub fn editor_styles<'a>(node: &'a Node, text: &str) -> Option<&'a StyledText> {
     (!node.is_password()
         && style.text() == text
         && (!style.runs().is_empty()
+            || !style.anchors().is_empty()
             || !style.links().is_empty()
             || !style.paragraphs().is_empty()
             || !style.inline_images().is_empty()
