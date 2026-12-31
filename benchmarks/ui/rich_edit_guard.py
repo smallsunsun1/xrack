@@ -122,7 +122,7 @@ def summarize(
     min_runs: int = 3,
     worker: str = "xrack",
 ) -> dict[str, Any]:
-    require(worker in ("xrack", "before"), "Expected a regular XRack worker")
+    require(worker in ("xrack", "before", "compact"), "Expected a regular XRack worker")
     runs, cases = plan["runs"], plan["cases"]
     require(
         len(runs) >= min_runs > 0
@@ -169,6 +169,12 @@ def summarize(
             and row["memory_metric"] in ("private", "rss"),
             "Incomplete device metadata",
         )
+        if "compact" in cases[row["case"]] and worker in ("compact", "xrack"):
+            require(
+                row.get("memoryHint")
+                == ("compact" if worker == "compact" else "performance"),
+                "Missing confirmed memory hint",
+            )
         if require_gpu:
             require(row["gpuTiming"] == "requested", "GPU timestamps required")
         require(
@@ -304,6 +310,11 @@ def main() -> int:
     parser.add_argument("samples", type=Path)
     source = parser.add_mutually_exclusive_group()
     source.add_argument(
+        "--compact",
+        action="store_true",
+        help="Compare the compact worker with the default worker of the same binary in a --compare-memory capture.",
+    )
+    source.add_argument(
         "--paired",
         action="store_true",
         help="Compare with the --before worker in the same rotations. Both builds must record the same counters.",
@@ -333,16 +344,19 @@ def main() -> int:
     try:
         capture = read(args.samples)
         report = summarize(
-            *capture, require_gpu=args.require_gpu, min_runs=args.min_runs
+            *capture,
+            require_gpu=args.require_gpu,
+            min_runs=args.min_runs,
+            worker="compact" if args.compact else "xrack",
         )
         over = []
         if args.frame_budget_ms is not None:
             over = frame_budget(report, args.frame_budget_ms)
             report.update(frame_budget_ms=args.frame_budget_ms, over_budget=over)
         failures = []
-        if args.baseline or args.paired:
+        if args.baseline or args.paired or args.compact:
             previous = summarize(
-                *(capture if args.paired else read(args.baseline)),
+                *(read(args.baseline) if args.baseline else capture),
                 require_gpu=args.require_gpu,
                 min_runs=args.min_runs,
                 worker="before" if args.paired else "xrack",
@@ -352,7 +366,14 @@ def main() -> int:
                     report["binary_sha256"] != previous["binary_sha256"],
                     "Paired binaries must differ",
                 )
-            report["comparison"] = "paired" if args.paired else "separate"
+            if args.compact:
+                require(
+                    report["binary_sha256"] == previous["binary_sha256"],
+                    "Memory comparison requires the same binary",
+                )
+            report["comparison"] = (
+                "compact" if args.compact else ("paired" if args.paired else "separate")
+            )
             report["thresholds"] = {
                 "percent": args.percent,
                 "floor_ms": args.floor_ms,
@@ -392,7 +413,7 @@ def main() -> int:
         "memory",
         report["memory_metric"],
     )
-    if args.baseline or args.paired:
+    if args.baseline or args.paired or args.compact:
         print(len(failures), "regressions")
         for item in failures:
             print(

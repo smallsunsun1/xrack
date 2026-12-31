@@ -3,7 +3,7 @@
 pub mod compilation;
 mod frame;
 mod gpu;
-pub use gpu::{GpuCapabilities, GpuRequirement, GpuSelection};
+pub use gpu::{GpuCapabilities, GpuMemoryHint, GpuRequirement, GpuSelection};
 #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
 mod frame_threads;
 mod quality;
@@ -747,6 +747,7 @@ impl RenderDevice {
             required_features |= features & wgpu::Features::POLYGON_MODE_LINE;
         }
         let standard = wgpu::DeviceDescriptor {
+            memory_hints: selection.memory_hint.backend(),
             trace,
             label: Some("XRack"),
             required_features,
@@ -857,6 +858,7 @@ impl HeadlessRendererStartup {
                     Self::instance(),
                     None,
                     Some(initial_scene),
+                    GpuSelection::from_env()?,
                 ))
             }
         }
@@ -870,7 +872,7 @@ impl Renderer {
     ) -> Result<Self, String> {
         #[cfg(target_os = "macos")]
         {
-            Self::new_with_render_device(instance, surface, None)
+            Self::new_with_render_device(instance, surface, None, GpuSelection::from_env()?)
                 .await
                 .map(|(renderer, _)| renderer)
         }
@@ -892,6 +894,7 @@ impl Renderer {
         instance: wgpu::Instance,
         surface: Option<&wgpu::Surface<'_>>,
         initial_scene: Option<&Node>,
+        selection: GpuSelection,
     ) -> Result<(Self, RenderDevice), String> {
         let _ = initial_scene;
         #[cfg(target_os = "macos")]
@@ -900,7 +903,7 @@ impl Renderer {
         let fonts = text::PreparedSystemFonts::spawn(prepare_emoji);
         #[cfg(target_os = "macos")]
         let indices_prepared = initial_scene.is_some_and(scene3d::prepare_initial_scene_indices);
-        let gpu = RenderDevice::request(instance, surface).await?;
+        let gpu = RenderDevice::request_with_selection(instance, surface, selection).await?;
         #[cfg(target_os = "macos")]
         {
             let mut renderer = match fonts.recv() {

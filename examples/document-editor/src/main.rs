@@ -461,16 +461,23 @@ fn display(
     args: &Options,
     pixels: [u32; 2],
 ) -> Result<(), String> {
-    if let Some(locale) = &args.locale {
-        let context = xrack::LocaleContext::default();
-        context.set_locale(locale)?;
-        xrack::Component::set_locale_context(&ui, context);
-    }
     if let Some(path) = &args.snapshot {
+        if let Some(locale) = &args.locale {
+            let context = xrack::LocaleContext::default();
+            context.set_locale(locale)?;
+            xrack::Component::set_locale_context(&ui, context);
+        }
         let mut view = xrack::offscreen_view(ui, pixels, 2.0)?;
         return view.snapshot()?.save_png(path);
     }
-    xrack::run(ui)
+    xrack::run_desktop(move |desktop| {
+        desktop.set_gpu_memory_hint(xrack::GpuMemoryHint::Compact)?;
+        if let Some(locale) = &args.locale {
+            desktop.set_locale(locale)?;
+        }
+        desktop.open(ui)?;
+        Ok(())
+    })
 }
 
 #[cfg(test)]

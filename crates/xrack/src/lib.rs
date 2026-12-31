@@ -32,8 +32,8 @@ pub use xrack_platform_winit::{
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use xrack_platform_winit::{
     ApplicationStateStore, ApplicationStateWriter, Desktop, DesktopTray, DesktopWindow,
-    FrameProfileOptions, LocalTask, PresentationProfile, SpawnLocalError, StateWriteConflict,
-    StateWriteOutcome, TaskCancelled, spawn_local,
+    FrameProfileOptions, GpuMemoryHint, LocalTask, PresentationProfile, SpawnLocalError,
+    StateWriteConflict, StateWriteOutcome, TaskCancelled, spawn_local,
 };
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 pub use xrack_platform_winit::{

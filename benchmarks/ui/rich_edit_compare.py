@@ -297,6 +297,7 @@ def measure(
     *,
     gpu_passes: bool = False,
     direct: bool = False,
+    compact: bool = False,
 ) -> dict[str, Any]:
     import psutil
 
@@ -312,6 +313,7 @@ def measure(
     for switch, enabled in (
         ("XRACK_RICH_GPU_PASSES", gpu_passes),
         ("XRACK_RICH_DIRECT", direct),
+        ("XRACK_RICH_COMPACT", compact),
     ):
         if enabled and binary:
             env[switch] = "1"
@@ -486,6 +488,11 @@ def main() -> None:
         action="store_true",
         help="Rotate a second XRack worker with editor command replay disabled. Verify its readbacks.",
     )
+    parser.add_argument(
+        "--compare-memory",
+        action="store_true",
+        help="Add an XRack worker that requests smaller GPU allocations and verify all four readbacks.",
+    )
     args = parser.parse_args()
     if args.gpu_passes and args.frames + args.warmup > 1365:
         parser.error("Too many frames for a single timestamp capture")
@@ -509,6 +516,9 @@ def main() -> None:
     if args.compare_ink:
         engines["direct"] = engines["xrack"]
         digests["direct"] = digests["xrack"]
+    if args.compare_memory:
+        engines["compact"] = engines["xrack"]
+        digests["compact"] = digests["xrack"]
     workloads = args.cases + args.current_only
     if len(workloads) != len(set(workloads)):
         parser.error("Each workload must appear only once")
@@ -586,9 +596,19 @@ def compare(
                     args.warmup,
                     gpu_passes=args.gpu_passes,
                     direct=name == "direct",
+                    compact=name == "compact",
                 )
-                if args.compare_ink and name in ("xrack", "direct"):
-                    if result.get("ink", {}).get("enabled") != (name == "xrack"):
+                if (args.compare_ink or args.compare_memory) and name in (
+                    "xrack",
+                    "direct",
+                    "compact",
+                ):
+                    expected = "compact" if name == "compact" else "performance"
+                    if args.compare_memory and result.get("memoryHint") != expected:
+                        raise ValueError(
+                            "Worker did not confirm the requested allocation hint"
+                        )
+                    if result.get("ink", {}).get("enabled") != (name != "direct"):
                         raise ValueError(
                             "Worker did not confirm the requested replay mode"
                         )
@@ -598,7 +618,7 @@ def compare(
                     }
                     if rendered is not None and textures != rendered:
                         raise ValueError(
-                            f"Editor ink changed a readback for {case}, rotation {run}"
+                            f"Rendering controls changed a readback for {case}, rotation {run}"
                         )
                     rendered = textures
                 if sys.platform == "win32":

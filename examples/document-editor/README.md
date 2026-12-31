@@ -45,6 +45,8 @@ cargo test --manifest-path examples/document-editor/Cargo.toml --workspace
 cargo run --manifest-path examples/document-editor/Cargo.toml
 ```
 
+The interactive desktop uses the [compact GPU allocation hint](../../docs/desktop.md#choose-the-graphics-allocation-policy). The snapshot exporter uses the regular offscreen path. Both use the same text layout and asset policy.
+
 ## Rich notes
 
 ```sh

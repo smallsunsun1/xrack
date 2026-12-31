@@ -175,6 +175,30 @@ class TestGuard(unittest.TestCase):
         with self.assertRaises(ValueError):
             guard.summarize(plan, pairs, worker="before")
 
+    def test_compact_uses_a_confirmed_second_worker_and_catches_latency_regressions(
+        self,
+    ):
+        plan, rows = capture()
+        plan["cases"]["grid:48"].append("compact")
+        pairs = []
+        for row in rows:
+            row["memoryHint"] = "performance"
+            compact = copy.deepcopy(row)
+            compact.update(name="compact", memoryHint="compact")
+            compact["memory"] = {phase: v // 2 for phase, v in row["memory"].items()}
+            compact["frames"][-1].update(wait=9, total=10)
+            pairs.extend([compact, row] if row["run"] % 2 else [row, compact])
+        normal = guard.summarize(plan, pairs)
+        compact = guard.summarize(plan, pairs, worker="compact")
+        self.assertEqual(compact["cases"]["grid:48"]["median"]["memory_mib"], 3)
+        self.assertEqual(
+            [x["metric"] for x in guard.compare(compact, normal)],
+            ["width.frame_ms.p95"],
+        )
+        pairs[1]["memoryHint"] = "performance"
+        with self.assertRaises(ValueError):
+            guard.summarize(plan, pairs, worker="compact")
+
     def test_unsupported_is_never_zero(self):
         for timing in ("off", "unsupported"):
             summary = guard.summarize(*capture(timing))

@@ -33,7 +33,7 @@ mod window_warmup;
 pub use game_pacing::GameWindowOptions;
 #[cfg(target_os = "windows")]
 pub use window_warmup::WindowWarmup;
-pub use xrack_renderer_wgpu::RenderQuality;
+pub use xrack_renderer_wgpu::{GpuMemoryHint, RenderQuality};
 #[cfg(any(target_os = "android", target_os = "ios"))]
 mod haptics;
 #[cfg(target_os = "ios")]

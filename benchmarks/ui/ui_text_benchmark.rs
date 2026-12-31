@@ -247,9 +247,16 @@ fn rich_editor_frames() -> Result<(), Box<dyn std::error::Error>> {
     };
     let count: usize = env::var("XRACK_RICH_FRAMES")?.parse()?;
     let warm: usize = env::var("XRACK_RICH_WARMUP")?.parse()?;
-    let mut renderer = pollster::block_on(Renderer::new(
+    let compact = env::var_os("XRACK_RICH_COMPACT").is_some();
+    let mut selection = xrack_renderer_wgpu::GpuSelection::from_env()?;
+    if compact {
+        selection.memory_hint = xrack_renderer_wgpu::GpuMemoryHint::Compact;
+    }
+    let (mut renderer, _device) = pollster::block_on(Renderer::new_with_render_device(
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
         None,
+        None,
+        selection,
     ))?;
     let info = renderer.adapter.get_info();
     let profile = env::var_os("XRACK_RICH_GPU_PASSES").is_some();
@@ -515,6 +522,7 @@ fn rich_editor_frames() -> Result<(), Box<dyn std::error::Error>> {
     let result = serde_json::json!({
         "engine":"XRack","gpu":info.name,"api":format!("{:?}",info.backend),"geometry":geometry,"frames":frames,"textEnd":doc.text(),
         "driver": [info.vendor, info.device, info.driver, info.driver_info],
+        "memoryHint":if compact {"compact"}else{"performance"},
         "gpuTiming":if !profile{"off"}else if !gpu_supported{"unsupported"}else{"requested"},
         "ink":{"enabled":!direct,"recorded":ink.recorded,"replayed":ink.replayed,"bytes":ink.retained_bytes}
     });

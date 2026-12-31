@@ -83,6 +83,16 @@ Run a second comparison without `--gpu-passes` and `--require-gpu` for ordinary 
 - For frame times, compute median and P95 within a rotation after warm-up, then take the median of each statistic across rotations. Keep single-load CPU readings for investigation. The optional `--frame-budget-ms` check takes the median of the slowest measured frame per rotation for each of edit, scroll and resize. This catches repeated stalls even when only one frame in 48 exceeds budget. It works without a baseline. The default relative gate fails increases exceeding both 20% and the absolute tolerance of 0.15 ms, 0.5 ms of process CPU or 8 MiB. Tune with `--percent`, `--floor-ms`, `--cpu-ms` and `--floor-mib` after repeated runs on the target host.
 - To isolate scroll replay, add `--compare-ink` to both runs. The second worker uses the same executable with replay disabled. The driver compares all four final textures byte for byte and records the number of captured and replayed rows plus retained bytes. Use the GPU tests below for frame-by-frame pixel checks at different scales.
 
+To reproduce the native editor's allocation policy, run the following checks. They compare two workers from one executable. XRack requests the performance hint in the ordinary worker and the compact hint in the second worker. Both must confirm the requested mode, render identical textures and report the same geometry. The guard checks CPU, GPU, private memory and repeated frame stalls.
+
+```sh
+python benchmarks/ui/rich_edit_compare.py --xrack .tools/current/ui_text_benchmark \
+  --xrack-only --compare-memory --gpu-passes --cases mixed_tail:2048 styled:1536 grid:256 wrap:512 \
+  --runs 8 --output .tools/allocation
+python benchmarks/ui/rich_edit_guard.py .tools/allocation/samples.json --compact \
+  --require-gpu --frame-budget-ms 16.67 --report .tools/allocation-guard.json
+```
+
 ## Inspecting results
 
 Use a private Qt Quick 6.12.1 offscreen platform. Set `QT_QPA_PLATFORM=offscreen` before constructing the application and verify the active platform. Set the QML editor format explicitly to `RichText` or `MarkdownText`. In XRack, use `Strings.from-html` or `Strings.from-markdown`. Supply image assets separately. Whole-document parsing and clipboard import have different trust boundaries.

@@ -17,6 +17,20 @@ bazel run //examples/native-modules:native_modules -- --embedded-check
 
 The macOS C++ sample places a native label and an XRack subview in one AppKit window. Build the CMake `run_embedded` target against an installed SDK to try it.
 
+### Choose the graphics allocation policy
+
+A desktop with many text controls can request smaller graphics allocation blocks. Configure this before the first window creates the shared device. The default `GpuMemoryHint::Performance` keeps the normal renderer policy for games and other applications. `Compact` requests wgpu's memory-usage hint. The backend decides the allocation size. The hint does not impose a hard limit or lower image quality.
+
+```rust
+xrack::run_desktop(move |desktop| {
+    desktop.set_gpu_memory_hint(xrack::GpuMemoryHint::Compact)?;
+    desktop.open(editor)?;
+    Ok(())
+})
+```
+
+The [document editor](../examples/document-editor/README.md) uses this policy for its native windows. Offscreen hosts can set `GpuSelection.memory_hint` before calling `RenderDevice::request_with_selection`. Measure representative work on the target adapter. Frequent creation of large resources can favor the default allocation policy.
+
 ## Edit rich documents
 
 Named HTML targets are stored separately from clickable ranges. Call `styled.anchor_position("dock")` to resolve the link `#dock` to a UTF-8 byte offset. The first matching name wins. Read all occurrences with `anchors()` or replace them with `with_anchors`. Use ordered grapheme boundaries and nonempty names without whitespace or control characters. Inserting text at a target moves the target with the original text. Removing its text removes the target. HTML export escapes names and preserves a target inside a link without nesting another link.

@@ -26,7 +26,7 @@ use winit::{
     window::Window,
 };
 use winit::{event::WindowEvent, event_loop::ControlFlow, window::WindowId};
-use xrack_renderer_wgpu::{RenderDevice, Renderer};
+use xrack_renderer_wgpu::{GpuMemoryHint, GpuSelection, RenderDevice, Renderer};
 #[cfg(any(target_os = "android", target_os = "ios"))]
 use xrack_runtime::ApplicationState;
 use xrack_runtime::{
@@ -233,10 +233,11 @@ impl accesskit::DeactivationHandler for AccessibilityEvents {
 pub(crate) struct DesktopGraphics {
     pub(crate) instance: wgpu::Instance,
     devices: Vec<RenderDevice>,
+    memory_hint: GpuMemoryHint,
 }
 
 impl DesktopGraphics {
-    fn new(_event_loop: &ActiveEventLoop) -> Self {
+    fn new(_event_loop: &ActiveEventLoop, memory_hint: GpuMemoryHint) -> Self {
         #[cfg(not(target_os = "android"))]
         let descriptor = wgpu::InstanceDescriptor::new_with_display_handle_from_env(Box::new(
             _event_loop.owned_display_handle(),
@@ -246,6 +247,7 @@ impl DesktopGraphics {
         Self {
             instance: wgpu::Instance::new(descriptor),
             devices: Vec::new(),
+            memory_hint,
         }
     }
 
@@ -261,10 +263,17 @@ impl DesktopGraphics {
         {
             return Renderer::with_device(device.clone());
         }
+        let selection = GpuSelection {
+            memory_hint: self.memory_hint,
+            ..GpuSelection::from_env()?
+        };
         #[cfg(target_os = "windows")]
         if let Some(loader) = crate::window_warmup::take_request() {
-            let device =
-                pollster::block_on(RenderDevice::request(self.instance.clone(), Some(surface)))?;
+            let device = pollster::block_on(RenderDevice::request_with_selection(
+                self.instance.clone(),
+                Some(surface),
+                selection,
+            ))?;
             // Attach before the first painter or speculative program can compile.
             loader.bind(device.clone());
             let mut renderer = Renderer::with_device(device.clone())?;
@@ -278,6 +287,7 @@ impl DesktopGraphics {
             self.instance.clone(),
             Some(surface),
             Some(initial_scene),
+            selection,
         ))?;
         self.devices.push(device);
         Ok(renderer)
@@ -340,6 +350,7 @@ enum Command {
 
 struct Commands {
     frame_profile: crate::FrameProfileOptions,
+    memory_hint: Cell<Option<GpuMemoryHint>>,
     locale: LocaleContext,
     next: Cell<WindowKey>,
     closed: Cell<bool>,
@@ -738,6 +749,17 @@ impl Desktop {
             .upgrade()
             .ok_or("the XRack desktop is closed")?
             .enqueue(Command::SetLocale(locale))
+    }
+
+    /// Set the graphics allocation policy before the desktop creates its
+    /// first device. Windows sharing this desktop also share its policy.
+    pub fn set_gpu_memory_hint(&self, hint: GpuMemoryHint) -> Result<(), String> {
+        let commands = self.0.upgrade().ok_or("the XRack desktop is closed")?;
+        if commands.memory_hint.get().is_none() {
+            return Err("The desktop has already initialized its graphics device".into());
+        }
+        commands.memory_hint.set(Some(hint));
+        Ok(())
     }
 
     pub fn open<C: Component + 'static>(&self, component: C) -> Result<DesktopWindow, String> {
@@ -2177,6 +2199,7 @@ impl DesktopRuntime {
             tasks: tasks.clone(),
             commands: Rc::new(Commands {
                 frame_profile,
+                memory_hint: Cell::new(Some(GpuMemoryHint::default())),
                 locale,
                 next: Cell::new(0),
                 closed: Cell::new(false),
@@ -2669,9 +2692,12 @@ impl DesktopRuntime {
         else {
             return;
         };
-        let graphics = self
-            .graphics
-            .get_or_insert_with(|| DesktopGraphics::new(event_loop));
+        let graphics = self.graphics.get_or_insert_with(|| {
+            DesktopGraphics::new(
+                event_loop,
+                self.commands.memory_hint.take().unwrap_or_default(),
+            )
+        });
         match window.resume(event_loop, graphics, owner.as_deref()) {
             Ok(id) => {
                 self.native.insert(id, key);

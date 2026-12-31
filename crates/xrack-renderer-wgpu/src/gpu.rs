@@ -14,6 +14,25 @@ pub enum GpuRequirement {
     Dedicated,
 }
 
+/// Allocation policy for a whole graphics device. Compact favors smaller
+/// suballocation blocks in document and dashboard applications. It does
+/// not lower rendering quality or impose a hard memory limit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum GpuMemoryHint {
+    #[default]
+    Performance,
+    Compact,
+}
+
+impl GpuMemoryHint {
+    pub(super) fn backend(self) -> w::MemoryHints {
+        match self {
+            Self::Performance => w::MemoryHints::Performance,
+            Self::Compact => w::MemoryHints::MemoryUsage,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct GpuSelection {
     pub backend: Option<w::Backend>,
@@ -21,6 +40,7 @@ pub struct GpuSelection {
     pub adapter: Option<String>,
     pub power: w::PowerPreference,
     pub require: GpuRequirement,
+    pub memory_hint: GpuMemoryHint,
 }
 impl Default for GpuSelection {
     fn default() -> Self {
@@ -29,6 +49,7 @@ impl Default for GpuSelection {
             adapter: None,
             power: w::PowerPreference::LowPower,
             require: GpuRequirement::Any,
+            memory_hint: GpuMemoryHint::default(),
         }
     }
 }
@@ -216,6 +237,7 @@ impl GpuSelection {
             backend,
             power,
             require,
+            memory_hint: GpuMemoryHint::default(),
         })
     }
 
@@ -320,6 +342,25 @@ impl GpuSelection {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn compact_allocation_is_an_explicit_per_device_choice() {
+        let normal = GpuSelection::default();
+        let compact = GpuSelection {
+            memory_hint: GpuMemoryHint::Compact,
+            ..normal.clone()
+        };
+        assert!(matches!(
+            normal.memory_hint.backend(),
+            w::MemoryHints::Performance
+        ));
+        assert!(matches!(
+            compact.memory_hint.backend(),
+            w::MemoryHints::MemoryUsage
+        ));
+        assert_eq!(normal.require, compact.require);
+        assert_eq!(normal.power, compact.power);
+    }
+
     #[test]
     fn software_readback_allows_warp_and_vulkan_only() {
         for backend in [w::Backend::Dx12, w::Backend::Vulkan] {
