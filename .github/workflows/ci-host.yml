@@ -9,6 +9,9 @@ on:
       lint-only:
         type: boolean
         default: false
+      compiler-tests:
+        type: boolean
+        default: true
       os:
         required: true
         type: string
@@ -91,11 +94,14 @@ jobs:
           bazelrc: |
             build --jobs=${{ runner.os == 'macOS' && '3' || '4' }}
             build --experimental_disk_cache_gc_max_size=100G
+      - name: Prepare Bazel dependencies for a package replay
+        if: ${{ !inputs.compiler-tests }}
+        run: bazel build --nobuild --lockfile_mode=update //crates/xrack-compiler:xrackc
       - name: Enforce the 1,000-line function limit
-        if: inputs.os == 'ubuntu-24.04'
+        if: inputs.compiler-tests && inputs.os == 'ubuntu-24.04'
         run: bazel run --lockfile_mode=update //tools/ci:function_length
       - name: Check Rust formatting through Bazel
-        if: runner.os == 'macOS'
+        if: inputs.compiler-tests && runner.os == 'macOS'
         run: |
           bazel build --config=fmt --lockfile_mode=update //... //tests:gpu_test //benchmarks:ui_frame_benchmark
           bazel run @xrack_rust_host_tools//:rustfmt -- --check --edition 2024 \
@@ -116,7 +122,7 @@ jobs:
         run: bash ${{ env.RELEASE_SCRIPTS }}/install_ci_linux_deps.sh libvulkan1 mesa-vulkan-drivers fonts-dejavu-core fonts-noto-cjk
       - name: Check offscreen pixels and software Vulkan rendering
         id: pixels
-        if: inputs.os == 'ubuntu-24.04'
+        if: inputs.compiler-tests && inputs.os == 'ubuntu-24.04'
         shell: bash
         run: |
           suites=( //tests:ci_pixels )
@@ -149,33 +155,36 @@ jobs:
             awk '/FAILED|panicked at|^Error: / { print substr($0, 1, 300) }' "$log"
           done
       - name: Test media playback, sound effects, and voice audio
+        if: inputs.compiler-tests
         run: >-
           bazel test --config=media --lockfile_mode=update --nocache_test_results --keep_going
           //tests:ci_media
           //examples/voice:voice
       - name: Check mobile voice on its supported hosts
-        if: runner.os != 'Windows'
+        if: inputs.compiler-tests && runner.os != 'Windows'
         run: bazel test --config=media --lockfile_mode=update //tests:ci_voice
       - name: Check test inventory and compiler dependencies
-        if: inputs.os == 'ubuntu-24.04'
+        if: inputs.compiler-tests && inputs.os == 'ubuntu-24.04'
         run: |
           python3 tools/ci/test_inventory.py
           python3 tools/ci/check_boundaries.py
           python3 tools/ci/host_types.py
           python3 -m unittest discover -s tools/ci
       - name: Verify Windows allocator DLLs and Rust heap ownership
-        if: runner.os == 'Windows'
+        if: inputs.compiler-tests && runner.os == 'Windows'
         run: bazel test --lockfile_mode=update --test_output=errors //bazel/allocator:allocator_test
       - name: Verify native controls and document editing
+        if: inputs.compiler-tests
         run: >-
           bazel test --lockfile_mode=update --test_output=errors
           //examples/rust-native:items_test //examples/code-editor:editor_test
           //examples/document-editor:editor_test
       - name: Test language, runtime and desktop behavior
+        if: inputs.compiler-tests
         run: bazel test --announce_rc --lockfile_mode=update //tests:ci_core //tests:ci_regression
       - name: Test host contracts, game smoke tests and mobile scaffolding
         id: host_contracts
-        if: inputs.os == 'ubuntu-24.04'
+        if: inputs.compiler-tests && inputs.os == 'ubuntu-24.04'
         run: >-
           bazel test --lockfile_mode=update --test_output=errors
           --noruns_per_test_detects_flakes
@@ -193,23 +202,23 @@ jobs:
             bazel-testlogs/examples/game-editor/watchtower_test/
             bazel-testlogs/examples/emberwatch/playthrough_test/
       - name: Run all remaining game groups on main
-        if: inputs.os == 'ubuntu-24.04' && github.event_name != 'pull_request'
+        if: inputs.compiler-tests && inputs.os == 'ubuntu-24.04' && github.event_name != 'pull_request'
         run: bazel test --lockfile_mode=update //tests:ci_games
       - name: Check the packaged MLIR render schedules
-        if: inputs.os == 'ubuntu-24.04'
+        if: inputs.compiler-tests && inputs.os == 'ubuntu-24.04'
         run: bazel run --lockfile_mode=update //mlir/xrg:runtime-schedules -- --check
       - name: Verify generated GPU passes on Vulkan
-        if: inputs.os == 'ubuntu-24.04' && hashFiles('crates/xrack-renderer-wgpu/xrs_pixels_test.rs') != ''
+        if: inputs.compiler-tests && inputs.os == 'ubuntu-24.04' && hashFiles('crates/xrack-renderer-wgpu/xrs_pixels_test.rs') != ''
         run: >-
           bazel test --lockfile_mode=update --test_output=errors
           --test_env=WGPU_BACKEND=vulkan //tests:ci_gpu_compiler
       - name: Verify RenderFeature without a runtime compiler
-        if: inputs.os == 'ubuntu-24.04'
+        if: inputs.compiler-tests && inputs.os == 'ubuntu-24.04'
         run: >-
           bazel test --config=render-aot --lockfile_mode=update --test_output=errors
           --test_env=WGPU_BACKEND=vulkan //crates/xrack-renderer-wgpu:render_feature_test
       - name: Verify generated source sizes and headless update budgets
-        if: runner.os == 'macOS'
+        if: inputs.compiler-tests && runner.os == 'macOS'
         run: |
           bazel build --lockfile_mode=update --profile="$RUNNER_TEMP/ui-profile.gz" --generate_json_trace_profile \
             //crates/xrack-compiler:xrack_codegen_driver //crates/xrack-compiler:xrackc \
@@ -221,7 +230,7 @@ jobs:
             --test_arg=--nocapture //benchmarks:item_property_benchmark
           python3 tools/ci/performance.py --output "$RUNNER_TEMP/ui-performance.json" --profile "$RUNNER_TEMP/ui-profile.gz"
       - name: Check compiler benchmarks and compile hardware-only harnesses
-        if: runner.os == 'macOS'
+        if: inputs.compiler-tests && runner.os == 'macOS'
         run: |
           bazel test --lockfile_mode=error --test_output=errors \
             --test_arg=--ignored --test_arg=benchmark_transform_binding //benchmarks:compiler_benchmark
