@@ -578,6 +578,35 @@ py_test(
 )
 
 py_test(
+    name = "rdg_plan_test",
+    size = "medium",
+    srcs = [
+        "profiling/rdg_plan_test.py",
+        "profiling/rdg_replay.py",
+        "profiling/rdg_trace.py",
+    ],
+    args = ["$(rlocationpath //crates/xrack-renderer-wgpu:rdg_plan_cases)"],
+    data = ["//crates/xrack-renderer-wgpu:rdg_plan_cases"],
+    imports = ["profiling"],
+    main = "profiling/rdg_plan_test.py",
+    python_version = "3.11",
+    deps = ["@rules_python//python/runfiles"],
+)
+
+py_test(
+    name = "rdg_replay_test",
+    size = "small",
+    srcs = [
+        "profiling/rdg_replay.py",
+        "profiling/rdg_replay_test.py",
+        "profiling/rdg_trace.py",
+    ],
+    imports = ["profiling"],
+    main = "profiling/rdg_replay_test.py",
+    python_version = "3.11",
+)
+
+py_test(
     name = "rdg_trace_test",
     size = "small",
     srcs = [

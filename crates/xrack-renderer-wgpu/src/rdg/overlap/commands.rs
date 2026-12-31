@@ -37,7 +37,12 @@ pub(super) struct Layout {
 }
 
 impl Layout {
-    pub fn new(exec: &OverlapArena, split: bool, base: usize) -> Option<Box<Self>> {
+    pub fn new(
+        exec: &OverlapArena,
+        split: bool,
+        base: usize,
+        individual: bool,
+    ) -> Option<Box<Self>> {
         let arena = &exec.arena;
         let mut stamps = vec![None; arena.tasks.len()];
         let mut groups = Vec::new();
@@ -56,7 +61,7 @@ impl Layout {
                 continue;
             }
             let ids = match &arena.tasks[i].program {
-                Some(Program::Shader(_)) => {
+                Some(Program::Shader(_)) if !individual || p.pipe != Pipe::Compute => {
                     let Some(ids) = exec.programs.group(i) else {
                         continue;
                     };

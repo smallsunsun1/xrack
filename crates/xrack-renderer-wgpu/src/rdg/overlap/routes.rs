@@ -9,8 +9,7 @@ use std::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Options {
-    pub limit: Option<u64>,
-    pub staging: u64,
+    pub budget: GraphBudget,
     pub independent: bool,
     pub optimize: bool,
 }
@@ -47,6 +46,7 @@ struct Step {
     class: Op,
     pipe: Pipe,
     eligible: bool,
+    recorded: bool,
     keep: bool,
     dependencies: Vec<usize>,
     discard: Vec<usize>,
@@ -99,6 +99,7 @@ impl Key {
                 class: Op::of(t),
                 pipe: t.pipe,
                 eligible: t.async_eligible,
+                recorded: t.recorded,
                 keep: t.keep,
                 dependencies: t.dependencies.clone(),
                 discard: t
@@ -128,13 +129,18 @@ impl Key {
 
 struct Saved {
     key: Key,
-    plan: Plan,
+    template: Arc<Template>,
     bytes: u64,
-    offload: Vec<usize>,
+    study: Mutex<Option<(u64, tuning::Study)>>,
+}
+
+pub(super) struct Template {
+    pub plan: Plan,
+    pub offload: Vec<usize>,
     primary: Vec<usize>,
 }
-impl Saved {
-    fn new(key: Key, choice: &automatic::Selection<'_>, bytes: u64) -> Option<Self> {
+impl Template {
+    pub fn new(choice: &automatic::Selection<'_>) -> Option<Self> {
         let p = &choice.plan;
         let mut room = 16384usize;
         for task in &p.passes {
@@ -155,14 +161,12 @@ impl Saved {
             p.name = String::new();
         }
         Some(Self {
-            key,
             plan,
-            bytes,
             offload: choice.async_kernels.iter().map(|k| k.pass).collect(),
             primary: choice.primary.iter().map(|k| k.pass).collect(),
         })
     }
-    fn bind<'a>(&self, g: &'a FrameGraph) -> Option<automatic::Selection<'a>> {
+    pub fn bind<'a>(&self, g: &'a FrameGraph) -> Option<automatic::Selection<'a>> {
         let mut plan = self.plan.clone();
         for (i, name) in &mut plan.culled {
             name.clone_from(&g.tasks[*i].name)
@@ -205,30 +209,44 @@ impl Routes {
         cache.push_front(saved.clone());
         Some(saved)
     }
+    #[cfg(test)]
     pub(super) fn select<'a>(
         &self,
         g: &'a FrameGraph,
         opt: Options,
     ) -> Result<automatic::Selection<'a>, String> {
+        Ok(self.choose(g, opt, false)?.0)
+    }
+    pub(super) fn choose<'a>(
+        &self,
+        g: &'a FrameGraph,
+        opt: Options,
+        tune: bool,
+    ) -> Result<(automatic::Selection<'a>, Option<tuning::Study>), String> {
         let started = capturing().then(std::time::Instant::now);
         let key = Key::new(g, opt);
-        let (choice, bytes, cached) = if let Some(key) = &key
+        let (choice, bytes, cached, saved) = if let Some(key) = &key
             && let Some(saved) = self.lookup(key)
-            && let Some(choice) = saved.bind(g)
+            && let Some(choice) = saved.template.bind(g)
         {
-            (choice, saved.bytes, true)
+            (choice, saved.bytes, true, Some(saved))
         } else {
             let serial = if opt.optimize {
                 g.compile_packed(false, None)?
             } else {
                 g.compile(false)?
             };
-            let cap = opt.limit.unwrap_or(u64::MAX).max(serial.allocated_bytes);
+            let cap = opt
+                .budget
+                .transient
+                .unwrap_or(u64::MAX)
+                .max(serial.allocated_bytes);
             let kernels = g.kernels().collect::<Vec<_>>();
-            let parallel = (!kernels.is_empty() && opt.independent && opt.staging > 0).then(|| {
-                g.compile_packed(true, Some(cap))
-                    .unwrap_or_else(|_| serial.clone())
-            });
+            let parallel =
+                (!kernels.is_empty() && opt.independent && opt.budget.compute > 0).then(|| {
+                    g.compile_packed(true, Some(cap))
+                        .unwrap_or_else(|_| serial.clone())
+                });
             let choice = automatic::choose(
                 g,
                 &serial,
@@ -236,17 +254,26 @@ impl Routes {
                 &kernels,
                 None,
                 cap,
-                opt.staging,
+                opt.budget.compute,
             )?;
-            if let Some(key) = key
-                && let Some(saved) = Saved::new(key, &choice, serial.allocated_bytes)
+            let saved = if let Some(key) = key
+                && let Some(template) = Template::new(&choice)
                 && let Ok(mut cache) = self.0.lock()
             {
+                let saved = Arc::new(Saved {
+                    key,
+                    template: Arc::new(template),
+                    bytes: serial.allocated_bytes,
+                    study: Default::default(),
+                });
                 cache.retain(|v| v.key != saved.key);
                 cache.truncate(31);
-                cache.push_front(Arc::new(saved));
-            }
-            (choice, serial.allocated_bytes, false)
+                cache.push_front(saved.clone());
+                Some(saved)
+            } else {
+                None
+            };
+            (choice, serial.allocated_bytes, false, saved)
         };
         if let Some(start) = started {
             let ns = start.elapsed().as_nanos() as u64;
@@ -254,10 +281,41 @@ impl Routes {
                 serde_json::json!({"type":"queue_search","cached":cached,"elapsed_ns":ns,
                 "candidates":g.kernels().map(|k|k.pass).collect::<Vec<_>>(),"serial_bytes":bytes,
                 "chosen":choice.async_kernels.iter().map(|k|k.pass).collect::<Vec<_>>(),"selected_bytes":choice.plan.allocated_bytes,
-                "transient_limit":opt.limit,"compute_limit":opt.staging,"independent":opt.independent})
+                "transient_limit":opt.budget.transient,"compute_limit":opt.budget.compute,"total_limit":opt.budget.total,"independent":opt.independent})
             });
         }
-        Ok(choice)
+        let study = saved.and_then(|s| {
+            if !tune
+                || !opt.optimize
+                || !opt.independent
+                || choice.async_kernels.is_empty()
+                || !adaptive()
+                || g.kernels()
+                    .filter(|k| choice.plan.passes.iter().any(|p| p.index == k.pass))
+                    .take(2)
+                    .count()
+                    < 2
+                || choice
+                    .plan
+                    .passes
+                    .iter()
+                    .any(|p| g.tasks[p.index].program.is_none())
+            {
+                return None;
+            }
+            let (key, _) =
+                automatic::identity(g, &choice.plan, &choice.async_kernels, &choice.primary);
+            let mut entry = s.study.lock().ok()?;
+            if let Some((prior, study)) = entry.as_ref()
+                && *prior == key
+            {
+                return Some(study.clone());
+            }
+            let study = tuning::Study::new(key, opt, s.template.clone());
+            *entry = Some((key, study.clone()));
+            Some(study)
+        });
+        Ok((choice, study))
     }
 }
 
@@ -267,9 +325,8 @@ mod tests {
     fn options() -> Options {
         Options {
             independent: false,
-            staging: 0,
             optimize: true,
-            limit: None,
+            budget: GraphBudget::with_compute(0),
         }
     }
     fn repeated(n: usize, revision: usize) -> Result<FrameGraph, String> {

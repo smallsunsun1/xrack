@@ -93,7 +93,7 @@ fn rdg_managed_graph_batches_uploads_rebinds_and_extracts_without_stalling() -> 
     let image_id = g.read_image("read pixels", result.plane(0, 0))?;
     g.export_as(result, Access::CopySrc)?;
     g.export_as(read, Access::CopySrc)?;
-    let mut exec = r.prepare_graph(&g, None, 0)?;
+    let mut exec = r.prepare_graph(&g, GraphBudget::with_compute(0))?;
     assert!(exec.arena().plan().culled.iter().any(|&(p, _)| p == dead));
     assert!(exec.update_upload(dead, vec![1; 13 * 7 * 4]).is_err());
     assert!(exec.update_upload(input, vec![1; 8]).is_err());

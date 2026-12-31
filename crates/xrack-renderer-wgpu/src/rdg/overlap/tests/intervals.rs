@@ -135,7 +135,14 @@ fn rdg_two_queue_forks_reuse_storage_and_preserve_the_primary_handoff()
     renderer
         .queue
         .write_buffer(&scratch, 0, &[0xab; SIZE as usize]);
-    let mut exec = renderer.prepare_graph(&graph, Some(1024 * 1024), 2 * SIZE)?;
+    let mut exec = renderer.prepare_graph(
+        &graph,
+        GraphBudget {
+            transient: Some(1024 * 1024),
+            compute: 2 * SIZE,
+            ..Default::default()
+        },
+    )?;
     exec.import_buffer(output, &out)?;
     exec.import_buffer(handoff, &scratch)?;
     let independent = exec.independent();

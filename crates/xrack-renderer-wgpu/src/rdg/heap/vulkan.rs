@@ -6,7 +6,7 @@ use wgpu::hal::api::Vulkan;
 fn error(e: vk::Result) -> String {
     format!("Vulkan transient placement: {e:?}")
 }
-struct Memory {
+pub(super) struct Memory {
     raw: Arc<ash::Device>,
     memory: vk::DeviceMemory,
 }
@@ -91,11 +91,11 @@ pub(in crate::rdg) fn shared_texture(
         size: desc.size,
         format: desc.format,
         samples: 1,
-        mips: 1,
+        mips: desc.mip_level_count,
         usage: desc.usage,
         payload: 0,
     };
-    // SAFETY: the descriptor is a non-aliased, single-plane color texture.
+    // SAFETY: the descriptor is a non-aliased, single-sample 2D image.
     // The device and both distinct families were opened together.
     let hal = unsafe { d.as_hal::<Vulkan>() }.ok_or("missing Vulkan compute device")?;
     let raw = lane.shared_device(hal.raw_device())?;
@@ -110,7 +110,13 @@ pub(in crate::rdg) fn shared_texture(
         return Err("concurrent images require dedicated allocation".into());
     }
     let format = formats::vulkan(desc.format)?;
+    let flags = if descriptor(image).is_cube_compatible() {
+        vk::ImageCreateFlags::CUBE_COMPATIBLE
+    } else {
+        vk::ImageCreateFlags::empty()
+    };
     let create = vk::ImageCreateInfo::default()
+        .flags(flags)
         .image_type(vk::ImageType::TYPE_2D)
         .extent(vk::Extent3D {
             width: desc.size.width,
@@ -118,8 +124,8 @@ pub(in crate::rdg) fn shared_texture(
             depth: 1,
         })
         .format(format)
-        .mip_levels(1)
-        .array_layers(1)
+        .mip_levels(desc.mip_level_count)
+        .array_layers(desc.size.depth_or_array_layers)
         .samples(vk::SampleCountFlags::TYPE_1)
         .tiling(vk::ImageTiling::OPTIMAL)
         .usage(usages(image).0)
@@ -140,6 +146,8 @@ pub(in crate::rdg) fn shared_texture(
             .map_err(error)?;
         if support.max_extent.width < desc.size.width
             || support.max_extent.height < desc.size.height
+            || support.max_array_layers < desc.size.depth_or_array_layers
+            || support.max_mip_levels < desc.mip_level_count
             || !support.sample_counts.contains(vk::SampleCountFlags::TYPE_1)
         {
             return Err("unsupported native compute dimensions".into());
@@ -197,6 +205,7 @@ pub(super) fn allocate(
     plan: &Plan,
     images: &[Image],
     budget: Option<u64>,
+    pool: &Pool,
 ) -> Result<PlacementResult, String> {
     // SAFETY: borrow only while querying or creating native resources. No
     // wgpu device method is called with its HAL guard held.
@@ -301,19 +310,37 @@ pub(super) fn allocate(
         });
         pending.insert(image.slot, allocation);
     }
-    let placement = Placement::schedule(requirements, plan, budget)?;
+    let mut placement = Placement::schedule(requirements, plan, budget)?;
     if placement.blocks.is_empty() {
         return PlacementResult::ordinary(plan, budget);
     }
     let mut wrapped = Vec::new();
+    let mut leases = Vec::new();
     for block in placement.blocks {
         let info = vk::MemoryAllocateInfo::default()
             .allocation_size(block.bytes)
             .memory_type_index(block.mask.trailing_zeros());
-        let mem = Arc::new(Memory {
-            raw: raw.clone(),
-            memory: unsafe { raw.allocate_memory(&info, None) }.map_err(error)?,
-        });
+        let key = pool::Key {
+            bytes: block.bytes,
+            class: u64::from(info.memory_type_index),
+        };
+        let (value, lease, hit) = pool.acquire(key, || {
+            // SAFETY: only non-dedicated blocks of this exact memory type,
+            // size and logical device enter the queue-retired pool.
+            Ok(pool::Block::Vulkan(Arc::new(Memory {
+                raw: raw.clone(),
+                memory: unsafe { raw.allocate_memory(&info, None) }.map_err(error)?,
+            })))
+        })?;
+        let mem = match value {
+            pool::Block::Vulkan(v) => v,
+            #[cfg(target_os = "windows")]
+            _ => return Err("incorrect Vulkan heap backend".into()),
+        };
+        if hit {
+            placement.report.recycled_bytes += block.bytes;
+        }
+        leases.push(lease);
         for r in block.images {
             let image = r.image;
             let mut allocation = pending.remove(&image.slot).ok_or("missing Vulkan image")?;
@@ -349,6 +376,7 @@ pub(super) fn allocate(
         textures.insert(image.slot, t);
     }
     let mut markers = Markers {
+        _leases: leases,
         _device: device.clone(),
         raw,
         events: Vec::new(),
@@ -377,6 +405,7 @@ pub(super) fn allocate(
 }
 
 pub(super) struct Markers {
+    _leases: Vec<pool::Lease>,
     _device: wgpu::Device,
     raw: Arc<ash::Device>,
     events: Vec<vk::Event>,

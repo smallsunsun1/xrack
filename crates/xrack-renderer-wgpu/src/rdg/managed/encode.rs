@@ -301,6 +301,19 @@ impl Programs {
     pub fn has(&self, id: usize) -> bool {
         self.compiled.contains_key(&id)
     }
+    pub fn individual_stats(&self) -> BatchStats {
+        let compute = self
+            .compiled
+            .values()
+            .filter(|p| matches!(p.pipeline, Pipeline::Compute(_)))
+            .count();
+        BatchStats {
+            logical: self.compiled.len(),
+            compute,
+            raster: self.runs.len() - self.dispatches,
+            copies: 0,
+        }
+    }
     pub fn stats(&self) -> BatchStats {
         BatchStats {
             logical: self.compiled.len(),
@@ -352,9 +365,14 @@ impl Programs {
         arena: &Arena,
         stage: &Scheduled,
         direct: bool,
+        individual: bool,
         e: &mut wgpu::CommandEncoder,
     ) -> Result<(), String> {
-        let Some(group) = self.runs.get(&stage.index) else {
+        let group = if individual && stage.pipe == Pipe::Compute {
+            std::slice::from_ref(&stage.index)
+        } else if let Some(ids) = self.runs.get(&stage.index) {
+            ids.as_slice()
+        } else {
             return Ok(());
         };
         if group.len() > 1 {

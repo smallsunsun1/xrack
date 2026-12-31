@@ -41,6 +41,10 @@ def timed_passes(frame: dict) -> dict[int, dict]:
             return {}
         result[index] = {
             "pass_id": task["id"],
+            "read_bytes": task["read_bytes"],
+            "write_bytes": task["write_bytes"],
+            "recorded": task["recorded"],
+            "causes": task["causes"],
             "pipeline": task["pipe"],
             "wave": task["wave"],
             "weighted_path": task["id"] in chain,
@@ -391,6 +395,9 @@ class Trace:
                     "passes": ids,
                     "pipeline": group["pipe"],
                     "predecessors": sorted(predecessors),
+                    "read_bytes": sum(tasks[k]["read_bytes"] for k in ids),
+                    "write_bytes": sum(tasks[k]["write_bytes"] for k in ids),
+                    "causes": [e for k in ids for e in tasks[k]["causes"]],
                     "bindings": bindings,
                 },
             )
@@ -451,24 +458,33 @@ class Trace:
         )
 
 
-def export(capture: dict, selected: int | None = None) -> dict:
-    if capture["format"] == "xrack.rdg.v3":
+def frames_for(capture: dict, selected: int | None = None) -> list[tuple[int, dict]]:
+    if capture["format"] == "xrack.rdg.v4":
         frames = [capture]
-    elif capture["format"] == "xrack.history.v3":
+    elif capture["format"] == "xrack.history.v4":
         frames = capture["frames"]
     else:
-        raise ValueError("expected xrack.rdg.v3 or xrack.history.v3")
-    trace = Trace()
-    seen = set()
+        raise ValueError("expected xrack.rdg.v4 or xrack.history.v4")
+    result: list[tuple[int, dict]] = []
+    seen: set[int] = set()
     for frame in frames:
-        if frame["format"] != "xrack.rdg.v3":
-            raise ValueError("expected xrack.rdg.v3 frame")
+        if frame["format"] != "xrack.rdg.v4":
+            raise ValueError("expected xrack.rdg.v4 frame")
         number = frame.get("id", 1) if frame is capture else frame["id"]
         if type(number) is not int or number < 0 or number in seen:
             raise ValueError("invalid or duplicate frame ID")
         seen.add(number)
         if selected is None or selected == number:
-            trace.frame(frame, number)
+            result.append((number, frame))
+    if not result:
+        raise ValueError("capture has no matching frames")
+    return result
+
+
+def export(capture: dict, selected: int | None = None) -> dict:
+    trace = Trace()
+    for number, frame in frames_for(capture, selected):
+        trace.frame(frame, number)
     if not trace.events:
         raise ValueError("capture has no matching frames")
     return {"traceEvents": trace.events}

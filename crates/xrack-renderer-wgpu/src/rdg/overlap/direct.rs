@@ -160,11 +160,11 @@ impl Draw {
                 .iter()
                 .find(|r| r.range.contains(&position))
             && position >= r.region.end
-            && r.region.direct.contains_key(&input.resource)
+            && r.region.direct.contains_key(&schedule::ViewKey::of(input))
         {
             let buffer = r
                 .private
-                .get(&input.resource)
+                .get(&schedule::ViewKey::of(input))
                 .ok_or("missing private storage group")?
                 .buffer()?;
             Some(d.create_bind_group(&wgpu::BindGroupDescriptor {

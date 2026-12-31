@@ -286,7 +286,7 @@ fn materialize(order: &[Stage], mask: u16, resources: Attachments) -> Result<Pla
 struct Expanded {
     plan: Plan,
     markers: BTreeMap<usize, Stage>,
-    jobs: Vec<usize>,
+    jobs: Vec<window::WindowJob>,
 }
 fn expand(
     order: &[Stage],
@@ -340,9 +340,9 @@ fn expand(
             graph.depends_on(marker, step)?;
         }
         if stage == Stage::Scene {
-            for &job in &jobs {
-                if graph.tasks[job].keep {
-                    graph.depends_on(marker, job)?;
+            for job in &jobs {
+                if graph.tasks[job.pass].keep {
+                    graph.depends_on(marker, job.pass)?;
                 }
             }
         }
@@ -350,8 +350,17 @@ fn expand(
         handles.insert(stage, result);
     }
     graph.export(*handles.get(&Stage::Readback).ok_or("missing output")?)?;
+    let plan = if scene.is_some() {
+        let movable = jobs
+            .iter()
+            .filter_map(|job| job.movable.then_some(job.pass))
+            .collect::<Vec<_>>();
+        graph.compile_recording("window", &movable)?
+    } else {
+        graph.compile(false)?
+    };
     Ok(Expanded {
-        plan: graph.compile(false)?,
+        plan,
         markers,
         jobs,
     })

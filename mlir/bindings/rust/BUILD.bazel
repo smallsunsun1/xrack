@@ -137,12 +137,20 @@ genrule(
     tools = ["//mlir/xrg:xrg-opt"],
 )
 
+# The library, unit tests and rustdoc must agree on which generated
+# operations and native bindings are present.
+_XRG_FLAGS = select({
+    ":live": ["--cfg=xrg_live"],
+    "//conditions:default": [],
+})
+
 rust_library(
     name = "xrg_plans",
     srcs = [
         "lib.rs",
         "model.rs",
         "graph/mod.rs",
+        "graph/depth_example.rs",
         "graph/tests.rs",
         "graph/cost.rs",
         "graph/view.rs",
@@ -165,6 +173,7 @@ rust_library(
             ":schedule_ops.rs",
             "graph/naga_ir/schedule.rs",
             "graph/native.rs",
+            "graph/frame.rs",
             "graph/rows.rs",
             "graph/material.rs",
             "graph/naga_ir/authored.rs",
@@ -183,10 +192,7 @@ rust_library(
         ":live": [":xrg_ffi"],
         "//conditions:default": [],
     }),
-    rustc_flags = select({
-        ":live": ["--cfg=xrg_live"],
-        "//conditions:default": [],
-    }),
+    rustc_flags = _XRG_FLAGS,
     tags = ["manual"],
     deps = [
         "//crates/xrack-core:xrack_core",
@@ -200,16 +206,20 @@ rust_library(
 rust_test(
     name = "plan_test",
     crate = ":xrg_plans",
-    rustc_flags = select({
-        ":live": ["--cfg=xrg_live"],
-        "//conditions:default": [],
-    }),
+    rustc_flags = _XRG_FLAGS,
     tags = ["manual"],
+)
+
+rust_test(
+    name = "graph_example_test",
+    srcs = ["graph/depth_example.rs"],
+    edition = "2024",
+    deps = [":xrg_plans"],
 )
 
 rust_doc_test(
     name = "builder_types_test",
     crate = ":xrg_plans",
-    rustdoc_flags = ["--cfg=xrg_live"],
+    rustdoc_flags = _XRG_FLAGS,
     tags = ["manual"],
 )

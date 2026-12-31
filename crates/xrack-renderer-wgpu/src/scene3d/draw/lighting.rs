@@ -289,8 +289,14 @@ impl<'a> Passes<'_, 'a> {
             stats,
         };
 
-        let early_triangles =
-            triangles.early(ctx, &mut gpu, joint, extensions.is_some(), draws.as_ref());
+        let early_triangles = triangles.early(
+            ctx,
+            &mut gpu,
+            joint,
+            extensions.is_some(),
+            draws.as_ref(),
+            screen_lighting,
+        );
 
         let occlusion = auxiliary::OcclusionPass {
             view,
@@ -335,9 +341,7 @@ impl<'a> Passes<'_, 'a> {
         if let Some(m) = shadow_marker {
             m.finish("shadow atlas", None, 0);
         }
-        if has_shadows {
-            screen_lighting.bind_shadows(&shadow);
-        }
+        let writes = shadow.writes;
         for job in late {
             job.encode(ctx.encoder);
         }
@@ -427,6 +431,7 @@ impl<'a> Passes<'_, 'a> {
         };
         let auxiliary::Lighting {
             lights,
+            mut clusters,
             shadow,
             matrices,
             guides,
@@ -442,6 +447,16 @@ impl<'a> Passes<'_, 'a> {
             shadow,
             storage,
         );
+        let clusters_first = screen_lighting.bind_lighting(
+            has_shadows.then_some((shadow, writes)),
+            &lights,
+            clusters.as_ref().map(|job| job.bytes()),
+            raster_size,
+            (source.node.element_id(), output.sample_count),
+        );
+        if clusters_first && let Some(job) = clusters.take() {
+            job.record(ctx.encoder);
+        }
         if !joint.ao_first {
             if ao.is_some() {
                 crate::feature_profile::record("ambient-occlusion", "late", || {
@@ -452,6 +467,9 @@ impl<'a> Passes<'_, 'a> {
             }
         }
 
+        if let Some(job) = clusters {
+            job.record(ctx.encoder);
+        }
         #[cfg(xrg_live)]
         trace_stages.mark("auxiliary");
 

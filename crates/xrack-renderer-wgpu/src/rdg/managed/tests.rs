@@ -300,7 +300,7 @@ fn rdg_reflected_sampler_mrt_indexed_and_indirect_use_one_graph() -> Result<(), 
     }
     let a = g.read_image("a", destinations[0].plane(0, 0))?;
     let b = g.read_image("b", destinations[1].plane(0, 0))?;
-    let mut exec = r.prepare_graph(&g, None, 0)?;
+    let mut exec = r.prepare_graph(&g, GraphBudget::with_compute(0))?;
     let stats = exec.shader_batches();
     assert_eq!(stats.logical, 4);
     let groups = if crate::RenderOptimizer::configured() == crate::RenderOptimizer::Native {
@@ -408,7 +408,7 @@ fn rdg_structured_kernel_crosses_native_queues() -> Result<(), String> {
     )?;
     g.export(color)?;
     let output = g.read_buffer("read", a, 0..1024)?;
-    let mut graph = r.prepare_graph(&g, None, 1024)?;
+    let mut graph = r.prepare_graph(&g, GraphBudget::with_compute(1024))?;
     let native = graph.independent();
     if native {
         assert_eq!(graph.compute_candidates().collect::<Vec<_>>(), [task]);
@@ -427,6 +427,115 @@ fn rdg_structured_kernel_crosses_native_queues() -> Result<(), String> {
         for (i, item) in data[&output].chunks_exact(16).enumerate() {
             assert_eq!(item, words(&[i as u32, i as u32 + 1, 77, 1]));
         }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn rdg_crossing_consumers_retire_before_later_fork() -> Result<(), String> {
+    let r = renderer()?;
+    let mut g = FrameGraph::default();
+    let kind = Kind::Buffer { bytes: 1024 };
+    let a = g.resource("late consumer", kind, false);
+    let b = g.resource("next output", kind, false);
+    let make = |v| {
+        format!("@group(0) @binding(0) var<storage,read_write> value:array<u32>;
+    @compute @workgroup_size(64) fn main(@builtin(global_invocation_id)id:vec3u){{value[id.x]=id.x+{v}u;}}")
+    };
+    let first = g.storage_kernel("A", &make(1), &[a], [4, 1, 1])?;
+    independent_color(&mut g)?;
+    let gate = g.resource("gate", Kind::Buffer { bytes: 4 }, false);
+    let ready = g.upload_buffer("required upload", gate, 0, words(&[17]))?;
+    g.depends_on(ready, 1)?;
+    let second = g.storage_kernel("B", &make(11), &[b], [4, 1, 1])?;
+    g.depends_on(second, ready)?;
+    independent_color(&mut g)?;
+    let br = g.read_buffer("B first", b, 0..1024)?;
+    let ar = g.read_buffer("A last", a, 0..1024)?;
+    let mut exec = r.prepare_graph(&g, GraphBudget::with_compute(1024))?;
+    if !r.compute.independent() {
+        return Ok(());
+    }
+    assert_eq!(
+        exec.compute_candidates().collect::<Vec<_>>(),
+        [first, second]
+    );
+    assert_eq!(exec.private_bytes(), 1024);
+    assert_eq!(
+        exec.join_points().collect::<Vec<_>>(),
+        [(second, 1), (br, 1)]
+    );
+    for policy in [
+        QueuePolicy::Serial,
+        QueuePolicy::Overlap,
+        QueuePolicy::GraphicsFirst,
+    ] {
+        let (result, proof) = capture(|| exec.submit_managed(policy));
+        result?;
+        let data = exec.take_readback().ok_or("missing results")?.wait()?;
+        if policy != QueuePolicy::Serial {
+            proof.save_test("crossing-consumers")?;
+            assert!(exec.used_independent());
+            assert!(proof.events.iter().any(|e| e["type"] == "queue_plan"
+                && e["boundary_joins"] == 1
+                && e["return_bytes"] == 1024));
+        }
+        assert_eq!(data[&br], words(&(11..267).collect::<Vec<_>>()));
+        assert_eq!(data[&ar], words(&(1..257).collect::<Vec<_>>()));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[test]
+#[ignore = "requires a GPU"]
+fn rdg_record_inside_a_single_fork_keeps_merged_draws_and_waits() -> Result<(), String> {
+    let r = renderer()?;
+    let mut g = FrameGraph::default();
+    let value = g.resource("producer", Kind::Buffer { bytes: 256 }, false);
+    let shader = "@group(0) @binding(0) var<storage,read_write> v:array<u32>; @compute @workgroup_size(64) fn main(@builtin(global_invocation_id)i:vec3u){v[i.x]=i.x+101u;}";
+    g.storage_kernel("generate", shader, &[value], [1; 3])?;
+    let raster = "@vertex fn v(@builtin(vertex_index)i:u32)->@builtin(position)vec4f{
+        return vec4f(array<vec2f,3>(vec2f(-1.,-1.),vec2f(3.,-1.),vec2f(-1.,3.))[i],0.,1.);
+    } @fragment fn f()->@location(0) vec4f{return vec4f(0.);}";
+    for _ in 0..8 {
+        let color = g.resource("work", image(), false);
+        for clear in [Some(wgpu::Color::BLACK), None] {
+            let outputs = [ColorOutput {
+                plane: color.plane(0, 0),
+                clear,
+                blend: None,
+                resolve: None,
+            }];
+            g.raster("material", Raster::fullscreen(raster, "v", "f", &outputs))?;
+        }
+        g.export(color)?;
+    }
+    let read = g.read_buffer("first consumer", value, 0..256)?;
+    let mut exec = r.prepare_graph(&g, GraphBudget::with_compute(256))?;
+    if !exec.independent() || workers::pool().is_none() {
+        return Ok(());
+    }
+    let stats = exec.shader_batches();
+    assert_eq!(stats.raster, 8);
+    for policy in [
+        QueuePolicy::Serial,
+        QueuePolicy::Overlap,
+        QueuePolicy::GraphicsFirst,
+    ] {
+        let (submit, report) = capture(|| exec.submit_parallel(policy, 3));
+        submit?;
+        let data = exec.take_readback().ok_or("no results")?.wait()?;
+        assert_eq!(data[&read], words(&(101..165).collect::<Vec<_>>()));
+        assert!(exec.recording_ranges() > 1);
+        assert!(
+            report
+                .events
+                .iter()
+                .any(|e| e.to_string().contains("graphics inside compute fork"))
+        );
+        assert_eq!(exec.used_independent(), policy != QueuePolicy::Serial);
     }
     Ok(())
 }
@@ -513,9 +622,9 @@ fn rdg_geometry_consumes_private_vertices_indices_and_arguments_from_one_buffer(
     };
     let consumer = g.raster("draw generated mesh", cmd)?;
     let read = g.read_image("geometry result", color.plane(0, 0))?;
-    let mut fast = r.prepare_graph(&g, None, 96)?;
+    let mut fast = r.prepare_graph(&g, GraphBudget::with_compute(96))?;
     g.dedicate(mesh)?;
-    let mut reference = r.prepare_graph(&g, None, 96)?;
+    let mut reference = r.prepare_graph(&g, GraphBudget::with_compute(96))?;
     let available = r.compute.independent();
     if available {
         assert_eq!(fast.compute_candidates().collect::<Vec<_>>(), [producer]);
@@ -651,7 +760,7 @@ fn rdg_shader_consumers_borrow_exact_texture_and_buffer_versions() -> Result<(),
     composite.bindings = &inputs;
     g.raster("compose", composite)?;
     let pixels = g.read_image("frame", output.plane(0, 0))?;
-    let mut native = r.prepare_graph(&g, None, 2080)?;
+    let mut native = r.prepare_graph(&g, GraphBudget::with_compute(2080))?;
     if r.compute.independent() {
         assert!(native.independent());
         assert_eq!(native.compute_candidates().collect::<Vec<_>>(), [id]);
@@ -676,12 +785,12 @@ fn rdg_shader_consumers_borrow_exact_texture_and_buffer_versions() -> Result<(),
     g.copy_image("copy material", plane, copied_image.plane(0, 0))?;
     let suffix = g.read_buffer("copied suffix", copied_params, 8..20)?;
     let clone = g.read_image("copied plane", copied_image.plane(0, 0))?;
-    let mut observed = r.prepare_graph(&g, None, 2080)?;
+    let mut observed = r.prepare_graph(&g, GraphBudget::with_compute(2080))?;
     g.dedicate(payload)?;
-    let mut mixed = r.prepare_graph(&g, None, 2080)?;
+    let mut mixed = r.prepare_graph(&g, GraphBudget::with_compute(2080))?;
     g.dedicate(plane.image)?;
     g.dedicate(seed)?;
-    let mut copied = r.prepare_graph(&g, None, 2080)?;
+    let mut copied = r.prepare_graph(&g, GraphBudget::with_compute(2080))?;
     if r.compute.independent() {
         assert_eq!(observed.transfer_bytes(), (0, 0));
         assert_eq!(mixed.transfer_bytes(), (0, 16));
@@ -794,7 +903,7 @@ fn rdg_indirect_native_grid_is_checked_after_its_gpu_producer() -> Result<(), St
     g.export(color)?;
     let read = g.read_buffer("result", target, 0..256)?;
     let verify = g.read_buffer("arguments", args, 8..28)?;
-    let mut exec = r.prepare_graph(&g, None, 268)?;
+    let mut exec = r.prepare_graph(&g, GraphBudget::with_compute(268))?;
     let native = r.compute.independent();
     if native {
         assert_eq!(
@@ -808,7 +917,7 @@ fn rdg_indirect_native_grid_is_checked_after_its_gpu_producer() -> Result<(), St
         assert_eq!(exec.forks().collect::<Vec<_>>(), [Some(write)]);
         assert_eq!(exec.private_bytes(), 268);
         assert!(
-            !r.prepare_graph(&g, None, 267)?
+            !r.prepare_graph(&g, GraphBudget::with_compute(267))?
                 .compute_candidates()
                 .any(|i| i == job)
         );
@@ -927,7 +1036,7 @@ fn rdg_native_multi_output_dispatch_only_publishes_live_results() -> Result<(), 
     let read = g.read_buffer("first result", a, 0..256)?;
     let map = g.read_image("color result", t.plane(0, 0))?;
     let last = g.read_buffer("last result", c, 0..256)?;
-    let (exec, setup) = capture(|| r.prepare_graph(&g, None, 1024));
+    let (exec, setup) = capture(|| r.prepare_graph(&g, GraphBudget::with_compute(1024)));
     let mut exec = exec?;
     let native = r.compute.independent();
     if native {
@@ -1056,14 +1165,17 @@ fn rdg_native_plane_and_byte_views_preserve_neighbors_and_budget() -> Result<(),
     draw(&mut g)?;
     let check = g.read_image("unaffected plane", other)?;
     let read = g.read_image("result plane", result)?;
-    let mut exec = r.prepare_graph(&g, None, cap)?;
+    let mut exec = r.prepare_graph(&g, GraphBudget::with_compute(cap))?;
     if native {
         assert!(exec.independent());
         assert_eq!(exec.compute_candidates().collect::<Vec<_>>(), [producer]);
         assert_eq!(exec.private_bytes(), cap);
         assert_eq!(exec.join_points().collect::<Vec<_>>(), [(read, 1)]);
         assert_eq!(exec.transfer_bytes(), (0, 0));
-        assert!(!r.prepare_graph(&g, None, cap - 1)?.independent());
+        assert!(
+            !r.prepare_graph(&g, GraphBudget::with_compute(cap - 1))?
+                .independent()
+        );
     }
     for mode in [
         QueuePolicy::Serial,
@@ -1215,7 +1327,8 @@ fn rdg_private_image_split_skips_read_transitions_and_survives_replay() -> Resul
         g.export(target)?;
     }
     let download = g.read_image("check", result.plane(0, 0))?;
-    let (exec, prep) = capture(|| r.prepare_graph(&g, None, 4 * 128 * 128 * 4));
+    let (exec, prep) =
+        capture(|| r.prepare_graph(&g, GraphBudget::with_compute(4 * 128 * 128 * 4)));
     let mut exec = exec?;
     let native = r.compute.independent();
     if native {
@@ -1374,7 +1487,7 @@ fn rdg_sampled_compute_snapshots_follow_the_original_sampler_and_uniforms() -> R
             g.compile_packed(true, None)?.allocated_bytes
         );
     }
-    let (exec, setup) = capture(|| r.prepare_graph(&g, None, cap));
+    let (exec, setup) = capture(|| r.prepare_graph(&g, GraphBudget::with_compute(cap)));
     let mut exec = exec?;
     let native = exec.independent();
     if r.compute.independent() {
@@ -1386,7 +1499,7 @@ fn rdg_sampled_compute_snapshots_follow_the_original_sampler_and_uniforms() -> R
         assert_eq!(exec.private_bytes(), cap);
     }
     if native {
-        let (repeat, report) = capture(|| r.prepare_graph(&g, None, cap));
+        let (repeat, report) = capture(|| r.prepare_graph(&g, GraphBudget::with_compute(cap)));
         assert!(repeat?.independent());
         assert_eq!(
             report
@@ -1450,9 +1563,19 @@ fn rdg_sampled_compute_snapshots_follow_the_original_sampler_and_uniforms() -> R
             trace.save_test("sampled-dispatch")?;
         }
     }
-    assert!(!r.prepare_graph(&g, None, bytes)?.independent());
+    assert!(
+        !r.prepare_graph(&g, GraphBudget::with_compute(bytes))?
+            .independent()
+    );
     let serial_bytes = g.compile_packed(false, None)?.allocated_bytes;
-    let limited = r.prepare_graph(&g, Some(serial_bytes), cap)?;
+    let limited = r.prepare_graph(
+        &g,
+        GraphBudget {
+            transient: Some(serial_bytes),
+            compute: cap,
+            ..Default::default()
+        },
+    )?;
     assert!(limited.arena().plan().allocated_bytes <= serial_bytes);
     println!(
         "sampled queue {:?} independent={native} bytes={cap}",
@@ -1750,6 +1873,314 @@ fn rdg_one_submission_combines_aliases_merged_draws_and_two_forks() -> Result<()
             frame.shader_batches,
             frame.recording_ranges
         );
+    }
+    if optimize
+        && cfg!(target_arch = "x86_64")
+        && matches!(
+            d.adapter_info().backend,
+            wgpu::Backend::Vulkan | wgpu::Backend::Dx12
+        )
+    {
+        // Reuse the compiled bindings without reusing an activated native
+        // wrapper. Several submissions may be outstanding simultaneously.
+        let mut exec = r.prepare_graph(&g, GraphBudget::with_compute(2048))?;
+        assert!(!exec.heap_report().switches.is_empty());
+        let bytes = exec.heap_report().heap_bytes;
+        let mut external = d.create_command_encoder(&Default::default());
+        assert!(
+            exec.arena()
+                .encode(&mut external, |_, _, _| Ok(()))
+                .is_err()
+        );
+        let lane = &r.compute;
+        lane.set_heap_cache_limit(bytes * 4);
+        let before = lane.heap_cache_stats();
+        let mut frames = Vec::new();
+        for policy in [
+            QueuePolicy::Serial,
+            QueuePolicy::Overlap,
+            QueuePolicy::GraphicsFirst,
+        ] {
+            exec.submit_managed(policy)?;
+            frames.push(exec.take_readback().ok_or("missing pending frame")?);
+        }
+        for frame in frames {
+            let b = frame.wait()?;
+            assert!(b[&l].chunks_exact(4).all(|v| v == [255, 0, 0, 255]));
+            assert!(
+                b[&h]
+                    .chunks_exact(8)
+                    .all(|v| v == [0, 60, 0, 0, 0, 0, 0, 60])
+            );
+            for (i, word) in b[&last].chunks_exact(4).enumerate() {
+                assert_eq!(word, ((i as u32 + 13) * 7).to_ne_bytes());
+            }
+        }
+        d.poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| e.to_string())?;
+        let retired = lane.heap_cache_stats();
+        assert_eq!(retired.in_flight, 0);
+        assert!(retired.idle >= bytes);
+        exec.submit_managed(QueuePolicy::Overlap)?;
+        assert_eq!(exec.heap_report().recycled_bytes, bytes);
+        let again = exec
+            .take_readback()
+            .ok_or("missing recycled frame")?
+            .wait()?;
+        assert!(again[&l].chunks_exact(4).all(|v| v == [255, 0, 0, 255]));
+        let after = lane.heap_cache_stats();
+        assert!(after.hits > before.hits);
+        println!("retained heap bytes={bytes} before={before:?} after={after:?}");
+        lane.set_heap_cache_limit(0);
+        assert_eq!(lane.heap_cache_stats().idle, 0);
+        exec.submit_managed(QueuePolicy::Serial)?;
+        assert_eq!(exec.heap_report().recycled_bytes, 0);
+        exec.take_readback()
+            .ok_or("missing uncached frame")?
+            .wait()?;
+        lane.set_heap_cache_limit(before.capacity);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn rdg_native_disjoint_bindings_and_mip_arrays() -> Result<(), String> {
+    let r = renderer()?;
+    let mut g = FrameGraph::default();
+    let b = g.resource("two read ranges", Kind::Buffer { bytes: 512 }, false);
+    let array = Kind::Image {
+        size: [16, 8],
+        mips: 2,
+        layers: 2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+    };
+    let source = g.resource("two planes", array, false);
+    let sampled = g.resource("mips in two layers", array, false);
+    let output = g.resource(
+        "array result",
+        Kind::Image {
+            size: [8, 4],
+            mips: 1,
+            layers: 2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+        },
+        false,
+    );
+    let mut words = vec![0u8; 512];
+    words[..4].copy_from_slice(&11u32.to_ne_bytes());
+    words[256..260].copy_from_slice(&47u32.to_ne_bytes());
+    g.upload_buffer("constants", b, 0, words)?;
+    for layer in 0..2 {
+        for mip in 0..2 {
+            let n = (16 >> mip) * (8 >> mip);
+            let v = 13 + (layer * 23 + mip * 7) as u8;
+            g.upload_image(
+                "array plane",
+                sampled.plane(mip, layer),
+                [v, 0, 0, 255].repeat(n),
+            )?;
+        }
+        g.upload_image(
+            "separate plane",
+            source.plane(1, layer),
+            [20 + layer as u8 * 16, 0, 0, 255].repeat(32),
+        )?;
+    }
+    let kernel = r#"
+        @group(0) @binding(0) var<storage,read> a:array<u32>;
+        @group(0) @binding(1) var<storage,read> b:array<u32>;
+        @group(0) @binding(2) var c:texture_2d<f32>;
+        @group(0) @binding(3) var d:texture_2d<f32>;
+        @group(0) @binding(4) var src:texture_2d_array<f32>;
+        @group(0) @binding(5) var out:texture_storage_2d_array<rgba8unorm,write>;
+        @compute @workgroup_size(8,4)
+        fn run(@builtin(global_invocation_id) id:vec3u) {
+            let p=vec2i(id.xy);
+            let i=i32(id.z);
+            let m=textureLoad(src,p,i,1).r;
+            let n=textureLoad(src,p,i,0).r;
+            let v=vec4f(f32(a[0])/255.,f32(b[0])/255.,textureLoad(c,p,0).r+textureLoad(d,p,0).r,m+n);
+            textureStore(out,p,i,v);
+        }"#;
+    let job = g.dispatch_shader(
+        "array transform",
+        kernel,
+        "run",
+        &[
+            (0, 0, ShaderInput::Range(b, 0..16)),
+            (0, 1, ShaderInput::Range(b, 256..272)),
+            (0, 2, ShaderInput::Plane(source.plane(1, 0))),
+            (0, 3, ShaderInput::Plane(source.plane(1, 1))),
+            (0, 4, ShaderInput::Resource(sampled)),
+            (0, 5, ShaderInput::Resource(output)),
+        ],
+        Grid::Direct([1, 1, 2]),
+    )?;
+    independent_color(&mut g)?;
+    let reads = [
+        g.read_image("layer zero", output.plane(0, 0))?,
+        g.read_image("layer one", output.plane(0, 1))?,
+    ];
+    let bytes = 32 + 2 * 128 + 2 * (128 + 32) * 4 + 2 * 128;
+    assert_eq!(g.kernels().map(|p| p.pass).collect::<Vec<_>>(), [job]);
+    let mut exec = r.prepare_graph(&g, GraphBudget::with_compute(bytes))?;
+    let native = r.compute.independent();
+    if native {
+        assert!(exec.independent());
+        assert_eq!(exec.private_bytes(), bytes);
+        assert!(
+            !r.prepare_graph(&g, GraphBudget::with_compute(bytes - 1))?
+                .independent()
+        );
+    }
+    for policy in [
+        QueuePolicy::Serial,
+        QueuePolicy::Overlap,
+        QueuePolicy::GraphicsFirst,
+    ] {
+        exec.submit_managed(policy)?;
+        let data = exec
+            .take_readback()
+            .ok_or("missing array outputs")?
+            .wait()?;
+        assert_eq!(
+            exec.used_independent(),
+            native && policy != QueuePolicy::Serial
+        );
+        for (i, id) in reads.into_iter().enumerate() {
+            assert_eq!(
+                data[&id],
+                [11, 47, 56, 33 + i as u8 * 46].repeat(32),
+                "{policy:?} layer {i}"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn independent_color(g: &mut FrameGraph) -> Result<(), String> {
+    let target = g.resource("cover", image(), false);
+    let colors = [ColorOutput {
+        plane: target.plane(0, 0),
+        clear: Some(wgpu::Color::BLACK),
+        blend: None,
+        resolve: None,
+    }];
+    let shader = "@vertex fn v(@builtin(vertex_index)i:u32)->@builtin(position)vec4f{
+        return vec4f(array<vec2f,3>(vec2f(-1.,-1.),vec2f(3.,-1.),vec2f(-1.,3.))[i],0.,1.);
+    } @fragment fn f()->@location(0) vec4f{return vec4f(0.);}";
+    g.raster("independent", Raster::fullscreen(shader, "v", "f", &colors))?;
+    g.export(target)
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn rdg_native_depth_array_shadow_compare() -> Result<(), String> {
+    let r = renderer()?;
+    for format in [
+        wgpu::TextureFormat::Depth32Float,
+        wgpu::TextureFormat::Depth16Unorm,
+    ] {
+        let t = r.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("depth history"),
+            size: wgpu::Extent3d {
+                width: 8,
+                height: 8,
+                depth_or_array_layers: 2,
+            },
+            format,
+            dimension: wgpu::TextureDimension::D2,
+            sample_count: 1,
+            mip_level_count: 1,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let mut init = r.device.create_command_encoder(&Default::default());
+        for layer in 0..2 {
+            let view = t.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: layer,
+                array_layer_count: Some(1),
+                ..Default::default()
+            });
+            let _clear = init.begin_render_pass(&wgpu::RenderPassDescriptor {
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.25 + layer as f32 * 0.5),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+        }
+        r.queue.submit([init.finish()]);
+        let mut g = FrameGraph::default();
+        let depth = g.resource(
+            "shadow array",
+            Kind::Image {
+                size: [8, 8],
+                mips: 1,
+                layers: 2,
+                format,
+            },
+            true,
+        );
+        let result = g.resource("visibility", Kind::Buffer { bytes: 8 }, false);
+        let shader = r#"
+        @group(0) @binding(0) var tex:texture_depth_2d_array;
+        @group(0) @binding(1) var pcf:sampler_comparison;
+        @group(0) @binding(2) var<storage,read_write> result:array<u32>;
+        @compute @workgroup_size(2) fn shadow(@builtin(local_invocation_index)id:u32){
+            let f=textureSampleCompareLevel(tex,pcf,vec2f(0.5),i32(id),0.5);
+            result[id]=u32(f);
+        }"#;
+        let id = g.dispatch_shader(
+            "shadow",
+            shader,
+            "shadow",
+            &[
+                (0, 0, ShaderInput::Resource(depth)),
+                (
+                    0,
+                    1,
+                    ShaderInput::Sampler(wgpu::SamplerDescriptor {
+                        compare: Some(wgpu::CompareFunction::Less),
+                        ..Default::default()
+                    }),
+                ),
+                (0, 2, ShaderInput::Resource(result)),
+            ],
+            Grid::Direct([1; 3]),
+        )?;
+        independent_color(&mut g)?;
+        let read = g.read_buffer("visibility", result, 0..8)?;
+        assert_eq!(g.kernels().next().map(|p| p.pass), Some(id));
+        let (exec, report) = capture(|| r.prepare_graph(&g, GraphBudget::default()));
+        let mut exec = exec?;
+        let native = r.compute.independent();
+        assert_eq!(exec.independent(), native, "{format:?} {:?}", report.events);
+        exec.import_texture(depth, &t)?;
+        for policy in [
+            QueuePolicy::Serial,
+            QueuePolicy::Overlap,
+            QueuePolicy::GraphicsFirst,
+        ] {
+            exec.submit_managed(policy)?;
+            let data = exec
+                .take_readback()
+                .ok_or("missing shadow output")?
+                .wait()?;
+            assert_eq!(data[&read], words(&[0, 1]), "{format:?} {policy:?}");
+            assert_eq!(
+                exec.used_independent(),
+                native && policy != QueuePolicy::Serial
+            );
+        }
     }
     Ok(())
 }

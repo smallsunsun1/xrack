@@ -159,6 +159,13 @@ enum Op {
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(super) struct Transfer(Op);
 impl Transfer {
+    pub fn download_size(&self) -> Option<u64> {
+        if let Op::Download(_, rows) = &self.0 {
+            Some(rows.len())
+        } else {
+            None
+        }
+    }
     pub fn direct_upload(&self) -> bool {
         matches!(self.0, Op::Upload(_, _, Payload::Data(_)))
     }
@@ -429,11 +436,11 @@ pub(super) struct Transfers {
     dirty: bool,
 }
 impl Transfers {
-    pub fn new(arena: &Arena) -> Result<Self, String> {
+    pub fn new(device: &wgpu::Device, graph: &FrameGraph, plan: &Plan) -> Result<Self, String> {
         let mut t = Self::default();
-        let limit = arena.device.limits().max_buffer_size;
-        for p in &arena.plan().passes {
-            if let Some(Program::Transfer(Transfer(op))) = &arena.tasks[p.index].program {
+        let limit = device.limits().max_buffer_size;
+        for p in &plan.passes {
+            if let Some(Program::Transfer(Transfer(op))) = &graph.tasks[p.index].program {
                 match op {
                     Op::Upload(_, rows, _) => {
                         t.writes
@@ -455,6 +462,25 @@ impl Transfers {
     }
     pub fn sizes(&self) -> (u64, u64) {
         (self.upload_size, self.download_size)
+    }
+    pub fn capture_uploads(&self, graph: &mut FrameGraph) -> Result<(), String> {
+        for (&id, op) in &self.ops {
+            if let Op::Upload(..) = op {
+                let Some(Program::Transfer(t)) = &mut graph.tasks[id].program else {
+                    return Err("missing managed upload".into());
+                };
+                t.0 = op.clone();
+            }
+        }
+        Ok(())
+    }
+    pub fn copy_uploads(&mut self, prior: &Self) -> Result<(), String> {
+        for (&pass, op) in &prior.ops {
+            if let Op::Upload(_, _, Payload::Data(bytes)) = op {
+                self.update(pass, bytes.clone())?;
+            }
+        }
+        Ok(())
     }
     pub fn update(&mut self, pass: usize, bytes: Arc<[u8]>) -> Result<(), String> {
         let Some(Op::Upload(_, rows, payload)) = self.ops.get_mut(&pass) else {

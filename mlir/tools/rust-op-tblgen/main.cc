@@ -132,6 +132,11 @@ static bool generate(raw_ostream &out, const RecordKeeper &records) {
           params += ", uint32_t " + c;
           call += field;
           forward += c;
+        } else if (type->getName() == "I64Attr") {
+          rust += "u64";
+          params += ", uint64_t " + c;
+          call += field;
+          forward += c;
         } else if (type->getName() == "StrAttr") {
           rust += "&str";
           params += ", const uint8_t *" + c + ", size_t " + c + "Len";

@@ -18,15 +18,23 @@ impl PartialEq for RecordedRegion {
 impl Eq for RecordedRegion {}
 
 impl FrameGraph {
+    pub(crate) fn recorded(&mut self, index: usize) {
+        let t = &mut self.tasks[index];
+        t.recorded = true;
+        t.async_eligible = false;
+        t.keep = true;
+    }
+
     /// Import already encoded work in its fixed order. Fold the tail's
     /// buffer bindings into the actual consumer instead of inventing an
     /// additional render pass for every draw.
     pub(crate) fn resident_inputs(
         &mut self,
         regions: &[RecordedRegion],
-    ) -> Result<(usize, Vec<Use>), String> {
+    ) -> Result<(usize, Vec<usize>, Vec<Use>), String> {
         let mut draw = Vec::new();
-        let mut fence = None;
+        let mut frontier = BTreeSet::new();
+
         for (index, region) in regions.iter().enumerate() {
             let n = index + 1;
             let plan = &region.plan;
@@ -53,6 +61,7 @@ impl FrameGraph {
                     self.resource(format!("world {n}/{}", r.name), r.kind, true),
                 );
             }
+            let mut positions = BTreeMap::new();
             for (i, p) in plan.passes.iter().enumerate() {
                 let bindings = p
                     .uses
@@ -64,10 +73,20 @@ impl FrameGraph {
                     .collect::<Result<Vec<_>, String>>()?;
                 if i < region.prepared {
                     let pass = self.pass(format!("world {n}/{}", p.name), p.pipe, bindings, true);
-                    if let Some(start) = fence {
-                        self.depends_on(pass, start)?;
+                    self.recorded(pass);
+                    // Preserve the compiler's actual data and control graph.
+                    // Command-buffer order lives on the recording, not as
+                    // an extra edge between every pair of adjacent tasks.
+                    for input in &p.dependencies {
+                        let prior = positions
+                            .get(input)
+                            .copied()
+                            .ok_or("unresolved resident dependency")?;
+                        self.depends_on(pass, prior)?;
+                        frontier.remove(&prior);
                     }
-                    fence = Some(pass);
+                    positions.insert(p.index, pass);
+                    frontier.insert(pass);
                 } else {
                     if p.pipe != Pipe::Graphics {
                         return Err("non-raster world consumer".into());
@@ -80,7 +99,7 @@ impl FrameGraph {
                 }
             }
         }
-        Ok((self.tasks.len(), draw))
+        Ok((self.tasks.len(), frontier.into_iter().collect(), draw))
     }
 }
 
@@ -280,6 +299,7 @@ impl FrameGraph {
                 task.keep,
             );
             self.tasks[index].program = task.program.clone();
+            self.tasks[index].recorded = task.recorded;
             self.tasks[index].async_eligible = task.async_eligible;
             self.tasks[index].resolves = task
                 .resolves

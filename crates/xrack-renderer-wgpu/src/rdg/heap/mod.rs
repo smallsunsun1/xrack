@@ -1,4 +1,4 @@
-//! One-shot native image placement for sequential graph executions.
+//! Queue-retired transient heaps for managed and single-use image graphs.
 //! A fresh wrapper starts with undefined contents. Private placed handles
 //! never escape a submission. Retained, imported and dedicated images keep
 //! their ordinary ownership and cannot share a heap here.
@@ -13,6 +13,9 @@ pub(super) use buffers::allocate as allocate_buffers;
 mod stream;
 pub(super) use stream::{Commands, Encoder, Ownership};
 mod layout;
+mod pool;
+pub(super) use pool::Pool;
+pub use pool::Stats as HeapCacheStats;
 mod offsets;
 pub use images::ImageCommand;
 #[cfg(all(test, not(target_family = "wasm")))]
@@ -29,7 +32,7 @@ use layout::{Image, Placement, Requirement};
 ))]
 pub(super) use vulkan::shared_texture;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlacedSlot {
     pub slot: usize,
     pub heap: usize,
@@ -43,7 +46,7 @@ pub struct PlacedSlot {
     pub layers: u32,
     pub bytes: u64,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeapSwitch {
     pub previous: usize,
     pub next: usize,
@@ -66,6 +69,8 @@ pub struct HeapReport {
     /// restricted to the slots that actually participate in aliasing.
     pub unaliased_bytes: u64,
     pub heap_bytes: u64,
+    /// Bytes taken from fully retired native blocks for this recording.
+    pub recycled_bytes: u64,
     /// Heap sizes plus payload bytes for ordinary wgpu slots.
     pub total_bytes: u64,
     pub slots: Vec<PlacedSlot>,
@@ -133,7 +138,8 @@ impl crate::Renderer {
             return Err("incomplete image command packet".into());
         }
         let optimize = crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native;
-        let mut heap = HeapArena::allocate(&self.device, graph, budget, optimize)?;
+        let mut heap =
+            HeapArena::allocate(&self.device, graph, budget, optimize, &self.compute.heaps)?;
         let mut bound = BTreeSet::new();
         let mut leases = Vec::new();
         for &input in inputs {
@@ -185,20 +191,21 @@ impl HeapArena {
         graph: &FrameGraph,
         budget: Option<u64>,
     ) -> Result<Self, String> {
-        Self::allocate(device, graph, budget, true)
+        Self::allocate(device, graph, budget, true, &Pool::new(device))
     }
     fn allocate(
         device: &wgpu::Device,
         graph: &FrameGraph,
         budget: Option<u64>,
         optimize: bool,
+        pool: &Pool,
     ) -> Result<Self, String> {
         let plan = if optimize {
             graph.compile_packed(false, None)?
         } else {
             graph.compile(false)?
         };
-        let result = place(device, graph, &plan, budget, optimize)?;
+        let result = place(device, graph, &plan, budget, optimize, pool)?;
         let arena = Arena::allocate_images(device, graph, plan, &[], result.textures, &[])?;
         Ok(Self {
             arena,
@@ -287,7 +294,7 @@ impl HeapReport {
         event(|| {
             serde_json::json!({
                 "type":"heap","backend":format!("{:?}",device.adapter_info().backend),
-                "before":self.unaliased_bytes,"after":self.heap_bytes,"total":self.total_bytes,
+                "before":self.unaliased_bytes,"after":self.heap_bytes,"total":self.total_bytes,"recycled_bytes":self.recycled_bytes,
                 "buffer_before":self.buffer_payload_bytes,"buffer_after":self.buffer_heap_bytes,
                 "buffers":self.buffers.iter().map(|b|serde_json::json!({"slot":b.slot,"backing":b.backing,"offset":b.offset,"bytes":b.bytes,"alignment":b.alignment,"first":b.first,"last":b.last})).collect::<Vec<_>>(),
                 "slots":self.slots.iter().map(|s|serde_json::json!({
@@ -305,12 +312,23 @@ fn place(
     plan: &Plan,
     budget: Option<u64>,
     optimize: bool,
+    _pool: &Pool,
 ) -> Result<PlacementResult, String> {
     let candidates = if optimize {
         Image::gather(graph, plan, device)
     } else {
         Vec::new()
     };
+    activate(device, plan, &candidates, budget, _pool)
+}
+
+fn activate(
+    device: &wgpu::Device,
+    plan: &Plan,
+    candidates: &[Image],
+    budget: Option<u64>,
+    _pool: &Pool,
+) -> Result<PlacementResult, String> {
     let result = if candidates.len() < 2 {
         PlacementResult::ordinary(plan, budget)?
     } else {
@@ -319,9 +337,9 @@ fn place(
                 target_arch = "x86_64",
                 any(target_os = "windows", target_os = "linux")
             ))]
-            wgpu::Backend::Vulkan => vulkan::allocate(device, plan, &candidates, budget)?,
+            wgpu::Backend::Vulkan => vulkan::allocate(device, plan, candidates, budget, _pool)?,
             #[cfg(all(target_arch = "x86_64", target_os = "windows"))]
-            wgpu::Backend::Dx12 => dx12::allocate(device, plan, &candidates, budget)?,
+            wgpu::Backend::Dx12 => dx12::allocate(device, plan, candidates, budget, _pool)?,
             _ => PlacementResult::ordinary(plan, budget)?,
         }
     };
@@ -329,7 +347,7 @@ fn place(
 }
 
 pub(super) fn managed(
-    device: &wgpu::Device,
+    lane: &ComputeLane,
     graph: &FrameGraph,
     plan: Plan,
     copies: &[Resource],
@@ -342,6 +360,7 @@ pub(super) fn managed(
     {
         return Err("unregistered pass in a sealed graph".into());
     }
+    let device = &lane.device;
     let optimize = crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native;
     let buffers = if optimize {
         buffers::Buffers::solve(graph, &plan, &device.limits())?
@@ -358,6 +377,7 @@ pub(super) fn managed(
         &plan,
         budget.map(|n| n.saturating_add(saved)),
         optimize,
+        &lane.heaps,
     )?;
     let report = &mut result.report;
     report.total_bytes = report
@@ -380,4 +400,31 @@ pub(super) fn managed(
         &result.report.buffers,
     )?;
     Ok((arena, timeline, result.report))
+}
+/// Recreate only the placed image wrappers. All other allocations, outputs,
+/// imported handles and shader pipelines stay bound across submissions.
+pub(super) struct Replay(Vec<Image>);
+impl Replay {
+    pub fn new(graph: &FrameGraph, arena: &Arena) -> Self {
+        Self(Image::gather(graph, arena.plan(), &arena.device))
+    }
+    pub fn activate(
+        &self,
+        lane: &ComputeLane,
+        arena: &mut Arena,
+        prior: &mut HeapReport,
+    ) -> Result<(std::sync::Arc<Ownership>, Vec<Resource>), String> {
+        let result = activate(&lane.device, arena.plan(), &self.0, None, &lane.heaps)?;
+        if result.report.slots != prior.slots
+            || result.report.switches != prior.switches
+            || result.report.heap_bytes != prior.heap_bytes
+        {
+            return Err("native heap layout changed during replay".into());
+        }
+        let ownership = Ownership::new(&lane.device, arena.plan(), prior, result.markers)?
+            .ok_or("missing native heap ownership")?;
+        let changed = arena.bind_placed(&result.textures)?;
+        prior.recycled_bytes = result.report.recycled_bytes;
+        Ok((ownership, changed))
+    }
 }

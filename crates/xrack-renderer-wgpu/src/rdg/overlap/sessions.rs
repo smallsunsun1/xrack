@@ -81,7 +81,15 @@ impl OverlapArena {
         let mut lease = self.serial_lease.take().map(|v| *v);
         let replay = lease.is_some();
         let mut selected = policy;
-        if !replay && self.ephemeral && policy == QueuePolicy::Auto && self.can_compare() {
+        if !replay
+            && self.ephemeral
+            && policy == QueuePolicy::Auto
+            && self.can_compare()
+            && !self
+                .tuning
+                .as_ref()
+                .is_some_and(tuning::Participant::probing)
+        {
             let key = self.signature;
             let pool = self.lane.sessions.clone();
             {
@@ -115,7 +123,7 @@ impl OverlapArena {
             self.details = saved.details;
         }
         if lease.is_some() && self.trial.key().is_none() {
-            self.set_workload(());
+            self.select_workload((), false);
         }
         let result = self.submit_managed(selected);
         if result.is_ok() && replay {

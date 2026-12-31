@@ -87,7 +87,7 @@ impl FrameHistory {
             obj["screen_pso"]=json!({"draws":p.draws,"cached":p.cached,"requested":p.requested,"prewarmed":p.prewarmed,"cold":p.cold,"late":p.late});
             obj
         }).collect();
-        json!({"format":"xrack.history.v3","frames":frames})
+        json!({"format":"xrack.history.v4","frames":frames})
     }
     /// Standalone interactive viewer. All captured strings are text, never markup.
     pub fn html(&self) -> String {

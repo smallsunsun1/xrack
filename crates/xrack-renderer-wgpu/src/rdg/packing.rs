@@ -93,18 +93,25 @@ impl FrameGraph {
     // allocation. All exported resources are also live together at exit.
     // These are order-independent lower bounds per descriptor class. Classes
     // cannot alias, so the sum of their separate maxima is also a bound.
-    pub(super) fn storage_floor(&self, plan: &Plan) -> u64 {
+    pub(super) fn storage_floor(&self, plan: &Plan, async_compute: bool) -> u64 {
         let mut maximum = std::collections::HashMap::<Kind, u64>::new();
         let mut simultaneous = std::collections::HashMap::<Kind, u64>::new();
         let mut seen = vec![false; self.resources.len()];
+        let mut lanes = async_compute.then(|| vec![0u8; self.resources.len()]);
+        let mut waits = [false; 2];
         let mut binding_floor = 0u64;
         for p in &plan.passes {
+            let lane = usize::from(p.on_compute);
+            waits[lane] |= !p.waits.is_empty();
             simultaneous.clear();
             let mut bound = 0u64;
             for u in &self.tasks[p.index].uses {
                 let id = u.resource.0;
                 let r = &self.resources[id];
                 if !r.imported && r.kind != Kind::Token && !std::mem::replace(&mut seen[id], true) {
+                    if let Some(lanes) = &mut lanes {
+                        lanes[id] |= 1 << lane;
+                    }
                     if r.sized_binding {
                         bound = bound.saturating_add(r.kind.bytes());
                         continue;
@@ -119,6 +126,30 @@ impl FrameGraph {
             for u in &self.tasks[p.index].uses {
                 seen[u.resource.0] = false;
             }
+        }
+        // Without a return edge, one lane never observes the other's
+        // completion. No two resources used by both lanes can then share a
+        // slot, even in a different topological order. This bound applies
+        // only to the current assignment. Placement never invents a wait.
+        if let Some(lanes) = lanes
+            && waits != [true, true]
+        {
+            simultaneous.clear();
+            let mut bound = 0u64;
+            for (r, mask) in self.resources.iter().zip(lanes) {
+                if mask != 3 {
+                    continue;
+                }
+                if r.sized_binding {
+                    bound = bound.saturating_add(r.kind.bytes());
+                    continue;
+                }
+                let n = simultaneous.entry(r.kind).or_default();
+                *n += 1;
+                let m = maximum.entry(r.kind).or_default();
+                *m = (*m).max(*n);
+            }
+            binding_floor = binding_floor.max(bound);
         }
         simultaneous.clear();
         for r in &self.resources {
@@ -168,9 +199,10 @@ impl FrameGraph {
         spans
     }
 
-    fn observable(&self, i: usize) -> bool {
+    pub(super) fn observable(&self, i: usize) -> bool {
         let task = &self.tasks[i];
-        task.keep
+        task.recorded
+            || task.keep
             || task
                 .uses
                 .iter()
@@ -222,7 +254,11 @@ impl FrameGraph {
     /// Rank wide graphs by how much private storage a pass could retire.
     /// These first and last uses are estimates in the original order. The
     /// candidate goes back through place() for the actual lifetime proof.
-    fn pressure_order(&self, live: &[usize], edges: &[BTreeSet<usize>]) -> Option<Vec<usize>> {
+    pub(super) fn pressure_order(
+        &self,
+        live: &[usize],
+        edges: &[BTreeSet<usize>],
+    ) -> Option<Vec<usize>> {
         let mut lifetimes = vec![None; self.resources.len()];
         for &i in live {
             for u in &self.tasks[i].uses {
@@ -253,20 +289,24 @@ impl FrameGraph {
         edges: &[BTreeSet<usize>],
         times: Option<&[u64]>,
     ) -> Vec<Vec<usize>> {
-        let (width, pressure, critical) = policy::order_search(
+        let (width, _pressure, _critical) = policy::order_search(
             live.len() as u64,
             self.resources.len() as u64,
             times.is_some(),
         );
-        let mut orders = if width != 0 && live.len() <= u64::BITS as usize {
+        let orders = if width != 0 && live.len() <= u64::BITS as usize {
             self.expand(live, edges, width as usize)
         } else {
             Vec::new()
         };
-        if pressure && let Some(order) = self.pressure_order(live, edges) {
+        #[cfg(not(xrg_live))]
+        let mut orders = orders;
+        #[cfg(not(xrg_live))]
+        if _pressure && let Some(order) = self.pressure_order(live, edges) {
             orders.push(order);
         }
-        if critical
+        #[cfg(not(xrg_live))]
+        if _critical
             && let Some(times) = times
             && let Some(order) = self.critical_order(live, edges, times)
             && order != live

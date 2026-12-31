@@ -34,7 +34,7 @@ impl Default for States {
 }
 #[derive(Default)]
 pub(super) struct Images {
-    pub jobs: Vec<BTreeMap<Resource, States>>,
+    pub jobs: Vec<BTreeMap<schedule::ViewKey, States>>,
     // (resource, producer, consumer, layout transition needed, split)
     pub edges: Vec<(usize, usize, usize, bool, bool)>,
 }
@@ -55,10 +55,10 @@ impl Images {
         for (_, group) in &region.joins {
             // The queue can reorder disconnected components. Never rely on
             // the order between command lists in distinct component groups.
-            let mut prev = BTreeMap::<Resource, (usize, usize, Access)>::new();
+            let mut prev = BTreeMap::<schedule::ViewKey, (usize, usize, Access)>::new();
             for (position, &i) in group.iter().enumerate() {
                 for u in &stages[i].uses {
-                    let id = u.resource;
+                    let id = schedule::ViewKey::of(u);
                     if matches!(region.kinds[region.slots[&id]], Kind::Buffer { .. }) {
                         continue;
                     }
@@ -88,7 +88,7 @@ impl Images {
                                 signal,
                             });
                             result.edges.push((
-                                id.0,
+                                id.resource.0,
                                 stages[j].index,
                                 stages[i].index,
                                 hazard,

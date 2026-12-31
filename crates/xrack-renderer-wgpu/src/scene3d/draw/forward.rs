@@ -271,6 +271,7 @@ impl Passes<'_, '_> {
                 indirect: color_plan.as_ref().is_some_and(|p| p.indirect.is_some()),
                 lightmapped: lightmaps.is_some(),
             },
+            input.screen_lighting,
         );
 
         // Reuse the current depth prepass and the world's multisample-aware

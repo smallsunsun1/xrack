@@ -7,6 +7,8 @@ use {crate::Shape, std::time::Instant};
 
 pub mod bloom;
 pub mod cost;
+#[cfg(xrg_live)]
+pub mod frame;
 pub mod images;
 #[cfg(xrg_live)]
 mod material;
@@ -59,6 +61,21 @@ struct Node {
     role: view::Role,
 }
 
+// The Windows rustdoc launcher drops the .lib extension from native MLIR
+// link inputs. graph_example_test runs the same source via the Rust linker.
+/// Dependencies use typed task IDs on both live and precompiled targets.
+/// Only live targets can compile a newly authored graph at runtime.
+///
+#[cfg_attr(all(xrg_live, target_os = "windows"), doc = "```no_run")]
+#[cfg_attr(not(all(xrg_live, target_os = "windows")), doc = "```")]
+#[doc = include_str!("depth_example.rs")]
+/// # fn main() -> Result<(), String> { depth_reduction() }
+/// ```
+///
+/// ```compile_fail,E0308
+/// use xrg_plans::graph::RenderGraph;
+/// let _ = RenderGraph::default().output(0usize);
+/// ```
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct RenderGraph {
     nodes: Vec<Node>,

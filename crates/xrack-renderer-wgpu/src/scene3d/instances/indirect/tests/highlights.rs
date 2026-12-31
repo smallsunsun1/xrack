@@ -897,8 +897,32 @@ fn check_linked_views(pair: bool, plain: bool, hdr: bool) -> Result<()> {
         assert!(!names.iter().any(|v| v.contains("trace_shared")));
     } else {
         let display = index("display transform")?;
+        let first_filter = index("view/Bloom extract")?;
+        let last_filter = graph.passes[..display]
+            .iter()
+            .rfind(|p| p.name == "view/Bloom expand")
+            .ok_or("missing final glow producer")?;
+        assert!(
+            graph.passes[display]
+                .dependencies
+                .contains(&last_filter.index)
+        );
+        assert!(graph.passes[index("view/composite")?].recorded);
+        assert!(first_filter < display);
+        assert!(
+            graph.passes[first_filter..display]
+                .iter()
+                .all(|p| p.name.starts_with("view/Bloom ") && p.recorded != crate::rdg::adaptive())
+        );
         if pair {
             let earlier = index("view 1/recorded display")?;
+            let earlier_filter = index("view 1/Bloom extract")?;
+            assert!(earlier_filter < earlier);
+            assert!(
+                graph.passes[earlier_filter..=earlier]
+                    .iter()
+                    .all(|p| p.recorded)
+            );
             assert!(index("view 1/Forward")? < earlier && earlier < index("view/Forward")?);
             assert!(graph.passes[earlier].dependencies.iter().any(|&dep| {
                 graph

@@ -344,7 +344,7 @@ fn rdg_capture_includes_submission_and_actual_images() -> Result<(), Box<dyn std
         "{frame:?}"
     );
     assert!(!report.timings.samples.is_empty());
-    assert_eq!(report.json()["format"], "xrack.rdg.v3");
+    assert_eq!(report.json()["format"], "xrack.rdg.v4");
     assert!(report.issues.is_empty(), "{:?}", report.issues);
     assert!(report.html().contains("recorded effect images"));
     report.save_test("insights")?;
@@ -635,6 +635,43 @@ fn rdg_packed_gpu_branches_match_reference() -> Result<(), Box<dyn std::error::E
 }
 
 #[test]
+fn rdg_one_way_queue_bound_releases_after_a_return_edge() -> Result<(), String> {
+    for (producer, reader) in [
+        (Pipe::Compute, Pipe::Graphics),
+        (Pipe::Graphics, Pipe::Compute),
+    ] {
+        let mut g = FrameGraph::default();
+        let kind = Kind::Buffer { bytes: 256 };
+        let [a, b] = ["first", "second"].map(|name| g.resource(name, kind, false));
+        g.pass(
+            "first write",
+            producer,
+            [a.all(Access::StorageWrite)],
+            false,
+        );
+        let first = g.pass("first read", reader, [a.all(Access::StorageRead)], true);
+        let next = g.pass(
+            "second write",
+            producer,
+            [b.all(Access::StorageWrite)],
+            false,
+        );
+        g.pass("second read", reader, [b.all(Access::StorageRead)], true);
+        let independent = g.compile_packed(true, None)?;
+        assert_eq!(independent.lower_bound_bytes, Some(512));
+        assert_eq!(independent.slots.len(), 2);
+        assert_eq!(independent.schedules_tested, 1);
+        assert_eq!(g.compile_packed(false, None)?.allocated_bytes, 256);
+        g.depends_on(next, first)?;
+        let joined = g.compile_packed(true, Some(256))?;
+        assert_eq!(joined.lower_bound_bytes, Some(256));
+        assert_eq!(joined.slots.len(), 1);
+        assert_eq!(joined.passes[2].waits, [first]);
+    }
+    Ok(())
+}
+
+#[test]
 fn rdg_storage_floor_is_a_bound_not_a_guessed_optimum() -> Result<(), String> {
     use Access::*;
     let kind = Kind::Buffer { bytes: 64 };
@@ -655,6 +692,10 @@ fn rdg_storage_floor_is_a_bound_not_a_guessed_optimum() -> Result<(), String> {
     assert_eq!(plan.lower_bound_bytes, Some(128));
     assert_eq!(plan.allocated_bytes, 192);
     assert!(!plan.minimum_storage_proven());
+    let separate = graph.compile_packed(true, None)?;
+    assert_eq!(separate.lower_bound_bytes, Some(192));
+    assert!(separate.minimum_storage_proven());
+    assert_eq!(separate.schedules_tested, 1);
     assert!(
         graph
             .compile_packed(false, Some(128))

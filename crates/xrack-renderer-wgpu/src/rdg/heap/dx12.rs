@@ -48,6 +48,7 @@ pub(super) fn allocate(
     plan: &Plan,
     images: &[Image],
     budget: Option<u64>,
+    pool: &Pool,
 ) -> Result<PlacementResult, String> {
     // SAFETY: the borrowed device stays private to this allocator. Cloning
     // the COM interfaces releases the HAL guard before further wgpu calls.
@@ -72,7 +73,7 @@ pub(super) fn allocate(
             mask: 1,
         });
     }
-    let placement = Placement::schedule(requirements, plan, budget)?;
+    let mut placement = Placement::schedule(requirements, plan, budget)?;
     if placement.blocks.is_empty() {
         return PlacementResult::ordinary(plan, budget);
     }
@@ -80,6 +81,7 @@ pub(super) fn allocate(
     let mut textures = BTreeMap::new();
     let mut initial = Vec::new();
     let mut depths = BTreeSet::new();
+    let mut leases = Vec::new();
     for block in placement.blocks {
         let desc = D3D12_HEAP_DESC {
             SizeInBytes: block.bytes,
@@ -96,12 +98,24 @@ pub(super) fn allocate(
             },
             Flags: D3D12_HEAP_FLAG_ALLOW_ONLY_RT_DS_TEXTURES,
         };
-        let mut heap: Option<ID3D12Heap> = None;
-        // SAFETY: the heap is sized from the device's allocation info. The
-        // allocator checked alignment and ensures overlapping byte ranges
-        // are never in use by two owners at the same time.
-        unsafe { d.CreateHeap(&desc, &mut heap) }.map_err(error)?;
-        let heap = heap.ok_or("missing DX12 heap")?;
+        let key = pool::Key {
+            bytes: block.bytes,
+            class: desc.Alignment,
+        };
+        let (value, lease, hit) = pool.acquire(key, || {
+            let mut heap: Option<ID3D12Heap> = None;
+            // SAFETY: every cached heap has the same RT/DS restriction and
+            // device. Activate new resources with the initial alias barriers.
+            unsafe { d.CreateHeap(&desc, &mut heap) }.map_err(error)?;
+            Ok(pool::Block::Dx12(heap.ok_or("missing DX12 heap")?))
+        })?;
+        let pool::Block::Dx12(heap) = value else {
+            return Err("incorrect DX12 heap backend".into());
+        };
+        if hit {
+            placement.report.recycled_bytes += block.bytes;
+        }
+        leases.push(lease);
         for r in block.images {
             let image = r.image;
             if image.format.is_depth_stencil_format() {
@@ -225,6 +239,7 @@ pub(super) fn allocate(
             lists,
             _resources: resources,
             _allocator: allocator,
+            _leases: leases,
         }),
     })
 }
@@ -286,6 +301,7 @@ pub(super) struct Markers {
     lists: BTreeMap<usize, ID3D12CommandList>,
     _resources: BTreeMap<usize, ID3D12Resource>,
     _allocator: ID3D12CommandAllocator,
+    _leases: Vec<pool::Lease>,
 }
 impl Markers {
     pub fn submit(

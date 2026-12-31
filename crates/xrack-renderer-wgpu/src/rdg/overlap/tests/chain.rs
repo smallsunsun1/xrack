@@ -138,10 +138,16 @@ fn rdg_linked_kernels_share_inputs_and_publish_only_final_versions() -> Result<(
     );
     assert_eq!(all.plan.culled, [(dead, "gather/unused".into())]);
     let fork = schedule::Fork::inspect(&g, &all.plan, &all.async_kernels)?;
-    assert_eq!(fork.snapshots, BTreeSet::from([src]));
-    assert_eq!(fork.publish, BTreeMap::from([(2, vec![result])]));
+    assert_eq!(
+        fork.snapshots,
+        BTreeSet::from([schedule::ViewKey::base(src)])
+    );
+    assert_eq!(
+        fork.publish,
+        BTreeMap::from([(2, vec![schedule::ViewKey::base(result)])])
+    );
     assert_eq!(fork.internal_reads, 2);
-    assert!(!fork.snapshots.contains(&scratch));
+    assert!(!fork.snapshots.contains(&schedule::ViewKey::base(scratch)));
     assert_eq!(fork.bytes, 3 * SIZE);
     assert_eq!(fork.upload_bytes, SIZE);
     assert_eq!(fork.return_bytes, SIZE);

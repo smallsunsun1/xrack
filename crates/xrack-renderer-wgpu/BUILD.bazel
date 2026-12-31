@@ -193,6 +193,22 @@ rust_library(
 )
 
 
+rust_binary(
+    name = "rdg_plan_cases",
+    testonly = True,
+    srcs = ["rdg_plan_cases.rs"],
+    edition = "2024",
+    rustc_flags = _APPLICATION_FLAGS,
+    tags = ["manual"],
+    visibility = ["//tools:__pkg__"],
+    deps = [
+        ":xrack_renderer_wgpu",
+        "@crates//:clap",
+        "@crates//:serde_json",
+        "@crates//:wgpu",
+    ],
+)
+
 rust_test(
     name = "texture_budget_test",
     crate = ":xrack_renderer_wgpu",
@@ -247,8 +263,9 @@ rust_test(
     ],
 )
 
-# Keep device readbacks out of the default CPU suite while running the
-# ignored feature fixtures on the GPU compiler job. Never select benchmarks.
+# Keep device readbacks out of the default CPU suite. These feature and
+# graph fixtures also run on single-queue Vulkan and precompiled builds.
+# The hardware races and timing benchmarks have separate manual runs.
 rust_test(
     name = "render_feature_test",
     args = [
@@ -259,6 +276,15 @@ rust_test(
         "feature_plan",
         "independently_due_views",
         "frame_budget_never",
+        "rdg::compiler::",
+        "rdg_queue_trials_reuse_versions",
+        "rdg_joint_policy_restores_original_serial_order",
+        "rdg_total_budget_checks_padding",
+        "rdg_background_setup",
+        "rdg_interleaved_filter_fusion",
+        "rdg_unorm_decoder",
+        "rdg_replay_keeps_captured_uploads",
+        "rdg_capture_counts_distinct_bytes",
     ],
     compile_data = ["//examples/puzzle3d:blur_shader_for_xrs_test"],
     crate = ":xrack_renderer_wgpu",

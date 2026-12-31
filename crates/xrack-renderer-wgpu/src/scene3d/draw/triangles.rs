@@ -22,6 +22,7 @@ impl TrianglePass<'_> {
         stats: &mut SceneDrawStats,
         draws: Option<&MeshColorDraws<'_>>,
         depth: Option<&world::ViewDepth>,
+        lighting: &mut ScreenLighting,
     ) -> Option<render_world::triangles::Draws> {
         if !self.eligible {
             return None;
@@ -37,6 +38,7 @@ impl TrianglePass<'_> {
             (self.path, self.calibration.as_deref_mut(), self.light_class),
             depth,
             stats,
+            lighting,
         );
         if let Some(m) = marker {
             m.finish(
@@ -126,6 +128,7 @@ impl TrianglePass<'_> {
         plan: render_world::Plan,
         extensions: bool,
         draws: Option<&MeshColorDraws<'_>>,
+        lighting: &mut ScreenLighting,
     ) -> Option<render_world::triangles::Draws> {
         if !plan.geometry_first || self.scene_depth || extensions {
             return None;
@@ -137,6 +140,7 @@ impl TrianglePass<'_> {
             gpu.stats,
             draws.filter(|b| b.set.lightmap_parameters.is_none()),
             None,
+            lighting,
         )
     }
 
@@ -147,6 +151,7 @@ impl TrianglePass<'_> {
         early: Option<render_world::triangles::Draws>,
         draws: Option<&MeshColorDraws<'_>>,
         inputs: DepthInputs<'_>,
+        lighting: &mut ScreenLighting,
     ) -> render_world::triangles::Draws {
         let ordinary_depth =
             // A supplied receiver already owns the visibility intervals for
@@ -173,6 +178,7 @@ impl TrianglePass<'_> {
                     gpu.stats,
                     draws.filter(|_| !inputs.lightmapped),
                     inputs.receiver.or(ordinary_depth.as_ref()),
+                    lighting,
                 )
             })
             .unwrap_or_default()

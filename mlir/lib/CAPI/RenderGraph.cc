@@ -125,6 +125,79 @@ extern "C" XrgResult xrackXrgCompile(void *pipeline, const void *module,
   return result;
 }
 
+extern "C" XrgResult xrackXrgFrame(const void *module, XrgFrame *out,
+                                   int dump) {
+  XrgResult result{};
+  auto fail = [&](const char *s) {
+    result.error = s;
+    return result;
+  };
+  if (!module || !out || !out->issues || !out->predecessor ||
+      out->tasks > INT32_MAX || out->resources > INT32_MAX)
+    return fail("invalid XRG frame buffers");
+  auto start = Clock::now();
+  auto graph = unwrap(MlirModule{module});
+  size_t tasks = 0, resources = 0;
+  for (auto &op : *graph.getBody()) {
+    tasks += isa<TaskOp>(op);
+    resources += isa<ResourceOp>(op);
+  }
+  if (failed(verify(graph)) || tasks != out->tasks ||
+      resources != out->resources)
+    return fail("invalid XRG frame SSA");
+  result.verify_ns = elapsed(start);
+  static thread_local std::string trace;
+  trace.clear();
+  llvm::raw_string_ostream log(trace);
+  if (dump)
+    log << "// Declared frame\n" << graph << "\n";
+  start = Clock::now();
+  PassManager manager(graph.getContext());
+  buildFramePipeline(manager);
+  if (failed(manager.run(graph)))
+    return fail("XRG frame planning failed");
+  result.optimize_ns = elapsed(start);
+  if (dump)
+    log << "// Scheduled frame\n" << graph << "\n";
+  start = Clock::now();
+  auto variant = dyn_cast<VariantOp>(graph.getBody()->back());
+  if (!variant)
+    return fail("missing XRG variant");
+  out->span = variant.getSpan();
+  out->allocated = variant.getAllocated();
+  out->reads = variant.getReads();
+  out->writes = variant.getWrites();
+  out->waits = variant.getWaits();
+  out->measured = variant.getMeasured();
+  for (auto q : graph.getOps<QueueOp>()) {
+    auto task = q.getTask().getDefiningOp<TaskOp>();
+    if (!task || task.getId() >= out->tasks || result.tasks >= out->tasks)
+      return fail("invalid XRG queue instruction");
+    auto previous = q->getAttrOfType<IntegerAttr>("xrg.inline_producer");
+    if (previous &&
+        (previous.getInt() < 0 || uint64_t(previous.getInt()) >= task.getId()))
+      return fail("invalid XRG fusion predecessor");
+    out->issues[result.tasks++] = {task.getId(), q.getLane(),
+                                   previous ? uint32_t(previous.getInt())
+                                            : UINT32_MAX,
+                                   q.getReady(), q.getCritical()};
+  }
+  std::fill_n(out->predecessor, out->resources, UINT32_MAX);
+  for (auto alias : graph.getOps<AliasOp>()) {
+    auto previous = alias.getPrevious().getDefiningOp<ResourceOp>();
+    auto next = alias.getNext().getDefiningOp<ResourceOp>();
+    if (!previous || !next || previous.getId() >= out->resources ||
+        next.getId() >= out->resources ||
+        out->predecessor[next.getId()] != UINT32_MAX)
+      return fail("invalid XRG allocation reuse");
+    out->predecessor[next.getId()] = previous.getId();
+  }
+  result.export_ns = elapsed(start);
+  if (dump)
+    result.dump = trace.c_str();
+  return result;
+}
+
 extern "C" XrgResult xrackXrgImages(const void *module, XrgImage *images,
                                     size_t count, int dump) {
   XrgResult result{};

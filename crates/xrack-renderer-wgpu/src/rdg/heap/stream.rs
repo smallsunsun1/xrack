@@ -146,6 +146,21 @@ impl<'a> Encoder<'a> {
         self.commands.parts.push((self.start, old.finish()));
         self.start = pos;
     }
+    /// Insert independently recorded ranges between the surrounding
+    /// timestamp markers. Each range retains its own native alias cuts.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn append(&mut self, chunks: Vec<Commands>) -> Result<(), String> {
+        self.cut(0);
+        for mut chunk in chunks {
+            match (&self.commands.timeline, &chunk.timeline) {
+                (Some(a), Some(b)) if Arc::ptr_eq(a, b) => {}
+                (None, None) => {}
+                _ => return Err("incompatible command range owner".into()),
+            }
+            self.commands.parts.append(&mut chunk.parts);
+        }
+        Ok(())
+    }
     pub fn before(&mut self, pos: usize) {
         if self
             .commands

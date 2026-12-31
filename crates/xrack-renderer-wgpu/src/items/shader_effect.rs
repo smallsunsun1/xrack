@@ -272,7 +272,21 @@ impl ShaderDraw {
             self.inputs.iter().flatten().map(|view| view.texture()),
         )
     }
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn table_size(&self) -> Option<[u32; 2]> {
+        self.lights.as_ref().map(table::Table::extent)
+    }
+
     pub(crate) fn encode(self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) {
+        self.encode_with_table(device, encoder, None)
+    }
+
+    pub(crate) fn encode_with_table(
+        self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        table_slot: Option<&std::sync::OnceLock<wgpu::TextureView>>,
+    ) {
         let program = &self.program;
         let params = self.params.map(f32::to_ne_bytes);
         let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -324,7 +338,9 @@ impl ShaderDraw {
                 resource: uniform_buffer.as_entire_binding(),
             });
         }
-        let lights = self.lights.map(|table| table.upload(device, encoder));
+        let lights = self
+            .lights
+            .map(|table| table.upload(device, encoder, table_slot));
         if let Some(view) = &lights {
             entries.push(wgpu::BindGroupEntry {
                 binding: uniform_binding(program.textures) + 1,

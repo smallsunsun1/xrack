@@ -121,8 +121,9 @@ fn rdg_offscreen_frame_lease_tracks_a_real_view_and_its_post_chain() -> Result<(
         [previous.all(Access::CopySrc), dst.all(Access::CopyDst)],
         true,
     );
-    let (program, preparation) =
-        crate::rdg::capture(|| renderer.prepare_graph(&graph, None, 2 * BYTES));
+    let (program, preparation) = crate::rdg::capture(|| {
+        renderer.prepare_graph(&graph, crate::rdg::GraphBudget::with_compute(2 * BYTES))
+    });
     let mut exec = program?;
     let fused =
         cfg!(xrg_live) && crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native;

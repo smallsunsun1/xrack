@@ -127,6 +127,7 @@ pub struct ComputeLane {
     code_cache: super::native_cache::Pipelines<str, Arc<ComputeCode>>,
     pub(super) sessions: overlap::Sessions,
     pub(super) routes: overlap::Routes,
+    pub(super) heaps: heap::Pool,
     pub(super) device: wgpu::Device,
     pub(super) queue: wgpu::Queue,
     #[cfg(all(
@@ -252,14 +253,21 @@ impl crate::Renderer {
     pub fn prepare_graph(
         &self,
         graph: &FrameGraph,
-        limit: Option<u64>,
-        staging: u64,
+        budget: GraphBudget,
     ) -> Result<OverlapArena, String> {
-        OverlapArena::compile(&self.compute, graph, limit, staging, None)
+        OverlapArena::compile(&self.compute, graph, budget, None)
     }
 }
 
 impl ComputeLane {
+    /// Empty the idle pool with zero. In-flight allocations remain valid.
+    pub fn set_heap_cache_limit(&self, bytes: u64) {
+        self.heaps.limit(bytes);
+    }
+    pub fn heap_cache_stats(&self) -> HeapCacheStats {
+        self.heaps.stats()
+    }
+
     /// Allocate graph imports and register a TimedArena on this lane's device.
     pub fn gpu(&self) -> (&wgpu::Device, &wgpu::Queue) {
         (&self.device, &self.queue)
@@ -270,6 +278,7 @@ impl ComputeLane {
             code_cache: Default::default(),
             sessions: Default::default(),
             routes: Default::default(),
+            heaps: heap::Pool::new(device),
             queue: queue.clone(),
             #[cfg(all(
                 target_arch = "x86_64",

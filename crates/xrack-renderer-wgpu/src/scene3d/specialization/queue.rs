@@ -25,6 +25,17 @@ impl QueueTrial {
         }
     }
 
+    /// A device-local comparison of two or three legal graph schedules.
+    /// Its measurements and candidate numbering never enter the queue cache.
+    pub(crate) fn schedules(count: usize) -> Self {
+        debug_assert!((2..=3).contains(&count));
+        Self {
+            race: Race::new((1u8 << count) - 1, 0),
+            checked: true,
+            ..Self::new()
+        }
+    }
+
     pub fn select(&mut self, d: &wgpu::Device, program: u64, workload: impl Hash) -> bool {
         let key = signature((program, workload));
         if self.key == Some(key) {

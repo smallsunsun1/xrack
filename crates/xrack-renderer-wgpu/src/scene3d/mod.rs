@@ -125,6 +125,8 @@ mod particles;
 mod physics_debug;
 mod pipeline;
 mod postprocess;
+#[cfg(not(target_family = "wasm"))]
+pub(crate) use bloom::BloomDraw;
 pub(crate) use postprocess::DisplayDraw;
 mod preload;
 mod primitive_raster;

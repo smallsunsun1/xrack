@@ -16,14 +16,23 @@ fn sampler(s: &wgpu::SamplerDescriptor<'_>) -> Result<D3D12_SAMPLER_DESC, String
     let mag = i32::from(s.mag_filter == wgpu::FilterMode::Linear);
     let mip = i32::from(s.mipmap_filter == wgpu::MipmapFilterMode::Linear);
     Ok(D3D12_SAMPLER_DESC {
-        Filter: D3D12_FILTER((min << 4) | (mag << 2) | mip),
+        Filter: D3D12_FILTER((min << 4) | (mag << 2) | mip | (i32::from(s.compare.is_some()) << 7)),
         AddressU: address(s.address_mode_u)?,
         AddressV: address(s.address_mode_v)?,
         AddressW: address(s.address_mode_w)?,
         MinLOD: s.lod_min_clamp,
         MaxLOD: s.lod_max_clamp,
         MaxAnisotropy: 1,
-        ComparisonFunc: D3D12_COMPARISON_FUNC_ALWAYS,
+        ComparisonFunc: match s.compare.unwrap_or(wgpu::CompareFunction::Always) {
+            wgpu::CompareFunction::Never => D3D12_COMPARISON_FUNC_NEVER,
+            wgpu::CompareFunction::Less => D3D12_COMPARISON_FUNC_LESS,
+            wgpu::CompareFunction::Equal => D3D12_COMPARISON_FUNC_EQUAL,
+            wgpu::CompareFunction::LessEqual => D3D12_COMPARISON_FUNC_LESS_EQUAL,
+            wgpu::CompareFunction::Greater => D3D12_COMPARISON_FUNC_GREATER,
+            wgpu::CompareFunction::NotEqual => D3D12_COMPARISON_FUNC_NOT_EQUAL,
+            wgpu::CompareFunction::GreaterEqual => D3D12_COMPARISON_FUNC_GREATER_EQUAL,
+            wgpu::CompareFunction::Always => D3D12_COMPARISON_FUNC_ALWAYS,
+        },
         ..Default::default()
     })
 }
@@ -245,19 +254,39 @@ impl Table {
                             },
                         )
                     }
-                    View::Image(t, _, _, _) => {
+                    View::Image(t, _, _, _, dim) => {
                         let raw = t
                             .as_hal::<Dx12>()
                             .ok_or("missing DX12 image")?
                             .raw_resource()
                             .clone();
-                        let format = crate::rdg::heap::formats::dx12(t.format(), false)?;
+                        let format = match t.format() {
+                            wgpu::TextureFormat::Depth32Float => DXGI_FORMAT_R32_FLOAT,
+                            wgpu::TextureFormat::Depth16Unorm => DXGI_FORMAT_R16_UNORM,
+                            other => crate::rdg::heap::formats::dx12(other, false)?,
+                        };
+                        let array = *dim == wgpu::TextureViewDimension::D2Array;
+                        let layers = t.depth_or_array_layers();
+                        let levels = t.mip_level_count();
                         if i < layout.writes as usize {
                             let desc = D3D12_UNORDERED_ACCESS_VIEW_DESC {
                                 Format: format,
-                                ViewDimension: D3D12_UAV_DIMENSION_TEXTURE2D,
-                                Anonymous: D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
-                                    Texture2D: D3D12_TEX2D_UAV::default(),
+                                ViewDimension: if array {
+                                    D3D12_UAV_DIMENSION_TEXTURE2DARRAY
+                                } else {
+                                    D3D12_UAV_DIMENSION_TEXTURE2D
+                                },
+                                Anonymous: if array {
+                                    D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                                        Texture2DArray: D3D12_TEX2D_ARRAY_UAV {
+                                            ArraySize: layers,
+                                            ..Default::default()
+                                        },
+                                    }
+                                } else {
+                                    D3D12_UNORDERED_ACCESS_VIEW_DESC_0 {
+                                        Texture2D: D3D12_TEX2D_UAV::default(),
+                                    }
                                 },
                             };
                             d.CreateUnorderedAccessView(
@@ -269,13 +298,27 @@ impl Table {
                         } else {
                             let desc = D3D12_SHADER_RESOURCE_VIEW_DESC {
                                 Format: format,
-                                ViewDimension: D3D12_SRV_DIMENSION_TEXTURE2D,
+                                ViewDimension: if array {
+                                    D3D12_SRV_DIMENSION_TEXTURE2DARRAY
+                                } else {
+                                    D3D12_SRV_DIMENSION_TEXTURE2D
+                                },
                                 Shader4ComponentMapping: D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                                Anonymous: D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
-                                    Texture2D: D3D12_TEX2D_SRV {
-                                        MipLevels: 1,
-                                        ..Default::default()
-                                    },
+                                Anonymous: if array {
+                                    D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                                        Texture2DArray: D3D12_TEX2D_ARRAY_SRV {
+                                            MipLevels: levels,
+                                            ArraySize: layers,
+                                            ..Default::default()
+                                        },
+                                    }
+                                } else {
+                                    D3D12_SHADER_RESOURCE_VIEW_DESC_0 {
+                                        Texture2D: D3D12_TEX2D_SRV {
+                                            MipLevels: levels,
+                                            ..Default::default()
+                                        },
+                                    }
                                 },
                             };
                             d.CreateShaderResourceView(&raw, Some(&desc), dst);
@@ -310,7 +353,7 @@ impl Table {
                             },
                         )
                     };
-                    let (enter, exit) = if let View::Image(_, _, _, moves) = view {
+                    let (enter, exit) = if let View::Image(_, _, _, moves, _) = view {
                         (
                             moves
                                 .enter
