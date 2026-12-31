@@ -5,7 +5,7 @@ use crate::{
 use std::{collections::VecDeque, time::Duration};
 use web_time::Instant;
 use xrack_runtime::ItemKind;
-use xrack_runtime::{Node, RowKey, StyledLink, StyledRun, StyledText};
+use xrack_runtime::{Node, RowKey, StyledAnchor, StyledLink, StyledRun, StyledText};
 
 const EDITORS: usize = 16;
 const EDIT_GROUPS: usize = 128;
@@ -162,6 +162,7 @@ impl<T: Clone + Eq> RangeChange<T> {
 struct AnnotationChange {
     runs: RangeChange<StyledRun>,
     links: RangeChange<StyledLink>,
+    anchors: RangeChange<StyledAnchor>,
     paragraphs: RangeChange<xrack_runtime::StyledParagraph>,
     images: RangeChange<xrack_runtime::StyledImage>,
     image_bytes: usize,
@@ -178,6 +179,9 @@ impl AnnotationChange {
         let links = RangeChange::between(before.links(), after.links(), |a, b| {
             aligned(a.start, b.start) && aligned(a.end, b.end) && a.href == b.href
         });
+        let anchors = RangeChange::between(before.anchors(), after.anchors(), |a, b| {
+            aligned(a.start, b.start) && a.name == b.name
+        });
         let paragraphs = RangeChange::between(before.paragraphs(), after.paragraphs(), |a, b| {
             aligned(a.start, b.start) && aligned(a.end, b.end) && a.style == b.style
         });
@@ -186,6 +190,13 @@ impl AnnotationChange {
         });
         let bytes = runs.bytes()
             + images.bytes()
+            + anchors.bytes()
+            + anchors
+                .before
+                .iter()
+                .chain(anchors.after.iter())
+                .map(|anchor| anchor.name.len())
+                .sum::<usize>()
             + paragraphs.bytes()
             + runs
                 .before
@@ -211,6 +222,7 @@ impl AnnotationChange {
         Self {
             runs,
             links,
+            anchors,
             paragraphs,
             images,
             image_bytes,
@@ -231,6 +243,10 @@ impl AnnotationChange {
         let links = self.links.replay(value.links(), redo, |link| {
             shift(&mut link.start, &mut link.end)
         })?;
+        let anchors = self.anchors.replay(value.anchors(), redo, |anchor| {
+            anchor.start = anchor.start.checked_add_signed(delta)?;
+            Some(())
+        })?;
         let paragraphs = self.paragraphs.replay(value.paragraphs(), redo, |p| {
             shift(&mut p.start, &mut p.end)
         })?;
@@ -243,6 +259,8 @@ impl AnnotationChange {
             .with_paragraphs(paragraphs)
             .ok()?
             .with_inline_images(images)
+            .ok()?
+            .with_anchors(anchors)
             .ok()
     }
 }

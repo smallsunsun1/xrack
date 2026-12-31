@@ -855,6 +855,51 @@ mod tests {
     }
 
     #[test]
+    fn editor_history_restores_named_targets_on_typing_and_same_text_paste() {
+        let original = StyledText::from_html(
+            "<p><a name='top'></a>A<a name='place'></a>BC<a name='end'></a></p>",
+        )
+        .unwrap();
+        let mut ui = Note(original.clone());
+        let (mut input, _) = focus(&ui);
+        let select = |input: &mut Interaction, ui: &Note, start, offset| {
+            input.editor.as_mut().unwrap().set_selection(
+                ui.0.text(),
+                start,
+                TextPosition {
+                    offset,
+                    trailing: false,
+                },
+            );
+        };
+        select(&mut input, &ui, 1, 1);
+        type_word(&mut input, &mut ui, "向北");
+        let typed = ui.0.clone();
+        assert_eq!(typed.text(), "A向北BC");
+        assert_eq!(typed.anchor_position("place"), Some("A向北".len()));
+        assert_eq!(typed.anchor_position("end"), Some(typed.text().len()));
+        replay(&mut input, &mut ui, false);
+        assert_eq!(ui.0.anchors(), original.anchors());
+        assert_eq!(ui.0, original);
+        replay(&mut input, &mut ui, true);
+        assert_eq!(ui.0, typed);
+
+        let offset = "A向北".len();
+        select(&mut input, &ui, offset, offset + 1);
+        let fragment = StyledText::from_html("<a name='replacement'></a>B").unwrap();
+        let scene = ui.render();
+        assert!(input.insert_formatted_text(&mut ui, &scene, &fragment, Instant::now()));
+        let pasted = ui.0.clone();
+        assert_eq!(pasted.text(), typed.text());
+        assert_eq!(pasted.anchor_position("place"), None);
+        assert_eq!(pasted.anchor_position("replacement"), Some(offset));
+        replay(&mut input, &mut ui, false);
+        assert_eq!(ui.0, typed);
+        replay(&mut input, &mut ui, true);
+        assert_eq!(ui.0, pasted);
+    }
+
+    #[test]
     fn inline_image_history_rebases_neighbors_and_copies_escaped_alternatives() {
         use xrack_runtime::{Image, InlineImage, LoadedImage, TextCommand};
         let picture = |alt: &str| {
