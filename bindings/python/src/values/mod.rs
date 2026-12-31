@@ -308,6 +308,7 @@ macro_rules! bridge_values {
                 | HostValue::SceneCaptures(_)
                 | HostValue::SceneRenderModels(_)
                 | HostValue::SceneParticleEmitters(_)
+                | HostValue::SceneParticleTrack(_)
                 | HostValue::SceneParticleInstanceModels(_)
                 | HostValue::SceneParticleAffectors(_) => {
                     Err(PyTypeError::new_err("invalid public XRack scene projection"))
@@ -428,7 +429,7 @@ bridge_values! {
         SelectionGesture { Auto, Drag, PressAndHold },
         StandardButtonKind { Ok, Open, Save, SaveAll, Cancel, Close, Apply, Reset, RestoreDefaults, Help, Yes, YesToAll, No, NoToAll, Abort, Retry, Ignore, Discard },
         SwipeSide { Closed, Left, Right },
-        TextHorizontalAlignment { Start, End, Left, Center, Right },
+        TextHorizontalAlignment { Start, End, Left, Center, Right, Justify },
         TextOverflow { Clip, Elide },
         TextVerticalAlignment { Top, Center, Bottom },
         TextWrap { WordWrap, NoWrap, CharWrap },
