@@ -166,6 +166,22 @@ The test types into its own windows and inspects the actual X11 candidate popup.
 
 An XIM server may keep preedit in its popup and omit marked-text events. XRack resets that input context when the editing target changes. The X11 backend sends a spot at the bottom of the caret because the window system drops its height. Backends with rectangle support keep the original caret rectangle.
 
+### X11 with IBus Intelligent Pinyin
+
+Run the same mixed document, window and table scenarios with `--ibus-pinyin`. The probe needs IBus with its XIM bridge, GTK panel, the `libpinyin` engine, `ibus-memconf` and `xprop`. Use the X11 utilities and binaries from the Fcitx check. The following command includes Ubuntu's location for the in-memory configuration service.
+
+```sh
+for locale in en-US zh-CN; do
+  PATH="/usr/libexec:$PATH" python3 examples/document-editor/check-linux.py \
+    "$bin/examples/document-editor/document-editor" --locale "$locale" \
+    --ibus-pinyin --records "$bin/examples/table/records"
+done
+```
+
+The script starts its own X server, private bus, IBus socket and settings service. It changes the Pinyin engine only in that session. With an inline preedit, the committed document stays unchanged and the candidate follows the end of the displayed mark. After Escape the committed character bounds and caret must be available again. The probe repeats the conversion, commits it and compares both popup positions with the final Chinese glyph. It also types four successive phrases at 10, 35 and 65 ms key delays and undoes each conversion separately.
+
+The [X11 patch for winit 0.30.13](../../bazel/winit_ibus_preedit.patch) tracks the window that began the IBus preedit. Some XIM sessions consume an Escape press without ending the mark and keep emitting drawing updates after a commit without announcing a new start. A matching unmodified Escape release can clear the mark unless the IME has already responded. Keeping the same input context preserves keys already sent to the server. The patch applies to X11 with `XMODIFIERS=@im=ibus`. The Bazel dependency applies it automatically. For a standalone Cargo check, apply it to a private copy of winit and use a path override as with AccessKit below.
+
 ### Wayland with Fcitx 5 Pinyin
 
 Install the same private X server and Pinyin dependencies, Sway with its X11 backend and `swaymsg`, plus Fcitx's Wayland and Wayland input method modules. The compositor runs inside Xvfb with a private runtime directory, a software renderer and XWayland disabled. Only the outer display receives test keystrokes. Draft and the input method connect to the nested Wayland socket with no X display.

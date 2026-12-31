@@ -158,7 +158,7 @@ def settle(delay: float = 0.25) -> None:
 
 
 @contextmanager
-def pinyin_desktop(path: Path) -> Iterator[None]:
+def pinyin_desktop(path: Path, *, ibus: bool = False) -> Iterator[None]:
     """Use a fresh authenticated display. Never type into an existing X server."""
     display = str(20000 + secrets.randbelow(10000))
     authority = path / "Xauthority"
@@ -167,13 +167,18 @@ def pinyin_desktop(path: Path) -> Iterator[None]:
         HOME=str(path),
         DISPLAY=f":{display}",
         XAUTHORITY=str(authority),
-        XMODIFIERS="@im=fcitx",
+        XMODIFIERS="@im=ibus" if ibus else "@im=fcitx",
         XDG_RUNTIME_DIR=str(path),
         XDG_CONFIG_HOME=str(path / "config"),
         XDG_DATA_HOME=str(path / "data"),
         XDG_CACHE_HOME=str(path / "cache"),
         XDG_SESSION_TYPE="x11",
     )
+    if ibus:
+        os.environ.update(
+            IBUS_ADDRESS=f"unix:path={path / 'ibus-socket'}",
+            GTK_IM_MODULE="ibus",
+        )
     for variable in (
         "WAYLAND_DISPLAY",
         "FCITX_CONFIG_HOME",
@@ -274,7 +279,70 @@ def wait_for_input_method(engine: subprocess.Popen[bytes]) -> None:
     raise RuntimeError("Fcitx did not respond on the private session bus")
 
 
-def activate_pinyin(window: str) -> None:
+@contextmanager
+def x11_engine(ibus: bool) -> Iterator[None]:
+    if not ibus:
+        with child(
+            "fcitx5",
+            "-u",
+            "classicui",
+            "--disable",
+            "wayland,waylandim,clipboard,notifications,notificationitem,kimpanel,spell",
+        ) as engine:
+            wait_for_input_method(engine)
+            yield
+        return
+
+    # Keep the daemon, settings and engine selection on a fresh socket.
+    config = shutil.which("ibus-memconf")
+    if not config:
+        raise RuntimeError("Add the directory containing ibus-memconf to PATH")
+    socket = Path(os.environ["XDG_RUNTIME_DIR"]) / "ibus-socket"
+    address = f"unix:path={socket}"
+    if socket.exists() or os.environ.get("IBUS_ADDRESS") != address:
+        raise RuntimeError("IBus requires a fresh private socket")
+    with child(
+        "ibus-daemon",
+        "--xim",
+        "--cache=none",
+        f"--config={config}",
+        "--emoji-extension=disable",
+        f"--address={address}",
+    ) as engine:
+        try:
+            deadline = time.monotonic() + 24
+            while time.monotonic() < deadline and engine.poll() is None:
+                if socket.is_socket() and "@server=ibus" in run(
+                    "xprop", "-root", "XIM_SERVERS"
+                ):
+                    yield
+                    return
+                poll()
+            raise RuntimeError("IBus did not register on the private X server")
+        finally:
+            if engine.poll() is None and socket.is_socket():
+                subprocess.run(["ibus", "exit"], timeout=5, check=False)
+
+
+def activate_pinyin(window: str, *, ibus: bool = False) -> None:
+    if ibus:
+        # The first switch can finish before the input context is ready to report its engine.
+        subprocess.run(["ibus", "engine", "libpinyin"], timeout=24, check=False)
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            if (
+                subprocess.run(
+                    ["ibus", "engine"],
+                    check=False,
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                ).stdout.strip()
+                == "libpinyin"
+            ):
+                return
+            poll()
+        raise AssertionError("IBus did not activate Intelligent Pinyin")
     toggled = False
     deadline = time.monotonic() + 12
     while time.monotonic() < deadline:
@@ -295,9 +363,10 @@ def activate_pinyin(window: str) -> None:
     raise AssertionError("Fcitx did not activate the Pinyin input method")
 
 
-def candidate() -> tuple[int, int] | None:
+def candidate(ibus: bool) -> tuple[int, int] | None:
+    title = "^ibus-ui-gtk3$" if ibus else "^Fcitx5 Input Window$"
     window = subprocess.run(
-        ["xdotool", "search", "--onlyvisible", "--name", "^Fcitx5 Input Window$"],
+        ["xdotool", "search", "--onlyvisible", "--name", title],
         check=False,
         capture_output=True,
         text=True,
@@ -318,18 +387,24 @@ def body(node: Atspi.Accessible) -> str:
     return Atspi.Text.get_text(node, 0, -1)
 
 
-def compose(window: str, node: Atspi.Accessible, index: int, syllables: str) -> None:
+def compose(
+    window: str, node: Atspi.Accessible, index: int, syllables: str, *, ibus: bool
+) -> tuple[int, int]:
     before = body(node)
     if not Atspi.Text.set_caret_offset(node, index):
         raise AssertionError("Cannot place the test caret")
     settle()
+    # Both offsets belong to the committed text. An inline mark temporarily
+    # hides its character rectangles while the candidate is being composed.
     glyph = Atspi.Text.get_character_extents(node, index, Atspi.CoordType.SCREEN)
+    relative = Atspi.Text.get_character_extents(node, index, Atspi.CoordType.WINDOW)
+    if glyph.height <= 0 or Atspi.Text.get_caret_offset(node) != index:
+        raise AssertionError(f"No committed caret geometry for character {index}")
     key(window, *syllables)
-    position = candidate()
+    position = candidate(ibus)
     if not position or body(node) != before:
         raise AssertionError("Missing candidate window or preedit changed the document")
     x, y = position
-    relative = Atspi.Text.get_character_extents(node, index, Atspi.CoordType.WINDOW)
     lines = run("xdotool", "getwindowgeometry", "--shell", window).splitlines()
     bounds = dict(line.split("=", 1) for line in lines if "=" in line)
     if (glyph.x - relative.x, glyph.y - relative.y) != (
@@ -341,9 +416,78 @@ def compose(window: str, node: Atspi.Accessible, index: int, syllables: str) -> 
         )
     # The leading edge of an RTL character is on its right.
     distance = min(abs(x - glyph.x), abs(x - glyph.x - glyph.width))
-    if distance > 4 or not glyph.y + glyph.height <= y <= glyph.y + 3 * glyph.height:
+    # Fcitx draws the mark in its popup. IBus positions the popup at the
+    # end of an inline mark. Check the latter against the real glyphs on commit.
+    if (
+        not ibus and distance > 4
+    ) or not glyph.y + glyph.height <= y <= glyph.y + 3 * glyph.height:
         raise AssertionError(f"Misplaced candidate at {position} for character {index}")
     print(f"Candidate at {position} for character {index}, committed text unchanged")
+    return position
+
+
+def check_inline_mark(
+    node: Atspi.Accessible, last: int, position: tuple[int, int]
+) -> None:
+    # Each tested Pinyin conversion ends with a left-to-right Chinese glyph.
+    glyph = Atspi.Text.get_character_extents(node, last, Atspi.CoordType.SCREEN)
+    end = (glyph.x + glyph.width, glyph.y + glyph.height)
+    if glyph.width <= 0 or any(
+        abs(a - b) > 4 for a, b in zip(end, position, strict=True)
+    ):
+        raise AssertionError(
+            f"IBus candidate {position} did not follow the inline mark at {end}"
+        )
+    print(f"IBus inline mark ends at {end}, candidate at {position}")
+
+
+def cancel_conversion(
+    window: str, text: Atspi.Accessible, original: str, position: int, *, ibus: bool
+) -> None:
+    key(window, "Escape")
+    # The IME window and accessible text runs are published by separate processes.
+    deadline = time.monotonic() + 3
+    while True:
+        if body(text) != original:
+            raise AssertionError(f"Escape changed the document at character {position}")
+        rect = Atspi.Text.get_character_extents(text, position, Atspi.CoordType.SCREEN)
+        caret = Atspi.Text.get_caret_offset(text)
+        popup = candidate(ibus)
+        if rect.height > 0 and caret == position and popup is None:
+            return
+        if time.monotonic() >= deadline:
+            raise AssertionError(
+                f"Escape at {position} left caret {caret}, character height {rect.height}, "
+                f"candidate {popup}"
+            )
+        poll()
+
+
+def check_ibus_burst(window: str, field: Atspi.Accessible, original: str) -> None:
+    """Queued keystrokes must survive commit without reopening the input context."""
+    index = 5
+    for delay in (10, 35, 65):
+        if not Atspi.Text.set_caret_offset(field, index):
+            raise AssertionError("Cannot place the caret for consecutive conversions")
+        settle()
+        if run("xdotool", "getwindowfocus") != window:
+            raise RuntimeError("Focus left the test window")
+        keys = [*"nihao", "space"] * 4
+        run("xdotool", "key", "--delay", str(delay), *keys)
+        expected = original[:index] + "你好" * 4 + original[index:]
+        deadline = time.monotonic() + 6
+        while body(field) != expected and time.monotonic() < deadline:
+            poll()
+        settle()
+        if body(field) != expected or candidate(True):
+            raise AssertionError(f"Incomplete burst at {delay} ms: {body(field)!r}")
+        for count in range(3, -1, -1):
+            key(window, "ctrl+z")
+            if body(field) != original[:index] + "你好" * count + original[index:]:
+                raise AssertionError(
+                    "A single undo must remove just the last conversion"
+                )
+        print(f"IBus retained four conversions and four undos at {delay} ms")
 
 
 def window_id(process: subprocess.Popen[bytes], title: str) -> str:
@@ -359,16 +503,20 @@ def window_id(process: subprocess.Popen[bytes], title: str) -> str:
     ).splitlines()[0]
 
 
-def check_table(executable: Path, desktop: Atspi.Accessible) -> None:
+def check_table(executable: Path, desktop: Atspi.Accessible, *, ibus: bool) -> None:
     with child(str(executable), "--cells") as app:
         nodes = read_window(desktop, app, "Network team")
         window = window_id(app, "Inventory")
         run("xdotool", "windowfocus", window)
-        exercise_cells(window, nodes)
+        exercise_cells(window, nodes, ibus=ibus)
 
 
 def exercise_cells(
-    window: str, nodes: list[Atspi.Accessible], trace: Path | None = None
+    window: str,
+    nodes: list[Atspi.Accessible],
+    trace: Path | None = None,
+    *,
+    ibus: bool = False,
 ) -> None:
     cells = [
         node
@@ -397,28 +545,52 @@ def exercise_cells(
         settle()
         cell.clear_cache()
         if not cell.get_state_set().contains(Atspi.StateType.FOCUSED) or (
-            trace is None and candidate()
+            trace is None and candidate(ibus)
         ):
             raise AssertionError("Changing rows failed to close the old candidate")
-        activate_pinyin(window)
+        activate_pinyin(window, ibus=ibus)
         if trace is not None:
             wayland_mark(window, trace, syllables)
         else:
             key(window, *syllables)
-        if trace is None and not candidate():
+        if trace is None and not candidate(ibus):
             raise AssertionError("Missing candidate on the active table cell")
     key(window, "space")
     key(window, "Return")
     for cell in cells:
         cell.clear_cache()
-    if [cell.get_name() for cell in cells] != ["Network team", "你好"]:
-        raise AssertionError("The candidate was committed to the wrong table cell")
+    values = [cell.get_name() for cell in cells]
+    if values != ["Network team", "你好"]:
+        raise AssertionError(
+            f"The candidate was committed to the wrong table cell: {values!r}"
+        )
     protocol = "Wayland" if trace else "X11"
     print(f"Passed {protocol} Pinyin switching between two equal table cells.")
 
 
+def pinyin_fields(
+    desktop: Atspi.Accessible, process: subprocess.Popen[bytes], locale: str
+) -> tuple[Atspi.Accessible, Atspi.Accessible]:
+    zh = locale == "zh-CN"
+    nodes = read_window(
+        desktop, process, "显示字符数" if zh else "Show character count"
+    )
+    document = "文档" if zh else "Document"
+    search = "在文档中查找" if zh else "Find in document"
+    return (
+        next(node for node in nodes if node.get_name() == document),
+        next(node for node in nodes if node.get_name() == search),
+    )
+
+
 def exercise_pinyin(
-    executable: Path, path: Path, desktop: Atspi.Accessible, records: Path | None
+    executable: Path,
+    path: Path,
+    desktop: Atspi.Accessible,
+    records: Path | None,
+    *,
+    locale: str,
+    ibus: bool,
 ) -> None:
     first = path / "first.md"
     second = path / "second.md"
@@ -428,44 +600,45 @@ def exercise_pinyin(
     def editor(
         process: subprocess.Popen[bytes],
     ) -> tuple[str, Atspi.Accessible, Atspi.Accessible]:
-        nodes = read_window(desktop, process, "Show character count")
-        window = window_id(process, "Draft")
-        field = next(node for node in nodes if node.get_name() == "Document")
-        search = next(node for node in nodes if node.get_name() == "Find in document")
-        return window, field, search
+        field, search = pinyin_fields(desktop, process, locale)
+        return window_id(process, "Draft"), field, search
 
-    with child(
-        "fcitx5",
-        "-u",
-        "classicui",
-        "--disable",
-        "wayland,waylandim,clipboard,notifications,notificationitem,kimpanel,spell",
-    ) as engine:
-        wait_for_input_method(engine)
+    with x11_engine(ibus):
         with (
-            child(str(executable), "--locale", "en-US", str(first)) as one,
-            child(str(executable), "--locale", "en-US", str(second)) as two,
+            child(str(executable), "--locale", locale, str(first)) as one,
+            child(str(executable), "--locale", locale, str(second)) as two,
         ):
             w, text, search = editor(one)
             other, destination, _ = editor(two)
             run("xdotool", "windowmove", other, "235", "85")
             original = body(text)
             focus(w, text)
-            activate_pinyin(w)
+            activate_pinyin(w, ibus=ibus)
             for position in (1, 5, 10, 14):
-                compose(w, text, position, "nihao")
-                key(w, "Escape")
-                if body(text) != original:
-                    raise AssertionError(
-                        f"Escape changed the document at character {position}"
-                    )
-                if candidate():
-                    raise AssertionError(
-                        f"Escape left a candidate at character {position}"
-                    )
-            compose(w, text, 1, "zhong")
+                popup = compose(w, text, position, "nihao", ibus=ibus)
+                cancel_conversion(w, text, original, position, ibus=ibus)
+                if ibus:
+                    # A canceled mark has no committed bounds. Repeat it, commit
+                    # and compare both candidate positions with the inserted glyph.
+                    repeated = compose(w, text, position, "nihao", ibus=True)
+                    key(w, "space")
+                    expected = original[:position] + "你好" + original[position:]
+                    if body(text) != expected:
+                        raise AssertionError(
+                            "The repeated mark did not commit once at the caret"
+                        )
+                    check_inline_mark(text, position + 1, popup)
+                    check_inline_mark(text, position + 1, repeated)
+                    key(w, "ctrl+z")
+                    if body(text) != original:
+                        raise AssertionError(
+                            "Undo did not remove one inline conversion"
+                        )
+            if ibus:
+                check_ibus_burst(w, text, original)
+            compose(w, text, 1, "zhong", ibus=ibus)
             focus(w, search)
-            if candidate() or body(search):
+            if candidate(ibus) or body(search):
                 raise AssertionError("The previous composition followed focus")
             key(w, "space")
             if body(search) not in ("", " ", "　"):
@@ -473,13 +646,13 @@ def exercise_pinyin(
                     "The old candidate was committed in the search field"
                 )
             focus(w, text)
-            activate_pinyin(w)
-            compose(w, text, 1, "nihao")
+            activate_pinyin(w, ibus=ibus)
+            compose(w, text, 1, "nihao", ibus=ibus)
             focus(other, destination)
-            if candidate() or body(destination) != "Other 文档 · 中文":
+            if candidate(ibus) or body(destination) != "Other 文档 · 中文":
                 raise AssertionError("Composition followed the active window")
-            activate_pinyin(other)
-            compose(other, destination, 2, "zhongguo")
+            activate_pinyin(other, ibus=ibus)
+            popup = compose(other, destination, 2, "zhongguo", ibus=ibus)
             key(other, "space")
             deadline = time.monotonic() + 5
             while (
@@ -490,6 +663,8 @@ def exercise_pinyin(
                 raise AssertionError(
                     f"Unexpected Pinyin commit, first={body(text)!r}, second={body(destination)!r}"
                 )
+            if ibus:
+                check_inline_mark(destination, 3, popup)
             attrs, start, end = Atspi.Text.get_attribute_run(destination, 2, False)
             if attrs.get("weight") != "700" or (start, end) != (0, 7):
                 raise AssertionError("The committed candidate lost its formatting")
@@ -497,10 +672,10 @@ def exercise_pinyin(
             if body(editor(two)[1]) != "Other 文档 · 中文":
                 raise AssertionError("One undo did not restore the original document")
             print(
-                "Passed X11 Pinyin positioning, cancellation, focus, window switch, commit and undo."
+                f"Passed X11 Pinyin positioning, cancellation, focus, window switch, commit and undo ({locale})."
             )
         if records:
-            check_table(records.resolve(), desktop)
+            check_table(records.resolve(), desktop, ibus=ibus)
 
 
 @contextmanager
@@ -632,7 +807,11 @@ def wayland_compose(
 
 
 def exercise_wayland(
-    executable: Path, path: Path, desktop: Atspi.Accessible, records: Path | None
+    executable: Path,
+    path: Path,
+    desktop: Atspi.Accessible,
+    records: Path | None,
+    locale: str,
 ) -> None:
     first = path / "wayland.md"
     first.write_text("**ABC** 中文 👩‍💻 العربية", encoding="utf8")
@@ -654,15 +833,13 @@ def exercise_wayland(
             child(
                 str(executable),
                 "--locale",
-                "en-US",
+                locale,
                 str(first),
                 env=dict(env, WAYLAND_DEBUG="client"),
                 stderr=messages,
             ) as app,
         ):
-            nodes = read_window(desktop, app, "Show character count")
-            text = next(n for n in nodes if n.get_name() == "Document")
-            search = next(n for n in nodes if n.get_name() == "Find in document")
+            text, search = pinyin_fields(desktop, app, locale)
             wait_for_surface(ipc, app)
             original = body(text)
             focus(window, text)
@@ -693,16 +870,15 @@ def exercise_wayland(
                     f"Composition crossed Wayland fields: {body(search)!r}"
                 )
             print(
-                "Passed Wayland Pinyin rectangles, cancellation, styled commit, undo and field switch."
+                f"Passed Wayland Pinyin rectangles, cancellation, styled commit, undo and field switch ({locale})."
             )
             focus(window, text)
             activate_pinyin(window)
             wayland_compose(window, text, 1, trace, "zhong")
             with child(
-                str(executable), "--locale", "en-US", str(first), env=env
+                str(executable), "--locale", locale, str(first), env=env
             ) as other:
-                other_nodes = read_window(desktop, other, "Show character count")
-                destination = next(n for n in other_nodes if n.get_name() == "Document")
+                destination, _ = pinyin_fields(desktop, other, locale)
                 origin = wait_for_surface(ipc, other)
                 focus(window, destination, origin)
                 if not Atspi.Text.set_caret_offset(destination, 2):
@@ -912,7 +1088,13 @@ def main() -> None:
         action="store_true",
         help="Check the editor toolbar and merged cells through AT-SPI",
     )
-    parser.add_argument(
+    x11 = parser.add_mutually_exclusive_group()
+    x11.add_argument(
+        "--ibus-pinyin",
+        action="store_true",
+        help="Use a private Xvfb display and IBus Intelligent Pinyin",
+    )
+    x11.add_argument(
         "--pinyin",
         action="store_true",
         help="Use a private Xvfb display and exercise Fcitx 5 Pinyin",
@@ -934,8 +1116,9 @@ def main() -> None:
     )
     args = parser.parse_args()
     args.private_display |= args.orca or args.wayland_pinyin
-    if args.records and not (args.pinyin or args.wayland_pinyin):
-        parser.error("--records requires --pinyin or --wayland-pinyin")
+    x11_pinyin = args.pinyin or args.ibus_pinyin
+    if args.records and not (x11_pinyin or args.wayland_pinyin):
+        parser.error("--records requires --pinyin, --ibus-pinyin or --wayland-pinyin")
     os.environ["GSETTINGS_BACKEND"] = "memory"
     meter = "显示字符数" if args.locale == "zh-CN" else "Show character count"
     with tempfile.TemporaryDirectory(prefix="xrack-atspi-") as folder:
@@ -950,8 +1133,8 @@ def main() -> None:
             encoding="utf-8",
         )
         with (
-            pinyin_desktop(path)
-            if args.pinyin or args.private_display
+            pinyin_desktop(path, ibus=args.ibus_pinyin)
+            if x11_pinyin or args.private_display
             else nullcontext(),
             child("dbus-daemon", "--session", "--nofork", "--print-address=1") as bus,
         ):
@@ -973,12 +1156,21 @@ def main() -> None:
                     args.executable.resolve(),
                     desktop,
                     args.locale,
-                    args.private_display or args.pinyin,
+                    args.private_display or x11_pinyin,
                 )
-            if args.pinyin:
-                exercise_pinyin(args.executable.resolve(), path, desktop, args.records)
+            if x11_pinyin:
+                exercise_pinyin(
+                    args.executable.resolve(),
+                    path,
+                    desktop,
+                    args.records,
+                    locale=args.locale,
+                    ibus=args.ibus_pinyin,
+                )
             if args.wayland_pinyin:
-                exercise_wayland(args.executable.resolve(), path, desktop, args.records)
+                exercise_wayland(
+                    args.executable.resolve(), path, desktop, args.records, args.locale
+                )
 
 
 if __name__ == "__main__":

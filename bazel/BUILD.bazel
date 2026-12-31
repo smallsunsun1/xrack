@@ -232,6 +232,7 @@ exports_files([
     "rules_rust_malloc.patch",
     "rules_rust_transitive_crate_patches.patch",
     "rust_llvm_msvc_linker.patch",
+    "winit_ibus_preedit.patch",
     "xrack.bzl",
 ])
 

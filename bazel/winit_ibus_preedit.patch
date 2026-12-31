@@ -1,0 +1,93 @@
+diff --git a/src/platform_impl/linux/x11/event_processor.rs b/src/platform_impl/linux/x11/event_processor.rs
+--- a/src/platform_impl/linux/x11/event_processor.rs
++++ b/src/platform_impl/linux/x11/event_processor.rs
+@@ -74,2 +74,5 @@
+     pub is_composing: bool,
++    // IBus XIM may keep sending draws on one preedit session across commits.
++    pub ibus_preedit: Option<xproto::Window>,
++    pub ibus_filtered_key: Option<u32>,
+ }
+@@ -105,2 +108,7 @@
+             let window_id = mkwid(window as xproto::Window);
++            let same_ibus = self.ibus_preedit == Some(window as xproto::Window);
++            if same_ibus {
++                // Never override a real preedit response to the key.
++                self.ibus_filtered_key = None;
++            }
+             let event = match event {
+@@ -108,2 +116,6 @@
+                 ImeEvent::Start => {
++                    self.ibus_filtered_key = None;
++                    self.ibus_preedit = std::env::var("XMODIFIERS")
++                        .is_ok_and(|mods| mods.split('@').any(|m| m.eq_ignore_ascii_case("im=ibus")))
++                        .then_some(window as xproto::Window);
+                     self.is_composing = true;
+@@ -111,3 +123,9 @@
+                 },
+-                ImeEvent::Update(text, position) if self.is_composing => {
++                ImeEvent::Update(text, position)
++                    if self.ibus_preedit.map_or(self.is_composing, |owner| {
++                        same_ibus && self.active_window == Some(owner)
++                            && (self.is_composing || !text.is_empty())
++                    }) =>
++                {
++                    self.is_composing = true;
+                     WindowEvent::Ime(Ime::Preedit(text, Some((position, position))))
+@@ -115,3 +133,6 @@
+                 ImeEvent::End => {
+-                    self.is_composing = false;
++                    if same_ibus || self.ibus_preedit.is_none() {
++                        self.ibus_preedit = None;
++                        self.is_composing = false;
++                    }
+                     // Issue empty preedit on `Done`.
+@@ -120,3 +141,6 @@
+                 ImeEvent::Disabled => {
+-                    self.is_composing = false;
++                    if same_ibus || self.ibus_preedit.is_none() {
++                        self.ibus_preedit = None;
++                        self.is_composing = false;
++                    }
+                     WindowEvent::Ime(Ime::Disabled)
+@@ -166,2 +190,9 @@
+                 let xev: &XKeyEvent = xev.as_ref();
++                if event_type == xlib::KeyPress
++                    && self.is_composing
++                    && self.ibus_preedit.is_some()
++                    && self.ibus_preedit == self.active_window
++                {
++                    self.ibus_filtered_key = Some(xev.keycode);
++                }
+                 if self.xmodmap.is_modifier(xev.keycode as u8) {
+@@ -968,2 +999,23 @@
+
++        // The IBus bridge can consume an Escape press and hide its panel
++        // without a matching PreeditDone. Finish the visible mark on the
++        // forwarded release. Recreating the XIC here would drop queued keys.
++        if keycode != 0
++            && self.is_composing
++            && self.ibus_preedit == Some(window)
++            && self.ibus_filtered_key == Some(xev.keycode)
++            && state == ElementState::Released
++            && self.modifiers.get().is_empty()
++            && self.xkb_context.key_context().is_some_and(|mut ctx| {
++                ctx.process_key_event(keycode, state, false).logical_key
++                    == crate::keyboard::Key::Named(crate::keyboard::NamedKey::Escape)
++            })
++        {
++            self.ibus_filtered_key = None;
++            self.is_composing = false;
++            let event = WindowEvent::Ime(Ime::Preedit(String::new(), None));
++            callback(&self.target, Event::WindowEvent { window_id, event });
++            return;
++        }
++
+         if keycode != 0 && !self.is_composing {
+diff --git a/src/platform_impl/linux/x11/mod.rs b/src/platform_impl/linux/x11/mod.rs
+--- a/src/platform_impl/linux/x11/mod.rs
++++ b/src/platform_impl/linux/x11/mod.rs
+@@ -331,2 +331,4 @@
+             is_composing: false,
++            ibus_preedit: None,
++            ibus_filtered_key: None,
+         };
