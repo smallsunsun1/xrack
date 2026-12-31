@@ -1076,7 +1076,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-ecs"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "rayon-core",
  "tokio",
@@ -1085,7 +1085,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-macros"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "quote",
  "syn 2.0.119",

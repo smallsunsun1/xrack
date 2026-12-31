@@ -16,7 +16,7 @@ rust_library(
     srcs = ["src/lib.rs"],
     crate_name = "xrack_preview",
     edition = "2024",
-    version = "0.16.0",
+    version = "0.17.0",
     visibility = ["//visibility:public"],
     deps = [
         "//crates/xrack-compiler:xrack_compiler",
@@ -41,7 +41,7 @@ mimalloc_binary(
         "//conditions:default": [],
     }),
     edition = "2024",
-    version = "0.16.0",
+    version = "0.17.0",
     visibility = ["//visibility:public"],
     deps = [
         "//crates/xrack-compiler:xrack_compiler",

@@ -12,7 +12,7 @@ rust_library(
     crate_root = "src/lib.rs",
     deps = _ECS_DEPS,
     edition = "2024",
-    version = "0.16.0",
+    version = "0.17.0",
     visibility = ["//visibility:public"],
 )
 
@@ -24,7 +24,7 @@ rust_library(
     deps = _ECS_DEPS,
     edition = "2024",
     proc_macro_deps = ["//crates/xrack-macros:xrack_macros"],
-    version = "0.16.0",
+    version = "0.17.0",
     visibility = ["//visibility:public"],
 )
 

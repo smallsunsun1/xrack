@@ -1910,11 +1910,11 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xrack-core"
-version = "0.16.0"
+version = "0.17.0"
 
 [[package]]
 name = "xrack-ecs"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "rayon-core",
  "tokio",
@@ -1923,7 +1923,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-game"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "naga",
  "serde",
@@ -1937,7 +1937,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-macros"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "quote",
  "syn 2.0.119",
@@ -1945,7 +1945,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-runtime"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "astc-decode",
  "basisu",
@@ -1982,7 +1982,7 @@ dependencies = [
 
 [[package]]
 name = "xrack-syntax"
-version = "0.16.0"
+version = "0.17.0"
 dependencies = [
  "serde",
  "xrack-core",

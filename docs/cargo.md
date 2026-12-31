@@ -331,7 +331,7 @@ SDK widget selection uses public names. The codec and history names remain uncha
 
 Cargo packages include the [offline MLIR render tables](../crates/xrack-renderer-wgpu/src/rdg/tables.rs). Frame submission, forward scheduling and supported built-in expressions use those tables without an LLVM dependency in the device runtime. Compile dynamic color effects into [effect packages](../mlir/docs/ImageGraph.md#offline-effect-packages) on the build host when fusion is required on a portable target.
 
-These instructions use XRack `0.16.0`. The `xrack` crate provides components, models, desktop hosting, layout, rendering, and resources. `xrack-build` compiles `.xr` at Cargo build time.
+These instructions use XRack `0.17.0`. The `xrack` crate provides components, models, desktop hosting, layout, rendering, and resources. `xrack-build` compiles `.xr` at Cargo build time.
 
 Create an application using Rust 1.99.1 or later.
 
@@ -345,10 +345,10 @@ Add these sections to `Cargo.toml`. `xrack` is the only runtime dependency the e
 
 ```toml
 [dependencies]
-xrack = "=0.16.0"
+xrack = "=0.17.0"
 
 [build-dependencies]
-xrack-build = "=0.16.0"
+xrack-build = "=0.17.0"
 ```
 
 Save the interface as `ui/app.xr`.
@@ -487,7 +487,7 @@ With XRack's `media` feature enabled, `xrack::run` and `xrack::run_desktop` regi
 
 ```toml
 [dependencies]
-xrack = { version = "=0.16.0", features = ["media"] }
+xrack = { version = "=0.17.0", features = ["media"] }
 ```
 
 The media libraries are shipped with the app executable. Supported targets are macOS arm64, Linux GNU arm64 and x64, and Windows MSVC arm64 and x64. Custom hosts register the backend by calling `xrack::install_media()`. To use a different media library, point `XRACK_MEDIA_LIBRARY` at the absolute path to a compatible library. Release assets include the corresponding FFmpeg source and build configuration. [MediaPlayer usage](controls.md#mediaplayer)

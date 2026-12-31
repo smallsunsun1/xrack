@@ -20,5 +20,5 @@ api = 1
 schema = 1
 
 [dependencies]
-xrack-game = { path = "../../crates/xrack-game", version = "=0.16.0" }
-xrack-ecs = { path = "../../crates/xrack-ecs", version = "=0.16.0" }
+xrack-game = { path = "../../crates/xrack-game", version = "=0.17.0" }
+xrack-ecs = { path = "../../crates/xrack-ecs", version = "=0.17.0" }

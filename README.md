@@ -6,7 +6,7 @@ Build native applications in Rust or write a declarative `.xr` interface for Rus
 
 [Release notes](docs/release.md) · [Upgrade from 0.15](docs/migration/0.15-to-0.16.md) · [Release checklist](docs/release.md#check-a-candidate-before-tagging) · [Architecture](docs/architecture.md)
 
-## Try XRack 0.16.0
+## Try XRack 0.17.0
 
 Use Bazel to run examples directly from this checkout. The pinned Cargo and SDK examples require the matching packages in their registries.
 
@@ -75,10 +75,10 @@ Add matching versions of the runtime and build helper to `Cargo.toml`.
 
 ```toml
 [dependencies]
-xrack = "=0.16.0"
+xrack = "=0.17.0"
 
 [build-dependencies]
-xrack-build = "=0.16.0"
+xrack-build = "=0.17.0"
 ```
 
 Put your interface in `ui/counter.xr` and compile it from `build.rs`.

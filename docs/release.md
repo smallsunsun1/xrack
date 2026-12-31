@@ -2,7 +2,14 @@
 
 [Back to the project README](../README.md)
 
-## XRack 0.16.0
+## XRack 0.17.0
+
+- **2D animation and effects.** In XRack Atelier, [assemble and replay a stage](stage2d.md) with timed skills, joint attachments and per-actor colors. [Tidelight](game-art-effects.md) shows how to connect authored effects to a playable scene on desktop and WebGPU.
+- **Text and input.** [Draft](../examples/document-editor/README.md) demonstrates formatted editing with tables and inline images. The [input checks](testing/document-input.md) cover composition, selection and accessible text ranges across native hosts.
+- **Rendering.** Follow a frame through the [render dependency graph](architecture.md#render-dependency-graphs). Use the [frame graph tools](../mlir/docs/FrameGraph.md) to inspect resource lifetimes, review queue dependencies and export a trace for Perfetto.
+- **Developer tools.** [Focused CI runs](../tools/ci/README.md#choose-a-run) let maintainers repeat a single platform's runtime, lint or packaging checks. Release candidates still run the complete verification workflow on one commit.
+
+## 0.16.0 release notes
 
 - **Controls and input.** [Tables](models.md#tables) can freeze rows and validate edits. Tree delegates can move items between parents. [Native editors](custom-items.md#preparation-ime-and-accessibility) report the committed document revision and selection so a late IME commit can be rejected after the document changes.
 - **Rendering.** MLIR records which scene updates depend on a changed property. The renderer can reuse prepared rows, text geometry and retained subtrees. Use [frame profiling](testing/profiling.md) to inspect the work performed for a particular scene.
@@ -92,15 +99,15 @@ Each of the five compiler crates depends on a matching, version-pinned `-tail` c
 
 ### Check a candidate before tagging
 
-1. Freeze the intended changes. Run `python3 tools/release/version.py set 0.16.0` when changing versions. This updates package manifests, templates, examples and lockfiles, including the separate Emberwatch workspace. Review both Cargo and Bazel locks for unrelated upgrades.
+1. Freeze the intended changes. Run `python3 tools/release/version.py set 0.17.0` when changing versions. This updates package manifests, templates, examples and lockfiles, including the separate Emberwatch workspace. Review both Cargo and Bazel locks for unrelated upgrades.
 2. Run the checks below with Python 3.11 or later. The package command shares `BOOTSTRAP_CRATES` with CI and the publisher, including `xrack-core`, `xrack-macros`, `xrack-ecs` and `xrack-game`. It compiles the archived sources. Use `--allow-dirty` only for a local rehearsal. Use `--no-verify` only for archive inventory.
 3. Once the intended commit is on main, start [Release candidate checks](../.github/workflows/release-preflight.yml) with `gh workflow run release-preflight.yml --ref main`. Check the commit in the run title. This read-only workflow pins that commit and starts full desktop CI, Python wheels and both mobile SDKs in parallel. Later main pushes only run [quick checks](../tools/ci/README.md#choose-a-run) and cannot supersede this run.
 4. Wait for the complete candidate to pass. If a job never got a runner or failed for an infrastructure reason, retry the failed jobs in that run with `gh run rerun RUN_ID --failed`. A code fix requires a fresh candidate. Stable tag workflows require one successful candidate for the exact commit with all 23 release artifacts present and unexpired. Tag that verified commit explicitly, even if main has advanced.
 5. Check mobile consumer results and the [device matrix](testing/mobile.md). Confirm the registry token can create new crate names. Tag only the verified commit. After publication, verify Gradle and SwiftPM consumers against the public registries.
 
 ```sh
-python3 tools/release/version.py check --tag v0.16.0
-python3 tools/release/package_vscode.py check-tag v0.16.0
+python3 tools/release/version.py check --tag v0.17.0
+python3 tools/release/package_vscode.py check-tag v0.17.0
 python3 tools/release/version.py package
 python3 -m unittest discover -s tools/ci
 bazel test //tools:publish_crates_test //tests/mobile:package_sdk_test

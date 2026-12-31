@@ -1,5 +1,5 @@
 {
-  "checksum": "38c5d4142e97c637211b0762f21434708b773a1c53810e5067d83cbf19a778e6",
+  "checksum": "3bfea0ed4e6a14c292562af7518ce8d43ff265181ec8e356e3eb99a00db4dd9d",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -31274,7 +31274,7 @@
       ],
       "version": "0.8.29"
     },
-    "xrack 0.16.0": {
+    "xrack 0.17.0": {
       "build_script_attrs": {},
       "common_attrs": {
         "crate_features": {
@@ -31508,9 +31508,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-assets 0.16.0": {
+    "xrack-assets 0.17.0": {
       "common_attrs": {
         "crate_features": [
           "default",
@@ -31569,9 +31569,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-build 0.16.0": {
+    "xrack-build 0.17.0": {
       "common_attrs": {
         "crate_features": [
           "bundled",
@@ -31610,9 +31610,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-codegen 0.16.0": {
+    "xrack-codegen 0.17.0": {
       "common_attrs": {
         "deps": [
           {
@@ -31646,9 +31646,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-compiler 0.16.0": {
+    "xrack-compiler 0.17.0": {
       "common_attrs": {
         "deps": [
           {
@@ -31690,9 +31690,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-core 0.16.0": {
+    "xrack-core 0.17.0": {
       "common_attrs": {
         "edition": "2024"
       },
@@ -31713,9 +31713,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-devtools 0.16.0": {
+    "xrack-devtools 0.17.0": {
       "common_attrs": {
         "deps": {
           "common": [
@@ -31771,9 +31771,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-devtools-bridge 0.16.0": {
+    "xrack-devtools-bridge 0.17.0": {
       "common_attrs": {
         "deps": {
           "common": [
@@ -31840,9 +31840,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-ecs 0.16.0": {
+    "xrack-ecs 0.17.0": {
       "common_attrs": {
         "crate_features": [
           "default",
@@ -31883,9 +31883,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-game 0.16.0": {
+    "xrack-game 0.17.0": {
       "common_attrs": {
         "crate_features": [
           "studio"
@@ -31941,9 +31941,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-game-editor 0.16.0": {
+    "xrack-game-editor 0.17.0": {
       "build_script_attrs": {},
       "common_attrs": {
         "deps": {
@@ -31998,9 +31998,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-interpreter 0.16.0": {
+    "xrack-interpreter 0.17.0": {
       "common_attrs": {
         "crate_features": [
           "live-reload"
@@ -32038,9 +32038,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-ir 0.16.0": {
+    "xrack-ir 0.17.0": {
       "common_attrs": {
         "deps": [
           {
@@ -32079,9 +32079,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-layout 0.16.0": {
+    "xrack-layout 0.17.0": {
       "common_attrs": {
         "crate_features": [
           "web-3d"
@@ -32123,9 +32123,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-lsp 0.16.0": {
+    "xrack-lsp 0.17.0": {
       "common_attrs": {
         "deps": [
           {
@@ -32151,9 +32151,9 @@
       "name": "xrack-lsp",
       "repository": null,
       "targets": [],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-macros 0.16.0": {
+    "xrack-macros 0.17.0": {
       "common_attrs": {
         "deps": [
           {
@@ -32184,9 +32184,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-media 0.16.0": {
+    "xrack-media 0.17.0": {
       "common_attrs": {
         "crate_features": {
           "common": [
@@ -32455,9 +32455,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-media-bin-aarch64-apple-darwin 0.16.0": {
+    "xrack-media-bin-aarch64-apple-darwin 0.17.0": {
       "common_attrs": {
         "edition": "2024"
       },
@@ -32478,9 +32478,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-media-bin-aarch64-pc-windows-msvc 0.16.0": {
+    "xrack-media-bin-aarch64-pc-windows-msvc 0.17.0": {
       "common_attrs": {
         "edition": "2024"
       },
@@ -32501,9 +32501,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-media-bin-aarch64-unknown-linux-gnu 0.16.0": {
+    "xrack-media-bin-aarch64-unknown-linux-gnu 0.17.0": {
       "common_attrs": {
         "edition": "2024"
       },
@@ -32524,9 +32524,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-media-bin-x86_64-pc-windows-msvc 0.16.0": {
+    "xrack-media-bin-x86_64-pc-windows-msvc 0.17.0": {
       "common_attrs": {
         "edition": "2024"
       },
@@ -32547,9 +32547,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-media-bin-x86_64-unknown-linux-gnu 0.16.0": {
+    "xrack-media-bin-x86_64-unknown-linux-gnu 0.17.0": {
       "common_attrs": {
         "edition": "2024"
       },
@@ -32570,9 +32570,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-mlir 0.16.0": {
+    "xrack-mlir 0.17.0": {
       "common_attrs": {
         "deps": [
           {
@@ -32599,9 +32599,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-mlir-bin-aarch64-apple-darwin 0.16.0": {
+    "xrack-mlir-bin-aarch64-apple-darwin 0.17.0": {
       "common_attrs": {
         "edition": "2024"
       },
@@ -32622,9 +32622,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-mlir-bin-aarch64-pc-windows-msvc 0.16.0": {
+    "xrack-mlir-bin-aarch64-pc-windows-msvc 0.17.0": {
       "common_attrs": {
         "edition": "2024"
       },
@@ -32645,9 +32645,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-mlir-bin-aarch64-unknown-linux-gnu 0.16.0": {
+    "xrack-mlir-bin-aarch64-unknown-linux-gnu 0.17.0": {
       "common_attrs": {
         "edition": "2024"
       },
@@ -32668,9 +32668,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-mlir-bin-x86_64-pc-windows-msvc 0.16.0": {
+    "xrack-mlir-bin-x86_64-pc-windows-msvc 0.17.0": {
       "common_attrs": {
         "edition": "2024"
       },
@@ -32691,9 +32691,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-mlir-bin-x86_64-unknown-linux-gnu 0.16.0": {
+    "xrack-mlir-bin-x86_64-unknown-linux-gnu 0.17.0": {
       "common_attrs": {
         "edition": "2024"
       },
@@ -32714,9 +32714,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-painter 0.16.0": {
+    "xrack-painter 0.17.0": {
       "common_attrs": {
         "deps": {
           "common": [
@@ -32816,9 +32816,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-parser 0.16.0": {
+    "xrack-parser 0.17.0": {
       "build_script_attrs": {},
       "common_attrs": {
         "deps": [
@@ -32861,9 +32861,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-pdf 0.16.0": {
+    "xrack-pdf 0.17.0": {
       "common_attrs": {
         "deps": [
           {
@@ -32894,9 +32894,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-platform-winit 0.16.0": {
+    "xrack-platform-winit 0.17.0": {
       "common_attrs": {
         "deps": {
           "common": [
@@ -33077,9 +33077,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-preview 0.16.0": {
+    "xrack-preview 0.17.0": {
       "common_attrs": {
         "deps": [
           {
@@ -33117,9 +33117,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-python 0.16.0": {
+    "xrack-python 0.17.0": {
       "common_attrs": {
         "deps": [
           {
@@ -33152,9 +33152,9 @@
       "package_url": "https://github.com/smallsunsun1/xrack",
       "repository": null,
       "targets": [],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-renderer-wgpu 0.16.0": {
+    "xrack-renderer-wgpu 0.17.0": {
       "common_attrs": {
         "crate_features": [
           "default",
@@ -33380,9 +33380,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-resources 0.16.0": {
+    "xrack-resources 0.17.0": {
       "common_attrs": {
         "deps": [
           {
@@ -33473,9 +33473,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-runtime 0.16.0": {
+    "xrack-runtime 0.17.0": {
       "common_attrs": {
         "crate_features": [
           "web-3d"
@@ -33623,9 +33623,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-scene-import 0.16.0": {
+    "xrack-scene-import 0.17.0": {
       "common_attrs": {
         "deps": [
           {
@@ -33696,9 +33696,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-syntax 0.16.0": {
+    "xrack-syntax 0.17.0": {
       "common_attrs": {
         "deps": [
           {
@@ -33725,9 +33725,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrack-testing 0.16.0": {
+    "xrack-testing 0.17.0": {
       "common_attrs": {
         "deps": [
           {
@@ -33762,9 +33762,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrackc-bin-aarch64-apple-darwin 0.16.0": {
+    "xrackc-bin-aarch64-apple-darwin 0.17.0": {
       "common_attrs": {
         "edition": "2024"
       },
@@ -33785,9 +33785,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrackc-bin-aarch64-apple-darwin-tail 0.16.0": {
+    "xrackc-bin-aarch64-apple-darwin-tail 0.17.0": {
       "common_attrs": {
         "edition": "2024"
       },
@@ -33808,9 +33808,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrackc-bin-aarch64-pc-windows-msvc 0.16.0": {
+    "xrackc-bin-aarch64-pc-windows-msvc 0.17.0": {
       "common_attrs": {
         "edition": "2024"
       },
@@ -33831,9 +33831,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrackc-bin-aarch64-pc-windows-msvc-tail 0.16.0": {
+    "xrackc-bin-aarch64-pc-windows-msvc-tail 0.17.0": {
       "common_attrs": {
         "edition": "2024"
       },
@@ -33854,9 +33854,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrackc-bin-aarch64-unknown-linux-gnu 0.16.0": {
+    "xrackc-bin-aarch64-unknown-linux-gnu 0.17.0": {
       "common_attrs": {
         "edition": "2024"
       },
@@ -33877,9 +33877,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrackc-bin-aarch64-unknown-linux-gnu-tail 0.16.0": {
+    "xrackc-bin-aarch64-unknown-linux-gnu-tail 0.17.0": {
       "common_attrs": {
         "edition": "2024"
       },
@@ -33900,9 +33900,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrackc-bin-x86_64-pc-windows-msvc 0.16.0": {
+    "xrackc-bin-x86_64-pc-windows-msvc 0.17.0": {
       "common_attrs": {
         "edition": "2024"
       },
@@ -33923,9 +33923,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrackc-bin-x86_64-pc-windows-msvc-tail 0.16.0": {
+    "xrackc-bin-x86_64-pc-windows-msvc-tail 0.17.0": {
       "common_attrs": {
         "edition": "2024"
       },
@@ -33946,9 +33946,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrackc-bin-x86_64-unknown-linux-gnu 0.16.0": {
+    "xrackc-bin-x86_64-unknown-linux-gnu 0.17.0": {
       "common_attrs": {
         "edition": "2024"
       },
@@ -33969,9 +33969,9 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
-    "xrackc-bin-x86_64-unknown-linux-gnu-tail 0.16.0": {
+    "xrackc-bin-x86_64-unknown-linux-gnu-tail 0.17.0": {
       "common_attrs": {
         "edition": "2024"
       },
@@ -33992,7 +33992,7 @@
           }
         }
       ],
-      "version": "0.16.0"
+      "version": "0.17.0"
     },
     "yazi 0.2.2": {
       "common_attrs": {
@@ -35516,55 +35516,55 @@
     "pyo3-introspection 0.29.0"
   ],
   "workspace_members": {
-    "xrack 0.16.0": "crates/xrack",
-    "xrack-assets 0.16.0": "crates/xrack-assets",
-    "xrack-build 0.16.0": "crates/xrack-build",
-    "xrack-codegen 0.16.0": "crates/xrack-codegen",
-    "xrack-compiler 0.16.0": "crates/xrack-compiler",
-    "xrack-core 0.16.0": "crates/xrack-core",
-    "xrack-devtools 0.16.0": "crates/xrack-devtools",
-    "xrack-devtools-bridge 0.16.0": "crates/xrack-devtools-bridge",
-    "xrack-ecs 0.16.0": "crates/xrack-ecs",
-    "xrack-game 0.16.0": "crates/xrack-game",
-    "xrack-game-editor 0.16.0": "crates/xrack-game-editor",
-    "xrack-interpreter 0.16.0": "crates/xrack-interpreter",
-    "xrack-ir 0.16.0": "crates/xrack-ir",
-    "xrack-layout 0.16.0": "crates/xrack-layout",
-    "xrack-lsp 0.16.0": "crates/xrack-lsp",
-    "xrack-macros 0.16.0": "crates/xrack-macros",
-    "xrack-media 0.16.0": "crates/xrack-media",
-    "xrack-media-bin-aarch64-apple-darwin 0.16.0": "bundles/media/aarch64-apple-darwin",
-    "xrack-media-bin-aarch64-pc-windows-msvc 0.16.0": "bundles/media/aarch64-pc-windows-msvc",
-    "xrack-media-bin-aarch64-unknown-linux-gnu 0.16.0": "bundles/media/aarch64-unknown-linux-gnu",
-    "xrack-media-bin-x86_64-pc-windows-msvc 0.16.0": "bundles/media/x86_64-pc-windows-msvc",
-    "xrack-media-bin-x86_64-unknown-linux-gnu 0.16.0": "bundles/media/x86_64-unknown-linux-gnu",
-    "xrack-mlir 0.16.0": "crates/xrack-mlir",
-    "xrack-mlir-bin-aarch64-apple-darwin 0.16.0": "bundles/mlir/aarch64-apple-darwin",
-    "xrack-mlir-bin-aarch64-pc-windows-msvc 0.16.0": "bundles/mlir/aarch64-pc-windows-msvc",
-    "xrack-mlir-bin-aarch64-unknown-linux-gnu 0.16.0": "bundles/mlir/aarch64-unknown-linux-gnu",
-    "xrack-mlir-bin-x86_64-pc-windows-msvc 0.16.0": "bundles/mlir/x86_64-pc-windows-msvc",
-    "xrack-mlir-bin-x86_64-unknown-linux-gnu 0.16.0": "bundles/mlir/x86_64-unknown-linux-gnu",
-    "xrack-painter 0.16.0": "crates/xrack-painter",
-    "xrack-parser 0.16.0": "crates/xrack-parser",
-    "xrack-pdf 0.16.0": "crates/xrack-pdf",
-    "xrack-platform-winit 0.16.0": "crates/xrack-platform-winit",
-    "xrack-preview 0.16.0": "crates/xrack-preview",
-    "xrack-python 0.16.0": "bindings/python",
-    "xrack-renderer-wgpu 0.16.0": "crates/xrack-renderer-wgpu",
-    "xrack-resources 0.16.0": "crates/xrack-resources",
-    "xrack-runtime 0.16.0": "crates/xrack-runtime",
-    "xrack-scene-import 0.16.0": "crates/xrack-scene-import",
-    "xrack-syntax 0.16.0": "crates/xrack-syntax",
-    "xrack-testing 0.16.0": "crates/xrack-testing",
-    "xrackc-bin-aarch64-apple-darwin 0.16.0": "bundles/compiler/aarch64-apple-darwin",
-    "xrackc-bin-aarch64-apple-darwin-tail 0.16.0": "bundles/compiler-tail/aarch64-apple-darwin",
-    "xrackc-bin-aarch64-pc-windows-msvc 0.16.0": "bundles/compiler/aarch64-pc-windows-msvc",
-    "xrackc-bin-aarch64-pc-windows-msvc-tail 0.16.0": "bundles/compiler-tail/aarch64-pc-windows-msvc",
-    "xrackc-bin-aarch64-unknown-linux-gnu 0.16.0": "bundles/compiler/aarch64-unknown-linux-gnu",
-    "xrackc-bin-aarch64-unknown-linux-gnu-tail 0.16.0": "bundles/compiler-tail/aarch64-unknown-linux-gnu",
-    "xrackc-bin-x86_64-pc-windows-msvc 0.16.0": "bundles/compiler/x86_64-pc-windows-msvc",
-    "xrackc-bin-x86_64-pc-windows-msvc-tail 0.16.0": "bundles/compiler-tail/x86_64-pc-windows-msvc",
-    "xrackc-bin-x86_64-unknown-linux-gnu 0.16.0": "bundles/compiler/x86_64-unknown-linux-gnu",
-    "xrackc-bin-x86_64-unknown-linux-gnu-tail 0.16.0": "bundles/compiler-tail/x86_64-unknown-linux-gnu"
+    "xrack 0.17.0": "crates/xrack",
+    "xrack-assets 0.17.0": "crates/xrack-assets",
+    "xrack-build 0.17.0": "crates/xrack-build",
+    "xrack-codegen 0.17.0": "crates/xrack-codegen",
+    "xrack-compiler 0.17.0": "crates/xrack-compiler",
+    "xrack-core 0.17.0": "crates/xrack-core",
+    "xrack-devtools 0.17.0": "crates/xrack-devtools",
+    "xrack-devtools-bridge 0.17.0": "crates/xrack-devtools-bridge",
+    "xrack-ecs 0.17.0": "crates/xrack-ecs",
+    "xrack-game 0.17.0": "crates/xrack-game",
+    "xrack-game-editor 0.17.0": "crates/xrack-game-editor",
+    "xrack-interpreter 0.17.0": "crates/xrack-interpreter",
+    "xrack-ir 0.17.0": "crates/xrack-ir",
+    "xrack-layout 0.17.0": "crates/xrack-layout",
+    "xrack-lsp 0.17.0": "crates/xrack-lsp",
+    "xrack-macros 0.17.0": "crates/xrack-macros",
+    "xrack-media 0.17.0": "crates/xrack-media",
+    "xrack-media-bin-aarch64-apple-darwin 0.17.0": "bundles/media/aarch64-apple-darwin",
+    "xrack-media-bin-aarch64-pc-windows-msvc 0.17.0": "bundles/media/aarch64-pc-windows-msvc",
+    "xrack-media-bin-aarch64-unknown-linux-gnu 0.17.0": "bundles/media/aarch64-unknown-linux-gnu",
+    "xrack-media-bin-x86_64-pc-windows-msvc 0.17.0": "bundles/media/x86_64-pc-windows-msvc",
+    "xrack-media-bin-x86_64-unknown-linux-gnu 0.17.0": "bundles/media/x86_64-unknown-linux-gnu",
+    "xrack-mlir 0.17.0": "crates/xrack-mlir",
+    "xrack-mlir-bin-aarch64-apple-darwin 0.17.0": "bundles/mlir/aarch64-apple-darwin",
+    "xrack-mlir-bin-aarch64-pc-windows-msvc 0.17.0": "bundles/mlir/aarch64-pc-windows-msvc",
+    "xrack-mlir-bin-aarch64-unknown-linux-gnu 0.17.0": "bundles/mlir/aarch64-unknown-linux-gnu",
+    "xrack-mlir-bin-x86_64-pc-windows-msvc 0.17.0": "bundles/mlir/x86_64-pc-windows-msvc",
+    "xrack-mlir-bin-x86_64-unknown-linux-gnu 0.17.0": "bundles/mlir/x86_64-unknown-linux-gnu",
+    "xrack-painter 0.17.0": "crates/xrack-painter",
+    "xrack-parser 0.17.0": "crates/xrack-parser",
+    "xrack-pdf 0.17.0": "crates/xrack-pdf",
+    "xrack-platform-winit 0.17.0": "crates/xrack-platform-winit",
+    "xrack-preview 0.17.0": "crates/xrack-preview",
+    "xrack-python 0.17.0": "bindings/python",
+    "xrack-renderer-wgpu 0.17.0": "crates/xrack-renderer-wgpu",
+    "xrack-resources 0.17.0": "crates/xrack-resources",
+    "xrack-runtime 0.17.0": "crates/xrack-runtime",
+    "xrack-scene-import 0.17.0": "crates/xrack-scene-import",
+    "xrack-syntax 0.17.0": "crates/xrack-syntax",
+    "xrack-testing 0.17.0": "crates/xrack-testing",
+    "xrackc-bin-aarch64-apple-darwin 0.17.0": "bundles/compiler/aarch64-apple-darwin",
+    "xrackc-bin-aarch64-apple-darwin-tail 0.17.0": "bundles/compiler-tail/aarch64-apple-darwin",
+    "xrackc-bin-aarch64-pc-windows-msvc 0.17.0": "bundles/compiler/aarch64-pc-windows-msvc",
+    "xrackc-bin-aarch64-pc-windows-msvc-tail 0.17.0": "bundles/compiler-tail/aarch64-pc-windows-msvc",
+    "xrackc-bin-aarch64-unknown-linux-gnu 0.17.0": "bundles/compiler/aarch64-unknown-linux-gnu",
+    "xrackc-bin-aarch64-unknown-linux-gnu-tail 0.17.0": "bundles/compiler-tail/aarch64-unknown-linux-gnu",
+    "xrackc-bin-x86_64-pc-windows-msvc 0.17.0": "bundles/compiler/x86_64-pc-windows-msvc",
+    "xrackc-bin-x86_64-pc-windows-msvc-tail 0.17.0": "bundles/compiler-tail/x86_64-pc-windows-msvc",
+    "xrackc-bin-x86_64-unknown-linux-gnu 0.17.0": "bundles/compiler/x86_64-unknown-linux-gnu",
+    "xrackc-bin-x86_64-unknown-linux-gnu-tail 0.17.0": "bundles/compiler-tail/x86_64-unknown-linux-gnu"
   }
 }
