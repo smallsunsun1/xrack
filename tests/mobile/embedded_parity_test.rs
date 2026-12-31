@@ -1358,6 +1358,19 @@ fn embedded_native_input_preserves_preedit_selection_and_callback_order()
             view.editor().ok_or("no editor after selecting")?.selection,
             [1, 4]
         );
+        // Candidate geometry must follow the UTF-16 insertion point in the
+        // displayed mark even when the committed buffer is unchanged.
+        assert!(view.native_text_edit(edit("anihcd", [2, 2], Some([1, 4]))));
+        view.snapshot()?;
+        let first = view.ime_area().ok_or("missing first marked caret")?;
+        assert!(view.native_text_edit(edit("anihcd", [4, 4], Some([1, 4]))));
+        view.snapshot()?;
+        let last = view.ime_area().ok_or("missing last marked caret")?;
+        assert!(first.x < last.x && first.height > 0.0 && last.y == first.y);
+        assert!(view.native_text_edit(edit("a拼🚀音cd", [4, 4], Some([1, 5]))));
+        view.snapshot()?;
+        assert!(view.ime_area().is_some());
+        assert!(!view.native_text_edit(edit("a拼🚀音cd", [3, 3], Some([1, 5]))));
         assert!(view.native_text_edit(edit("anihcd", [4, 4], Some([1, 4]))));
         assert_eq!(
             view.editor().ok_or("no editor during preedit")?.text,
@@ -1385,6 +1398,7 @@ fn embedded_native_input_preserves_preedit_selection_and_callback_order()
         }));
         view.set_focused(false);
         assert!(view.editor().is_none());
+        assert!(view.ime_area().is_none());
         assert!(
             view.frame_context()
                 .and_then(|(_, input, _)| input.editor.as_ref())

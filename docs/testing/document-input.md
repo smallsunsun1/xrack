@@ -90,6 +90,18 @@ With `-RichDemo` the probe checks the accessible position of an indented quote, 
 
 The [probe](../../examples/document-editor/check-windows.ps1) uses a temporary document and restricts window discovery to the process it starts. It checks editable and read-only text patterns, bold and italic ranges, format-unit navigation, mixed scripts, a named image and a working counter toggle. It does not send global keystrokes or change system accessibility settings.
 
+### NVDA on a private desktop
+
+Use a signed portable NVDA distribution with scratchpad support and a local SAPI voice. The test refuses to run if NVDA is already open. It creates an inactive Win32 desktop, a temporary NVDA profile and an editor with fixed sample content. It requests speech only for this editor's process and checks the editor name, role, first line, Bold button and synthesized WAV data. The file-only test synthesizer starts from the silent profile. The files are removed after the check. NVDA's own keyboard navigation, user-specific voices and pronunciation need a separate listening test.
+
+```powershell
+$bin = bazel info --config=fast-ui bazel-bin
+foreach ($locale in 'en-US','zh-CN') {
+  python examples/document-editor/check-nvda.py "$bin/examples/document-editor/document-editor.exe" --nvda "$env:NVDA_PORTABLE/nvda.exe" --locale $locale
+  if ($LASTEXITCODE) { exit $LASTEXITCODE }
+}
+```
+
 ## Linux provider checks
 
 Build with Bazel. The [AT-SPI probe](../../examples/document-editor/check-linux.py) needs a working display and Vulkan adapter, D-Bus, PyGObject, Python D-Bus bindings and the AT-SPI 2.0 introspection data. Use an Xvfb display with a software Vulkan adapter on a machine without a graphical session. The probe creates a separate session bus, enables the accessibility provider there and inspects only the editor process it launched.
@@ -104,6 +116,15 @@ python3 examples/document-editor/check-linux.py "$app" --locale zh-CN
 Add `--private-display --rich-notes` to run the check on a temporary authenticated Xvfb display and verify the rich toolbar using AT-SPI. The probe inserts a second 2 × 2 grid into the first one, changes the inner cell's alignment and undoes each edit. It then merges and splits two outer cells and restores the source text. It looks up the editor in the child process only.
 
 Both the editable area and read-only preview must expose `06:20` in bold at character offsets `0..5` and `wind` in italics at `6..10`. The provider must expose the image description. Activating the counter through AT-SPI must change the pressed state and the localized description.
+
+### Orca on X11
+
+Use Orca with debug speech logging, Speech Dispatcher, the eSpeak NG module, ALSA's file and null plugins, Xvfb, xauth and xdotool. The probe uses a separate D-Bus session, home, X authority and speech socket. It sends audio to a temporary file. It verifies the actual Orca utterances for focus, two different lines and a selection change, checks the selected AT-SPI range and verifies new non-silent PCM. It does not listen to the user's desktop. The editor changes locale while Orca keeps English role names. On distributions with different module paths, set `XRACK_SPEECHD_MODULES` and `XRACK_SPEECHD_ESPEAK` to the module directory and the eSpeak NG configuration file.
+
+```sh
+python3 examples/document-editor/check-linux.py "$app" --orca --rich-notes
+python3 examples/document-editor/check-linux.py "$app" --orca --rich-notes --locale zh-CN
+```
 
 ### X11 with Fcitx 5 Pinyin
 
@@ -121,6 +142,14 @@ The test types into its own windows and inspects the actual X11 candidate popup.
 An XIM server may keep preedit in its popup and omit marked-text events. XRack resets that input context when the editing target changes. The X11 backend sends a spot at the bottom of the caret because the window system drops its height. Backends with rectangle support keep the original caret rectangle.
 
 The canonical Bazel build applies a small [AccessKit consumer patch](../../bazel/accesskit_consumer_text_formats.patch) so format navigation stops at changes in italic style and link destination. A stock Cargo build using `accesskit_consumer` 0.39.2 can report correct attributes for individual characters but extend the range across adjacent text. For an equivalent Cargo check, apply the patch with `patch -p1` to a private copy of that dependency and pass a Cargo [path override](https://doc.rust-lang.org/cargo/reference/overriding-dependencies.html#paths-overrides) to the build. Keep the registry cache intact.
+
+## Mobile candidate and prediction checks
+
+Run the [mobile device checks](mobile.md) for the SDK consumer. The Android input probe requests an initial insertion marker and continuous updates, moves the prediction cursor past a surrogate pair inside a batch, commits once and rejects input after close. The keyboard form changes the input type while the keyboard owns a mark and verifies that the retired connection cannot request geometry. On iOS, run `ConsumerUITests.testPredictionFollowsUTF16CaretWithoutMovingMarkedResponder` and `testSelectionHandleDragUpdatesTheNativeMenuAndClipboard`. The prediction probe checks the local caret and marked-range rectangle against the host while moving the insertion point in both directions. The backing view must stay put throughout the composition.
+
+Both Android hosts publish the prepared, clipped caret in physical pixels with a view-to-screen matrix. Requests for unsupported character or line boxes return false. The marker uses the bottom of the clipped caret as its baseline. Sensitive fields omit initial surrounding text and composing strings in cursor updates. The Swift and native UIKit responders project insertion queries from the drawing coordinates into the responder's local coordinates.
+
+These probes issue editing operations directly. For a device run, record the OS and keyboard versions, scale, keyboard mode and active screen reader. Enable prediction, replace a selected emoji with a suggestion, rotate the device during composition, then switch fields before accepting a candidate. Repeat while the keyboard floats over the insertion point. Move both selection endpoints and the collapsed handle. Check the loupe against the underlying styled text, re-open the menu and paste once. With TalkBack or VoiceOver, listen to focus, the current line and a selection change, then focus a password field and confirm no raw content is announced. Repeat with the keyboard dismissed and check that a stale callback leaves the next field untouched.
 
 ## Interactive acceptance
 

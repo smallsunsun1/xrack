@@ -325,8 +325,8 @@ impl<C: Component> Application<C> {
         if let Some(keyboard) = &state.ios_keyboard {
             keyboard.focus(self.focus_active && self.ios_application_active && !ime_allowed);
         }
-        if let Some(layout) = self.frame.layout()
-            && let Some(caret) = state
+        let caret = self.frame.layout().and_then(|layout| {
+            state
                 .renderer
                 .text
                 .editor_ime_area(
@@ -337,18 +337,32 @@ impl<C: Component> Application<C> {
                 )
                 .or_else(|| self.input.custom_ime_area(self.frame.scene(), layout))
                 .or(list_caret)
+        });
+        #[cfg(not(target_os = "android"))]
+        if ime_allowed
+            && self.focus_active
+            && let Some(caret) = caret
         {
-            #[cfg(not(target_os = "android"))]
-            if ime_allowed && self.focus_active {
-                // An inactive window can retain a selection and relayout while
-                // another window on this thread owns the native IME.
-                state.window.set_ime_cursor_area(
-                    state.ime_backend.origin(caret),
-                    LogicalSize::new(caret.width, caret.height),
-                );
-            }
-            #[cfg(target_os = "android")]
-            let _ = caret;
+            // An inactive window can retain a selection and relayout while
+            // another window on this thread owns the native IME.
+            state.window.set_ime_cursor_area(
+                state.ime_backend.origin(caret),
+                LogicalSize::new(caret.width, caret.height),
+            );
+        }
+        #[cfg(target_os = "ios")]
+        if native_active
+            && self.focus_active
+            && let Some(native) = &state.ios_text
+        {
+            native.place_cursor(caret);
+        }
+        #[cfg(target_os = "android")]
+        if native_active
+            && self.focus_active
+            && let Some(native) = &mut state.android_text
+        {
+            native.place_cursor(caret, state.window.scale_factor());
         }
         if let Some(frame) = self.frame.prepared() {
             self.session

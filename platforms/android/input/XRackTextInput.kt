@@ -28,6 +28,8 @@ internal fun hideXrackKeyboard(view: View) {
 
 internal class XRackTextInput(private val activity: XRackActivity) : View(activity) {
     private val value = SpannableStringBuilder()
+    // This served view is 1x1. Caret positions are relative to NativeActivity's content.
+    private val cursor = XRackCursorUpdates(this, value, checkNotNull(activity.findViewById<View>(android.R.id.content)))
     private var token = 0L
     private var epoch = 0L
     private var serial = 0L
@@ -71,6 +73,7 @@ internal class XRackTextInput(private val activity: XRackActivity) : View(activi
     }
 
     override fun onDetachedFromWindow() {
+        cursor.reset()
         imeInsets.detach()
         super.onDetachedFromWindow()
     }
@@ -137,7 +140,10 @@ internal class XRackTextInput(private val activity: XRackActivity) : View(activi
             token = newToken
             epoch = newEpoch
             active = false
+            cursor.reset()
+            originalSelection = ""
             BaseInputConnection.removeComposingSpans(value)
+            value.clear()
             // Clear eligibility to receive focus as well as the current focus.
             isFocusable = false
             if (hide) manager().hideSoftInputFromWindow(windowToken, 0)
@@ -162,7 +168,10 @@ internal class XRackTextInput(private val activity: XRackActivity) : View(activi
         Selection.setSelection(value, minOf(start, value.length), minOf(end, value.length))
         isFocusableInTouchMode = true
         requestFocus()
-        if (restart) manager().restartInput(this)
+        if (restart) {
+            cursor.reset()
+            manager().restartInput(this)
+        }
         if (changed && !scrollDismissed) manager().showSoftInput(this, InputMethodManager.SHOW_IMPLICIT)
         updateSelection()
         if (changed) {
@@ -199,6 +208,12 @@ internal class XRackTextInput(private val activity: XRackActivity) : View(activi
         autofillBridge.apply(values)
     }
 
+    fun placeCursor(source: Long, version: Long, acknowledged: Long, x: Float, y: Float, height: Float) {
+        if (active && token == source && epoch == version && serial == acknowledged) {
+            cursor.place(x, y, height, sensitive)
+        }
+    }
+
     override fun onCreateInputConnection(info: EditorInfo): InputConnection? {
         if (!active) return null
         info.inputType = inputType
@@ -206,6 +221,7 @@ internal class XRackTextInput(private val activity: XRackActivity) : View(activi
         if (sensitive) info.imeOptions = info.imeOptions or EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING
         info.initialSelStart = Selection.getSelectionStart(value)
         info.initialSelEnd = Selection.getSelectionEnd(value)
+        if (Build.VERSION.SDK_INT >= 30 && !sensitive) info.setInitialSurroundingText(value)
         return Connection(epoch)
     }
 
@@ -222,6 +238,7 @@ internal class XRackTextInput(private val activity: XRackActivity) : View(activi
     }
 
     private fun publish(kind: Int) {
+        cursor.invalidate()
         val start = selectionStart().coerceAtLeast(0)
         val end = selectionEnd().coerceAtLeast(0)
         val composeStart = BaseInputConnection.getComposingSpanStart(value)
@@ -250,7 +267,8 @@ internal class XRackTextInput(private val activity: XRackActivity) : View(activi
         private val editorToken = token
         private var batches = 0
 
-        private fun valid() = active && generation == epoch && editorToken == token &&
+        private var closed = false
+        private fun valid() = !closed && active && generation == epoch && editorToken == token &&
             hasWindowFocus() && hasFocus()
 
         private fun changed(result: Boolean): Boolean {
@@ -262,6 +280,18 @@ internal class XRackTextInput(private val activity: XRackActivity) : View(activi
         }
 
         override fun getEditable(): Editable? = if (valid()) value else null
+
+        override fun requestCursorUpdates(cursorUpdateMode: Int) =
+            valid() && cursor.request(this, cursorUpdateMode)
+
+        override fun requestCursorUpdates(cursorUpdateMode: Int, cursorUpdateFilter: Int) =
+            valid() && cursor.request(this, cursorUpdateMode, cursorUpdateFilter)
+
+        override fun closeConnection() {
+            closed = true
+            cursor.close(this)
+            super.closeConnection()
+        }
 
         override fun beginBatchEdit(): Boolean {
             if (!valid()) return false

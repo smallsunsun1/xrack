@@ -236,7 +236,7 @@ class XRackSurfaceView @JvmOverloads constructor(
                     if (accessibility.active) nativePublishAccessibility(token)
                     if (hasWindowFocus()) {
                         val state = nativeEditor(token)
-                        editor.sync(state)
+                        editor.present(state, density)
                         autofillBridge.sync(state?.offersAutofill == true)
                     }
                     textEditing.reconcile { nativeTextMenuIsCurrent(token, it) }

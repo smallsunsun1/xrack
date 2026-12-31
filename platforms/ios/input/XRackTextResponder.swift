@@ -185,6 +185,41 @@ final class XRackTextResponder: UITextView, UITextViewDelegate {
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { nil }
 
+    // UIKit can end a composition if the backing UITextView moves. Translate
+    // the rendered insertion point for candidate queries without moving it.
+    private var renderedCaret: CGRect?
+
+    func placeInsertion(_ caret: CGRect?) {
+        renderedCaret = caret
+        if let caret, !hasMarkedInput, frame != caret { frame = caret }
+    }
+
+    private var localInsertion: CGRect? {
+        guard let renderedCaret, let superview, isFirstResponder, !synchronizing else { return nil }
+        return convert(renderedCaret, from: superview)
+    }
+
+    override func caretRect(for position: UITextPosition) -> CGRect {
+        if let localInsertion, let selection = selectedTextRange,
+           offset(from: position, to: selection.end) == 0 {
+            return localInsertion
+        }
+        return super.caretRect(for: position)
+    }
+
+    override func firstRect(for range: UITextRange) -> CGRect {
+        if let localInsertion {
+            if range.isEmpty, let selection = selectedTextRange, offset(from: range.start, to: selection.end) == 0 {
+                return localInsertion
+            }
+            if let marked = markedTextRange, offset(from: range.start, to: marked.start) == 0,
+               offset(from: range.end, to: marked.end) == 0 {
+                return localInsertion
+            }
+        }
+        return super.firstRect(for: range)
+    }
+
     func keepSelectionInScene(session: UInt64) { engineSelectionSession = session }
 
     private var engineOwnsSelection: Bool {
@@ -232,6 +267,7 @@ final class XRackTextResponder: UITextView, UITextViewDelegate {
         synchronizing = true
         defer { synchronizing = false }
         guard let next else {
+            renderedCaret = nil
             markedInput = nil
             engineSelectionSession = nil
             if markedTextRange != nil { unmarkText() }

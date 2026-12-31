@@ -22,6 +22,9 @@ internal data class XRackEditorState(
     val fieldNavigation: Int,
     val purpose: Int,
     val assistance: Int,
+    val cursorX: Float,
+    val cursorY: Float,
+    val cursorHeight: Float,
 ) {
     val inputType: Int get() = xrackAssistedInputType(xrackInputType(keyboard, multiline), assistance)
     val sensitive: Boolean get() = keyboard == 1 || purpose in 2..4
@@ -56,6 +59,7 @@ internal class XRackEmbeddedEditor(
     private val showSoftInputOnFocus: () -> Boolean,
 ) {
     private val value = SpannableStringBuilder()
+    private val cursor = XRackCursorUpdates(view, value)
     private var state: XRackEditorState? = null
     private var generation = 0L
     private var advertisedOptions: Int? = null
@@ -80,6 +84,7 @@ internal class XRackEmbeddedEditor(
         state = next
         if (changed) {
             generation++
+            cursor.reset()
             scrollDismissedSession = null
         }
         if (next == null) {
@@ -99,7 +104,10 @@ internal class XRackEmbeddedEditor(
         if (anchor != next.anchor || caret != next.caret) Selection.setSelection(value, next.anchor, next.caret)
         val restart = changed || advertisedOptions != next.imeOptions || advertisedType != next.inputType
         if (restart) {
-            if (!changed) generation++
+            if (!changed) {
+                generation++
+                cursor.reset()
+            }
             advertisedOptions = next.imeOptions
             advertisedType = next.inputType
         }
@@ -108,7 +116,15 @@ internal class XRackEmbeddedEditor(
         if (changed && showKeyboard && showSoftInputOnFocus()) {
             manager()?.showSoftInput(view, InputMethodManager.SHOW_IMPLICIT)
         }
-        if (notify && (changed || previous != next || discardMarked)) updateSelection()
+        if (notify && (changed || previous?.anchor != next.anchor || previous.caret != next.caret ||
+            previous.text != next.text || discardMarked)) updateSelection()
+    }
+
+    fun present(next: XRackEditorState?, density: Float) {
+        sync(next)
+        if (next != null && state === next) {
+            cursor.place(next.cursorX * density, next.cursorY * density, next.cursorHeight * density, next.sensitive)
+        }
     }
 
     fun pauseInput() {
@@ -170,6 +186,7 @@ internal class XRackEmbeddedEditor(
         private fun changed(result: Boolean): Boolean {
             if (!result || !valid()) return false
             val current = state ?: return false
+            cursor.invalidate()
             val (accepted, next) = publishEdit(current)
             if (accepted && next?.session == current.session && markedStart >= 0) {
                 state = next
@@ -185,8 +202,15 @@ internal class XRackEmbeddedEditor(
         override fun closeConnection() {
             // A connection replaced by restartInput must never commit the new editor's buffer.
             closed = true
+            cursor.close(this)
             super.closeConnection()
         }
+
+        override fun requestCursorUpdates(cursorUpdateMode: Int) =
+            valid() && cursor.request(this, cursorUpdateMode)
+
+        override fun requestCursorUpdates(cursorUpdateMode: Int, cursorUpdateFilter: Int) =
+            valid() && cursor.request(this, cursorUpdateMode, cursorUpdateFilter)
 
         override fun beginBatchEdit(): Boolean {
             if (!valid()) return false

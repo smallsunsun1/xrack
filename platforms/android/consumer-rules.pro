@@ -20,7 +20,7 @@
     void updateAccessibility(long, int, int[], float[], java.lang.String[]);
 }
 -keep class dev.xrack.platform.XRackEditorState {
-    <init>(long, java.lang.String, int, int, int, boolean, int, int, int, int);
+    <init>(long, java.lang.String, int, int, int, boolean, int, int, int, int, float, float, float);
 }
 -keep class dev.xrack.platform.XRackDialogRequest {
     <init>(long, int, java.lang.String, java.lang.String, java.lang.String, java.lang.String[], java.lang.String, java.lang.String);

@@ -511,6 +511,12 @@ open class XRackActivity : NativeActivity(), LifecycleOwner {
         }
     }
 
+    private fun placeTextCursor(token: Long, epoch: Long, serial: Long, x: Float, y: Float, height: Float) {
+        runOnUiThread {
+            if (token == systemToken && !isDestroyed) textInput?.placeCursor(token, epoch, serial, x, y, height)
+        }
+    }
+
     private fun autofillEnabled(): Boolean =
         getSystemService(AutofillManager::class.java)?.isEnabled == true
 

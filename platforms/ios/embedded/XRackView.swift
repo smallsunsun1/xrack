@@ -1585,13 +1585,13 @@ public final class XRackView: UIView {
     private func syncEditor(_ view: OpaquePointer) {
         guard acceptsWindowInput else { return }
         var x: Float = 0, y: Float = 0, width: Float = 0, height: Float = 0
-        if !editor.hasMarkedInput, xrack_view_ime_area(view, &x, &y, &width, &height) == 1 {
-            // Moving UIKit's backing editor during preedit can end marked text prematurely.
-            let caret = CGRect(x: CGFloat(x), y: CGFloat(y), width: max(1, CGFloat(width)),
-                               height: max(1, CGFloat(height)))
-            if editor.frame != caret { editor.frame = caret }
-        }
         let state = readEditor(view)
+        if state != nil, xrack_view_ime_area(view, &x, &y, &width, &height) == 1 {
+            editor.placeInsertion(CGRect(x: CGFloat(x), y: CGFloat(y), width: max(1, CGFloat(width)),
+                                         height: max(1, CGFloat(height))))
+        } else {
+            editor.placeInsertion(nil)
+        }
         let wasEditing = editor.isFirstResponder
         editor.sync(state)
         if state == nil && wasEditing && acceptsWindowInput { becomeFirstResponder() }

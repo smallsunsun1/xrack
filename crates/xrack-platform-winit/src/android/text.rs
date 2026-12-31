@@ -73,6 +73,7 @@ pub(crate) struct TextInput {
     assistance: u8,
     autofill: AutofillForm,
     published_autofill: Vec<AutofillField>,
+    published_cursor: Option<(i64, i64, [f32; 3])>,
     composing: bool,
     applying: bool,
     keyboard_requested: bool,
@@ -159,6 +160,7 @@ impl TextInput {
             assistance: 0,
             autofill: AutofillForm::default(),
             published_autofill: Vec::new(),
+            published_cursor: None,
             composing: false,
             applying: false,
             keyboard_requested: false,
@@ -285,6 +287,43 @@ impl TextInput {
             self.serial = 0;
             self.composing = false;
             let _ = self.sync("", 0..0, false, false);
+        }
+    }
+
+    pub fn place_cursor(&mut self, caret: Option<xrack_layout::Rect>, scale: f64) {
+        if self.focused.is_none() {
+            return;
+        }
+        let scale = scale as f32;
+        let bounds = caret.map_or([0.0; 3], |rect| {
+            [rect.x * scale, rect.y * scale, rect.height * scale]
+        });
+        let update = (self.epoch, self.serial, bounds);
+        if self.published_cursor == Some(update) {
+            return;
+        }
+        // A composing edit does not replace the editable buffer on Android.
+        // Deliver geometry independently so the candidate UI can still move.
+        let [x, top, height] = bounds;
+        if super::directory::with_activity(&self.app, |env, activity| {
+            env.call_method(
+                activity,
+                jni_str!("placeTextCursor"),
+                jni_sig!("(JJJFFF)V"),
+                &[
+                    JValue::Long(self.token),
+                    JValue::Long(self.epoch),
+                    JValue::Long(self.serial),
+                    JValue::Float(x),
+                    JValue::Float(top),
+                    JValue::Float(height),
+                ],
+            )?;
+            Ok(())
+        })
+        .is_ok()
+        {
+            self.published_cursor = Some(update);
         }
     }
 

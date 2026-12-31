@@ -576,6 +576,54 @@ def check_rich_notes(
         )
 
 
+def exercise_orca(
+    executable: Path, path: Path, desktop: Atspi.Accessible, locale: str
+) -> None:
+    from check_orca import reading
+
+    if locale == "zh-CN":
+        label, first, second = "富文本便笺", "沿着运河", "星期六清晨"
+    else:
+        label, first, second = (
+            "Rich notes",
+            "First light on the canal",
+            "Follow the old tram",
+        )
+    with (
+        reading(path) as reader,
+        child(str(executable), "--locale", locale, "--rich-demo") as app,
+    ):
+        nodes = read_window(desktop, app, label)
+        editor = next(
+            n
+            for n in nodes
+            if n.get_name() == label
+            and n.get_state_set().contains(Atspi.StateType.EDITABLE)
+        )
+        window = window_id(app, "Draft")
+        focus(window, editor)
+        reader.wait(label, "entry")
+        start = reader.size()
+        key(window, "ctrl+Home")
+        reader.wait(first)
+        key(window, "Down")
+        reader.wait(second)
+        key(window, "ctrl+shift+Home")
+        # Orca can announce the range as "document selected to cursor position"
+        # or read its contents followed by the selection state.
+        reader.wait("selected")
+        editor.clear_cache()
+        selected = Atspi.Text.get_selection(editor, 0)
+        if selected is None or not Atspi.Text.get_text(
+            editor, selected.start_offset, selected.end_offset
+        ).startswith(first):
+            raise AssertionError("Selected text does not start at the heading")
+        reader.check_audio(start)
+        print(
+            f"Passed {locale} Orca focus, line navigation, selection and private speech synthesis."
+        )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("executable", type=Path)
@@ -600,7 +648,13 @@ def main() -> None:
         type=Path,
         help="Also test the inventory table from //examples/table:records",
     )
+    parser.add_argument(
+        "--orca",
+        action="store_true",
+        help="Read the rich editor with Orca using a private X display and file-only speech output",
+    )
     args = parser.parse_args()
+    args.private_display |= args.orca
     if args.records and not args.pinyin:
         parser.error("--records requires --pinyin")
     os.environ["GSETTINGS_BACKEND"] = "memory"
@@ -633,6 +687,8 @@ def main() -> None:
                 print(
                     f"Passed {args.locale} AT-SPI with {len(nodes)} descendants, text ranges, image and action."
                 )
+            if args.orca:
+                exercise_orca(args.executable.resolve(), path, desktop, args.locale)
             if args.rich_notes:
                 check_rich_notes(
                     args.executable.resolve(),

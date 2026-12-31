@@ -1065,6 +1065,9 @@ impl PreviewScene {
     }
 
     pub fn ime_area(&self) -> Option<Rect> {
+        if !self.window_status.active || self.input.menu_open() {
+            return None;
+        }
         self.ime_area
     }
 
@@ -4922,6 +4925,7 @@ impl PreviewScene {
         status.active = self.window_selected && status.minimized != Some(true);
         let deactivated = self.window_status.active && !status.active;
         if deactivated {
+            self.ime_area = None;
             self.discard_back_gesture();
             self.release_gamepads();
             self.clipboard_request = None;

@@ -12,7 +12,7 @@ use objc2_foundation::{
 };
 use objc2_ui_kit::{
     NSObjectUIAccessibility, UIKey, UIKeyModifierFlags, UIKeyboardHIDUsage, UIPress,
-    UIPressesEvent, UITextField, UITextInput, UITextView, UIView,
+    UIPressesEvent, UITextField, UITextInput, UITextPosition, UITextRange, UITextView, UIView,
 };
 use std::{cell::RefCell, rc::Rc};
 use winit::{
@@ -183,6 +183,42 @@ macro_rules! text_responder {
 
             unsafe impl $name {
 
+                #[method(caretRectForPosition:)]
+                fn caret_rect(&self, position: &UITextPosition) -> CGRect {
+                    // SAFETY: The positions and responder belong to UIKit's main thread.
+                    unsafe {
+                        if let Some(rect) = self.rendered_insertion()
+                            && let Some(selection) = self.selectedTextRange()
+                            && self.offsetFromPosition_toPosition(position, &selection.end()) == 0
+                        {
+                            return rect;
+                        }
+                        msg_send![super(self), caretRectForPosition: position]
+                    }
+                }
+
+                #[method(firstRectForRange:)]
+                fn first_rect(&self, range: &UITextRange) -> CGRect {
+                    // SAFETY: Only the active insertion and marked range use the scene
+                    // rectangle. Keep UIKit's own geometry for every other query.
+                    unsafe {
+                        if let Some(rect) = self.rendered_insertion() {
+                            if range.isEmpty() && let Some(selection) = self.selectedTextRange()
+                                && self.offsetFromPosition_toPosition(&range.start(), &selection.end()) == 0
+                            {
+                                return rect;
+                            }
+                            if let Some(marked) = self.markedTextRange()
+                                && self.offsetFromPosition_toPosition(&range.start(), &marked.start()) == 0
+                                && self.offsetFromPosition_toPosition(&range.end(), &marked.end()) == 0
+                            {
+                                return rect;
+                            }
+                        }
+                        msg_send![super(self), firstRectForRange: range]
+                    }
+                }
+
                 #[method(canPerformAction:withSender:)]
                 fn can_perform_action(&self, action: Sel, sender: Option<&AnyObject>) -> bool {
                     if let Some(command) = command_for_action(action) {
@@ -272,6 +308,16 @@ macro_rules! text_responder {
         );
 
         impl $name {
+            fn rendered_insertion(&self) -> Option<CGRect> {
+                let rect = self.ivars().actions.insertion_rect($multiline)?;
+                // SAFETY: The XRack view owns this responder and uses the same
+                // logical points as the prepared scene. Never move it during IME.
+                unsafe {
+                    let parent = self.superview()?;
+                    self.isFirstResponder().then(|| self.convertRect_fromView(rect, Some(&parent)))
+                }
+            }
+
             fn update_marked_text(&self, update: impl FnOnce()) {
                 let input = ProtocolObject::from_ref(&**self);
                 self.ivars().actions.update_marked_text($multiline, input, update, || {

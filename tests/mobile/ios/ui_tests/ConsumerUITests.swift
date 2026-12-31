@@ -1023,6 +1023,11 @@ final class ConsumerUITests: XCTestCase {
     }
 
     @MainActor
+    func testPredictionFollowsUTF16CaretWithoutMovingMarkedResponder() {
+        verifyMarkedTextCommit(arguments: ["--ime-prediction"])
+    }
+
+    @MainActor
     func testEmbeddedEditorCommitsWhileUIKitMarkedBufferIsCleared() {
         verifyMarkedTextCommit(arguments: ["--ime-cleared-mark"])
     }

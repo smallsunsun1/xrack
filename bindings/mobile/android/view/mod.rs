@@ -901,16 +901,21 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeEditor<'lo
     token: i64,
 ) -> jobject {
     env.with_env(|env| -> jni::errors::Result<jobject> {
-        let Some(editor) = jni_result(
+        let Some((editor, area)) = jni_result(
             env,
             with_view(token, |_, view| {
-                Ok(view.as_mut().and_then(|view| view.input().editor()))
+                Ok(view.as_mut().and_then(|view| {
+                    let input = view.input();
+                    let editor = input.editor()?;
+                    Some((editor, input.ime_area()))
+                }))
             }),
         )?
         else {
             return Ok(std::ptr::null_mut());
         };
         let [anchor, caret] = editor.selection;
+        let [x, y, height] = area.map_or([0.0; 3], |rect| [rect.x, rect.y, rect.height]);
         let anchor = jni_result(env, i32::try_from(anchor).map_err(|e| e.to_string()))?;
         let caret = jni_result(env, i32::try_from(caret).map_err(|e| e.to_string()))?;
         let return_key = editor.return_key_code();
@@ -920,7 +925,7 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeEditor<'lo
         let text = env.new_string(editor.text)?;
         let result = env.new_object(
             jni_str!("dev/xrack/platform/XRackEditorState"),
-            jni_sig!("(JLjava/lang/String;IIIZIIII)V"),
+            jni_sig!("(JLjava/lang/String;IIIZIIIIFFF)V"),
             &[
                 JValue::Long(editor.session as i64),
                 JValue::Object(text.as_ref()),
@@ -932,6 +937,9 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeEditor<'lo
                 JValue::Int(field_navigation.into()),
                 JValue::Int(purpose.into()),
                 JValue::Int(assistance.into()),
+                JValue::Float(x),
+                JValue::Float(y),
+                JValue::Float(height),
             ],
         )?;
         Ok(result.into_raw())

@@ -8,6 +8,35 @@ import UniformTypeIdentifiers
 import UserNotifications
 
 @MainActor
+private func verifyPredictionAnchor(_ input: UITextView) async throws -> Bool {
+    guard let host = input.superview else { return false }
+    let frame = input.frame
+    var previous: CGFloat?
+    // Use UTF-16 stops either side of a supplementary character. The same
+    // marked buffer must stay live as the suggestion caret moves.
+    for offset in [1, 3, 1] {
+        input.setMarkedText("拼🚀音", selectedRange: NSRange(location: offset, length: 0))
+        var matched = false
+        for _ in 0..<90 {
+            try await Task.sleep(for: .milliseconds(16))
+            guard input.frame == frame, input.text == "a拼🚀音cd",
+                  input.selectedRange == NSRange(location: 1 + offset, length: 0),
+                  let mark = input.markedTextRange, let selection = input.selectedTextRange else { return false }
+            let caret = input.convert(input.caretRect(for: selection.end), to: host)
+            let candidate = input.convert(input.firstRect(for: mark), to: host)
+            guard host.bounds.intersects(caret), !caret.isEmpty,
+                  abs(candidate.minX - caret.minX) < 1, abs(candidate.minY - caret.minY) < 1 else { continue }
+            if let previous, offset == 3 ? caret.minX <= previous : caret.minX >= previous { continue }
+            previous = caret.minX
+            matched = true
+            break
+        }
+        if !matched { return false }
+    }
+    return true
+}
+
+@MainActor
 private final class FileDropFixtureSession: NSObject, UIDropSession {
     let items: [UIDragItem]
     let allowsMoveOperation = false
@@ -1254,6 +1283,12 @@ final class ConsumerSceneDelegate: UIResponder, UIWindowSceneDelegate {
                         if input.markedTextRange != nil { input.unmarkText() }
                         let before = try component.int("text-edits")
                         input.selectedRange = NSRange(location: 1, length: 3)
+                        if ProcessInfo.processInfo.arguments.contains("--ime-prediction") {
+                            guard try await verifyPredictionAnchor(input) else {
+                                status.text = "XRack prediction did not follow the marked caret"
+                                return
+                            }
+                        }
                         for preedit in ["ni", "nihao", "你好"] {
                             input.setMarkedText(preedit, selectedRange: NSRange(location: preedit.utf16.count, length: 0))
                             let pending = try component.int("text-edits")

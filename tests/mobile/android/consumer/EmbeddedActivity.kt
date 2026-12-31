@@ -569,10 +569,22 @@ open class EmbeddedActivity : Activity() {
                     try {
                         // The system IME can already have marked part of the initial value.
                         check(input.finishComposingText()) { "finish initial composition" }
+                        val updates = InputConnection.CURSOR_UPDATE_IMMEDIATE or InputConnection.CURSOR_UPDATE_MONITOR
+                        check(input.requestCursorUpdates(updates)) { "cursor subscription" }
+                        check(!input.requestCursorUpdates(Int.MIN_VALUE)) { "unknown cursor mode" }
+                        if (Build.VERSION.SDK_INT >= 33) {
+                            check(input.requestCursorUpdates(updates, InputConnection.CURSOR_UPDATE_FILTER_INSERTION_MARKER))
+                        }
                         val edits = view.getInt("text-edits")
                         check(input.setSelection(1, 4)) { "setSelection" }
                         check(input.getSelectedText(0).toString() == "b🚀") { "UTF-16 selection" }
+                        check(input.beginBatchEdit())
+                        check(input.setComposingText("拼🚀音", 1))
+                        check(input.getTextBeforeCursor(10, 0).toString() == "a拼🚀音")
+                        check(input.setSelection(4, 4)) { "prediction caret after emoji" }
+                        check(input.getTextAfterCursor(10, 0).toString() == "音cd")
                         check(input.setComposingText("ni", 1)) { "first preedit" }
+                        check(!input.endBatchEdit()) { "outer input batch is still active" }
                         check(input.setComposingText("nihao", 1)) { "second preedit" }
                         check(view.getInt("text-edits") == edits) { "preedit published a callback" }
                         if (compositionProbe) {
@@ -593,6 +605,8 @@ open class EmbeddedActivity : Activity() {
                         }
                     } finally {
                         input.closeConnection()
+                        check(!input.requestCursorUpdates(InputConnection.CURSOR_UPDATE_IMMEDIATE))
+                        check(!input.commitText("stale", 1)) { "closed input changed the editor" }
                     }
                 } catch (error: IllegalStateException) {
                     "XRack input method failed: ${error.message}"
@@ -911,6 +925,7 @@ open class EmbeddedActivity : Activity() {
                         check(during.inputType == nameInfo.inputType) { "keyboard settings changed during preedit" }
                         check(name.commitText("Mei", 1)) { "name edit was rejected" }
                         check(!name.commitText("stale", 1)) { "retired name connection wrote again" }
+                        check(!name.requestCursorUpdates(InputConnection.CURSOR_UPDATE_MONITOR))
                         val after = EditorInfo()
                         val updated = checkNotNull(view.onCreateInputConnection(after))
                         try {

@@ -294,6 +294,7 @@ impl Responder {
 #[derive(Default)]
 struct Revision {
     active: Cell<Option<Mode>>,
+    insertion: Cell<Option<CGRect>>,
     ended: Cell<bool>,
     epoch: Cell<u64>,
     serial: Cell<u64>,
@@ -328,6 +329,14 @@ impl CopyRevision {
 }
 
 impl TextActions {
+    pub(crate) fn insertion_rect(&self, multiline: bool) -> Option<CGRect> {
+        let mode = self.revision.active.get()?;
+        if self.revision.ended.get() || (mode == Mode::Multiline) != multiline {
+            return None;
+        }
+        self.revision.insertion.get()
+    }
+
     fn post(&self, input: NativeInput) {
         self.events.post(UserEvent::IosText(NativeEdit {
             epoch: self.revision.epoch.get(),
@@ -874,6 +883,17 @@ impl TextInput {
         active
     }
 
+    pub(crate) fn place_cursor(&self, caret: Option<xrack_layout::Rect>) {
+        if self.applied == self.revision.serial.get() {
+            self.revision.insertion.set(caret.map(|rect| {
+                CGRect::new(
+                    CGPoint::new(rect.x.into(), rect.y.into()),
+                    CGSize::new(rect.width.into(), rect.height.into()),
+                )
+            }));
+        }
+    }
+
     pub(crate) fn clear_focus(&mut self) {
         let Some((_, mode)) = self.focused.take() else {
             return;
@@ -949,6 +969,7 @@ impl TextInput {
     }
 
     fn invalidate_edits(&mut self) {
+        self.revision.insertion.set(None);
         self.undo_manager.take();
         self.revision.ended.set(false);
         self.revision.marked.set(false);
