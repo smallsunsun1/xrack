@@ -626,10 +626,17 @@ fn native_text_menus_edit_once_and_keep_passwords_off_the_clipboard()
             0
         );
         assert!(!view.text_menu_command(opened.session, Copy));
+        assert!(view.text_menu_is_current(opened.session));
         assert!(view.take_clipboard_request().is_none());
 
+        let old = opened.session;
         let opened = menu(view, destination).ok_or("missing destination menu")?;
+        assert_ne!(opened.session, old);
+        assert!(!view.text_menu_command(old, Paste));
+        view.dismiss_text_menu(old);
+        assert!(view.text_menu_is_current(opened.session));
         assert!(view.text_menu_command(opened.session, Paste));
+        assert!(!view.text_menu_command(opened.session, Paste));
         let request = view
             .take_clipboard_request()
             .ok_or("missing stale paste request")?;

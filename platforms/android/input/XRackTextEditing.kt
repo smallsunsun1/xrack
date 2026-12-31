@@ -56,9 +56,10 @@ internal class XRackTextEditing(
     }
 
     fun dismiss() {
-        active?.second?.finish()
+        val previous = active
         active = null
         touchToken = 0
+        previous?.second?.finish()
     }
 
     fun present(token: Long, snapshot: XRackTextMenu) {
@@ -72,9 +73,17 @@ internal class XRackTextEditing(
             }
             override fun onPrepareActionMode(mode: ActionMode, menu: Menu) = false
             override fun onActionItemClicked(mode: ActionMode, item: MenuItem): Boolean {
-                val handled = action(token, snapshot.session, item.itemId)
-                mode.finish()
-                return handled
+                val command = item.itemId
+                if (active?.second !== mode || command !in labels.indices ||
+                    snapshot.commands and (1 shl command) == 0) return false
+                // Retire the menu before calling the host. It may synchronously
+                // move focus, replace the view or present another selection.
+                active = null
+                return try {
+                    action(token, snapshot.session, command)
+                } finally {
+                    mode.finish()
+                }
             }
             override fun onDestroyActionMode(mode: ActionMode) {
                 if (active?.second === mode) active = null

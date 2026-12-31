@@ -187,6 +187,8 @@ Run the [mobile device checks](mobile.md) for the SDK consumer. The Android inpu
 
 Both Android hosts publish the prepared, clipped caret in physical pixels with a view-to-screen matrix. Requests for unsupported character or line boxes return false. The marker uses the bottom of the clipped caret as its baseline. Sensitive fields omit initial surrounding text and composing strings in cursor updates. The Swift and native UIKit responders project insertion queries from the drawing coordinates into the responder's local coordinates.
 
+On Android, hold a word until the floating action mode appears. Moving beyond touch slop or cancelling the gesture before the timeout should not open a menu. Send a second action after dismissal, then replace the selection from inside an action callback. A delayed click must not execute twice or dismiss a newer menu. A protected editor must offer neither Copy nor Cut. Sending an unavailable command should leave the valid session intact.
+
 These probes issue editing operations directly. For a device run, record the OS and keyboard versions, scale, keyboard mode and active screen reader. Enable prediction, replace a selected emoji with a suggestion, rotate the device during composition, then switch fields before accepting a candidate. Repeat while the keyboard floats over the insertion point. Move both selection endpoints and the collapsed handle. Check the loupe against the underlying styled text, re-open the menu and paste once. With TalkBack or VoiceOver, listen to focus, the current line and a selection change, then focus a password field and confirm no raw content is announced. Repeat with the keyboard dismissed and check that a stale callback leaves the next field untouched.
 
 ## Interactive acceptance

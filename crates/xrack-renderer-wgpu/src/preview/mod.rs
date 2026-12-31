@@ -3777,16 +3777,21 @@ impl PreviewScene {
         session: u64,
         command: EmbeddedTextCommand,
     ) -> bool {
-        let Some(menu) = self
+        // A stale callback or a command omitted by the host must not
+        // consume a different, still-usable menu. Consume an accepted
+        // command before dispatch so reentrant callbacks cannot run it twice.
+        let Some((entry, _)) = self
             .embedded_text_menu
-            .take_if(|menu| menu.session() == session)
+            .as_ref()
+            .filter(|menu| menu.session() == session)
+            .and_then(|menu| {
+                menu.commands()
+                    .find(|(_, candidate)| *candidate == command.command())
+            })
         else {
             return false;
         };
-        let Some((entry, _)) = menu
-            .commands()
-            .find(|(_, candidate)| *candidate == command.command())
-        else {
+        let Some(menu) = self.embedded_text_menu.take() else {
             return false;
         };
         let Some((scene, layout)) = self.prepared_frame().map(PreparedFrame::parts) else {
