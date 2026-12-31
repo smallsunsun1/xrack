@@ -56,7 +56,7 @@ rust_test(
     crate_root = "src/main.rs",
     edition = "2024",
     rustc_flags = ["--cfg=xrack_bazel"],
-    compile_data = ["editor.xr"] + _UI_SOURCES + _ASSETS,
+    compile_data = ["editor.xr", "field-notes.xrdoc"] + _UI_SOURCES + _ASSETS,
     data = _UI_SOURCES + _ASSETS,
     deps = _APP_DEPS + [
         "//crates/xrack-compiler:xrack_compiler",

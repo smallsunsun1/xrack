@@ -1253,6 +1253,18 @@ mod tests {
     }
 
     #[test]
+    fn bundled_field_notes_match_the_current_writer() {
+        let input = include_str!("../field-notes.xrdoc");
+        let original: serde_json::Value = serde_json::from_str(input).unwrap();
+        let doc = decode_document(input).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.xrdoc");
+        save(&path, &doc).unwrap();
+        let written: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(written, original);
+    }
+
+    #[test]
     fn named_destinations_survive_every_editable_format() {
         let source = StyledText::from_html(
             "<p><a href='#next'>More</a></p><p><a name='next'></a>中文 🚀</p>",
