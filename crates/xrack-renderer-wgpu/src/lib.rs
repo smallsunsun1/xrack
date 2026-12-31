@@ -2480,13 +2480,7 @@ impl Renderer {
                 for handle in &handles {
                     handle.paint(&mut self.canvas, color(theme.focus));
                 }
-                let window = Rect::new(
-                    0.,
-                    0.,
-                    size.width as f32 / scale,
-                    size.height as f32 / scale,
-                );
-                self.paint_editor_lens(input, scene, layout, &handles, window, theme, scale)?;
+                self.paint_editor_lens(scene, layout, &handles, scrim_bounds, frame)?;
             }
         }
         if let Some(popup) = input

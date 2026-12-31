@@ -1,10 +1,7 @@
 //! The loupe paints the owning editor at a larger scale. It never reads back
 //! a swapchain or samples the surrounding window, including password fields.
 use super::entry;
-use crate::{
-    Renderer, TextSystem, TouchSelectionHandle, color,
-    theme::{Palette, PaletteRole},
-};
+use crate::{PaintFrame, Renderer, TextSystem, TouchSelectionHandle, color, theme::PaletteRole};
 use xrack_layout::{Interaction, LayoutNode, Point, Rect};
 use xrack_painter::{Paint, Path};
 use xrack_runtime::{Node, is_multiline_text_input};
@@ -103,14 +100,18 @@ impl TextSystem {
 impl Renderer {
     pub(crate) fn paint_editor_lens(
         &mut self,
-        input: &Interaction,
         scene: &Node,
         root: &LayoutNode,
         handles: &[TouchSelectionHandle],
         window: Rect,
-        theme: Palette,
-        scale: f32,
+        paint: PaintFrame<'_>,
     ) -> Result<(), String> {
+        let PaintFrame {
+            input,
+            theme,
+            scale,
+            ..
+        } = paint;
         let Some(Lens {
             field,
             item,
