@@ -474,16 +474,34 @@ def check_ibus_burst(window: str, field: Atspi.Accessible, original: str) -> Non
             raise RuntimeError("Focus left the test window")
         keys = [*"nihao", "space"] * 4
         run("xdotool", "key", "--delay", str(delay), *keys)
-        expected = original[:index] + "你好" * 4 + original[index:]
+        states = [original[:index] + "你好" * n + original[index:] for n in range(5)]
+        # The XIM server and AT-SPI deliver separate asynchronous updates.
+        # Each commit advances by one complete word, with one undo per commit.
+        progress = 0
         deadline = time.monotonic() + 6
-        while body(field) != expected and time.monotonic() < deadline:
+        while True:
+            current = body(field)
+            if current not in states[progress:]:
+                raise AssertionError(f"Unexpected commit at {delay} ms: {current!r}")
+            count = states.index(current)
+            if count > progress:
+                progress = count
+                deadline = time.monotonic() + 6
+            if count == 4 and Atspi.Text.get_caret_offset(field) == index + 8:
+                rect = Atspi.Text.get_character_extents(
+                    field, index, Atspi.CoordType.SCREEN
+                )
+                if rect.height > 0 and candidate(True) is None:
+                    break
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"Incomplete burst at {delay} ms: {current!r}")
             poll()
-        settle()
-        if body(field) != expected or candidate(True):
-            raise AssertionError(f"Incomplete burst at {delay} ms: {body(field)!r}")
         for count in range(3, -1, -1):
             key(window, "ctrl+z")
-            if body(field) != original[:index] + "你好" * count + original[index:]:
+            deadline = time.monotonic() + 6
+            while body(field) == states[count + 1] and time.monotonic() < deadline:
+                poll()
+            if body(field) != states[count]:
                 raise AssertionError(
                     "A single undo must remove just the last conversion"
                 )
