@@ -9,12 +9,12 @@ on:
   workflow_dispatch:
     inputs:
       focus:
-        description: Run all desktop checks, one compiler host or a Windows ray regression
+        description: Run all desktop checks, a single host check, or Windows ray tests
         type: choice
-        options: [full, compiler, windows-arm64-ray, windows-materials]
+        options: [full, compiler, runtime, lint, windows-arm64-ray, windows-materials]
         default: full
-      compiler-host:
-        description: Platform for the compiler-only run
+      host:
+        description: Platform for compiler, runtime or lint checks
         type: choice
         options: [macos-26, ubuntu-24.04, ubuntu-24.04-arm, windows-2025, windows-11-arm]
         default: macos-26
@@ -81,7 +81,7 @@ jobs:
         run: cargo test --locked --lib -p xrack-core -p xrack-syntax
 
   runtime:
-    if: github.event_name != 'schedule' && (github.event_name != 'push' || github.ref != 'refs/heads/main') && inputs.focus != 'compiler'
+    if: github.event_name != 'schedule' && (github.event_name != 'push' || github.ref != 'refs/heads/main') && inputs.focus != 'compiler' && inputs.focus != 'lint'
     name: Cargo runtime (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     # A cold release build plus the Linux package verification can exceed 30 minutes.
@@ -90,7 +90,8 @@ jobs:
       fail-fast: false
       matrix:
         os: >-
-          ${{ fromJSON(inputs.focus == 'windows-arm64-ray' && '["windows-11-arm"]' ||
+          ${{ fromJSON(inputs.focus == 'runtime' && format('[{0}]', toJSON(inputs.host)) ||
+             inputs.focus == 'windows-arm64-ray' && '["windows-11-arm"]' ||
              inputs.focus == 'windows-materials' && '["windows-2025","windows-11-arm"]' ||
              '["macos-26","ubuntu-24.04","ubuntu-24.04-arm","windows-2025","windows-11-arm"]') }}
     steps:
@@ -189,6 +190,11 @@ jobs:
         if: inputs.focus != 'windows-arm64-ray' && inputs.focus != 'windows-materials'
         shell: bash
         run: |
+          # Each software Vulkan device starts its own pool of CPU workers.
+          # Match the pixel suite so large scenes never compete for the runner.
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            export RUST_TEST_THREADS=1
+          fi
           renderer=(-p xrack-painter -p xrack-renderer-wgpu)
           if [[ ! -f crates/xrack-painter/Cargo.toml ]]; then renderer=(-p xrack-renderer-femtovg); fi
           cargo test --release --locked -p xrack-build \
@@ -219,7 +225,7 @@ jobs:
           if-no-files-found: error
 
   compiler:
-    if: github.event_name != 'schedule' && (github.event_name != 'push' || github.ref != 'refs/heads/main') && inputs.focus != 'windows-arm64-ray' && inputs.focus != 'windows-materials'
+    if: github.event_name != 'schedule' && (github.event_name != 'push' || github.ref != 'refs/heads/main') && (!inputs.focus || inputs.focus == 'full' || inputs.focus == 'compiler' || inputs.focus == 'lint')
     strategy:
       fail-fast: false
       matrix:
@@ -236,7 +242,8 @@ jobs:
             target: aarch64-pc-windows-msvc
     uses: ./.github/workflows/ci-host.yml
     with:
-      selected: ${{ inputs.focus != 'compiler' || inputs.compiler-host == matrix.os }}
+      selected: ${{ !inputs.focus || inputs.focus == 'full' || inputs.host == matrix.os }}
+      lint-only: ${{ inputs.focus == 'lint' }}
       os: ${{ matrix.os }}
       target: ${{ matrix.target }}
       source-sha: ${{ inputs.source-sha || github.sha }}

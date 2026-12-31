@@ -9,12 +9,8 @@ use std::{
 use xrack_devtools::Workspace;
 
 fn binary(name: &str) -> std::io::Result<PathBuf> {
-    let path = std::env::var_os(name).ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::NotFound,
-            format!("Missing test executable path in {name}"),
-        )
-    })?;
+    let path = std::env::var_os(name)
+        .ok_or_else(|| std::io::Error::other(format!("missing test executable {name}")))?;
     PathBuf::from(path).canonicalize()
 }
 
@@ -174,6 +170,6 @@ fn registered_workers_verify_isolated_content_and_handle_negative_results() -> s
     let media = call("assets.validate@1", json!({"caseId":"media"}));
     assert_eq!(media["report"]["errors"], 1, "{media}");
     assert_eq!(media["passed"], false);
-    assert_eq!(fs::read(project.join("scene.xrscene"))?, scene);
+    assert_eq!(fs::read(project.join("scene.xrscene")).unwrap(), scene);
     Ok(())
 }

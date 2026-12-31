@@ -39,7 +39,10 @@ fn on_client_thread<T: Send>(rx: &Events, run: impl FnOnce() -> T + Send) -> T {
                 job();
             }
         }
-        handle.join().unwrap()
+        match handle.join() {
+            Ok(value) => value,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
     })
 }
 
@@ -58,24 +61,23 @@ fn adapter_roundtrip(
     let private = tempfile::tempdir()?;
     let identity = private.path().join("client.json");
     let terminal = |args: &[&str]| {
-        on_client_thread(rx, || {
+        on_client_thread(rx, || -> std::io::Result<Value> {
             let out = Command::new(&cli)
                 .arg("--workspace")
                 .arg(root)
                 .args(["--json", "--allow-edit"])
                 .args(args)
-                .output()
-                .unwrap();
+                .output()?;
             assert!(
                 out.status.success(),
                 "CLI failed: {}",
                 String::from_utf8_lossy(&out.stdout)
             );
-            serde_json::from_slice::<Value>(&out.stdout).unwrap()["data"].clone()
+            Ok(serde_json::from_slice::<Value>(&out.stdout)?["data"].clone())
         })
     };
     let tool = |name: &str, mut args: Value| {
-        on_client_thread(rx, || {
+        on_client_thread(rx, || -> std::io::Result<Value> {
             args["sessionId"] = json!(info.session_id);
             args["epoch"] = json!(info.epoch);
             let mut child = Command::new(&mcp)
@@ -85,23 +87,31 @@ fn adapter_roundtrip(
                 .arg(&identity)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .spawn()
-                .unwrap();
+                .spawn()?;
             let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
             "params":{"name":format!("xrack_{name}"),"arguments":args,
             "_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28",
             "io.modelcontextprotocol/clientCapabilities":{}}}});
-            writeln!(child.stdin.take().unwrap(), "{request}").unwrap();
-            let out = child.wait_with_output().unwrap();
+            let mut stdin = child
+                .stdin
+                .take()
+                .ok_or_else(|| std::io::Error::other("missing MCP stdin"))?;
+            writeln!(stdin, "{request}")?;
+            drop(stdin);
+            let out = child.wait_with_output()?;
             assert!(out.status.success());
-            let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+            let reply: Value = serde_json::from_slice(&out.stdout)?;
             assert_eq!(reply["result"]["isError"], false, "{reply}");
-            reply["result"]["structuredContent"]["data"].clone()
+            Ok(reply["result"]["structuredContent"]["data"].clone())
         })
     };
     let selection = || terminal(&["studio", "selection", "--session", &info.session_id]);
-    let first = selection();
-    let text = |key: &str| first[key].as_str().unwrap();
+    let first = selection()?;
+    let text = |key: &str| {
+        first[key]
+            .as_str()
+            .ok_or_else(|| format!("missing selection field {key}"))
+    };
     let cli_plan = terminal(&[
         "scene",
         "translate-preview",
@@ -110,44 +120,44 @@ fn adapter_roundtrip(
         "--epoch",
         &info.epoch,
         "--document",
-        text("documentId"),
+        text("documentId")?,
         "--revision",
-        text("revision"),
+        text("revision")?,
         "--selection",
-        text("selectionToken"),
+        text("selectionToken")?,
         "--ids",
         "1",
         "--space",
         "world",
         "--delta",
         "0.25,0,0",
-    ]);
+    ])?;
     decide(2);
     let preview = tool(
         "scene_translate_preview",
         json!({"ids":first["ids"],"selectionToken":first["selectionToken"],
         "documentId":first["documentId"],"expectedRevision":first["revision"],"delta":[0.25,0,0],"space":"world"}),
-    );
+    )?;
     assert_eq!(preview["changes"], cli_plan["changes"]);
-    assert_eq!(selection(), first);
+    assert_eq!(selection()?, first);
     decide(1);
-    let pending = tool("scene_plan_status", json!({"planId":preview["planId"]}));
+    let pending = tool("scene_plan_status", json!({"planId":preview["planId"]}))?;
     assert_eq!(pending["approval"], "approved");
     let args = json!({"planId":preview["planId"],"operationKey":"apply-once","expectedRevision":first["revision"]});
     // Discard the first response, then recover the receipt in a fresh process.
-    let _ = tool("scene_apply", args.clone());
-    let receipt = tool("transaction_status", json!({"operationKey":"apply-once"}));
-    assert_eq!(receipt, tool("scene_apply", args));
+    tool("scene_apply", args.clone())?;
+    let receipt = tool("transaction_status", json!({"operationKey":"apply-once"}))?;
+    assert_eq!(receipt, tool("scene_apply", args)?);
     assert_eq!(
-        selection()["objects"][0]["worldPosition"],
+        selection()?["objects"][0]["worldPosition"],
         cli_plan["changes"][0]["to"]
     );
     tool(
         "scene_undo",
         json!({"transactionId":receipt["transactionId"],"operationKey":"revert-once",
         "expectedRevision":receipt["revision"],"documentId":receipt["documentId"]}),
-    );
-    let after = selection();
+    )?;
+    let after = selection()?;
     assert_eq!(after["objects"], first["objects"]);
     assert_eq!(after["dirty"], false);
     Ok(())

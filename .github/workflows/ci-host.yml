@@ -6,6 +6,9 @@ on:
       selected:
         type: boolean
         default: true
+      lint-only:
+        type: boolean
+        default: false
       os:
         required: true
         type: string
@@ -27,7 +30,7 @@ permissions:
 
 jobs:
   compiler:
-    if: inputs.selected
+    if: inputs.selected && !inputs.lint-only
     name: Bazel compiler (${{ inputs.os }})
     runs-on: ${{ inputs.os }}
     # Cold LLVM builds need time for the release checks and cache upload on every runner.
@@ -107,8 +110,9 @@ jobs:
             "$GITHUB_WORKSPACE/examples/inspection-workbench/src/lib.rs" \
             "$GITHUB_WORKSPACE/examples/inspection-workbench/src/main.rs" \
             "$GITHUB_WORKSPACE/examples/inspection-workbench/tests/workflows.rs"
-      - name: Install software Vulkan for pixel regression tests
-        if: inputs.os == 'ubuntu-24.04'
+      # The studio audio suite renders the mixer preview on both architectures.
+      - name: Install software Vulkan for media and pixel tests
+        if: runner.os == 'Linux'
         run: bash ${{ env.RELEASE_SCRIPTS }}/install_ci_linux_deps.sh libvulkan1 mesa-vulkan-drivers fonts-dejavu-core fonts-noto-cjk
       - name: Check offscreen pixels and software Vulkan rendering
         id: pixels
@@ -381,6 +385,8 @@ jobs:
   lint:
     name: Clippy (${{ inputs.os }})
     needs: compiler
+    # Only the explicit lint replay can proceed after a skipped compiler.
+    if: ${{ !cancelled() && inputs.selected && (inputs.lint-only || needs.compiler.result == 'success') }}
     runs-on: ${{ inputs.os }}
     timeout-minutes: 360
     env:

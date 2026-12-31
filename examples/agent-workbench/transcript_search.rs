@@ -87,17 +87,23 @@ fn append_section(
         return Some(());
     }
     let before = document.text().get(..*cursor)?;
-    let separator = if before.is_empty() || before.ends_with("\n\n") {
+    // The canonical document separates blocks with a single LF. A fence
+    // followed by prose or another fence already consumed that separator.
+    let separator = if before.is_empty() || before.ends_with('\n') {
         ""
-    } else if before.ends_with('\n') {
-        "\n"
     } else {
-        "\n\n"
+        "\n"
     };
     let start = *cursor + separator.len();
-    if !document.text().get(*cursor..)?.starts_with(separator)
-        || !document.text().get(start..)?.starts_with(contents)
-    {
+    let remaining = document.text().get(*cursor..)?.strip_prefix(separator)?;
+    // At EOF the renderer drops the delimiter before the closing fence.
+    // Preserve any preceding blank lines that belong to the code.
+    let contents = if !language.is_empty() && contents.strip_suffix('\n') == Some(remaining) {
+        remaining
+    } else {
+        contents
+    };
+    if !remaining.starts_with(contents) {
         return None;
     }
     let end = start + contents.len();
@@ -126,7 +132,11 @@ pub fn slice(document: &StyledText, range: Range<usize>) -> Option<StyledText> {
         .take_while(|run| run.start < range.end)
         .filter_map(|run| {
             let (start, end) = intersect(run.start, run.end)?;
-            Some(StyledRun { start, end, ..*run })
+            Some(StyledRun {
+                start,
+                end,
+                style: run.style.clone(),
+            })
         })
         .collect();
     let links = &document.links()[document
@@ -204,7 +214,7 @@ pub fn highlight(
         let mut style = original
             .peek()
             .filter(|run| run.start <= start)
-            .map_or_else(TextStyle::default, |run| run.style);
+            .map_or_else(TextStyle::default, |run| run.style.clone());
         if let Some(hit) = hits.peek().filter(|hit| hit.start <= start) {
             style.underline = true;
             let active = selected == Some(*hit);
@@ -309,6 +319,17 @@ mod tests {
             );
         }
         assert!(sections[3].body.runs()[0].style.bold);
+    }
+
+    #[test]
+    fn final_fence_retains_authored_blank_lines_and_document_offsets() {
+        let source = "Intro\n\n```rs\nx\n\n```";
+        let document = StyledText::from_markdown(source).unwrap();
+        let sections = fenced_sections(source, &document);
+        assert_eq!(sections.len(), 2);
+        assert_eq!(sections[1].language, "rs");
+        assert_eq!(sections[1].body.text(), "x\n");
+        assert_eq!(&document.text()[sections[1].start..], "x\n");
     }
 
     #[test]
