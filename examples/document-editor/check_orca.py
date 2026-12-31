@@ -156,9 +156,13 @@ def reading(path: Path) -> Iterator[Speech]:
             output,
         ) as process:
             session = Speech(process, output, debug, path / "speech.raw")
-            session.wait("Screen reader on")
+            session.check_audio(0)
+            session.expect("Screen reader on")
             yield session
             running(process, output)
+        # Orca writes a buffered file. Verify the complete transcript only
+        # after normal reader shutdown has flushed the final announcements.
+        session.verify()
 
 
 class Speech:
@@ -169,24 +173,26 @@ class Speech:
         self.output = output
         self.debug = debug
         self.pcm = pcm
-        self.offset = 0
+        self.expected: list[tuple[str, ...]] = []
 
     def size(self) -> int:
         return self.pcm.stat().st_size if self.pcm.is_file() else 0
 
-    def wait(self, *parts: str) -> None:
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline:
-            running(self.process, self.output)
-            messages = log(self.debug).splitlines()
-            for i, line in enumerate(messages[self.offset :], start=self.offset):
-                if "SPEECH OUTPUT:" in line and all(token in line for token in parts):
-                    self.offset = i + 1
-                    return
-            time.sleep(0.08)
-        raise AssertionError(
-            f"Missing Orca speech for {parts}. {log(self.output)[-300:]}"
-        )
+    def expect(self, *parts: str) -> None:
+        self.expected.append(parts)
+
+    def verify(self) -> None:
+        events = [
+            line.split("SPEECH OUTPUT:", 1)[1]
+            for line in log(self.debug).splitlines()
+            if "SPEECH OUTPUT:" in line
+        ]
+        remaining = iter(events)
+        for parts in self.expected:
+            if not any(all(token in phrase for token in parts) for phrase in remaining):
+                raise AssertionError(
+                    f"Missing or out-of-order Orca output for {parts}. {log(self.output)[-300:]}"
+                )
 
     def check_audio(self, start: int) -> None:
         for _ in range(80):

@@ -602,16 +602,45 @@ def exercise_orca(
         )
         window = window_id(app, "Draft")
         focus(window, editor)
-        reader.wait(label, "entry")
+        reader.expect(label, "entry")
+        settle(0.5)
         start = reader.size()
-        key(window, "ctrl+Home")
-        reader.wait(first)
-        key(window, "Down")
-        reader.wait(second)
-        key(window, "ctrl+shift+Home")
-        # Orca can announce the range as "document selected to cursor position"
-        # or read its contents followed by the selection state.
-        reader.wait("selected")
+
+        def navigate(expected_line: int, shortcut: str, expected_speech: str) -> None:
+            # Focus speech and input events can still be queued when a
+            # software-rendered window is under load. Check both independent
+            # providers before issuing the next key.
+            settle(0.55)
+            key(window, shortcut)
+            deadline = time.monotonic() + 6
+            while time.monotonic() < deadline:
+                editor.clear_cache()
+                offset = Atspi.Text.get_caret_offset(editor)
+                if (
+                    offset >= 0
+                    and (expected_line != 0 or offset == 0)
+                    and body(editor)[:offset].count("\n") == expected_line
+                ):
+                    break
+                poll()
+            else:
+                raise AssertionError(
+                    f"Orca probe did not reach line {expected_line + 1}"
+                )
+            reader.expect(expected_speech)
+
+        if not Atspi.Text.set_caret_offset(editor, 0):
+            raise AssertionError("Cannot prepare the Orca sample")
+        settle()
+        # Up and Down request the line in Orca. Ctrl+Home may announce a
+        # document boundary instead, depending on verbosity and cursor state.
+        navigate(1, "Down", second)
+        navigate(0, "Up", first)
+        settle(0.55)
+        key(window, "shift+Down")
+        # Orca can describe the range or read its contents before its state.
+        reader.expect("selected")
+        settle(0.65)
         editor.clear_cache()
         selected = Atspi.Text.get_selection(editor, 0)
         if selected is None or not Atspi.Text.get_text(
@@ -619,9 +648,9 @@ def exercise_orca(
         ).startswith(first):
             raise AssertionError("Selected text does not start at the heading")
         reader.check_audio(start)
-        print(
-            f"Passed {locale} Orca focus, line navigation, selection and private speech synthesis."
-        )
+    print(
+        f"Passed {locale} Orca focus, line navigation, selection and private speech synthesis."
+    )
 
 
 def main() -> None:
