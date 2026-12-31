@@ -384,12 +384,14 @@ def candidate(ibus: bool) -> tuple[int, int] | None:
 
 def settled_candidate(ibus: bool) -> tuple[int, int]:
     # The GTK panel can become visible while the final preedit draw is still
-    # in flight. Sample its geometry only once it stops moving.
+    # in flight. The first syllable can hold its own position while the
+    # second is converted. Require a quiet interval, then independently
+    # check the position against the committed text in check_inline_mark.
     deadline = time.monotonic() + 5
     position = candidate(ibus)
     since = time.monotonic()
     while time.monotonic() < deadline:
-        if position and (not ibus or time.monotonic() - since >= 0.32):
+        if position and (not ibus or time.monotonic() - since >= 0.64):
             return position
         poll()
         current = candidate(ibus)
@@ -404,13 +406,53 @@ def body(node: Atspi.Accessible) -> str:
     return Atspi.Text.get_text(node, 0, -1)
 
 
+def wait_for_edit(
+    node: Atspi.Accessible, before: str, expected: str, glyph: int | None = None
+) -> None:
+    """Allow publication lag, but reject any unexpected intermediate edit."""
+    deadline = time.monotonic() + 5
+    changed = False
+    while True:
+        current = body(node)
+        if current == expected:
+            changed = True
+            if glyph is None:
+                return
+            rect = Atspi.Text.get_character_extents(node, glyph, Atspi.CoordType.WINDOW)
+            if rect.height > 0:
+                return
+        elif changed or current != before:
+            raise AssertionError(f"Unexpected edit: {current!r}, expected {expected!r}")
+        if time.monotonic() >= deadline:
+            raise AssertionError(
+                f"Timed out waiting for {expected!r} and glyph {glyph}, got {current!r}"
+            )
+        poll()
+
+
+def place_caret(node: Atspi.Accessible, index: int) -> None:
+    """AT-SPI accepts the action before the editor publishes its text runs."""
+    if not Atspi.Text.set_caret_offset(node, index):
+        raise AssertionError("Cannot place the test caret")
+    deadline = time.monotonic() + 5
+    while True:
+        node.clear_cache()
+        offset = Atspi.Text.get_caret_offset(node)
+        rect = Atspi.Text.get_character_extents(node, index, Atspi.CoordType.WINDOW)
+        if offset == index and rect.height > 0:
+            return
+        if time.monotonic() >= deadline:
+            raise AssertionError(
+                f"Requested character {index}, got caret {offset} and height {rect.height}"
+            )
+        poll()
+
+
 def compose(
     window: str, node: Atspi.Accessible, index: int, syllables: str, *, ibus: bool
 ) -> tuple[int, int]:
     before = body(node)
-    if not Atspi.Text.set_caret_offset(node, index):
-        raise AssertionError("Cannot place the test caret")
-    settle()
+    place_caret(node, index)
     # Both offsets belong to the committed text. An inline mark temporarily
     # hides its character rectangles while the candidate is being composed.
     glyph = Atspi.Text.get_character_extents(node, index, Atspi.CoordType.SCREEN)
@@ -484,9 +526,7 @@ def check_ibus_burst(window: str, field: Atspi.Accessible, original: str) -> Non
     """Queued keystrokes must survive commit without reopening the input context."""
     index = 5
     for delay in (10, 35, 65):
-        if not Atspi.Text.set_caret_offset(field, index):
-            raise AssertionError("Cannot place the caret for consecutive conversions")
-        settle()
+        place_caret(field, index)
         if run("xdotool", "getwindowfocus") != window:
             raise RuntimeError("Focus left the test window")
         keys = [*"nihao", "space"] * 4
@@ -515,13 +555,7 @@ def check_ibus_burst(window: str, field: Atspi.Accessible, original: str) -> Non
             poll()
         for count in range(3, -1, -1):
             key(window, "ctrl+z")
-            deadline = time.monotonic() + 6
-            while body(field) == states[count + 1] and time.monotonic() < deadline:
-                poll()
-            if body(field) != states[count]:
-                raise AssertionError(
-                    "A single undo must remove just the last conversion"
-                )
+            wait_for_edit(field, states[count + 1], states[count])
         print(f"IBus retained four conversions and four undos at {delay} ms")
 
 
@@ -668,17 +702,11 @@ def exercise_pinyin(
                     repeated = compose(w, text, position, "nihao", ibus=True)
                     key(w, "space")
                     expected = original[:position] + "你好" + original[position:]
-                    if body(text) != expected:
-                        raise AssertionError(
-                            "The repeated mark did not commit once at the caret"
-                        )
+                    wait_for_edit(text, original, expected, position + 1)
                     check_inline_mark(text, position + 1, popup)
                     check_inline_mark(text, position + 1, repeated)
                     key(w, "ctrl+z")
-                    if body(text) != original:
-                        raise AssertionError(
-                            "Undo did not remove one inline conversion"
-                        )
+                    wait_for_edit(text, expected, original, position)
             if ibus:
                 check_ibus_burst(w, text, original)
             compose(w, text, 1, "zhong", ibus=ibus)
@@ -699,12 +727,8 @@ def exercise_pinyin(
             activate_pinyin(other, ibus=ibus)
             popup = compose(other, destination, 2, "zhongguo", ibus=ibus)
             key(other, "space")
-            deadline = time.monotonic() + 5
-            while (
-                body(destination) == "Other 文档 · 中文" and time.monotonic() < deadline
-            ):
-                poll()
-            if body(destination) != "Ot中国her 文档 · 中文" or body(text) != original:
+            wait_for_edit(destination, "Other 文档 · 中文", "Ot中国her 文档 · 中文", 3)
+            if body(text) != original:
                 raise AssertionError(
                     f"Unexpected Pinyin commit, first={body(text)!r}, second={body(destination)!r}"
                 )
@@ -714,8 +738,7 @@ def exercise_pinyin(
             if attrs.get("weight") != "700" or (start, end) != (0, 7):
                 raise AssertionError("The committed candidate lost its formatting")
             key(other, "ctrl+z")
-            if body(editor(two)[1]) != "Other 文档 · 中文":
-                raise AssertionError("One undo did not restore the original document")
+            wait_for_edit(destination, "Ot中国her 文档 · 中文", "Other 文档 · 中文", 2)
             print(
                 f"Passed X11 Pinyin positioning, cancellation, focus, window switch, commit and undo ({locale})."
             )
@@ -824,9 +847,7 @@ def wayland_compose(
     window: str, node: Atspi.Accessible, index: int, trace: Path, syllables: str
 ) -> None:
     original = body(node)
-    if not Atspi.Text.set_caret_offset(node, index):
-        raise AssertionError("Cannot place the test caret")
-    settle()
+    place_caret(node, index)
     glyph = Atspi.Text.get_character_extents(node, index, Atspi.CoordType.WINDOW)
     protocol = wayland_mark(window, trace, syllables)
     rects = re.findall(
@@ -896,21 +917,21 @@ def exercise_wayland(
                     raise AssertionError("Escape changed the Wayland document")
             wayland_compose(window, text, 1, trace, "nihao")
             key(window, "space")
-            if body(text) != "A你好BC 中文 👩‍💻 العربية":
-                raise AssertionError("Wayland did not commit exactly one candidate")
+            converted = "A你好BC 中文 👩‍💻 العربية"
+            wait_for_edit(text, original, converted, 2)
             attrs, start, end = Atspi.Text.get_attribute_run(text, 1, False)
             if attrs.get("weight") != "700" or (start, end) != (0, 5):
                 raise AssertionError("The Wayland commit lost its style")
             key(window, "ctrl+z")
-            if body(text) != original:
-                raise AssertionError("One undo did not restore the Wayland document")
+            wait_for_edit(text, converted, original, 1)
             wayland_compose(window, text, 1, trace, "zhong")
             focus(window, search)
             activate_pinyin(window)
             # No intervening Escape or Space to discard the first mark.
             key(window, *"nihao")
             key(window, "space")
-            if body(search) != "你好" or body(text) != original:
+            wait_for_edit(search, "", "你好")
+            if body(text) != original:
                 raise AssertionError(
                     f"Composition crossed Wayland fields: {body(search)!r}"
                 )
@@ -926,15 +947,12 @@ def exercise_wayland(
                 destination, _ = pinyin_fields(desktop, other, locale)
                 origin = wait_for_surface(ipc, other)
                 focus(window, destination, origin)
-                if not Atspi.Text.set_caret_offset(destination, 2):
-                    raise AssertionError("Cannot place second Wayland caret")
+                place_caret(destination, 2)
                 activate_pinyin(window)
                 key(window, *"nihao")
                 key(window, "space")
-                if (
-                    body(text) != original
-                    or body(destination) != "AB你好C 中文 👩‍💻 العربية"
-                ):
+                wait_for_edit(destination, original, "AB你好C 中文 👩‍💻 العربية", 3)
+                if body(text) != original:
                     raise AssertionError(
                         f"Composition crossed surfaces: {body(text)!r}, {body(destination)!r}"
                     )
