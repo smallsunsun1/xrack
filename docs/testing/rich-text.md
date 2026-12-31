@@ -132,7 +132,9 @@ Run the same input through Qt Quick TextEdit, the Draft file importer with inlin
 | A font supporting kerning and a variable weight axis | Disable kerning on AV, change the weight axis, then restore each value. Check advances before and after a cache hit. Put an icon face before the variable font and compare both atlas quads and large outlines against the variable font alone. |
 | A malformed grid or a stylesheet with a URL | Strict import fails without calling an image resolver. A mismatched clipboard payload cannot grant access to an asset. |
 
-### Windows exchange results with Qt Quick 6.12.1
+### Windows and Linux exchange results with Qt Quick 6.12.1
+
+The same corpus ran on Windows 11 and Ubuntu 24.04 in WSL. Both used Qt's private offscreen clipboard. After decoding JSON the peer observations, XRack conversions and field-by-field comparison records matched across systems. The native Draft application also reopened a multilingual file with two named targets, two links, a table and two placements of one image after the source image was removed. For that fixture, a save, an HTML export and reimport, and a Markdown export and reimport produced identical version 6 document bytes on both systems.
 
 The 158 authored inputs include 121 HTML and 37 Markdown examples. All seven content checks passed on each input. They cover strict import, normalized text, the Qt clipboard pair, Qt paste of XRack HTML, structural equality through both XRack export formats and normalized text after the full Qt → XRack → Qt clipboard path. The driver supplies one known local pixel for approved image references. Text comparisons normalize paragraph, line and table separators and nonbreaking spaces.
 
