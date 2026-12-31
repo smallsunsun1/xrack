@@ -1,7 +1,7 @@
 use crate::android::directory::with_activity;
 use android_activity::AndroidApp;
 use jni::{
-    Env, jni_sig, jni_str,
+    Env, JavaVM, jni_sig, jni_str,
     objects::{JFloatArray, JIntArray, JObject, JValue},
     refs::Global,
 };
@@ -18,7 +18,15 @@ struct Font {
 }
 
 pub(crate) fn install(app: &AndroidApp, text: &mut TextSystem) {
-    let sdk = with_activity(app, |env, _| {
+    if let Ok(vm) = with_activity(app, |env, _| env.get_java_vm()) {
+        install_with_vm(vm, text);
+    }
+}
+
+// Both the native activity and the SDK surface can use the platform Font
+// without keeping an Activity or a local JNI frame alive in the renderer.
+pub(crate) fn install_with_vm(vm: JavaVM, text: &mut TextSystem) {
+    let sdk = vm.attach_current_thread_for_scope(|env| -> jni::errors::Result<_> {
         env.get_static_field(
             jni_str!("android/os/Build$VERSION"),
             jni_str!("SDK_INT"),
@@ -29,10 +37,9 @@ pub(crate) fn install(app: &AndroidApp, text: &mut TextSystem) {
     if !sdk.is_ok_and(|sdk| sdk >= 31) {
         return;
     }
-    let app = app.clone();
     let font = RefCell::<Option<Font>>::new(None);
     text.set_android_glyph_rasterizer(move |file, index, glyph, size| {
-        with_activity(&app, |env, _| {
+        vm.attach_current_thread_for_scope(|env| -> jni::errors::Result<_> {
             let mut cached = font.borrow_mut();
             if cached
                 .as_ref()

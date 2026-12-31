@@ -93,6 +93,7 @@ impl MobileEmbeddedView {
         target: MobileSurfaceTarget,
         pixels: [u32; 2],
         scale: f32,
+        #[cfg(target_os = "android")] vm: jni::JavaVM,
     ) -> Result<Self, String> {
         crate::install_media_backend();
         let instance =
@@ -101,6 +102,12 @@ impl MobileEmbeddedView {
         let surface = unsafe { instance.create_surface_unsafe(target.wgpu()) }
             .map_err(|error| error.to_string())?;
         let renderer = pollster::block_on(Renderer::new(instance, Some(&surface)))?;
+        #[cfg(target_os = "android")]
+        let renderer = {
+            let mut renderer = renderer;
+            crate::android::emoji::install_with_vm(vm, &mut renderer.text);
+            renderer
+        };
         let mut view = EmbeddedView::new(component, renderer, pixels, scale)?;
         view.set_display_synchronized_scroll(true);
         view.configure_surface(&surface)?;

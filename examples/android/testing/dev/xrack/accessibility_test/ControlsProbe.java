@@ -263,6 +263,7 @@ public final class ControlsProbe extends Instrumentation {
         click(waitForWindowNode(keyboard, "Mark"));
         int end = cursorInEditor(field, base + 4, base);
         require(end > initial, "No advance after composing mixed text");
+        verifyMarkedEmoji(field, initial, end);
         if (standalone) waitFor("Draft: [draft]", node -> true);
 
         Rect before = bounds(waitForWindowNode(keyboard, "Watch"));
@@ -625,13 +626,52 @@ public final class ControlsProbe extends Instrumentation {
         throw new AssertionError("Back at the XRack root did not return control to Android");
     }
 
+    private Bitmap screenPixels() {
+        Bitmap capture = automation.takeScreenshot();
+        require(capture != null, "Could not inspect the text surface");
+        if (capture.getConfig() != Bitmap.Config.HARDWARE) return capture;
+        try {
+            return capture.copy(Bitmap.Config.ARGB_8888, false);
+        } finally {
+            capture.recycle();
+        }
+    }
+
+    private void verifyMarkedEmoji(String field, int start, int end) {
+        // The test IME composes a rocket between two ideographs. Measure the
+        // center of the marked range, away from the outline, caret and underline.
+        Rect area = bounds(waitFor(field, AccessibilityNodeInfo::isFocused));
+        area.inset(0, area.height() / 8);
+        area.left = start + (end - start) / 3;
+        area.right = end - (end - start) / 3;
+        require(!area.isEmpty(), "Missing emoji advance");
+        long deadline = SystemClock.uptimeMillis() + 3_000;
+        do {
+            Bitmap image = screenPixels();
+            try {
+                int[] row = new int[area.width()];
+                int ink = 0;
+                for (int y = area.top; y < area.bottom; y++) {
+                    image.getPixels(row, 0, row.length, area.left, y, row.length, 1);
+                    for (int color : row) {
+                        int r = Color.red(color), g = Color.green(color), b = Color.blue(color);
+                        int high = Math.max(r, Math.max(g, b));
+                        int low = Math.min(r, Math.min(g, b));
+                        if (high > 128 && high - low > 64 && ++ink >= 8) return;
+                    }
+                }
+            } finally {
+                image.recycle();
+            }
+            SystemClock.sleep(120);
+        } while (SystemClock.uptimeMillis() < deadline);
+        throw new AssertionError("Missing color emoji in the marked range " + area);
+    }
+
     // Read the actual handle in the lower half of the source editor. Guessing
     // its x position from the window width breaks with larger fallback fonts.
     private PointF trailingHandle(Rect source) {
-        Bitmap capture = automation.takeScreenshot();
-        require(capture != null, "Could not inspect selection handle");
-        Bitmap image = capture.getConfig() == Bitmap.Config.HARDWARE
-                ? capture.copy(Bitmap.Config.ARGB_8888, false) : capture;
+        Bitmap image = screenPixels();
         try {
             require(source.intersect(0, 0, image.getWidth(), image.getHeight()), "Editor is off screen");
             int longest = 0;
@@ -657,8 +697,7 @@ public final class ControlsProbe extends Instrumentation {
             require(longest >= Math.max(3, source.height() / 8), "No trailing selection handle");
             return center;
         } finally {
-            if (image != capture) image.recycle();
-            capture.recycle();
+            image.recycle();
         }
     }
 
@@ -689,6 +728,14 @@ public final class ControlsProbe extends Instrumentation {
     private void holdEditor(String label) {
         AccessibilityNodeInfo node = waitFor(label, AccessibilityNodeInfo::isEditable);
         node.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+        waitFor(label, AccessibilityNodeInfo::isFocused);
+        // A dismissing ActionMode still owns its touch region during the exit
+        // animation, even after the next field has reported accessibility focus.
+        try {
+            automation.waitForIdle(350, 5_000);
+        } catch (TimeoutException error) {
+            throw new AssertionError("Editor did not settle before holding " + label, error);
+        }
         Rect bounds = bounds(waitFor(label, candidate -> candidate.isFocused() && !screenBounds(candidate).isEmpty()));
         PointF point = new PointF(bounds.left + bounds.height() * 0.5f, bounds.centerY());
         long down = SystemClock.uptimeMillis();

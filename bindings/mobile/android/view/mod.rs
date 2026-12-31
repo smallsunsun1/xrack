@@ -244,11 +244,13 @@ pub extern "system" fn Java_dev_xrack_platform_XRackSurfaceView_nativeAttach<'lo
                 view.attach(target)?;
                 view.input().set_focused(true);
             } else {
+                let vm = env.get_java_vm().map_err(|error| error.to_string())?;
                 *view = Some(MobileEmbeddedView::new(
                     component.clone(),
                     target,
                     pixels,
                     scale,
+                    vm,
                 )?);
             }
             Ok(())
