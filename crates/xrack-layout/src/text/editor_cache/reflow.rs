@@ -256,6 +256,36 @@ mod tests {
     }
 
     #[test]
+    fn a_width_cycle_does_not_retain_duplicate_alternative_ranges() {
+        use std::collections::HashSet;
+        let text = (0..60)
+            .map(|i| format!("Entry {i:04} at the 码头 with مرحبا and emoji 🚀"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let doc = StyledText::from_plain_text(text);
+        let mut cache = EditorShapeCache::word_shaped();
+        for width in [
+            608., 232., 630., 240., 620., 208., 660., 221., 690., 251., 644.,
+        ] {
+            let (warm, _) = layout(&doc, &mut cache, width);
+            let (cold, _) = layout(&doc, &mut EditorShapeCache::default(), width);
+            assert!(warm == cold, "width {width}");
+            for part in &cache.parts {
+                let mut spans = HashSet::new();
+                for (range, _) in &part.alternates {
+                    assert!(spans.insert(range.clone()));
+                    assert!(
+                        !cache.lines[part.lines.clone()]
+                            .iter()
+                            .any(|row| row.start - part.bytes.start == range.start
+                                && row.len() == range.len())
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn repeated_long_paragraphs_reuse_only_proven_word_breaks() {
         let text=(0..70).map(|n|{
             format!("The ferry {n:03} crosses the canal to meet the early train. The route {n:03} passes under the red bridge. Bring food and water before leaving the pier.")

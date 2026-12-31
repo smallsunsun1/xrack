@@ -239,6 +239,20 @@ impl EditorShapeCache {
                     bytes.start + (line.start - p.bytes.start)
                         ..bytes.start + (line.end - p.bytes.start)
                 }));
+            } else if width > 0.
+                && bytes.len() <= 512
+                && !alternates.is_empty()
+                && document.paragraphs().is_empty()
+                && measures
+                    .binary_search_by_key(&(0, bytes.len() as u32), |&(key, _)| key)
+                    .is_ok_and(|i| measures[i].1 <= width)
+                && alternates
+                    .iter()
+                    .any(|(line, _)| line.start == 0 && line.end == bytes.len())
+            {
+                // The entire unindented paragraph is known to fit. Restore
+                // its own exact shape without scanning neighboring rows.
+                lines.push(bytes.clone());
             } else if let Some(at) = wraps
                 .iter()
                 .position(|p| width > 0. && p.widths.contains(&width))
@@ -379,12 +393,10 @@ impl EditorShapeCache {
                             }),
                     );
                 }
-                let shaped = shared
-                    .map(|first| {
-                        visual[first + (visual.len() - start)]
-                            .for_equivalent_text(&document.text()[line.clone()])
-                    })
-                    .or_else(|| cached.map(|i| self.visual[i].clone()))
+                // Remove a saved alternative when it becomes current, even
+                // if another row could provide the same geometry this pass.
+                let shaped = cached
+                    .map(|i| self.visual[i].clone())
                     .or_else(|| {
                         let i = alternates.iter().position(|(r, _)| *r == relative)?;
                         Some(
@@ -393,6 +405,12 @@ impl EditorShapeCache {
                                 .1
                                 .restore(&document.text()[line.clone()]),
                         )
+                    })
+                    .or_else(|| {
+                        shared.map(|first| {
+                            visual[first + (visual.len() - start)]
+                                .for_equivalent_text(&document.text()[line.clone()])
+                        })
                     })
                     .or_else(|| {
                         words
