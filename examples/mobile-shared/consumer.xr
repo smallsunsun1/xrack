@@ -760,6 +760,7 @@ export component TextMenuConsumer inherits Window {
         anchor-left: parent.left; anchor-right: parent.right; anchor-margin: 16px;
         y <- 24px; height <- 40px;
         accessible-name <- "Menu source";
+        selection-handle-color: #126d98;
         text <-> root.source-value;
     }
     Label { x <- 16px; y <- 68px; text <- "Source: [" + root.source-value + "]"; }

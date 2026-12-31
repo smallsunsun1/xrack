@@ -187,6 +187,22 @@ Run the [mobile device checks](mobile.md) for the SDK consumer. The Android inpu
 
 Both Android hosts publish the prepared, clipped caret in physical pixels with a view-to-screen matrix. Requests for unsupported character or line boxes return false. The marker uses the bottom of the clipped caret as its baseline. Sensitive fields omit initial surrounding text and composing strings in cursor updates. The Swift and native UIKit responders project insertion queries from the drawing coordinates into the responder's local coordinates.
 
+### Android selection handles and paste
+
+Use a dedicated ARM64 emulator in portrait with the soft keyboard enabled. The Android SDK consumer includes the `TextMenuConsumer` screen. The standalone document example edits a plain UTF-8 file. The device test replaces the emulator clipboard with synthetic text and only accepts an emulator serial. On a macOS build host, run the following from the project root.
+
+```sh
+bazel build --config=android --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
+  //tests/mobile:android_sdk_consumer
+apk="$(cd bazel-bin/tests/mobile && pwd -P)/android_sdk_consumer.apk"
+bazel test //tests/mobile:embedded_android_ui_test --test_output=all \
+  --test_arg=--serial=emulator-5570 --test_arg="--apk=$apk" --test_arg=--edit-menu
+```
+
+The test holds the first word in **Menu source**, locates the rendered trailing handle inside the accessible field bounds, drags it past the last word and waits for the floating toolbar to reopen. Cutting must empty the entire source. Pasting into **Paste destination** and **Rich paste destination** must put `alpha beta` in each. The full screen stays in memory for the handle check. Host-side tests also check the handle color in the generated and interpreted screens and verify that formatted paste preserves links and bold text.
+
+### Mobile keyboard and reader checks
+
 On Android, hold a word until the floating action mode appears. Moving beyond touch slop or cancelling the gesture before the timeout should not open a menu. Send a second action after dismissal, then replace the selection from inside an action callback. A delayed click must not execute twice or dismiss a newer menu. A protected editor must offer neither Copy nor Cut. Sending an unavailable command should leave the valid session intact.
 
 These probes issue editing operations directly. For a device run, record the OS and keyboard versions, scale, keyboard mode and active screen reader. Enable prediction, replace a selected emoji with a suggestion, rotate the device during composition, then switch fields before accepting a candidate. Repeat while the keyboard floats over the insertion point. Move both selection endpoints and the collapsed handle. Check the loupe against the underlying styled text, re-open the menu and paste once. With TalkBack or VoiceOver, listen to focus, the current line and a selection change, then focus a password field and confirm no raw content is announced. Repeat with the keyboard dismissed and check that a stale callback leaves the next field untouched.

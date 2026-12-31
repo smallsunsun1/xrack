@@ -782,8 +782,12 @@ fn embedded_selection_handles_keep_the_opposite_endpoint_and_reopen_the_menu()
             marked: Some([0, 5]),
         }));
         let initial = view.begin_text_menu(word).ok_or("missing text menu")?;
-        view.snapshot()?;
+        let selected = view.snapshot()?;
         let right = selection_knob(view, true).ok_or("missing trailing handle")?;
+        // The Android device probe locates this knob in the lower half of the field.
+        assert!((44.0..64.0).contains(&right.y));
+        let i = (right.y.round() as usize * 360 + right.x.round() as usize) * 4;
+        assert_eq!(&selected.rgba[i..i + 4], &[0x12, 0x6d, 0x98, 0xff]);
         let end = EmbeddedPoint {
             x: 170.0,
             y: right.y,
