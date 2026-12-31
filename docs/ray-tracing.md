@@ -143,10 +143,15 @@ renderer recovery.
   counts and unsupported backends use a full build. The compute BVH updates
   leaf bounds and propagates them up its tree, rebuilding after
   32 consecutive refits or after a count change.
-  A view admits up to 32,768 instances and 800,000 unique triangles, subject
-  to device limits. Far or over-budget entries are omitted. This bounds the
-  active set and releases departed geometry. There is no asynchronous disk
-  pager for BVH nodes.
+  A view admits up to 32,768 instances. Hardware ray queries allow up to
+  64 MiB of packed triangles, or 1,048,576 unique faces at 64 bytes each.
+  The compute BVH retains an 800,000-face limit for its additional traversal
+  tree. Both paths respect the device's maximum buffer size and storage
+  binding size. The packed buffer holds only the admitted faces. Acceleration
+  structures, pose updates and material buffers have separate memory costs.
+  Far or over-budget entries are omitted from ray traversal and counted in
+  `ray_budget_skips`. The active set releases departed geometry. There is no
+  asynchronous disk pager for BVH nodes.
 - The primary hit reuses world normals and roughness in the post-effect
   G-buffer. If the scene lacks one, a surface pass draws at ray resolution.
   A path camera ray samples the pixel center. If the material pass has
