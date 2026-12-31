@@ -8,21 +8,25 @@ use std::{
 };
 use xrack_devtools::Workspace;
 
-fn binary(name: &str) -> PathBuf {
-    PathBuf::from(std::env::var_os(name).expect("test executable"))
-        .canonicalize()
-        .unwrap()
+fn binary(name: &str) -> std::io::Result<PathBuf> {
+    let path = std::env::var_os(name).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("Missing test executable path in {name}"),
+        )
+    })?;
+    PathBuf::from(path).canonicalize()
 }
 
 #[test]
-fn studio_launcher_preserves_saved_diagnostics_and_utf16_columns() {
+fn studio_launcher_preserves_saved_diagnostics_and_utf16_columns() -> std::io::Result<()> {
     let temp = tempfile::tempdir().unwrap();
     let workspace = Workspace::open(temp.path()).unwrap();
     let entry = "项目 file.xr";
     let source =
         "export component Demo inherits Window {\r\n Text { text <- \"中🙂\" + unknown; }\r\n}";
     fs::write(temp.path().join(entry), source).unwrap();
-    let result = Command::new(binary("XRACK_STUDIO"))
+    let result = Command::new(binary("XRACK_STUDIO")?)
         .arg("check-source")
         .arg("--workspace")
         .arg(temp.path())
@@ -39,14 +43,15 @@ fn studio_launcher_preserves_saved_diagnostics_and_utf16_columns() {
         start["character"],
         " Text { text <- \"中🙂\" + ".encode_utf16().count()
     );
+    Ok(())
 }
 
 #[test]
-fn registered_workers_verify_isolated_content_and_handle_negative_results() {
+fn registered_workers_verify_isolated_content_and_handle_negative_results() -> std::io::Result<()> {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();
-    let compiler = binary("XRACKC");
-    let studio = binary("XRACK_STUDIO");
+    let compiler = binary("XRACKC")?;
+    let studio = binary("XRACK_STUDIO")?;
     let project = root.join("test.xrgame");
     let cook = root.join("cook");
     let install = root.join("install");
@@ -169,5 +174,6 @@ fn registered_workers_verify_isolated_content_and_handle_negative_results() {
     let media = call("assets.validate@1", json!({"caseId":"media"}));
     assert_eq!(media["report"]["errors"], 1, "{media}");
     assert_eq!(media["passed"], false);
-    assert_eq!(fs::read(project.join("scene.xrscene")).unwrap(), scene);
+    assert_eq!(fs::read(project.join("scene.xrscene"))?, scene);
+    Ok(())
 }

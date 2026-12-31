@@ -198,7 +198,8 @@ impl ApplicationHandler<DesktopEvent> for Probe {
         if self.session.is_some() {
             return;
         }
-        let window = desktop::mount_ime_test(&mut self.app, self.proxy.clone(), el);
+        let window = desktop::mount_ime_test(&mut self.app, self.proxy.clone(), el)
+            .unwrap_or_else(|error| panic!("Could not mount IME test window: {error}"));
         self.app.focus_active = true;
         self.app.input.set_editor_window_active(true);
         self.app.input.focused = Some(Target::from_node(

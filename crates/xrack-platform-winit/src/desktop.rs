@@ -299,15 +299,16 @@ pub(super) fn mount_ime_test(
     app: &mut Application<impl Component>,
     proxy: EventLoopProxy<DesktopEvent>,
     el: &ActiveEventLoop,
-) -> Arc<Window> {
+) -> Result<Arc<Window>, String> {
     app.events = Some(WindowEvents {
         key: 1,
         ticket: None,
         proxy,
     });
     let mut graphics = DesktopGraphics::new(el, GpuMemoryHint::Compact);
-    app.resume(el, &mut graphics, None).unwrap();
-    app.native_window().unwrap()
+    app.resume(el, &mut graphics, None)?;
+    app.native_window()
+        .ok_or_else(|| "The IME probe resumed without a native window".to_owned())
 }
 
 pub(crate) trait HostedWindow {

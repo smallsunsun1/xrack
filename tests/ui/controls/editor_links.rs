@@ -20,7 +20,7 @@ fn make() -> Pair {
 
 #[test]
 fn compiled_markdown_keeps_named_destinations_in_both_runtimes() {
-    let mut p = make();
+    let p = make();
     let doc = p.aot.component().get_named_target();
     assert_eq!(doc.text(), "Jump · 码头");
     assert_eq!(doc.links()[0].href, "#dock");
