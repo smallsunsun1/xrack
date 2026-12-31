@@ -822,7 +822,8 @@ fn editor_resize_with_equal_width_words_matches_cold_mixed_script_geometry() {
     for doc in [&original, &edited, &wrapped] {
         field.set_editable_styled_text(doc.clone());
         for width in [
-            750., 362., 750., 331.0625, 286.5, 750., 249., 127.5, 91., 750., 368.,
+            750., 362., 750., 331.0625, 286.5, 750., 249., 127.5, 91., 750., 368., 530., 497.,
+            735., 534.,
         ] {
             let bounds = Rect::new(0., 0., width, 190.);
             let (warm, _) = system.text_area_caret(&field, bounds, None);

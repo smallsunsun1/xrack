@@ -183,7 +183,7 @@ Width probes and bidi ordering share the painter's word shaper. The editor can r
 
 Each unindented paragraph can retain up to eight intervals of viewport widths that made the same wrapping decisions. Equality belongs to the fitting side of a boundary. A cached alternate line can keep its glyph advances and byte offsets without reserving a caret map. An edit that changes the source, style or font context invalidates the corresponding entries.
 
-For word wrapping, the painter can also retain glyph advances across widths even when a paragraph has never had that set of breaks. It shapes the paragraph once and sums the advances per Unicode word and per style span in the original floating-point order. Eligible breaks are at span edges or word boundaries next to a space. A break inside a word still requires a separate measurement.
+For word wrapping, the painter can also retain glyph advances across widths even when a paragraph has never had that set of breaks. It shapes the paragraph once and sums the advances per Unicode word and per style span in the original floating-point order. Eligible breaks include span edges, word boundaries next to a space and a Unicode word boundary before a standalone ASCII punctuation mark followed by a space or the end of the span. A break inside a word still requires a separate measurement.
 
 This optimization applies to a single left-to-right line of source text with 128 to 4,096 UTF-8 bytes and one glyph per scalar. Explicit right-to-left text, controls, images, case transforms and nonsequential glyph clusters use the regular path. Cached words share a 6 MiB budget with saved alternate lines and break intervals. The editor and graphics driver have other allocations in addition to this budget.
 

@@ -55,15 +55,27 @@ impl WordShapes {
                 let glyph_end = g + word.chars().count();
                 let width = glyphs[g..glyph_end].iter().sum();
                 let span_end = next == span.len();
+                // This is already a Unicode word boundary. A single trailing
+                // punctuation token separated from the next word cannot join
+                // either side when the run is split. Keep decimal points,
+                // contractions and punctuation sequences on the regular path.
+                let before_punctuation = match &span.as_bytes()[next..] {
+                    [mark] | [mark, b' ', ..] if mark.is_ascii_punctuation() => word
+                        .as_bytes()
+                        .last()
+                        .is_some_and(u8::is_ascii_alphanumeric),
+                    _ => false,
+                };
                 ends.push(Word {
                     end: (r.start + next - bytes.start) as u16,
                     glyph_end: glyph_end as u16,
                     width,
                     span_end,
                     // At a style edge the painter always starts a new run.
-                    // Inside a run keep only breaks adjacent to ordinary
-                    // spaces. Punctuation and partial words use full shaping.
-                    cut: span_end || word.ends_with(' ') || span[next..].starts_with(' '),
+                    cut: span_end
+                        || before_punctuation
+                        || word.ends_with(' ')
+                        || span[next..].starts_with(' '),
                 });
                 g = glyph_end;
             }
@@ -174,6 +186,28 @@ mod tests {
     fn fixture() -> StyledText {
         let row = "École de <b>l'est</b> 3.14 测试 <a href='#test'>Gate</a> via the station, take the right fork. ";
         StyledText::from_html(&format!("<p>Map</p><p>{}</p>", row.repeat(4))).unwrap()
+    }
+
+    #[test]
+    fn breaks_before_standalone_punctuation_keep_both_word_maps() {
+        let row = "Don't split 12.05 or a.b inside the word. First, check status: ready! Can we continue? ";
+        let doc = StyledText::from_plain_text(row.repeat(3));
+        let text = doc.text();
+        let words =
+            WordShapes::capture(&doc, &(0..text.len()), &|r| shape(&doc, r), usize::MAX).unwrap();
+        for token in ["word.", "First,", "status:", "ready!", "continue?"] {
+            let at = text.find(token).unwrap() + token.len() - 1;
+            for r in [0..at, at..text.len()] {
+                assert_eq!(words.advance(r.clone()), Some(advance(&doc, r.clone())));
+                assert_eq!(
+                    words.line(r.clone(), &text[r.clone()]),
+                    Some(shape(&doc, r))
+                );
+            }
+        }
+        for (token, n) in [("Don't", 3), ("12.05", 2), ("a.b", 1)] {
+            assert!(words.stop(text.find(token).unwrap() + n).is_none());
+        }
     }
 
     #[test]
