@@ -17,10 +17,12 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 SAMPLE = "Liveα🚀"
 SCENE = r"""
+    property <styled-text> document <- Strings.from-html("<p><b>Liveα🚀</b> <a href='#port'>dock</a></p><p><a name='port'></a>Next</p><p>Last</p>");
     notes := TextArea {
         x: 12px; y: 14px; width: 380px; height: 112px;
         cursor-width: 2px;
-        styled-content <- Strings.from-html("<p><b>Liveα🚀</b> <a href='#port'>dock</a></p><p><a name='port'></a>Next</p><p>Last</p>");
+        text <- Strings.plain-text(root.document);
+        styled-content <- root.document;
     }
     hidden-input := LineEdit {
         x: 12px; y: 140px; width: 250px; height: 36px;
