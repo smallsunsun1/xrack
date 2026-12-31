@@ -9,12 +9,14 @@ const SOURCE: &str = include_str!("dynamic_columns.xr");
 fn headers(scene: &Node) -> Result<Vec<&str>, &'static str> {
     let table = scene.find("report").ok_or("missing report table")?;
     let columns = &table
-        .table_header
+        .table_view()
+        .header
         .as_ref()
         .ok_or("missing table header")?
         .columns;
     table
-        .table_column_order
+        .table_columns()
+        .order
         .iter(columns.len())
         .map(|index| &columns[index])
         .filter(|column| column.is_visible())

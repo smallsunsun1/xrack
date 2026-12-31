@@ -2289,7 +2289,7 @@ impl PreviewScene {
             && !hovered.is_some_and(|node| {
                 (node.kind == ItemKind::DelayButton && !node.boolean("checked", false))
                     || (node.kind.is_push_button()
-                        && (node.boolean("auto-repeat", false) || node.press_and_hold_handler))
+                        && (node.boolean("auto-repeat", false) || node.press_and_hold_handler()))
             })
         {
             return cancelled;

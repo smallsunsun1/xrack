@@ -2,17 +2,24 @@
 
 /// Compatibility level expected by the Rust code emitted by xrackc.
 #[doc(hidden)]
-pub const CODEGEN_ABI_VERSION: u32 = 132;
+pub const CODEGEN_ABI_VERSION: u32 = 135;
 
 #[doc(hidden)]
 pub use xrack_syntax::builtins::{
     CAPTURE_TEXTURE_PREFIX, NATIVE_TEXTURE_PREFIX, SHADER_EFFECT_TEXTURE_LIMIT,
 };
 
-mod node_changes;
-mod node_properties;
-pub use node_changes::NodeChanges;
-pub use node_properties::{NodeProperties, PropertyKey};
+pub mod items;
+pub use items::{
+    ItemViewState, ListViewState, SplitViewState, StackViewState, TableViewState, TreeViewState,
+};
+mod node;
+pub(crate) use node::ItemInputBindings;
+pub use node::{
+    ElementId, ItemData, Node, NodeBuilder, NodeChanges, NodeData, NodeEdit, NodeProperties,
+    NodeViewState, PropertyKey, SceneFeature, ScenePreloadRequests, SharedNodeIdentity,
+    TranslationSample, WindowRegistrations,
+};
 pub use xrack_syntax::item_schema::{ControlBehavior, UpdatePlan};
 pub use xrack_syntax::property::PropertyId;
 mod component;
@@ -138,11 +145,12 @@ pub use component::signal::{
 };
 pub use controls::behavior::{
     ActionKey, ControlAction, DialogCommand, DialogRole, PopupPlacement, SpinAction, SpinRange,
-    StandardButtonKind, SwipeSide, TabClose, TabMove, TableColumnOrder, TableHeader, TableSort,
-    button_text, combo_editable, delay_millis, dialog_button_action, group_index, group_item,
-    is_button, is_modal_overlay, is_pane, is_spin_box, is_window_overlay, page_indicator_count,
-    page_indicator_index, resizable_table_column, resolve_swipe_index, search_suggestion,
-    search_suggestions, spin_editable, spin_text, spin_value_after, text_input_value,
+    StandardButtonKind, SwipeSide, TabClose, TabMove, TableColumnOrder, TableColumnWidths,
+    TableHeader, TableSort, button_text, combo_editable, delay_millis, dialog_button_action,
+    group_index, group_item, is_button, is_modal_overlay, is_pane, is_spin_box, is_window_overlay,
+    page_indicator_count, page_indicator_index, resizable_table_column, resolve_swipe_index,
+    search_suggestion, search_suggestions, spin_editable, spin_text, spin_value_after,
+    text_input_value,
 };
 #[doc(hidden)]
 pub use controls::behavior::{
@@ -398,7 +406,7 @@ pub use split::{
 #[doc(hidden)]
 pub use stack::{StackChange, StackEvent, StackNavigationArgument, StackNavigationMethod};
 pub use stack::{StackNavigation, StackSnapshot, StackState};
-use std::{cell::OnceCell, collections::BTreeMap, rc::Rc, sync::Arc};
+use std::{collections::BTreeMap, rc::Rc, sync::Arc};
 #[doc(hidden)]
 pub use styled_text::{CompiledStyledText, floor_grapheme_boundary};
 pub use styled_text::{
@@ -1264,13 +1272,13 @@ impl RoutedEvent<'_> {
                 let Some(child) = node.child_at(index) else {
                     return false;
                 };
-                relocated |= child.layout_origin.is_some();
+                relocated |= child.metadata.services.layout_origin.is_some();
                 if child.kind == ItemKind::Item2D
                     && let Some(delivered) = child.deliver_mounted_spatial_input(self, tail)
                 {
                     return delivered;
                 }
-                if let Some(component) = &child.external_component {
+                if let Some(component) = &child.metadata.services.external_component {
                     return component
                         .with_mut(|ui| self.deliver_input(ui, child, tail))
                         .unwrap_or(false);
@@ -2212,418 +2220,6 @@ impl From<Brush> for Value {
     }
 }
 
-/// A UI scene node with copy-on-write snapshot storage.
-#[derive(Clone, Debug)]
-pub struct Node(Rc<NodeStorage>);
-
-#[derive(Clone, Debug)]
-struct NodeStorage {
-    instance_fill: bool,
-    render_plan: Option<RenderPlan>,
-    layout_dependencies: Option<LayoutDependencies>,
-    render_inputs: Option<property::RenderInputs>,
-    data: NodeData,
-    action_source: Option<action_trace::ActionSourceRef>,
-    frozen: bool,
-    scene_features: OnceCell<u32>,
-    stacking_order: OnceCell<f64>,
-    visibility: OnceCell<bool>,
-    opacity: OnceCell<f32>,
-    clipped_layout_group: OnceCell<bool>,
-    height_independent_metrics: OnceCell<bool>,
-    spatial_leaf: scene3d::SpatialLeafCache,
-}
-
-/// A storage identity for caches that should not keep a scene node alive.
-#[doc(hidden)]
-#[derive(Clone)]
-pub struct SharedNodeIdentity(std::rc::Weak<NodeStorage>);
-
-impl PartialEq for SharedNodeIdentity {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-}
-
-impl Eq for SharedNodeIdentity {}
-
-impl std::hash::Hash for SharedNodeIdentity {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        std::hash::Hash::hash(&self.0.as_ptr(), state);
-    }
-}
-
-impl SharedNodeIdentity {
-    pub fn matches(&self, node: &Node) -> bool {
-        std::ptr::eq(self.0.as_ptr(), Rc::as_ptr(&node.0))
-    }
-}
-
-#[doc(hidden)]
-#[derive(Clone, Copy, Default)]
-pub struct ScenePreloadRequests<'a> {
-    pub model: Option<&'a Arc<scene3d::SceneModel>>,
-    pub meshes: Option<&'a scene3d::SceneMeshPreload>,
-    pub textures: Option<&'a Arc<scene3d::effect::PreloadTextures>>,
-}
-
-/// Structural features used by layout's scene-wide passes. Visibility and
-/// interaction state are resolved by the pass itself.
-#[doc(hidden)]
-#[derive(Clone, Copy)]
-pub enum SceneFeature {
-    VirtualList = 1,
-    ListPreparation = 2,
-    FontFamilyChoice = 4,
-    WindowOverlay = 8,
-    AttachedScrollBar = 16,
-    ScrollEndpoint = 32,
-    SceneTextureSource = 64,
-    SceneViewport = 128,
-    ScenePreload = 256,
-    SceneImageTexture = 512,
-    WindowEffects = 2048,
-    GeometryObservation = 4096,
-    PageTransition = 8192,
-    CustomItem = 16384,
-    ScaleRotateGesture = 1024,
-    MountedItem = 32768,
-    CanvasFrame = 65536,
-    SpatialPhysics = 131072,
-    ModelBoundsObservation = 262144,
-    Area2D = 524288,
-    ComponentObserver = 1048576,
-    TextLinks = 2097152,
-}
-
-/// Optional local translation segment for each row of a visual model.
-/// This is an encoding hint. CPU layout, picking and gameplay always read
-/// the sampled rows. Renderers must verify the actual instance before use.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TranslationSample {
-    pub endpoints: std::sync::Arc<[[[f64; 3]; 2]]>,
-    pub fraction: f64,
-}
-
-/// Scene data shared by clones of a node. Mutating a node detaches its data.
-#[doc(hidden)]
-#[derive(Clone, Debug, PartialEq)]
-pub struct NodeData {
-    pub kind: ItemKind,
-    #[doc(hidden)]
-    pub application_window: bool,
-    repeat_group: bool,
-    #[doc(hidden)]
-    pub translation_sample: Option<Rc<TranslationSample>>,
-    pub id: Option<&'static str>,
-    owned_id: Option<Arc<str>>,
-    pub properties: NodeProperties,
-    pub children: Vec<Node>,
-    #[doc(hidden)]
-    pub media_frame: Option<MediaFrame>,
-    pub row_key: Option<RowKey>,
-    #[doc(hidden)]
-    pub row_scope: u64,
-    update_plan: UpdatePlan,
-    static_paint_order: Option<ScenePlanSlice<usize>>,
-    precompiled_path: Option<&'static StaticVectorPath>,
-    loaded_path: Option<LoadedVectorPath>,
-    static_grid: Option<ScenePlanSlice<GridCellSlot>>,
-    metadata: Rc<NodeMetadata>,
-}
-
-/// Values captured by the scene, together with references to live runtime objects.
-#[doc(hidden)]
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct NodeMetadata {
-    layout_origin: Option<Rc<scene::layout_proxy::Origin>>,
-    spatial_physics: Option<Rc<scene3d::SpatialPhysicsPlan>>,
-    spatial_pose_targets: Option<Rc<[scene3d::SpatialPoseTarget]>>,
-    spatial_frame_projection: Option<Rc<scene3d::SpatialFrameProjection>>,
-    mounted_physics_source: Option<Arc<scene3d::SceneModel>>,
-    #[doc(hidden)]
-    pub fonts: Option<&'static EmbeddedFonts>,
-    #[doc(hidden)]
-    pub loaded_fonts: Option<LoadedFonts>,
-    #[doc(hidden)]
-    pub table_column_window: TableColumnWindow,
-    pub animations: BTreeMap<&'static str, Animation>,
-    #[doc(hidden)]
-    pub state_timings: Option<Box<BTreeMap<&'static str, StateTiming>>>,
-    #[doc(hidden)]
-    pub scroll_event_handler: bool,
-    #[doc(hidden)]
-    pub press_and_hold_handler: bool,
-    #[doc(hidden)]
-    pub key_handlers: u8,
-    pub list: Option<ListMetrics>,
-    /// Number of leading slots pinned before the scrolling window.
-    #[doc(hidden)]
-    pub frozen_row_count: usize,
-    #[doc(hidden)]
-    pub row_heights: Option<Arc<RowHeights>>,
-    #[doc(hidden)]
-    pub list_sections: Option<Arc<[ListSection]>>,
-    /// Selection snapshot for model-backed views. Retains the generated field name.
-    #[doc(hidden)]
-    pub standard_list_stamp: Option<(u64, u64)>,
-    pub table_header: Option<Box<TableHeader>>,
-    #[doc(hidden)]
-    pub table_column_order: TableColumnOrder,
-    pub table_selection: Option<Box<TableSelectionSnapshot>>,
-    table_selection_parts: Option<Rc<[Option<Node>; 2]>>,
-    canvas_replay: Option<scene::canvas::CanvasReplay>,
-    #[doc(hidden)]
-    pub table_cell_editor: Option<TableCellEditor>,
-    pub tree: Option<Arc<TreeSnapshot>>,
-    pub stack: Option<Arc<StackSnapshot>>,
-    pub action: Option<ActionKey>,
-    #[doc(hidden)]
-    pub button_group: Option<ButtonGroupMembership>,
-    pub(crate) radio_option_blocks: Option<Rc<Vec<controls::behavior::RadioOptionBlock>>>,
-    /// Selected TreeView business keys and model row identities, including folded descendants.
-    pub tree_selection: Option<Arc<BTreeMap<i64, RowKey>>>,
-    pub split_weights: Option<Arc<[Option<f32>]>>,
-    #[doc(hidden)]
-    pub split_fill_pane: Option<&'static str>,
-    #[doc(hidden)]
-    pub split_fill_index: Option<usize>,
-    #[doc(hidden)]
-    pub split_sizes: Option<Arc<[Option<f32>]>>,
-    mounted_item: Option<MountedItem>,
-    viewport: Option<ViewportTarget>,
-    attached_viewport: Option<ViewportTarget>,
-    window_registrations: Option<WindowRegistrationSource>,
-    media_key: Option<usize>,
-    // Hand-built scenes can supply a service directly when there is no component owner.
-    list_row_renderer: Option<ListRowRenderer>,
-    list_section_renderer: Option<ListSectionRenderer>,
-    combo_option_renderer: Option<ComboOptionRenderer>,
-    focus_target: Option<FocusTarget>,
-    initial_focus_target: Option<FocusTarget>,
-    accessible_label: Option<GeometryTarget>,
-    editable_styled_text: bool,
-    geometry_target: Option<GeometryTarget>,
-    instance_geometry_target: Option<GeometryTarget>,
-    button_press_handle: Option<ItemBinding<ButtonPressHandle>>,
-    range_position_handle: Option<ItemBinding<RangePositionHandle>>,
-    combo_popup_handle: Option<ItemBinding<ComboPopupHandle>>,
-    widget_route: Option<ItemBinding<WidgetRoute>>,
-    scale_rotate_handle: Option<ItemBinding<ScaleRotateHandle>>,
-    swipe_handle: Option<ItemBinding<SwipeHandle>>,
-    hover_handle: Option<ItemBinding<HoverHandle>>,
-    pointer_handle: Option<ItemBinding<PointerHandle>>,
-    pointer_hit_test: Option<PointerHitTest>,
-    table_selection_drag: Option<ItemBinding<TableSelectionDragHandle>>,
-    split_resize_handle: Option<ItemBinding<SplitResizeHandle>>,
-    tumbler_items: Option<ItemBinding<TumblerItems>>,
-    row_locator: Option<ItemBinding<ListRowLocator>>,
-    list_text_search: Option<ItemBinding<ListTextSearch>>,
-    swipe_preview_handle: Option<ItemBinding<SwipePreviewHandle>>,
-    loader_mount: Option<loader::LoaderMountTarget>,
-    loader_frame: Option<LoaderFrame>,
-    observations: Option<Rc<Vec<component::observation::Observation>>>,
-    scene_delegate_commits: Option<Rc<Vec<SceneDelegateCommit>>>,
-    scene_loader_frames: Option<Rc<Vec<LoaderFrame>>>,
-    external_component: Option<ExternalComponent>,
-    #[doc(hidden)]
-    pub swipe_preview: Option<Box<SwipePreview>>,
-}
-
-/// Registrations projected by a component for scheduling by a window.
-#[doc(hidden)]
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct WindowRegistrations {
-    pub timers: Vec<TimerRegistration>,
-    pub canvas: Option<CanvasFrameRegistration>,
-    pub image_playback: Option<Rc<ImagePlaybackRegistration>>,
-    pub media: Option<MediaRegistration>,
-    pub sound_effects: Vec<MediaRegistration>,
-    pub native_dialogs: Vec<NativeDialogRegistration>,
-}
-
-impl WindowRegistrations {
-    fn is_empty(&self) -> bool {
-        self.timers.is_empty()
-            && self.canvas.is_none()
-            && self.image_playback.is_none()
-            && self.media.is_none()
-            && self.sound_effects.is_empty()
-            && self.native_dialogs.is_empty()
-    }
-}
-
-#[derive(Clone, Debug)]
-struct WindowRegistrationSource(std::rc::Weak<WindowRegistrations>);
-
-impl PartialEq for WindowRegistrationSource {
-    fn eq(&self, other: &Self) -> bool {
-        self.0.ptr_eq(&other.0)
-    }
-}
-
-// Authored items borrow bindings from their mounted instance. A synthesized
-// item can carry an explicitly supplied binding for its local behavior.
-#[derive(Clone, Debug)]
-enum ItemBinding<T> {
-    Mounted(std::rc::Weak<T>),
-    Inline(Rc<T>),
-}
-
-impl<T: PartialEq> PartialEq for ItemBinding<T> {
-    fn eq(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Self::Mounted(left), Self::Mounted(right)) => left.ptr_eq(right),
-            (Self::Inline(left), Self::Inline(right)) => left == right,
-            _ => false,
-        }
-    }
-}
-
-impl<T: Clone> ItemBinding<T> {
-    fn get(&self) -> Option<T> {
-        match self {
-            Self::Mounted(value) => value.upgrade().map(|value| value.as_ref().clone()),
-            Self::Inline(value) => Some(value.as_ref().clone()),
-        }
-    }
-}
-
-macro_rules! item_bindings {
-    ($($field:ident, $setter:ident: $ty:ty;)*) => {
-        #[derive(Default)]
-        pub(crate) struct ItemInputBindings {
-            $($field: Option<Rc<$ty>>,)*
-        }
-
-        impl Node {
-            $(
-                #[doc(hidden)]
-                pub fn $field(&self) -> Option<$ty> {
-                    self.$field.as_ref()?.get()
-                }
-
-                #[doc(hidden)]
-                pub fn $setter(&mut self, value: Option<$ty>) {
-                    let binding = match self.mounted_item() {
-                        Some(item) => item.owner().and_then(|owner| {
-                            if owner.input.get().is_none() && value.is_none() {
-                                return None;
-                            }
-                            let mut inputs = owner.input.get_or_init(Box::default).borrow_mut();
-                            let slot = &mut inputs.$field;
-                            if slot.as_deref() != value.as_ref() {
-                                *slot = value.map(Rc::new);
-                            }
-                            slot.as_ref().map(|value| ItemBinding::Mounted(Rc::downgrade(value)))
-                        }),
-                        None => value.map(|value| ItemBinding::Inline(Rc::new(value))),
-                    };
-                    if binding != self.$field {
-                        self.data_mut().$field = binding;
-                    }
-                }
-            )*
-        }
-    }
-}
-
-item_bindings! {
-    button_press_handle, set_button_press_handle: ButtonPressHandle;
-    range_position_handle, set_range_position_handle: RangePositionHandle;
-    combo_popup_handle, set_combo_popup_handle: ComboPopupHandle;
-    widget_route, set_widget_route: WidgetRoute;
-    scale_rotate_handle, set_scale_rotate_handle: ScaleRotateHandle;
-    swipe_handle, set_swipe_handle: SwipeHandle;
-    hover_handle, set_hover_handle: HoverHandle;
-    pointer_handle, set_pointer_handle: PointerHandle;
-    table_selection_drag, set_table_selection_drag: TableSelectionDragHandle;
-    split_resize_handle, set_split_resize_handle: SplitResizeHandle;
-    tumbler_items, set_tumbler_source: TumblerItems;
-    row_locator, set_row_locator: ListRowLocator;
-    list_text_search, set_list_text_search: ListTextSearch;
-    swipe_preview_handle, set_swipe_preview_handle: SwipePreviewHandle;
-}
-
-thread_local! {
-    static DEFAULT_NODE_METADATA: Rc<NodeMetadata> = Rc::new(NodeMetadata::default());
-}
-
-impl std::ops::Deref for NodeData {
-    type Target = NodeMetadata;
-
-    fn deref(&self) -> &Self::Target {
-        &self.metadata
-    }
-}
-
-impl std::ops::DerefMut for NodeData {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        Rc::make_mut(&mut self.metadata)
-    }
-}
-
-impl std::ops::Deref for Node {
-    type Target = NodeData;
-
-    fn deref(&self) -> &Self::Target {
-        &self.0.data
-    }
-}
-
-impl std::ops::DerefMut for Node {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        let data = self.data_mut();
-        // Public edits can change grid tracks, visibility or child order.
-        data.static_grid = None;
-        data.static_paint_order = None;
-        data
-    }
-}
-
-impl PartialEq for Node {
-    fn eq(&self, other: &Self) -> bool {
-        **self == **other
-    }
-}
-
-impl NodeData {
-    fn same_structure_and_state(&self, other: &Self) -> bool {
-        // Keep this exhaustive so new scene fields opt in to comparison.
-        let Self {
-            metadata: _,
-            application_window: _,
-            children: _,
-            id: _,
-            kind: _,
-            repeat_group: _,
-            translation_sample: _,
-            loaded_path: _,
-            media_frame: _,
-            owned_id: _,
-            update_plan: _,
-            precompiled_path: _,
-            properties: _,
-            row_key: _,
-            row_scope: _,
-            static_grid: _,
-            static_paint_order: _,
-        } = self;
-        self.kind == other.kind
-            && self.application_window == other.application_window
-            && self.repeat_group == other.repeat_group
-            && self.id == other.id
-            && self.owned_id == other.owned_id
-            && self.row_key == other.row_key
-            && self.row_scope == other.row_scope
-            && self.precompiled_path == other.precompiled_path
-            && self.loaded_path == other.loaded_path
-            && self.static_grid == other.static_grid
-            && self.static_paint_order == other.static_paint_order
-            && (Rc::ptr_eq(&self.metadata, &other.metadata) || self.metadata == other.metadata)
-    }
-}
-
 pub fn is_text_input(kind: ItemKind) -> bool {
     kind.behavior().is_text_input()
 }
@@ -2711,7 +2307,7 @@ impl Node {
         if !table.table_edit_history_enabled() {
             return None;
         }
-        table.standard_list_stamp.map(|(model, _)| model)
+        table.model_stamp().map(|(model, _)| model)
     }
 
     pub fn calendar_cells(&self) -> Option<&[Node]> {
@@ -2770,422 +2366,17 @@ impl Node {
         }
     }
 
-    pub fn new(kind: impl Into<ItemKind>, id: Option<&'static str>) -> Self {
-        let data = NodeData {
-            kind: kind.into(),
-            application_window: false,
-            repeat_group: false,
-            translation_sample: None,
-            id,
-            owned_id: None,
-            properties: NodeProperties::default(),
-            children: Vec::new(),
-            media_frame: None,
-            row_key: None,
-            row_scope: 0,
-            update_plan: UpdatePlan::NONE,
-            static_paint_order: None,
-            precompiled_path: None,
-            loaded_path: None,
-            static_grid: None,
-            metadata: DEFAULT_NODE_METADATA
-                .try_with(Clone::clone)
-                .unwrap_or_default(),
-        };
-        Self(Rc::new(NodeStorage {
-            instance_fill: false,
-            render_plan: None,
-            layout_dependencies: None,
-            render_inputs: None,
-            action_source: None,
-            data,
-            frozen: false,
-            scene_features: OnceCell::new(),
-            stacking_order: OnceCell::new(),
-            visibility: OnceCell::new(),
-            opacity: OnceCell::new(),
-            clipped_layout_group: OnceCell::new(),
-            height_independent_metrics: OnceCell::new(),
-            spatial_leaf: Default::default(),
-        }))
-    }
-
-    /// Compiler hint only. The renderer must still validate live eligibility.
-    #[doc(hidden)]
-    pub fn mark_instance_fill(&mut self) {
-        Rc::make_mut(&mut self.0).instance_fill = true;
-    }
-
-    #[doc(hidden)]
-    pub fn is_instance_fill(&self) -> bool {
-        self.0.instance_fill
-    }
-
-    /// Mark a subtree for scene caches that retain explicitly frozen nodes.
-    #[doc(hidden)]
-    pub fn into_shared(mut self) -> Self {
-        self.freeze();
-        self
-    }
-
-    fn freeze(&mut self) {
-        if !self.0.frozen {
-            let storage = Rc::make_mut(&mut self.0);
-            for child in &mut storage.data.children {
-                child.freeze();
-            }
-            storage.frozen = true;
-        }
-    }
-
-    #[inline]
-    pub fn shares_storage_with(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
-    }
-
-    /// Whether this node is the sole owner of its copy-on-write storage.
-    #[doc(hidden)]
-    pub fn owns_storage(&self) -> bool {
-        Rc::strong_count(&self.0) == 1
-    }
-
-    /// Whether the subtree was explicitly frozen for scene caches.
-    #[doc(hidden)]
-    pub fn has_shared_storage(&self) -> bool {
-        self.0.frozen
-    }
-
-    #[doc(hidden)]
-    pub fn shared_identity(&self) -> Option<SharedNodeIdentity> {
-        self.0.frozen.then(|| self.snapshot_identity())
-    }
-
-    /// Track this copy-on-write snapshot without keeping its data alive.
-    #[doc(hidden)]
-    pub fn snapshot_identity(&self) -> SharedNodeIdentity {
-        SharedNodeIdentity(Rc::downgrade(&self.0))
-    }
-
-    /// Whether the intrinsic metrics of this snapshot are independent of its
-    /// enclosing height. Layout can use a previously measured height for
-    /// these nodes when the width constraints match.
-    #[doc(hidden)]
-    pub fn intrinsic_height_independent(&self) -> bool {
-        *self.0.height_independent_metrics.get_or_init(|| {
-            if self.properties.iter().any(|(&name, value)| {
-                matches!(value, Value::Percent(_))
-                    && !matches!(
-                        name,
-                        "width" | "min-width" | "preferred-width" | "max-width" | "x"
-                    )
-            }) {
-                return false;
-            }
-            // These measurement branches don't consult child sizes or the
-            // enclosing height. Containers propagate height to their children.
-            if matches!(
-                self.kind,
-                ItemKind::Rectangle
-                    | ItemKind::Path
-                    | ItemKind::TouchArea
-                    | ItemKind::Label
-                    | ItemKind::Text
-                    | ItemKind::StyledText
-                    | ItemKind::Image
-                    | ItemKind::Sprite2D
-                    | ItemKind::AnimatedImage
-                    | ItemKind::Empty
-            ) || (self.length(PropertyId::WIDTH).is_some()
-                && self.length(PropertyId::HEIGHT).is_some())
-            {
-                return true;
-            }
-            matches!(
-                self.kind,
-                ItemKind::HorizontalLayout
-                    | ItemKind::VerticalLayout
-                    | ItemKind::Pane
-                    | ItemKind::Button
-                    | ItemKind::ButtonContent
-            ) && self.children.iter().all(Self::intrinsic_height_independent)
-        })
-    }
-
-    #[doc(hidden)]
-    pub fn contains_scene_feature(&self, feature: SceneFeature) -> bool {
-        self.scene_features() & feature as u32 != 0
-    }
-
-    /// Dynamic branches can be cheap to visit directly. Avoid
-    /// scanning them twice when an existing traversal is already descending.
-    #[doc(hidden)]
-    pub fn shared_subtree_excludes(&self, feature: SceneFeature) -> bool {
-        self.has_shared_storage() && !self.contains_scene_feature(feature)
-    }
-
-    fn scene_features(&self) -> u32 {
-        // A clone retains the same snapshot even for non-frozen nodes.
-        // data_mut clears these bits on each edited path.
-        *self
-            .0
-            .scene_features
-            .get_or_init(|| self.collect_scene_features())
-    }
-
-    #[doc(hidden)]
-    pub fn preload_requests(&self) -> ScenePreloadRequests<'_> {
-        let model = match self.properties.get(PropertyId::PRELOAD_MODEL) {
-            Some(Value::SceneObjects(model)) => Some(model),
-            _ => None,
-        };
-        let textures = match self.properties.get(PropertyId::PRELOAD_TEXTURES) {
-            Some(Value::ScenePreloadTextures(textures)) => Some(textures),
-            _ => None,
-        };
-        let meshes = match self.properties.get(PropertyId::PRELOAD_MESHES) {
-            Some(Value::ScenePreloadMeshes(meshes)) => Some(meshes),
-            _ => None,
-        };
-        ScenePreloadRequests {
-            model,
-            meshes,
-            textures,
-        }
-    }
-
-    fn collect_scene_features(&self) -> u32 {
-        use SceneFeature::*;
-
-        let mut features = 0;
-        if self.observations.is_some() {
-            features |= ComponentObserver as u32;
-        }
-        if self.link_document().is_some() {
-            features |= TextLinks as u32;
-        }
-        if self.mounted_item.is_some() {
-            features |= MountedItem as u32;
-        }
-        if self.scene_texture_source().is_some() {
-            features |= SceneTextureSource as u32;
-        }
-        if self.sampled_texture_inputs().next().is_some() {
-            features |= SceneImageTexture as u32;
-        }
-        if self.scale_rotate_handle.is_some() {
-            features |= ScaleRotateGesture as u32;
-        }
-        if self.kind == ItemKind::SceneView3D {
-            features |= SceneViewport as u32;
-        }
-        if self.kind == ItemKind::Area2D {
-            features |= Area2D as u32;
-        }
-        let bounds_source = match self.kind {
-            ItemKind::SceneView3D => self.properties.get(PropertyId::MODEL),
-            ItemKind::Node3D | ItemKind::Model3D => self.properties.get("scene-model"),
-            _ => None,
-        };
-        if matches!(bounds_source, Some(Value::SceneObjects(model))
-            if !model.model_bounds_targets().is_empty())
-            || (self.kind == ItemKind::Model3D
-                && self.geometry_targets().any(|target| {
-                    target
-                        .resolve()
-                        .and_then(|handle| handle.model_bounds_target())
-                        .is_some()
-                }))
-        {
-            features |= ModelBoundsObservation as u32;
-        }
-        if self.spatial_physics.is_some() || self.mounted_physics_source.is_some() {
-            features |= SpatialPhysics as u32;
-        }
-        if self.kind == ItemKind::CustomItem {
-            features |= CustomItem as u32;
-        }
-        if self.properties.contains_key(PropertyId::PRELOAD_MODEL)
-            || self.properties.contains_key(PropertyId::PRELOAD_MESHES)
-            || self.properties.contains_key(PropertyId::PRELOAD_TEXTURES)
-        {
-            features |= ScenePreload as u32;
-        }
-        if self.list.is_some() {
-            features |= VirtualList as u32 | ListPreparation as u32;
-        }
-        if let Some((_, page)) = self
-            .swipe_preview
-            .as_ref()
-            .and_then(|preview| preview.page.as_ref())
-        {
-            // Only virtual-list preparation visits the separate swipe scene.
-            features |= ListPreparation as u32 | (page.scene_features() & VirtualList as u32);
-        }
-        if is_font_family_choice(self) {
-            features |= FontFamilyChoice as u32;
-        }
-        if is_window_overlay(self.kind) {
-            features |= WindowOverlay as u32;
-        }
-        if self.attached_viewport.is_some() {
-            features |= AttachedScrollBar as u32 | ScrollEndpoint as u32;
-        }
-        if self.viewport.is_some() {
-            features |= ScrollEndpoint as u32;
-        }
-        if self.button_press_handle.is_some() || self.window_registrations.is_some() {
-            features |= WindowEffects as u32;
-        }
-        if self
-            .window_registrations
-            .as_ref()
-            .and_then(|source| source.0.upgrade())
-            .is_some_and(|registrations| registrations.canvas.is_some())
-        {
-            features |= CanvasFrame as u32;
-        }
-        if self.viewport.is_some()
-            || self.range_position_handle.is_some()
-            || self.geometry_target.is_some()
-            || self.instance_geometry_target.is_some()
-        {
-            features |= GeometryObservation as u32;
-        }
-        if matches!(self.kind, ItemKind::StackView | ItemKind::SwipeView) {
-            features |= PageTransition as u32;
-        }
-        self.children.iter().fold(features, |features, child| {
-            features | child.scene_features()
-        })
-    }
-
-    #[doc(hidden)]
-    pub fn set_precompiled_path(&mut self, path: &'static StaticVectorPath) {
-        self.precompiled_path = Some(path);
-    }
-
-    #[doc(hidden)]
-    pub fn precompiled_path(&self, commands: &str) -> Option<&'static StaticVectorPath> {
-        self.precompiled_path
-            .filter(|path| path.commands == commands)
-    }
-    #[doc(hidden)]
-    pub fn set_loaded_vector_path(&mut self, path: LoadedVectorPath) {
-        self.loaded_path = Some(path);
-    }
-
-    #[doc(hidden)]
-    pub fn vector_path_geometry(&self, commands: &str) -> Option<([f32; 4], &[VectorSegment])> {
-        self.precompiled_path(commands)
-            .map(|path| (path.bounds, path.segments))
-            .or_else(|| self.loaded_path.as_ref()?.geometry(commands))
-    }
-
-    /// Live objects referenced by the scene, including delegate renderers and host registrations.
-    fn data_mut(&mut self) -> &mut NodeData {
-        let node = Rc::make_mut(&mut self.0);
-        node.scene_features.take();
-        node.stacking_order.take();
-        node.visibility.take();
-        node.opacity.take();
-        node.clipped_layout_group.take();
-        node.height_independent_metrics.take();
-        node.layout_dependencies = None;
-        &mut node.data
-    }
-
-    /// Whether an automatic repeat can contribute its children to a parent layout.
-    #[doc(hidden)]
-    pub fn is_layout_repeat_group(&self) -> bool {
-        self.repeat_group && self.kind == ItemKind::VerticalLayout
-    }
-
-    /// The compiler's scene wrapper for a repeat, sharing stacking with siblings.
-    #[doc(hidden)]
-    pub fn is_repeat_group(&self) -> bool {
-        self.repeat_group
-    }
-
-    #[doc(hidden)]
-    pub fn set_static_grid(&mut self, cells: &'static [GridCellSlot]) {
-        self.data_mut().static_grid = Some(ScenePlanSlice::Static(cells));
-    }
-
-    #[doc(hidden)]
-    pub fn set_shared_grid(&mut self, cells: Arc<[GridCellSlot]>) {
-        self.data_mut().static_grid = Some(ScenePlanSlice::Shared(cells));
-    }
-
-    #[doc(hidden)]
-    pub fn static_grid(&self) -> Option<&[GridCellSlot]> {
-        self.static_grid.as_deref()
-    }
-
-    #[doc(hidden)]
-    pub fn set_static_paint_order(&mut self, order: &'static [usize]) {
-        self.data_mut().static_paint_order =
-            (!order.is_empty()).then_some(ScenePlanSlice::Static(order));
-    }
-
-    #[doc(hidden)]
-    pub fn set_shared_paint_order(&mut self, order: Arc<[usize]>) {
-        self.data_mut().static_paint_order = Some(ScenePlanSlice::Shared(order));
-    }
-
-    #[doc(hidden)]
-    pub fn set_natural_paint_order(&mut self) {
-        self.data_mut().static_paint_order = Some(ScenePlanSlice::Static(&[]));
-    }
-
-    #[doc(hidden)]
-    pub fn has_natural_paint_order(&self) -> bool {
-        self.static_paint_order
-            .as_deref()
-            .is_some_and(<[usize]>::is_empty)
-    }
-
-    #[doc(hidden)]
-    pub fn set_layout_dependencies(&mut self, plan: Option<LayoutDependencies>) {
-        Rc::make_mut(&mut self.0).layout_dependencies = plan;
-    }
-    pub fn layout_dependencies(&self) -> Option<LayoutDependencies> {
-        self.0.layout_dependencies
-    }
-    #[doc(hidden)]
-    pub fn set_render_plan(&mut self, plan: Option<RenderPlan>) {
-        Rc::make_mut(&mut self.0).render_plan = plan;
-    }
-
-    pub fn render_plan(&self) -> Option<RenderPlan> {
-        self.0.render_plan
-    }
-
-    #[doc(hidden)]
-    pub fn static_paint_order(&self) -> Option<&[usize]> {
-        self.paint_order_plan().map(std::ops::Deref::deref)
-    }
-
-    #[doc(hidden)]
-    pub fn paint_order_plan(&self) -> Option<&ScenePlanSlice<usize>> {
-        self.static_paint_order
-            .as_ref()
-            .filter(|order| !order.is_empty())
-    }
-
     #[doc(hidden)]
     pub fn set_loaded_fonts(&mut self, fonts: Option<LoadedFonts>) {
-        self.data_mut().loaded_fonts = fonts;
+        if self.common.loaded_fonts != fonts {
+            self.view_mut().loaded_fonts = fonts;
+        }
     }
 
     #[doc(hidden)]
     pub fn set_embedded_fonts(&mut self, fonts: &'static EmbeddedFonts) {
-        self.data_mut().fonts = Some(fonts);
-    }
-
-    #[doc(hidden)]
-    pub fn set_row_key(&mut self, key: Option<RowKey>) {
-        if self.row_key != key {
-            self.data_mut().row_key = key;
+        if self.common.fonts != Some(fonts) {
+            self.view_mut().fonts = Some(fonts);
         }
     }
 
@@ -3193,511 +2384,11 @@ impl Node {
     pub fn observe_custom_item_updates(&mut self) {
         if let Some(handle) = self.geometry_handle() {
             let [paint, layout] = handle.custom_item_revisions();
-            self.properties
-                .insert("__custom-paint-revision", Value::Int(paint));
-            self.properties
-                .insert("__custom-layout-revision", Value::Int(layout));
+            self.set_properties([
+                ("__custom-paint-revision", Value::Int(paint)),
+                ("__custom-layout-revision", Value::Int(layout)),
+            ]);
         }
-    }
-
-    /// Compare frame inputs, allowing paint-only values to differ.
-    #[doc(hidden)]
-    #[inline]
-    pub fn same_frame_inputs(&self, other: &Self) -> bool {
-        self.shares_storage_with(other) || self.compare_distinct_layout_inputs(other, false, None)
-    }
-
-    /// Compare a subtree after its parent has resolved the root's position.
-    /// Child positions and all layout-affecting inputs remain significant.
-    #[doc(hidden)]
-    pub fn same_local_layout_inputs(&self, other: &Self) -> bool {
-        self.shares_storage_with(other) || self.compare_distinct_layout_inputs(other, true, None)
-    }
-
-    #[doc(hidden)]
-    pub fn same_local_layout_inputs_at_node(&self, other: &Self) -> bool {
-        self.shares_storage_with(other) || self.same_own_layout_inputs(other, true, false, None)
-    }
-
-    #[doc(hidden)]
-    pub fn same_measurement_inputs_at_node(&self, other: &Self) -> bool {
-        self.shares_storage_with(other) || self.same_own_layout_inputs(other, false, true, None)
-    }
-
-    #[doc(hidden)]
-    pub fn same_measurement_inputs_as_child(&self, other: &Self, parent: &Self) -> bool {
-        self.shares_storage_with(other)
-            || self.same_own_layout_inputs(other, false, true, Some(parent.kind))
-    }
-
-    fn compare_distinct_layout_inputs(
-        &self,
-        other: &Self,
-        local: bool,
-        parent: Option<ItemKind>,
-    ) -> bool {
-        if !self.same_own_layout_inputs(other, local, false, parent)
-            || self.children.len() != other.children.len()
-        {
-            return false;
-        }
-        if self.children.is_empty() {
-            return true;
-        }
-        self.children
-            .iter()
-            .zip(&other.children)
-            .all(|(child, other)| {
-                child.shares_storage_with(other)
-                    || child.compare_distinct_layout_inputs(other, false, Some(self.kind))
-            })
-    }
-
-    /// Compare this node's paint inputs. Descendants are tracked separately.
-    #[doc(hidden)]
-    pub fn same_own_paint_inputs(&self, other: &Self) -> bool {
-        if self.shares_storage_with(other) {
-            return true;
-        }
-        let canvas = self.properties.has_named("__canvas-version");
-        self.same_own_paint_where(other, |key| {
-            !canvas
-                || key.id().is_some()
-                || !matches!(key.name(), "__canvas-model" | "__canvas-version")
-        })
-    }
-
-    /// Compare this node's paint inputs after the renderer has resolved its position.
-    #[doc(hidden)]
-    pub fn same_own_paint_except_position(&self, other: &Self) -> bool {
-        self.same_own_paint_where(other, |key| {
-            !matches!(key.id(), Some(PropertyId::X | PropertyId::Y))
-        })
-    }
-
-    #[doc(hidden)]
-    pub fn same_own_paint_except_background(&self, other: &Self) -> bool {
-        self.same_own_paint_where(other, |key| key.id() != Some(PropertyId::BACKGROUND))
-    }
-
-    /// Compare paint inputs for a rectangle whose position or background changed.
-    #[doc(hidden)]
-    pub fn same_own_paint_except_position_and_background(&self, other: &Self) -> bool {
-        self.same_own_paint_where(other, |key| {
-            !matches!(
-                key.id(),
-                Some(PropertyId::X | PropertyId::Y | PropertyId::BACKGROUND)
-            )
-        })
-    }
-
-    fn same_own_paint_where(
-        &self,
-        other: &Self,
-        keep: impl Fn(PropertyKey<'static>) -> bool,
-    ) -> bool {
-        use xrack_syntax::item_schema::PropertyEffect;
-        if self.shares_storage_with(other) {
-            return true;
-        }
-        if !self.same_structure_and_state(other) || self.media_frame != other.media_frame {
-            return false;
-        }
-        let accessible = self
-            .shared_update_plan(other)
-            .permits(PropertyEffect::Accessibility);
-        self.properties.all_pairs(&other.properties, |key, a, b| {
-            !keep(key)
-                || a == b
-                || (accessible
-                    && key
-                        .id()
-                        .is_some_and(|id| id.effect(self.kind) == PropertyEffect::Accessibility))
-        })
-    }
-
-    /// Compare a paint layer's content independently of its composited opacity.
-    #[doc(hidden)]
-    pub fn same_paint_except_opacity(&self, other: &Self) -> bool {
-        self.same_layer_content(other, false)
-    }
-
-    /// The painter must separately verify that changes to the root position
-    /// preserve the layout relative to the cached texture.
-    #[doc(hidden)]
-    pub fn same_paint_except_layer_composition(&self, other: &Self) -> bool {
-        self.same_layer_content(other, true)
-    }
-
-    fn same_layer_content(&self, other: &Self, moving: bool) -> bool {
-        self.shares_storage_with(other)
-            || self.same_own_paint_where(other, |key| {
-                key.id() != Some(PropertyId::OPACITY)
-                    && !(moving && matches!(key.id(), Some(PropertyId::X | PropertyId::Y)))
-            }) && self.children.len() == other.children.len()
-                && self
-                    .children
-                    .iter()
-                    .zip(&other.children)
-                    .all(|(child, other)| child.shares_storage_with(other) || child == other)
-    }
-    /// An empty slot keeps the generated event paths stable across conditional renders.
-    pub fn hidden() -> Self {
-        let mut node = Self::new(ItemKind::Empty, None);
-        node.properties
-            .insert(PropertyId::VISIBLE, Value::Bool(false));
-        node
-    }
-    /// The source ID of a named element, including elements loaded at runtime.
-    pub fn element_id(&self) -> Option<&str> {
-        self.id.or(self.owned_id.as_deref())
-    }
-
-    #[doc(hidden)]
-    pub fn shared_element_id(&self) -> Option<Arc<str>> {
-        self.owned_id.clone()
-    }
-
-    #[doc(hidden)]
-    pub fn element_id_owned(&self) -> Option<std::borrow::Cow<'static, str>> {
-        use std::borrow::Cow;
-        self.id
-            .map(Cow::Borrowed)
-            .or_else(|| self.owned_id.as_ref().map(|id| Cow::Owned(id.to_string())))
-    }
-
-    #[doc(hidden)]
-    pub fn set_owned_id(&mut self, id: Option<Arc<str>>) {
-        let data = self.data_mut();
-        data.id = None;
-        data.owned_id = id;
-    }
-
-    #[doc(hidden)]
-    pub fn push_scene_delegate_commit(&mut self, commit: SceneDelegateCommit) {
-        Rc::make_mut(
-            self.data_mut()
-                .scene_delegate_commits
-                .get_or_insert_with(Rc::default),
-        )
-        .push(commit);
-    }
-
-    pub(crate) fn scene_delegate_commits(&self) -> &[SceneDelegateCommit] {
-        self.scene_delegate_commits
-            .as_deref()
-            .map_or(&[], Vec::as_slice)
-    }
-
-    pub(crate) fn push_scene_loader_frame(&mut self, frame: LoaderFrame) {
-        Rc::make_mut(
-            self.data_mut()
-                .scene_loader_frames
-                .get_or_insert_with(Rc::default),
-        )
-        .push(frame);
-    }
-
-    pub(crate) fn scene_loader_frames(&self) -> &[LoaderFrame] {
-        self.scene_loader_frames
-            .as_deref()
-            .map_or(&[], Vec::as_slice)
-    }
-
-    #[doc(hidden)]
-    pub(crate) fn set_external_component(&mut self, component: ExternalComponent) {
-        self.data_mut().external_component = Some(component);
-    }
-
-    #[doc(hidden)]
-    pub fn set_loader_frame(&mut self, frame: LoaderFrame) {
-        self.data_mut().loader_frame = Some(frame);
-    }
-
-    #[doc(hidden)]
-    pub fn set_loader_mount(&mut self, mount: LoaderMount) {
-        self.data_mut().loader_mount = Some(mount.downgrade());
-    }
-
-    #[doc(hidden)]
-    pub fn loader_mount(&self) -> Option<LoaderMount> {
-        self.loader_mount.as_ref()?.resolve()
-    }
-
-    #[doc(hidden)]
-    pub fn set_static_id(&mut self, id: Option<&'static str>) {
-        let data = self.data_mut();
-        data.id = id;
-        data.owned_id = None;
-    }
-
-    #[doc(hidden)]
-    pub fn set_item_mount(&mut self, owner: &ItemMounts, slot: &str) {
-        if self.mounted_item.is_none() {
-            self.data_mut().mounted_item = Some(owner.item(slot));
-        }
-    }
-
-    #[doc(hidden)]
-    pub fn mounted_item(&self) -> Option<&MountedItem> {
-        self.mounted_item.as_ref()
-    }
-
-    #[doc(hidden)]
-    pub fn set_action_source(&mut self, source: action_trace::ActionSourceRef) {
-        Rc::make_mut(&mut self.0).action_source = Some(source);
-    }
-
-    #[doc(hidden)]
-    pub fn action_source(&self) -> Option<&action_trace::ActionSourceRef> {
-        self.0.action_source.as_ref()
-    }
-
-    #[doc(hidden)]
-    pub fn set_list_row_renderer(&mut self, renderer: ListRowRenderer) {
-        if let Some(item) = self.mounted_item() {
-            if let Some(owner) = item.owner() {
-                owner
-                    .services
-                    .get_or_init(Box::default)
-                    .borrow_mut()
-                    .list_rows = Some(renderer);
-            }
-        } else {
-            self.data_mut().list_row_renderer = Some(renderer);
-        }
-    }
-
-    #[doc(hidden)]
-    pub fn list_row_renderer(&self) -> Option<ListRowRenderer> {
-        match self.mounted_item() {
-            Some(item) => item.owner()?.services.get()?.borrow().list_rows.clone(),
-            None => self.list_row_renderer.clone(),
-        }
-    }
-
-    #[doc(hidden)]
-    pub fn set_list_section_renderer(&mut self, renderer: ListSectionRenderer) {
-        if let Some(item) = self.mounted_item() {
-            if let Some(owner) = item.owner() {
-                owner
-                    .services
-                    .get_or_init(Box::default)
-                    .borrow_mut()
-                    .list_sections = Some(renderer);
-            }
-        } else {
-            self.data_mut().list_section_renderer = Some(renderer);
-        }
-    }
-
-    #[doc(hidden)]
-    pub fn list_section_renderer(&self) -> Option<ListSectionRenderer> {
-        match self.mounted_item() {
-            Some(item) => item.owner()?.services.get()?.borrow().list_sections.clone(),
-            None => self.list_section_renderer.clone(),
-        }
-    }
-
-    #[doc(hidden)]
-    pub fn set_combo_option_renderer(&mut self, renderer: ComboOptionRenderer) {
-        if let Some(item) = self.mounted_item() {
-            if let Some(owner) = item.owner() {
-                owner
-                    .services
-                    .get_or_init(Box::default)
-                    .borrow_mut()
-                    .choice_options = Some(renderer);
-            }
-        } else {
-            self.data_mut().combo_option_renderer = Some(renderer);
-        }
-    }
-
-    #[doc(hidden)]
-    pub fn combo_option_renderer(&self) -> Option<ComboOptionRenderer> {
-        match self.mounted_item() {
-            Some(item) => item
-                .owner()?
-                .services
-                .get()?
-                .borrow()
-                .choice_options
-                .clone(),
-            None => self.combo_option_renderer.clone(),
-        }
-    }
-
-    /// Static projections are shared between unrelated owners.
-    #[doc(hidden)]
-    pub fn clear_item_mounts(&mut self) {
-        if self.contains_scene_feature(SceneFeature::MountedItem) {
-            let data = self.data_mut();
-            data.mounted_item = None;
-            for child in &mut data.children {
-                child.clear_item_mounts();
-            }
-        }
-    }
-
-    pub(crate) fn set_media_key(&mut self, key: usize) {
-        self.data_mut().media_key = Some(key);
-    }
-
-    #[doc(hidden)]
-    pub fn media_key(&self) -> Option<usize> {
-        self.media_key
-    }
-
-    #[doc(hidden)]
-    pub fn set_window_registrations(&mut self, registrations: WindowRegistrations) {
-        let Some(owner) = self.mounted_item().and_then(MountedItem::owner) else {
-            return;
-        };
-        let source = if registrations.is_empty() {
-            if let Some(slot) = owner.window.get() {
-                slot.borrow_mut().take();
-            }
-            None
-        } else {
-            let slot = owner.window.get_or_init(Box::default);
-            let mut current = slot.borrow_mut();
-            if current.as_deref() != Some(&registrations) {
-                if let (Some(next), Some(before)) = (
-                    &registrations.canvas,
-                    current.as_ref().and_then(|prev| prev.canvas.as_ref()),
-                ) {
-                    next.retain_progress(before);
-                }
-                *current = Some(Rc::new(registrations));
-            }
-            current
-                .as_ref()
-                .map(|value| WindowRegistrationSource(Rc::downgrade(value)))
-        };
-        if source != self.window_registrations {
-            self.data_mut().window_registrations = source;
-        }
-    }
-
-    #[doc(hidden)]
-    pub fn window_registrations(&self) -> Option<Rc<WindowRegistrations>> {
-        let source = self.window_registrations.as_ref()?;
-        let owner = self.mounted_item()?.owner()?;
-        let current = owner.window.get()?.borrow();
-        let current = current.as_ref()?;
-        (source.0.as_ptr() == Rc::as_ptr(current)).then(|| current.clone())
-    }
-
-    #[doc(hidden)]
-    pub fn timers(&self) -> Vec<TimerRegistration> {
-        self.window_registrations()
-            .map_or_else(Vec::new, |source| source.timers.clone())
-    }
-
-    #[doc(hidden)]
-    pub fn native_dialogs(&self) -> Vec<NativeDialogRegistration> {
-        self.window_registrations()
-            .map_or_else(Vec::new, |source| source.native_dialogs.clone())
-    }
-
-    #[doc(hidden)]
-    pub fn image_playback(&self) -> Option<Rc<ImagePlaybackRegistration>> {
-        self.window_registrations()?.image_playback.clone()
-    }
-
-    #[doc(hidden)]
-    pub fn set_viewport_handle(&mut self, handle: &ViewportHandle) {
-        self.data_mut().viewport = Some(handle.downgrade());
-    }
-
-    #[doc(hidden)]
-    pub fn set_scroll_target(&mut self, handle: &ViewportHandle) {
-        self.data_mut().attached_viewport = Some(handle.downgrade());
-    }
-
-    #[doc(hidden)]
-    pub fn viewport_target(&self) -> Option<&ViewportTarget> {
-        self.viewport
-            .as_ref()
-            .filter(|_| self.mounted_item().is_none_or(MountedItem::is_live))
-    }
-
-    #[doc(hidden)]
-    pub fn viewport_handle(&self) -> Option<ViewportHandle> {
-        self.viewport_target()?.resolve()
-    }
-
-    #[doc(hidden)]
-    pub fn scroll_target(&self) -> Option<ViewportHandle> {
-        self.attached_viewport.as_ref()?.resolve()
-    }
-
-    #[doc(hidden)]
-    pub fn set_focus_handle(&mut self, handle: &FocusHandle) {
-        self.data_mut().focus_target = Some(handle.target());
-    }
-
-    #[doc(hidden)]
-    pub fn focus_target(&self) -> Option<&FocusTarget> {
-        self.focus_target.as_ref()
-    }
-
-    #[doc(hidden)]
-    pub fn focus_target_id(&self) -> Option<FocusTargetId> {
-        self.focus_target()?.identity()
-    }
-
-    #[doc(hidden)]
-    pub fn focus_handle(&self) -> Option<FocusHandle> {
-        self.focus_target()?.resolve()
-    }
-
-    #[doc(hidden)]
-    pub fn set_initial_focus(&mut self, handle: &FocusHandle) {
-        self.data_mut().initial_focus_target = Some(handle.target());
-    }
-
-    #[doc(hidden)]
-    pub fn initial_focus_handle(&self) -> Option<FocusHandle> {
-        self.initial_focus_target.as_ref()?.resolve()
-    }
-
-    #[doc(hidden)]
-    pub fn set_accessible_label(&mut self, handle: &GeometryHandle) {
-        self.data_mut().accessible_label = Some(handle.target());
-    }
-
-    #[doc(hidden)]
-    pub fn accessible_label(&self) -> Option<&GeometryTarget> {
-        self.accessible_label.as_ref()
-    }
-
-    #[doc(hidden)]
-    pub fn set_geometry_handle(&mut self, handle: &GeometryHandle) {
-        self.data_mut().geometry_target = Some(handle.target());
-    }
-
-    #[doc(hidden)]
-    pub fn set_instance_geometry_handle(&mut self, handle: &GeometryHandle) {
-        self.data_mut().instance_geometry_target = Some(handle.target());
-    }
-
-    #[doc(hidden)]
-    pub fn geometry_target(&self) -> Option<&GeometryTarget> {
-        self.geometry_target.as_ref()
-    }
-
-    #[doc(hidden)]
-    pub fn geometry_handle(&self) -> Option<GeometryHandle> {
-        self.geometry_target()?.resolve()
-    }
-
-    #[doc(hidden)]
-    pub fn geometry_targets(&self) -> impl Iterator<Item = &GeometryTarget> {
-        self.geometry_target
-            .iter()
-            .chain(self.instance_geometry_target.iter())
     }
 
     /// Set the instance's placement in its parent without invalidating the
@@ -3737,7 +2428,7 @@ impl Node {
             ) || matches!(
                 name.id(),
                 Some(PropertyId::X | PropertyId::Y | PropertyId::WIDTH | PropertyId::HEIGHT)
-            ) && self.boolean("__canvas-layout", false))
+            ) && self.boolean(PropertyId::CANVAS_LAYOUT, false))
         {
             let value = value as f32;
             value.is_finite().then_some(value)
@@ -3863,14 +2554,15 @@ impl Node {
     /// A highlight overlay must never turn an ordinary editor into a rich one.
     #[doc(hidden)]
     pub fn set_editable_styled_text(&mut self, value: StyledText) {
-        self.data_mut().editable_styled_text = true;
+        self.editor_view_mut().editable_styled_text = true;
         self.set_property("text", Value::String(value.text().into()));
         self.set_property("styled-content", Value::StyledText(value));
     }
 
     #[doc(hidden)]
     pub fn editable_styled_text(&self) -> Option<&StyledText> {
-        self.editable_styled_text
+        self.editor_view()
+            .editable_styled_text
             .then(|| self.matching_styled_text())
             .flatten()
     }
@@ -3887,7 +2579,7 @@ impl Node {
         let document = match self.kind {
             ItemKind::StyledText => self.styled_text(PropertyId::TEXT)?,
             ItemKind::TextArea | ItemKind::TextEdit => {
-                let styled = self.styled_text("styled-content")?;
+                let styled = self.styled_text(PropertyId::STYLED_CONTENT)?;
                 if self.is_password() || styled.text() != text_input_value(self) {
                     return None;
                 }
@@ -3964,36 +2656,6 @@ impl Node {
             Some(Value::Float(value)) if value.is_finite() => Some(*value),
             _ => None,
         }
-    }
-
-    /// Visual opacity has no effect on layout, focus or hit testing.
-    pub fn opacity(&self) -> f32 {
-        *self.0.opacity.get_or_init(|| {
-            self.number(PropertyId::OPACITY)
-                .unwrap_or(1.0)
-                .clamp(0.0, 1.0) as f32
-        })
-    }
-
-    /// A layout group without a retained layer that needs tracking offscreen.
-    #[doc(hidden)]
-    pub fn can_skip_clipped_layout_group(&self) -> bool {
-        *self.0.clipped_layout_group.get_or_init(|| {
-            matches!(
-                self.kind,
-                ItemKind::HorizontalLayout | ItemKind::VerticalLayout | ItemKind::GridLayout
-            ) && self.opacity() == 1.0
-                && !self.boolean("cache-rendering-hint", false)
-        })
-    }
-
-    /// Finite stacking order within an ordinary sibling list.
-    pub fn z(&self) -> f64 {
-        *self.0.stacking_order.get_or_init(|| {
-            self.number(PropertyId::Z)
-                .filter(|&z| z != 0.0)
-                .unwrap_or_default()
-        })
     }
 
     #[doc(hidden)]
@@ -4169,18 +2831,11 @@ impl Node {
         }
     }
 
-    pub fn is_visible(&self) -> bool {
-        *self.0.visibility.get_or_init(|| {
-            self.boolean(PropertyId::VISIBLE, true)
-                && (!is_window_overlay(self.kind) || self.boolean(PropertyId::OPEN, false))
-        })
-    }
-
     #[doc(hidden)]
     pub fn handles_wheel(&self) -> bool {
         self.kind == ItemKind::WheelHandler
             || matches!(self.kind, ItemKind::TouchArea | ItemKind::CustomItem)
-                && self.scroll_event_handler
+                && self.scroll_event_handler()
     }
 
     #[doc(hidden)]
@@ -4189,18 +2844,6 @@ impl Node {
             Some(Value::PointerButtons(buttons)) => buttons.contains(button),
             _ => true,
         }
-    }
-
-    #[doc(hidden)]
-    pub fn set_pointer_hit_test(&mut self, test: PointerHitTest) {
-        self.data_mut().pointer_hit_test = Some(test);
-    }
-
-    #[doc(hidden)]
-    pub fn accepts_pointer_point(&self, point: Point2D) -> bool {
-        self.pointer_hit_test
-            .as_ref()
-            .is_none_or(|test| test.accepts(point))
     }
 
     pub fn cursor_shape(&self) -> CursorShape {
@@ -4216,7 +2859,7 @@ impl Node {
     }
 
     pub fn stack_page_index(&self) -> Option<usize> {
-        self.stack_route_index(self.stack.as_ref()?.current()?)
+        self.stack_route_index(self.stack_view().snapshot.as_ref()?.current()?)
     }
 
     #[doc(hidden)]
@@ -4287,40 +2930,24 @@ impl Node {
 
     /// Look up a child by the logical index used in scene paths.
     pub fn child_at(&self, index: usize) -> Option<&Self> {
-        self.children
-            .get(self.table_column_window.dense_index(index)?)
+        self.children.get(self.child_slot(index)?)
     }
 
     #[doc(hidden)]
     pub fn child_at_mut(&mut self, index: usize) -> Option<&mut Self> {
-        let index = self.table_column_window.dense_index(index)?;
-        self.children.get_mut(index)
+        let index = self.child_slot(index)?;
+        self.children.get(index)?;
+        self.children_mut().get_mut(index)
     }
 
     /// Iterate stored children with their logical indices.
     pub fn materialized_children(
         &self,
     ) -> impl DoubleEndedIterator<Item = (usize, &Self)> + ExactSizeIterator {
-        self.children
-            .iter()
-            .enumerate()
-            .map(|(index, child)| (self.table_column_window.logical_index(index), child))
-    }
-
-    #[doc(hidden)]
-    pub fn set_table_selection_part(&mut self, index: usize, part: Node) {
-        let parts = self
-            .data_mut()
-            .table_selection_parts
-            .get_or_insert_with(Default::default);
-        if let Some(slot) = Rc::make_mut(parts).get_mut(index) {
-            *slot = Some(part);
-        }
-    }
-
-    #[doc(hidden)]
-    pub fn table_selection_part(&self, index: usize) -> Option<&Node> {
-        self.table_selection_parts.as_ref()?.get(index)?.as_ref()
+        self.table_columns()
+            .window
+            .materialized_indices(self.children.len())
+            .zip(&self.children)
     }
 
     #[doc(hidden)]
@@ -4537,7 +3164,7 @@ impl Node {
     #[doc(hidden)]
     pub fn handles_key_phase(&self, phase: KeyPhase) -> bool {
         (matches!(self.kind, ItemKind::FocusScope | ItemKind::CustomItem)
-            && self.key_handlers & phase.mask() != 0)
+            && self.key_handlers() & phase.mask() != 0)
             || (self.kind == ItemKind::CustomItem
                 && matches!(phase, KeyPhase::Pressed | KeyPhase::Released)
                 && self.text_client().is_some())
@@ -4592,18 +3219,27 @@ impl Node {
 
     /// Identity of this mounted component.
     pub fn dynamic_mount_key(&self) -> Option<RowKey> {
-        self.external_component.as_ref()?;
-        self.loader_mount.as_ref().map(|mount| mount.key)
+        self.metadata.services.external_component.as_ref()?;
+        self.metadata
+            .services
+            .loader_mount
+            .as_ref()
+            .map(|mount| mount.key)
     }
 
     /// Identity of the virtual row or mounted component containing this scene path.
     pub fn row_key_at(&self, path: &[usize]) -> Option<RowKey> {
         let mut node = self;
         let mut key = None;
-        let mut mount_key = self.loader_mount.as_ref().map(|mount| mount.key);
+        let mut mount_key = self
+            .metadata
+            .services
+            .loader_mount
+            .as_ref()
+            .map(|mount| mount.key);
         for &index in path {
             node = node.child_at(index)?;
-            if let Some(mount) = &node.loader_mount {
+            if let Some(mount) = &node.metadata.services.loader_mount {
                 mount_key = Some(mount.key);
             }
             if node.kind == ItemKind::ListRow
@@ -4620,492 +3256,11 @@ impl Node {
 
     /// Find the displayed index of a source row identity. The source index is a lookup hint.
     pub fn displayed_row_for_key(&self, key: RowKey, source_index: usize) -> Option<usize> {
-        if let Some(tree) = &self.tree {
+        if let Some(tree) = &self.tree_view().snapshot {
             tree.position_of_source_key(key, source_index)
         } else {
             self.row_locator()?
                 .position_of_source_key(key, source_index)
         }
-    }
-}
-
-#[cfg(test)]
-mod node_storage_tests {
-    #[test]
-    fn scalar_property_storage_budget_and_shared_mesh_payload() {
-        use super::{MeshNode3D, Value};
-        let (value_size, properties_size) =
-            (size_of::<Value>(), size_of::<super::NodeProperties>());
-        assert!(value_size <= 96, "Value is {value_size} bytes");
-        assert!(
-            properties_size <= 48,
-            "NodeProperties is {properties_size} bytes"
-        );
-        let node = MeshNode3D {
-            name: "pivot".into(),
-            ..Default::default()
-        };
-        let original = Value::from(node.clone());
-        let cloned = original.clone();
-        let (Value::MeshNode3D(a), Value::MeshNode3D(b)) = (&original, &cloned) else {
-            panic!("wrong mesh payload")
-        };
-        assert!(std::sync::Arc::ptr_eq(a, b));
-        assert_eq!(a.as_ref(), &node);
-    }
-
-    use super::*;
-
-    #[test]
-    fn scene_kinds_preserve_names_and_distinguish_internal_items() {
-        let builtin = Node::new("ComboBox", None);
-        assert_eq!(builtin.kind, ItemKind::ComboBox);
-
-        let internal = Node::new("ListRow", None);
-        assert_eq!(internal.kind, ItemKind::ListRow);
-        assert_eq!(ItemKind::from_builtin_name(internal.kind.name()), None);
-
-        let external = Node::new("ExternalSceneNode", None);
-        assert_eq!(external.kind, ItemKind::Other("ExternalSceneNode"));
-        assert_eq!(external.kind.name(), "ExternalSceneNode");
-    }
-
-    #[test]
-    fn clipped_group_classification_tracks_snapshot_edits() {
-        let original = Node::new("VerticalLayout", None).into_shared();
-        assert!(original.can_skip_clipped_layout_group());
-
-        let mut edited = original.clone();
-        edited
-            .properties
-            .insert("cache-rendering-hint", true.into());
-        assert!(!edited.can_skip_clipped_layout_group());
-        edited.properties.remove("cache-rendering-hint");
-        assert!(edited.can_skip_clipped_layout_group());
-
-        edited.properties.insert(PropertyId::OPACITY, 0.5.into());
-        assert!(!edited.can_skip_clipped_layout_group());
-        edited.properties.remove(PropertyId::OPACITY);
-        assert!(edited.can_skip_clipped_layout_group());
-        edited.kind = ItemKind::Rectangle;
-        assert!(!edited.can_skip_clipped_layout_group());
-        assert!(original.can_skip_clipped_layout_group());
-    }
-
-    #[test]
-    fn cached_visibility_and_opacity_follow_snapshot_edits() {
-        let original = Node::new("Rectangle", None).into_shared();
-        assert!(original.is_visible());
-        assert_eq!(original.opacity(), 1.0);
-
-        let mut edited = original.clone();
-        edited.properties.insert(PropertyId::VISIBLE, false.into());
-        edited.properties.insert(PropertyId::OPACITY, 0.25.into());
-        assert!(!edited.is_visible());
-        assert_eq!(edited.opacity(), 0.25);
-        assert!(original.is_visible());
-        assert_eq!(original.opacity(), 1.0);
-
-        edited.properties.insert(PropertyId::VISIBLE, true.into());
-        assert!(edited.is_visible());
-        edited.kind = ItemKind::PopupWindow;
-        assert!(!edited.is_visible());
-        edited.properties.insert(PropertyId::OPEN, true.into());
-        assert!(edited.is_visible());
-    }
-
-    #[test]
-    fn layout_property_comparison_handles_different_ignored_keys() {
-        let mut original = Node::new("Rectangle", None);
-        original
-            .properties
-            .insert(PropertyId::WIDTH, Length(80.0).into());
-        original
-            .properties
-            .insert(PropertyId::HEIGHT, Length(32.0).into());
-        original.properties.insert(PropertyId::OPACITY, 0.75.into());
-        let mut changed = original.clone();
-        changed.properties.remove(PropertyId::OPACITY);
-        changed
-            .properties
-            .insert("drop-shadow-blur", Length(3.0).into());
-        assert!(original.same_frame_inputs(&changed));
-
-        changed
-            .properties
-            .insert(PropertyId::X, Length(12.0).into());
-        assert!(original.same_local_layout_inputs(&changed));
-        assert!(!original.same_frame_inputs(&changed));
-
-        changed.properties.remove(PropertyId::WIDTH);
-        assert!(!original.same_local_layout_inputs(&changed));
-        changed
-            .properties
-            .insert(PropertyId::WIDTH, Length(80.0).into());
-        changed
-            .properties
-            .insert(PropertyId::HEIGHT, Length(40.0).into());
-        assert!(!original.same_local_layout_inputs(&changed));
-    }
-
-    #[test]
-    fn fixed_plain_text_uses_parent_layout_rules_for_invalidation() {
-        for kind in ["Text", "Label"] {
-            let mut parent = Node::new("Rectangle", None);
-            let mut text = Node::new(kind, None);
-            text.properties
-                .insert(PropertyId::TEXT, "Old".to_owned().into());
-            text.properties
-                .insert(PropertyId::WIDTH, Percent(0.5).into());
-            text.properties
-                .insert(PropertyId::HEIGHT, Length(24.0).into());
-            parent.children.push(text);
-
-            let mut changed = parent.clone();
-            changed.children[0].properties.insert(
-                PropertyId::TEXT,
-                "New text needs more room".to_owned().into(),
-            );
-            assert!(parent.same_frame_inputs(&changed));
-            assert!(!parent.children[0].same_own_paint_inputs(&changed.children[0]));
-            assert!(!parent.children[0].same_frame_inputs(&changed.children[0]));
-            let mut index = SceneIndex::default();
-            index.synchronize(&parent, 0);
-            let changes = index.synchronize(&changed, 0);
-            assert_eq!(changes.measure, 0);
-            assert_eq!(changes.paint, 1);
-
-            let mut resized = changed.clone();
-            resized.children[0]
-                .properties
-                .insert(PropertyId::WIDTH, Length(48.0).into());
-            assert!(!changed.same_frame_inputs(&resized));
-
-            for scene in [&mut parent, &mut changed] {
-                scene.kind = ItemKind::TabWidget;
-            }
-            assert!(!parent.same_frame_inputs(&changed));
-
-            for scene in [&mut parent, &mut changed] {
-                scene.kind = ItemKind::Rectangle;
-                scene.children[0].properties.remove(PropertyId::HEIGHT);
-            }
-            assert!(!parent.same_frame_inputs(&changed));
-        }
-    }
-
-    #[test]
-    fn image_source_updates_use_sizes_for_layout_and_pixels_for_paint() {
-        let image = |bytes: &'static [u8], size| Image::Embedded {
-            format: ImageFormat::Png,
-            bytes,
-            size,
-        };
-        for kind in ["Image", "AnimatedImage"] {
-            let mut previous = Node::new(kind, None);
-            previous
-                .properties
-                .insert(PropertyId::SOURCE, image(b"first", [16, 24]).into());
-            let mut current = previous.clone();
-            current.properties.insert(
-                PropertyId::SOURCE,
-                Value::ImageAsset(ImageAsset::from(image(b"second", [16, 24]))),
-            );
-            assert!(previous.same_frame_inputs(&current));
-            assert!(!previous.same_own_paint_inputs(&current));
-
-            let mut cropped = current.clone();
-            cropped.properties.insert("source-clip-width", 8_i64.into());
-            assert!(!previous.same_frame_inputs(&cropped));
-
-            current
-                .properties
-                .insert(PropertyId::SOURCE, image(b"larger", [32, 24]).into());
-            assert!(!previous.same_frame_inputs(&current));
-            for node in [&mut previous, &mut current] {
-                node.properties
-                    .insert(PropertyId::WIDTH, Length(48.0).into());
-            }
-            assert!(!previous.same_frame_inputs(&current));
-            for node in [&mut previous, &mut current] {
-                node.properties
-                    .insert(PropertyId::HEIGHT, Value::Percent(Percent(0.5)));
-            }
-            assert!(previous.same_frame_inputs(&current));
-            assert!(!previous.same_own_paint_inputs(&current));
-        }
-    }
-
-    #[test]
-    fn stacking_order_follows_edits_to_a_shared_snapshot() {
-        let mut node = Node::new("Rectangle", None);
-        assert_eq!(node.z(), 0.0);
-        node.properties.insert(PropertyId::Z, 2.0.into());
-        assert_eq!(node.z(), 2.0);
-
-        let original = node.clone();
-        node.properties.insert(PropertyId::Z, (-1.0).into());
-        assert_eq!(node.z(), -1.0);
-        assert_eq!(original.z(), 2.0);
-
-        for value in [-0.0, f64::NAN, f64::INFINITY] {
-            node.properties.insert(PropertyId::Z, value.into());
-            assert_eq!(node.z().to_bits(), 0.0_f64.to_bits());
-        }
-        node.properties.remove(PropertyId::Z);
-        assert_eq!(node.z(), 0.0);
-    }
-
-    #[test]
-    fn retained_scene_cannot_keep_a_viewport_or_window_registrations_alive() {
-        let requests = ScrollRequests::default();
-        let (retained, active) = {
-            let mounts = ItemMounts::default();
-            let viewport = ViewportHandle::default();
-            let timer = TimerSlot::default();
-            let mut node = Node::new(ItemKind::ScrollView, None);
-            node.set_item_mount(&mounts, "viewport");
-            node.set_viewport_handle(&viewport);
-            node.set_scroll_target(&viewport);
-            let registration = timer.register(TimerConfig::new(16, true, false).unwrap(), |_| true);
-            node.set_window_registrations(WindowRegistrations {
-                timers: vec![registration.clone()],
-                ..WindowRegistrations::default()
-            });
-            let retained = node.clone();
-            node.set_window_registrations(WindowRegistrations {
-                timers: vec![registration],
-                ..WindowRegistrations::default()
-            });
-            assert!(Rc::ptr_eq(
-                &retained.window_registrations().unwrap(),
-                &node.window_registrations().unwrap(),
-            ));
-            {
-                let _context = requests.enter();
-                viewport.request(ScrollAction::CancelFlick);
-            }
-            let old_registrations = retained.window_registrations().unwrap();
-            node.set_window_registrations(WindowRegistrations::default());
-            assert!(retained.window_registrations().is_none());
-            assert_eq!(old_registrations.timers.len(), 1);
-            node.set_window_registrations(WindowRegistrations {
-                timers: vec![timer.register(TimerConfig::frame(), |_| true)],
-                ..WindowRegistrations::default()
-            });
-            assert!(node.window_registrations().is_some());
-            (retained, node)
-        };
-
-        assert!(active.window_registrations().is_none());
-        assert!(retained.viewport_handle().is_none());
-        assert!(retained.scroll_target().is_none());
-        assert!(requests.drain().is_empty());
-    }
-
-    #[test]
-    fn mounted_virtualization_services_follow_the_instance_lifetime() {
-        let item = {
-            let owner = ItemMounts::default();
-            let mut node = Node::new(ItemKind::ListView, None);
-            node.set_item_mount(&owner, "view");
-            node.set_list_row_renderer(ListRowRenderer::new(|_| Vec::new()));
-            let source = node.list_row_renderer().unwrap().downgrade();
-            assert!(source.resolve().is_some());
-            (node, source)
-        };
-        assert!(item.0.list_row_renderer().is_none());
-        assert!(item.1.resolve().is_none());
-    }
-
-    #[test]
-    fn scene_snapshot_does_not_keep_focus_or_geometry_alive() {
-        let (snapshot, id) = {
-            let focus = FocusHandle::default();
-            let geometry = GeometryHandle::default();
-            let mut node = Node::new(ItemKind::CustomItem, Some("editor"));
-            node.set_focus_handle(&focus);
-            node.set_initial_focus(&focus);
-            node.set_geometry_handle(&geometry);
-            node.set_instance_geometry_handle(&geometry);
-            let snapshot = node.into_shared();
-            assert_eq!(snapshot.focus_handle(), Some(focus.clone()));
-            assert_eq!(snapshot.initial_focus_handle(), Some(focus));
-            assert_eq!(snapshot.geometry_handle(), Some(geometry));
-            assert_eq!(snapshot.geometry_targets().count(), 2);
-            let id = snapshot.custom_item_data().id;
-            assert!(id.is_some());
-            (snapshot, id)
-        };
-
-        assert_eq!(snapshot.custom_item_data().id, id);
-        assert!(snapshot.focus_handle().is_none());
-        assert!(snapshot.initial_focus_handle().is_none());
-        assert!(
-            snapshot
-                .geometry_targets()
-                .all(|target| target.resolve().is_none())
-        );
-    }
-
-    #[test]
-    fn snapshot_identity_tracks_unfrozen_nodes_without_retaining_them() {
-        let mut node = Node::new("Flickable", None);
-        let identity = node.snapshot_identity();
-        assert!(identity.matches(&node));
-        assert_eq!(Rc::strong_count(&node.0), 1);
-        node.properties.insert(PropertyId::X, Length(16.0).into());
-        assert!(!identity.matches(&node));
-        assert_eq!(node.length(PropertyId::X), Some(16.0));
-    }
-
-    #[test]
-    fn scene_features_follow_edits_to_unfrozen_snapshots() {
-        let mut window = Node::new("Window", None);
-        let mut panel = Node::new("Rectangle", None);
-        panel.children.extend([
-            Node::new("ListView", None),
-            Node::new("ComboBox", None),
-            Node::new("Rectangle", None),
-            Node::new("ScrollBar", None),
-        ]);
-        window.children.extend([panel, Node::new("Text", None)]);
-        let features = [
-            SceneFeature::VirtualList,
-            SceneFeature::FontFamilyChoice,
-            SceneFeature::WindowOverlay,
-            SceneFeature::AttachedScrollBar,
-            SceneFeature::WindowEffects,
-            SceneFeature::GeometryObservation,
-            SceneFeature::PageTransition,
-        ];
-        for feature in features {
-            assert!(!window.contains_scene_feature(feature));
-        }
-        assert!(!window.has_shared_storage());
-        assert_eq!(window.children[1].0.scene_features.get(), Some(&0));
-
-        let mut edited = window.clone();
-        let panel = &mut edited.children[0];
-        panel.children[0].list = Some(ListMetrics {
-            row_count: 1,
-            first_row: 0,
-        });
-        panel.children[1]
-            .properties
-            .insert("__font-picker-field", Value::String("family".into()));
-        panel.children[2].kind = ItemKind::Drawer;
-        let linked_viewport = ViewportHandle::for_flickable(false);
-        panel.children[3].set_scroll_target(&linked_viewport);
-        panel.children[0].set_button_press_handle(Some(ButtonPressHandle::animated()));
-        let panel_viewport = ViewportHandle::default();
-        panel.children[3].set_viewport_handle(&panel_viewport);
-        panel.children.push(Node::new("SwipeView", None));
-        for feature in features {
-            assert!(edited.contains_scene_feature(feature));
-            assert!(!window.contains_scene_feature(feature));
-        }
-        assert!(edited.children[1].shares_storage_with(&window.children[1]));
-
-        edited.children.remove(0);
-        for feature in features {
-            assert!(!edited.contains_scene_feature(feature));
-        }
-    }
-
-    #[test]
-    fn canvas_feature_follows_registrations_across_scene_snapshots() {
-        let mounts = ItemMounts::default();
-        let mut window = Node::new("Window", None);
-        let mut button = Node::new("Button", None);
-        button.set_button_press_handle(Some(ButtonPressHandle::animated()));
-        let mut canvas = Node::new("Rectangle", None);
-        canvas.set_item_mount(&mounts, "canvas");
-        window.children.extend([button, canvas]);
-        assert!(window.contains_scene_feature(SceneFeature::WindowEffects));
-        assert!(!window.contains_scene_feature(SceneFeature::CanvasFrame));
-
-        let mut registered = window.clone();
-        let canvas = &mut registered.children[1];
-        canvas.set_window_registrations(WindowRegistrations {
-            canvas: CanvasFrameRegistration::new(canvas, |_| true),
-            ..WindowRegistrations::default()
-        });
-        assert!(registered.contains_scene_feature(SceneFeature::CanvasFrame));
-        assert!(!window.contains_scene_feature(SceneFeature::CanvasFrame));
-
-        registered.children[1].set_window_registrations(WindowRegistrations::default());
-        assert!(registered.contains_scene_feature(SceneFeature::WindowEffects));
-        assert!(!registered.contains_scene_feature(SceneFeature::CanvasFrame));
-    }
-
-    #[test]
-    fn scene_metadata_detaches_only_when_edited() {
-        let mut original = Node::new("Rectangle", None);
-        original.key_handlers = 1;
-        let mut moved = original.clone();
-        moved.properties.insert(PropertyId::X, Length(12.0).into());
-        assert!(Rc::ptr_eq(&original.metadata, &moved.metadata));
-        assert!(original.same_local_layout_inputs(&moved));
-
-        moved.key_handlers = 2;
-        assert!(!Rc::ptr_eq(&original.metadata, &moved.metadata));
-        assert_eq!(original.key_handlers, 1);
-        assert_eq!(moved.key_handlers, 2);
-        assert!(!original.same_local_layout_inputs(&moved));
-    }
-
-    #[test]
-    fn frame_layout_comparison_detects_an_edited_window_layer() {
-        let mut window = Node::new("Window", None);
-        let mut scene = Node::new("SceneView3D", None);
-        scene
-            .properties
-            .insert("render-mode", "underlay".to_owned().into());
-        window.children.push(scene);
-        let window = window.into_shared();
-        let mut edited = window.clone();
-        assert!(window.same_frame_inputs(&edited));
-
-        edited.children[0]
-            .properties
-            .insert("render-mode", "overlay".to_owned().into());
-        assert!(!window.same_frame_inputs(&edited));
-    }
-
-    #[test]
-    fn scene_snapshot_clones_detach_only_the_edited_path() {
-        assert_eq!(std::mem::size_of::<Node>(), std::mem::size_of::<Rc<()>>());
-
-        let mut root = Node::new("Window", None);
-        let mut label = Node::new("Text", None);
-        label
-            .properties
-            .insert(PropertyId::TEXT, Value::String("original".into()));
-        root.children.extend([label, Node::new("Rectangle", None)]);
-        let mut snapshot = root.clone();
-        assert!(root.shares_storage_with(&snapshot));
-        assert!(!snapshot.has_shared_storage());
-
-        snapshot.children[0]
-            .properties
-            .insert(PropertyId::TEXT, Value::String("edited".into()));
-        assert!(!root.shares_storage_with(&snapshot));
-        assert_eq!(root.children[0].text(PropertyId::TEXT), Some("original"));
-        assert_eq!(snapshot.children[0].text(PropertyId::TEXT), Some("edited"));
-        assert!(root.children[1].shares_storage_with(&snapshot.children[1]));
-
-        let mut frozen = root.clone().into_shared();
-        assert!(!root.children[0].has_shared_storage());
-        assert!(frozen.children[0].has_shared_storage());
-        assert!(!frozen.contains_scene_feature(SceneFeature::VirtualList));
-        let identity = frozen.shared_identity().unwrap();
-        frozen.children[0].list = Some(ListMetrics {
-            row_count: 1,
-            first_row: 0,
-        });
-        assert!(!identity.matches(&frozen));
-        assert!(frozen.contains_scene_feature(SceneFeature::VirtualList));
-        assert!(!root.contains_scene_feature(SceneFeature::VirtualList));
     }
 }

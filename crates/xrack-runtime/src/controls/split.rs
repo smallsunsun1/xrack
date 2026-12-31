@@ -19,10 +19,10 @@ impl SplitState {
     pub fn populate(&self, node: &mut Node, fill: Option<usize>) {
         let values = self.values.get(|| None);
         if fill.is_some() {
-            node.split_fill_index = fill;
-            node.split_sizes = values;
+            node.split_view_mut().fill_index = fill;
+            node.split_view_mut().sizes = values;
         } else {
-            node.split_weights = values;
+            node.split_view_mut().weights = values;
         }
         node.set_split_resize_handle(Some(self.handle.clone()));
         node.add_split_handles();
@@ -174,10 +174,14 @@ impl Node {
             return None;
         }
         match input.event() {
-            RoutedEvent::ResizeSplit(weights) if current == self.split_weights.as_deref() => {
+            RoutedEvent::ResizeSplit(weights)
+                if current == self.split_view().weights.as_deref() =>
+            {
                 self.resized_split_weights(weights)
             }
-            RoutedEvent::ResizeSplitSizes(sizes) if current == self.split_sizes.as_deref() => {
+            RoutedEvent::ResizeSplitSizes(sizes)
+                if current == self.split_view().sizes.as_deref() =>
+            {
                 self.resized_split_sizes(sizes)
             }
             _ => None,
@@ -185,13 +189,13 @@ impl Node {
     }
 
     pub fn has_split_fill(&self) -> bool {
-        self.split_fill_index.is_some() || self.split_fill_pane.is_some()
+        self.split_view().fill_index.is_some() || self.split_view().fill_pane.is_some()
     }
 
     #[doc(hidden)]
     pub fn split_fill_slot(&self) -> Option<usize> {
-        self.split_fill_index.or_else(|| {
-            let target = self.split_fill_pane?;
+        self.split_view().fill_index.or_else(|| {
+            let target = self.split_view().fill_pane?;
             self.children[..self.split_pane_count()]
                 .iter()
                 .position(|pane| pane.element_id() == Some(target))
@@ -246,7 +250,7 @@ impl Node {
         {
             return None;
         }
-        self.resized_split_values(weights, self.split_weights.as_deref())
+        self.resized_split_values(weights, self.split_view().weights.as_deref())
     }
 
     #[doc(hidden)]
@@ -272,7 +276,7 @@ impl Node {
                 return None;
             }
         }
-        self.resized_split_values(sizes, self.split_sizes.as_deref())
+        self.resized_split_values(sizes, self.split_view().sizes.as_deref())
     }
 
     fn resized_split_values(

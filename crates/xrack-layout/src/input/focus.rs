@@ -519,7 +519,7 @@ impl Interaction {
                     && node
                         .focus_handle()
                         .is_some_and(|handle| handle.has_active_game_actions());
-                if node.key_handlers == 0 && !game {
+                if node.key_handlers() == 0 && !game {
                     return None;
                 }
                 crate::focus_scope::target_at(scene, layout, path)

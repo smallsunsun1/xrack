@@ -687,7 +687,7 @@ impl Builder<'_> {
         path: &[usize],
         row: Option<(RowKey, usize)>,
     ) -> Option<NodeId> {
-        let member = node.button_group.as_ref()?;
+        let member = node.button_view().group.as_ref()?;
         let component = member.component_path(path)?;
         let mut key = Key::element(
             node,
@@ -737,7 +737,8 @@ impl Builder<'_> {
         let mut children = Vec::new();
         for index in xrack_layout::child_reading_order(node) {
             while let Some(heading) = headings.next_if(|heading| {
-                node.list
+                node.list_view()
+                    .metrics
                     .is_some_and(|list| heading.first_row <= list.first_row + index)
             }) {
                 children.extend(self.list_section_heading(node, item, path, row, heading));
@@ -1056,7 +1057,7 @@ impl Builder<'_> {
         if matches!(
             node.kind.behavior(),
             xrack_runtime::ControlBehavior::ListSelection
-        ) && node.table_selection.is_some()
+        ) && node.list_view().selection.is_some()
         {
             accessible.set_multiselectable();
         }
@@ -1151,7 +1152,7 @@ impl Builder<'_> {
                 let column_title = if let [table @ .., _, 0, column] = path.as_slice() {
                     self.scene
                         .at_path(table)
-                        .and_then(|node| node.table_header.as_ref())
+                        .and_then(|node| node.table_view().header.as_ref())
                         .and_then(|header| header.columns.get(*column))
                         .and_then(|column| column.text("title"))
                         .filter(|title| !title.is_empty())
@@ -1294,7 +1295,7 @@ impl Builder<'_> {
             accessible.set_description(hint);
         }
         accessible.set_children(children);
-        if ios_list_kind(node.kind) && node.list.is_some() {
+        if ios_list_kind(node.kind) && node.list_view().metrics.is_some() {
             self.lists.push(id);
         }
         self.labels.record(node, self.nodes.len());
@@ -1449,7 +1450,7 @@ impl Builder<'_> {
                     xrack_runtime::ControlBehavior::ListSelection
                 ) =>
             {
-                if let Some(list) = node.list {
+                if let Some(list) = node.list_view().metrics {
                     accessible.set_size_of_set(list.row_count);
                     if node.kind == ItemKind::GridView {
                         let columns = item.grid_view_columns(node);
@@ -1463,7 +1464,10 @@ impl Builder<'_> {
             {
                 accessible.set_selected(node.boolean("selected", false));
                 if let Some((&slot, parent)) = path.split_last()
-                    && let Some(list) = self.scene.at_path(parent).and_then(|node| node.list)
+                    && let Some(list) = self
+                        .scene
+                        .at_path(parent)
+                        .and_then(|node| node.list_view().metrics)
                 {
                     let index = list.first_row + slot;
                     accessible.set_position_in_set(index);
@@ -1483,7 +1487,7 @@ impl Builder<'_> {
                 if node.boolean("multi-select", false) {
                     accessible.set_multiselectable();
                 }
-                if let Some(list) = node.list {
+                if let Some(list) = node.list_view().metrics {
                     accessible.set_size_of_set(list.row_count);
                 }
             }
@@ -1519,7 +1523,7 @@ impl Builder<'_> {
                 if node.boolean("multi-select", false) {
                     accessible.set_multiselectable();
                 }
-                if let Some(list) = node.list {
+                if let Some(list) = node.list_view().metrics {
                     accessible.set_row_count(list.row_count);
                 }
                 if let Some(geometry) = &item.table {
@@ -1545,7 +1549,7 @@ impl Builder<'_> {
                     }
                 }
                 accessible.set_selected(node.boolean("table-selected", false));
-                if node.table_cell_editor.is_some() {
+                if node.cell_view().editor.is_some() {
                     if self.input.table_cell_editing(path) {
                         accessible.set_value(self.input.editor_value(node).into_owned());
                     } else {
@@ -2436,7 +2440,7 @@ impl Builder<'_> {
         path: &[usize],
         row: Option<(RowKey, usize)>,
     ) -> Vec<NodeId> {
-        let (Some(header), Some(geometry)) = (&node.table_header, &item.table) else {
+        let (Some(header), Some(geometry)) = (&node.table_view().header, &item.table) else {
             return Vec::new();
         };
         let target = self
@@ -2589,7 +2593,7 @@ impl Builder<'_> {
         part.set_bounds(bounds(rect, self.scale));
         part.set_row_index(index);
         part.set_label(label);
-        if let Some((row, view)) = node.row_key.zip(table.table_selection.as_deref()) {
+        if let Some((row, view)) = node.row_key.zip(table.list_view().selection.as_deref()) {
             part.set_selected(view.row_header_selected(row));
         }
         if !item.enabled {
@@ -3449,9 +3453,12 @@ pub(crate) fn requested_scroll(
         .intersect(item.clip);
     let step = match (data, axis) {
         (Some(ActionData::ScrollUnit(ScrollUnit::Item)), Orientation::Vertical)
-            if node.list.is_some() =>
+            if node.list_view().metrics.is_some() =>
         {
-            ListMetrics::row_height_at(node, node.list.map_or(0, |list| list.first_row))
+            ListMetrics::row_height_at(
+                node,
+                node.list_view().metrics.map_or(0, |list| list.first_row),
+            )
         }
         (Some(ActionData::ScrollUnit(ScrollUnit::Item)), _) => 28.0,
         (_, Orientation::Horizontal) => viewport.width,
@@ -3593,7 +3600,7 @@ pub(crate) fn supports_text_value(node: &Node) -> bool {
     }
     (xrack_runtime::is_text_input(node.kind)
         || combo_editable(node)
-        || node.table_cell_editor.is_some() && xrack_runtime::editable_table_cell(node))
+        || node.cell_view().editor.is_some() && xrack_runtime::editable_table_cell(node))
         && !node.boolean("read-only", false)
 }
 
@@ -3927,7 +3934,7 @@ mod tests {
             .insert("accessible-name", "Results".to_owned().into());
         length(&mut view, "width", 180.0);
         length(&mut view, "height", 100.0);
-        view.list = Some(ListMetrics::default());
+        view.list_view_mut().metrics = Some(ListMetrics::default());
         let mut empty = Node::new("EmptyState", None);
         empty.children.push(button("retry", "Retry", 10.0));
         view.children.push(empty);
@@ -3954,7 +3961,12 @@ mod tests {
         );
 
         let mut restored = (*scene).clone();
-        restored.children[0].list.as_mut().unwrap().row_count = 1;
+        restored.children[0]
+            .list_view_mut()
+            .metrics
+            .as_mut()
+            .unwrap()
+            .row_count = 1;
         restored.children[0].children.clear();
         let restored = Rc::new(restored);
         let frame = Rc::new(layout(&restored, Size::new(200.0, 120.0), &mut Text));
@@ -3970,29 +3982,29 @@ mod tests {
 
         let model = VecModel::from(vec![0]);
         let mut table = Node::new("TableView", None);
-        table.list = Some(ListMetrics {
+        table.list_view_mut().metrics = Some(ListMetrics {
             row_count: 1,
             first_row: 0,
         });
         let mut column = Node::new("TableColumn", None);
         length(&mut column, "width", 48.0);
-        table.table_header = Some(Box::new(TableHeader {
-            columns: vec![column; 12],
+        table.table_view_mut().header = Some(TableHeader {
+            columns: vec![column; 12].into(),
             sort: None,
-            column_widths: Vec::new(),
-        }));
-        let (_, order) = table.table_column_order.moved(12, 11, 1).unwrap();
-        table.table_column_order = order.clone();
+            column_widths: Default::default(),
+        });
+        let (_, order) = table.table_columns().order.moved(12, 11, 1).unwrap();
+        table.table_columns_mut().order = order.clone();
         let mut row = Node::new("ListRow", None);
         row.row_key = model.row_key(0);
         let mut cells = Node::new("TableRow", None);
-        cells.table_column_order = order;
+        cells.table_columns_mut().order = order;
         let cell = |label: &'static str| {
             let mut cell = Node::new("TableCell", None);
             cell.properties.insert("text", label.to_owned().into());
             cell
         };
-        cells.table_column_window =
+        cells.table_columns_mut().window =
             TableColumnWindow::new((0..12).map(|column| matches!(column, 0 | 11)));
         cells.children = vec![cell("First value"), cell("Last value")];
         row.children.push(cells);
@@ -4012,7 +4024,7 @@ mod tests {
             if target.path == [0, 0, 11])
         );
         let cells = &mut Rc::make_mut(&mut scene).children[0].children[0];
-        cells.table_column_window =
+        cells.table_columns_mut().window =
             TableColumnWindow::new((0..12).map(|column| matches!(column, 0 | 1 | 11)));
         cells.children.insert(1, cell("New visible value"));
         let frame = Rc::new(layout(&scene, viewport, &mut Text));
@@ -4025,11 +4037,16 @@ mod tests {
             if target.path == [0, 0, 11])
         );
         let table = Rc::make_mut(&mut scene);
-        table.table_header.as_mut().unwrap().columns[0]
+        table
+            .table_view_mut()
+            .header
+            .as_mut()
+            .unwrap()
+            .columns_mut()[0]
             .properties
             .insert("visible", false.into());
         let cells = &mut table.children[0].children[0];
-        cells.table_column_window =
+        cells.table_columns_mut().window =
             TableColumnWindow::new((0..12).map(|column| matches!(column, 1 | 11)));
         cells.children.remove(0);
         let frame = Rc::new(layout(&scene, viewport, &mut Text));
@@ -4059,7 +4076,7 @@ mod tests {
         let shared = model.row_key(0).unwrap();
         let outer = VecModel::from(vec![0, 1]);
         let mut view = Node::new("ListView", None);
-        view.list = Some(ListMetrics {
+        view.list_view_mut().metrics = Some(ListMetrics {
             row_count: 2,
             first_row: 0,
         });
@@ -4067,7 +4084,7 @@ mod tests {
         for (index, label) in ["Left scope", "Right scope"].into_iter().enumerate() {
             let mut nested = Node::new("ListView", None);
             length(&mut nested, "height", 48.0);
-            nested.list = Some(ListMetrics {
+            nested.list_view_mut().metrics = Some(ListMetrics {
                 row_count: 1,
                 first_row: 0,
             });
@@ -6513,11 +6530,11 @@ mod tests {
         length(&mut view, "height", 110.0);
         length(&mut view, "row-height", 30.0);
         length(&mut view, "section-height", 26.0);
-        view.list = Some(ListMetrics {
+        view.list_view_mut().metrics = Some(ListMetrics {
             row_count: model.len(),
             first_row: 0,
         });
-        view.list_sections =
+        view.list_view_mut().sections =
             Some(ListSectionProjection::default().snapshot(&model, None, |row| row.0));
         view.set_list_section_renderer(ListSectionRenderer::new(|input| {
             let mut header = Node::new("SectionHeader", None);
@@ -6666,11 +6683,11 @@ mod tests {
                 column
             })
             .collect();
-        table.table_header = Some(Box::new(xrack_runtime::TableHeader {
+        table.table_view_mut().header = Some(xrack_runtime::TableHeader {
             columns,
             sort: None,
-            column_widths: vec![],
-        }));
+            column_widths: Default::default(),
+        });
         let item = layout(&table, Size::new(200.0, 120.0), &mut Text);
         let mut accessible = AccessibleNode::new(Role::Table);
         scroll_actions(&mut accessible, &item, 1.0);
@@ -6700,7 +6717,7 @@ mod tests {
                 .insert("layout-direction", Value::LayoutDirection(direction));
             let mut view = Node::new("TreeView", Some("directory"));
             let snapshot = state.snapshot(|| model.clone(), |row| *row);
-            view.list = Some(ListMetrics {
+            view.list_view_mut().metrics = Some(ListMetrics {
                 row_count: snapshot.rows().len(),
                 first_row: 0,
             });
@@ -6727,7 +6744,7 @@ mod tests {
                 row.children.push(delegate);
                 view.children.push(row);
             }
-            view.tree = Some(snapshot);
+            view.tree_view_mut().snapshot = Some(snapshot);
             window.children.push(view);
             Rc::new(window)
         };
@@ -6763,7 +6780,12 @@ mod tests {
         else {
             panic!("wrong tree action");
         };
-        assert!(state.set_expanded(rtl.children[0].tree.as_ref().unwrap(), key, row, expanded));
+        assert!(state.set_expanded(
+            rtl.children[0].tree_view().snapshot.as_ref().unwrap(),
+            key,
+            row,
+            expanded
+        ));
 
         let ltr = scene(LayoutDirection::LeftToRight);
         let frame = Rc::new(layout(&ltr, size, &mut Text));
@@ -6810,7 +6832,7 @@ mod tests {
         }
 
         let mut table = Node::new("TableView", None);
-        table.list = Some(ListMetrics {
+        table.list_view_mut().metrics = Some(ListMetrics {
             row_count: 1,
             first_row: 0,
         });
@@ -6818,18 +6840,18 @@ mod tests {
         column
             .properties
             .insert("title", "Quantity".to_owned().into());
-        table.table_header = Some(Box::new(xrack_runtime::TableHeader {
-            columns: vec![column],
+        table.table_view_mut().header = Some(xrack_runtime::TableHeader {
+            columns: vec![column].into(),
             sort: None,
-            column_widths: Vec::new(),
-        }));
+            column_widths: Default::default(),
+        });
         let mut row = Node::new("ListRow", None);
         row.row_key = Some(1_i64.row_key(0));
         let mut record = Node::new("TableRow", None);
         let mut cell = Node::new("TableCell", None);
         cell.properties.insert("text", "12".to_owned().into());
         cell.properties.insert("editable", true.into());
-        cell.table_cell_editor = Some(TableCellEditor::Int);
+        cell.cell_view_mut().editor = Some(TableCellEditor::Int);
         record.children.push(cell);
         row.children.push(record);
         table.children.push(row);
@@ -6896,11 +6918,11 @@ mod tests {
             .properties
             .insert("title", "Location".to_owned().into());
         location.properties.insert("sortable", false.into());
-        table.table_header = Some(Box::new(xrack_runtime::TableHeader {
-            columns: vec![instrument, location],
+        table.table_view_mut().header = Some(xrack_runtime::TableHeader {
+            columns: vec![instrument, location].into(),
             sort: None,
-            column_widths: Vec::new(),
-        }));
+            column_widths: Default::default(),
+        });
 
         let mut projection = Projection::default();
         let mut instrument_id = None;
@@ -6922,7 +6944,7 @@ mod tests {
         ] {
             let mut current = table.clone();
             current.properties.insert("enabled", enabled.into());
-            current.table_header.as_mut().unwrap().sort =
+            current.table_view_mut().header.as_mut().unwrap().sort =
                 descending.map(|descending| xrack_runtime::TableSort {
                     column: 0,
                     descending,
@@ -6984,11 +7006,11 @@ mod tests {
                 length(&mut column, "width", width);
                 column
             });
-            view.table_header = Some(Box::new(xrack_runtime::TableHeader {
-                columns: columns.to_vec(),
+            view.table_view_mut().header = Some(xrack_runtime::TableHeader {
+                columns: columns.into(),
                 sort: None,
-                column_widths: Vec::new(),
-            }));
+                column_widths: Default::default(),
+            });
 
             let size = Size::new(150.0, 110.0);
             let mut input = Interaction::default();
@@ -7020,7 +7042,8 @@ mod tests {
                 panic!("expected a table column move");
             };
             assert_eq!((from, to), (0, 2));
-            view.table_column_order = view.table_column_order.moved(3, from, to).unwrap().1;
+            view.table_columns_mut().order =
+                view.table_columns().order.moved(3, from, to).unwrap().1;
             let moved = Rc::new(view);
             let frame = xrack_layout::layout_with_input(&moved, size, &mut Text, &input);
             let table = frame.table.as_ref().unwrap();
@@ -7049,16 +7072,16 @@ mod tests {
         let mut table = Node::new("TableView", Some("stock"));
         table.set_property("frozen-rows", 1_i64.into());
         table.set_property("row-height", xrack_runtime::Length(32.).into());
-        table.frozen_row_count = 1;
-        table.list = Some(ListMetrics {
+        table.list_view_mut().frozen_row_count = 1;
+        table.list_view_mut().metrics = Some(ListMetrics {
             row_count: 50000,
             first_row: 200,
         });
-        table.table_header = Some(Box::new(xrack_runtime::TableHeader {
-            columns: vec![Node::new("TableColumn", None)],
+        table.table_view_mut().header = Some(xrack_runtime::TableHeader {
+            columns: vec![Node::new("TableColumn", None)].into(),
             sort: None,
-            column_widths: vec![],
-        }));
+            column_widths: Default::default(),
+        });
         for (i, title) in [(0, "Pinned"), (200, "Scrolling")] {
             let mut cell = Node::new("TableCell", None);
             cell.set_property("text", title.to_string().into());
@@ -7090,7 +7113,7 @@ mod tests {
         table
             .properties
             .insert("accessible-name", "Inventory".to_owned().into());
-        table.list = Some(ListMetrics {
+        table.list_view_mut().metrics = Some(ListMetrics {
             row_count: 50_000,
             first_row: 200,
         });
@@ -7098,27 +7121,29 @@ mod tests {
             .properties
             .insert("row-header-width", xrack_runtime::Length(64.0).into());
         table.properties.insert("movable-rows", true.into());
-        table.standard_list_stamp = Some((0, 1));
+        table.set_model_stamp(Some((0, 1)));
         let model = 50_000_i64;
-        table.table_selection = Some(Box::new(xrack_runtime::TableSelection::default().snapshot(
-            &model,
-            Some(200),
-            xrack_runtime::SelectionTarget::Rows,
-            1,
-            true,
-        )));
+        table.list_view_mut().selection = Some(::std::rc::Rc::new(
+            xrack_runtime::TableSelection::default().snapshot(
+                &model,
+                Some(200),
+                xrack_runtime::SelectionTarget::Rows,
+                1,
+                true,
+            ),
+        ));
         let mut column = Node::new("TableColumn", None);
         column
             .properties
             .insert("title", "Quantity".to_owned().into());
-        table.table_header = Some(Box::new(xrack_runtime::TableHeader {
-            columns: vec![column],
+        table.table_view_mut().header = Some(xrack_runtime::TableHeader {
+            columns: vec![column].into(),
             sort: Some(xrack_runtime::TableSort {
                 column: 0,
                 descending: true,
             }),
-            column_widths: Vec::new(),
-        }));
+            column_widths: Default::default(),
+        });
         let mut row = Node::new("ListRow", None);
         row.row_key = Some(xrack_runtime::ListModel::row_key(&model, 200));
         row.properties
@@ -7198,15 +7223,15 @@ mod tests {
     #[test]
     fn component_table_cell_exposes_coordinates_and_keeps_its_editor_role() {
         let mut table = Node::new("TableView", None);
-        table.list = Some(ListMetrics {
+        table.list_view_mut().metrics = Some(ListMetrics {
             row_count: 1,
             first_row: 0,
         });
-        table.table_header = Some(Box::new(xrack_runtime::TableHeader {
-            columns: vec![Node::new("TableColumn", None)],
+        table.table_view_mut().header = Some(xrack_runtime::TableHeader {
+            columns: vec![Node::new("TableColumn", None)].into(),
             sort: None,
-            column_widths: Vec::new(),
-        }));
+            column_widths: Default::default(),
+        });
         let mut row = Node::new("ListRow", None);
         let mut record = Node::new("TableRow", None);
         let mut cell = Node::new("HorizontalLayout", None);
@@ -7247,7 +7272,7 @@ mod tests {
     fn frozen_columns_hide_scrolled_cells_under_their_pane_from_accessibility() {
         let mut table = Node::new("TableView", Some("table"));
         table.properties.insert("frozen-columns", 2_i64.into());
-        table.list = Some(ListMetrics {
+        table.list_view_mut().metrics = Some(ListMetrics {
             row_count: 1,
             first_row: 0,
         });
@@ -7261,7 +7286,7 @@ mod tests {
                 .insert("text", format!("Cell {label}").into());
             if label == "B" {
                 cell.properties.insert("editable", true.into());
-                cell.table_cell_editor = Some(xrack_runtime::TableCellEditor::String);
+                cell.cell_view_mut().editor = Some(xrack_runtime::TableCellEditor::String);
             }
             record.children.push(cell);
             column
@@ -7269,11 +7294,11 @@ mod tests {
         let mut row = Node::new("ListRow", None);
         row.children.push(record);
         table.children.push(row);
-        table.table_header = Some(Box::new(xrack_runtime::TableHeader {
+        table.table_view_mut().header = Some(xrack_runtime::TableHeader {
             columns: columns.into(),
             sort: None,
-            column_widths: Vec::new(),
-        }));
+            column_widths: Default::default(),
+        });
         let scene = Rc::new(table);
         let size = Size::new(300.0, 130.0);
         let mut input = Interaction::default();
@@ -7315,7 +7340,7 @@ mod tests {
         table
             .properties
             .insert("accessible-name", "Moved table".to_owned().into());
-        table.list = Some(ListMetrics {
+        table.list_view_mut().metrics = Some(ListMetrics {
             row_count: 1,
             first_row: 0,
         });
@@ -7332,11 +7357,11 @@ mod tests {
         let mut row = Node::new("ListRow", None);
         row.children.push(record);
         table.children.push(row);
-        table.table_header = Some(Box::new(xrack_runtime::TableHeader {
+        table.table_view_mut().header = Some(xrack_runtime::TableHeader {
             columns: columns.into(),
             sort: None,
-            column_widths: Vec::new(),
-        }));
+            column_widths: Default::default(),
+        });
         let layout = |scene: &Node| {
             Rc::new(xrack_layout::layout(
                 scene,
@@ -7353,9 +7378,9 @@ mod tests {
         let name = named(&first, "Name").0;
         let cell = named(&first, "Name value").0;
 
-        let (_, order) = table.table_column_order.moved(3, 0, 2).unwrap();
-        table.table_column_order = order.clone();
-        table.children[0].children[0].table_column_order = order;
+        let (_, order) = table.table_columns().order.moved(3, 0, 2).unwrap();
+        table.table_columns_mut().order = order.clone();
+        table.children[0].children[0].table_columns_mut().order = order;
         let scene = Rc::new(table);
         let update = projection
             .update(&scene, &layout(&scene), &input, 1.0, None)
@@ -7386,7 +7411,7 @@ mod tests {
             length(&mut list, "y", 32.0);
             length(&mut list, "width", 200.0);
             length(&mut list, "height", 64.0);
-            list.list = Some(ListMetrics {
+            list.list_view_mut().metrics = Some(ListMetrics {
                 row_count: titles.len(),
                 first_row: first,
             });
@@ -7517,7 +7542,7 @@ mod tests {
             .insert("accessible-name", "Tiles".to_owned().into());
         length(&mut grid, "cell-width", 100.0);
         length(&mut grid, "cell-height", 60.0);
-        grid.list = Some(ListMetrics {
+        grid.list_view_mut().metrics = Some(ListMetrics {
             row_count: 50_000,
             first_row: 300,
         });
@@ -7633,7 +7658,7 @@ mod tests {
         let mut view = Node::new("StandardListView", Some("records"));
         view.properties
             .insert("accessible-name", "Records".to_owned().into());
-        view.list = Some(ListMetrics {
+        view.list_view_mut().metrics = Some(ListMetrics {
             row_count: 50_000,
             first_row: 123,
         });
@@ -8735,7 +8760,7 @@ mod tests {
         };
         let mut view = Node::new("ListView", Some("list"));
         length(&mut view, "row-height", 42.0);
-        view.list = Some(ListMetrics {
+        view.list_view_mut().metrics = Some(ListMetrics {
             row_count: 2,
             first_row: 0,
         });

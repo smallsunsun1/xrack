@@ -78,13 +78,12 @@ impl Node {
             INPUTS,
             Value::Record(RecordValue::new("WidgetInputs", fields)),
         );
-        // Keep the route's identity stable across repaints. Replacing its
-        // ItemBinding would change Node metadata and invalidate layout for
-        // every input change. Never hold a borrow while dispatching user code.
+        // Preserve the mounted route across repaints. Never hold an owner
+        // borrow while dispatching user code.
         let previous = self
             .mounted_item()
             .and_then(|mount| mount.owner())
-            .and_then(|owner| owner.input.get()?.borrow().widget_route.as_deref().cloned());
+            .and_then(|owner| owner.input.get()?.borrow().widget_route());
         let dispatch: Rc<Dispatch> = Rc::new(dispatch);
         let route = match previous {
             Some(route) => {

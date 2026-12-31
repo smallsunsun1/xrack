@@ -815,6 +815,109 @@ mod tests {
     }
 
     #[test]
+    fn table_state_changes_reuse_geometry_until_track_inputs_change() {
+        use xrack_runtime::{
+            ItemViewState, SelectionTarget, TableHeader, TableSelection, TableSort,
+        };
+        let mut table = Node::new("TableView", Some("inventory"));
+        let mut column = Node::new("TableColumn", None);
+        column.set_property("width", Length(80.).into());
+        table.table_view_mut().header = Some(TableHeader {
+            columns: vec![column; 3].into(),
+            sort: None,
+            column_widths: Default::default(),
+        });
+        let size = Size::new(300., 180.);
+        let input = Interaction::default();
+        let mut frames = FrameCache::default();
+        let prepare = |scene: Rc<Node>| {
+            let geometry = layout_with_input(&scene, size, &mut Metrics, &input);
+            (scene, geometry)
+        };
+        let first = frames.prepare(Rc::new(table.clone()), size, &input, prepare);
+        table.set_model_stamp(Some((1, 7)));
+        table.list_view_mut().selection = Some(Rc::new(TableSelection::default().snapshot(
+            &3_i64,
+            Some(0),
+            SelectionTarget::Rows,
+            3,
+            false,
+        )));
+        let selected = frames.prepare(Rc::new(table.clone()), size, &input, |_| {
+            panic!("selection remeasured")
+        });
+        assert!(Rc::ptr_eq(first.layout(), selected.layout()));
+        assert!(first.scene().list_view().selection.is_none());
+        assert!(selected.scene().list_view().selection.is_some());
+        assert_eq!(selected.scene().model_stamp(), Some((1, 7)));
+        assert!(matches!(
+            selected.scene().item_view_state(),
+            ItemViewState::Table(_)
+        ));
+
+        table.table_view_mut().header.as_mut().unwrap().sort = Some(TableSort {
+            column: 0,
+            descending: true,
+        });
+        let sorted = frames.prepare(Rc::new(table.clone()), size, &input, |_| {
+            panic!("indicator remeasured")
+        });
+        assert!(Rc::ptr_eq(first.layout(), sorted.layout()));
+        assert!(
+            selected
+                .scene()
+                .table_view()
+                .header
+                .as_ref()
+                .unwrap()
+                .sort
+                .is_none()
+        );
+
+        table
+            .table_view_mut()
+            .header
+            .as_mut()
+            .unwrap()
+            .column_widths = vec![Some(132)].into();
+        let resized = frames.prepare(Rc::new(table.clone()), size, &input, prepare);
+        assert_eq!(resized.preparation(), FramePreparation::LaidOut);
+        assert_eq!(resized.layout().as_ref(), &prepare(Rc::new(table)).1);
+        assert_ne!(
+            resized.layout().table.as_ref().unwrap().columns[0].width,
+            first.layout().table.as_ref().unwrap().columns[0].width
+        );
+    }
+
+    #[test]
+    fn input_rebinding_reuses_geometry_but_publishes_the_new_target() {
+        use xrack_runtime::FocusHandle;
+        let first_handle = FocusHandle::default();
+        let next_handle = FocusHandle::default();
+        let mut editor = Node::new("TextInput", Some("editor"));
+        editor.set_focus_handle(&first_handle);
+        let mut root = Node::builder("Window", None).child(editor).build();
+        root.set_natural_paint_order();
+        let size = Size::new(120.0, 90.0);
+        let input = Interaction::default();
+        let mut cache = FrameCache::default();
+        let first = cache.prepare(Rc::new(root.clone()), size, &input, |scene| {
+            let layout = layout_with_input(&scene, size, &mut Metrics, &input);
+            (scene, layout)
+        });
+        root.edit(|edit| edit.child(0, |child| child.set_focus_handle(&next_handle)));
+        let next = cache.prepare(Rc::new(root), size, &input, |_| panic!("input only"));
+        assert_eq!(next.preparation(), FramePreparation::Reused);
+        assert!(Rc::ptr_eq(first.layout(), next.layout()));
+        assert!(next.generation() > first.generation());
+        let before = first.item_at(&[0]).unwrap().node;
+        let after = next.item_at(&[0]).unwrap().node;
+        assert_ne!(before.focus_target_id(), after.focus_target_id());
+        assert_eq!(before.focus_handle(), Some(first_handle));
+        assert_eq!(after.focus_handle(), Some(next_handle));
+    }
+
+    #[test]
     fn prepared_frames_distinguish_reuse_projection_and_layout() {
         use xrack_runtime::{Color, update_profile};
 

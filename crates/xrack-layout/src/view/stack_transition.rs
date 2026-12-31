@@ -191,11 +191,12 @@ impl StackTransitions {
             || before.clip != after.clip
             || before.layout_direction != after.layout_direction
             || old.swipe_preview_handle() != new.swipe_preview_handle()
-            || old.stack.as_ref()?.revision() != new.stack.as_ref()?.revision()
+            || old.stack_view().snapshot.as_ref()?.revision()
+                != new.stack_view().snapshot.as_ref()?.revision()
         {
             return None;
         }
-        let (_, page) = old.swipe_preview.as_ref()?.page.as_ref()?;
+        let (_, page) = old.stack_view().swipe_preview.as_ref()?.page.as_ref()?;
         let item = before
             .swipe_preview
             .as_deref()
@@ -290,8 +291,8 @@ impl StackTransitions {
                 && (new.kind != ItemKind::StackView
                     || (old_layout.layout_direction == new_layout.layout_direction
                         && old.swipe_preview_handle() == new.swipe_preview_handle()
-                        && old.stack.as_ref().map(|s| s.revision())
-                            == new.stack.as_ref().map(|s| s.revision())))
+                        && old.stack_view().snapshot.as_ref().map(|s| s.revision())
+                            == new.stack_view().snapshot.as_ref().map(|s| s.revision())))
             {
                 self.slides.insert(path.clone(), slide);
             }
@@ -318,7 +319,11 @@ impl PageChange {
     fn between(old: &Node, new: &Node, layout: &LayoutNode) -> Option<Self> {
         match new.kind {
             ItemKind::StackView => {
-                let (before, after) = old.stack.as_ref().zip(new.stack.as_ref())?;
+                let (before, after) = old
+                    .stack_view()
+                    .snapshot
+                    .as_ref()
+                    .zip(new.stack_view().snapshot.as_ref())?;
                 let backward = after.depth() < before.depth()
                     && before.routes().starts_with(after.routes())
                     && before.arguments().starts_with(after.arguments());

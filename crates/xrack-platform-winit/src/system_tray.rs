@@ -180,7 +180,7 @@ impl TrayPresentation {
                 let node = scene.interactive_at_path(&route.path)?;
                 (node.kind == ItemKind::MenuItem
                     && node.element_id() == route.id.as_deref()
-                    && node.action == route.action)
+                    && node.button_view().action == route.action)
                     .then_some(ResolvedActivation::Menu(&route.path))
             }
             _ => None,
@@ -215,7 +215,7 @@ fn project_menu(
                 routes.push(MenuRoute {
                     path: path.clone(),
                     id: node.element_id_owned(),
-                    action: node.action,
+                    action: node.button_view().action,
                 });
                 Some(TrayMenuItem::Command {
                     index,

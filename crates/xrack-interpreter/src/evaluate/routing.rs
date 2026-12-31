@@ -163,7 +163,12 @@ impl Instance {
         {
             return Ok(Some(target(path)));
         }
-        if scene.list.is_some_and(|list| list.row_count == 0) && node.kind == ItemKind::EmptyState {
+        if scene
+            .list_view()
+            .metrics
+            .is_some_and(|list| list.row_count == 0)
+            && node.kind == ItemKind::EmptyState
+        {
             let Some(slot) = element.empty_state() else {
                 return Ok(None);
             };
@@ -175,7 +180,7 @@ impl Instance {
             }
             return self.locate(program, slot, node, tail, route);
         }
-        if scene.list.is_some() {
+        if scene.list_view().metrics.is_some() {
             let Some((&0, tail)) = tail.split_first() else {
                 return Ok(Some(target(&[])));
             };
@@ -191,7 +196,7 @@ impl Instance {
             let (model, source) = if route.follow_row {
                 (state.row_model(self, repeat)?, Some(index))
             } else if element.tree.is_some() {
-                let Some(tree) = &scene.tree else {
+                let Some(tree) = &scene.tree_view().snapshot else {
                     return Ok(None);
                 };
                 let (live, model) = self.tree_projection(element)?;

@@ -81,9 +81,9 @@ impl RowPaintCache {
     pub(crate) fn begin_list(&mut self, node: &Node) -> Option<RowAddress> {
         // Retain the contiguous scrolling range in model coordinates. The
         // fixed prefix is independent of this moving cache window.
-        let first = node.list?.first_row;
+        let first = node.list_view().metrics?.first_row;
         let scope = node.list_row_renderer()?.scope();
-        let pinned = node.frozen_row_count;
+        let pinned = node.list_view().frozen_row_count;
         let count = node.children.len().checked_sub(pinned)?;
         if count == 0 || count > 512 {
             return None;
@@ -753,7 +753,7 @@ impl<'a> WindowLayers<'a> {
         ) && node.opacity() == 1.0
             && layout.local_transform().is_identity()
             && layout.table_pane_clip().is_none()
-            && node.list.is_none()
+            && node.list_view().metrics.is_none()
             && layout.table.is_none()
             && node.scroll_target().is_none()
             && !node.has_scroll_parts()
@@ -3257,7 +3257,7 @@ impl Renderer {
     pub(crate) fn plain_label_content(node: &Node) -> bool {
         matches!(item_paint(node), ItemPaint::Label | ItemPaint::Text)
             && node.children.is_empty()
-            && node.list.is_none()
+            && node.list_view().metrics.is_none()
             && node.properties.keys().all(|name| {
                 matches!(
                     *name,
@@ -3670,7 +3670,7 @@ impl Renderer {
         ) || layout.table_pane_clip().is_some()
             || layout.scroll.is_some()
             || layout.table.is_some()
-            || node.list.is_some()
+            || node.list_view().metrics.is_some()
             || !node.properties.entries().all(|(key, _)| {
                 matches!(
                     key.id(),

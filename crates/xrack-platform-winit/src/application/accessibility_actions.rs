@@ -463,7 +463,8 @@ impl<C: Component> Application<C> {
             Route::TableColumnHeader { target, column } => match (request.action, request.data) {
                 (AccessibleAction::Click, _)
                     if node
-                        .table_header
+                        .table_view()
+                        .header
                         .as_ref()
                         .and_then(|header| header.next_sort(column))
                         .is_some()
@@ -853,7 +854,7 @@ impl<C: Component> Application<C> {
                             }
                             return;
                         }
-                        if node.table_cell_editor.is_some()
+                        if node.cell_view().editor.is_some()
                             && !self.input.table_cell_editing(&target.path)
                         {
                             let original = node.text("text").unwrap_or_default();

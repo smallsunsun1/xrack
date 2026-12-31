@@ -28,10 +28,13 @@ impl Instance {
                 }
             }
             if include_children
-                && node.list.is_some_and(|list| list.row_count == 0)
+                && node
+                    .list_view()
+                    .metrics
+                    .is_some_and(|list| list.row_count == 0)
                 && let Some(slot) = element.empty_state()
             {
-                node.children.push(self.render_element(slot)?);
+                node.push_child(self.render_element(slot)?);
             }
             return Ok(true);
         }
@@ -61,20 +64,14 @@ impl Instance {
                 .table_columns
                 .get_or_init(Default::default)
                 .get(Default::default);
-            node.children = columns
-                .columns(element.children.len())
-                .map(|index| {
-                    let cell = &element.children[index];
-                    let mut rendered = self.render_element(cell)?;
-                    if cell.contains_delegate && rendered.is_visible() {
-                        rendered
-                            .properties
-                            .insert("table-delegate-cell", true.into());
-                    }
-                    Ok(rendered)
-                })
-                .collect::<Result<_>>()?;
-            node.table_column_window = columns;
+            node.try_project_table_cells(columns, element.children.len(), |index| -> Result<_> {
+                let cell = &element.children[index];
+                let mut rendered = self.render_element(cell)?;
+                if cell.contains_delegate && rendered.is_visible() {
+                    rendered.set_property("table-delegate-cell", true.into());
+                }
+                Ok(rendered)
+            })?;
             return Ok(true);
         }
         Ok(false)

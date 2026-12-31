@@ -432,7 +432,7 @@ impl Instance {
         let (Some(model_stamp), Some(order_stamp)) = (edit_stamp(&model), model.stamp()) else {
             return Ok(None);
         };
-        if node.standard_list_stamp != Some(order_stamp) {
+        if node.model_stamp() != Some(order_stamp) {
             return Ok(None);
         }
         Ok(Some(model_stamp))
@@ -497,14 +497,14 @@ impl Instance {
                 let Some(model) = self.table_action_view_model(
                     view,
                     "pasteable",
-                    &node.table_column_order,
+                    &node.table_columns().order,
                     route,
                 )?
                 else {
                     return Ok(None);
                 };
-                let matches = model.stamp() == node.standard_list_stamp
-                    && edit_stamp(&model) == Some(paste.stamp);
+                let matches =
+                    model.stamp() == node.model_stamp() && edit_stamp(&model) == Some(paste.stamp);
                 Ok(matches.then_some(model))
             },
             |model, still_current| {
@@ -713,7 +713,7 @@ impl Instance {
     ) -> Result<Option<TableEditPosition>> {
         let columns = navigation.columns;
         let rows = || {
-            self.table_action_view_model(view, "edit-on-tab", &node.table_column_order, input)?
+            self.table_action_view_model(view, "edit-on-tab", &node.table_columns().order, input)?
                 .map(|model| model.table_rows())
                 .transpose()
         };

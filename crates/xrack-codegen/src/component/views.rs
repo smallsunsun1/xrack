@@ -147,7 +147,7 @@ impl<'a> Generator<'a> {
                         },
                         || #current_row,
                     ) else { return false; };
-                    self.#notify_selection(change, node.table_selection.is_some())
+                    self.#notify_selection(change, node.list_view().selection.is_some())
                 }
                 fn #notify_selection(
                     &self, change: ::xrack_runtime::TableSelectionChange, notify_cell: ::core::primitive::bool,

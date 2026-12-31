@@ -1,6 +1,6 @@
 //! Scene properties are keyed by the same intrinsic IDs used by lowering.
 //! A custom item's own keys keep their names and never enter a global interner.
-use super::{PropertyId, Value};
+use crate::{PropertyId, Value};
 use std::{
     collections::{BTreeMap, btree_map},
     ops::Index,
@@ -186,37 +186,70 @@ impl NodeProperties {
     }
     /// Both iterators use PropertyKey ordering (built-ins by ID, then custom
     /// names). Visit inserts, removals and matched keys without allocating.
-    pub(super) fn all_pairs(
+    pub(crate) fn all_pairs(
         &self,
         other: &Self,
         mut visit: impl FnMut(StoredKey, Option<&Value>, Option<&Value>) -> bool,
     ) -> bool {
-        let mut a = self.entries();
-        let mut b = other.entries();
-        let (mut left, mut right) = (a.next(), b.next());
-        loop {
-            let keep_going = match (left, right) {
-                (Some((k, x)), Some((j, y))) if k == j => {
-                    left = a.next();
-                    right = b.next();
-                    visit(k, Some(x), Some(y))
+        fn compare<K: Ord + Copy>(
+            mut a: btree_map::Iter<'_, K, Value>,
+            mut b: btree_map::Iter<'_, K, Value>,
+            key: impl Fn(K) -> Key<'static>,
+            visit: &mut impl FnMut(StoredKey, Option<&Value>, Option<&Value>) -> bool,
+        ) -> bool {
+            let (mut left, mut right) = (a.next(), b.next());
+            loop {
+                let keep_going = match (left, right) {
+                    (Some((k, x)), Some((j, y))) if k == j => {
+                        left = a.next();
+                        right = b.next();
+                        visit(PropertyKey(key(*k)), Some(x), Some(y))
+                    }
+                    (Some((k, x)), _) if right.is_none_or(|(j, _)| k < j) => {
+                        left = a.next();
+                        visit(PropertyKey(key(*k)), Some(x), None)
+                    }
+                    (_, Some((k, y))) => {
+                        right = b.next();
+                        visit(PropertyKey(key(*k)), None, Some(y))
+                    }
+                    _ => return true,
+                };
+                if !keep_going {
+                    return false;
                 }
-                (Some((k, x)), _) if right.is_none_or(|(j, _)| k < j) => {
-                    left = a.next();
-                    visit(k, Some(x), None)
-                }
-                (_, Some((k, y))) => {
-                    right = b.next();
-                    visit(k, None, Some(y))
-                }
-                _ => return true,
-            };
-            if !keep_going {
-                return false;
             }
         }
+
+        // The common path compares compact IDs only. Both domains are
+        // already sorted, and every intrinsic ID precedes every custom key.
+        if !compare(
+            self.builtin.iter(),
+            other.builtin.iter(),
+            Key::Builtin,
+            &mut visit,
+        ) {
+            return false;
+        }
+        if self.named.is_none() && other.named.is_none() {
+            return true;
+        }
+        compare(
+            self.named
+                .as_deref()
+                .map(BTreeMap::iter)
+                .unwrap_or_default(),
+            other
+                .named
+                .as_deref()
+                .map(BTreeMap::iter)
+                .unwrap_or_default(),
+            Key::Custom,
+            &mut visit,
+        )
     }
-    pub(super) fn has_named(&self, name: &str) -> bool {
+
+    pub(crate) fn has_named(&self, name: &str) -> bool {
         self.named
             .as_ref()
             .is_some_and(|map| map.contains_key(name))
@@ -227,6 +260,17 @@ impl NodeProperties {
     }
     pub fn has_transform(&self) -> bool {
         self.presence.transforms != 0
+    }
+
+    /// Local layout also excludes host-supplied transform extensions. Only
+    /// those names require a scan. Intrinsic transforms have a presence bit.
+    #[doc(hidden)]
+    pub fn has_transform_inputs(&self) -> bool {
+        self.has_transform()
+            || self
+                .named
+                .as_ref()
+                .is_some_and(|custom| custom.keys().any(|name| name.starts_with("transform-")))
     }
 }
 
@@ -384,6 +428,63 @@ mod tests {
         properties.remove("custom-a");
         properties.remove("custom-b");
         assert_eq!(properties, NodeProperties::default());
+    }
+
+    #[test]
+    fn pair_comparisons_preserve_key_order_and_stop_at_the_first_miss() {
+        let mut a = NodeProperties::default();
+        let mut b = NodeProperties::default();
+        a.insert("x", Value::Int(1));
+        a.insert("other-b", Value::Int(3));
+        a.insert("other-a", Value::Int(4));
+        b.insert(PropertyId::X, Value::Int(2));
+        b.insert(PropertyId::Y, Value::Int(3));
+        b.insert("other-b", Value::Int(5));
+        b.insert("other-c", Value::Int(6));
+        let mut keys = Vec::new();
+        assert!(a.all_pairs(&b, |k, x, y| {
+            keys.push((k.name(), x.is_some(), y.is_some()));
+            true
+        }));
+        assert_eq!(
+            keys,
+            [
+                ("x", true, true),
+                ("y", false, true),
+                ("other-a", true, false),
+                ("other-b", true, true),
+                ("other-c", false, true)
+            ]
+        );
+        for (left, right) in [(&a, &b), (&b, &a)] {
+            let mut calls = 0;
+            assert!(!left.all_pairs(right, |key, _, _| {
+                calls += 1;
+                key.id().is_some()
+            }));
+            assert_eq!(calls, 3);
+            let mut calls = 0;
+            assert!(!left.all_pairs(right, |_, _, _| {
+                calls += 1;
+                false
+            }));
+            assert_eq!(calls, 1);
+        }
+    }
+
+    #[test]
+    fn local_layout_recognizes_both_intrinsic_and_host_transform_keys() {
+        let mut properties = NodeProperties::default();
+        properties.insert("application-label", true.into());
+        assert!(!properties.has_transform_inputs());
+        properties.insert("transform-local-pivot", false.into());
+        assert!(properties.has_transform_inputs());
+        assert!(!properties.has_transform());
+        properties.insert(PropertyId::TRANSFORM_SCALE, 1.25.into());
+        properties.remove("transform-local-pivot");
+        assert!(properties.has_transform_inputs());
+        properties.remove(PropertyId::TRANSFORM_SCALE);
+        assert!(!properties.has_transform_inputs());
     }
 
     #[test]

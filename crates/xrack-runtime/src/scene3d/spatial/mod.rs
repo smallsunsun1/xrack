@@ -143,8 +143,8 @@ fn has_spatial_animation(view: &Node) -> bool {
         || view
             .spatial_children()
             .any(|SpatialChild { node: child, .. }| {
-                !child.animations.is_empty()
-                    || child.state_timings.is_some()
+                !child.common.animations().is_empty()
+                    || !child.common.state_timings().is_empty()
                     || has_spatial_animation(child)
             })
 }
@@ -467,7 +467,7 @@ impl Node {
         viewport: [f64; 2],
         mut visit: impl FnMut(&GeometryTarget, &GeometryHandle),
     ) {
-        let Some(targets) = &self.spatial_pose_targets else {
+        let Some(targets) = &self.metadata.spatial.spatial_pose_targets else {
             return;
         };
         let model = match self.properties.get("model") {
@@ -536,10 +536,10 @@ impl Node {
         if self.kind != ItemKind::SceneView3D {
             return None;
         }
-        if let Some(plan) = &self.spatial_physics {
+        if let Some(plan) = &self.metadata.spatial.spatial_physics {
             return Some(plan.source.clone());
         }
-        if let Some(source) = &self.mounted_physics_source {
+        if let Some(source) = &self.metadata.spatial.mounted_physics_source {
             return Some(source.clone());
         }
         match self.properties.get("model") {
@@ -663,7 +663,7 @@ impl Node {
                     |key| capture_projection_asset(&textures, &texture, key),
                 ),
             );
-            self.data_mut().spatial_frame_projection = Some(Rc::new(SpatialFrameProjection {
+            self.spatial_mut().spatial_frame_projection = Some(Rc::new(SpatialFrameProjection {
                 inputs,
                 meshes: meshes.into_inner(),
                 environments: environments.into_inner(),
@@ -678,7 +678,7 @@ impl Node {
     }
 
     pub(crate) fn reproject_spatial_frame(&mut self) {
-        let Some(source) = self.spatial_frame_projection.clone() else {
+        let Some(source) = self.metadata.spatial.spatial_frame_projection.clone() else {
             return;
         };
         // A sampled panel already contains its own 2D transitions. Reuse it
@@ -693,8 +693,8 @@ impl Node {
             }
         });
         self.restore_spatial_frame_inputs(&source);
-        self.data_mut().spatial_physics = None;
-        self.data_mut().mounted_physics_source = None;
+        self.spatial_mut().spatial_physics = None;
+        self.spatial_mut().mounted_physics_source = None;
         self.prepare_spatial_children(
             |key| source.meshes.get(key).cloned(),
             (
@@ -715,11 +715,11 @@ impl Node {
     }
 
     pub(crate) fn apply_mounted_motion_sample(&mut self, model: Arc<SceneModel>) {
-        let source = self.spatial_frame_projection.clone();
+        let source = self.metadata.spatial.spatial_frame_projection.clone();
         if let Some(source) = &source {
             self.restore_spatial_frame_inputs(source);
         }
-        self.data_mut().mounted_physics_source = None;
+        self.spatial_mut().mounted_physics_source = None;
         self.properties.insert("model", Value::SceneObjects(model));
         self.prepare_scene_view(source.is_some_and(|source| source.follow_authored_model));
     }
@@ -744,8 +744,8 @@ impl Node {
         ),
     ) {
         if self.spatial_children().next().is_none() {
-            if self.spatial_pose_targets.is_some() {
-                self.data_mut().spatial_pose_targets = None;
+            if self.metadata.spatial.spatial_pose_targets.is_some() {
+                self.spatial_mut().spatial_pose_targets = None;
             }
             return;
         }
@@ -819,8 +819,8 @@ impl Node {
         for target in &mut pose_targets {
             target.row += spatial_offset;
         }
-        if !pose_targets.is_empty() || self.spatial_pose_targets.is_some() {
-            self.data_mut().spatial_pose_targets =
+        if !pose_targets.is_empty() || self.metadata.spatial.spatial_pose_targets.is_some() {
+            self.spatial_mut().spatial_pose_targets =
                 (!pose_targets.is_empty()).then(|| Rc::from(pose_targets));
         }
         for (parent, child, mounted) in attachments {
@@ -860,7 +860,7 @@ impl Node {
             _ => None,
         };
         if plan.is_some() {
-            self.data_mut().spatial_physics = plan;
+            self.spatial_mut().spatial_physics = plan;
         }
         self.properties.insert("model", Value::SceneObjects(model));
     }
@@ -1130,11 +1130,11 @@ fn cached_model(
     parent: &str,
     imported: &impl Fn(&str) -> Option<MeshAsset>,
 ) -> Option<SceneNode> {
-    if !child.has_shared_storage() || !child.0.spatial_leaf.seen.replace(true) {
+    if !child.has_shared_storage() || !child.spatial_leaf_cache().seen.replace(true) {
         return None;
     }
     let mesh = child.text("mesh").filter(|v| !v.is_empty())?;
-    let entry = &child.0.spatial_leaf.cached;
+    let entry = &child.spatial_leaf_cache().cached;
     if let Some(last) = entry.get() {
         if last.source.matches(child) && last.name == name && last.parent == parent {
             // Re-resolve a live asset even when its authored path is stable.
@@ -1147,8 +1147,8 @@ fn cached_model(
     }
     // Only leaf models with inert inputs can bypass collection. Animated
     // bindings, attachments, observers and live nested models take the full path.
-    if !child.animations.is_empty()
-        || child.state_timings.is_some()
+    if !child.common.animations().is_empty()
+        || !child.common.state_timings().is_empty()
         || child.text("lod-of").is_some_and(|v| !v.is_empty())
         || child.text("instance-of").is_some_and(|v| !v.is_empty())
         || child.properties.iter().any(|(_, v)| {
@@ -1846,11 +1846,25 @@ fn repeated_models_reuse_unedited_snapshots_without_hiding_asset_changes() {
     };
     let expected = prepare(&group, Mesh3D::Box);
     assert_eq!(expected, prepare(&group, Mesh3D::Box));
-    assert!(first.0.spatial_leaf.cached.get().is_some());
+    assert!(first.spatial_leaf_cache().cached.get().is_some());
     let edited = crate::repeat_scene(vec![first.clone(), leaf(2.)], false).into_shared();
     let next = prepare(&edited, Mesh3D::Box);
     assert_eq!(next[0], expected[0]);
     assert_ne!(next[1], expected[1]);
     assert_ne!(next, prepare(&edited, Mesh3D::Sphere));
     assert_eq!(expected, prepare(&group, Mesh3D::Box));
+
+    // The prepared leaf keeps a weak snapshot identity. With the other
+    // snapshots released, the next edit moves the allocation without cloning.
+    drop(edited);
+    drop(group);
+    let mut first = first;
+    assert!(first.owns_storage());
+    first.set_property("position", Value::Point3D(Point3D::new(5., 0., 0.)));
+    assert!(first.spatial_leaf_cache().cached.get().is_none());
+    let moved = crate::repeat_scene(vec![first.clone(), second], false).into_shared();
+    let fresh = prepare(&moved, Mesh3D::Box);
+    assert_ne!(fresh[0], expected[0]);
+    assert_eq!(fresh, prepare(&moved, Mesh3D::Box));
+    assert!(first.spatial_leaf_cache().cached.get().is_some());
 }

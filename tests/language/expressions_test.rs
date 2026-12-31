@@ -96,7 +96,10 @@ fn empty_repeats_keep_slots_and_skip_rows_without_changing_dynamic_or_virtual_vi
             .iter()
             .all(|child| child.kind == ItemKind::Empty)
     );
-    assert_eq!(initial.children[4].list.unwrap().row_count, 0);
+    assert_eq!(
+        initial.children[4].list_view().metrics.unwrap().row_count,
+        0
+    );
     assert!(initial.children[5].has_natural_paint_order());
     assert_eq!(calls.get(), 0);
     ui.set_count(2);
@@ -205,7 +208,7 @@ fn shared_visual_bindings_invalidate_and_keep_repeat_rows_independent() {
             assert_eq!(row.children[2].text("text"), Some(caption));
         }
         assert_eq!(scene.at_path(&[3]).unwrap().kind, ItemKind::Empty);
-        assert_eq!(scene.at_path(&[4]).unwrap().id, Some("tail"));
+        assert_eq!(scene.at_path(&[4]).unwrap().element_id(), Some("tail"));
     };
     check(&ui, "Count 0", ["Row A", "Row B"], "Caption shared");
     ui.set_count(3);
@@ -377,13 +380,22 @@ fn virtual_string_rows_route_through_component_instances() {
     let scene = ui.render_shared();
     let records = scene.find("records").unwrap();
     assert!(records.children.is_empty());
-    assert_eq!(records.list.unwrap().row_count, 3);
+    assert_eq!(records.list_view().metrics.unwrap().row_count, 3);
     let rows = ui.list_rows(&[0], 1..3);
     assert_eq!(rows[0].text("text"), Some("1: b"));
     assert_eq!(rows[1].text("text"), Some("2: c"));
     ui.set_items(vec!["a".into(), "updated".into()]);
     let scene = ui.render_shared();
-    assert_eq!(scene.find("records").unwrap().list.unwrap().row_count, 2);
+    assert_eq!(
+        scene
+            .find("records")
+            .unwrap()
+            .list_view()
+            .metrics
+            .unwrap()
+            .row_count,
+        2
+    );
     let rows = ui.list_rows(&[0], 1..3);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].text("text"), Some("1: updated"));

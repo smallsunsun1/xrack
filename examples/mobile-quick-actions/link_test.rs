@@ -87,13 +87,14 @@ fn exercise<C: Component>(component: C, apply: impl Fn(&mut C, orders::Destinati
     assert_eq!(ui.node("note").text("text"), Some(""));
     ui.click("note");
     ui.fill_focused("second draft");
-    let stack = ui.node("navigation").stack.clone().unwrap();
+    let stack = ui.node("navigation").stack_view().snapshot.clone().unwrap();
     assert_eq!(stack.routes(), ["inbox", "order", "order"]);
     assert_eq!(stack.arguments(), ["", "43", "81"]);
     let back = ui.node("navigation").swipe_preview_handle().unwrap();
     ui.update(|_| back.request_back(stack.revision()));
     let (_, previous) = ui
         .node("navigation")
+        .stack_view()
         .swipe_preview
         .as_ref()
         .unwrap()

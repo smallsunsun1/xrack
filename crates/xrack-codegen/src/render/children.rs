@@ -33,7 +33,7 @@ impl<'a> Generator<'a> {
                         #cell
                         #template
                     });
-                    #name.children.push(__xr_cells);
+                    #name.push_child(__xr_cells);
                 }
             });
         }
@@ -47,7 +47,7 @@ impl<'a> Generator<'a> {
             let receiver = scope.receiver();
             content.extend(quote! {
                 #receiver.#slot.inherit_system_appearance(&self.__state.__appearance);
-                #name.children.push(#receiver.#slot.render(&#source));
+                #name.push_child(#receiver.#slot.render(&#source));
             });
         }
         if kind == Some(ItemKind::Loader)
@@ -63,7 +63,7 @@ impl<'a> Generator<'a> {
         }
         if kind == Some(ItemKind::DynamicContainer) {
             let slot = dynamic_children(element_key(element)?);
-            content.extend(quote!(#name.children.extend(self.__state.#slot.render());));
+            content.extend(quote!(#name.extend_children(self.__state.#slot.render());));
         }
         match render_content {
             RenderContent::Inline if kind.is_some_and(xrack_runtime::is_window_overlay) => {
@@ -135,7 +135,7 @@ impl<'a> Generator<'a> {
                 table_cells.extend(quote! {
                     #index => {
                         #cell
-                        #name.children.push(#child);
+                        #child
                     },
                 });
                 table_columns = index + 1;
@@ -210,9 +210,9 @@ impl<'a> Generator<'a> {
                 self.render(child, scope, content, next)?
             };
             if repeat_op.is_some() {
-                content.extend(quote!(#name.children.extend(#child.children.iter().cloned());));
+                content.extend(quote!(#name.extend_children(#child.children.iter().cloned());));
             } else {
-                content.extend(quote!(#name.children.push(#child);));
+                content.extend(quote!(#name.push_child(#child);));
             }
             if radio_blocks {
                 content.extend(quote!(#name.record_radio_option_block();));
@@ -228,13 +228,12 @@ impl<'a> Generator<'a> {
         }
         if kind == Some(ItemKind::TableRow) {
             content.extend(quote! {
-                #name.table_column_window = __xr_columns.clone();
-                for __xr_column in __xr_columns.columns(#table_columns) {
+                #name.project_table_cells(__xr_columns.clone(), #table_columns, |__xr_column| {
                     match __xr_column {
                         #table_cells
-                        _ => ::core::unreachable!(),
+                        _ => ::xrack_runtime::Node::hidden(),
                     }
-                }
+                });
             });
         }
         Ok(())

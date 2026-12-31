@@ -43,8 +43,13 @@ const SPATIAL: Plate = Plate {
 };
 
 fn fonts_match(native: &Node, dynamic: &Node) -> Result {
-    let embedded = native.fonts.ok_or("AOT font assets missing")?.sources();
+    let embedded = native
+        .common
+        .fonts
+        .ok_or("AOT font assets missing")?
+        .sources();
     let loaded = dynamic
+        .common
         .loaded_fonts
         .as_ref()
         .ok_or("Interpreted font assets missing")?

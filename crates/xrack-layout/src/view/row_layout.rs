@@ -4,7 +4,7 @@ use std::{
     collections::BTreeMap,
     rc::{Rc, Weak},
 };
-use xrack_runtime::ItemKind;
+use xrack_runtime::{ItemKind, PropertyId as Prop};
 use xrack_runtime::{Node, RowKey, ScenePlanSlice, SharedNodeIdentity};
 
 const MAX_CACHED_ROWS: usize = 512;
@@ -33,8 +33,7 @@ impl LocalSubtree {
         } else if !node.children.is_empty()
             && node.is_visible()
             && (node.opacity() < 1.0
-                || node.animations.contains_key("x")
-                || node.animations.contains_key("y")
+                || node.common.animates_placement()
                 || node.kind == ItemKind::Rectangle
                     && node
                         .color("drop-shadow-color")
@@ -1295,9 +1294,6 @@ impl RowLayoutCache {
                 self.scroll_nodes = 0;
                 self.scroll_slots = 0;
             }
-            for sizing in self.table_sizes.values_mut() {
-                sizing.invalidate_scene();
-            }
         }
         for sizing in self.table_sizes.values_mut() {
             sizing.begin_frame();
@@ -1351,8 +1347,8 @@ impl RowLayoutCache {
             bounds.x = inputs.content.x;
             bounds.y = inputs.content.y;
             if node.is_visible() {
-                bounds.x += node.length("x").unwrap_or(0.);
-                bounds.y += node.length("y").unwrap_or(0.);
+                bounds.x += node.length(Prop::X).unwrap_or(0.);
+                bounds.y += node.length(Prop::Y).unwrap_or(0.);
             }
         }
         self.stats.subtree_reuses += 1;
@@ -1801,13 +1797,10 @@ fn eligible_child(node: &Node, budget: &mut usize, local: bool) -> bool {
                 | ItemKind::Button
                 | ItemKind::ButtonContent
         ))
-        && node.list.is_none()
-        && !node.boolean("clip", false)
+        && node.list_view().metrics.is_none()
+        && !node.boolean(Prop::CLIP, false)
         && !node.scene_texture_only()
-        && node
-            .properties
-            .keys()
-            .all(|name| *name != "transform" && !name.starts_with("transform-"))
+        && !node.properties.has_transform_inputs()
         && node
             .children
             .iter()
@@ -1836,12 +1829,9 @@ pub(crate) fn cacheable(node: &Node) -> bool {
                 | ItemKind::SwitchThumb
                 | ItemKind::ToggleIndicator
         )
-        && node.list.is_none()
-        && !node.boolean("clip", false)
-        && node
-            .properties
-            .keys()
-            .all(|name| *name != "transform" && !name.starts_with("transform-"))
+        && node.list_view().metrics.is_none()
+        && !node.boolean(Prop::CLIP, false)
+        && !node.properties.has_transform_inputs()
         && node.children.iter().all(cacheable)
 }
 

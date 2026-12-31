@@ -1035,7 +1035,7 @@ fn nested_virtual_lists_keep_scroll_focus_and_actions_with_their_outer_row() {
     assert_eq!(initial.at_path(&outer).unwrap().children.len(), 2);
     let one = initial.at_path(&first).unwrap();
     let two = initial.at_path(&second).unwrap();
-    assert_eq!(one.list.unwrap().row_count, 50_000);
+    assert_eq!(one.list_view().metrics.unwrap().row_count, 50_000);
     assert_eq!(one.children.len(), 4);
     assert_eq!(two.children.len(), 4);
     assert_eq!(one.children[0].row_key, two.children[0].row_key);
@@ -1059,19 +1059,59 @@ fn nested_virtual_lists_keep_scroll_focus_and_actions_with_their_outer_row() {
     assert!(!input.scroll_offsets().contains_key(outer.as_slice()));
     let (scrolled, layout) = prepare(&ui, &input);
     input.reconcile(&scrolled, &layout);
-    assert_eq!(scrolled.at_path(&first).unwrap().list.unwrap().first_row, 3);
     assert_eq!(
-        scrolled.at_path(&second).unwrap().list.unwrap().first_row,
+        scrolled
+            .at_path(&first)
+            .unwrap()
+            .list_view()
+            .metrics
+            .unwrap()
+            .first_row,
+        3
+    );
+    assert_eq!(
+        scrolled
+            .at_path(&second)
+            .unwrap()
+            .list_view()
+            .metrics
+            .unwrap()
+            .first_row,
         0
     );
 
     assert!(input.accessibility_scroll_to(&layout, &outer, Orientation::Vertical, 140.0));
     let (next, layout) = prepare(&ui, &input);
-    assert_eq!(next.at_path(&outer).unwrap().list.unwrap().first_row, 1);
-    assert_eq!(next.at_path(&first).unwrap().list.unwrap().first_row, 0);
+    assert_eq!(
+        next.at_path(&outer)
+            .unwrap()
+            .list_view()
+            .metrics
+            .unwrap()
+            .first_row,
+        1
+    );
+    assert_eq!(
+        next.at_path(&first)
+            .unwrap()
+            .list_view()
+            .metrics
+            .unwrap()
+            .first_row,
+        0
+    );
     assert!(input.accessibility_scroll_to(&layout, &outer, Orientation::Vertical, 0.0));
     let (restored, layout) = prepare(&ui, &input);
-    assert_eq!(restored.at_path(&first).unwrap().list.unwrap().first_row, 3);
+    assert_eq!(
+        restored
+            .at_path(&first)
+            .unwrap()
+            .list_view()
+            .metrics
+            .unwrap()
+            .first_row,
+        3
+    );
 
     let target = input
         .accessibility_target(&restored, &layout, &button)
@@ -1084,8 +1124,26 @@ fn nested_virtual_lists_keep_scroll_focus_and_actions_with_their_outer_row() {
     let focus = input.focused.as_ref().unwrap();
     assert_eq!(focus.path, [1, 1, 0, 1, 0, 0]);
     assert_eq!(focus.row_key, target.row_key);
-    assert_eq!(shifted.at_path(&first).unwrap().list.unwrap().first_row, 0);
-    assert_eq!(shifted.at_path(&second).unwrap().list.unwrap().first_row, 3);
+    assert_eq!(
+        shifted
+            .at_path(&first)
+            .unwrap()
+            .list_view()
+            .metrics
+            .unwrap()
+            .first_row,
+        0
+    );
+    assert_eq!(
+        shifted
+            .at_path(&second)
+            .unwrap()
+            .list_view()
+            .metrics
+            .unwrap()
+            .first_row,
+        3
+    );
     assert!(ui.dispatch_at(&shifted, &focus.path, "clicked"));
     assert_eq!(ui.get_last_played(), "album 0 · track 3");
 
@@ -1105,7 +1163,7 @@ fn nested_virtual_lists_keep_scroll_focus_and_actions_with_their_outer_row() {
     let (anchored, _) = prepare(&ui, &input);
     let after = anchored.at_path(&second).unwrap();
     assert_eq!(after.children[0].row_key, key);
-    assert_eq!(after.list.unwrap().first_row, 4);
+    assert_eq!(after.list_view().metrics.unwrap().first_row, 4);
 }
 
 #[test]
@@ -1238,7 +1296,8 @@ fn source_selection_maps_the_live_list_and_tree_projections() {
     let selection = scene
         .at_path(&[1])
         .unwrap()
-        .tree_selection
+        .tree_view()
+        .selection
         .as_ref()
         .unwrap();
     assert_eq!(selection.keys().copied().collect::<Vec<_>>(), [3]);
@@ -1422,7 +1481,7 @@ fn filtered_lists_route_edits_and_grid_state_by_source_record() {
     let (scene, _) = prepare(&ui, &input);
     for slot in 1..=3 {
         let view = scene.at_path(&[slot]).unwrap();
-        assert_eq!(view.list.unwrap().row_count, 3);
+        assert_eq!(view.list_view().metrics.unwrap().row_count, 3);
         assert_eq!(view.children[1].row_key, model.row_key(2));
     }
     assert_eq!(
@@ -1452,7 +1511,7 @@ fn filtered_lists_route_edits_and_grid_state_by_source_record() {
     let (scene, layout) = prepare(&ui, &input);
     for slot in 1..=3 {
         let view = scene.at_path(&[slot]).unwrap();
-        assert_eq!(view.list.unwrap().row_count, 2);
+        assert_eq!(view.list_view().metrics.unwrap().row_count, 2);
         assert_eq!(view.children[1].row_key, model.row_key(3));
     }
     let target = input.accessibility_target(&scene, &layout, &[3]).unwrap();
@@ -1531,7 +1590,8 @@ fn hiding_a_tree_branch_keeps_selection_and_expansion_and_cancels_the_draft() {
         scene
             .at_path(&path)
             .unwrap()
-            .tree
+            .tree_view()
+            .snapshot
             .as_ref()
             .unwrap()
             .rows()
@@ -1577,7 +1637,8 @@ fn hiding_a_tree_branch_keeps_selection_and_expansion_and_cancels_the_draft() {
         scene
             .at_path(&path)
             .unwrap()
-            .tree_selection
+            .tree_view()
+            .selection
             .as_ref()
             .unwrap()
             .get(&3),
@@ -1646,7 +1707,7 @@ fn hiding_table_records_keeps_source_keys_selection_heights_and_the_viewport_anc
     ui.invoke_resize_row(19, Length(52.0));
     let (scene, layout) = prepare(&ui, &input);
     let view = scene.at_path(&custom).unwrap();
-    assert_eq!(view.list.unwrap().row_count, 49);
+    assert_eq!(view.list_view().metrics.unwrap().row_count, 49);
     assert_eq!(view.children[1].row_key, model.row_key(2));
     assert_eq!(ListMetrics::row_height_at(view, 19), 52.0);
     assert!(!view.boolean("movable-rows", false));
@@ -1672,7 +1733,16 @@ fn hiding_table_records_keeps_source_keys_selection_heights_and_the_viewport_anc
     resized.flags.shown = false;
     model.set_row(20, resized.clone());
     let (hidden, _) = prepare(&ui, &input);
-    assert_eq!(hidden.at_path(&custom).unwrap().list.unwrap().row_count, 47);
+    assert_eq!(
+        hidden
+            .at_path(&custom)
+            .unwrap()
+            .list_view()
+            .metrics
+            .unwrap()
+            .row_count,
+        47
+    );
     resized.flags.shown = true;
     model.set_row(20, resized);
     let (scene, _) = prepare(&ui, &input);
@@ -1686,7 +1756,7 @@ fn hiding_table_records_keeps_source_keys_selection_heights_and_the_viewport_anc
     let (scene, _) = prepare(&ui, &input);
     let view = scene.at_path(&standard).unwrap();
     let selected = model.row_key(49).unwrap();
-    assert_eq!(view.list.unwrap().row_count, 24);
+    assert_eq!(view.list_view().metrics.unwrap().row_count, 24);
     assert_eq!(view.children[0].row_key, Some(selected));
     assert!(ui.control_at(
         &scene,
@@ -1707,7 +1777,13 @@ fn hiding_table_records_keeps_source_keys_selection_heights_and_the_viewport_anc
     model.set_row(49, record.clone());
     let (scene, _) = prepare(&ui, &input);
     assert_eq!(
-        scene.at_path(&standard).unwrap().list.unwrap().row_count,
+        scene
+            .at_path(&standard)
+            .unwrap()
+            .list_view()
+            .metrics
+            .unwrap()
+            .row_count,
         23
     );
     assert!(
@@ -1892,11 +1968,14 @@ fn wide_table_projects_only_visible_cells_and_copies_offscreen_columns() {
         .iter()
         .filter(|cell| cell.is_visible())
         .count();
-    assert_eq!(sheet.list.unwrap().row_count, 50_000);
+    assert_eq!(sheet.list_view().metrics.unwrap().row_count, 50_000);
     assert_eq!(first.children.len(), 5);
     assert_eq!(layout.at_path(&[1, 0, 0]).unwrap().children.len(), 5);
     assert_eq!(
-        first.table_column_window.logical_len(first.children.len()),
+        first
+            .table_columns()
+            .window
+            .logical_len(first.children.len()),
         12
     );
     assert_eq!(visible, 5);
@@ -2136,7 +2215,8 @@ fn nested_tables_and_trees_keep_scroll_and_expansion_when_outer_rows_move() {
         scene
             .at_path(&first_tree)
             .unwrap()
-            .tree
+            .tree_view()
+            .snapshot
             .as_ref()
             .unwrap()
             .is_expanded(1)
@@ -2145,7 +2225,8 @@ fn nested_tables_and_trees_keep_scroll_and_expansion_when_outer_rows_move() {
         !scene
             .at_path(&second_tree)
             .unwrap()
-            .tree
+            .tree_view()
+            .snapshot
             .as_ref()
             .unwrap()
             .is_expanded(1)
@@ -2175,7 +2256,8 @@ fn nested_tables_and_trees_keep_scroll_and_expansion_when_outer_rows_move() {
         scene
             .at_path(&second_tree)
             .unwrap()
-            .tree
+            .tree_view()
+            .snapshot
             .as_ref()
             .unwrap()
             .is_expanded(1)
@@ -2183,7 +2265,7 @@ fn nested_tables_and_trees_keep_scroll_and_expansion_when_outer_rows_move() {
     ui.set_branch(1);
     let (scene, layout) = prepare(&ui, &input);
     let tree = scene.at_path(&second_tree).unwrap();
-    assert_eq!(tree.list.unwrap().row_count, 13);
+    assert_eq!(tree.list_view().metrics.unwrap().row_count, 13);
     let scroll = layout.at_path(&second_tree).unwrap().scroll.unwrap();
     assert!(scroll.max_offset > 0.0);
     assert_eq!(scroll.offset, 0.0);
@@ -2238,7 +2320,15 @@ fn list_anchors_preserve_a_partial_row_and_fall_back_to_a_visible_neighbor() {
     assert_eq!(driver.component().get_scroll_events(), 1);
     assert!(driver.node("anchored").children.len() <= 6);
     driver.update(|ui| ui.invoke_position(50));
-    assert_eq!(driver.node("anchored").list.unwrap().first_row, 50);
+    assert_eq!(
+        driver
+            .node("anchored")
+            .list_view()
+            .metrics
+            .unwrap()
+            .first_row,
+        50
+    );
     assert_eq!(driver.component().get_anchored_y(), Length(-1600.0));
     assert!(driver.scroll("anchored", Point { x: 0.0, y: 25.0 }));
     let row = driver.node("anchored").children[0].row_key;
@@ -2312,7 +2402,14 @@ fn tree_anchors_follow_a_visible_record_when_a_preceding_branch_collapses() {
     };
     let mut input = Interaction::default();
     let (scene, _) = prepare(&ui, &input);
-    let folder = scene.at_path(&path).unwrap().tree.as_ref().unwrap().rows()[0];
+    let folder = scene
+        .at_path(&path)
+        .unwrap()
+        .tree_view()
+        .snapshot
+        .as_ref()
+        .unwrap()
+        .rows()[0];
     let expansion = |expanded| {
         ControlAction::Tree(TreeAction::SetExpanded {
             key: folder.key,
@@ -2445,7 +2542,15 @@ fn programmatic_scroll_moves_virtual_content_and_publishes_clamped_geometry() {
         Size::new(540.0, 300.0),
     );
     assert_eq!(driver.component().get_records_height(), Length(120.0));
-    assert_eq!(driver.node("records").list.unwrap().first_row, 0);
+    assert_eq!(
+        driver
+            .node("records")
+            .list_view()
+            .metrics
+            .unwrap()
+            .first_row,
+        0
+    );
     let preview_x = Property::default();
     assert_eq!(
         preview_x.get(|| driver.component().get_preview_x()),
@@ -2465,7 +2570,7 @@ fn programmatic_scroll_moves_virtual_content_and_publishes_clamped_geometry() {
         Some("List Y -215952")
     );
     let list = driver.node("records");
-    assert_eq!(list.list.unwrap().first_row, 8_998);
+    assert_eq!(list.list_view().metrics.unwrap().first_row, 8_998);
     assert!(list.children.len() < 10);
     assert_eq!(driver.component().get_current(), 0);
 
@@ -2477,7 +2582,15 @@ fn programmatic_scroll_moves_virtual_content_and_publishes_clamped_geometry() {
     assert_eq!(driver.component().get_records_y(), Length(-215_976.0));
 
     driver.update(|ui| ui.invoke_resize_and_position(18, 17));
-    assert_eq!(driver.node("records").list.unwrap().row_count, 18);
+    assert_eq!(
+        driver
+            .node("records")
+            .list_view()
+            .metrics
+            .unwrap()
+            .row_count,
+        18
+    );
     assert_eq!(driver.component().get_records_y(), Length(-312.0));
     driver.update(|ui| ui.invoke_scroll_preview(Length(f64::MAX), Length(-30.0)));
     assert_eq!(driver.component().get_preview_x(), Length(-160.0));
@@ -2520,7 +2633,8 @@ fn table_cell_positioning_reveals_virtual_rows_without_changing_selection() {
     let mut driver = UiDriver::new(ui, FixedText, viewport);
     let selected = driver
         .node("inventory-table")
-        .table_selection
+        .list_view()
+        .selection
         .as_ref()
         .unwrap()
         .cell_keys(1)
@@ -2530,7 +2644,7 @@ fn table_cell_positioning_reveals_virtual_rows_without_changing_selection() {
     assert!(driver.component().get_table_x().0 < 0.0);
     assert!(driver.component().get_table_y().0 < -28_000.0);
     let table = driver.node("inventory-table");
-    let list = table.list.unwrap();
+    let list = table.list_view().metrics.unwrap();
     assert!(list.first_row > 880 && list.first_row <= 900);
     assert!(table.children.len() < 12);
     let layout =
@@ -2549,7 +2663,8 @@ fn table_cell_positioning_reveals_virtual_rows_without_changing_selection() {
     assert_eq!(driver.component().get_cell_changes(), changes);
     assert_eq!(
         table
-            .table_selection
+            .list_view()
+            .selection
             .as_ref()
             .unwrap()
             .cell_keys(1)
@@ -2615,12 +2730,12 @@ fn focus_observers_publish_both_sides_before_callbacks_and_keep_within_stable() 
         let index = scene
             .children
             .iter()
-            .position(|node| node.id == Some(pane))
+            .position(|node| node.element_id() == Some(pane))
             .unwrap();
         let child = scene.children[index]
             .children
             .iter()
-            .position(|node| node.id == Some(field))
+            .position(|node| node.element_id() == Some(field))
             .unwrap();
         [index, child]
     };
@@ -2801,7 +2916,8 @@ fn key_capture_stays_inside_the_active_modal_overlay() {
             _: KeyPhase,
             _: &KeyEvent,
         ) -> EventResult {
-            self.0.push(scene.at_path(path).unwrap().id.unwrap());
+            self.0
+                .push(scene.at_path(path).unwrap().static_element_id().unwrap());
             EventResult::Reject
         }
     }
@@ -2813,11 +2929,11 @@ fn key_capture_stays_inside_the_active_modal_overlay() {
     };
     let mut scene = Node::new("Window", None);
     let mut background = box_node("FocusScope", "background", 480.0, 280.0);
-    background.key_handlers = KeyPhase::CapturePressed.mask();
+    background.set_key_handlers(KeyPhase::CapturePressed.mask());
     let mut modal = box_node("Dialog", "modal", 320.0, 180.0);
     modal.properties.insert("open", true.into());
     let mut inside = box_node("FocusScope", "inside", 200.0, 80.0);
-    inside.key_handlers = KeyPhase::CapturePressed.mask();
+    inside.set_key_handlers(KeyPhase::CapturePressed.mask());
     inside
         .children
         .push(box_node("Button", "action", 100.0, 42.0));
@@ -3567,7 +3683,7 @@ fn component_states_keep_the_active_binding_above_the_base_value() {
         Some(Color(0xba4b5dff))
     );
     assert_eq!(banner.length("width"), Some(300.0));
-    assert_eq!(banner.state_timings.as_ref().unwrap()["width"].case, 0);
+    assert_eq!(banner.common.state_timings()["width"].case, 0);
     assert_eq!(selections.get(), 1);
     assert_eq!(base_reads.get(), 0);
     ui.set_baseline("已经恢复".into());
@@ -4688,7 +4804,7 @@ fn grid_view_virtualizes_reflows_and_preserves_delegate_state_by_model_key() {
     demo.set_current(49_999);
     let (scene, frame) = prepare(&demo, &input, wide);
     let grid = scene.at_path(&path).unwrap();
-    assert!(grid.list.unwrap().first_row >= 49_980);
+    assert!(grid.list_view().metrics.unwrap().first_row >= 49_980);
     assert!(grid.children.last().unwrap().boolean("selected", false));
     assert_eq!(demo.get_selections(), 2);
     let item = frame.at_path(&path).unwrap();
@@ -4729,7 +4845,7 @@ fn grid_view_virtualizes_reflows_and_preserves_delegate_state_by_model_key() {
     demo.set_current(0);
     let (scene, frame) = prepare(&demo, &input, narrow);
     let grid = scene.at_path(&path).unwrap();
-    assert_eq!(grid.list.unwrap().first_row, 0);
+    assert_eq!(grid.list_view().metrics.unwrap().first_row, 0);
     assert_eq!(grid.children[1].row_key, first_key);
     assert!(grid.children[1].children[0].children[1].boolean("checked", false));
     let cells = &frame.at_path(&path).unwrap().children;
@@ -4743,7 +4859,7 @@ fn page_keeps_chrome_fixed_and_tabs_in_visual_order() {
     let viewport = Size::new(360.0, 240.0);
     let scene = component.render_shared();
     let page = &scene.children[0];
-    assert_eq!(page.id, Some("settings"));
+    assert_eq!(page.element_id(), Some("settings"));
     let mut input = Interaction::default();
     let frame = xrack_layout::layout_with_input(&scene, viewport, &mut FixedText, &input);
     let [footer, content, header] = frame.children[0].children.as_slice() else {
@@ -4816,11 +4932,11 @@ fn standard_list_reveals_programmatic_selection_and_keeps_manual_scroll_between_
     let view = scene
         .children
         .iter()
-        .position(|node| node.id == Some("records-view"))
+        .position(|node| node.element_id() == Some("records-view"))
         .unwrap();
     let path = [view];
     let model = scene.at_path(&path).unwrap();
-    assert_eq!(model.list.unwrap().row_count, 50_000);
+    assert_eq!(model.list_view().metrics.unwrap().row_count, 50_000);
     assert!(model.children.len() <= 8);
     assert_eq!(
         scene.find("categories-view").unwrap().children[0].children[0].text("text"),
@@ -4831,7 +4947,7 @@ fn standard_list_reveals_programmatic_selection_and_keeps_manual_scroll_between_
     let (scene, layout) = prepare(&ui, &input);
     input.reconcile(&scene, &layout);
     let model = scene.at_path(&path).unwrap();
-    assert!(model.list.unwrap().first_row > 49_990);
+    assert!(model.list_view().metrics.unwrap().first_row > 49_990);
     assert!(model.children.last().unwrap().boolean("selected", false));
     let bounds = layout.at_path(&path).unwrap().bounds;
     input.pointer_move(
@@ -4845,12 +4961,30 @@ fn standard_list_reveals_programmatic_selection_and_keeps_manual_scroll_between_
     assert!(input.scroll_y(&layout, -960.0));
     let (scene, layout) = prepare(&ui, &input);
     input.reconcile(&scene, &layout);
-    assert!(scene.at_path(&path).unwrap().list.unwrap().first_row < 49_980);
+    assert!(
+        scene
+            .at_path(&path)
+            .unwrap()
+            .list_view()
+            .metrics
+            .unwrap()
+            .first_row
+            < 49_980
+    );
 
     ui.set_current(0);
     let (scene, layout) = prepare(&ui, &input);
     input.reconcile(&scene, &layout);
-    assert_eq!(scene.at_path(&path).unwrap().list.unwrap().first_row, 0);
+    assert_eq!(
+        scene
+            .at_path(&path)
+            .unwrap()
+            .list_view()
+            .metrics
+            .unwrap()
+            .first_row,
+        0
+    );
     assert_eq!(ui.get_selections(), 0);
     input.accessibility_focus(input.accessibility_target(&scene, &layout, &path).unwrap());
     let select = input.list_key(&scene, &layout, NavigationKey::End).unwrap();
@@ -4915,7 +5049,7 @@ fn disabling_a_group_removes_nested_overlays_and_returns_focus_to_its_header() {
     let group = scene
         .children
         .iter()
-        .position(|node| node.id == Some("delivery"))
+        .position(|node| node.element_id() == Some("delivery"))
         .unwrap();
     let field = [group, 0];
     let field_rect = layout.at_path(&field).unwrap().bounds;
@@ -7285,7 +7419,8 @@ fn tree_keyboard_and_disclosures_preserve_expansion_across_reorder() {
         scene
             .at_path(&path)
             .unwrap()
-            .tree
+            .tree_view()
+            .snapshot
             .as_ref()
             .unwrap()
             .rows()
@@ -7295,7 +7430,14 @@ fn tree_keyboard_and_disclosures_preserve_expansion_across_reorder() {
     };
     let (scene, layout) = render(&ui, &input);
     assert_eq!(keys(&scene), [1, 5]);
-    assert!(scene.at_path(&path).unwrap().tree_selection.is_none());
+    assert!(
+        scene
+            .at_path(&path)
+            .unwrap()
+            .tree_view()
+            .selection
+            .is_none()
+    );
     input.focus_next(&scene, &layout, false);
     let first = input
         .list_key(&scene, &layout, NavigationKey::Home)
@@ -7372,7 +7514,8 @@ fn tree_multi_selection_tracks_folded_and_reordered_rows() {
         scene
             .at_path(&path)
             .unwrap()
-            .tree_selection
+            .tree_view()
+            .selection
             .as_ref()
             .unwrap()
             .keys()
@@ -7381,7 +7524,13 @@ fn tree_multi_selection_tracks_folded_and_reordered_rows() {
     };
     let expand = |ui: &mut TreeDemo, input: &Interaction, key, expanded| {
         let (scene, _) = render(ui, input);
-        let tree = scene.at_path(&path).unwrap().tree.as_ref().unwrap();
+        let tree = scene
+            .at_path(&path)
+            .unwrap()
+            .tree_view()
+            .snapshot
+            .as_ref()
+            .unwrap();
         let item = tree.rows()[tree.visible_index(key).unwrap()];
         assert!(ui.control_at(
             &scene,
@@ -7442,10 +7591,11 @@ fn tree_multi_selection_tracks_folded_and_reordered_rows() {
         before_fold
             .at_path(&path)
             .unwrap()
-            .tree_selection
+            .tree_view()
+            .selection
             .as_ref()
             .unwrap(),
-        view.tree_selection.as_ref().unwrap(),
+        view.tree_view().selection.as_ref().unwrap(),
     ));
     assert!(view.children[0].boolean("selected", false));
     assert!(!view.children[1].boolean("selected", false));
@@ -7467,7 +7617,14 @@ fn tree_multi_selection_tracks_folded_and_reordered_rows() {
     assert_eq!(ui.get_current(), 1);
     assert_eq!(ui.get_selected_count(), 0);
 
-    let branch = scene.at_path(&path).unwrap().tree.as_ref().unwrap().rows()[1];
+    let branch = scene
+        .at_path(&path)
+        .unwrap()
+        .tree_view()
+        .snapshot
+        .as_ref()
+        .unwrap()
+        .rows()[1];
     let replace = ControlAction::Tree(TreeAction::Selection(TreeSelectionAction::Row {
         key: branch.key,
         row: branch.row,
@@ -7500,7 +7657,14 @@ fn tree_rename_follows_identity_and_checks_the_original_field() {
         )
     };
     let (scene, _) = render(&ui, &input);
-    let root = scene.at_path(&path).unwrap().tree.as_ref().unwrap().rows()[0];
+    let root = scene
+        .at_path(&path)
+        .unwrap()
+        .tree_view()
+        .snapshot
+        .as_ref()
+        .unwrap()
+        .rows()[0];
     let expansion = |expanded| {
         ControlAction::Tree(TreeAction::SetExpanded {
             key: root.key,
@@ -7600,7 +7764,14 @@ fn nested_tree_editors_follow_the_current_row_and_commit_independent_fields() {
         )
     };
     let (scene, _) = render(&ui, &input);
-    let root = scene.at_path(&path).unwrap().tree.as_ref().unwrap().rows()[0];
+    let root = scene
+        .at_path(&path)
+        .unwrap()
+        .tree_view()
+        .snapshot
+        .as_ref()
+        .unwrap()
+        .rows()[0];
     assert!(ui.control_at(
         &scene,
         &path,
@@ -7771,8 +7942,17 @@ fn tree_reveal_scrolls_to_the_requested_key_and_keeps_row_virtualization() {
     ui.update(|view| view.invoke_reveal(9000));
     let directory = ui.node("directory");
     assert_eq!(ui.component().get_current(), 9000);
-    assert_eq!(directory.tree.as_ref().unwrap().rows().len(), 10_001);
-    assert!(directory.list.unwrap().first_row > 8980);
+    assert_eq!(
+        directory
+            .tree_view()
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .rows()
+            .len(),
+        10_001
+    );
+    assert!(directory.list_view().metrics.unwrap().first_row > 8980);
     assert!(directory.children.len() < 16);
     assert_eq!(ui.component().get_expansions(), 1);
 }
@@ -7864,7 +8044,7 @@ fn searching_a_tree_branch_reveals_matches_and_restores_the_saved_disclosure() {
     assert_eq!(ui.node("branch").children.len(), 1);
     ui.click("branch-filter");
     ui.fill_focused("WINDOW");
-    let tree = ui.node("branch").tree.as_ref().unwrap();
+    let tree = ui.node("branch").tree_view().snapshot.as_ref().unwrap();
     assert_eq!(
         tree.rows().iter().map(|row| row.key).collect::<Vec<_>>(),
         [100, 103]
@@ -7881,7 +8061,14 @@ fn searching_a_tree_branch_reveals_matches_and_restores_the_saved_disclosure() {
     assert_eq!(ui.node("branch").children.len(), 3);
     ui.update(|view| view.set_query(String::new()));
     assert_eq!(ui.node("branch").children.len(), 1);
-    assert!(!ui.node("branch").tree.as_ref().unwrap().is_expanded(100));
+    assert!(
+        !ui.node("branch")
+            .tree_view()
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .is_expanded(100)
+    );
 }
 
 #[test]
@@ -7910,10 +8097,19 @@ fn changing_tree_branch_returns_an_unbound_scroll_view_to_the_top() {
     component.set_records(records);
     let mut ui = UiDriver::new(component, FixedText, Size::new(760.0, 430.0));
     assert!(ui.scroll("branch", Point { x: 0.0, y: 3000.0 }));
-    assert!(ui.node("branch").list.unwrap().first_row > 50);
+    assert!(ui.node("branch").list_view().metrics.unwrap().first_row > 50);
     ui.click("docs-branch");
-    assert_eq!(ui.node("branch").list.unwrap().first_row, 0);
-    assert_eq!(ui.node("branch").tree.as_ref().unwrap().rows()[0].key, 1500);
+    assert_eq!(ui.node("branch").list_view().metrics.unwrap().first_row, 0);
+    assert_eq!(
+        ui.node("branch")
+            .tree_view()
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .rows()[0]
+            .key,
+        1500
+    );
     assert!(ui.node("branch").children.len() < 16);
 }
 
@@ -7940,7 +8136,7 @@ fn tree_materializes_only_rows_in_the_viewport_after_expansion() {
     };
     let (scene, _) = render(&ui, &input);
     let tree = scene.at_path(&path).unwrap();
-    let root = tree.tree.as_ref().unwrap().rows()[0];
+    let root = tree.tree_view().snapshot.as_ref().unwrap().rows()[0];
     assert_eq!(tree.children.len(), 1);
     assert!(ui.control_at(
         &scene,
@@ -7955,7 +8151,10 @@ fn tree_materializes_only_rows_in_the_viewport_after_expansion() {
     let prepared = || cache.get(|| render(&ui, &input));
     let (before, _) = prepared();
     let tree = before.at_path(&path).unwrap();
-    assert_eq!(tree.tree.as_ref().unwrap().rows().len(), 10_001);
+    assert_eq!(
+        tree.tree_view().snapshot.as_ref().unwrap().rows().len(),
+        10_001
+    );
     assert!(tree.children.len() < 12);
 
     let base = ui.render_shared();
@@ -7981,7 +8180,13 @@ fn tree_materializes_only_rows_in_the_viewport_after_expansion() {
     assert!(model.set_row(9_999, offscreen));
     assert!(!std::rc::Rc::ptr_eq(&base, &ui.render_shared()));
     let (scene, layout) = prepared();
-    let tree = scene.at_path(&path).unwrap().tree.as_ref().unwrap();
+    let tree = scene
+        .at_path(&path)
+        .unwrap()
+        .tree_view()
+        .snapshot
+        .as_ref()
+        .unwrap();
     assert!(tree.is_descendant(9_999, 10_000));
     assert_eq!(tree.visible_index(9_999), None);
     input.focus_next(&scene, &layout, false);
@@ -8018,7 +8223,7 @@ fn tree_materializes_only_rows_in_the_viewport_after_expansion() {
     assert!(input.finish_scroll_bar());
     let (scene, layout) = render(&ui, &input);
     let tree = scene.at_path(&path).unwrap();
-    assert!(tree.list.unwrap().first_row > 9_980);
+    assert!(tree.list_view().metrics.unwrap().first_row > 9_980);
     assert!(tree.children.len() < 12);
     assert_eq!(ui.get_current(), -1);
     let end = input.list_key(&scene, &layout, NavigationKey::End).unwrap();
@@ -8559,7 +8764,15 @@ fn custom_table_cells_share_model_identity_and_keep_local_state_through_scroll_a
     assert_eq!(selected.at_path(&star).unwrap().text("text"), Some("★ 1"));
     assert!(input.accessibility_scroll_to(&layout, &table, Orientation::Vertical, 4_000.0));
     let (away, layout) = prepare(&ui, &input);
-    assert!(away.at_path(&table).unwrap().list.unwrap().first_row > 0);
+    assert!(
+        away.at_path(&table)
+            .unwrap()
+            .list_view()
+            .metrics
+            .unwrap()
+            .first_row
+            > 0
+    );
     assert!(away.at_path(&table).unwrap().children.len() < 15);
 
     assert!(model.sort_by(|a, b| b.name.cmp(&a.name)));
@@ -8567,7 +8780,14 @@ fn custom_table_cells_share_model_identity_and_keep_local_state_through_scroll_a
     assert!(input.accessibility_scroll_to(&layout, &table, Orientation::Vertical, 100_000.0));
     let (moved, _) = prepare(&ui, &input);
     assert_eq!(model.row_key(199), Some(key));
-    let slot = 199 - moved.at_path(&table).unwrap().list.unwrap().first_row;
+    let slot = 199
+        - moved
+            .at_path(&table)
+            .unwrap()
+            .list_view()
+            .metrics
+            .unwrap()
+            .first_row;
     assert_eq!(
         moved.at_path(&[0, 1, slot, 0, 0, 1]).unwrap().text("text"),
         Some("★ 1")
@@ -8694,6 +8914,7 @@ fn nested_roles_project_shared_model_values_and_tree_edit_updates_other_views() 
         scene
             .at_path(&list)
             .unwrap()
+            .list_view()
             .row_heights
             .as_ref()
             .unwrap()
@@ -8716,6 +8937,7 @@ fn nested_roles_project_shared_model_values_and_tree_edit_updates_other_views() 
         scene
             .at_path(&tree)
             .unwrap()
+            .list_view()
             .row_heights
             .as_ref()
             .unwrap()
@@ -8868,8 +9090,8 @@ fn table_selection_across_panes(touch: bool) {
     }
     let node = scene.at_path(&path).unwrap();
     assert!(advanced_x);
-    assert!(node.list.unwrap().first_row > 0);
-    assert!(node.table_selection.as_ref().unwrap().is_empty());
+    assert!(node.list_view().metrics.unwrap().first_row > 0);
+    assert!(node.list_view().selection.as_ref().unwrap().is_empty());
     let previews = input.table_drag_preview(&path, node, layout.at_path(&path).unwrap());
     assert_eq!(previews.len(), 2);
     assert!(previews.iter().all(|rect| rect.y >= body_top));
@@ -8890,13 +9112,14 @@ fn table_selection_across_panes(touch: bool) {
         panic!("expected a table range");
     };
     assert_eq!(anchor, (0, 3));
-    assert!(end.0 >= node.list.unwrap().first_row && end.1 == 2);
+    assert!(end.0 >= node.list_view().metrics.unwrap().first_row && end.1 == 2);
     assert!(ui.control_at(&scene, &released.path, released.action));
     let (scene, _) = prepare(&ui, &input);
     let selection = scene
         .at_path(&path)
         .unwrap()
-        .table_selection
+        .list_view()
+        .selection
         .as_ref()
         .unwrap();
     assert_eq!(selection.len(), (end.0 + 1) * 4);
@@ -8944,7 +9167,16 @@ fn table_touch_hold_distinguishes_tap_scroll_and_cancelled_selection() {
     let outcome = input.end_scroll_gesture(&scene, &layout, up, hold);
     assert!(!outcome.tap && outcome.control.is_none());
     let (scrolled, _) = prepare(&ui, &input);
-    assert!(scrolled.at_path(&path).unwrap().list.unwrap().first_row > 0);
+    assert!(
+        scrolled
+            .at_path(&path)
+            .unwrap()
+            .list_view()
+            .metrics
+            .unwrap()
+            .first_row
+            > 0
+    );
 
     input = Interaction::default();
     begin(&mut input);
@@ -9907,6 +10139,7 @@ fn standard_table_filter_preserves_hidden_selection_height_and_manual_order() {
     assert_eq!(
         driver
             .node("inventory-table")
+            .list_view()
             .row_heights
             .as_ref()
             .unwrap()
@@ -9925,7 +10158,13 @@ fn standard_table_filter_preserves_hidden_selection_height_and_manual_order() {
     assert_eq!(driver.component().get_selected_items(), 0);
     driver.update(|ui| ui.set_filter_query(String::new()));
     assert_eq!(displayed(&driver), [keys[1], keys[2], keys[3]]);
-    assert!(driver.node("inventory-table").row_heights.is_none());
+    assert!(
+        driver
+            .node("inventory-table")
+            .list_view()
+            .row_heights
+            .is_none()
+    );
 }
 
 #[test]
@@ -10117,7 +10356,13 @@ fn record_row_heights_keep_virtual_anchors_and_manual_table_overrides() {
     assert_eq!(driver.component().get_offset(), Length(offset.0 - 64.0));
     assert_eq!(driver.node("table").children[0].row_key, anchor);
     assert_eq!(
-        driver.node("list").row_heights.as_ref().unwrap().height(0),
+        driver
+            .node("list")
+            .list_view()
+            .row_heights
+            .as_ref()
+            .unwrap()
+            .height(0),
         96.0
     );
 
@@ -10130,6 +10375,7 @@ fn record_row_heights_keep_virtual_anchors_and_manual_table_overrides() {
     assert_eq!(
         driver
             .node("table")
+            .list_view()
             .row_heights
             .as_ref()
             .unwrap()
@@ -10139,6 +10385,7 @@ fn record_row_heights_keep_virtual_anchors_and_manual_table_overrides() {
     assert_eq!(
         driver
             .node("list")
+            .list_view()
             .row_heights
             .as_ref()
             .unwrap()
@@ -10149,6 +10396,7 @@ fn record_row_heights_keep_virtual_anchors_and_manual_table_overrides() {
     assert_eq!(
         driver
             .node("table")
+            .list_view()
             .row_heights
             .as_ref()
             .unwrap()
@@ -10169,7 +10417,12 @@ fn tree_row_height_fields_follow_visible_order_without_rebuilding_topology() {
         prepare_scene_with_input(ui, ui.render_shared(), viewport, &mut FixedText, &input)
     };
     let (scene, layout) = prepare(&ui);
-    let first = scene.children[0].tree.as_ref().unwrap().rows()[0];
+    let first = scene.children[0]
+        .tree_view()
+        .snapshot
+        .as_ref()
+        .unwrap()
+        .rows()[0];
     assert_eq!(layout.at_path(&[0, 1]).unwrap().bounds.height, 44.0);
     assert!(ui.control_at(
         &scene,
@@ -10183,7 +10436,12 @@ fn tree_row_height_fields_follow_visible_order_without_rebuilding_topology() {
     let (scene, layout) = prepare(&ui);
     assert_eq!(layout.at_path(&[0, 1]).unwrap().bounds.height, 76.0);
     assert_eq!(layout.at_path(&[0, 2]).unwrap().bounds.height, 44.0);
-    let tree = scene.children[0].tree.as_ref().unwrap().clone();
+    let tree = scene.children[0]
+        .tree_view()
+        .snapshot
+        .as_ref()
+        .unwrap()
+        .clone();
     let model = ui.model_records();
     let mut branch = model.row(1).unwrap();
     branch.height = Length(88.0);
@@ -10191,7 +10449,7 @@ fn tree_row_height_fields_follow_visible_order_without_rebuilding_topology() {
     let (scene, layout) = prepare(&ui);
     assert!(std::sync::Arc::ptr_eq(
         &tree,
-        scene.children[0].tree.as_ref().unwrap()
+        scene.children[0].tree_view().snapshot.as_ref().unwrap()
     ));
     assert_eq!(layout.at_path(&[0, 1]).unwrap().bounds.height, 88.0);
     assert!(ui.control_at(
@@ -10314,7 +10572,7 @@ fn programmatic_heights_position_unmaterialized_rows_and_drive_page_navigation()
     assert!(input.apply_scroll_requests(&scene, &layout, requests.drain()));
     let (scene, layout) = prepare(&ui, &input);
     let geometry = layout.at_path(&path).unwrap().table.as_ref().unwrap();
-    let list = scene.at_path(&path).unwrap().list.unwrap();
+    let list = scene.at_path(&path).unwrap().list_view().metrics.unwrap();
     let row = layout
         .at_path(&[0, 1, 900 - list.first_row])
         .unwrap()
@@ -10331,7 +10589,13 @@ fn programmatic_heights_position_unmaterialized_rows_and_drive_page_navigation()
     );
     ui.invoke_set_height(899, Length(-1.0));
     let scene = ui.render_shared();
-    let heights = scene.at_path(&path).unwrap().row_heights.as_ref().unwrap();
+    let heights = scene
+        .at_path(&path)
+        .unwrap()
+        .list_view()
+        .row_heights
+        .as_ref()
+        .unwrap();
     assert_eq!(heights.height(899), 32.0);
 }
 
@@ -10486,7 +10750,7 @@ fn dragging_columns_preserves_cell_selection_widths_and_sort_identity() {
     assert!(ui.control_at(&scene, &extend.path, extend.action));
     let (scene, layout) = prepare(&ui, &input);
     let table = scene.at_path(&path).unwrap();
-    let selection = table.table_selection.as_ref().unwrap();
+    let selection = table.list_view().selection.as_ref().unwrap();
     assert!(selection.contains_cell(row_key, 0));
     assert!(selection.contains_cell(row_key, 2));
     assert!(!selection.contains_cell(row_key, 1));
@@ -10515,7 +10779,8 @@ fn dragging_columns_preserves_cell_selection_widths_and_sort_identity() {
         scene
             .at_path(&path)
             .unwrap()
-            .table_header
+            .table_view()
+            .header
             .as_ref()
             .unwrap()
             .sort
@@ -10676,7 +10941,7 @@ fn move_table_row_across_virtual_rows(touch: bool) {
         }
     }
     let node = scene.at_path(&path).unwrap();
-    assert!(node.list.unwrap().first_row > 0);
+    assert!(node.list_view().metrics.unwrap().first_row > 0);
     assert!(node.children.len() < 12);
     let marker = input
         .table_row_move_marker(&path, node, layout.at_path(&path).unwrap())
@@ -10702,7 +10967,7 @@ fn move_table_row_across_virtual_rows(touch: bool) {
         panic!("expected a row move")
     };
     assert_eq!(row, first);
-    assert!(to >= node.list.unwrap().first_row);
+    assert!(to >= node.list_view().metrics.unwrap().first_row);
     assert!(ui.control_at(&scene, &path, action.action));
     assert_eq!(model.row_key(0), Some(first));
     assert_eq!(ui.get_current(), to as i64);
@@ -10719,7 +10984,8 @@ fn move_table_row_across_virtual_rows(touch: bool) {
     assert_eq!(xrack_runtime::ListMetrics::row_height_at(table, to), 60.0);
     assert!(
         table
-            .table_selection
+            .list_view()
+            .selection
             .as_ref()
             .unwrap()
             .keys()
@@ -10758,7 +11024,7 @@ fn keyboard_reorders_the_current_row_even_when_it_is_offscreen() {
     input.focus_next(&scene, &layout, false);
     assert!(input.is_focused(&path));
     let node = scene.at_path(&path).unwrap();
-    assert_eq!(node.list.unwrap().first_row, 0);
+    assert_eq!(node.list_view().metrics.unwrap().first_row, 0);
     assert!(node.children.len() < 12);
     let row = ui.model_inventory().row_key(800).unwrap();
     let action = input
@@ -10770,7 +11036,7 @@ fn keyboard_reorders_the_current_row_even_when_it_is_offscreen() {
             from: 800,
             to: 801,
             row,
-            stamp: node.standard_list_stamp.unwrap(),
+            stamp: node.model_stamp().unwrap(),
         }
     );
     assert!(ui.control_at(&scene, &path, action.action));
@@ -10940,7 +11206,7 @@ fn row_headers_share_virtual_rows_freeze_and_select_across_offscreen_columns() {
         assert!(ui.control_at(&scene, &action.path, action.action));
         (scene, layout) = prepare(&ui, &input);
         let table = scene.at_path(&path).unwrap();
-        assert_eq!(table.table_selection.as_ref().unwrap().len(), count);
+        assert_eq!(table.list_view().selection.as_ref().unwrap().len(), count);
     }
     let item = layout.at_path(&path).unwrap();
     let row = item.children[0].bounds;
@@ -10984,7 +11250,7 @@ fn row_headers_share_virtual_rows_freeze_and_select_across_offscreen_columns() {
     assert!(!input.table_row_move_claimed());
     let (scene, layout) = prepare(&ui, &input);
     let table = scene.at_path(&path).unwrap();
-    let first = table.list.unwrap().first_row;
+    let first = table.list_view().metrics.unwrap().first_row;
     assert!(first > 0);
     assert!(table.children.len() < 12);
     assert_eq!(
@@ -11045,7 +11311,7 @@ fn automatic_table_sort_preserves_source_order_and_selection_across_live_edits()
     ui.update(|view| {
         assert!(view.control_at(&snapshot, &path, ControlAction::Select(1)));
     });
-    let stamp = ui.node("name-table").standard_list_stamp;
+    let stamp = ui.node("name-table").model_stamp();
     ui.update(|view| {
         let model = view.model_inventory();
         let mut alpha = model.row(1).unwrap();
@@ -11061,11 +11327,12 @@ fn automatic_table_sort_preserves_source_order_and_selection_across_live_edits()
             source_keys[1]
         ]
     );
-    assert_eq!(ui.node("name-table").standard_list_stamp, stamp);
+    assert_eq!(ui.node("name-table").model_stamp(), stamp);
     assert_eq!(model.row(1).unwrap().name, "Alpha");
     assert!(
         ui.node("quantity-table")
-            .table_selection
+            .list_view()
+            .selection
             .as_ref()
             .unwrap()
             .keys()
@@ -11081,7 +11348,8 @@ fn automatic_table_sort_preserves_source_order_and_selection_across_live_edits()
     assert!(ui.node("quantity-table").boolean("movable-rows", false));
     assert!(
         ui.node("quantity-table")
-            .table_selection
+            .list_view()
+            .selection
             .as_ref()
             .unwrap()
             .keys()
@@ -11146,8 +11414,8 @@ fn programmatic_table_sort_uses_declaration_columns_and_publishes_state_before_c
     assert_eq!(calls.get(), 1);
     let scene = ui.render_shared();
     let table = scene.at_path(&[0, 1]).unwrap();
-    assert_eq!(table.table_column_order.visual_index(4, 1), Some(0));
-    assert_eq!(table.table_header.as_ref().unwrap().sort, sort);
+    assert_eq!(table.table_columns().order.visual_index(4, 1), Some(0));
+    assert_eq!(table.table_view().header.as_ref().unwrap().sort, sort);
 
     ui.set_quantity_sortable(false);
     ui.invoke_sort_rows(1, true);
@@ -11193,7 +11461,7 @@ fn standard_table_projects_records_and_guards_selection_after_sorting() {
     let mut input = Interaction::default();
     let (scene, layout) = prepare(&ui, &input);
     let table = scene.at_path(&path).unwrap();
-    assert_eq!(table.list.unwrap().row_count, 50_000);
+    assert_eq!(table.list_view().metrics.unwrap().row_count, 50_000);
     assert!(table.children.len() <= 10);
     assert!(
         ui.render_shared()
@@ -11256,7 +11524,7 @@ fn standard_table_projects_records_and_guards_selection_after_sorting() {
     ui.set_current(49_999);
     let (scene, _) = prepare(&ui, &input);
     let table = scene.at_path(&path).unwrap();
-    assert!(table.list.unwrap().first_row >= 49_990);
+    assert!(table.list_view().metrics.unwrap().first_row >= 49_990);
     let last = table.children.last().unwrap();
     assert_eq!(last.row_key, first);
     assert!(last.boolean("selected", false));
@@ -11297,7 +11565,7 @@ fn table_sort_and_selection_use_visible_rows_with_sticky_aligned_columns() {
     let table = scene.at_path(&path).unwrap();
     let item = layout.at_path(&path).unwrap();
     let geometry = TableGeometry::new(table, item.bounds).unwrap();
-    assert_eq!(table.list.unwrap().row_count, 10_000);
+    assert_eq!(table.list_view().metrics.unwrap().row_count, 10_000);
     assert!((3..12).contains(&table.children.len()));
     assert!(
         ui.render_shared()
@@ -11336,7 +11604,7 @@ fn table_sort_and_selection_use_visible_rows_with_sticky_aligned_columns() {
     let (scene, _) = render(&ui, &input);
     let table = scene.at_path(&path).unwrap();
     assert_eq!(
-        table.table_header.as_ref().unwrap().sort,
+        table.table_view().header.as_ref().unwrap().sort,
         Some(TableSort {
             column: 0,
             descending: false
@@ -11356,7 +11624,8 @@ fn table_sort_and_selection_use_visible_rows_with_sticky_aligned_columns() {
         scene
             .at_path(&path)
             .unwrap()
-            .table_header
+            .table_view()
+            .header
             .as_ref()
             .unwrap()
             .sort
@@ -11384,7 +11653,7 @@ fn table_sort_and_selection_use_visible_rows_with_sticky_aligned_columns() {
     assert_eq!(ui.get_selections(), 2);
     let (scene, layout) = render(&ui, &input);
     let table = scene.at_path(&path).unwrap();
-    assert!(table.list.unwrap().first_row > 9_980);
+    assert!(table.list_view().metrics.unwrap().first_row > 9_980);
     assert!(table.children.last().unwrap().boolean("selected", false));
     assert_eq!(
         layout.at_path(&path).unwrap().children[0].clip.y,
@@ -11406,7 +11675,8 @@ fn table_multi_selection_follows_records_and_rejects_stale_viewports() {
         ui.render_shared()
             .at_path(&path)
             .unwrap()
-            .table_selection
+            .list_view()
+            .selection
             .as_ref()
             .unwrap()
             .indices(&model)
@@ -11476,7 +11746,8 @@ fn table_multi_selection_follows_records_and_rejects_stale_viewports() {
         ui.render_shared()
             .at_path(&path)
             .unwrap()
-            .table_selection
+            .list_view()
+            .selection
             .as_ref()
             .unwrap()
             .keys()
@@ -11508,7 +11779,10 @@ fn table_keyboard_selection_keeps_offscreen_rows_and_separates_current_row() {
     let (scene, _) = render(&ui, &input);
     let table = scene.at_path(&path).unwrap();
     assert_eq!(ui.get_current(), 9_999);
-    assert_eq!(table.table_selection.as_ref().unwrap().keys().len(), 10_000);
+    assert_eq!(
+        table.list_view().selection.as_ref().unwrap().keys().len(),
+        10_000
+    );
     assert!(table.children.len() < 12);
     assert!(table.children.last().unwrap().boolean("current", false));
 
@@ -11547,7 +11821,8 @@ fn table_keyboard_selection_keeps_offscreen_rows_and_separates_current_row() {
         !scene
             .at_path(&path)
             .unwrap()
-            .table_selection
+            .list_view()
+            .selection
             .as_ref()
             .unwrap()
             .keys()
@@ -11611,7 +11886,7 @@ fn table_cells_extend_rectangles_and_reveal_the_keyboard_column() {
     let (scene, layout) = render(&ui, &input);
     input.reconcile(&scene, &layout);
     let table = scene.at_path(&path).unwrap();
-    let view = table.table_selection.as_ref().unwrap();
+    let view = table.list_view().selection.as_ref().unwrap();
     assert!(view.contains_cell(first, 0));
     assert!(!view.contains_cell(third, 0));
     assert!(view.contains_cell(third, 1));
@@ -11645,7 +11920,8 @@ fn table_cells_extend_rectangles_and_reveal_the_keyboard_column() {
         scene
             .at_path(&path)
             .unwrap()
-            .table_selection
+            .list_view()
+            .selection
             .as_ref()
             .unwrap()
             .current_column(),
@@ -11715,7 +11991,7 @@ fn table_column_headers_select_and_sort_independently() {
     ui.set_records(vec!["new".into()]);
     let (scene, _) = render(&ui, &input);
     let table = scene.at_path(&path).unwrap();
-    let selection = table.table_selection.as_ref().unwrap();
+    let selection = table.list_view().selection.as_ref().unwrap();
     assert_eq!(
         selection.columns().iter().copied().collect::<Vec<_>>(),
         [0, 1]
@@ -11732,7 +12008,8 @@ fn table_column_headers_select_and_sort_independently() {
         scene
             .at_path(&path)
             .unwrap()
-            .table_selection
+            .list_view()
+            .selection
             .as_ref()
             .unwrap()
             .is_empty()
@@ -11804,7 +12081,8 @@ fn table_resize_captures_pointer_and_scrolls_headers_with_cells() {
         scene
             .at_path(&path)
             .unwrap()
-            .table_header
+            .table_view()
+            .header
             .as_ref()
             .unwrap()
             .sort
@@ -11836,7 +12114,16 @@ fn table_resize_captures_pointer_and_scrolls_headers_with_cells() {
         assert_eq!((cell.bounds.x, cell.bounds.width), (column.x, column.width));
     }
     assert_eq!(item.children[0].clip.y, table.body.y);
-    assert_eq!(scene.at_path(&path).unwrap().list.unwrap().first_row, 2);
+    assert_eq!(
+        scene
+            .at_path(&path)
+            .unwrap()
+            .list_view()
+            .metrics
+            .unwrap()
+            .first_row,
+        2
+    );
 
     let start = grip(table);
     input.pointer_move(&scene, &layout, start);
@@ -11970,7 +12257,7 @@ fn table_cell_edit_tracks_row_identity_and_rejects_conflicting_commits() {
     for &index in &cell_path {
         replaced = replaced.child_at_mut(index).unwrap();
     }
-    replaced.table_cell_editor = Some(xrack_runtime::TableCellEditor::Int);
+    replaced.cell_view_mut().editor = Some(xrack_runtime::TableCellEditor::Int);
     let mut stale = input.clone();
     assert!(!stale.commit_table_edit(&mut ui, &changed));
     assert!(!stale.table_cell_editing(&cell_path));
@@ -12228,14 +12515,17 @@ fn table_tab_editing_skips_unwritable_rows_and_scrolls_both_directions() {
     assert!(driver.input().table_cell_editing(&target.path));
     assert_eq!(target.row_key, model.row_key(20));
     assert_eq!(target.path.last(), Some(&0));
-    assert!(driver.node("stock").list.unwrap().first_row > 0);
+    assert!(driver.node("stock").list_view().metrics.unwrap().first_row > 0);
     assert!(driver.node("stock").children.len() < 20);
 
     driver.tab_with_direction(true);
     let target = driver.input().focused.as_ref().unwrap();
     assert!(driver.input().table_cell_editing(&target.path));
     assert_eq!(target.row_key, model.row_key(0));
-    assert_eq!(driver.node("stock").list.unwrap().first_row, 0);
+    assert_eq!(
+        driver.node("stock").list_view().metrics.unwrap().first_row,
+        0
+    );
     assert_eq!(model.row(20).unwrap().name, "Device 20");
     driver.tab_with_direction(true);
     assert!(driver.input().editor.is_none());
@@ -12303,7 +12593,15 @@ fn standard_table_tab_editing_keeps_invalid_drafts_and_follows_sorted_identity()
     assert_eq!(target.row_key, key);
     assert_eq!(target.path.last(), Some(&2));
     assert!(driver.input().table_cell_editing(&target.path));
-    assert!(driver.node("inventory-table").list.unwrap().first_row > 60);
+    assert!(
+        driver
+            .node("inventory-table")
+            .list_view()
+            .metrics
+            .unwrap()
+            .first_row
+            > 60
+    );
 
     driver.tab();
     let target = driver.input().focused.as_ref().unwrap();
@@ -12812,7 +13110,8 @@ fn navigation_stack_restores_focus_and_page_state_through_replace_and_pop() {
     let mut ui = UiDriver::new(StackDemo::new(), FixedText, Size::new(590.0, 324.0));
     let routes = |ui: &UiDriver<StackDemo, FixedText>| {
         ui.node("navigation")
-            .stack
+            .stack_view()
+            .snapshot
             .as_ref()
             .unwrap()
             .routes()
@@ -12962,7 +13261,12 @@ fn stack_status_and_back_button_bind_to_live_routes() {
     let mut ui = UiDriver::new(StackDemo::new(), FixedText, viewport);
     ui.click("overview-deep-link");
     assert_eq!(
-        ui.node("navigation").stack.as_ref().unwrap().routes(),
+        ui.node("navigation")
+            .stack_view()
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .routes(),
         ["overview", "details", "review"]
     );
     assert_eq!(
@@ -13111,7 +13415,7 @@ fn shortcuts_share_actions_and_respect_sequence_focus_and_modal_scope() {
     let scene = ui.render_shared();
     let layout = xrack_layout::layout(&scene, viewport, &mut FixedText);
     let entry = [4, 3, 0];
-    assert_eq!(scene.at_path(&entry).unwrap().id, Some("entry"));
+    assert_eq!(scene.at_path(&entry).unwrap().element_id(), Some("entry"));
     input.accessibility_focus(input.accessibility_target(&scene, &layout, &entry).unwrap());
     assert!(matches!(
         press(&mut ui, &mut input, "F8", false, now),
@@ -13197,8 +13501,8 @@ fn action_shares_state_across_presentations_and_rejects_stale_activation() {
     );
     assert_eq!(ui.node("grid-button").kind, ItemKind::ToolButton);
     assert!(ui.node("grid-button").image("icon").is_some());
-    let identity = ui.node("grid-button").action.unwrap();
-    assert_eq!(ui.node("grid-item").action, Some(identity));
+    let identity = ui.node("grid-button").button_view().action.unwrap();
+    assert_eq!(ui.node("grid-item").button_view().action, Some(identity));
     ui.click("grid-button");
     assert!(ui.node("grid-item").boolean("checked", false));
     assert_eq!(ui.component().get_grid_activations(), 1);
@@ -13214,11 +13518,11 @@ fn action_shares_state_across_presentations_and_rejects_stale_activation() {
     let mut scene = (*second.render_shared()).clone();
     let button_path = [0, 2, 0];
     let button = scene.at_path(&button_path).unwrap();
-    assert_eq!(button.id, Some("grid-button"));
-    assert_ne!(button.action, Some(identity));
+    assert_eq!(button.element_id(), Some("grid-button"));
+    assert_ne!(button.button_view().action, Some(identity));
     assert!(!button.boolean("checked", true));
     let view_menu = &mut scene.children[0].children[0].children[1];
-    assert_eq!(view_menu.id, Some("view-menu"));
+    assert_eq!(view_menu.element_id(), Some("view-menu"));
     view_menu
         .properties
         .insert("visible", xrack_runtime::Value::Bool(false));
@@ -13276,7 +13580,7 @@ fn round_buttons_use_their_painted_shape_and_share_action_activation() {
     let circle = scene
         .children
         .iter()
-        .position(|node| node.id == Some("circle"))
+        .position(|node| node.element_id() == Some("circle"))
         .unwrap();
     let target = input
         .accessibility_target(&scene, &layout, &[circle])
@@ -13326,8 +13630,8 @@ fn action_groups_share_exclusive_state_across_menu_toolbar_and_shortcuts() {
     let mut ui = UiDriver::new(ActionGroupDemo::new(), FixedText, Size::new(620.0, 300.0));
     assert_eq!(ui.scene().children.len(), 1);
     assert_eq!(
-        ui.node("detail-item").action,
-        ui.node("detail-button").action
+        ui.node("detail-item").button_view().action,
+        ui.node("detail-button").button_view().action
     );
     let check = |ui: &UiDriver<ActionGroupDemo, FixedText>, compact: bool| {
         for id in ["detail-item", "detail-button"] {
@@ -13364,7 +13668,7 @@ fn action_groups_share_exclusive_state_across_menu_toolbar_and_shortcuts() {
     let stale = ui.scene().clone();
     let compact_path = [0, 2, 1];
     assert_eq!(
-        stale.at_path(&compact_path).unwrap().id,
+        stale.at_path(&compact_path).unwrap().element_id(),
         Some("compact-button")
     );
     ui.update(|component| {
@@ -13985,7 +14289,8 @@ fn clearing_a_single_row_selection_keeps_the_row_cursor() {
         ui.render_shared()
             .find("inventory-table")
             .unwrap()
-            .table_selection
+            .list_view()
+            .selection
             .is_none()
     );
     assert!(ui.select_table("inventory-table", TableSelectionAction::Clear));
@@ -13996,7 +14301,8 @@ fn clearing_a_single_row_selection_keeps_the_row_cursor() {
         scene
             .find("inventory-table")
             .unwrap()
-            .table_selection
+            .list_view()
+            .selection
             .as_ref()
             .unwrap()
             .is_empty()
@@ -14085,7 +14391,7 @@ fn deep_standard_table_retains_only_pinned_and_visible_rows_and_routes_edits() {
     let pinned_rect = driver.layout_at(&table).unwrap().children[1].bounds;
     driver.update(|app| app.invoke_center_row(40_000));
     let grid = driver.node("inventory-table");
-    assert_eq!(grid.frozen_row_count, 2);
+    assert_eq!(grid.list_view().frozen_row_count, 2);
     assert!(
         grid.children.len() < 20,
         "a jump must not build the intermediate delegates"
@@ -14116,7 +14422,7 @@ fn deep_standard_table_retains_only_pinned_and_visible_rows_and_routes_edits() {
     assert_eq!(model.row(39_999).unwrap().name, "Row 39999");
     driver.update(|ui| ui.set_pinned_rows(i64::MAX));
     let grid = driver.node("inventory-table");
-    assert!(grid.frozen_row_count > 0 && grid.frozen_row_count < 20);
+    assert!(grid.list_view().frozen_row_count > 0 && grid.list_view().frozen_row_count < 20);
     assert!(grid.children.len() < 20);
 }
 
@@ -14148,7 +14454,7 @@ fn table_row_windows_remain_bounded_while_freezing_resizing_and_jumping() {
             ui.invoke_center_row(index as i64);
         });
         let table = d.node("inventory-table");
-        assert_eq!(table.frozen_row_count, frozen, "step {step}");
+        assert_eq!(table.list_view().frozen_row_count, frozen, "step {step}");
         assert!(table.children.len() <= 18, "step {step}");
         let mut previous = None;
         for (slot, row) in table.children.iter().enumerate() {

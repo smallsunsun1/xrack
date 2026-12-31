@@ -197,7 +197,7 @@ impl PointerSequence {
             PointerEventKind::Down,
             event.modifiers,
         )?;
-        if node.press_and_hold_handler && event.button == PointerButton::Primary {
+        if node.press_and_hold_handler() && event.button == PointerButton::Primary {
             let interval = node.int("press-and-hold-interval").unwrap_or(800);
             if interval > 0
                 && let Some(deadline) = now.checked_add(Duration::from_millis(interval as u64))

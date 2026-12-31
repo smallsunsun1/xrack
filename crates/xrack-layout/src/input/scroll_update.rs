@@ -550,6 +550,7 @@ impl Interaction {
             return 0.0;
         };
         let Some((slot, _)) = old
+            .stack_view()
             .swipe_preview
             .as_ref()
             .and_then(|preview| preview.page.as_ref())

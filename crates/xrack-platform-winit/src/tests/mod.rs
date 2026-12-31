@@ -1178,8 +1178,8 @@ fn accessibility_resizes_the_addressed_splitter_and_rejects_an_old_neighbor() {
             view.properties.insert("height", Length(100.0).into());
             view.properties
                 .insert("accessible-name", "Workspace".to_owned().into());
-            view.split_fill_pane = Some("middle");
-            view.split_sizes = self.sizes.clone();
+            view.split_view_mut().fill_pane = Some("middle");
+            view.split_view_mut().sizes = self.sizes.clone();
             for (id, title, preferred, min, max, visible) in [
                 ("left", "Navigation", 100.0, 80.0, 140.0, true),
                 ("middle", "Editor", 100.0, 60.0, 180.0, !self.hide_middle),
@@ -1541,7 +1541,7 @@ fn accessibility_dispatches_clicks_and_edits_and_rejects_a_stale_path() {
     assert_eq!(app.component.saved, "候選🚀");
 
     app.edit_test_scene(|scene| {
-        scene.children[0].id = Some("recycled");
+        scene.children[0].set_static_id(Some("recycled"));
     });
     app.set_test_layout(Rc::new(layout(app.frame.scene(), viewport, &mut Measure)));
     app.accessibility_action(route, request(click, AccessibleAction::Click, None));
@@ -1686,7 +1686,7 @@ fn touch_context_menu_owns_the_hold_and_scrolls_its_own_rows() {
     let now = now + hold_time;
     app.update_touch(device, 3, TouchPhase::Started, origin, now);
     app.edit_test_scene(|scene| {
-        scene.id = Some("replacement");
+        scene.set_static_id(Some("replacement"));
     });
     app.tick(now + hold_time);
     assert!(!app.input.menu_open());
@@ -2141,7 +2141,7 @@ fn native_pointer_delivers_release_clicks_double_click_and_pan_cancel_in_order()
             area.properties.insert("width", Length(150.0).into());
             area.properties.insert("height", Length(80.0).into());
             area.set_pointer_handle(Some(self.pointer.clone()));
-            area.press_and_hold_handler = true;
+            area.set_press_and_hold_handler(true);
             area.properties
                 .insert("press-and-hold-interval", 120_i64.into());
             scroll.children.push(area);
@@ -3064,20 +3064,20 @@ fn touch_table_drag_commits_only_the_owned_contact(reorder: bool) {
                 .properties
                 .insert("row-header-width", Length(24.0).into());
             table.properties.insert("movable-rows", true.into());
-            table.standard_list_stamp = Some((10, 1));
-            table.table_header = Some(Box::new(TableHeader {
-                columns: vec![Node::new("TableColumn", None)],
+            table.set_model_stamp(Some((10, 1)));
+            table.table_view_mut().header = Some(TableHeader {
+                columns: vec![Node::new("TableColumn", None)].into(),
                 sort: None,
-                column_widths: Vec::new(),
-            }));
-            table.table_selection = Some(Box::new(self.selection.snapshot(
+                column_widths: Default::default(),
+            });
+            table.list_view_mut().selection = Some(::std::rc::Rc::new(self.selection.snapshot(
                 &self.model,
                 None,
                 SelectionTarget::Cells,
                 1,
                 true,
             )));
-            table.list = Some(ListMetrics {
+            table.list_view_mut().metrics = Some(ListMetrics {
                 row_count: 2,
                 first_row: 0,
             });
@@ -3582,7 +3582,7 @@ fn frame_cache_observes_visible_rows_and_ignores_offscreen_row_updates() {
     impl Component for ListUi {
         fn render(&self) -> Node {
             let mut node = Node::new("ListView", None);
-            node.list = Some(ListMetrics {
+            node.list_view_mut().metrics = Some(ListMetrics {
                 row_count: self.repeater.row_count(|| self.model.clone()),
                 first_row: 0,
             });
@@ -4045,11 +4045,11 @@ fn horizontal_scroll_invalidates_cached_table_geometry() {
     let mut column = Node::new("TableColumn", None);
     column.properties.insert("width", Length(240.0).into());
     let mut table = Node::new("TableView", None);
-    table.table_header = Some(Box::new(TableHeader {
-        columns: vec![column],
+    table.table_view_mut().header = Some(TableHeader {
+        columns: vec![column].into(),
         sort: None,
-        column_widths: Vec::new(),
-    }));
+        column_widths: Default::default(),
+    });
     let scene = Rc::new(table);
     let viewport = Size::new(120.0, 100.0);
     let mut cache = FrameCache::default();

@@ -1078,10 +1078,10 @@ fn inherit_canvas_fonts(scene: &Node, window: &mut Node) {
             window.properties.insert(name, value.clone());
         }
     }
-    if let Some(fonts) = scene.fonts {
+    if let Some(fonts) = scene.common.fonts {
         window.set_embedded_fonts(fonts);
     }
-    window.set_loaded_fonts(scene.loaded_fonts.clone());
+    window.set_loaded_fonts(scene.common.loaded_fonts.clone());
 }
 
 fn collect_unavailable_canvases<'a>(node: &'a Node, pending: &mut Vec<&'a Node>) {

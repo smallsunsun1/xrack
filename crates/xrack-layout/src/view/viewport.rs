@@ -968,7 +968,8 @@ impl Interaction {
     ) -> bool {
         // Geometry comes from the fresh scene, including column visibility and resizing.
         if !node
-            .list
+            .list_view()
+            .metrics
             .zip(item.table.as_ref())
             .is_some_and(|(list, table)| {
                 row < list.row_count
@@ -990,7 +991,11 @@ impl Interaction {
         index: usize,
         alignment: ScrollAlignment,
     ) -> bool {
-        if !node.list.is_some_and(|list| index < list.row_count) {
+        if !node
+            .list_view()
+            .metrics
+            .is_some_and(|list| index < list.row_count)
+        {
             return false;
         }
         let view = viewport(item);

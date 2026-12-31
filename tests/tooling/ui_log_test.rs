@@ -804,7 +804,8 @@ fn split_fill_keeps_its_declared_slot_while_the_pane_is_hidden() {
                     ui.render_shared()
                         .find("split")
                         .unwrap()
-                        .split_sizes
+                        .split_view()
+                        .sizes
                         .as_deref(),
                     Some(sizes.as_slice())
                 );

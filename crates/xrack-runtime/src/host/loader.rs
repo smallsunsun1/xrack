@@ -435,7 +435,12 @@ impl PartialEq for LoaderFrame {
 
 #[doc(hidden)]
 pub fn finish_loader_frame(scene: &Node) -> bool {
-    let mut advanced = scene.loader_frame.as_ref().is_some_and(LoaderFrame::finish);
+    let mut advanced = scene
+        .metadata
+        .services
+        .loader_frame
+        .as_ref()
+        .is_some_and(LoaderFrame::finish);
     for frame in scene.scene_loader_frames() {
         advanced |= frame.finish();
     }

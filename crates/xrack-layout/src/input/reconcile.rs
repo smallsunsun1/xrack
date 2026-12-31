@@ -232,7 +232,12 @@ impl Interaction {
                 }
                 Some((
                     path.clone(),
-                    scene.at_path(path)?.tree.as_ref()?.root_identity(),
+                    scene
+                        .at_path(path)?
+                        .tree_view()
+                        .snapshot
+                        .as_ref()?
+                        .root_identity(),
                 ))
             })
             .collect();

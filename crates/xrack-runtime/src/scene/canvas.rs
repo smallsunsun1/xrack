@@ -1315,7 +1315,7 @@ impl PartialEq for CanvasReplay {
 /// The recorded rows are immutable even if live Canvas models have changed.
 #[doc(hidden)]
 pub fn rebase_canvas_content(node: &mut Node, crop: [i64; 2]) -> Option<([i64; 2], [f64; 2])> {
-    let replay = node.metadata.canvas_replay.clone()?;
+    let replay = node.canvas_view().replay.clone()?;
     let mut placement = CanvasPlacement::for_node(node);
     let base = crop.map(|axis| {
         if axis >= CANVAS_REBASE_THRESHOLD {
@@ -1450,9 +1450,8 @@ pub fn append_canvas_commands<T: Clone + 'static>(
     destination
         .properties
         .insert("__canvas-version", (paint_version.finish() as i64).into());
-    if keep_replay || destination.metadata.canvas_replay.is_some() {
-        Rc::make_mut(&mut destination.data_mut().metadata).canvas_replay =
-            replay.map(|commands| CanvasReplay(commands.into()));
+    if keep_replay || destination.canvas_view().replay.is_some() {
+        destination.canvas_view_mut().replay = replay.map(|commands| CanvasReplay(commands.into()));
     }
     append_canvas_drawing(destination, placement, children);
 }
@@ -1545,7 +1544,7 @@ fn size(node: &mut Node, x: f64, y: f64, width: f64, height: f64) {
         .into_iter()
         .any(|value| value.abs() > 1_000_000.0)
     {
-        node.properties.insert("__canvas-layout", true.into());
+        node.set_property(crate::PropertyId::CANVAS_LAYOUT, true.into());
     }
     for (property, value) in [("x", x), ("y", y), ("width", width), ("height", height)] {
         node.properties.insert(property, Length(value).into());

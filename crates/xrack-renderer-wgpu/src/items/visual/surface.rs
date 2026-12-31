@@ -14,7 +14,7 @@ impl Renderer {
             frame.theme.text
         };
         self.replay_content(item, &visual.content, foreground, path, frame, in_layout)?;
-        if item.node.table_header.is_some() {
+        if item.node.table_view().header.is_some() {
             self.replay_table_header(item, path, frame)?;
         }
         Ok(())
@@ -261,13 +261,14 @@ impl Renderer {
         let ItemRef { node, layout } = item;
         let PaintFrame { input, theme, .. } = frame;
         let table = layout.table.as_deref();
-        if let (Some(header), Some(table)) = (&node.table_header, table) {
+        if let (Some(header), Some(table)) = (&node.table_view().header, table) {
             let grip = input.table_resize_column(path);
             self.draw_table_header(frame, header, table, layout, |column| {
                 (
                     input.table_column_hovered(path, column),
                     grip == Some(column),
-                    node.table_selection
+                    node.list_view()
+                        .selection
                         .as_ref()
                         .is_some_and(|view| view.columns().contains(&column)),
                 )

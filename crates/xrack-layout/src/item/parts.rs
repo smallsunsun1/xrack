@@ -12,7 +12,7 @@ pub(super) fn indicator_paint(node: &Node) -> ItemPaint {
     }
 }
 
-pub(super) struct Progress;
+pub(super) use xrack_runtime::items::Progress;
 
 impl Item for Progress {
     fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {

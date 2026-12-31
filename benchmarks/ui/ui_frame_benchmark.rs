@@ -290,7 +290,10 @@ fn table_batches_with_known_rows() -> Result<(), Box<dyn std::error::Error>> {
             })
             .unwrap();
             let batch_ms = milliseconds(start.elapsed());
-            assert_eq!(grouped_ui.node(GRID).list.unwrap().first_row + 2, row);
+            assert_eq!(
+                grouped_ui.node(GRID).list_view().metrics.unwrap().first_row + 2,
+                row
+            );
             assert_eq!(single_ui.bounds(GRID), grouped_ui.bounds(GRID));
             assert_eq!((a.layout_runs, b.layout_runs), (2, 1));
             assert_eq!((b.model_rows_scanned, b.model_rows_cloned), (0, 0));

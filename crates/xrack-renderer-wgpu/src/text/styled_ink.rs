@@ -394,10 +394,21 @@ impl InkCache {
         } else {
             ink.bottom
         } + fringe;
+        // A transformed selection paints line boxes and glyph outlines through
+        // separate clips. Keep the adjacent line at each cut so a partially
+        // covered run at the viewport edge has the same paint context as the
+        // complete document. Plain horizontal text keeps its tighter range.
+        let guard = if has_selection && y_from_x != 0.0 {
+            max_fragment_height
+        } else {
+            0.0
+        };
         let y = layout.bounds.y;
-        let first = fragments.partition_point(|fragment| y + fragment.bounds.y + bottom < clip.y);
-        let last = fragments
-            .partition_point(|fragment| y + fragment.bounds.y + top <= clip.y + clip.height);
+        let first =
+            fragments.partition_point(|fragment| y + fragment.bounds.y + bottom < clip.y - guard);
+        let last = fragments.partition_point(|fragment| {
+            y + fragment.bounds.y + top <= clip.y + clip.height + guard
+        });
         let range = first..last.max(first);
         self.culled = self
             .culled

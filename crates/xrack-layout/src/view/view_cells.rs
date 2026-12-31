@@ -51,9 +51,10 @@ impl ViewCells {
                 height: ListMetrics::row_height(node),
                 width: viewport_width,
                 spacing: 0.0,
-                row_heights: node.row_heights.clone(),
+                row_heights: node.list_view().row_heights.clone(),
                 sections: node
-                    .list_sections
+                    .list_view()
+                    .sections
                     .as_ref()
                     .filter(|sections| !sections.is_empty())
                     .cloned(),
@@ -66,7 +67,7 @@ impl ViewCells {
                 requested_frozen_rows: if node.kind == ItemKind::TableView {
                     usize::try_from(node.int("frozen-rows").unwrap_or_default())
                         .unwrap_or_default()
-                        .min(node.list.map_or(0, |list| list.row_count))
+                        .min(node.list_view().metrics.map_or(0, |list| list.row_count))
                 } else {
                     0
                 },

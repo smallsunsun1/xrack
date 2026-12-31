@@ -422,7 +422,10 @@ fn replay<C: SearchApp>(
                     Step::ExpectResults { rows } => {
                         assert_eq!(&driver.component().results(), rows);
                         let visible = driver.node("results-view");
-                        assert_eq!(visible.list.map(|list| list.row_count), Some(rows.len()));
+                        assert_eq!(
+                            visible.list_view().metrics.map(|list| list.row_count),
+                            Some(rows.len())
+                        );
                         if let Some(first) = rows.first() {
                             let mut labels = Vec::new();
                             visible_labels(visible, &mut labels);
@@ -606,7 +609,15 @@ fn profile_counts_only_materialized_results_from_large_models() {
             driver.update(|ui| ui.complete("cloud".into(), rows));
         })
         .unwrap();
-        assert_eq!(driver.node("results-view").list.unwrap().row_count, 10_000);
+        assert_eq!(
+            driver
+                .node("results-view")
+                .list_view()
+                .metrics
+                .unwrap()
+                .row_count,
+            10_000
+        );
         let (_, rows) = sample
             .view_rows
             .iter()

@@ -1351,7 +1351,7 @@ fn inspector_picks_a_disabled_front_element_and_the_view_over_its_virtual_rows()
     length(&mut view, "y", 30.0);
     length(&mut view, "width", 80.0);
     length(&mut view, "height", 55.0);
-    view.list = Some(xrack_runtime::ListMetrics {
+    view.list_view_mut().metrics = Some(xrack_runtime::ListMetrics {
         row_count: 1,
         first_row: 0,
     });
@@ -1796,7 +1796,7 @@ fn preparing_virtual_rows_keeps_unrelated_shared_branches_intact() {
     assert!(!content.contains_scene_feature(SceneFeature::VirtualList));
 
     let mut list = node("ListView", "list");
-    list.list = Some(ListMetrics {
+    list.list_view_mut().metrics = Some(ListMetrics {
         row_count: 4,
         first_row: 0,
     });
@@ -2310,7 +2310,7 @@ fn scrolling_reuses_unchanged_row_layouts_and_recomputes_entering_rows() {
     );
     let model = records.clone();
     let mut list = node("ListView", "list");
-    list.list = Some(ListMetrics {
+    list.list_view_mut().metrics = Some(ListMetrics {
         row_count: records.len(),
         first_row: 0,
     });
@@ -2397,17 +2397,17 @@ fn wide_table_stores_only_the_materialized_scene_and_layout_cells() {
     let mut table = node("TableView", "wide");
     table.properties.insert("frozen-columns", 1_i64.into());
     length(&mut table, "row-height", 24.0);
-    table.list = Some(ListMetrics {
+    table.list_view_mut().metrics = Some(ListMetrics {
         row_count: 50_000,
         first_row: 0,
     });
     let mut column = Node::new("TableColumn", None);
     length(&mut column, "width", 80.0);
-    table.table_header = Some(Box::new(TableHeader {
-        columns: vec![column.into_shared(); COLUMNS],
+    table.table_view_mut().header = Some(TableHeader {
+        columns: vec![column.into_shared(); COLUMNS].into(),
         sort: None,
-        column_widths: Vec::new(),
-    }));
+        column_widths: Default::default(),
+    });
     table.set_list_row_renderer(ListRowRenderer::with_columns(
         move |range, columns: &TableColumnWindow| {
             let mut projected = project_standard_table_rows(
@@ -2463,7 +2463,7 @@ fn wide_table_stores_only_the_materialized_scene_and_layout_cells() {
     assert_eq!(row.children.len(), 5);
     assert_eq!(placed.children.len(), 5);
     assert_eq!(
-        row.table_column_window.logical_len(row.children.len()),
+        row.table_columns().window.logical_len(row.children.len()),
         COLUMNS
     );
     assert_eq!(
@@ -2509,7 +2509,7 @@ fn wide_table_stores_only_the_materialized_scene_and_layout_cells() {
 
     let columns_before = layout.table.clone();
     let mut retained: Option<Rc<Node>> = None;
-    let mut released_header = None;
+    let mut released_state = None;
     for (first_row, offset) in [24.0, 48.0, 72.0].into_iter().enumerate() {
         assert!(input.accessibility_scroll_to(&layout, &[], Orientation::Vertical, offset));
         let (scene, next) = prepare_scene_with_row_cache(
@@ -2522,19 +2522,29 @@ fn wide_table_stores_only_the_materialized_scene_and_layout_cells() {
         );
         let (expected, expected_layout) =
             prepare_scene_with_input(&view, base.clone(), viewport, &mut Text, &input);
-        assert_eq!(scene.list.unwrap().first_row, first_row + 1);
+        assert_eq!(scene.list_view().metrics.unwrap().first_row, first_row + 1);
         assert_eq!(*scene, *expected);
         assert_eq!(next, expected_layout);
         assert_eq!(next.table, columns_before);
-        let header = scene.table_header.as_ref().unwrap().columns.as_ptr();
+        // The window position belongs to the prepared table. The immutable
+        // header belongs to the base and is shared until column data changes.
+        let state = std::ptr::from_ref(scene.table_view());
+        assert!(Rc::ptr_eq(
+            &base.table_view().header.as_ref().unwrap().columns,
+            &scene.table_view().header.as_ref().unwrap().columns,
+        ));
         if first_row == 1 {
             let held = retained.take().unwrap();
-            assert_eq!(held.list.unwrap().first_row, 1);
-            let held_header = held.table_header.as_ref().unwrap().columns.as_ptr();
-            assert_ne!(held_header, header);
-            released_header = Some(held_header);
+            assert_eq!(held.list_view().metrics.unwrap().first_row, 1);
+            let held_state = std::ptr::from_ref(held.table_view());
+            assert_ne!(held_state, state);
+            assert!(Rc::ptr_eq(
+                &held.table_view().header.as_ref().unwrap().columns,
+                &scene.table_view().header.as_ref().unwrap().columns
+            ));
+            released_state = Some(held_state);
         } else if first_row == 2 {
-            assert_eq!(Some(header), released_header);
+            assert_eq!(Some(state), released_state);
         }
         retained = Some(scene);
         layout = next;
@@ -2542,12 +2552,20 @@ fn wide_table_stores_only_the_materialized_scene_and_layout_cells() {
 
     let mut base = base;
     Rc::make_mut(&mut base)
-        .table_header
+        .table_view_mut()
+        .header
         .as_mut()
         .unwrap()
-        .columns[0]
+        .columns_mut()[0]
         .properties
         .insert("width", xrack_runtime::Percent(0.25).into());
+    let held = retained.unwrap();
+    let old_header = held.table_view().header.as_ref().unwrap();
+    assert!(!Rc::ptr_eq(
+        &old_header.columns,
+        &base.table_view().header.as_ref().unwrap().columns
+    ));
+    assert_eq!(old_header.columns[0].length("width"), Some(80.));
     for width in [330.0, 480.0] {
         let viewport = Size::new(width, viewport.height);
         let (_, layout) = prepare_scene_with_row_cache(
@@ -2563,10 +2581,11 @@ fn wide_table_stores_only_the_materialized_scene_and_layout_cells() {
         assert!(table.is_frozen(0));
     }
     Rc::make_mut(&mut base)
-        .table_header
+        .table_view_mut()
+        .header
         .as_mut()
         .unwrap()
-        .column_widths = vec![Some(156)];
+        .column_widths = vec![Some(156)].into();
     let viewport = Size::new(480.0, viewport.height);
     let (scene, resized) =
         prepare_scene_with_row_cache(&view, base.clone(), viewport, &mut Text, &input, &mut cache);
@@ -2578,10 +2597,11 @@ fn wide_table_stores_only_the_materialized_scene_and_layout_cells() {
     assert!(geometry.is_frozen(0));
     boolean(
         &mut Rc::make_mut(&mut base)
-            .table_header
+            .table_view_mut()
+            .header
             .as_mut()
             .unwrap()
-            .columns[0],
+            .columns_mut()[0],
         "visible",
         false,
     );
@@ -3079,11 +3099,11 @@ fn frozen_columns_follow_visual_order_and_leave_room_for_the_scrollable_pane() {
             column
         })
         .collect();
-    table.table_header = Some(Box::new(TableHeader {
+    table.table_view_mut().header = Some(TableHeader {
         columns,
         sort: None,
-        column_widths: Vec::new(),
-    }));
+        column_widths: Default::default(),
+    });
     let viewport = Size::new(300.0, 180.0);
     let before = layout(&table, viewport, &mut Text);
     let mut input = Interaction::default();
@@ -3120,7 +3140,7 @@ fn frozen_columns_follow_visual_order_and_leave_room_for_the_scrollable_pane() {
         Some((3, 300.0))
     );
 
-    table.table_column_order = table.table_column_order.moved(4, 0, 3).unwrap().1;
+    table.table_columns_mut().order = table.table_columns().order.moved(4, 0, 3).unwrap().1;
     let reordered = layout_with_input(&table, viewport, &mut Text, &input);
     let geometry = reordered.table.as_ref().unwrap();
     assert!(geometry.is_frozen(1) && geometry.is_frozen(2) && !geometry.is_frozen(0));
@@ -3158,15 +3178,16 @@ fn table_header_hit_testing_reaches_visible_columns_after_a_far_scroll() {
             column
         })
         .collect();
-    table.table_header = Some(Box::new(TableHeader {
+    table.table_view_mut().header = Some(TableHeader {
         columns,
         sort: None,
-        column_widths: Vec::new(),
-    }));
+        column_widths: Default::default(),
+    });
     // Move the last declaration to the frozen pane. The final scrolling
     // column is now the second-to-last declaration.
-    table.table_column_order = table
-        .table_column_order
+    table.table_columns_mut().order = table
+        .table_columns()
+        .order
         .moved(count, count - 1, 1)
         .unwrap()
         .1;
@@ -3218,14 +3239,14 @@ fn table_positioning_uses_the_scrollable_pane_and_latest_queued_offset() {
     let mut table = node("TableView", "table");
     let handle = ViewportHandle::with_scroll_notifications();
     table.set_viewport_handle(&handle);
-    table.list = Some(ListMetrics {
+    table.list_view_mut().metrics = Some(ListMetrics {
         row_count: 50_000,
         first_row: 0,
     });
     table.properties.insert("frozen-columns", 1_i64.into());
     length(&mut table, "row-header-width", 40.0);
     length(&mut table, "row-height", 20.0);
-    table.table_header = Some(Box::new(TableHeader {
+    table.table_view_mut().header = Some(TableHeader {
         columns: [140.0, 100.0, 180.0, 110.0]
             .into_iter()
             .map(|width| {
@@ -3235,8 +3256,8 @@ fn table_positioning_uses_the_scrollable_pane_and_latest_queued_offset() {
             })
             .collect(),
         sort: None,
-        column_widths: Vec::new(),
-    }));
+        column_widths: Default::default(),
+    });
     let viewport = Size::new(300.0, 180.0);
     let frame = layout(&table, viewport, &mut Text);
     let mut input = Interaction::default();
@@ -3321,11 +3342,11 @@ fn enlarged_default_table_header_keeps_room_for_rows_and_respects_fixed_height()
     let mut table = node("TableView", "table");
     let mut column = node("TableColumn", "instrument");
     length(&mut column, "width", 120.0);
-    table.table_header = Some(Box::new(xrack_runtime::TableHeader {
-        columns: vec![column],
+    table.table_view_mut().header = Some(xrack_runtime::TableHeader {
+        columns: vec![column].into(),
         sort: None,
-        column_widths: vec![],
-    }));
+        column_widths: Default::default(),
+    });
     let size = Size::new(180.0, 140.0);
     let regular = layout(&table, size, &mut Scaled(1.0));
     let enlarged = layout(&table, size, &mut Scaled(2.6));
@@ -3358,11 +3379,11 @@ fn table_header_drop_targets_only_shown_columns_in_full_permutation_order() {
             column
         })
         .collect();
-    table.table_header = Some(Box::new(TableHeader {
+    table.table_view_mut().header = Some(TableHeader {
         columns,
         sort: None,
-        column_widths: Vec::new(),
-    }));
+        column_widths: Default::default(),
+    });
     let bounds = Rect::new(0.0, 0.0, 250.0, 120.0);
     let geometry = TableGeometry::new(&table, bounds).unwrap();
     assert_eq!(geometry.column_at(Point { x: 100.0, y: 8.0 }), Some(2));
@@ -3371,7 +3392,13 @@ fn table_header_drop_targets_only_shown_columns_in_full_permutation_order() {
         Some((2, 200.0))
     );
     assert_eq!(geometry.visible_columns().collect::<Vec<_>>(), [0, 2]);
-    for column in &mut table.table_header.as_mut().unwrap().columns {
+    for column in table
+        .table_view_mut()
+        .header
+        .as_mut()
+        .unwrap()
+        .columns_mut()
+    {
         boolean(column, "visible", false);
     }
     let geometry = TableGeometry::new(&table, bounds).unwrap();
@@ -3403,15 +3430,15 @@ fn prepared_table_rows_survive_scroll_and_refresh_when_their_inputs_change() {
     let mut table = node("TableView", "table");
     length(&mut table, "row-height", 24.0);
     length(&mut table, "row-header-width", 40.0);
-    table.list = Some(ListMetrics {
+    table.list_view_mut().metrics = Some(ListMetrics {
         row_count: 20,
         first_row: 0,
     });
-    table.table_header = Some(Box::new(TableHeader {
-        columns: vec![node("TableColumn", "value"), node("TableColumn", "other")],
-        column_widths: Vec::new(),
+    table.table_view_mut().header = Some(TableHeader {
+        columns: vec![node("TableColumn", "value"), node("TableColumn", "other")].into(),
+        column_widths: Default::default(),
         sort: None,
-    }));
+    });
     table.set_list_row_renderer(ListRowRenderer::with_columns(move |range, columns| {
         projection.render(
             || rows.clone(),
@@ -3435,7 +3462,7 @@ fn prepared_table_rows_survive_scroll_and_refresh_when_their_inputs_change() {
     let (initial, layout) = prepare(&scene, &input, &mut cache);
     assert!(input.accessibility_scroll_to(&layout, &[], Orientation::Vertical, 24.0));
     let (scrolled, _) = prepare(&scene, &input, &mut cache);
-    assert_eq!(scrolled.list.unwrap().first_row, 1);
+    assert_eq!(scrolled.list_view().metrics.unwrap().first_row, 1);
     assert!(scrolled.children[0].shares_storage_with(&initial.children[1]));
     assert_eq!(scrolled.children[0].text("row-header-text"), Some("2"));
 
@@ -3464,15 +3491,16 @@ fn prepared_table_rows_survive_scroll_and_refresh_when_their_inputs_change() {
     assert_eq!(*selected, *fresh);
     assert_eq!(cached, direct);
 
-    let (_, order) = scene.table_column_order.moved(2, 0, 1).unwrap();
-    Rc::make_mut(&mut scene).table_column_order = order;
+    let (_, order) = scene.table_columns().order.moved(2, 0, 1).unwrap();
+    Rc::make_mut(&mut scene).table_columns_mut().order = order;
     let (reordered, cached) = prepare(&scene, &input, &mut cache);
     let (fresh, direct) = prepare_scene_with_input(&View, scene, viewport, &mut Text, &input);
     assert_eq!(*reordered, *fresh);
     assert_eq!(cached, direct);
     assert_eq!(
         reordered.children[0].children[0]
-            .table_column_order
+            .table_columns()
+            .order
             .as_slice(2),
         Some(&[1, 0][..]),
     );
@@ -3501,12 +3529,12 @@ fn table_cell_positioning_updates_bound_offsets_and_ignores_hidden_targets() {
     }
     let mut table = node("TableView", "table");
     table.set_viewport_handle(&handle);
-    table.list = Some(ListMetrics {
+    table.list_view_mut().metrics = Some(ListMetrics {
         row_count: 200,
         first_row: 0,
     });
     length(&mut table, "row-height", 30.0);
-    table.table_header = Some(Box::new(TableHeader {
+    table.table_view_mut().header = Some(TableHeader {
         columns: (0..3)
             .map(|_| {
                 let mut column = node("TableColumn", "column");
@@ -3515,8 +3543,8 @@ fn table_cell_positioning_updates_bound_offsets_and_ignores_hidden_targets() {
             })
             .collect(),
         sort: None,
-        column_widths: Vec::new(),
-    }));
+        column_widths: Default::default(),
+    });
     let viewport = Size::new(150.0, 120.0);
     let frame = layout(&table, viewport, &mut Text);
     let mut input = Interaction::default();
@@ -3547,7 +3575,12 @@ fn table_cell_positioning_updates_bound_offsets_and_ignores_hidden_targets() {
         }]
     ));
     boolean(
-        &mut table.table_header.as_mut().unwrap().columns[1],
+        &mut table
+            .table_view_mut()
+            .header
+            .as_mut()
+            .unwrap()
+            .columns_mut()[1],
         "visible",
         false,
     );
@@ -5733,8 +5766,8 @@ fn calendar_paging_matches_recycled_rows_without_a_viewport_handle() {
 
     fn page(model: &Rc<VecModel<i64>>, index: usize) -> Node {
         let mut list = node("ListView", "months");
-        list.standard_list_stamp = Some(ListModel::structure_stamp(&**model));
-        list.list = Some(ListMetrics {
+        list.set_model_stamp(Some(ListModel::structure_stamp(&**model)));
+        list.list_view_mut().metrics = Some(ListMetrics {
             row_count: model.len(),
             first_row: index,
         });
@@ -5784,7 +5817,7 @@ fn retained_selection_follows_its_row_and_clears_when_removed() {
 
     let model = VecModel::from(vec![0, 1]);
     let mut list = node("ListView", "list");
-    list.list = Some(ListMetrics {
+    list.list_view_mut().metrics = Some(ListMetrics {
         row_count: 2,
         first_row: 0,
     });
@@ -5834,7 +5867,7 @@ fn retained_selection_follows_its_row_and_clears_when_removed() {
         );
     }
     scene.children[0].children.pop();
-    if let Some(list) = &mut scene.children[0].list {
+    if let Some(list) = &mut scene.children[0].list_view_mut().metrics {
         list.row_count = 1;
     }
     let frame = layout(&scene, size, &mut Text);
@@ -6177,7 +6210,7 @@ fn model_change_cancels_capture_without_retargeting_a_click() {
     let bounds = layout(&root, Size::new(100.0, 100.0), &mut Text);
     input.pointer_move(&root, &bounds, Point { x: 10.0, y: 10.0 });
     input.pointer_press();
-    root.children[0].id = Some("after");
+    root.children[0].set_static_id(Some("after"));
     input.reconcile(&root, &bounds);
     assert_eq!(input.pointer_release(), None);
     input.focus_next(&root, &bounds, false);
@@ -6352,7 +6385,7 @@ fn removing_an_opted_in_drag_source_cancels_against_the_live_row_model() {
     let model = Rc::new(VecModel::from(vec![String::from("Pump")]));
     let mut list = node("ListView", "list");
     boolean(&mut list, "drag-auto-scroll", true);
-    list.list = Some(ListMetrics {
+    list.list_view_mut().metrics = Some(ListMetrics {
         row_count: 1,
         first_row: 0,
     });
@@ -6483,7 +6516,7 @@ fn materialized_rows_keep_their_rounded_ancestor_clip() {
             length(&mut list, "width", 100.0);
             length(&mut list, "height", 100.0);
             length(&mut list, "row-height", 20.0);
-            list.list = Some(ListMetrics {
+            list.list_view_mut().metrics = Some(ListMetrics {
                 row_count: 20,
                 first_row: 0,
             });
@@ -6699,11 +6732,11 @@ fn rtl_table_passes_unconsumed_horizontal_wheel_motion_to_its_ltr_parent() {
             column
         })
         .collect();
-    table.table_header = Some(Box::new(TableHeader {
+    table.table_view_mut().header = Some(TableHeader {
         columns,
         sort: None,
-        column_widths: vec![],
-    }));
+        column_widths: Default::default(),
+    });
     outer.children.push(table);
     let viewport = Size::new(320.0, 140.0);
     let mut input = Interaction::default();
@@ -7528,4 +7561,63 @@ fn absolute_leaf_reuse_rebinds_transforms_clips_and_hit_geometry() {
             }
         }
     }
+}
+
+#[test]
+fn texture_source_edits_replan_cells_that_leave_or_reenter_the_grid() {
+    use xrack_runtime::{GridCellPosition, GridCellSlot};
+    fn tile() -> Node {
+        Node::builder(ItemKind::Rectangle, None)
+            .property("width", Length(40.).into())
+            .property("height", Length(15.).into())
+            .build()
+    }
+    let mut first = tile();
+    first.set_property("texture-only", true.into());
+    let mut grid = Node::builder(ItemKind::GridLayout, None)
+        .child(first)
+        .child(tile())
+        .build();
+    let slot = |index| GridCellSlot {
+        index,
+        child_index: None,
+        position: GridCellPosition {
+            row: 0,
+            col: index,
+            rows: 1,
+            cols: 1,
+        },
+    };
+    grid.set_shared_grid(vec![slot(0), slot(1)].into());
+    let old = grid.clone();
+    let size = Size::new(160., 48.);
+    grid.edit(|e| {
+        e.child(0, |cell| {
+            cell.set_property("texture-source", String::from("panel").into())
+        })
+    })
+    .unwrap();
+    assert!(grid.static_grid().is_none());
+    let mut fresh = old.clone();
+    fresh.children[0].set_property("texture-source", String::from("panel").into());
+    assert_eq!(
+        layout(&grid, size, &mut Text),
+        layout(&fresh, size, &mut Text)
+    );
+    assert_eq!(layout(&grid, size, &mut Text).children[1].bounds.x, 0.);
+    grid.set_shared_grid(
+        vec![GridCellSlot {
+            index: 1,
+            ..slot(0)
+        }]
+        .into(),
+    );
+    grid.edit(|e| e.child(0, |cell| cell.remove_property("texture-source")))
+        .unwrap();
+    assert!(grid.static_grid().is_none());
+    assert_eq!(
+        layout(&grid, size, &mut Text),
+        layout(&old, size, &mut Text)
+    );
+    assert!(old.static_grid().is_some());
 }

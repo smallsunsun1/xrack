@@ -327,11 +327,11 @@ impl App {
                         if !xrack_runtime::ListMetrics::has_row_in_model(
                             old,
                             index,
-                            node.standard_list_stamp,
+                            node.model_stamp(),
                         ) {
                             return false;
                         }
-                        node.list.map_or(0, |m| m.row_count)
+                        node.list_view().metrics.map_or(0, |m| m.row_count)
                     }
                     ItemKind::PageIndicator => node.int("count").unwrap_or(0).max(0) as usize,
                     _ => node.children.len(),

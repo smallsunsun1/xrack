@@ -222,7 +222,7 @@ fn inspect_at(node: &Node, layout: &LayoutNode, point: Point, path: &mut Vec<usi
         return false;
     }
     // Virtual rows are not individual instances in the inspected tree.
-    if node.list.is_none() {
+    if node.list_view().metrics.is_none() {
         for (index, child, item) in layout.paint_entries(node).rev() {
             if is_window_overlay(child.kind) {
                 continue;

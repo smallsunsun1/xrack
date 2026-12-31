@@ -370,7 +370,7 @@ fn visit_presentations(
     if visible.width <= 0.0 || visible.height <= 0.0 {
         return;
     }
-    if node.kind.is_push_button() && node.action.is_some() {
+    if node.kind.is_push_button() && node.button_view().action.is_some() {
         visit(node, path);
     }
     for (index, child, item) in layout.children_in_scene_order(node) {
@@ -713,7 +713,7 @@ impl MenuPopup {
                 label: row.label.into(),
                 kind: row.node.kind,
                 id: ElementId::of(row.node),
-                command: row.node.action,
+                command: row.node.button_view().action,
             });
         }
         true
@@ -733,7 +733,7 @@ impl MenuPopup {
             || row.label != pressed.label
             || row.node.kind != pressed.kind
             || row.node.element_id() != pressed.id.as_ref().map(ElementId::as_str)
-            || row.node.action != pressed.command
+            || row.node.button_view().action != pressed.command
         {
             return None;
         }

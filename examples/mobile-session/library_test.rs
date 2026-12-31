@@ -114,7 +114,7 @@ fn article_title(list: &Node, slot: usize) -> Option<&str> {
 }
 
 fn check_article(list: &Node, first: usize) -> Result<()> {
-    let metrics = list.list.ok_or("missing virtual list")?;
+    let metrics = list.list_view().metrics.ok_or("missing virtual list")?;
     assert_eq!(metrics.first_row, first);
     assert!(
         list.children.len() <= 6,
@@ -197,6 +197,7 @@ fn verify_live_feed<C: Component>(
         assert!(pages.children[0].children.is_empty());
         assert!(pages.children[2].children.is_empty());
         let (slot, neighbor) = pages
+            .stack_view()
             .swipe_preview
             .as_ref()
             .and_then(|preview| preview.page.as_ref())

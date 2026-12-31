@@ -6,7 +6,7 @@ use crate::{ComboGeometry, Rect, grid::Placement};
 use xrack_runtime::ItemKind;
 use xrack_runtime::{ControlAction, combo_editable};
 
-pub(super) struct ComboBox;
+pub(super) use xrack_runtime::items::ComboBox;
 
 impl Item for ComboBox {
     fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {

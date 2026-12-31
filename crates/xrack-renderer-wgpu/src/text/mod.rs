@@ -1775,9 +1775,10 @@ impl CanvasFonts {
 impl SceneFonts {
     fn from_scene(scene: &Node) -> Option<Self> {
         scene
+            .common
             .fonts
             .map(Self::Embedded)
-            .or_else(|| scene.loaded_fonts.clone().map(Self::Loaded))
+            .or_else(|| scene.common.loaded_fonts.clone().map(Self::Loaded))
     }
 
     fn load(&self, database: &mut Database) {

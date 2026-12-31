@@ -35,7 +35,7 @@ impl Viewport {
                     | ItemKind::TabWidget
                     | ItemKind::SwipeView
             ) {
-                let argument = if let Some(stack) = &node.stack {
+                let argument = if let Some(stack) = &node.stack_view().snapshot {
                     let route = child.text("__stack-route").or_else(|| child.element_id())?;
                     stack.index_of(route)?;
                     Some(stack.page_argument(route).into())
@@ -92,7 +92,7 @@ impl Viewport {
             node = view.child_at(slot)?;
             let selected = match view.kind {
                 ItemKind::StackView => {
-                    let stack = view.stack.as_ref()?;
+                    let stack = view.stack_view().snapshot.as_ref()?;
                     let route = node.text("__stack-route").or_else(|| node.element_id())?;
                     let argument = page.argument.as_deref()?;
                     stack.entry_index(route, argument)?;

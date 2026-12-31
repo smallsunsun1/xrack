@@ -611,7 +611,8 @@ fn generated_and_interpreted_live_example_rewind_real_hls() {
                 .render_shared()
                 .find("player")
                 .unwrap()
-                .media_frame
+                .media_view()
+                .frame
                 .is_some()
         );
         assert!(
@@ -619,7 +620,8 @@ fn generated_and_interpreted_live_example_rewind_real_hls() {
                 .render_shared()
                 .find("player")
                 .unwrap()
-                .media_frame
+                .media_view()
+                .frame
                 .is_some()
         );
 

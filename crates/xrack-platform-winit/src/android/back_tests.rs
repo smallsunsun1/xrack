@@ -18,9 +18,14 @@ impl Component for Dialogs {
 
     fn control_at(&mut self, scene: &Node, path: &[usize], action: ControlAction) -> bool {
         match action {
-            ControlAction::Dialog(DialogRole::Reject) => self
-                .rejected
-                .push(scene.at_path(path).unwrap().id.unwrap().to_owned()),
+            ControlAction::Dialog(DialogRole::Reject) => self.rejected.push(
+                scene
+                    .at_path(path)
+                    .unwrap()
+                    .element_id()
+                    .unwrap()
+                    .to_owned(),
+            ),
             ControlAction::Popup(false) => {}
             _ => return false,
         }
@@ -87,7 +92,7 @@ fn dispatcher_back_ignores_native_keys_before_and_after_commit() {
         fn render(&self) -> Node {
             let mut root = Node::new("Window", None);
             let mut stack = Node::new("StackView", Some("orders"));
-            stack.stack = Some(self.0.snapshot(&PAGES, || "home".into()));
+            stack.stack_view_mut().snapshot = Some(self.0.snapshot(&PAGES, || "home".into()));
             stack.properties.insert("width", Length(300.0).into());
             stack.properties.insert("height", Length(400.0).into());
             stack

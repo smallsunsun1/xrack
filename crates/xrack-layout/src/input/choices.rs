@@ -452,7 +452,11 @@ impl Interaction {
         let item = layout.at_path(&path)?;
         let current = ListMetrics::selection(node)
             .and_then(|index| usize::try_from(index).ok())
-            .filter(|&index| node.list.is_some_and(|list| index < list.row_count));
+            .filter(|&index| {
+                node.list_view()
+                    .metrics
+                    .is_some_and(|list| index < list.row_count)
+            });
         let index = self
             .list_typeahead
             .find_with(text, now, current, |start, prefix| {

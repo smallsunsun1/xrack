@@ -286,11 +286,14 @@ impl<Model: ListModel, State: Default> Repeater<Model, State> {
     ) -> Result<Node, E> {
         self.group.try_get(|| {
             let mut group = repeat_scene(build()?, positioned);
-            if !positioned && group.is_repeat_group() {
-                group.translation_sample = self
+            if !positioned
+                && group.is_repeat_group()
+                && let Some(sample) = self
                     .model
                     .cached_value()
-                    .and_then(|m| m.translation_sample());
+                    .and_then(|model| model.translation_sample())
+            {
+                group.repeat_view_mut().translation_sample = Some(sample);
             }
             Ok(group.into_shared())
         })
@@ -539,16 +542,22 @@ mod tests {
             )
         };
         let first = render();
-        assert_eq!(first.translation_sample.as_deref(), Some(&sample));
+        assert_eq!(
+            first.repeat_view().translation_sample.as_deref(),
+            Some(&sample)
+        );
         assert_eq!(first.children[0].int("x"), Some(1));
         rows.set_row(0, 9);
         let changed = render();
-        assert!(changed.translation_sample.is_none());
-        assert_eq!(first.translation_sample.as_deref(), Some(&sample));
+        assert!(changed.repeat_view().translation_sample.is_none());
+        assert_eq!(
+            first.repeat_view().translation_sample.as_deref(),
+            Some(&sample)
+        );
         assert_eq!(changed.children[0].int("x"), Some(9));
         rows.set_translation_sample(Some(sample.clone()));
         rows.move_row(0, 1);
-        assert!(render().translation_sample.is_none());
+        assert!(render().repeat_view().translation_sample.is_none());
         rows.set_translation_sample(Some(crate::TranslationSample {
             fraction: 1.1,
             ..sample

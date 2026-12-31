@@ -80,7 +80,7 @@ impl<C: Component> Application<C> {
             .frame
             .scene()
             .at_path(&input.path)
-            .is_some_and(|node| node.list.is_some() || node.kind == ItemKind::TabBar)
+            .is_some_and(|node| node.list_view().metrics.is_some() || node.kind == ItemKind::TabBar)
         {
             self.relayout();
         } else {

@@ -135,7 +135,8 @@ impl Interaction {
             } else if let Some(index) = table.column_at(point)
                 && (node.selection_target() == SelectionTarget::Columns
                     || node
-                        .table_header
+                        .table_view()
+                        .header
                         .as_ref()
                         .is_some_and(|header| header.next_sort(index).is_some()))
             {
@@ -477,7 +478,7 @@ impl Interaction {
             input.action =
                 ControlAction::TableSelection(TableSelectionAction::Column { column, operation });
         } else {
-            table.table_header.as_ref()?.next_sort(column)?;
+            table.table_view().header.as_ref()?.next_sort(column)?;
         }
         Some(input)
     }

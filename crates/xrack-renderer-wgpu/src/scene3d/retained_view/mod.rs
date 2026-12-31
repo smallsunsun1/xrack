@@ -6,7 +6,7 @@ use std::{
 };
 
 use xrack_painter::{Canvas, ErrorKind, ImageId, ImageInfo, renderer::WGPURenderer};
-use xrack_runtime::{GeometryTarget, Node, RowKey, SharedNodeIdentity, Value};
+use xrack_runtime::{ElementId, GeometryTarget, Node, RowKey, SharedNodeIdentity, Value};
 
 use crate::transient_textures::{bytes, create_render_texture, render_bytes};
 
@@ -374,9 +374,8 @@ struct Entry {
     frame: u64,
     committed: bool,
     sampled_at: Option<web_time::Instant>,
-    id: Option<&'static str>,
     scope: [Option<RowKey>; 2],
-    viewport_id: Option<String>,
+    viewport_id: Option<ElementId>,
     sampling: Sampling,
     progress: Option<Progress>,
     temporal: TemporalHistory,
@@ -395,14 +394,19 @@ fn next_sample(
 }
 
 impl Entry {
+    fn same_viewport(&self, node: &Node) -> bool {
+        self.viewport_id.as_ref().map(ElementId::as_str) == node.element_id()
+    }
+
     fn matches(&self, node: &Node, size: ViewSize, inputs: &ViewInputs) -> bool {
         if self.size != size
             || self.inputs != *inputs
-            || self.sampling.temporal.is_some() && self.id != node.id
-            || (inputs.inline.is_some() || inputs.fps > 0)
-                && self.viewport_id.as_deref() != node.element_id()
-            || (self.sampling.feedback || !inputs.extensions.is_empty())
-                && self.viewport_id.as_deref() != node.element_id()
+            || (self.sampling.temporal.is_some()
+                || self.sampling.feedback
+                || inputs.inline.is_some()
+                || inputs.fps > 0
+                || !inputs.extensions.is_empty())
+                && !self.same_viewport(node)
         {
             return false;
         }
@@ -458,7 +462,7 @@ impl Entry {
     fn matches_display_inputs(&self, node: &Node, size: ViewSize, inputs: &ViewInputs) -> bool {
         if self.size != size
             || self.inputs != *inputs
-            || !inputs.extensions.is_empty() && self.viewport_id.as_deref() != node.element_id()
+            || !inputs.extensions.is_empty() && !self.same_viewport(node)
             // An explicit tone curve also enables the HDR raster target.
             || self.settings.iter().any(|(name, _)| *name == "scene-tone-map")
                 != node.properties.contains_key("scene-tone-map")
@@ -565,7 +569,7 @@ impl Entry {
             && !node.boolean("scene-grid", false)
             && self.sampling == sampling
             && self.size == size
-            && self.id == node.id
+            && self.same_viewport(node)
             && self.inputs == *inputs
             && [
                 "camera",
@@ -986,7 +990,7 @@ impl ViewportTextures {
             && inputs.extensions.permits_motion_cache()
             && let Some(entry) = self.entries.iter_mut().find(|e| {
                 same_owner(e)
-                    && e.viewport_id.as_deref() == node.element_id()
+                    && e.same_viewport(node)
                     && e.committed
                     && !e.needs_redraw
                     && e.frame != self.frame
@@ -1148,10 +1152,11 @@ impl ViewportTextures {
             frame: self.frame,
             committed: false,
             sampled_at: now,
-            id: node.id,
             scope,
-            viewport_id: if sampling.feedback || !shareable {
-                node.element_id().map(str::to_owned)
+            // Temporal samples belong to a named viewport even when the view
+            // has no extensions. Keep the interpreter's owned ID as well.
+            viewport_id: if sampling.temporal.is_some() || sampling.feedback || !shareable {
+                ElementId::of(node)
             } else {
                 None
             },

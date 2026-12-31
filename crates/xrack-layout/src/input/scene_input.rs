@@ -55,7 +55,8 @@ impl Interaction {
             return self.discard_system_back();
         }
         let Some((stack, handle)) = scene.interactive_at_path(path).and_then(|node| {
-            node.stack
+            node.stack_view()
+                .snapshot
                 .as_ref()
                 .filter(|s| s.can_go_back())
                 .zip(node.swipe_preview_handle())
@@ -87,9 +88,9 @@ impl Interaction {
         let release = self.system_back_release.as_ref()?;
         (release.commit
             && release.path == path
-            && old.stack.as_ref()?.revision() == release.revision
+            && old.stack_view().snapshot.as_ref()?.revision() == release.revision
             && old.swipe_preview_handle()? == release.preview
-            && old.swipe_preview.as_ref()?.page.is_some())
+            && old.stack_view().swipe_preview.as_ref()?.page.is_some())
         .then_some(release.displacement)
     }
 

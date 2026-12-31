@@ -243,7 +243,7 @@ mod tests {
             let rows = VecModel::from(vec!["first".to_owned(), "second".to_owned()]);
             let repeater = Repeater::<_, ()>::default();
             let mut list = Node::new("ListView", None);
-            list.list = Some(ListMetrics {
+            list.list_view_mut().metrics = Some(ListMetrics {
                 row_count: 2,
                 first_row: 0,
             });
@@ -291,7 +291,14 @@ mod tests {
             assert_eq!(frame.layout().has_missing_list_rows(), permanent || dirty);
             let pages = &frame.scene().children[0];
             assert!(pages.children[1].children.is_empty());
-            let (_, next) = pages.swipe_preview.as_ref().unwrap().page.as_ref().unwrap();
+            let (_, next) = pages
+                .stack_view()
+                .swipe_preview
+                .as_ref()
+                .unwrap()
+                .page
+                .as_ref()
+                .unwrap();
             if !permanent && !dirty {
                 let rows = &next.children[0].children;
                 assert_eq!(rows.len(), 2);

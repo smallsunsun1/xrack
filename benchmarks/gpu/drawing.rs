@@ -1869,7 +1869,7 @@ fn benchmark_scroll_row_layout() {
     let model = VecModel::from((0..50_000).collect::<Vec<_>>());
     let mut list = Node::new("ListView", None);
     list.properties.insert("row-height", Length(24.0).into());
-    list.list = Some(ListMetrics {
+    list.list_view_mut().metrics = Some(ListMetrics {
         row_count: model.len(),
         first_row: 0,
     });
@@ -2023,11 +2023,11 @@ fn benchmark_wide_table(resize: bool) {
         table.properties.insert("frozen-columns", 2_i64.into());
         table.properties.insert("row-height", Length(24.0).into());
         table.properties.insert("resizable-columns", true.into());
-        table.list = Some(ListMetrics {
+        table.list_view_mut().metrics = Some(ListMetrics {
             row_count: 50_000,
             first_row: 0,
         });
-        table.table_header = Some(Box::new(TableHeader {
+        table.table_view_mut().header = Some(TableHeader {
             columns: (0..count)
                 .map(|index| {
                     let mut column = Node::new("TableColumn", None);
@@ -2044,8 +2044,8 @@ fn benchmark_wide_table(resize: bool) {
                 })
                 .collect(),
             sort: None,
-            column_widths: Vec::new(),
-        }));
+            column_widths: Default::default(),
+        });
         let cache = StandardTableRowCache::default();
         table.set_list_row_renderer(ListRowRenderer::with_columns(
             move |range, columns: &TableColumnWindow| {
@@ -2077,8 +2077,9 @@ fn benchmark_wide_table(resize: bool) {
                 );
                 if mixed {
                     for row in &mut projected {
-                        for (index, cell) in row.children.iter_mut().enumerate() {
-                            if columns.logical_index(index) % 2 == 0 {
+                        let indices = columns.materialized_indices(row.children.len());
+                        for (index, cell) in indices.zip(&mut row.children) {
+                            if index % 2 == 0 {
                                 cell.properties.insert(
                                     "horizontal-alignment",
                                     TextHorizontalAlignment::Center.into(),
@@ -2148,7 +2149,12 @@ fn benchmark_wide_table(resize: bool) {
                     );
                     assert!(resize_table_column(&widths, 0, (80 + delta) as u32));
                     let mut table = sheet.render();
-                    table.table_header.as_mut().unwrap().column_widths = widths.get(Vec::new);
+                    table
+                        .table_view_mut()
+                        .header
+                        .as_mut()
+                        .unwrap()
+                        .column_widths = widths.get(Vec::new).into();
                     Rc::new(table)
                 },
             );

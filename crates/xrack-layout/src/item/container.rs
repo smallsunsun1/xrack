@@ -82,7 +82,6 @@ impl Item for LineOrFlow {
                 },
                 Content::Empty,
             ),
-            ItemPaint::RadioGroup => cx.content(Content::Title),
             ItemPaint::Boxed | ItemPaint::MenuBar => cx.framed(true, Content::Empty),
             _ => cx.plain(),
         }
@@ -167,6 +166,21 @@ impl Item for LineOrFlow {
     }
 }
 
+impl Item for xrack_runtime::items::RadioGroup {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        cx.content(super::visual::Content::Title)
+    }
+    fn layout(&self) -> ItemLayout {
+        ItemLayout::LineOrFlow(ContentLayout::RadioGroup)
+    }
+    fn measure(&self, cx: &mut MeasureContext<'_>) -> Metrics {
+        LineOrFlow::new(ContentLayout::RadioGroup, ItemPaint::RadioGroup).measure(cx)
+    }
+    fn paint_role(&self, _: &Node) -> ItemPaint {
+        ItemPaint::RadioGroup
+    }
+}
+
 pub(super) struct Grid;
 
 impl Item for Grid {
@@ -195,7 +209,7 @@ impl Item for Grid {
     }
 
     fn arrange(&self, cx: &mut ArrangeContext<'_>) -> Option<Vec<Placement>> {
-        if cx.node.list.is_some() {
+        if cx.node.list_view().metrics.is_some() {
             return None;
         }
         Some(cx.layout.arrange_grid(cx.node, cx.bounds, cx.direction))

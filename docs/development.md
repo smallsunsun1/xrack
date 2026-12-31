@@ -499,6 +499,10 @@ Declare update effects on the property in `xrack-syntax/src/item_schema/`. For e
 
 For an interactive indexed selector, declare `NAME => IndexedSelection` and include `Focusable` in the capability list. This selects the shared count, index and change rules described in [First control](contributing/first-control.md).
 
+For a built-in with snapshot data, declare a typed payload in [the runtime item modules](../crates/xrack-runtime/src/items/mod.rs). Give it an `ItemViewState` variant and register its descriptor and typed accessors in `item_views!`. Keep small handles inline and use `Rc<State>` for larger snapshots. Reading an absent state must return its empty value without allocating. Compose shared data inside the owning state, as `TableViewState` and `TreeViewState` do with `ListViewState`. Implement `ItemView<State>` on the descriptor that also implements `Item` in layout. The measurement-only comparison should skip fields used exclusively by paint or input. Declare subtree feature dependencies on the same descriptor. Use `ItemRules` for property-dependent exceptions to the schema, such as checking the effective parent of a fixed-size text item.
+
+For example, a code editor could keep its selection and line measurements in its own state. Moving the selection might only affect paint, input and accessibility. Changing line metrics can also change layout. Add tests for both changes with an earlier snapshot retained. [The row and navigation tests](../crates/xrack-runtime/src/items/tests.rs) illustrate how to check these decisions and data sharing. Keep live subscriptions on the mounted owner.
+
 Implement behavior through `Item`, the runtime and any required lowering for commands or property reads. Use `PropertyId` in specialized dispatch. Each declared property gets a process-local ID automatically. Generated Rust can address frequently used keys through the constants in `xrack-syntax/src/property.rs`. Serialized files retain names.
 
 A new kind automatically participates in VSIX grammar generation. Run `bazel run //crates/xrack-lsp/vscode:grammar_generator -- --update` for a development copy of the grammar.

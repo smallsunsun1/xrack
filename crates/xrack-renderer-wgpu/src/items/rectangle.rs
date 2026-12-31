@@ -91,7 +91,7 @@ fn surface_node(node: &Node, layout: &LayoutNode) -> bool {
     matches!(
         xrack_layout::item::paint(node),
         xrack_layout::item::ItemPaint::Rectangle
-    ) && node.list.is_none()
+    ) && node.list_view().metrics.is_none()
         && node.scroll_target().is_none()
         && layout.table.is_none()
         && !layout.allows_overflow()
@@ -516,12 +516,22 @@ fn coverage_spans(
     }
 }
 
-// Reproduce the premultiplied RGBA8 stored by the isolated layer, then
-// apply the outer opacity and clip to every channel exactly once.
+// A captured layer already rounded its premultiplied channels at the
+// coverage edge. Recover straight RGB from those samples, then apply the
+// outer opacity and clip only to alpha. The palette shader premultiplies.
 fn captured_color(color: Color, coverage: f32, opacity: f32) -> Color {
-    let quantize = |x: f32| (x * coverage * 255.0).round_ties_even() * (opacity / 255.0);
+    let sample = |x: f32| (x * coverage * 255.0).round_ties_even();
     let Color { r, g, b, a } = color.premultiplied();
-    Color::rgbaf(quantize(r), quantize(g), quantize(b), quantize(a))
+    let alpha = sample(a);
+    if alpha == 0. {
+        return Color::rgbaf(0., 0., 0., 0.);
+    }
+    Color::rgbaf(
+        sample(r) / alpha,
+        sample(g) / alpha,
+        sample(b) / alpha,
+        alpha * (opacity / 255.),
+    )
 }
 
 fn fill_rounded(
@@ -1327,7 +1337,10 @@ impl RectangleBatches {
                     ATLAS_WIDTH,
                     ATLAS_HEIGHT,
                     PixelFormat::Rgba8,
-                    ImageFlags::NEAREST | ImageFlags::PREMULTIPLIED,
+                    // Preserve straight RGBA8 until sampling. Quantizing RGB
+                    // after multiplying by alpha here can change a channel
+                    // when a partial replay draws the same fill on its own.
+                    ImageFlags::NEAREST,
                 )
                 .ok()
         });
@@ -1345,11 +1358,7 @@ impl RectangleBatches {
                 && rectangle.square_batchable(clip, scale)
             {
                 if !rectangle.fractional {
-                    self.push_quad(
-                        &mut quads,
-                        rectangle.bounds,
-                        rectangle.tint().premultiplied(),
-                    );
+                    self.push_quad(&mut quads, rectangle.bounds, rectangle.tint());
                     continue;
                 }
                 let bounds = rectangle.bounds;
@@ -1382,7 +1391,7 @@ impl RectangleBatches {
                         } else {
                             let mut tint = rectangle.color;
                             tint.a *= coverage;
-                            tint.premultiplied()
+                            tint
                         };
                         if color.a > 0.0 {
                             let pixels = Rect::new(x, y, right - x, bottom - y);
@@ -1399,9 +1408,9 @@ impl RectangleBatches {
         self.draws += draw_quads(canvas, image, quads);
     }
 
-    fn push_quad(&mut self, quads: &mut Vec<Quad>, bounds: Rect, premultiplied: Color) {
+    fn push_quad(&mut self, quads: &mut Vec<Quad>, bounds: Rect, tint: Color) {
         let channel = |value: f32| (value * 255.0).round_ties_even() as u8;
-        let Color { r, g, b, a } = premultiplied;
+        let Color { r, g, b, a } = tint;
         let rgba = RGBA8::new(channel(r), channel(g), channel(b), channel(a));
         // A small palette (for example alternating list rows) is stable
         // across scroll steps even when draw order changes. Reuse its exact

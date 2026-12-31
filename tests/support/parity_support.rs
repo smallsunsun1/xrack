@@ -194,14 +194,14 @@ impl<C: Component> ParityHarness<C> {
 pub fn assert_same_scene(interpreted: &Node, generated: &Node) {
     assert_eq!(interpreted.kind, generated.kind);
     assert_eq!(interpreted.application_window, generated.application_window);
-    assert_eq!(interpreted.key_handlers, generated.key_handlers);
+    assert_eq!(interpreted.key_handlers(), generated.key_handlers());
     assert_eq!(
-        interpreted.scroll_event_handler,
-        generated.scroll_event_handler
+        interpreted.scroll_event_handler(),
+        generated.scroll_event_handler()
     );
     assert_eq!(
-        interpreted.press_and_hold_handler,
-        generated.press_and_hold_handler
+        interpreted.press_and_hold_handler(),
+        generated.press_and_hold_handler()
     );
     assert_eq!(
         interpreted.element_id(),
@@ -274,10 +274,141 @@ pub fn assert_same_scene(interpreted: &Node, generated: &Node) {
             );
         }
     }
-    assert_eq!(interpreted.animations, generated.animations);
-    assert_eq!(interpreted.state_timings, generated.state_timings);
+    assert_same_item_view(interpreted, generated);
+    assert_eq!(
+        interpreted.common.animations(),
+        generated.common.animations()
+    );
+    assert_eq!(
+        interpreted.common.state_timings(),
+        generated.common.state_timings()
+    );
     assert_eq!(interpreted.children.len(), generated.children.len());
     for (interpreted, generated) in interpreted.children.iter().zip(&generated.children) {
         assert_same_scene(interpreted, generated);
+    }
+}
+
+/// Model stamps, action IDs and row identities are local to each instance.
+/// Compare the projections visible to layout, painting and event routing.
+#[track_caller]
+fn assert_same_item_view(a: &Node, b: &Node) {
+    use xrack_runtime::ItemViewState;
+    let left = a.item_view_state();
+    let right = b.item_view_state();
+    assert_eq!(
+        std::mem::discriminant(left),
+        std::mem::discriminant(right),
+        "view family for {:?} {:?}: interpreter {left:?}, AOT {right:?}",
+        b.kind,
+        b.element_id()
+    );
+    match right {
+        ItemViewState::List(_) | ItemViewState::Table(_) | ItemViewState::Tree(_) => {
+            let (x, y) = (a.list_view(), b.list_view());
+            assert_eq!(x.metrics, y.metrics);
+            assert_eq!(x.frozen_row_count, y.frozen_row_count);
+            assert_eq!(x.row_heights, y.row_heights);
+            assert_eq!(x.model.stamp.is_some(), y.model.stamp.is_some());
+            let sections = |view: &xrack_runtime::ListViewState| {
+                view.sections.as_deref().map(|s| {
+                    s.iter()
+                        .map(|section| {
+                            (section.index, section.label.clone(), section.heading_count)
+                        })
+                        .collect::<Vec<_>>()
+                })
+            };
+            assert_eq!(sections(x), sections(y));
+            let selection = |view: &xrack_runtime::ListViewState| {
+                view.selection.as_ref().map(|s| {
+                    (
+                        s.target(),
+                        s.current_column(),
+                        s.multiple(),
+                        s.selection_count(),
+                        s.drag_range(),
+                        s.columns().clone(),
+                    )
+                })
+            };
+            assert_eq!(selection(x), selection(y));
+            assert_eq!(a.table_columns(), b.table_columns());
+            let headers = (
+                a.table_view().header.as_ref(),
+                b.table_view().header.as_ref(),
+            );
+            assert_eq!(headers.0.is_some(), headers.1.is_some());
+            if let (Some(x), Some(y)) = headers {
+                assert_eq!(x.sort, y.sort);
+                assert_eq!(x.column_widths, y.column_widths);
+                assert_eq!(x.columns.len(), y.columns.len());
+                for (left, right) in x.columns.iter().zip(y.columns.iter()) {
+                    assert_same_scene(left, right);
+                }
+            }
+            let tree = |node: &Node| {
+                node.tree_view().snapshot.as_ref().map(|t| {
+                    (
+                        t.root_key(),
+                        t.rows()
+                            .iter()
+                            .map(|row| {
+                                (
+                                    row.key,
+                                    row.model_index,
+                                    row.parent,
+                                    row.depth,
+                                    row.has_children,
+                                    row.expanded,
+                                )
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                })
+            };
+            assert_eq!(tree(a), tree(b));
+        }
+        ItemViewState::Row(_) => assert_eq!(a.table_columns(), b.table_columns()),
+        ItemViewState::Cell(_) => assert_eq!(a.cell_view(), b.cell_view()),
+        ItemViewState::Split(_) => assert_eq!(a.split_view(), b.split_view()),
+        ItemViewState::Stack(_) => {
+            let (x, y) = (a.stack_view(), b.stack_view());
+            assert_eq!(
+                x.snapshot.as_ref().map(|s| (s.routes(), s.arguments())),
+                y.snapshot.as_ref().map(|s| (s.routes(), s.arguments()))
+            );
+            assert_eq!(x.model.stamp.is_some(), y.model.stamp.is_some());
+            assert_eq!(x.swipe_preview.is_some(), y.swipe_preview.is_some());
+            let page = |node: &Node| {
+                node.stack_view()
+                    .swipe_preview
+                    .as_ref()
+                    .and_then(|p| p.page.as_ref())
+                    .map(|(slot, _)| *slot)
+            };
+            assert_eq!(page(a), page(b));
+        }
+        ItemViewState::Button(_) => {
+            let button = |node: &Node| {
+                (
+                    node.button_view().action.is_some(),
+                    node.button_view().group.as_ref().map(|g| g.index),
+                )
+            };
+            assert_eq!(button(a), button(b));
+        }
+        ItemViewState::Editor(_) => assert_eq!(a.editor_view(), b.editor_view()),
+        ItemViewState::Combo(_) => assert_eq!(a.model_stamp().is_some(), b.model_stamp().is_some()),
+        ItemViewState::Media(_) => assert_eq!(
+            a.media_view().frame.as_ref().map(|f| f.size()),
+            b.media_view().frame.as_ref().map(|f| f.size())
+        ),
+        // Render hints and delegate key blocks are backend-local. Their
+        // materialized children are compared recursively in assert_same_scene.
+        ItemViewState::Repeat(_)
+        | ItemViewState::RadioGroup(_)
+        | ItemViewState::Canvas(_)
+        | ItemViewState::Empty => {}
     }
 }

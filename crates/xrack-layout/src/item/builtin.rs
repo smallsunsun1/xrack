@@ -10,13 +10,14 @@ use crate::{
     linear::{Axis, Padding},
 };
 use xrack_runtime::ItemKind;
+use xrack_runtime::items::{
+    Area2D, Camera2D, CustomRender, Media, RadioGroup, Rectangle, SceneView3D, TableCell, Text,
+};
 use xrack_runtime::{ControlBehavior as B, Node, Orientation, is_multiline_text_input};
 
-struct PreferredSize(Size, ItemPaint);
-
-impl Item for PreferredSize {
+impl Item for Camera2D {
     fn reuses_placement(&self) -> bool {
-        matches!(self.1, ItemPaint::Rectangle)
+        true
     }
 
     fn node_only_descriptor(&self) -> bool {
@@ -24,19 +25,42 @@ impl Item for PreferredSize {
     }
 
     fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
-        use super::visual::Content;
-        match self.1 {
-            ItemPaint::Media => cx.content(Content::Video),
-            _ => cx.plain(),
-        }
+        cx.plain()
     }
 
     fn measure(&self, cx: &mut MeasureContext<'_>) -> crate::linear::Metrics {
-        cx.intrinsic(self.0)
+        cx.intrinsic(Size::new(320., 180.))
     }
 
-    fn paint_role(&self, _node: &xrack_runtime::Node) -> ItemPaint {
-        self.1
+    fn paint_role(&self, _node: &Node) -> ItemPaint {
+        ItemPaint::Rectangle
+    }
+}
+
+impl Item for Area2D {
+    fn node_only_descriptor(&self) -> bool {
+        true
+    }
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        cx.plain()
+    }
+    fn paint_role(&self, _: &Node) -> ItemPaint {
+        ItemPaint::Default
+    }
+}
+
+impl Item for Media {
+    fn node_only_descriptor(&self) -> bool {
+        true
+    }
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        cx.content(super::visual::Content::Video)
+    }
+    fn measure(&self, cx: &mut MeasureContext<'_>) -> crate::linear::Metrics {
+        cx.intrinsic(Size::new(320., 180.))
+    }
+    fn paint_role(&self, _: &Node) -> ItemPaint {
+        ItemPaint::Media
     }
 }
 
@@ -123,8 +147,6 @@ impl Item for ScrollBar {
     }
 }
 
-struct Text(ItemPaint);
-
 impl Item for Text {
     fn node_only_descriptor(&self) -> bool {
         true
@@ -161,7 +183,7 @@ impl Item for Text {
     }
 
     fn reuses_placement(&self) -> bool {
-        matches!(self.0, ItemPaint::Text | ItemPaint::Label)
+        matches!(self, Text::Plain | Text::Label)
     }
 
     fn size_policy(&self, _node: &xrack_runtime::Node) -> super::SizePolicy {
@@ -176,10 +198,11 @@ impl Item for Text {
     }
 
     fn paint_role(&self, node: &xrack_runtime::Node) -> ItemPaint {
-        if matches!(self.0, ItemPaint::Text) && crate::uses_label_layout(node) {
-            ItemPaint::Label
-        } else {
-            self.0
+        match self {
+            Text::Plain if crate::uses_label_layout(node) => ItemPaint::Label,
+            Text::Plain => ItemPaint::Text,
+            Text::Label => ItemPaint::Label,
+            Text::Styled => ItemPaint::StyledText,
         }
     }
 
@@ -205,7 +228,7 @@ impl Item for Text {
     }
 }
 
-pub(super) struct TextInput;
+pub(super) use xrack_runtime::items::TextInput;
 
 impl Item for TextInput {
     fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
@@ -352,9 +375,7 @@ impl Item for Toggle {
     }
 }
 
-struct Image {
-    animated: bool,
-}
+pub(super) use xrack_runtime::items::Image;
 
 struct TileMap;
 
@@ -485,25 +506,45 @@ impl Item for SwipeDelegate {
     }
 }
 
+impl Item for TableCell {
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        use super::visual::{Content, Editor, Surface};
+        let editing = cx.input.table_cell_editing(cx.path);
+        let invalid = cx.input.table_cell_edit_invalid(cx.node, cx.path);
+        cx.compose(
+            Surface {
+                field: editing,
+                invalid,
+                focus: true,
+                ..Default::default()
+            },
+            Content::Editor(Editor::Cell { editing }),
+        )
+    }
+    fn reserves_pointer_drag(&self, _: &Node) -> bool {
+        true
+    }
+    fn hit_behavior(&self, node: &Node) -> HitBehavior {
+        if self.tree && !xrack_runtime::editable_table_cell(node) {
+            HitBehavior::ChildrenOnly
+        } else {
+            HitBehavior::Normal
+        }
+    }
+    fn focusable(&self, _: &Node) -> bool {
+        true
+    }
+    fn paint_role(&self, _: &Node) -> ItemPaint {
+        ItemPaint::Cell { tree: self.tree }
+    }
+}
+
 struct FocusItem(ItemPaint, HitBehavior);
 
 impl Item for FocusItem {
     fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
-        use super::visual::{Children, Content, Editor, Surface};
+        use super::visual::{Children, Content};
         match self.0 {
-            ItemPaint::Cell { .. } => {
-                let editing = cx.input.table_cell_editing(cx.path);
-                let invalid = cx.input.table_cell_edit_invalid(cx.node, cx.path);
-                cx.compose(
-                    Surface {
-                        field: editing,
-                        invalid,
-                        focus: true,
-                        ..Default::default()
-                    },
-                    Content::Editor(Editor::Cell { editing }),
-                )
-            }
             ItemPaint::FocusScope => cx.focus_ring(Content::Empty),
             ItemPaint::TabButton => super::visual::ItemPaintNode {
                 children: Children::Tab,
@@ -521,16 +562,9 @@ impl Item for FocusItem {
         }
     }
 
-    fn reserves_pointer_drag(&self, _node: &xrack_runtime::Node) -> bool {
-        matches!(self.0, ItemPaint::Cell { .. })
-    }
-
     fn hit_behavior(&self, node: &Node) -> HitBehavior {
         match self.0 {
             ItemPaint::FocusScope if !node.boolean("focus-on-click", true) => {
-                HitBehavior::ChildrenOnly
-            }
-            ItemPaint::Cell { tree: true } if !xrack_runtime::editable_table_cell(node) => {
                 HitBehavior::ChildrenOnly
             }
             _ => self.1,
@@ -604,6 +638,48 @@ impl Item for DefaultItem {
     }
 }
 
+impl Item for Rectangle {
+    fn reuses_placement(&self) -> bool {
+        true
+    }
+    fn node_only_descriptor(&self) -> bool {
+        true
+    }
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        cx.plain()
+    }
+    fn paint_role(&self, _: &Node) -> ItemPaint {
+        ItemPaint::Rectangle
+    }
+}
+
+impl Item for SceneView3D {
+    fn node_only_descriptor(&self) -> bool {
+        true
+    }
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        cx.content(super::visual::Content::Scene)
+    }
+    fn hit_behavior(&self, _: &Node) -> HitBehavior {
+        HitBehavior::SceneTexture
+    }
+    fn paint_role(&self, _: &Node) -> ItemPaint {
+        ItemPaint::SceneView3D
+    }
+}
+
+impl Item for CustomRender {
+    fn node_only_descriptor(&self) -> bool {
+        true
+    }
+    fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
+        cx.content(super::visual::Content::External)
+    }
+    fn paint_role(&self, _: &Node) -> ItemPaint {
+        ItemPaint::CustomRender
+    }
+}
+
 struct Draw(ItemPaint);
 
 impl Item for Draw {
@@ -614,23 +690,9 @@ impl Item for Draw {
     fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
         use super::visual::Content;
         match self.0 {
-            ItemPaint::SceneView3D => cx.content(Content::Scene),
-            ItemPaint::CustomRender => cx.content(Content::External),
             ItemPaint::Vector => cx.content(Content::Path),
             ItemPaint::StandardListItem => cx.content(Content::RowLabel),
             _ => cx.plain(),
-        }
-    }
-
-    fn reuses_placement(&self) -> bool {
-        matches!(self.0, ItemPaint::Rectangle)
-    }
-
-    fn hit_behavior(&self, _node: &Node) -> HitBehavior {
-        if matches!(self.0, ItemPaint::SceneView3D) {
-            HitBehavior::SceneTexture
-        } else {
-            HitBehavior::Normal
         }
     }
 
@@ -645,11 +707,9 @@ pub(crate) fn item(kind: ItemKind) -> &'static dyn Item {
     match kind.behavior() {
         B::ComboBox => &super::combo_box::ComboBox,
         B::SearchField => &super::search::SearchField,
-        B::CustomDrawing => &Draw(ItemPaint::CustomRender),
+        B::CustomDrawing => &CustomRender,
         B::CustomItem => &super::custom_item::Native,
-        B::RadioGroup => {
-            &const { LineOrFlow::new(ContentLayout::RadioGroup, ItemPaint::RadioGroup) }
-        }
+        B::RadioGroup => &RadioGroup,
         B::StackLayout => &container::Stack,
         B::Loader => &container::Loader(true),
         B::GroupBox => {
@@ -682,12 +742,12 @@ pub(crate) fn item(kind: ItemKind) -> &'static dyn Item {
             _ => &FocusItem(ItemPaint::TabButton, HitBehavior::Normal),
         },
         B::WheelHandler => &PointerItem(HitBehavior::WheelHandler),
-        B::TableCell => &FocusItem(ItemPaint::Cell { tree: false }, HitBehavior::Normal),
-        B::TreeCell => &FocusItem(ItemPaint::Cell { tree: true }, HitBehavior::Normal),
+        B::TableCell => &TableCell { tree: false },
+        B::TreeCell => &TableCell { tree: true },
         B::Slider => &super::slider::Slider { interval: false },
         B::RangeSlider => &super::slider::Slider { interval: true },
         B::Dial => &super::slider::Dial,
-        B::StyledText => &Text(ItemPaint::StyledText),
+        B::StyledText => &Text::Styled,
         B::PushButton => match kind {
             ItemKind::ToolButton => &ButtonStyle::Tool,
             ItemKind::RoundButton => &ButtonStyle::Round,
@@ -764,7 +824,7 @@ pub(crate) fn item(kind: ItemKind) -> &'static dyn Item {
 
 fn structural_item(kind: ItemKind) -> &'static dyn Item {
     match kind {
-        ItemKind::SceneView3D => &Draw(ItemPaint::SceneView3D),
+        ItemKind::SceneView3D => &SceneView3D,
         ItemKind::Path => &Draw(ItemPaint::Vector),
         ItemKind::ColorPlane => &super::slider::ColorPlane,
         ItemKind::ColorPreview => &super::paint_node::ColorPreview,
@@ -842,7 +902,7 @@ fn structural_item(kind: ItemKind) -> &'static dyn Item {
         }
         ItemKind::WindowMoveArea => &PointerItem(HitBehavior::WindowMove),
         ItemKind::TouchArea => &PointerItem(HitBehavior::TouchArea),
-        ItemKind::Rectangle | ItemKind::ControlBackground => &Draw(ItemPaint::Rectangle),
+        ItemKind::Rectangle | ItemKind::ControlBackground => &Rectangle,
         ItemKind::TableRow => &views::TableRow,
         ItemKind::TableColumn
         | ItemKind::TreeRow
@@ -864,13 +924,11 @@ fn structural_item(kind: ItemKind) -> &'static dyn Item {
         ItemKind::CalendarCells => &super::parts::CalendarCells,
         ItemKind::SplitHandle => &super::parts::SplitHandle,
         ItemKind::ProgressIndicator => &super::parts::Progress,
-        ItemKind::Text => &Text(ItemPaint::Text),
-        ItemKind::Label => &Text(ItemPaint::Label),
+        ItemKind::Text => &Text::Plain,
+        ItemKind::Label => &Text::Label,
         ItemKind::ScrollIndicator => &ScrollBar { interactive: false },
         ItemKind::ListRow => &views::Rows(RowLayout::Row),
-        ItemKind::MediaPlayer => {
-            &const { PreferredSize(Size::new(320.0, 180.0), ItemPaint::Media) }
-        }
+        ItemKind::MediaPlayer => &Media,
         ItemKind::BusyIndicator | ItemKind::Spinner => &Indicator,
         ItemKind::DayOfWeekRow | ItemKind::WeekNumberColumn => &super::calendar::Calendar,
         ItemKind::Page => &super::page::Page,
@@ -878,10 +936,8 @@ fn structural_item(kind: ItemKind) -> &'static dyn Item {
         ItemKind::MenuSeparator => &super::menu::MenuEntry(super::menu::MenuRole::Separator),
         ItemKind::Image | ItemKind::Sprite2D => &Image { animated: false },
         ItemKind::TileMap2D => &TileMap,
-        ItemKind::Camera2D => {
-            &const { PreferredSize(Size::new(320.0, 180.0), ItemPaint::Rectangle) }
-        }
-        ItemKind::Area2D => &const { PreferredSize(Size::new(0.0, 0.0), ItemPaint::Default) },
+        ItemKind::Camera2D => &Camera2D,
+        ItemKind::Area2D => &Area2D,
         _ => &DefaultItem,
     }
 }

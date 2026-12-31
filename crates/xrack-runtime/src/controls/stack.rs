@@ -405,7 +405,7 @@ impl StackState {
                 .can_go_back()
                 .then(|| self.preview.for_stack(&self.snapshot)),
         );
-        node.stack = Some(snapshot);
+        node.stack_view_mut().snapshot = Some(snapshot);
     }
 
     pub fn snapshot(

@@ -137,7 +137,8 @@ impl SplitGeometry {
                 .map(|(_, ((slot, _), info))| {
                     let mut info = *info;
                     if let Some(saved) = node
-                        .split_sizes
+                        .split_view()
+                        .sizes
                         .as_ref()
                         .and_then(|sizes| sizes.get(*slot))
                         .copied()
@@ -162,7 +163,8 @@ impl SplitGeometry {
                 .iter()
                 .zip(&baseline)
                 .map(|((slot, _), length)| {
-                    node.split_weights
+                    node.split_view()
+                        .weights
                         .as_deref()
                         .and_then(|saved| saved.get(*slot))
                         .copied()
@@ -180,7 +182,7 @@ impl SplitGeometry {
                 })
                 .collect();
             let weight: f64 = weights.iter().sum();
-            let lengths = if node.split_weights.is_some() && weight > 0.0 {
+            let lengths = if node.split_view().weights.is_some() && weight > 0.0 {
                 linear::fit_axis(
                     constraints
                         .iter()

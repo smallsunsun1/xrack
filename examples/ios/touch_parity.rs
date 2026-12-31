@@ -30,7 +30,10 @@ fn exercise<C: Component>(component: C, size: Size, wide: bool) -> UiDriver<C> {
     }
 
     assert_eq!(
-        ui.node("task-list").list.map(|list| list.row_count),
+        ui.node("task-list")
+            .list_view()
+            .metrics
+            .map(|list| list.row_count),
         Some(9)
     );
     let mut row = ui.path("task-list");
@@ -44,7 +47,8 @@ fn exercise<C: Component>(component: C, size: Size, wide: bool) -> UiDriver<C> {
     assert!(ui.scroll("task-list", Point { x: 0.0, y: 200.0 }));
     assert!(
         ui.node("task-list")
-            .list
+            .list_view()
+            .metrics
             .is_some_and(|list| list.first_row > 0)
     );
     ui.scroll("task-list", Point { x: 0.0, y: -2000.0 });
@@ -53,7 +57,10 @@ fn exercise<C: Component>(component: C, size: Size, wide: bool) -> UiDriver<C> {
     ui.click("add");
     assert_eq!(ui.node("entry").text("text"), Some(""));
     assert_eq!(
-        ui.node("task-list").list.map(|list| list.row_count),
+        ui.node("task-list")
+            .list_view()
+            .metrics
+            .map(|list| list.row_count),
         Some(10)
     );
 
@@ -63,7 +70,10 @@ fn exercise<C: Component>(component: C, size: Size, wide: bool) -> UiDriver<C> {
     let previous = ui.scene().clone();
     ui.click_at_path(&task);
     assert_eq!(
-        ui.node("task-list").list.map(|list| list.row_count),
+        ui.node("task-list")
+            .list_view()
+            .metrics
+            .map(|list| list.row_count),
         Some(9)
     );
     let next = ui.scene();
@@ -78,17 +88,26 @@ fn exercise<C: Component>(component: C, size: Size, wide: bool) -> UiDriver<C> {
     assert_eq!(ui.node("round-progress").float("progress"), Some(4.0));
     ui.click("completed-tab");
     assert_eq!(
-        ui.node("task-list").list.map(|list| list.row_count),
+        ui.node("task-list")
+            .list_view()
+            .metrics
+            .map(|list| list.row_count),
         Some(4)
     );
     ui.click_at_path(&task);
     assert_eq!(
-        ui.node("task-list").list.map(|list| list.row_count),
+        ui.node("task-list")
+            .list_view()
+            .metrics
+            .map(|list| list.row_count),
         Some(3)
     );
     ui.click("open-tab");
     assert_eq!(
-        ui.node("task-list").list.map(|list| list.row_count),
+        ui.node("task-list")
+            .list_view()
+            .metrics
+            .map(|list| list.row_count),
         Some(10)
     );
     ui
@@ -193,7 +212,10 @@ fn exercise_task_swipe<C: Component>(component: C) -> UiDriver<C> {
     assert!(!release.tap && release.control.is_none());
     assert!(!ui.layout_at(&action).unwrap().enabled);
     assert_eq!(
-        ui.node("task-list").list.map(|list| list.row_count),
+        ui.node("task-list")
+            .list_view()
+            .metrics
+            .map(|list| list.row_count),
         Some(9)
     );
 
@@ -215,7 +237,10 @@ fn exercise_task_swipe<C: Component>(component: C) -> UiDriver<C> {
         swipe_row(&mut ui, &row, Point { x: -110.0, y: 0.0 }, SwipeSide::Right);
         ui.click_at_path(&action);
         assert_eq!(
-            ui.node("task-list").list.map(|list| list.row_count),
+            ui.node("task-list")
+                .list_view()
+                .metrics
+                .map(|list| list.row_count),
             Some(count),
         );
     }
@@ -354,7 +379,10 @@ fn exercise_task_menu<C: Component>(component: C) -> UiDriver<C> {
             assert!(app.control_at(&scene, &action.path, action.action));
         });
         assert_eq!(
-            ui.node("task-list").list.map(|list| list.row_count),
+            ui.node("task-list")
+                .list_view()
+                .metrics
+                .map(|list| list.row_count),
             Some(expected_rows)
         );
     }
@@ -4110,7 +4138,16 @@ fn exercise_accessible_list_scroll<C: Component>(app: C) {
         distance
     ));
     let (scrolled, layout) = prepare(&input, &mut text);
-    assert_eq!(scrolled.at_path(&queue).unwrap().list.unwrap().first_row, 2);
+    assert_eq!(
+        scrolled
+            .at_path(&queue)
+            .unwrap()
+            .list_view()
+            .metrics
+            .unwrap()
+            .first_row,
+        2
+    );
     assert_ne!(scrolled.row_key_at(&first), Some(first_row));
     assert_eq!(
         scrolled.find("order-status").unwrap().text("text"),
@@ -4335,7 +4372,7 @@ fn exercise_edge_drag<C: Component>(app: C, previews: impl Fn(&C) -> i64) {
         assert_eq!(previews(ui.component()), 1);
     }
     assert!(shifted_while_hovered);
-    let list = scene.at_path(&queue).unwrap().list.unwrap();
+    let list = scene.at_path(&queue).unwrap().list_view().metrics.unwrap();
     assert!(list.first_row > 0);
     assert_ne!(scene.row_key_at(&first), Some(old_row));
     assert!(input.drag_scroll_deadline(&scene, &layout).is_none());
@@ -4539,7 +4576,8 @@ fn exercise_native_action_fixture<C: Component>(app: C) {
         ui.update(|app| assert!(app.control_at(&scene, &table, ControlAction::SortColumn(0))));
         assert_eq!(
             ui.node("instrument-table")
-                .table_header
+                .table_view()
+                .header
                 .as_ref()
                 .unwrap()
                 .sort,
@@ -4553,7 +4591,8 @@ fn exercise_native_action_fixture<C: Component>(app: C) {
     ui.click("reset-sort");
     assert!(
         ui.node("instrument-table")
-            .table_header
+            .table_view()
+            .header
             .as_ref()
             .unwrap()
             .sort
@@ -4607,7 +4646,8 @@ fn exercise_native_action_fixture<C: Component>(app: C) {
         ui.update(|app| assert!(app.control_at(&scene, &action.path, action.action)));
         assert_eq!(
             ui.node("inspection-tree")
-                .tree
+                .tree_view()
+                .snapshot
                 .as_ref()
                 .unwrap()
                 .rows()
@@ -4848,7 +4888,8 @@ fn accessible_table_column_moves_preserve_the_declared_sort_column_in_both_backe
             ui.update(|app| assert!(app.control_at(&scene, &path, ControlAction::SortColumn(0))));
             let sort = ui
                 .node("instrument-table")
-                .table_header
+                .table_view()
+                .header
                 .as_ref()
                 .unwrap()
                 .sort;

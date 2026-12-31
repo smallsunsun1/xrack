@@ -102,9 +102,15 @@ fn mobile_table_preserves_touch_selection_tsv_and_typed_editing()
 
 fn directory_row(ui: &UiDriver<impl Component>, key: i64) -> Vec<usize> {
     let directory = ui.node("directory");
-    let row = directory.tree.as_ref().unwrap().visible_index(key).unwrap();
+    let row = directory
+        .tree_view()
+        .snapshot
+        .as_ref()
+        .unwrap()
+        .visible_index(key)
+        .unwrap();
     let mut path = ui.path("directory");
-    path.push(row - directory.list.unwrap().first_row);
+    path.push(row - directory.list_view().metrics.unwrap().first_row);
     path
 }
 
@@ -136,7 +142,8 @@ fn exercise_directory(component: impl Component) {
     ui.click("open-tree");
     let rows = |ui: &UiDriver<_>| {
         ui.node("directory")
-            .tree
+            .tree_view()
+            .snapshot
             .as_ref()
             .unwrap()
             .rows()

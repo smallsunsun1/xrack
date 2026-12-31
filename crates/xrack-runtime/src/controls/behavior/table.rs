@@ -1,6 +1,6 @@
 use super::command::ControlAction;
 use crate::{InputRoute, Node, Property, RoutedEvent, RowKey, TableRows};
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TableSort {
@@ -39,6 +39,8 @@ struct ColumnPermutation {
 }
 
 impl TableColumnOrder {
+    pub(crate) const NATURAL: Self = Self(None);
+
     /// Convert source-model ranks into the table's visual-to-logical order.
     #[doc(hidden)]
     pub fn from_ranks(ranks: &[i64]) -> Self {
@@ -103,15 +105,47 @@ impl TableColumnOrder {
     }
 }
 
+/// Manual width overrides use declaration indices. The common, unresized
+/// case needs no allocation, even when a header is rebuilt each frame.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TableColumnWidths(Option<Rc<[Option<u32>]>>);
+
+impl From<Vec<Option<u32>>> for TableColumnWidths {
+    fn from(values: Vec<Option<u32>>) -> Self {
+        Self((!values.is_empty()).then(|| values.into()))
+    }
+}
+
+impl AsRef<[Option<u32>]> for TableColumnWidths {
+    fn as_ref(&self) -> &[Option<u32>] {
+        self.0.as_deref().unwrap_or_default()
+    }
+}
+
+impl TableColumnWidths {
+    pub fn as_mut_slice(&mut self) -> &mut [Option<u32>] {
+        self.0.as_mut().map(Rc::make_mut).unwrap_or_default()
+    }
+
+    pub fn shares_storage_with(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (None, None) => true,
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct TableHeader {
-    pub columns: Vec<Node>,
+    /// Shared with earlier frames when only sorting or overrides change.
+    pub columns: Rc<[Node]>,
     pub sort: Option<TableSort>,
-    pub column_widths: Vec<Option<u32>>,
+    pub column_widths: TableColumnWidths,
 }
 
 pub fn resizable_table_column(table: &Node, column: usize) -> Option<&Node> {
-    let definition = table.table_header.as_ref()?.columns.get(column)?;
+    let definition = table.table_view().header.as_ref()?.columns.get(column)?;
     (table.boolean("resizable-columns", false) && definition.boolean("resizable", true))
         .then_some(definition)
 }
@@ -148,7 +182,7 @@ pub fn try_table_drag_available<E>(
         RoutedEvent::Control(ControlAction::ResizeRow { .. }) => ("resizable-rows", None),
         RoutedEvent::Control(ControlAction::MoveColumn { .. }) => ("movable-columns", None),
         RoutedEvent::Control(ControlAction::MoveRow { stamp, .. }) => {
-            if table.standard_list_stamp != Some(stamp) {
+            if table.model_stamp() != Some(stamp) {
                 return Ok(false);
             }
             ("movable-rows", None)
@@ -213,7 +247,8 @@ impl TableHeaderAction {
         let action = match action {
             ControlAction::SortColumn(column) => {
                 let Some(sort) = node
-                    .table_header
+                    .table_view()
+                    .header
                     .as_ref()
                     .and_then(|header| header.next_sort_if_current(column, sort()))
                 else {
@@ -233,7 +268,7 @@ impl TableHeaderAction {
         };
         let rows = rows()?;
         Ok(
-            (input.is_current() && node.standard_list_stamp == Some(rows.positions().stamp()))
+            (input.is_current() && node.model_stamp() == Some(rows.positions().stamp()))
                 .then_some((action, rows)),
         )
     }
@@ -254,6 +289,11 @@ impl TableHeaderAction {
 }
 
 impl TableHeader {
+    /// Detach the column definitions only when editing a definition.
+    pub fn columns_mut(&mut self) -> &mut [Node] {
+        Rc::make_mut(&mut self.columns)
+    }
+
     pub fn next_sort(&self, column: usize) -> Option<TableSort> {
         let definition = self.columns.get(column)?;
         definition.boolean("sortable", true).then_some(TableSort {
@@ -287,10 +327,11 @@ impl Node {
         to: usize,
         current: &TableColumnOrder,
     ) -> bool {
-        self.table_column_order == *current
+        self.table_columns().order == *current
             && from != to
             && self
-                .table_header
+                .table_view()
+                .header
                 .as_ref()
                 .is_some_and(|header| from < header.columns.len() && to < header.columns.len())
     }

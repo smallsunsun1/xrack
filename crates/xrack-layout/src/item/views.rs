@@ -17,7 +17,7 @@ use xrack_runtime::{
     TableSelectionAction, TreeAction, TreeSelectionAction,
 };
 
-pub(super) struct Rows(pub(super) RowLayout);
+pub(super) use xrack_runtime::items::Rows;
 
 impl Item for Rows {
     fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
@@ -100,7 +100,7 @@ impl Item for Rows {
     }
 }
 
-pub(super) struct PageView(pub(super) PageLayout);
+pub(super) use xrack_runtime::items::PageView;
 
 impl Item for PageView {
     fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
@@ -146,7 +146,7 @@ impl Item for PageView {
     }
 }
 
-pub(super) struct SplitView;
+pub(super) use xrack_runtime::items::SplitView;
 
 impl Item for SplitView {
     fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
@@ -176,7 +176,7 @@ impl Item for SplitView {
     }
 }
 
-pub(super) struct TableRow;
+pub(super) use xrack_runtime::items::TableRow;
 
 impl Item for TableRow {
     fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {
@@ -188,12 +188,12 @@ impl Item for TableRow {
     }
 
     fn reading_order(&self, node: &Node, count: usize) -> Option<Vec<usize>> {
-        node.table_column_order.as_slice(count)?;
+        node.table_columns().order.as_slice(count)?;
         let mut columns: Vec<_> = node
             .materialized_children()
             .map(|(index, _)| index)
             .collect();
-        columns.sort_by_key(|&index| node.table_column_order.visual_index(count, index));
+        columns.sort_by_key(|&index| node.table_columns().order.visual_index(count, index));
         Some(columns)
     }
 }
@@ -236,7 +236,7 @@ fn navigate_row(
     key: NavigationKey,
     grid: bool,
 ) -> Option<usize> {
-    let list = node.list?;
+    let list = node.list_view().metrics?;
     let last = list.row_count.checked_sub(1)?;
     layout.scroll?;
     let viewport = layout
@@ -293,8 +293,8 @@ fn navigate_row(
 }
 
 fn select_rows(node: &Node, key: TableSelectionKey) -> Option<TableSelectionAction> {
-    let selection = node.table_selection.as_ref()?;
-    let count = node.list?.row_count;
+    let selection = node.list_view().selection.as_ref()?;
+    let count = node.list_view().metrics?.row_count;
     Some(match key {
         TableSelectionKey::All if count > 0 => TableSelectionAction::All,
         TableSelectionKey::Clear if !selection.is_empty() => TableSelectionAction::Clear,
@@ -335,20 +335,22 @@ impl VisibleRows<'_> {
             table,
             space,
         } = self;
-        let split = table.filter(|_| node.frozen_row_count > 0).map(|table| {
-            let rows = table.rows_area();
-            let height = cells.top(node.frozen_row_count) as f32;
-            let pane = |y, h| {
-                Rc::new(PaneClip {
-                    bounds: Rect::new(rows.x, y, rows.width, h),
-                    space: space.clone(),
-                })
-            };
-            (
-                pane(rows.y, height),
-                pane(rows.y + height, (rows.height - height).max(0.)),
-            )
-        });
+        let split = table
+            .filter(|_| node.list_view().frozen_row_count > 0)
+            .map(|table| {
+                let rows = table.rows_area();
+                let height = cells.top(node.list_view().frozen_row_count) as f32;
+                let pane = |y, h| {
+                    Rc::new(PaneClip {
+                        bounds: Rect::new(rows.x, y, rows.width, h),
+                        space: space.clone(),
+                    })
+                };
+                (
+                    pane(rows.y, height),
+                    pane(rows.y + height, (rows.height - height).max(0.)),
+                )
+            });
         let panes = table.and_then(|table| {
             if table.row_header.width == 0.0 {
                 table.frozen_boundary()?;
@@ -383,7 +385,7 @@ impl VisibleRows<'_> {
                 Placement {
                     bounds,
                     clip: split.as_ref().map(|(pinned, scrolling)| {
-                        if slot < node.frozen_row_count {
+                        if slot < node.list_view().frozen_row_count {
                             pinned.clone()
                         } else {
                             scrolling.clone()
@@ -429,7 +431,7 @@ fn navigate_tree(
     }
     let forward =
         (key == NavigationKey::Right) != (layout.layout_direction == LayoutDirection::RightToLeft);
-    let tree = node.tree.as_ref()?;
+    let tree = node.tree_view().snapshot.as_ref()?;
     let index = tree.visible_index(node.int("current-key")?)?;
     let item = tree.rows().get(index)?;
     if !tree.is_filtering() && item.has_children && forward != item.expanded {
@@ -448,7 +450,7 @@ fn navigate_tree(
 }
 
 fn toggle_tree(node: &Node) -> Option<ControlAction> {
-    let tree = node.tree.as_ref()?;
+    let tree = node.tree_view().snapshot.as_ref()?;
     if tree.is_filtering() {
         return None;
     }
@@ -463,8 +465,8 @@ fn toggle_tree(node: &Node) -> Option<ControlAction> {
 }
 
 fn select_tree_rows(node: &Node, key: TableSelectionKey) -> Option<ControlAction> {
-    let selection = node.tree_selection.as_ref()?;
-    let tree = node.tree.as_ref()?;
+    let selection = node.tree_view().selection.as_ref()?;
+    let tree = node.tree_view().snapshot.as_ref()?;
     Some(match key {
         TableSelectionKey::All if !tree.rows().is_empty() => {
             ControlAction::Tree(TreeAction::Selection(TreeSelectionAction::All))
@@ -485,7 +487,7 @@ fn navigate_table_column(
     key: NavigationKey,
     focused_column: Option<usize>,
 ) -> Option<ItemAction> {
-    let view = node.table_selection.as_ref()?;
+    let view = node.list_view().selection.as_ref()?;
     if view.target() == SelectionTarget::Rows {
         return None;
     }

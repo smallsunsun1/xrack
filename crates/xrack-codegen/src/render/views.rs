@@ -93,15 +93,15 @@ impl<'a> Generator<'a> {
             let model = visible_list_model(element_key(element)?);
             let projected = self
                 .project_row_heights(element, name, &quote!(&*__xr_view_model), None)?
-                .map(|value| quote!(#name.row_heights = #value;));
+                .map(|value| quote!(#name.list_view_mut().row_heights = #value;));
             let sections = self.project_list_sections(element, name, &quote!(&*__xr_view_model))?;
             let search = self.list_text_search(element, name, &quote!(&*__xr_view_model))?;
             out.extend(quote! {
                 let __xr_view_model = ::std::rc::Rc::new(self.#model());
-                #name.list = Some(::xrack_runtime::ListMetrics {
+                #name.list_view_mut().metrics = Some(::xrack_runtime::ListMetrics {
                     row_count: ::xrack_runtime::ListModel::row_count(&*__xr_view_model), first_row: 0,
                 });
-                #name.standard_list_stamp = Some(__xr_view_model.positions().stamp());
+                #name.set_model_stamp(Some(__xr_view_model.positions().stamp()));
                 if #source_scroll || #name.boolean("preserve-scroll-anchor", false) || #name.boolean("drag-auto-scroll", false) {
                     #name.set_row_locator(Some(::xrack_runtime::ListRowLocator::new(__xr_view_model.clone())));
                 }
@@ -124,15 +124,15 @@ impl<'a> Generator<'a> {
                 let model = self.visual_value(binding, scope)?;
                 let projected = self
                     .project_row_heights(element, name, &quote!(&__xr_model), None)?
-                    .map(|value| quote!(#name.row_heights = #value;));
+                    .map(|value| quote!(#name.list_view_mut().row_heights = #value;));
                 let sections = self.project_list_sections(element, name, &quote!(&__xr_model))?;
                 let search = self.list_text_search(element, name, &quote!(&__xr_model))?;
                 out.extend(quote! {
                     let __xr_model = #model;
-                    #name.list = Some(::xrack_runtime::ListMetrics {
+                    #name.list_view_mut().metrics = Some(::xrack_runtime::ListMetrics {
                         row_count: ::xrack_runtime::ListModel::row_count(&__xr_model), first_row: 0,
                     });
-                    #name.standard_list_stamp = Some(::xrack_runtime::ListModel::structure_stamp(&__xr_model));
+                    #name.set_model_stamp(Some(::xrack_runtime::ListModel::structure_stamp(&__xr_model)));
                     #projected
                     #sections
                     #search
@@ -142,7 +142,7 @@ impl<'a> Generator<'a> {
                 });
                 Some(quote!(&__xr_model))
             } else {
-                out.extend(quote! { #name.list = Some(::xrack_runtime::ListMetrics::default()); });
+                out.extend(quote! { #name.list_view_mut().metrics = Some(::xrack_runtime::ListMetrics::default()); });
                 None
             };
             self.render_view_empty_state(element, scope, out, next, name, model.as_ref())?;
@@ -156,10 +156,10 @@ impl<'a> Generator<'a> {
                 if __xr_table_model.positions().projected() {
                     #name.set_property("movable-rows", ::xrack_runtime::Value::Bool(false));
                 }
-                #name.list = Some(::xrack_runtime::ListMetrics {
+                #name.list_view_mut().metrics = Some(::xrack_runtime::ListMetrics {
                     row_count: ::xrack_runtime::ListModel::row_count(&*__xr_table_model), first_row: 0,
                 });
-                #name.standard_list_stamp = Some(__xr_table_model.positions().stamp());
+                #name.set_model_stamp(Some(__xr_table_model.positions().stamp()));
                 if #source_scroll || #name.boolean("preserve-scroll-anchor", false) || #name.boolean("movable-rows", false) || #name.boolean("pasteable", false) {
                     #name.set_row_locator(Some(::xrack_runtime::ListRowLocator::new(__xr_table_model.clone())));
                 }
@@ -205,7 +205,7 @@ impl<'a> Generator<'a> {
                 let tree_model = quote!(&*__xr_tree_model);
                 let projected = self
                     .project_row_heights(element, name, &tree_model, Some(&quote!(&tree)))?
-                    .map(|value| quote!(#name.row_heights = #value;));
+                    .map(|value| quote!(#name.list_view_mut().row_heights = #value;));
                 out.extend(quote! {
                     let (tree, __xr_tree_model) = #tree;
                     #projected
@@ -221,10 +221,10 @@ impl<'a> Generator<'a> {
                     if __xr_view_model.positions().projected() {
                         #name.set_property("movable-rows", ::xrack_runtime::Value::Bool(false));
                     }
-                    #name.list = Some(::xrack_runtime::ListMetrics {
+                    #name.list_view_mut().metrics = Some(::xrack_runtime::ListMetrics {
                         row_count: ::xrack_runtime::ListModel::row_count(&*__xr_view_model), first_row: 0,
                     });
-                    #name.standard_list_stamp = Some(__xr_view_model.positions().stamp());
+                    #name.set_model_stamp(Some(__xr_view_model.positions().stamp()));
                     if #source_scroll || #name.boolean("preserve-scroll-anchor", false) || #name.boolean("movable-rows", false) || #name.boolean("pasteable", false) {
                         #name.set_row_locator(Some(::xrack_runtime::ListRowLocator::new(__xr_view_model.clone())));
                     }
@@ -242,10 +242,10 @@ impl<'a> Generator<'a> {
             }
             out.extend(quote! {
                 let __xr_view_model = #receiver.#field.resolve_model(|| #model);
-                #name.list = Some(::xrack_runtime::ListMetrics {
+                #name.list_view_mut().metrics = Some(::xrack_runtime::ListMetrics {
                     row_count: ::xrack_runtime::ListModel::row_count(&*__xr_view_model), first_row: 0,
                 });
-                #name.standard_list_stamp = Some(::xrack_runtime::ListModel::structure_stamp(&*__xr_view_model));
+                #name.set_model_stamp(Some(::xrack_runtime::ListModel::structure_stamp(&*__xr_view_model)));
                 if #source_scroll || #name.boolean("preserve-scroll-anchor", false) || #name.boolean("drag-auto-scroll", false) {
                     #name.set_row_locator(Some(::xrack_runtime::ListRowLocator::new(__xr_view_model.clone())));
                 }
@@ -253,7 +253,7 @@ impl<'a> Generator<'a> {
             if let Some(projected) =
                 self.project_row_heights(element, name, &quote!(&*__xr_view_model), None)?
             {
-                out.extend(quote!(#name.row_heights = #projected;));
+                out.extend(quote!(#name.list_view_mut().row_heights = #projected;));
             }
             out.extend(self.project_list_sections(element, name, &quote!(&*__xr_view_model))?);
             out.extend(self.list_text_search(element, name, &quote!(&*__xr_view_model))?);

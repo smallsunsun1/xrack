@@ -74,7 +74,7 @@ impl Node {
                 }
                 item.properties.insert(name, value.clone());
             }
-            item.data_mut().layout_origin = Some(Rc::new(Origin {
+            item.services_mut().layout_origin = Some(Rc::new(Origin {
                 depth: destination.len(),
                 source: source.into(),
             }));
@@ -91,11 +91,11 @@ impl Node {
         for &slot in path {
             node = node.child_at(slot)?;
             logical.push(slot);
-            if let Some(origin) = node.layout_origin.as_ref() {
+            if let Some(origin) = node.metadata.services.layout_origin.as_ref() {
                 logical.truncate(logical.len().checked_sub(origin.depth)?);
                 logical.extend_from_slice(&origin.source);
                 let mut restored = node.clone();
-                restored.data_mut().layout_origin = None;
+                restored.services_mut().layout_origin = None;
                 replace(&mut scene, &logical, restored)?;
             }
         }

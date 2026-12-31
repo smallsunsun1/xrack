@@ -59,7 +59,7 @@ impl<'a> Generator<'a> {
         let method = stack_navigate_method(element_key(element)?);
         Ok(quote!({
             let ::xrack_runtime::ControlAction::StackBack { revision } = action else { return false; };
-            if !node.stack.as_ref().is_some_and(|stack| stack.revision() == revision) {
+            if !node.stack_view().snapshot.as_ref().is_some_and(|stack| stack.revision() == revision) {
                 return false;
             }
             self.#method(Some(revision), ::xrack_runtime::StackNavigation::Pop, Some(input))

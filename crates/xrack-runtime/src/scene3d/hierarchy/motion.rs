@@ -56,16 +56,16 @@ impl SceneNode {
         node: &Node,
         camera_lens: Option<SpatialCameraLens>,
     ) {
-        let state_timings = node.state_timings.as_deref();
-        if node.animations.is_empty() && state_timings.is_none() {
+        let state_timings = node.common.state_timings();
+        if node.common.animations().is_empty() && state_timings.is_empty() {
             return;
         }
         let properties: Box<_> = ["position", "orientation", "scale", "pivot", "opacity"]
             .into_iter()
             .chain(lens_properties().filter(|_| camera_lens.is_some()))
             .filter_map(|name| {
-                let animation = node.animations.get(name).copied();
-                let state = state_timings.and_then(|timings| timings.get(name)).copied();
+                let animation = node.common.animation(name).copied();
+                let state = state_timings.get(name).copied();
                 if animation.is_none() && state.is_none() {
                     return None;
                 }

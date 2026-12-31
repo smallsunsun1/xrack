@@ -69,10 +69,7 @@ impl RenderReadScope {
         let sources = EVALUATING.with(|c| c.borrow_mut().paint.take());
         if let Some(reads) = sources {
             let sources = reads.sources.into_inner();
-            if !sources.is_empty() || node.0.render_inputs.is_some() {
-                Rc::make_mut(&mut node.0).render_inputs =
-                    (!sources.is_empty()).then(|| RenderInputs(sources.into()));
-            }
+            node.set_render_inputs((!sources.is_empty()).then(|| RenderInputs(sources.into())));
         }
     }
 }
@@ -85,7 +82,7 @@ impl Drop for RenderReadScope {
 impl crate::Node {
     #[doc(hidden)]
     pub fn same_render_inputs(&self, other: &Self) -> bool {
-        match (&self.0.render_inputs, &other.0.render_inputs) {
+        match (self.render_inputs(), other.render_inputs()) {
             (None, None) => true,
             (Some(a), Some(b)) => {
                 Rc::ptr_eq(&a.0, &b.0)
@@ -98,7 +95,7 @@ impl crate::Node {
 
     #[doc(hidden)]
     pub fn watch_render_inputs(&self, wake: impl Fn() + 'static) -> Option<PropertyTracker> {
-        let inputs = self.0.render_inputs.as_ref()?;
+        let inputs = self.render_inputs()?;
         let tracker = PropertyTracker::new(wake);
         tracker.evaluate(|| {
             for dep in inputs.0.iter().filter_map(Weak::upgrade) {

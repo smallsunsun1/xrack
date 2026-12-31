@@ -180,17 +180,17 @@ impl Mount {
         use xrack_runtime::{
             ListMetrics, ListModel, ListRowLocator, ListRowRenderer, standard_list_rows,
         };
-        if let Some(Value::StringModel(rows)) = node.properties.remove("model") {
-            node.list = Some(ListMetrics {
+        if let Some(Value::StringModel(rows)) = node.remove_property("model") {
+            node.list_view_mut().metrics = Some(ListMetrics {
                 row_count: rows.row_count(),
                 first_row: 0,
             });
-            node.standard_list_stamp = Some(ListModel::structure_stamp(&rows));
+            node.set_model_stamp(Some(ListModel::structure_stamp(&rows)));
             node.set_row_locator(Some(ListRowLocator::new(Rc::new(rows.clone()))));
             self.rows.replace(Some(rows));
         } else {
             self.rows.take();
-            node.list = Some(ListMetrics::default());
+            node.list_view_mut().metrics = Some(ListMetrics::default());
         }
         if node.list_row_renderer().is_none() {
             let weak = Rc::downgrade(self);
@@ -220,12 +220,12 @@ impl Mount {
         if focusable {
             node.set_focus_handle(&self.focus);
         }
-        node.press_and_hold_handler = self.has("press-and-hold");
-        node.scroll_event_handler = self.has("scroll-event") || self.has("wheel");
+        node.set_press_and_hold_handler(self.has("press-and-hold"));
+        node.set_scroll_event_handler(self.has("scroll-event") || self.has("wheel"));
         if matches!(node.kind, ItemKind::FocusScope | ItemKind::CustomItem) {
             for phase in KeyPhase::ALL {
                 if self.has(phase.handler()) {
-                    node.key_handlers |= phase.mask();
+                    node.add_key_handlers(phase.mask());
                 }
             }
         }
@@ -385,7 +385,7 @@ impl Frame<'_> {
             let rendered = self.build(child, id, order);
             self.path.pop();
             if !is_clock(rendered.kind) {
-                node.children.push(rendered);
+                node.push_child(rendered);
             }
         }
     }

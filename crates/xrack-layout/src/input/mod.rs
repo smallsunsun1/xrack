@@ -116,34 +116,7 @@ use xrack_runtime::{
     search_suggestion, spin_editable, spin_text, spin_text_is_valid, text_input_value,
 };
 
-#[derive(Clone, Debug)]
-pub(crate) enum ElementId {
-    Static(&'static str),
-    Shared(std::sync::Arc<str>),
-}
-
-impl ElementId {
-    pub(crate) fn of(node: &Node) -> Option<Self> {
-        node.id
-            .map(Self::Static)
-            .or_else(|| node.shared_element_id().map(Self::Shared))
-    }
-
-    pub(crate) fn as_str(&self) -> &str {
-        match self {
-            Self::Static(id) => id,
-            Self::Shared(id) => id,
-        }
-    }
-}
-
-impl PartialEq for ElementId {
-    fn eq(&self, other: &Self) -> bool {
-        self.as_str() == other.as_str()
-    }
-}
-
-impl Eq for ElementId {}
+pub(crate) use xrack_runtime::ElementId;
 
 #[derive(Clone, Debug)]
 pub struct Target {
@@ -410,7 +383,7 @@ impl ControlInput {
         {
             if let Some(action) = tree_row_action(node, index, operation) {
                 self.action = action;
-            } else if node.table_selection.is_some() {
+            } else if node.list_view().selection.is_some() {
                 self.action =
                     ControlAction::TableSelection(TableSelectionAction::Row { index, operation });
             }
@@ -1536,7 +1509,7 @@ fn table_cell_target(
     column: usize,
 ) -> Option<Target> {
     let view = scene.interactive_at_path(table)?;
-    let list = view.list?;
+    let list = view.list_view().metrics?;
     if !matches!(item_paint(view), ItemPaint::TableView) || row >= list.row_count {
         return None;
     }
@@ -1625,7 +1598,7 @@ pub(crate) fn scroll_selection(node: &Node) -> Option<usize> {
         group_index(node)
     } else {
         let index = usize::try_from(ListMetrics::selection(node)?).ok()?;
-        (index < node.list?.row_count).then_some(index)
+        (index < node.list_view().metrics?.row_count).then_some(index)
     }
 }
 
@@ -1973,7 +1946,7 @@ fn first_editable_tree_cell<'a>(
     layout: &LayoutNode,
     path: &mut Vec<usize>,
 ) -> Option<&'a Node> {
-    if !layout.enabled || !layout.visible || node.list.is_some() {
+    if !layout.enabled || !layout.visible || node.list_view().metrics.is_some() {
         return None;
     }
     if editable_table_cell(node) && eligible(node, layout) {
@@ -2050,7 +2023,8 @@ fn attached_radio<'a>(
 ) -> Option<(&'a ButtonGroupMembership, &'a [usize])> {
     let member = scene
         .at_path(path)?
-        .button_group
+        .button_view()
+        .group
         .as_ref()
         .filter(|member| member.group.exclusive)?;
     Some((member, member.component_path(path)?))

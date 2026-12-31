@@ -262,19 +262,19 @@ impl Instance {
                 .entry("follow-current")
                 .or_insert(true.into());
         }
-        node.table_header = Some(Box::new(TableHeader {
+        node.table_view_mut().header = Some(TableHeader {
             columns: view
                 .table_columns()
                 .map(|column| self.render_element(column).map(Node::into_shared))
                 .collect::<Result<_>>()?,
             sort: state.table_state().sort.get(|| None),
-            column_widths: state.table_state().widths.get(Vec::new),
-        }));
-        node.table_column_order = self.table_column_order(view)?;
-        node.row_heights = state.table_state().heights.snapshot_over(
+            column_widths: state.table_state().widths.get(Vec::new).into(),
+        });
+        node.table_columns_mut().order = self.table_column_order(view)?;
+        node.list_view_mut().row_heights = state.table_state().heights.snapshot_over(
             &rows,
             ListMetrics::row_height(node),
-            node.row_heights.take(),
+            node.list_view_mut().row_heights.take(),
         );
         state.table_state().selection.populate_scene(node, &rows);
         Ok(())
@@ -665,7 +665,7 @@ impl Instance {
             return Ok(None);
         }
         let rows = || {
-            self.table_action_view_model(view, "copyable", &node.table_column_order, input)?
+            self.table_action_view_model(view, "copyable", &node.table_columns().order, input)?
                 .map(|model| model.table_rows())
                 .transpose()
         };
@@ -766,9 +766,12 @@ impl Instance {
                 || self.current_row(view),
             )?;
             return match change {
-                Some(change) => {
-                    self.notify_table_selection(view, state, change, node.table_selection.is_some())
-                }
+                Some(change) => self.notify_table_selection(
+                    view,
+                    state,
+                    change,
+                    node.list_view().selection.is_some(),
+                ),
                 None => Ok(false),
             };
         }

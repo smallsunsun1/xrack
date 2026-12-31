@@ -181,7 +181,7 @@ impl Interaction {
         let (&slot, path) = target.path.split_last()?;
         let node = scene.at_path(path)?;
         let index = node.row_for_slot(slot)?;
-        let tree = node.tree.as_ref()?;
+        let tree = node.tree_view().snapshot.as_ref()?;
         if tree.is_filtering() {
             return None;
         }
@@ -313,7 +313,7 @@ impl Interaction {
         let ControlAction::Select(row) = input.action else {
             return Some(input);
         };
-        if let Some(selection) = &node.table_selection {
+        if let Some(selection) = &node.list_view().selection {
             if self.pointer.is_some_and(|point| {
                 layout.at_path(&input.path).is_some_and(|item| {
                     item.table
@@ -366,12 +366,11 @@ impl Interaction {
         let (path, slot) = list_item_delegate_row(scene, &target.path)?;
         let view = scene.interactive_at_path(path)?;
         let row = view.row_for_slot(slot)?;
-        (view.table_selection.is_some() || view.int("current-index") != Some(row as i64)).then_some(
-            ControlInput {
+        (view.list_view().selection.is_some() || view.int("current-index") != Some(row as i64))
+            .then_some(ControlInput {
                 path: path.to_vec(),
                 action: ControlAction::Select(row),
-            },
-        )
+            })
     }
 
     pub fn current_item_delegate(

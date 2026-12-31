@@ -504,7 +504,7 @@ impl Instance {
             && let Some(source) = node.text(Prop::SOURCE_URL)
         {
             let child = self.external_loader(&element.key).render(source);
-            node.children.push(child);
+            node.push_child(child);
         }
         if matches!(element.visual, Visual::Builtin(ItemKind::RangeSlider)) {
             node.add_range_thumbs();
@@ -588,9 +588,9 @@ impl Instance {
                 self.render_element_with_content(child, !page || Some(index) == active)?
             };
             if options && child.repeat.is_some() {
-                node.children.extend(child_node.children.iter().cloned());
+                node.extend_children(child_node.children.iter().cloned());
             } else {
-                node.children.push(child_node);
+                node.push_child(child_node);
             }
             if radio_blocks {
                 node.record_radio_option_block();

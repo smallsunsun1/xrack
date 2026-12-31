@@ -59,7 +59,7 @@ impl Fill {
             || node.scene_texture_only()
             || node.is_item_delegate()
             || node.boolean("__canvas-device-coverage", false)
-            || node.table_header.is_some()
+            || node.table_view().header.is_some()
         {
             return None;
         }

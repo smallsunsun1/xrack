@@ -2926,8 +2926,7 @@ impl Renderer {
             && !path.is_empty()
             && (node.properties.has_transform()
                 || self.render_graph.boundary(node)
-                || node.animations.contains_key("x")
-                || node.animations.contains_key("y")
+                || node.common.animates_placement()
                 || (node.children.len() >= 4
                     && !self.canvas.has_batch_root()
                     && (node.properties.contains_key(Prop::X)
@@ -3505,6 +3504,7 @@ impl Renderer {
             }
         }
         let preview = node
+            .stack_view()
             .swipe_preview
             .as_ref()
             .and_then(|preview| preview.page.as_ref());

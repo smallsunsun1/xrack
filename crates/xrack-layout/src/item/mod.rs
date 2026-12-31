@@ -153,13 +153,7 @@ pub(crate) enum DeferredLayout {
     Shortcut,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PageLayout {
-    Tabs,
-    Swipe,
-    Stack,
-    StackLayout,
-}
+pub(crate) use xrack_runtime::items::PageLayout;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ScrollContainer {
@@ -167,15 +161,7 @@ pub(crate) enum ScrollContainer {
     Flickable,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum RowLayout {
-    List,
-    StandardList,
-    Grid,
-    Tree,
-    Table,
-    Row,
-}
+pub(crate) use xrack_runtime::items::RowLayout;
 
 /// How the shared pointer router visits this item and its children.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -284,14 +270,7 @@ pub enum ToggleStyle {
     Switch,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum ButtonStyle {
-    Push,
-    Dialog,
-    Tool,
-    Round,
-    Delay,
-}
+pub use xrack_runtime::items::ButtonStyle;
 
 pub(crate) trait LayoutServices: TextMeasurer {
     fn metrics(&mut self, node: &Node, available: Size, width: Option<f32>) -> Metrics;

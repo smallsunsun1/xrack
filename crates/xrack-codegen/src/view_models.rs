@@ -127,7 +127,7 @@ impl<'a> Generator<'a> {
             let mut content = TokenStream::new();
             let child = self.render(slot, scope, &mut content, next)?;
             out.extend(quote! {
-                if #name.list.is_some_and(|list| list.row_count == 0) {
+                if #name.list_view().metrics.is_some_and(|list| list.row_count == 0) {
                     #content
                     #name.children.push(#child);
                 }
@@ -177,13 +177,13 @@ impl<'a> Generator<'a> {
                 quote!(self.__state.#heights.snapshot(#model, #base))
             };
         out.extend(quote! {
-            #name.table_header = Some(::std::boxed::Box::new(::xrack_runtime::TableHeader {
-                columns: ::std::vec![#(#columns.into_shared()),*],
+            #name.table_view_mut().header = Some(::xrack_runtime::TableHeader {
+                columns: ::std::rc::Rc::from([#(#columns.into_shared()),*]),
                 sort: self.__state.#sort.get(|| None),
-                column_widths: self.__state.#widths.get(::std::vec::Vec::new),
-            }));
-            #name.table_column_order = #column_order;
-            #name.row_heights = #geometry;
+                column_widths: self.__state.#widths.get(::std::vec::Vec::new).into(),
+            });
+            #name.table_columns_mut().order = #column_order;
+            #name.list_view_mut().row_heights = #geometry;
             self.__state.#selection.populate_scene(&mut #name, #model);
         });
         Ok(())
@@ -257,7 +257,7 @@ impl<'a> Generator<'a> {
         } else {
             quote!(self.__state.#state.snapshot(#model, None, #project))
         };
-        Ok(quote!(#node.list_sections = Some(#projection);))
+        Ok(quote!(#node.list_view_mut().sections = Some(#projection);))
     }
 
     pub(super) fn list_text_search(

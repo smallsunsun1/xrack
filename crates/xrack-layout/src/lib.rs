@@ -141,11 +141,11 @@ use view_cells::ViewCells;
 pub use viewport::{LayoutObservers, ScrollDelivery, ViewportObservers};
 pub use visual_text::{VisualGrapheme, VisualTextLine};
 pub use window_chrome::WindowResizeEdge;
-use xrack_runtime::ItemKind;
 use xrack_runtime::{
     Component, LayoutDirection, ListMetrics, Node, Orientation, RowKey, SelectionTarget,
     group_index, is_font_family_choice, is_window_overlay, set_font_family_choices,
 };
+use xrack_runtime::{ItemKind, PropertyId as Prop};
 
 #[cfg(test)]
 mod tests;
@@ -991,7 +991,7 @@ impl LayoutNode {
             overflow: false,
             ancestor_shapes: None,
             space: None,
-            table_column_window: node.table_column_window.clone(),
+            table_column_window: node.table_columns().window.clone(),
             child_storage: Default::default(),
         }
     }
@@ -1323,8 +1323,11 @@ impl LayoutNode {
         range: std::ops::Range<usize>,
     ) -> impl DoubleEndedIterator<Item = usize> + '_ {
         let paint_order = self.paint_order();
-        range.map(move |index| {
-            let dense = paint_order.map_or(index, |order| order[index]);
+        range.filter_map(move |index| {
+            let dense = match paint_order {
+                Some(order) => *order.get(index)?,
+                None => index,
+            };
             self.table_column_window.logical_index(dense)
         })
     }
@@ -1348,7 +1351,7 @@ impl LayoutNode {
         if trim
             && node.children.len() == self.children.len()
             && self.table_column_window == xrack_runtime::TableColumnWindow::default()
-            && node.table_column_window == xrack_runtime::TableColumnWindow::default()
+            && node.table_columns().window == xrack_runtime::TableColumnWindow::default()
         {
             // Trim the edges of the paint order to keep batch boundaries
             // among retained children, including when z changes their order.
@@ -1580,7 +1583,7 @@ impl LayoutNode {
             scene
                 .control_target(path, xrack_runtime::ControlAction::Drawer(true))
                 .is_some_and(|node| {
-                    !node.boolean("open", false)
+                    !node.boolean(Prop::OPEN, false)
                         && node.drawer_edge() == leading
                         && modal::drawer_margin(node, modal::drawer_bounds(node, viewport)) > 0.0
                 })
@@ -1690,7 +1693,7 @@ fn sibling_paint_order(node: &Node, count: usize) -> Option<xrack_runtime::Scene
             return None;
         }
         if let Some(order) = node.paint_order_plan().filter(|order| order.len() == count) {
-            return Some(order.clone());
+            return Some(order);
         }
     }
     let children = &node.children[..count];
@@ -1842,7 +1845,7 @@ pub fn is_layout(kind: ItemKind) -> bool {
 /// Child indices in visual reading order. Paths keep their original scene indices.
 pub fn child_reading_order(node: &Node) -> impl Iterator<Item = usize> {
     let slots @ [menu, header, footer] = page::slots(node);
-    let count = node.table_column_window.logical_len(node.children.len());
+    let count = node.table_columns().window.logical_len(node.children.len());
     let (ordered, len) = item::item(node.kind)
         .reading_order(node, count)
         .map_or_else(|| (Vec::new(), node.children.len()), |order| (order, 0));
@@ -1851,8 +1854,9 @@ pub fn child_reading_order(node: &Node) -> impl Iterator<Item = usize> {
         .chain(menu)
         .chain(header)
         .chain(
-            (0..len)
-                .map(move |index| node.table_column_window.logical_index(index))
+            node.table_columns()
+                .window
+                .materialized_indices(len)
                 .filter(move |&index| !slots.contains(&Some(index))),
         )
         .chain(footer)
@@ -2077,11 +2081,11 @@ fn layout_current_window(
     layout
 }
 
-const WINDOW_SAFE_AREA: [&str; 4] = [
-    "__safe-area-left",
-    "__safe-area-top",
-    "__safe-area-right",
-    "__safe-area-bottom",
+const WINDOW_SAFE_AREA: [Prop; 4] = [
+    Prop::SAFE_AREA_LEFT,
+    Prop::SAFE_AREA_TOP,
+    Prop::SAFE_AREA_RIGHT,
+    Prop::SAFE_AREA_BOTTOM,
 ];
 
 /// Resolve native safe area and software keyboard overlap in drawable coordinates.
@@ -2613,7 +2617,8 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         if self.row_key.is_some()
             && let Some(renderer) = node.list_row_renderer()
         {
-            node.tree
+            node.tree_view()
+                .snapshot
                 .as_ref()
                 .is_some_and(|tree| renderer.tree_root_changed(tree.root_identity()))
         } else {
@@ -2628,7 +2633,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         node: &mut Node,
         layout: &mut LayoutNode,
     ) {
-        if (node.list.is_none() && node.children.is_empty())
+        if (node.list_view().metrics.is_none() && node.children.is_empty())
             || !node.contains_scene_feature(xrack_runtime::SceneFeature::ListPreparation)
         {
             return;
@@ -2638,7 +2643,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         self.row_key = node.routing_row_key().or(previous_row);
         self.layout_direction = layout.direction_override;
         let mut prepared_table = None;
-        if let Some(mut list) = node.list
+        if let Some(mut list) = node.list_view().metrics
             && !(list.row_count == 0
                 && node
                     .children
@@ -2648,9 +2653,9 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             let (pinned, range) = visible_view_rows(node, layout, list.row_count);
             list.first_row = range.start;
             let selected = ListMetrics::selection(node);
-            let selection = node.table_selection.as_ref();
-            let tree = node.tree.as_ref();
-            let tree_selection = node.tree_selection.as_ref();
+            let selection = node.list_view().selection.as_ref();
+            let tree = node.tree_view().snapshot.as_ref();
+            let tree_selection = node.tree_view().selection.as_ref();
             let row_headers = layout
                 .table
                 .as_ref()
@@ -2700,7 +2705,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                 self.row_layouts.as_deref_mut().and_then(|cache| {
                     cache.prepared_table_rows(
                         &self.path,
-                        &node.table_column_order,
+                        &node.table_columns().order,
                         scope,
                         row_headers,
                         visible,
@@ -2758,7 +2763,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                     row.row_key = delegate.row_key.take();
                     row.row_scope = scope;
                     if delegate.kind == ItemKind::TableRow {
-                        delegate.table_column_order = node.table_column_order.clone();
+                        delegate.set_table_column_order(&node.table_columns().order);
                         if row_headers {
                             let title = delegate
                                 .text("row-header-text")
@@ -2778,9 +2783,11 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                         );
                     }
                     if let (Some(view), Some(key)) = (grid, row.row_key) {
-                        let columns = delegate.table_column_window.clone();
-                        for (index, cell) in delegate.children.iter_mut().enumerate() {
-                            let column = columns.logical_index(index);
+                        let columns = delegate.table_columns().window.clone();
+                        for (column, cell) in columns
+                            .materialized_indices(delegate.children.len())
+                            .zip(delegate.children.iter_mut())
+                        {
                             if !cell.is_visible() {
                                 continue;
                             }
@@ -2818,15 +2825,14 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                     row
                 })
                 .collect();
-            if node.table_header.is_some()
-                && node.swipe_preview.is_none()
+            if node.table_view().header.is_some()
+                && node.stack_view().swipe_preview.is_none()
                 && let Some(cache) = self.row_layouts.as_deref_mut()
             {
                 prepared_table = cache.reuse_prepared_table(&self.path, node);
             }
             node.children = children;
-            node.list = Some(list);
-            node.frozen_row_count = pinned;
+            node.set_visible_rows(list, pinned);
             let (incoming_clip, incoming_shapes, incoming_space) =
                 if let Some(placement) = layout.transform_placement() {
                     (
@@ -2870,28 +2876,26 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         // A virtual view has already prepared its visible rows above. Most
         // rows contain no nested views. Check their cached feature bits before
         // requesting mutable layout children, which realizes lazy placements.
-        if node.list.is_none()
+        if node.list_view().metrics.is_none()
             || node
                 .children
                 .iter()
                 .any(|row| row.contains_scene_feature(xrack_runtime::SceneFeature::ListPreparation))
         {
-            let columns = node.table_column_window.clone();
-            for (index, (child, item)) in node
-                .children
-                .iter_mut()
-                .zip(&mut layout.child_storage.children_mut().children)
-                .enumerate()
-            {
-                self.path.push(columns.logical_index(index));
+            let columns = node.table_columns().window.clone();
+            for (index, (child, item)) in columns.materialized_indices(node.children.len()).zip(
+                node.children
+                    .iter_mut()
+                    .zip(&mut layout.child_storage.children_mut().children),
+            ) {
+                self.path.push(index);
                 self.materialize_visible_rows(component, child, item);
                 layout.missing_descendant_list_rows |= item.has_missing_list_rows();
                 self.path.pop();
             }
         }
         if let Some((index, page)) = node
-            .swipe_preview
-            .as_mut()
+            .swipe_preview_mut()
             .and_then(|preview| preview.page.as_mut())
             && let Some(item) = &mut layout.swipe_preview
         {
@@ -3109,8 +3113,8 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
 
     fn can_place_leaf(&self, node: &Node) -> bool {
         node.children.is_empty()
-            && node.list.is_none()
-            && node.table_header.is_none()
+            && node.list_view().metrics.is_none()
+            && node.table_view().header.is_none()
             && !node.application_window
             && self.resolved_list_scroll.is_none()
             && self.resolved_table.is_none()
@@ -3185,7 +3189,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             && node.is_visible()
             && space.as_ref().is_none_or(|space| space.inverse.is_some());
         let clipping = if node.kind == ItemKind::Rectangle {
-            node.properties.get("clip")
+            node.properties.get(Prop::CLIP)
         } else {
             None
         };
@@ -3210,10 +3214,10 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         });
         LayoutNode {
             details,
-            mouse_drag_pan: node.boolean("mouse-drag-pan-enabled", false),
+            mouse_drag_pan: node.boolean(Prop::MOUSE_DRAG_PAN_ENABLED, false),
             middle_mouse_pan: true,
             pan_axes: [true; 2],
-            pull_to_refresh: node.boolean("pull-to-refresh", false),
+            pull_to_refresh: node.boolean(Prop::PULL_TO_REFRESH, false),
             overflow: matches!(clipping, Some(xrack_runtime::Value::Bool(false))),
             ancestor_shapes,
             space,
@@ -3321,7 +3325,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             && count >= 64
             && count == node.children.len()
             && !node.has_natural_paint_order()
-            && node.paint_order_plan().is_none()
+            && node.static_paint_order().is_none()
             && let Some((geometry, _)) = self.scroll_geometry(node, self.path.len())
         {
             return geometry.paint_order(node);
@@ -3396,7 +3400,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             enabled,
         );
         self.space = inherited;
-        if nodes >= 64 || node.boolean("cache-rendering-hint", false) {
+        if nodes >= 64 || node.boolean(Prop::CACHE_RENDERING_HINT, false) {
             row_layout::prepare_local_translation(&mut local);
         }
         if let Some(cache) = self.row_layouts.as_deref_mut() {
@@ -3447,7 +3451,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         let Some((&index, parent)) = self.path.split_last() else {
             return self.place(child, bounds, clip, visible, enabled, None);
         };
-        let Some(dense_index) = view.table_column_window.dense_index(index) else {
+        let Some(dense_index) = view.table_columns().window.dense_index(index) else {
             return self.place(child, bounds, clip, visible, enabled, None);
         };
         let path_len = parent.len();
@@ -3547,8 +3551,8 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         let shortcut = item_layout == ItemLayout::Deferred(DeferredLayout::Shortcut);
         let font_size = self.text.font_size(node);
         let children_enabled = parent_enabled && node.enables_children();
-        let enabled =
-            children_enabled && (node.kind != ItemKind::TouchArea || node.boolean("enabled", true));
+        let enabled = children_enabled
+            && (node.kind != ItemKind::TouchArea || node.boolean(Prop::ENABLED, true));
         let mut visible = parent_visible
             && node.is_visible()
             && (!popup || enabled && self.anchor.is_some())
@@ -3594,7 +3598,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         // delegates can place children outside the ordinary scene child list.
         if !shortcut
             && (!node.children.is_empty()
-                || node.swipe_preview.is_some()
+                || node.stack_view().swipe_preview.is_some()
                 || node.combo_option_renderer().is_some())
         {
             self.anchor = None;
@@ -3630,7 +3634,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         }
         let table = if resolved_table.is_some() {
             resolved_table
-        } else if visible && node.table_header.is_some() {
+        } else if visible && node.table_view().header.is_some() {
             let preferred_header = if self.text.text_scale() > 1.0 {
                 (table_heading_font_size(self.text) * 1.4 + 8.0).max(34.0)
             } else {
@@ -3661,9 +3665,10 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         // A repeat wrapper does not introduce a viewport inside its parent.
         let overflow = repeat_group
             || (node.kind == ItemKind::Rectangle || flickable || pane)
-                && !node.boolean("clip", true);
-        let clipping = ((node.kind == ItemKind::Rectangle || pane) && node.boolean("clip", false))
-            .then(|| RoundedClip::content_box(node, bounds));
+                && !node.boolean(Prop::CLIP, true);
+        let clipping = ((node.kind == ItemKind::Rectangle || pane)
+            && node.boolean(Prop::CLIP, false))
+        .then(|| RoundedClip::content_box(node, bounds));
         let child_shape = clipping.filter(|shape| shape.radii.iter().any(|radius| *radius > 0.0));
         if let Some(shape) = child_shape {
             self.ancestor_shapes = Some(Rc::new(ClipChain {
@@ -3824,31 +3829,35 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         let projected = match projected {
             Some(row_layout::ScrollProjection::Complete(children)) => Some(children),
             Some(row_layout::ScrollProjection::Partial(missing)) => {
-                let placed: Vec<_> = missing
+                // If a projected slot no longer exists, resolve the branch
+                // from the current scene instead of publishing a partial row.
+                let placed = missing
                     .into_iter()
                     .map(|(slot, bounds)| {
-                        let index = node.table_column_window.logical_index(slot);
+                        let index = node.table_columns().window.logical_index(slot)?;
                         let placement = grid::Placement::plain(bounds);
-                        (
+                        Some((
                             slot,
                             self.place_materialized_child(
                                 &parent,
                                 index,
-                                &node.children[slot],
+                                node.children.get(slot)?,
                                 placement,
                             ),
-                        )
+                        ))
                     })
-                    .collect();
-                self.row_layouts
-                    .as_deref_mut()
-                    .and_then(|cache| cache.take_projected_scroll_children(&self.path, count))
-                    .map(|mut children| {
-                        for (slot, child) in placed {
-                            children[slot] = child;
-                        }
-                        children
-                    })
+                    .collect::<Option<Vec<_>>>();
+                placed.and_then(|placed| {
+                    self.row_layouts
+                        .as_deref_mut()
+                        .and_then(|cache| cache.take_projected_scroll_children(&self.path, count))
+                        .map(|mut children| {
+                            for (slot, child) in placed {
+                                children[slot] = child;
+                            }
+                            children
+                        })
+                })
             }
             None => None,
         };
@@ -3936,19 +3945,19 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             scroll,
             missing_list_rows: false,
             missing_descendant_list_rows: false,
-            mouse_drag_pan: node.boolean("mouse-drag-pan-enabled", flickable),
-            middle_mouse_pan: !flickable || node.boolean("mouse-drag-pan-enabled", true),
+            mouse_drag_pan: node.boolean(Prop::MOUSE_DRAG_PAN_ENABLED, flickable),
+            middle_mouse_pan: !flickable || node.boolean(Prop::MOUSE_DRAG_PAN_ENABLED, true),
             pan_axes: if flickable {
-                let direction = match node.properties.get("flick-direction") {
+                let direction = match node.properties.get(Prop::FLICK_DIRECTION) {
                     Some(xrack_runtime::Value::FlickDirection(direction)) => *direction,
                     _ => xrack_runtime::FlickDirection::Both,
                 };
                 [Orientation::Horizontal, Orientation::Vertical]
-                    .map(|axis| node.boolean("interactive", true) && direction.allows(axis))
+                    .map(|axis| node.boolean(Prop::INTERACTIVE, true) && direction.allows(axis))
             } else {
                 [true; 2]
             },
-            pull_to_refresh: node.boolean("pull-to-refresh", false),
+            pull_to_refresh: node.boolean(Prop::PULL_TO_REFRESH, false),
             table,
             split,
             tab_header: None,
@@ -3969,7 +3978,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             overflow: overflow || canvas_replay_overflows,
             ancestor_shapes,
             space,
-            table_column_window: node.table_column_window.clone(),
+            table_column_window: node.table_columns().window.clone(),
             child_storage: children.into(),
         }
     }
@@ -4114,7 +4123,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             layout: self.text,
         }) {
             placements
-        } else if let Some(list) = node.list {
+        } else if let Some(list) = node.list_view().metrics {
             let cells = ViewCells::new(node, viewport.width);
             let axis = resolved_list_scroll
                 .unwrap_or_else(|| self.list_scroll(node, &cells, viewport.height, list.row_count));
@@ -4376,7 +4385,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                 child_clip.intersect(page.band(child).unwrap_or(page.body))
             })
         };
-        let clip = if child.boolean("__canvas-content", false)
+        let clip = if child.boolean(Prop::CANVAS_CONTENT, false)
             && let Some(viewport) = canvas_viewport_bounds(node, bounds)
         {
             clip.intersect(viewport)
@@ -4667,6 +4676,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             })
             .collect();
         let swipe_preview = node
+            .stack_view()
             .swipe_preview
             .as_ref()
             .and_then(|preview| preview.page.as_ref())
@@ -4710,7 +4720,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
             overflow: false,
             ancestor_shapes,
             space,
-            table_column_window: node.table_column_window.clone(),
+            table_column_window: node.table_columns().window.clone(),
             child_storage: children.into(),
         }
     }
@@ -4742,7 +4752,7 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
                 )
             })
             .filter(|_| {
-                node.boolean("preserve-scroll-anchor", false) && !self.tree_root_changed(node)
+                node.boolean(Prop::PRESERVE_SCROLL_ANCHOR, false) && !self.tree_root_changed(node)
             });
         if node.boolean(
             "follow-current",
@@ -4848,8 +4858,8 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         );
         let elastic_offset = |axis| {
             if !enabled
-                || !node.boolean("interactive", true)
-                || matches!(node.properties.get("flick-direction"), Some(xrack_runtime::Value::FlickDirection(direction)) if !direction.allows(axis))
+                || !node.boolean(Prop::INTERACTIVE, true)
+                || matches!(node.properties.get(Prop::FLICK_DIRECTION), Some(xrack_runtime::Value::FlickDirection(direction)) if !direction.allows(axis))
                 || !overscroll::ElasticOptions::from_node(node)
                     .is_some_and(overscroll::ElasticOptions::moves_contents)
             {
@@ -4913,17 +4923,19 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
         if !participates_in_flow(child) {
             return None;
         }
-        let x = child.length("x").unwrap_or(0.0);
-        let y = child.length("y").unwrap_or(0.0);
-        let width = child.relative_length("width", reference.width).map_or_else(
-            || {
-                let metrics = linear::measure(child, reference, self.text);
-                absolute_width(child, metrics.x, (reference.width - x.max(0.0)).max(0.0))
-            },
-            |width| width.max(0.0),
-        );
+        let x = child.length(Prop::X).unwrap_or(0.0);
+        let y = child.length(Prop::Y).unwrap_or(0.0);
+        let width = child
+            .relative_length(Prop::WIDTH, reference.width)
+            .map_or_else(
+                || {
+                    let metrics = linear::measure(child, reference, self.text);
+                    absolute_width(child, metrics.x, (reference.width - x.max(0.0)).max(0.0))
+                },
+                |width| width.max(0.0),
+            );
         let height = child
-            .relative_length("height", reference.height)
+            .relative_length(Prop::HEIGHT, reference.height)
             .map_or_else(
                 || {
                     let height =
@@ -4952,9 +4964,9 @@ impl<T: TextMeasurer> LayoutContext<'_, T> {
     ) -> ScrollContent {
         // Keep percentage constraints tied to the viewport or explicit content size,
         // so an overflowing child cannot enlarge its own percentage reference.
-        let explicit_width = node.relative_length("content-width", viewport.width);
+        let explicit_width = node.relative_length(Prop::CONTENT_WIDTH, viewport.width);
         let explicit_height = node
-            .relative_length("content-height", viewport.height)
+            .relative_length(Prop::CONTENT_HEIGHT, viewport.height)
             .or_else(|| node.length("viewport-height"));
         let reference = Size::new(
             viewport.width.max(explicit_width.unwrap_or(0.0)),
@@ -5147,8 +5159,8 @@ fn absolute_child(text: &mut impl TextMeasurer, child: &Node, content: Rect) -> 
 
 fn absolute_child_bounds(child: &Node, content: Rect, size: Size) -> Rect {
     Rect::new(
-        content.x + child.length("x").unwrap_or(0.0),
-        content.y + child.length("y").unwrap_or(0.0),
+        content.x + child.length(Prop::X).unwrap_or(0.0),
+        content.y + child.length(Prop::Y).unwrap_or(0.0),
         size.width,
         size.height,
     )
@@ -5156,7 +5168,7 @@ fn absolute_child_bounds(child: &Node, content: Rect, size: Size) -> Rect {
 
 fn absolute_width(node: &Node, info: linear::AxisInfo, available: f32) -> f32 {
     if item::item(node.kind).size_policy(node).preferred_width
-        || node.properties.contains_key("preferred-width")
+        || node.properties.contains_key(Prop::PREFERRED_WIDTH)
     {
         info.preferred
     } else {
@@ -5166,7 +5178,7 @@ fn absolute_width(node: &Node, info: linear::AxisInfo, available: f32) -> f32 {
 
 fn absolute_height_uses_preferred(node: &Node) -> bool {
     item::item(node.kind).size_policy(node).preferred_height
-        || node.properties.contains_key("preferred-height")
+        || node.properties.contains_key(Prop::PREFERRED_HEIGHT)
 }
 
 fn absolute_height(node: &Node, info: linear::AxisInfo, available: f32) -> f32 {

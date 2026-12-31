@@ -82,7 +82,11 @@ impl Interaction {
         }
         (scope.len()..=focused.path.len()).rev().find_map(|depth| {
             let path = &focused.path[..depth];
-            let stack = scene.interactive_at_path(path)?.stack.as_ref()?;
+            let stack = scene
+                .interactive_at_path(path)?
+                .stack_view()
+                .snapshot
+                .as_ref()?;
             (stack.depth() > 1).then(|| ControlInput {
                 path: path.to_vec(),
                 action: ControlAction::StackBack {
@@ -129,7 +133,11 @@ impl Interaction {
             if candidates.len() == before
                 && visible.width > 0.0
                 && visible.height > 0.0
-                && let Some(stack) = node.stack.as_ref().filter(|stack| stack.depth() > 1)
+                && let Some(stack) = node
+                    .stack_view()
+                    .snapshot
+                    .as_ref()
+                    .filter(|stack| stack.depth() > 1)
             {
                 candidates.push(ControlInput {
                     path: path.clone(),
@@ -230,7 +238,7 @@ impl Interaction {
             let item = layout
                 .at_path(view)
                 .filter(|item| item.enabled && item.scroll.is_some())?;
-            let list = node.list?;
+            let list = node.list_view().metrics?;
             let slot = from.path[depth];
             let row = node
                 .child_at(slot)
@@ -240,15 +248,16 @@ impl Interaction {
                 .first_row
                 .checked_add(slot)
                 .filter(|&index| index < list.row_count)?;
-            let order = node.standard_list_stamp?;
+            let order = node.model_stamp()?;
             (from.row_key == Some(row)).then_some((view, node, item, index, order))
         }) else {
             return false;
         };
-        if let Some(index) = index
-            .checked_add_signed(step)
-            .filter(|&index| node.list.is_some_and(|list| index < list.row_count))
-        {
+        if let Some(index) = index.checked_add_signed(step).filter(|&index| {
+            node.list_view()
+                .metrics
+                .is_some_and(|list| index < list.row_count)
+        }) {
             let page = CalendarPageFocus {
                 from: from.clone(),
                 view: Target::from_node(view.to_vec(), node, true, scene.row_key_at(view)),
@@ -275,12 +284,13 @@ impl Interaction {
         let Some(view) = page.view.node_in(scene).filter(|view| {
             crate::item::layout(view) == ItemLayout::Rows(RowLayout::List)
                 && view.viewport_handle() == page.viewport
-                && view.standard_list_stamp == Some(page.order)
+                && view.model_stamp() == Some(page.order)
         }) else {
             return;
         };
         let Some(slot) = view
-            .list
+            .list_view()
+            .metrics
             .and_then(|list| page.index.checked_sub(list.first_row))
         else {
             return;

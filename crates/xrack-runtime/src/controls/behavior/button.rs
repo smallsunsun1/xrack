@@ -43,7 +43,7 @@ impl ActionKey {
 
     #[doc(hidden)]
     pub fn present(self, node: &mut crate::Node, enabled: bool, checkable: bool, checked: bool) {
-        node.action = Some(self);
+        node.button_view_mut().action = Some(self);
         node.properties.insert(Prop::ENABLED, enabled.into());
         node.properties.insert(Prop::CHECKABLE, checkable.into());
         node.properties.insert(Prop::CHECKED, checked.into());
@@ -54,8 +54,10 @@ impl Node {
     /// A disabled Action forces its presentation's state-controlled enabled value.
     #[doc(hidden)]
     pub fn action_state_override(&self, property: &str) -> Option<crate::Value> {
-        (property == "enabled" && self.action.is_some() && !self.boolean(Prop::ENABLED, true))
-            .then_some(crate::Value::Bool(false))
+        (property == "enabled"
+            && self.button_view().action.is_some()
+            && !self.boolean(Prop::ENABLED, true))
+        .then_some(crate::Value::Bool(false))
     }
 }
 

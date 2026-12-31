@@ -215,7 +215,11 @@ impl<'a> ButtonContent<'a> {
     }
 }
 
-impl super::ButtonStyle {
+trait ButtonLayout {
+    fn content_layout(self, content: &ButtonContent<'_>) -> ControlContentLayout;
+}
+
+impl ButtonLayout for super::ButtonStyle {
     fn content_layout(self, content: &ButtonContent<'_>) -> ControlContentLayout {
         let minimum = match self {
             Self::Tool => Size::new(34.0, 34.0),

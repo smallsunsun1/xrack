@@ -1128,7 +1128,7 @@ impl Node {
 
     #[doc(hidden)]
     pub fn set_string_combo_model(&mut self, source: VecModel<String>) {
-        self.standard_list_stamp = Some(source.edit_stamp());
+        self.set_model_stamp(Some(source.edit_stamp()));
         self.properties.insert(Prop::MODEL, source.into());
     }
 }
@@ -1139,7 +1139,7 @@ pub fn combo_model_is_current<T>(node: &Node, source: &VecModel<T>) -> bool {
         model.items.changes.track();
         model.structure == source.structure_stamp() && model.revision == model.items.revision.get()
     } else {
-        node.standard_list_stamp == Some(source.contents_stamp())
+        node.model_stamp() == Some(source.contents_stamp())
     }
 }
 

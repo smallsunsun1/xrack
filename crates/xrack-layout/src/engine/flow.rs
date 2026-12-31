@@ -3,11 +3,11 @@ use crate::{
     linear::{Axis, AxisInfo, Metrics, Padding},
     participates_in_flow,
 };
-use xrack_runtime::ItemKind;
 use xrack_runtime::{
     CrossAxisAlignment, FlexboxLayoutDirection, FlexboxLayoutWrap, LayoutAlignment, Node,
     Orientation, Value,
 };
+use xrack_runtime::{ItemKind, PropertyId as Prop};
 
 pub(crate) fn uses_flow(node: &Node) -> bool {
     let crate::item::ItemLayout::LineOrFlow(content) = crate::item::item(node.kind).layout() else {
@@ -66,7 +66,7 @@ impl Options {
             Axis::Horizontal => (horizontal, vertical),
             Axis::Vertical => (vertical, horizontal),
         };
-        let cross_alignment = match linear::cross_alignment(node, "cross-axis-alignment") {
+        let cross_alignment = match linear::cross_alignment(node, Prop::CROSS_AXIS_ALIGNMENT) {
             CrossAxisAlignment::Auto if flex => CrossAxisAlignment::Stretch,
             CrossAxisAlignment::Auto => CrossAxisAlignment::Start,
             value => value,
@@ -257,10 +257,11 @@ impl Flow {
             let mut cursor = line.cursor;
             for ((item, size), cross) in line.items.iter().zip(line.sizes).zip(line.cross_infos) {
                 let child = &node.children[item.index];
-                let alignment = match linear::cross_alignment(child, "cross-axis-self-alignment") {
-                    CrossAxisAlignment::Auto => options.cross_alignment,
-                    value => value,
-                };
+                let alignment =
+                    match linear::cross_alignment(child, Prop::CROSS_AXIS_SELF_ALIGNMENT) {
+                        CrossAxisAlignment::Auto => options.cross_alignment,
+                        value => value,
+                    };
                 let (offset, extent) = linear::cross_geometry(cross, alignment, line_size);
                 let main = if options.reverse_main {
                     main_limit - cursor - size

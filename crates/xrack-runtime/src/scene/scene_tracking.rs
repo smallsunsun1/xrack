@@ -305,15 +305,18 @@ fn collect_changes<'a>(
     }
     let slot = paths.get(path)?;
     patches.push((slot, node, parent));
-    for ((a, prior), (b, child)) in old
-        .materialized_children()
-        .zip(node.materialized_children())
-    {
-        if a != b {
-            return None;
-        }
+    if node.children.is_empty() {
+        return Some(());
+    }
+    // Identical dense lengths do not imply identical logical paths. A
+    // different projection needs keyed reconciliation before publishing.
+    let columns = &node.table_columns().window;
+    if &old.table_columns().window != columns {
+        return None;
+    }
+    for (slot, (prior, child)) in old.children.iter().zip(&node.children).enumerate() {
         if !prior.shares_storage_with(child) {
-            path.push(b);
+            path.push(columns.logical_index(slot)?);
             collect_changes(prior, child, Some(node.kind), paths, path, patches)?;
             path.pop();
         }
@@ -369,6 +372,31 @@ mod tests {
             root.children.push(group);
         }
         root
+    }
+
+    #[test]
+    fn a_shifted_sparse_window_retires_old_paths_even_at_the_same_dense_length() {
+        use crate::TableColumnWindow;
+        let mut row = Node::new(ItemKind::TableRow, None);
+        let cell = Node::new(ItemKind::TableCell, None).into_shared();
+        let project = |row: &mut Node, window| {
+            row.project_table_cells(TableColumnWindow::new(window), 4, |_| cell.clone());
+        };
+        project(&mut row, [true, false, true, false]);
+        let mut index = SceneIndex::default();
+        index.synchronize(&row, 1);
+        let pinned = index.node_at(&[0]).unwrap();
+        assert!(index.node_at(&[2]).is_some());
+        project(&mut row, [true, false, false, true]);
+        index.synchronize(&row, 1);
+        assert_eq!(index.node_at(&[0]), Some(pinned));
+        assert!(index.node_at(&[2]).is_none());
+        assert!(index.node_at(&[3]).is_some());
+        assert!(index.node_at(&[1]).is_none());
+        row.child_at_mut(3)
+            .unwrap()
+            .set_property("background", Color(0x123456ff).into());
+        assert_eq!(index.synchronize(&row, 1).paint, 1);
     }
 
     #[test]

@@ -371,7 +371,10 @@ fn virtual_list_renders_requested_rows_and_rejects_an_old_selection() {
         )
     });
     let first = app.render_shared();
-    assert_eq!(first.children[0].list.unwrap().row_count, 1000);
+    assert_eq!(
+        first.children[0].list_view().metrics.unwrap().row_count,
+        1000
+    );
     let cells = app.list_rows(&[0], 700..704);
     assert_eq!(cells.len(), 4);
     assert_eq!(cells[1].text("text"), Some("row 701"));

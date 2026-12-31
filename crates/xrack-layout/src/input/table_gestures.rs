@@ -270,7 +270,7 @@ impl Interaction {
                 focus.row_key,
                 item.scroll_axis_reversed(Orientation::Horizontal),
             )?;
-            drag.adjust_range(node.table_selection.as_ref()?.drag_range()?);
+            drag.adjust_range(node.list_view().selection.as_ref()?.drag_range()?);
             drag.touch = touch;
             drag.scroll_capture = scroll_capture;
             self.table_drag_route(scene, layout, &drag, point)?;

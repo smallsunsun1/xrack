@@ -203,7 +203,8 @@ impl Instance {
             }
             (Behavior::StackView, Action::StackBack { revision })
                 if node
-                    .stack
+                    .stack_view()
+                    .snapshot
                     .as_ref()
                     .is_some_and(|stack| stack.revision() == revision) =>
             {
@@ -261,7 +262,9 @@ impl Instance {
             (Behavior::ListSelection, Action::TableSelection(_)) => {
                 self.apply_list_selection(element, node, input)
             }
-            (Behavior::ListSelection, Action::Select(_)) if node.table_selection.is_some() => {
+            (Behavior::ListSelection, Action::Select(_))
+                if node.list_view().selection.is_some() =>
+            {
                 self.apply_list_selection(element, node, input)
             }
             (_, Action::Select(index)) if element.is_list_view() => {

@@ -32,7 +32,7 @@ impl TabDrag {
         Some(Self {
             source: source.clone(),
             start,
-            stamp: bar.standard_list_stamp?,
+            stamp: bar.model_stamp()?,
             pointer: None,
             wake: None,
         })
@@ -74,7 +74,7 @@ impl TabDrag {
             bar.kind.behavior(),
             xrack_runtime::ControlBehavior::TabGroup
         ) && bar.boolean("reorderable", false)
-            && bar.standard_list_stamp == Some(self.stamp)
+            && bar.model_stamp() == Some(self.stamp)
             && item.visible
             && item.enabled
     }

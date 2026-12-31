@@ -97,7 +97,7 @@ fn exercise_table<C: Component>(
     );
     assert!(ui.node(GRID).children.len() < 30);
     assert_eq!(
-        ui.node(GRID).list.map(|list| list.row_count),
+        ui.node(GRID).list_view().metrics.map(|list| list.row_count),
         Some(ROW_COUNT)
     );
 
@@ -111,7 +111,8 @@ fn exercise_table<C: Component>(
     );
     assert!(
         ui.node(GRID)
-            .table_selection
+            .list_view()
+            .selection
             .as_ref()
             .is_some_and(|selection| selection.contains_cell(key, 0))
     );
@@ -445,7 +446,7 @@ fn scroll_batches_flush_before_visible_row_reads_on_both_backends()
     fn check<C: Component>((component, rows): (C, VecModel<String>)) {
         let mut ui = UiDriver::headless(component, VIEWPORT);
         let delta = Point { x: 0., y: 56. };
-        let start = ui.node(GRID).list.unwrap().first_row;
+        let start = ui.node(GRID).list_view().metrics.unwrap().first_row;
         let sample = update_profile::measure(|| {
             ui.batch(|batch| {
                 assert!(batch.scroll(GRID, delta));
@@ -465,13 +466,13 @@ fn scroll_batches_flush_before_visible_row_reads_on_both_backends()
             ui.scene().at_path(&path).unwrap().text("text"),
             Some("second")
         );
-        let first = ui.node(GRID).list.unwrap().first_row;
+        let first = ui.node(GRID).list_view().metrics.unwrap().first_row;
         assert!(first > start);
         let mut target = 0;
         let sample = update_profile::measure(|| {
             ui.batch(|batch| {
                 assert!(batch.scroll(GRID, delta));
-                let visible = batch.node(GRID).list.unwrap().first_row;
+                let visible = batch.node(GRID).list_view().metrics.unwrap().first_row;
                 assert!(visible > first);
                 target = visible + 2;
                 batch.update(|_| assert!(rows.set_row(target, "visible".into())));

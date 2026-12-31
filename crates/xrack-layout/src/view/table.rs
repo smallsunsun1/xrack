@@ -3,10 +3,10 @@ use crate::{
     linear::{AxisInfo, fit_axis},
     place_in_direction,
 };
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use xrack_runtime::{
-    LayoutDirection, ListMetrics, Node, SharedNodeIdentity, TableColumnOrder, TableColumnWindow,
-    TableHeader, resizable_table_column,
+    LayoutDirection, ListMetrics, Node, PropertyId as Prop, SharedNodeIdentity, TableColumnOrder,
+    TableColumnWidths, TableColumnWindow, TableHeader, resizable_table_column,
 };
 
 /// Shared by the row layout, header painting, and header hit testing.
@@ -35,9 +35,17 @@ pub(crate) struct PaneClip {
     pub space: Option<Rc<TransformSpace>>,
 }
 
+// A weak identity tracks the column definitions without keeping the
+// underlying nodes alive. The override snapshot contains only numbers.
+struct SizingInput {
+    definitions: Weak<[Node]>,
+    overrides: TableColumnWidths,
+    viewport: f32,
+}
+
 #[derive(Default)]
 pub(crate) struct ColumnSizing {
-    input: Option<(usize, f32)>,
+    input: Option<SizingInput>,
     tracks: Vec<AxisInfo>,
     definitions: Vec<Option<SharedNodeIdentity>>,
     fitted_viewport: Option<f32>,
@@ -135,6 +143,7 @@ impl PreparedRows {
 
 impl ColumnSizing {
     pub(crate) fn begin_frame(&mut self) {
+        self.used = false;
         if let Some(pool) = &mut self.prepared_nodes {
             pool.used = false;
         }
@@ -147,16 +156,11 @@ impl ColumnSizing {
         if self.prepared_nodes.as_ref().is_some_and(|pool| !pool.used) {
             self.prepared_nodes = None;
         }
-        if let Some(rows) = &mut self.prepared_rows {
-            if !rows.finish() {
-                self.prepared_rows = None;
-            }
+        if let Some(rows) = &mut self.prepared_rows
+            && !rows.finish()
+        {
+            self.prepared_rows = None;
         }
-    }
-
-    pub(crate) fn invalidate_scene(&mut self) {
-        self.used = false;
-        self.input = None;
     }
 
     pub(crate) fn reuse_prepared_node(&mut self, node: &mut Node) -> usize {
@@ -206,9 +210,16 @@ impl ColumnSizing {
 
     fn resolve(&mut self, header: &TableHeader, width: f32) {
         self.used = true;
-        let input = (std::ptr::from_ref(header).addr(), width);
-        if self.input != Some(input) {
-            if self.fit(&header.columns, width) {
+        let same_columns = self.input.as_ref().is_some_and(|input| {
+            input.viewport == width
+                && std::ptr::eq(input.definitions.as_ptr(), Rc::as_ptr(&header.columns))
+        });
+        let same_overrides = self
+            .input
+            .as_ref()
+            .is_some_and(|input| input.overrides.shares_storage_with(&header.column_widths));
+        if !same_columns || !same_overrides {
+            if !same_columns && self.fit(&header.columns, width) {
                 self.widths.clone_from(&self.fitted);
                 self.overridden.clear();
             } else {
@@ -238,7 +249,11 @@ impl ColumnSizing {
             } else {
                 self.fitted_hidden.clone()
             };
-            self.input = Some(input);
+            self.input = Some(SizingInput {
+                definitions: Rc::downgrade(&header.columns),
+                overrides: header.column_widths.clone(),
+                viewport: width,
+            });
             self.geometry = ColumnGeometryCache::default();
         }
     }
@@ -316,18 +331,18 @@ pub(crate) fn column_limits(column: &Node, viewport_width: f32) -> (f32, f32) {
     column_limits_with_width(
         column,
         viewport_width,
-        column.relative_length("width", viewport_width),
+        column.relative_length(Prop::WIDTH, viewport_width),
     )
 }
 
 fn column_limits_with_width(column: &Node, viewport_width: f32, width: Option<f32>) -> (f32, f32) {
     let default_min = width.map_or(24.0, |width| width.clamp(0.0, 24.0));
     let min = column
-        .relative_length("min-width", viewport_width)
+        .relative_length(Prop::MIN_WIDTH, viewport_width)
         .unwrap_or(default_min)
         .max(0.0);
     let max = column
-        .relative_length("max-width", viewport_width)
+        .relative_length(Prop::MAX_WIDTH, viewport_width)
         .unwrap_or(MAX_COLUMN_WIDTH)
         .max(min);
     (min, max)
@@ -337,16 +352,19 @@ fn column_track(column: &Node, viewport: f32) -> AxisInfo {
     if !column.is_visible() {
         return AxisInfo::fixed(0.0);
     }
-    let width = column.relative_length("width", viewport);
+    let width = column.relative_length(Prop::WIDTH, viewport);
     let (min, max) = column_limits_with_width(column, viewport, width);
     if let Some(width) = width {
         return AxisInfo::fixed(width.clamp(min, max));
     }
     let preferred = column
-        .relative_length("preferred-width", viewport)
+        .relative_length(Prop::PREFERRED_WIDTH, viewport)
         .unwrap_or(min)
         .clamp(min, max);
-    let stretch = column.float("horizontal-stretch").unwrap_or(1.0).max(0.0);
+    let stretch = column
+        .float(Prop::HORIZONTAL_STRETCH)
+        .unwrap_or(1.0)
+        .max(0.0);
     AxisInfo {
         min,
         preferred,
@@ -372,8 +390,9 @@ fn apply_width_overrides(widths: &mut [f32], header: &TableHeader, viewport: f32
 fn width_overrides(header: &TableHeader, viewport: f32) -> impl Iterator<Item = (usize, f32)> + '_ {
     header
         .column_widths
+        .as_ref()
         .iter()
-        .zip(&header.columns)
+        .zip(header.columns.iter())
         .enumerate()
         .filter_map(move |(index, (&width, column))| {
             let width = width?;
@@ -449,7 +468,7 @@ impl TableGeometry {
         header_height: f32,
         sizing: Option<&mut ColumnSizing>,
     ) -> Option<Self> {
-        let header = node.table_header.as_ref()?;
+        let header = node.table_view().header.as_ref()?;
         let rows = Rect::new(
             bounds.x,
             bounds.y + header_height,
@@ -491,7 +510,7 @@ impl TableGeometry {
             (widths.as_slice(), widths.iter().sum(), None, None)
         };
         let horizontal = ScrollLayout::new(requested, total_width - body.width);
-        let order = node.table_column_order.clone();
+        let order = node.table_columns().order.clone();
         let requested_frozen =
             usize::try_from(node.int("frozen-columns").unwrap_or(0)).unwrap_or(0);
         let visible = place_in_direction(body.intersect(clip), body, direction);
@@ -969,6 +988,50 @@ mod tests {
     use xrack_runtime::Length;
 
     #[test]
+    fn column_sizing_tracks_slice_edits_even_after_releasing_the_previous_frame() {
+        let column = Node::builder(xrack_runtime::ItemKind::TableColumn, None)
+            .property("width", Length(80.).into())
+            .build();
+        let mut header = TableHeader {
+            columns: [column; 1].into(),
+            sort: None,
+            column_widths: vec![Some(95)].into(),
+        };
+        let mut sizing = ColumnSizing::default();
+        sizing.resolve(&header, 500.);
+        assert_eq!(sizing.widths, [95.]);
+        let previous = header.clone();
+        header.sort = Some(xrack_runtime::TableSort {
+            column: 0,
+            descending: false,
+        });
+        sizing.begin_frame();
+        sizing.resolve(&header, 500.);
+        assert_eq!(sizing.widths, [95.]);
+        assert!(Rc::ptr_eq(&previous.columns, &header.columns));
+        assert!(
+            previous
+                .column_widths
+                .shares_storage_with(&header.column_widths)
+        );
+        drop(previous);
+
+        // Weak observers must see edits to a uniquely owned slice too.
+        header.column_widths.as_mut_slice()[0] = Some(130);
+        sizing.resolve(&header, 500.);
+        assert_eq!(sizing.widths, [130.]);
+        header.columns_mut()[0].set_property("max-width", Length(103.).into());
+        sizing.resolve(&header, 500.);
+        assert_eq!(sizing.widths, [103.]);
+        header.column_widths.as_mut_slice()[0] = None;
+        sizing.resolve(&header, 500.);
+        assert_eq!(sizing.widths, [80.]);
+        header.columns_mut()[0].set_property("visible", false.into());
+        sizing.resolve(&header, 500.);
+        assert_eq!(sizing.widths, [0.]);
+    }
+
+    #[test]
     fn cached_column_widths_match_a_fresh_layout_after_dragging() {
         for base_width in [0.0, 73.0, 73.375, 950_000.0] {
             let mut table = Node::new("TableView", None);
@@ -981,11 +1044,11 @@ mod tests {
                     column.into_shared()
                 })
                 .collect();
-            table.table_header = Some(Box::new(TableHeader {
+            table.table_view_mut().header = Some(TableHeader {
                 columns,
                 sort: None,
-                column_widths: Vec::new(),
-            }));
+                column_widths: Default::default(),
+            });
             let mut cache = ColumnSizing::default();
             for (step, widths) in [
                 vec![],
@@ -998,16 +1061,18 @@ mod tests {
             .into_iter()
             .enumerate()
             {
-                let header = table.table_header.as_mut().unwrap();
-                header.column_widths = widths;
+                let header = table.table_view_mut().header.as_mut().unwrap();
+                header.column_widths = widths.into();
                 if step == 3 {
                     // This limit changes the override even if the fitted
                     // track itself is unchanged.
-                    header.columns[0]
+                    header.columns_mut()[0]
                         .properties
                         .insert("max-width", Length(103.25).into());
                 } else if step == 4 {
-                    header.columns[5].properties.insert("visible", true.into());
+                    header.columns_mut()[5]
+                        .properties
+                        .insert("visible", true.into());
                 }
                 let origin = if base_width.fract() == 0.0 {
                     -19.0
@@ -1019,7 +1084,7 @@ mod tests {
                 let direction = LayoutDirection::LeftToRight;
                 let offset = [0.0, 78.0, 130.0, 89.25, 93.0, f32::MAX][step];
                 let clip = bounds.intersect(Rect::new(0.0, 0.0, 680.0, 600.0));
-                cache.invalidate_scene();
+                cache.begin_frame();
                 let cached = TableGeometry::with_offset(
                     &table,
                     bounds,
@@ -1059,7 +1124,7 @@ mod tests {
             for reordered in [false, true] {
                 let mut table = Node::new("TableView", None);
                 table.properties.insert("frozen-columns", 2_i64.into());
-                table.table_header = Some(Box::new(TableHeader {
+                table.table_view_mut().header = Some(TableHeader {
                     columns: [80.0, 0.0, 48.0, 60.0]
                         .into_iter()
                         .map(|width| {
@@ -1070,17 +1135,23 @@ mod tests {
                         })
                         .collect(),
                     sort: None,
-                    column_widths: Vec::new(),
-                }));
+                    column_widths: Default::default(),
+                });
                 if reordered {
-                    table.table_column_order = table.table_column_order.moved(4, 3, 0).unwrap().1;
+                    table.table_columns_mut().order =
+                        table.table_columns().order.moved(4, 3, 0).unwrap().1;
                 }
                 let mut sizing = ColumnSizing::default();
                 let bounds = Rect::new(0.0, 0.0, 512.0, 400.0);
                 for widths in [vec![], vec![Some(0), Some(32)], vec![]] {
                     let restored = widths.is_empty();
-                    table.table_header.as_mut().unwrap().column_widths = widths;
-                    sizing.invalidate_scene();
+                    table
+                        .table_view_mut()
+                        .header
+                        .as_mut()
+                        .unwrap()
+                        .column_widths = widths.into();
+                    sizing.begin_frame();
                     let layout = TableGeometry::with_offset(
                         &table,
                         bounds,

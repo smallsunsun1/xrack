@@ -246,7 +246,7 @@ impl Scope {
 fn at_mut<'a>(node: &'a mut Node, path: &[usize]) -> &'a mut Node {
     // Paths index the template's stored children, not logical table columns.
     path.iter()
-        .fold(node, |node, &index| &mut node.children[index])
+        .fold(node, |node, &index| &mut node.children_mut()[index])
 }
 
 impl Template {
@@ -283,7 +283,7 @@ impl Template {
         // between a clock and a visual widget. Only filter the published tree.
         let mut scene = root.clone();
         for (&index, path) in hidden.into_iter().rev() {
-            at_mut(&mut scene, path).children.remove(index);
+            at_mut(&mut scene, path).remove_child(index);
         }
         (scene, window)
     }

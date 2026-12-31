@@ -5,7 +5,7 @@ impl TableEdit {
         scene
             .table_cell_commit_target(&self.target.path, &self.original)
             .filter(|cell| {
-                cell.table_cell_editor == self.editor_kind
+                cell.cell_view().editor == self.editor_kind
                     && self.target.matches_node(cell)
                     && scene.row_key_at(&self.target.path) == self.target.row_key
             })
@@ -21,7 +21,7 @@ impl Interaction {
     pub fn table_cell_validation_hint(&self, node: &Node, path: &[usize]) -> Option<&'static str> {
         use xrack_runtime::TableCellEditor::*;
         let edit = self.table_edit.as_ref()?;
-        let kind = node.table_cell_editor?;
+        let kind = node.cell_view().editor?;
         if edit.target.path != path
             || !edit.target.matches_node(node)
             || edit.editor_kind != Some(kind)
@@ -102,7 +102,7 @@ impl Interaction {
                             .and_then(|row| row.row_key)
                             .is_some_and(|key| {
                                 let column = target.path.last().copied().unwrap_or_default();
-                                table.table_selection.as_ref().map_or_else(
+                                table.list_view().selection.as_ref().map_or_else(
                                     || current_list_slot(table) == Some(slot),
                                     |selection| selection.contains_cell(key, column),
                                 )
@@ -181,7 +181,8 @@ impl Interaction {
                     .and_then(|item| first_editable_tree_cell(row, item, &mut path))
             } else {
                 let current_column = node
-                    .table_selection
+                    .list_view()
+                    .selection
                     .as_ref()
                     .and_then(|view| view.current_column());
                 let column_index = path.len();
@@ -229,7 +230,7 @@ impl Interaction {
         self.editor = Some(editor);
         self.table_edit = Some(TableEdit {
             target,
-            editor_kind: cell.table_cell_editor,
+            editor_kind: cell.cell_view().editor,
             validation_hint: None,
             draft: original.clone(),
             original,
@@ -272,7 +273,7 @@ impl Interaction {
         };
         let mut unchanged = edit.draft == edit.original;
         if !unchanged
-            && let Some(editor) = cell.table_cell_editor
+            && let Some(editor) = cell.cell_view().editor
             && editor != xrack_runtime::TableCellEditor::String
         {
             let Some(draft) = editor.parse(&edit.draft) else {

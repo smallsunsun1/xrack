@@ -17,7 +17,7 @@ fn check_scroll(component: impl Component) -> Vec<usize> {
     for y in [380.0, 2400.0, 50000.0, -60000.0] {
         assert!(ui.scroll("feed", Point { x: 0.0, y }));
         let feed = ui.node("feed");
-        let list = feed.list.unwrap();
+        let list = feed.list_view().metrics.unwrap();
         assert_eq!(list.row_count, 10000);
         assert!(feed.children.len() < 50);
         positions.push(list.first_row);
@@ -33,7 +33,7 @@ fn check_cards<C: Component>(mut component: C, start: impl FnOnce(&mut C)) -> Ve
     let animation = SceneTransition::between(&before, &target);
     let half = animation.frame(&target, Duration::from_millis(1800));
     fn collect(item: &xrack_runtime::Node, end: &xrack_runtime::Node, positions: &mut Vec<f32>) {
-        if end.animations.contains_key("x") {
+        if end.common.animation("x").is_some() {
             let x = item.length("x").unwrap();
             assert!(x > 16.0 && x < end.length("x").unwrap());
             positions.push(x);

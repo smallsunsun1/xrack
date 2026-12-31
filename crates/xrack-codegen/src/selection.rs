@@ -43,7 +43,7 @@ impl<'a> Generator<'a> {
         let multiple = self.row_binding_or(view, "multi-select", quote!(false), projection)?;
         let notify = self.list_selection_notifier(view)?;
         Ok(quote! {
-            if node.table_selection.is_some() || matches!(action, ::xrack_runtime::ControlAction::TableSelection(_)) {
+            if node.list_view().selection.is_some() || matches!(action, ::xrack_runtime::ControlAction::TableSelection(_)) {
                 let __xr_rows = ::std::cell::OnceCell::new();
                 let __xr_model = || __xr_rows.get_or_init(|| #rows);
                 let Some(__xr_change) = self.__state.#state.apply_control(

@@ -70,7 +70,7 @@ The scalar table in `bindings/host/types.json` supplies generated Rust, Python, 
 
 `Value::MeshNode3D` keeps names, paths and transforms behind an `Arc` to reduce the size of every `Value`. The frozen Python wrapper shares this allocation with the interpreter. Cloning the handle adds an atomic reference count operation. Cloning a `Box` would copy the node and its strings. A UI-only `Rc` would require a separate owned copy at the Python boundary. The overall `Value` still includes UI-thread models and stays on the UI thread.
 
-Construct a dynamic value with `Value::from(node)`. AOT getters continue to return owned `MeshNode3D` values. Rebuild generated Rust against codegen ABI 123.
+Construct a dynamic value with `Value::from(node)`. AOT getters continue to return owned `MeshNode3D` values. Regenerate Rust UI code when the runtime codegen ABI changes.
 
 ### Update plans and cache ownership
 
@@ -81,7 +81,7 @@ The [item schema](../crates/xrack-syntax/src/item_schema/mod.rs) declares the st
 | MLIR | Prove facts about the authored binding and its surroundings. A verified update can carry `xr.update_effect` and a conditional `xr.layout_guard`. |
 | AOT and interpreter | Decode the same one-byte [UpdatePlan](../crates/xrack-mlir/src/plan_attributes.rs) per element during Rust generation or program loading. Folded literals and evaluated values share that plan. |
 | Rust views | Use unconditional declared paint and accessibility rules. Embedded generated components retain their own plans, mounted identities, events and registrations. |
-| Runtime | Track reactive reads. Compare actual changes with [NodeChanges](../crates/xrack-runtime/src/node_changes.rs), including measurement, transform, clipping, input, paint and accessibility. Only permissions shared by both snapshots apply. |
+| Runtime | Track reactive reads. Compare actual changes with [NodeChanges](../crates/xrack-runtime/src/node/changes.rs), including measurement, transform, clipping, input, paint and accessibility. Only permissions shared by both snapshots apply. |
 | Layout | Check the viewport, interaction and observed dependencies. Choose direct reuse, reprojection or layout, then publish the matching scene and geometry as one frame. |
 
 The plan holds permissions for property families. Each changed key must independently match its declaration. A fixed text proof still requires plain text and valid dimensions on both snapshots, and a specialized parent can veto reuse. An image with no size proof can still retain geometry if the runtime establishes matching intrinsic dimensions. The runtime checks actual window layers even after a host overrides the compiled render mode. Missing or unknown metadata takes the runtime checks. A plan never skips publishing a changed value.
@@ -121,6 +121,48 @@ The language surface of a built-in item starts at `ItemKind` and its declaration
 MLIR stores names so files remain portable. The interpreter resolves visual binding names to process-local `PropertyId` values when loading a program. Rust code generation uses the same IDs when choosing the code for a binding. `NodeProperties` stores intrinsic keys by ID. The same key is used for a named lookup, an interpreted binding and a generated constant. Custom properties that have no intrinsic ID retain their original names. They stay local to the node. Layout and drawing can read intrinsic values by ID without hashing names. Regenerate Rust UI code after changing the runtime ABI. [How to add a built-in control](development.md#adding-a-built-in-control)
 
 The [Item trait](../crates/xrack-layout/src/item/mod.rs) defines how built-in controls measure, arrange, paint and handle input. A declaration such as `BUTTON => PushButton` in [the item schema](../crates/xrack-syntax/src/item_schema/controls.rs) selects a [ControlBehavior](../crates/xrack-syntax/src/item_schema/behavior.rs). Every built-in and delegate makes this choice. Related kinds share storage and event handling while geometry and painting can still differ. A new behavior must define its state and layout strategy. Follow the [ComboBox implementation](../crates/xrack-layout/src/item/combo_box.rs) for a control that supplies all four methods.
+
+### Item view data and invalidation
+
+A component descriptor can implement two parts of the same contract. The runtime owns the typed state and the rules for comparing snapshots. The layout crate implements `Item` on the shared descriptor and handles geometry, paint and input. This keeps generated Rust, the interpreter and native Rust on the same update path without a dependency from the runtime back to layout.
+
+[`ItemViewState`](../crates/xrack-runtime/src/items/mod.rs) selects one active payload. An item without view data starts at `Empty`. A table and a tree each contain a [`ListViewState`](../crates/xrack-runtime/src/items/rows.rs), so list measurement and virtualization share one set of rules. Small values such as a cell editor kind or media frame handle fit inside the enum. A larger variant holds an `Rc` to its own state. Reading a missing view borrows an empty state without allocating.
+
+A table shares its column definitions, manual width overrides and selection independently. [`TableColumnWidths`](../crates/xrack-runtime/src/controls/behavior/table.rs) starts empty without an allocation. Scrolling updates the visible row window. Changing the sort arrow keeps both column slices. A call to `TableHeader::columns_mut()` detaches the definitions when an earlier frame or a weak cache identity still refers to them. The sizing cache tracks both slices and the viewport width, so it can reuse the fitted tracks when only manual widths change.
+
+For a hand-built table, collect the column iterator directly into `Rc<[Node]>` or use `Rc::from([first, second])` for a fixed set of columns. Converting an existing `Vec<Node>` also works, but it has to move the handles into the shared allocation.
+
+```rust
+use xrack_runtime::{ItemKind, ItemViewState, ListMetrics, Node};
+
+let mut table = Node::new(ItemKind::TableView, Some("inventory"));
+table.set_visible_rows(ListMetrics { row_count: 10_000, first_row: 20 }, 0);
+let previous = table.clone();
+table.set_model_stamp(Some((1, 7)));
+assert!(previous.changes_to(&table).input);
+assert!(previous.same_frame_inputs(&table));
+if let ItemViewState::Table(state) = table.item_view_state() {
+    assert_eq!(state.list.metrics.unwrap().first_row, 20);
+}
+```
+
+| Edit | Work announced by the owning item |
+| --- | --- |
+| Replace the source revision | Revalidate input and the exposed list model |
+| Move the selection or change the sort indicator | Update paint, input and accessibility |
+| Change column widths, row heights, a tree projection or split sizes | Measure and paint the affected content |
+| Replace a media frame | Refresh the pixels |
+| Change a stack revision while keeping the active route and its arguments | Refresh transition and interaction state without remeasuring the page |
+
+These rules cover the item's own data. New children, viewport changes, or a frame with materialized delegates can still require preparation. A frame always publishes the latest scene even when it reuses geometry.
+
+[`SceneIndex`](../crates/xrack-runtime/src/scene/scene_tracking.rs) stops at shared branches and leaves. A projected row must also retain its mapping from stored cells to logical columns. For example, changing the visible columns from `[0, 2]` to `[0, 3]` keeps two cells on screen but retires the old path for column 2. The index validates every changed branch before publishing a patch.
+
+[`NodeProperties`](../crates/xrack-runtime/src/node/properties.rs) compares intrinsic IDs in order, then visits any custom names. Layout reads common coordinates, clipping and alignment by ID. The [item view benchmark](../benchmarks/README.md) checks which edits require measurement and which snapshots still share their columns.
+
+[`NodeViewState`](../crates/xrack-runtime/src/node/metadata.rs) contains common typography and motion declarations. Embedded and loaded fonts are already handles. A node stores them directly and a change to either invalidates measurement. Motion is allocated on demand and shared independently of the item payload. One standalone animation fits in the motion record. Additional declarations stay sorted by property name. Read them with `node.common.animation(name)`, `node.common.animations()` and `node.common.state_timings()`. Changing timing alone preserves geometry. Starting or stopping an animation on a placement axis can invalidate row placement.
+
+A named node stores one [`ElementId`](../crates/xrack-runtime/src/node/mod.rs). Generated code supplies a static string and the interpreter can share an owned string. Read both with `node.element_id()`. The input router uses the same representation when it keeps an ID beyond the lifetime of a frame.
 
 The [control field resolver](../crates/xrack-resources/src/visual.rs) turns a storage rule into concrete fields after resolving links, action owners and model keys. Both backends consume those fields. For example, a range has two explicit endpoints, and a calendar tracks a selected date and a displayed month. [Shared control logic](../crates/xrack-runtime/src/controls/behavior/mod.rs) handles decisions, while generated code and the interpreter supply typed reads, writes and callbacks.
 
@@ -360,6 +402,39 @@ on standard input. The compiler does not save or execute the draft.
 
 `Node::set_property`, `remove_property` and `set_properties` invalidate only dependent snapshot caches. Unrestricted mutable access also covers changes to the children, so it clears structural plans conservatively. `NodeChanges` compares the ordered property keys of two snapshots. Layout stops at the first relevant difference. Scene tracking collects measurement, transform, clip, input, paint and accessibility changes in one pass. A change limited to a declared and marked accessible name leaves pixel caches valid. Live inspection reports it as `sceneChanges.accessibility`.
 
+### Editing scene snapshots
+
+A [`Node`](../crates/xrack-runtime/src/node/mod.rs) shares its storage until a write. Construct an unpublished node with [`Node::builder`](../crates/xrack-runtime/src/node/edit.rs). Use `edit` for an existing subtree. Child indices in this API are logical scene indices, including in a row that only materializes some columns.
+
+```rust
+use xrack_runtime::{ItemKind, Node, PropertyId};
+
+let mut window = Node::builder(ItemKind::Window, None)
+    .child(Node::builder(ItemKind::Text, Some("title"))
+        .property(PropertyId::TEXT, "Before".to_owned().into())
+        .build())
+    .build();
+let previous = window.clone();
+window.edit(|root| {
+    root.child(0, |title| {
+        title.set_property(PropertyId::TEXT, "After".to_owned().into());
+    });
+});
+assert_eq!(previous.children[0].text(PropertyId::TEXT), Some("Before"));
+```
+
+A child callback commits only when it returns normally. A single write to an exclusive child is deferred until the callback finishes. For multiple writes the editor uses a private working copy. A panicking child callback leaves its parent unchanged, including when the caller catches the panic and continues. Completed siblings stay committed. Prefer one callback per common parent for related edits.
+
+A projected table row exposes only the cells in its column window. Edit those cells by their logical column indices. `push_child`, `extend_children` and `remove_child` return `None` for a projected row. Use `project_table_cells` or `try_project_table_cells` to replace the projection. A failed projection leaves the old cells and their addresses intact. Dense children appended to a frozen node inherit its frozen state.
+
+[`NodeData`](../crates/xrack-runtime/src/node/mod.rs) pairs the child list with the values of a single item in `ItemData`. A sibling `SnapshotState` holds publication flags, renderer hints and caches. Those bookkeeping values do not participate in equality. A write still detaches the current node when an earlier frame retains it. Large [item payloads, motion declarations, input bindings, frame services and spatial state](../crates/xrack-runtime/src/node/metadata.rs) detach independently. A snapshot keeps its input targets, but the owner controls the lifetime of a mounted service. Keeping an old node does not freeze the application or keep a removed owner alive.
+
+- [NodeCache](../crates/xrack-runtime/src/node/cache.rs) stores facts about a single snapshot. Changing styled content can add or remove a link anywhere on the edited path. The link hit-test pass depends on the resulting subtree flag.
+- [NodePlans](../crates/xrack-runtime/src/node/plans.rs) stores precomputed geometry. The node keeps the compiler's update permissions and natural-order flag next to its other small flags. Structural edits discard affected grid and paint-order plans. Handwritten code can still mutate fields directly, which discards more cached information.
+- [NodeChanges](../crates/xrack-runtime/src/node/changes.rs) compares two snapshots. Replacing a focus target changes input and accessibility. [FrameCache](../crates/xrack-layout/src/engine/frame.rs) can pair the new scene with the previous geometry. A changed geometry observer still requires preparation.
+
+Declare the use of each new mounted input in [`item_bindings!`](../crates/xrack-runtime/src/node/bindings.rs). The declaration supplies the owner slot, getter, setter, frame comparison and optional scene feature. Regenerate Rust UI code for codegen ABI 135. Handwritten code reads `node.element_id()`, `node.common.fonts` and `node.list_view().metrics`. For table definitions, `node.table_view().header.as_ref()` returns the current header. Handwritten scene code now reads `node.list_view().metrics`, `node.table_view().header`, `node.tree_view().snapshot`, `node.stack_view().snapshot` and `node.split_view().weights`. Use the corresponding typed mutable accessor for the owning item.
+
 ### Resource and layout plans
 
 - `xr-precompile-static-paths` prepares constant `Path.commands` and their source bounds. The destination size and `fit` still determine the final transform. `xr-plan-static-grid` records fixed grid placements.
@@ -394,6 +469,17 @@ bazel build //benchmarks:drawing_benchmark
 
 Run LLVM FileCheck with `bazel test //tests:mlir_filecheck_test`. Use the `tests/mlir/cases/` example, support `.mlir` and `.xr` files. Validate the optimized result with `CHECK` and `RAW` at the same time verify the IR before the optimization. Tests to optimize primary IR and lower IR from DSL by the same stream line.
 
+
+### Render dependency graphs
+
+After scene preparation, the renderer can reason about the work needed for a frame at two levels. The [UI render graph](../crates/xrack-renderer-wgpu/src/frame/render_graph.rs) tracks paint invalidation and reuse. The [render dependency graph (RDG)](../crates/xrack-renderer-wgpu/src/rdg/mod.rs) tracks which passes produce and consume ranges of GPU resources. A clean viewport can supply a retained image to the current frame. The consumer still needs a valid binding for that image.
+
+1. **Declare work.** A window [captures packets](../crates/xrack-renderer-wgpu/src/frame/window_job.rs) and [links their bindings](../crates/xrack-renderer-wgpu/src/rdg/window.rs) to the painter's submission stages. A managed graph can instead supply its own [programs and transfers](../crates/xrack-renderer-wgpu/src/rdg/external.rs). Both paths use `FrameGraph`. Simple submissions can use a precomputed stage order without building an expanded graph.
+2. **Find the required values.** Each read depends on the latest writer of every interval it covers. The compiler walks back from exports, visible writes to imports and explicitly retained work. A full overwrite can eliminate the previous write. A load must preserve it.
+3. **Protect the surviving accesses.** The planner orders conflicting readers and writers, then computes transitions, lifetimes and reusable slots. With live compilation, [XRG](../mlir/lib/Dialect/XRG/Transforms/PlanFrame.cc) can propose an order and alias chain. Rust checks the placement against the actual dependencies and queue clocks. Reusing storage requires every previous user to finish before any new owner begins.
+4. **Bind and submit.** A plan holds IDs and descriptors. The [scene recorder](../crates/xrack-renderer-wgpu/src/rdg/scene.rs) moves complete packets within permitted regions. The [managed executor](../crates/xrack-renderer-wgpu/src/rdg/overlap/mod.rs) binds device resources and selects a supported queue policy. CPU recording concurrency, the queue assignment and measured GPU overlap are separate observations.
+
+See the [illustrated RDG walkthrough in Chinese](rdg.zh-CN.md) for a window trace and two worked scheduling examples. The [API guide](../mlir/docs/FrameGraph.md) covers graph construction and capture. The [validation record](../mlir/docs/FrameGraphValidation.md) lists measured workloads and backend limits.
 
 ### Indexed models, string concatenation and cached defaults
 

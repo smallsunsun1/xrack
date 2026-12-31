@@ -2100,6 +2100,7 @@ fn native_back_preview_is_live_and_cannot_cross_tab_boundaries()
             .ok_or("missing active stack")?;
         assert!(active.find("open-detail").is_none());
         let (slot, preview) = active
+            .stack_view()
             .swipe_preview
             .as_ref()
             .and_then(|preview| preview.page.as_ref())
@@ -2458,7 +2459,7 @@ fn stack_back_preserves_a_partial_row_across_a_background_insert()
         assert!(input.accessibility_scroll_to(&layout, &path, Orientation::Vertical, 407.0));
         let (scene, _) = prepare(ui, &mut input);
         let list = scene.at_path(&path).unwrap();
-        assert_eq!(list.list.unwrap().first_row, 10);
+        assert_eq!(list.list_view().metrics.unwrap().first_row, 10);
         let row = list.children[0].row_key.unwrap();
         cover(ui);
         let (covered, _) = prepare(ui, &mut input);
@@ -2467,6 +2468,7 @@ fn stack_back_preserves_a_partial_row_across_a_background_insert()
         let (drag, layout) = prepare(ui, &mut input);
         assert!(drag.at_path(&path).is_none());
         let (_, preview) = drag.children[0]
+            .stack_view()
             .swipe_preview
             .as_ref()
             .unwrap()
@@ -2474,18 +2476,18 @@ fn stack_back_preserves_a_partial_row_across_a_background_insert()
             .as_ref()
             .unwrap();
         let list = &preview.children[0];
-        assert_eq!(list.list.unwrap().first_row, 11);
+        assert_eq!(list.list_view().metrics.unwrap().first_row, 11);
         assert_eq!(list.children[0].row_key, Some(row));
         assert!(list.children.len() <= 6);
         let prior = layout.children[0].swipe_preview.as_ref().unwrap();
         assert_eq!(prior.children[0].scroll.unwrap().offset, 447.0);
         assert!(input.finish_system_back(false));
         let (cancelled, _) = prepare(ui, &mut input);
-        assert!(cancelled.children[0].swipe_preview.is_none());
+        assert!(cancelled.children[0].stack_view().swipe_preview.is_none());
         reveal(ui);
         let (scene, layout) = prepare(ui, &mut input);
         let list = scene.at_path(&path).unwrap();
-        assert_eq!(list.list.unwrap().first_row, 11);
+        assert_eq!(list.list_view().metrics.unwrap().first_row, 11);
         assert_eq!(list.children[0].row_key, Some(row));
         assert!(list.children.len() <= 6);
         assert_eq!(layout.at_path(&path).unwrap().scroll.unwrap().offset, 447.0);

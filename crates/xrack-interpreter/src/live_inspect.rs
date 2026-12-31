@@ -574,7 +574,7 @@ fn element_properties(node: &Node) -> Vec<Json> {
         json!({"name": "visible", "kind": "Bool", "value": node.is_visible()}),
         json!({"name": "enabled", "kind": "Bool", "value": node.boolean("enabled", true)}),
     ];
-    if let Some(list) = node.list {
+    if let Some(list) = node.list_view().metrics {
         properties.push(json!({"name": "row-count", "kind": "Int", "value": list.row_count}));
     }
     properties.extend(

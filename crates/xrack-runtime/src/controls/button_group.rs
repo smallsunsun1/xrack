@@ -187,7 +187,8 @@ pub fn try_prepare_button_group_option<E>(
     current: impl FnOnce() -> Result<ButtonGroupSelection, E>,
 ) -> Result<Option<(usize, String, bool)>, E> {
     let Some(member) = node
-        .button_group
+        .button_view()
+        .group
         .as_ref()
         .filter(|member| member.group.exclusive && member.group.key == group)
     else {
@@ -279,7 +280,8 @@ fn push_button(node: &Node) -> bool {
 pub fn is_exclusive_push_option(node: &Node) -> bool {
     push_button(node)
         && node
-            .button_group
+            .button_view()
+            .group
             .as_ref()
             .is_some_and(|member| member.group.exclusive)
 }
@@ -407,7 +409,7 @@ fn bind_group(
         }) else {
             continue;
         };
-        member.button_group = Some(ButtonGroupMembership {
+        member.button_view_mut().group = Some(ButtonGroupMembership {
             group: group.clone(),
             index,
         });

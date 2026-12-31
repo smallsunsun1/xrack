@@ -190,7 +190,7 @@ pub fn role(node: &Node, view: Option<ItemKind>) -> Role {
 pub fn checked(scene: &Node, path: &[usize], node: &Node) -> Option<xrack_runtime::CheckState> {
     match role(node, None) {
         Role::CheckBox | Role::Switch => Some(node.check_state()),
-        Role::RadioButton if node.button_group.is_none() => Some(
+        Role::RadioButton if node.button_view().group.is_none() => Some(
             path.split_last()
                 .is_some_and(|(&index, parent)| {
                     scene.at_path(parent).and_then(xrack_runtime::group_index) == Some(index)

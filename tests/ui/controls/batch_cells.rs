@@ -232,7 +232,7 @@ fn frozen_and_scrolling_rows_keep_independent_identities_during_edits() {
     assert!(p.aot.scroll("grid", delta));
     assert!(p.interpreter.scroll("grid", delta));
     let table = p.aot.node("grid");
-    assert_eq!(table.frozen_row_count, 1);
+    assert_eq!(table.list_view().frozen_row_count, 1);
     assert_eq!(table.row_for_slot(0), Some(0));
     assert!(table.slot_for_row(1).is_none());
     assert_eq!(before, p.aot.layout_at(&[0, 0]).unwrap().bounds);
@@ -260,6 +260,6 @@ fn frozen_and_scrolling_rows_keep_independent_identities_during_edits() {
     select(&mut p, [0, 0, 3, 0]);
     check(&p, "First\nC\nE\nLast");
     p.set("pinned-rows", 0_i64, |ui| ui.set_pinned_rows(0));
-    assert_eq!(p.aot.node("grid").frozen_row_count, 0);
-    assert_eq!(p.interpreter.node("grid").frozen_row_count, 0);
+    assert_eq!(p.aot.node("grid").list_view().frozen_row_count, 0);
+    assert_eq!(p.interpreter.node("grid").list_view().frozen_row_count, 0);
 }

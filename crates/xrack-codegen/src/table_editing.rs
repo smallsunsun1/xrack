@@ -98,7 +98,7 @@ impl<'a> Generator<'a> {
             let rows = self.table_action_rows_model(
                 element,
                 "edit-on-tab",
-                &quote!(&view.table_column_order),
+                &quote!(&view.table_columns().order),
                 path.is_empty(),
             )?;
             out.extend(quote! {
@@ -208,7 +208,7 @@ impl<'a> Generator<'a> {
             let model = self.table_action_rows_model(
                 element,
                 "copyable",
-                &quote!(&node.table_column_order),
+                &quote!(&node.table_columns().order),
                 path.is_empty(),
             )?;
             let projection = if element.require_item_kind() == Ok(ItemKind::StandardTableView) {
@@ -344,15 +344,15 @@ impl<'a> Generator<'a> {
                 let rows = #model;
                 let stamp = rows.source().edit_stamp();
                 let order_stamp = rows.positions().stamp();
-                if node.standard_list_stamp != Some(order_stamp) {
+                if node.model_stamp() != Some(order_stamp) {
                     return ::core::option::Option::None;
                 }
                 ::core::option::Option::Some(stamp)
             }
         });
         arms.pastes.extend(quote! {
-            [#(#path),*] => node.standard_list_stamp.is_some_and(|stamp| {
-                self.#method(stamp, &node.table_column_order, paste, route)
+            [#(#path),*] => node.model_stamp().is_some_and(|stamp| {
+                self.#method(stamp, &node.table_columns().order, paste, route)
             }),
         });
         Ok(())

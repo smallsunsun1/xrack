@@ -6,6 +6,10 @@ For rich text, use the [frame comparison and regression checks](../docs/testing/
 
 For the CPU cost of editing one label in a window with roughly ten thousand nodes, run `bazel run --config=fast-ui //benchmarks:layout_subtree_benchmark -- 31`. The CSV reports the first frame, median and P95 in nanoseconds after five warm-up edits. The last two columns count calls to fixed text metrics and reused local layouts per edit. The benchmark excludes source construction, GPU drawing and presentation. Append `--unique` after the iteration count to give every unchanged label distinct text of the same length. Run the same harness against both builds and alternate binary order. The 127 and 128 label groups straddle the former local subtree limit.
 
+Run `bazel run -c opt //benchmarks:layout_subtree_benchmark -- 101 --batch-edits` to include the writes, frame preparation, scene index synchronization and one item lookup. Each iteration changes 32 background colors with a retained previous scene. Compare direct writes, repeated child callbacks and a grouped callback on both a wide container and a tree of small groups. The benchmark checks that the previous scene is intact, all 32 changes are recorded and the same layout survives. It reports P50 and P95 after ten warm-up iterations. GPU work and presentation are excluded. macOS CI saves these samples as `node-edits.csv` in the UI performance artifact.
+
+Run `bazel run -c opt //benchmarks:layout_subtree_benchmark -- 101 --item-views` to measure edits with a retained previous scene. The table cases compare 16 and 4096 columns with 10,000 model rows. They check the measurement and paint decisions and verify that the column definitions remain shared. The path cases edit a leaf at depths 8, 32 and 64 and include the cost of releasing the previous snapshot. Times are per update and exclude drawing.
+
 For per-stage offscreen timings, run
 `bazel run --config=fast-ui //benchmarks:frame_regions_bench`.
 The three cases move 20 of 800 sprites, move a HUD over a stationary world,

@@ -6,7 +6,7 @@ use xrack_runtime::{
     CustomItemRect, Node, SceneFeature,
 };
 
-pub(super) struct Native;
+pub(super) use xrack_runtime::items::Native;
 
 fn rectangle(rect: Rect) -> CustomItemRect {
     CustomItemRect::new(rect.x, rect.y, rect.width, rect.height)

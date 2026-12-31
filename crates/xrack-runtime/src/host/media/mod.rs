@@ -327,7 +327,7 @@ impl MediaSlot {
 
     pub fn populate(self: &Rc<Self>, node: &mut Node, file: &str) -> MediaRegistration {
         let state = self.state.get(MediaState::default);
-        node.media_frame = state.frame;
+        node.media_view_mut().frame = state.frame;
         node.set_media_key(self.key);
         let source = node.text("source").unwrap_or_default();
         let path = if source.starts_with("https://") || source.starts_with("http://") {

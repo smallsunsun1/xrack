@@ -551,11 +551,11 @@ fn reconcile(node: &Node, scopes: &mut Vec<Rc<SpatialPhysicsLease>>, bindings: &
             declarations.body_bindings(world, bindings);
         }
     };
-    if let Some(plan) = &node.spatial_physics {
+    if let Some(plan) = &node.metadata.spatial.spatial_physics {
         commit(&plan.world, plan.owner, &plan.declarations, None);
     }
     if let (Some(model), Some(Value::PhysicsWorld3D(world))) = (
-        &node.mounted_physics_source,
+        &node.metadata.spatial.mounted_physics_source,
         node.properties.get("physics-world"),
     ) {
         model.visit_loaded_physics(&mut |loaded| {
@@ -579,9 +579,17 @@ fn project(node: &Node) -> (Node, bool) {
         return (result, false);
     }
     let source = node
+        .metadata
+        .spatial
         .mounted_physics_source
         .as_ref()
-        .or_else(|| node.spatial_physics.as_ref().map(|plan| &plan.source));
+        .or_else(|| {
+            node.metadata
+                .spatial
+                .spatial_physics
+                .as_ref()
+                .map(|plan| &plan.source)
+        });
     if let (Some(source), Some(Value::PhysicsWorld3D(world))) =
         (source, node.properties.get("physics-world"))
     {

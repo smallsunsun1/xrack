@@ -172,9 +172,9 @@ impl Interaction {
         let cell_row = table_cell_row(scene, &target.path);
         let path = cell_row.map_or(target.path.as_slice(), |(path, _)| path);
         let node = scene.interactive_at_path(path)?;
-        let selection = node.table_selection.as_ref()?;
-        node.table_header.as_ref()?;
-        let list = node.list?;
+        let selection = node.list_view().selection.as_ref()?;
+        node.table_view().header.as_ref()?;
+        let list = node.list_view().metrics?;
         let action = match key {
             TableSelectionKey::All
                 if selection.multiple()
@@ -185,7 +185,7 @@ impl Interaction {
             TableSelectionKey::Clear if !selection.is_empty() => TableSelectionAction::Clear,
             TableSelectionKey::Toggle => {
                 let operation = RowSelection::Toggle;
-                let header = node.table_header.as_ref()?;
+                let header = node.table_view().header.as_ref()?;
                 let visible =
                     |&column: &usize| header.columns.get(column).is_some_and(Node::is_visible);
                 let column = cell_row
@@ -193,7 +193,8 @@ impl Interaction {
                     .or(selection.current_column())
                     .filter(visible)
                     .or_else(|| {
-                        node.table_column_order
+                        node.table_columns()
+                            .order
                             .iter(header.columns.len())
                             .find(visible)
                     });
@@ -318,7 +319,8 @@ impl Interaction {
         // A multi-cell selection must be a complete rectangle. Never spill
         // across a hole or silently fall back to the current cell.
         let block = if table
-            .table_selection
+            .list_view()
+            .selection
             .as_ref()
             .is_some_and(|s| s.target() == SelectionTarget::Cells && s.len() > 1)
         {
@@ -327,12 +329,12 @@ impl Interaction {
             None
         };
         let row = block.map(|b| b.row).or(row)?;
-        if row >= table.list?.row_count {
+        if row >= table.list_view().metrics?.row_count {
             return None;
         }
         if let Some(selected) = block {
             columns = columns[selected.column..selected.column + selected.width].to_vec();
-        } else if let Some(column) = table.table_selection.as_ref().and_then(|selection| {
+        } else if let Some(column) = table.list_view().selection.as_ref().and_then(|selection| {
             (selection.target() != SelectionTarget::Rows)
                 .then(|| selection.current_column())
                 .flatten()
@@ -387,13 +389,13 @@ impl Interaction {
     ) -> Option<ControlInput> {
         let path = self.focused_clipboard_table(scene, layout)?.to_vec();
         let node = scene.at_path(&path)?;
-        let selection = node.table_selection.as_ref()?;
+        let selection = node.list_view().selection.as_ref()?;
         if selection.target() != SelectionTarget::Cells {
             return None;
         }
         let item = layout.at_path(&path)?;
         let mut columns = item.table.as_ref()?.visible_columns();
-        let end = node.list?.row_count.checked_sub(1)?;
+        let end = node.list_view().metrics?.row_count.checked_sub(1)?;
         let (row, column) = if last {
             (end, columns.next_back()?)
         } else {
@@ -445,7 +447,7 @@ impl Interaction {
             .map_or(focused.path.as_slice(), |(path, _)| path)
             .to_vec();
         let node = scene.interactive_at_path(&path)?;
-        let view = node.table_selection.as_ref()?;
+        let view = node.list_view().selection.as_ref()?;
         if view.target() == SelectionTarget::Rows {
             return None;
         }
@@ -466,7 +468,7 @@ impl Interaction {
             if view.target() == SelectionTarget::Columns {
                 TableSelectionAction::Column { column, operation }
             } else {
-                let list = node.list?;
+                let list = node.list_view().metrics?;
                 if list.row_count == 0 {
                     return None;
                 }

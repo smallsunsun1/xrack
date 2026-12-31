@@ -164,7 +164,7 @@ impl TableCellBlock {
     /// Resolve against row identities, including offscreen rows. The current
     /// cell is an anchor, not necessarily the upper left of a reverse drag.
     pub fn selected(table: &Node, columns: &[usize], current: Option<usize>) -> Option<Self> {
-        let selection = table.table_selection.as_deref()?;
+        let selection = table.list_view().selection.as_deref()?;
         // Select All does not move the cursor. Its rectangle still has an
         // unambiguous origin when the table has never had an active cell.
         let active = (current, selection.current_column());
@@ -187,7 +187,7 @@ impl TableCellBlock {
         {
             return None;
         }
-        let row_count = table.list?.row_count;
+        let row_count = table.list_view().metrics?.row_count;
         let current = current.or_else(|| (height == row_count).then_some(0))?;
         if current >= row_count {
             return None;

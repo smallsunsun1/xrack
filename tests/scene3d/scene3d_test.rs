@@ -29618,6 +29618,40 @@ fn motion_vectors_track_gltf_skin_and_morph_poses() -> TestResult {
 }
 
 #[test]
+fn temporal_history_tracks_the_viewport_name_across_owned_and_static_ids() -> TestResult {
+    let mut app = temporal_aa_ui::TemporalAaDemo::new();
+    app.set_progressive(false);
+    let mut scene = app.render();
+    let slot = scene
+        .children
+        .iter()
+        .position(|node| node.element_id() == Some("filtered"))
+        .ok_or("missing temporal comparison viewport")?;
+    let mut gpu = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let input = xrack_layout::Interaction::default();
+
+    // A new ID at the same path cannot inherit the previous viewport's history.
+    for (i, name) in ["first-view", "second-view"].into_iter().enumerate() {
+        scene.children[slot].set_owned_id(Some(name.into()));
+        let _ = gpu.snapshot(&scene, 760, 352, 1.0, &input)?;
+        let stats = gpu.scene_draw_stats();
+        assert_eq!(stats.temporal_aa_samples, i as u64 + 1);
+        assert_eq!(stats.temporal_aa_blends, 0);
+        assert!(gpu.needs_redraw());
+    }
+
+    // The source of the same name may change without changing the viewport.
+    scene.children[slot].set_static_id(Some("second-view"));
+    let _ = gpu.snapshot(&scene, 760, 352, 1.0, &input)?;
+    assert_eq!(gpu.scene_draw_stats().temporal_aa_blends, 1);
+    assert!(!gpu.needs_redraw());
+    Ok(())
+}
+
+#[test]
 fn temporal_history_clears_after_aborted_hdr_supersampled_frame() -> TestResult {
     use xrack_layout::Interaction;
     use xrack_runtime::Length;
@@ -29628,7 +29662,7 @@ fn temporal_history_clears_after_aborted_hdr_supersampled_frame() -> TestResult 
     let view = scene
         .children
         .iter_mut()
-        .find(|node| node.id == Some("filtered"))
+        .find(|node| node.element_id() == Some("filtered"))
         .ok_or("missing temporal comparison viewport")?;
     view.properties.insert("scene-hdr", Value::Bool(true));
     view.properties.insert("supersampling", Value::Float(1.5));
@@ -49013,7 +49047,10 @@ fn instance_tables_drive_virtual_ui_lists_and_gpu_instances_in_both_backends() -
             .iter()
             .find(|node| node.element_id() == Some("list"))
             .ok_or("missing virtual instance list")?;
-        assert_eq!(list.list.map(|metrics| metrics.row_count), Some(24));
+        assert_eq!(
+            list.list_view().metrics.map(|metrics| metrics.row_count),
+            Some(24)
+        );
         assert!(!list.children.is_empty() && list.children.len() < 24);
     }
     assert_eq!(app.get_first(), 0);

@@ -242,7 +242,8 @@ impl Node {
             return Vec::new();
         };
         let end = node
-            .list
+            .list_view()
+            .metrics
             .map_or(rows.end, |list| rows.end.min(list.row_count));
         node.list_row_renderer().map_or_else(Vec::new, |renderer| {
             renderer.render_in_scene(node, rows.start..end, &TableColumnWindow::default())
@@ -252,27 +253,28 @@ impl Node {
     /// Map a materialized child slot to a visual row. Pinned rows precede the
     /// scrolling range, even when a large gap separates them in the model.
     pub fn row_for_slot(&self, slot: usize) -> Option<usize> {
-        let list = self.list?;
-        let index = if slot < self.frozen_row_count {
+        let list = self.list_view().metrics?;
+        let index = if slot < self.list_view().frozen_row_count {
             slot
         } else {
-            list.first_row.checked_add(slot - self.frozen_row_count)?
+            list.first_row
+                .checked_add(slot - self.list_view().frozen_row_count)?
         };
         (index < list.row_count).then_some(index)
     }
 
     /// Inverse of row_for_slot. A row in the skipped middle has no slot.
     pub fn slot_for_row(&self, index: usize) -> Option<usize> {
-        let list = self.list?;
+        let list = self.list_view().metrics?;
         if index >= list.row_count {
             return None;
         }
-        let slot = if index < self.frozen_row_count {
+        let slot = if index < self.list_view().frozen_row_count {
             index
         } else {
             index
                 .checked_sub(list.first_row)?
-                .checked_add(self.frozen_row_count)?
+                .checked_add(self.list_view().frozen_row_count)?
         };
         (slot < self.children.len()).then_some(slot)
     }
@@ -306,11 +308,7 @@ impl ListRowRenderer {
         rows: impl Fn(Range<usize>, &TableColumnWindow, Option<(u64, u64)>) -> Vec<Node> + 'static,
     ) -> Self {
         Self::with_columns_in_scene(move |range, columns, scene| {
-            rows(
-                range,
-                columns,
-                scene.and_then(|node| node.standard_list_stamp),
-            )
+            rows(range, columns, scene.and_then(|node| node.model_stamp()))
         })
     }
 
@@ -423,6 +421,8 @@ struct VisibleColumns {
 }
 
 impl TableColumnWindow {
+    pub(crate) const ALL: Self = Self(None);
+
     pub fn new(visible: impl IntoIterator<Item = bool>) -> Self {
         let mut indices = Vec::new();
         let mut count = 0;
@@ -462,10 +462,11 @@ impl TableColumnWindow {
         })
     }
 
-    pub fn logical_index(&self, index: usize) -> usize {
-        self.0
-            .as_ref()
-            .map_or(index, |visible| visible.indices[index])
+    pub fn logical_index(&self, dense: usize) -> Option<usize> {
+        match &self.0 {
+            Some(visible) => visible.indices.get(dense).copied(),
+            None => Some(dense),
+        }
     }
 
     pub fn logical_len(&self, materialized: usize) -> usize {
@@ -474,17 +475,63 @@ impl TableColumnWindow {
             .map_or(materialized, |visible| visible.count)
     }
 
-    pub fn columns(&self, count: usize) -> impl Iterator<Item = usize> + '_ {
-        self.0
-            .iter()
-            .flat_map(move |visible| {
-                visible
-                    .indices
-                    .iter()
-                    .copied()
-                    .take_while(move |&index| index < count)
-            })
-            .chain(0..if self.0.is_none() { count } else { 0 })
+    pub(crate) fn is_projected(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// Visible logical columns within a row's declared column count.
+    pub fn columns(
+        &self,
+        count: usize,
+    ) -> impl DoubleEndedIterator<Item = usize> + ExactSizeIterator + '_ {
+        let len = self.0.as_ref().map_or(count, |visible| {
+            if count >= visible.count {
+                visible.indices.len()
+            } else {
+                visible.indices.partition_point(|&i| i < count)
+            }
+        });
+        self.materialized_indices(len)
+    }
+
+    /// A dense index is meaningful only if it has a corresponding logical
+    /// address. Bound both iterators even for externally assembled scene data.
+    pub fn materialized_indices(
+        &self,
+        len: usize,
+    ) -> impl DoubleEndedIterator<Item = usize> + ExactSizeIterator + '_ {
+        let indices = self.0.as_ref().map(|window| window.indices.as_ref());
+        let len = indices.map_or(len, |indices| indices.len().min(len));
+        (0..len).map(move |slot| indices.map_or(slot, |indices| indices[slot]))
+    }
+}
+
+impl Node {
+    /// Materialize a complete sparse row before publishing the column map.
+    #[doc(hidden)]
+    pub fn project_table_cells(
+        &mut self,
+        columns: TableColumnWindow,
+        count: usize,
+        cell: impl FnMut(usize) -> Node,
+    ) {
+        let cells = columns.columns(count).map(cell).collect();
+        self.replace_table_cells(columns, cells);
+    }
+
+    #[doc(hidden)]
+    pub fn try_project_table_cells<E>(
+        &mut self,
+        columns: TableColumnWindow,
+        count: usize,
+        cell: impl FnMut(usize) -> Result<Node, E>,
+    ) -> Result<(), E> {
+        let cells = columns
+            .columns(count)
+            .map(cell)
+            .collect::<Result<Vec<_>, _>>()?;
+        self.replace_table_cells(columns, cells);
+        Ok(())
     }
 }
 
@@ -524,7 +571,7 @@ impl ListMetrics {
     /// Validate a row request against the model order used for layout.
     #[doc(hidden)]
     pub fn matches_scene_order(scene: Option<&Node>, stamp: Option<(u64, u64)>) -> bool {
-        scene.is_none_or(|node| node.standard_list_stamp == stamp)
+        scene.is_none_or(|node| node.model_stamp() == stamp)
     }
 
     pub fn row_height(node: &Node) -> f32 {
@@ -536,13 +583,14 @@ impl ListMetrics {
     }
 
     pub fn row_height_at(node: &Node, index: usize) -> f32 {
-        node.row_heights
+        node.list_view()
+            .row_heights
             .as_ref()
             .map_or_else(|| Self::row_height(node), |heights| heights.height(index))
     }
 
     pub fn selection(node: &Node) -> Option<i64> {
-        if let Some(tree) = &node.tree {
+        if let Some(tree) = &node.tree_view().snapshot {
             return tree
                 .visible_index(node.int("current-key")?)
                 .map(|index| index as i64);
@@ -565,8 +613,11 @@ impl ListMetrics {
     /// Check that a selection position still belongs to the rendered model order.
     #[doc(hidden)]
     pub fn has_row_in_model(node: &Node, index: usize, live_stamp: Option<(u64, u64)>) -> bool {
-        node.standard_list_stamp == live_stamp
-            && node.list.is_some_and(|list| index < list.row_count)
+        node.model_stamp() == live_stamp
+            && node
+                .list_view()
+                .metrics
+                .is_some_and(|list| index < list.row_count)
     }
 }
 
@@ -1126,15 +1177,15 @@ fn materialize_standard_table_rows<T>(
             let index = rows.positions().source_index(index)?;
             let key = model.row_key(index)?;
             model.project_row(index, |item| {
-                let project =
-                    || {
-                        let mut row = projected_table_row(key, header(item));
-                        row.table_column_window = columns.clone();
-                        row.children.extend(visible.iter().map(|&(column, editor)| {
-                            projected_table_cell(cell(item, column), editor)
-                        }));
-                        row
-                    };
+                let project = || {
+                    let mut row = projected_table_row(key, header(item));
+                    let cells = visible
+                        .iter()
+                        .map(|&(column, editor)| projected_table_cell(cell(item, column), editor))
+                        .collect();
+                    row.replace_table_cells(columns.clone(), cells);
+                    row
+                };
                 if let Some(cache) = cache.as_deref_mut() {
                     let (row, used) = cache.rows.entry(key).or_insert_with(|| (project(), true));
                     *used = true;
@@ -1297,7 +1348,7 @@ fn projected_table_cell(text: String, editor: Option<TableCellEditor>) -> Node {
     cell.properties.insert(Prop::TEXT, text.into());
     if editor.is_some() {
         cell.properties.insert(Prop::EDITABLE, true.into());
-        cell.table_cell_editor = editor;
+        cell.cell_view_mut().editor = editor;
     }
     cell
 }
@@ -1594,7 +1645,7 @@ mod tests {
         assert_eq!(view[1].text("row-header-text"), Some("B"));
         assert_eq!(view[1].child_at(2).unwrap().text("text"), Some("B:2"));
         assert_eq!(
-            view[1].child_at(2).unwrap().table_cell_editor,
+            view[1].child_at(2).unwrap().cell_view().editor,
             Some(TableCellEditor::String)
         );
         assert!(view[1].child_at(1).is_none());
@@ -1655,7 +1706,7 @@ mod tests {
 
         editable.set(false);
         let readonly = render(0..2, &[0, 2]);
-        assert_eq!(readonly[0].children[0].table_cell_editor, None);
+        assert_eq!(readonly[0].children[0].cell_view().editor, None);
         assert_eq!(formatted.get(), 16);
 
         let different_column = render(0..2, &[1]);

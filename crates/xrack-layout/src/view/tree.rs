@@ -50,8 +50,8 @@ pub(crate) fn tree_row_action(
     index: usize,
     operation: RowSelection,
 ) -> Option<ControlAction> {
-    node.tree_selection.as_ref()?;
-    let item = node.tree.as_ref()?.rows().get(index)?;
+    node.tree_view().selection.as_ref()?;
+    let item = node.tree_view().snapshot.as_ref()?.rows().get(index)?;
     Some(ControlAction::Tree(TreeAction::Selection(
         TreeSelectionAction::Row {
             key: item.key,

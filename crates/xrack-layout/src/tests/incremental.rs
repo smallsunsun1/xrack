@@ -140,3 +140,122 @@ fn nested_measurements_survive_unrelated_edits_but_respect_constraints() {
         }
     }
 }
+
+#[test]
+fn nested_node_edits_match_fresh_geometry_features_and_hits() {
+    use xrack_runtime::{FocusHandle, Percent, PropertyId as Id, SceneFeature, StyledText};
+
+    // Deliberately overlap the three groups to make stale z order observable.
+    let mut fresh = Node::new(ItemKind::Window, None);
+    for group in 0..3 {
+        let mut column = Node::builder(ItemKind::VerticalLayout, None)
+            .property(Id::X, Length(group as f64 * 38.).into())
+            .property(Id::WIDTH, Length(82.).into())
+            .property(Id::HEIGHT, Length(132.).into())
+            .build();
+        for i in 0..4 {
+            let kind = if i == 3 {
+                ItemKind::StyledText
+            } else {
+                ItemKind::Button
+            };
+            let cell = Node::builder(kind, None)
+                .property(Id::WIDTH, Length(74.).into())
+                .property(Id::HEIGHT, Length(24.).into())
+                .build();
+            column.push_child(cell);
+        }
+        fresh.push_child(column);
+    }
+    let mut current = fresh.clone().into_shared();
+    let mut frames = FrameCache::default();
+    let input = Interaction::default();
+    let viewport = Size::new(200., 164.);
+    let handles = [FocusHandle::default(), FocusHandle::default()];
+    let link = StyledText::from_markdown("[link](https://example.org)").unwrap();
+    let mut seed = 27_012_027_u64;
+    let mut next = || {
+        seed = seed
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        seed >> 32
+    };
+    for step in 0..384 {
+        let old = current.clone();
+        let linked = old.contains_scene_feature(SceneFeature::TextLinks);
+        current.edit(|root| {
+            for _ in 0..1 + next() % 4 {
+                let group = (next() % 3) as usize;
+                let index = (next() % 4) as usize;
+                let v = next() % 8;
+                let value = v as f64;
+                let (key, property): (Id, Option<Value>) = match next() % 12 {
+                    0 => (Id::VISIBLE, Some((v % 2 == 0).into())),
+                    1 => (Id::ENABLED, Some((v % 2 == 0).into())),
+                    2 => (Id::HEIGHT, Some(Length(value + 19.).into())),
+                    3 => (Id::HEIGHT, Some(Percent(value + 17.).into())),
+                    4 => (Id::Z, Some((value - 3.).into())),
+                    5 => (Id::TRANSFORM_ROTATION, Some((value * 3. - 8.).into())),
+                    6 => (Id::TRANSFORM_ROTATION, None),
+                    7 => (Id::CLIP, Some((v % 2 == 0).into())),
+                    8 => (Id::OPACITY, Some((0.15 + value / 10.).into())),
+                    9 if index == 3 => (Id::TEXT, Some(link.clone().into())),
+                    10 => (Id::TEXT, None),
+                    _ => {
+                        let h = &handles[v as usize % 2];
+                        fresh.children[group].children[index].set_focus_handle(h);
+                        root.child(group, |row| {
+                            row.child(index, |cell| cell.set_focus_handle(h))
+                        })
+                        .flatten()
+                        .unwrap();
+                        continue;
+                    }
+                };
+                let expected = &mut fresh.children[group].children[index];
+                let prior = if let Some(property) = &property {
+                    expected.properties.insert(key, property.clone())
+                } else {
+                    expected.properties.remove(key)
+                };
+                let actual = root
+                    .child(group, |row| {
+                        row.child(index, |cell| {
+                            if let Some(property) = property {
+                                cell.set_property(key, property)
+                            } else {
+                                cell.remove_property(key)
+                            }
+                        })
+                    })
+                    .flatten()
+                    .unwrap();
+                assert_eq!(actual, prior);
+            }
+        });
+        assert_eq!(old.contains_scene_feature(SceneFeature::TextLinks), linked);
+        let frame = frames.prepare(Rc::new(current.clone()), viewport, &input, |scene| {
+            let layout = layout_with_input(&scene, viewport, &mut Text, &input);
+            (scene, layout)
+        });
+        let expected = layout_with_input(&fresh, viewport, &mut Text, &input);
+        assert_eq!(frame.layout().as_ref(), &expected, "step {step}");
+        assert_eq!(
+            current.contains_scene_feature(SceneFeature::TextLinks),
+            fresh.contains_scene_feature(SceneFeature::TextLinks)
+        );
+        for _ in 0..6 {
+            let point = Point {
+                x: (next() % 180) as f32 + 0.125,
+                y: (next() % 140) as f32 + 0.5,
+            };
+            assert_eq!(
+                input
+                    .target_at(frame.scene(), frame.layout(), point)
+                    .map(|t| t.path),
+                input.target_at(&fresh, &expected, point).map(|t| t.path),
+                "step {step}, {point:?}"
+            );
+        }
+    }
+}

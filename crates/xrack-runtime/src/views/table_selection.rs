@@ -93,7 +93,7 @@ impl TableSelectionAction {
         live_order: &TableColumnOrder,
         action: ControlAction,
     ) -> Option<Self> {
-        if table.table_selection.is_none() || &table.table_column_order != live_order {
+        if table.list_view().selection.is_none() || &table.table_columns().order != live_order {
             return None;
         }
         let selection = match action {
@@ -458,7 +458,7 @@ pub fn try_copy_table_text_in_order<M: ListModel, E>(
     columns: &[usize],
     mut cell: impl FnMut(usize, usize, &M::Item) -> Result<Option<String>, E>,
 ) -> Result<Option<String>, E> {
-    if table.standard_list_stamp != Some(rows.positions().stamp()) {
+    if table.model_stamp() != Some(rows.positions().stamp()) {
         return Ok(None);
     }
     let source = rows.source();
@@ -586,7 +586,7 @@ fn clipboard_selection<'a>(
     displayed_columns: &[usize],
 ) -> Option<ClipboardSelection<'a>> {
     let count = model.row_count();
-    let column_count = table.table_header.as_ref()?.columns.len();
+    let column_count = table.table_view().header.as_ref()?.columns.len();
     let mut columns: Vec<_> = displayed_columns
         .iter()
         .copied()
@@ -595,7 +595,7 @@ fn clipboard_selection<'a>(
     let mut rows = Vec::new();
     let mut range = 0..count;
     let mut cells = None;
-    if let Some(selection) = table.table_selection.as_deref() {
+    if let Some(selection) = table.list_view().selection.as_deref() {
         if selection.stamp.0 != model.structure_stamp().0 {
             return None;
         }
@@ -1317,7 +1317,8 @@ impl TableSelection {
             .and_then(|row| usize::try_from(row).ok());
         let target = table.selection_target();
         let columns = table
-            .table_header
+            .table_view()
+            .header
             .as_ref()
             .map_or(0, |header| header.columns.len());
         let multiple = table.boolean(Prop::MULTI_SELECT, false);
@@ -1326,10 +1327,10 @@ impl TableSelection {
         }
         let snapshot = self
             .snapshot(model, current, target, columns, multiple)
-            .with_column_order(table.table_column_order.clone());
-        table.table_selection =
+            .with_column_order(table.table_columns().order.clone());
+        table.list_view_mut().selection =
             (multiple || target != SelectionTarget::Rows || self.has_explicit_selection())
-                .then(|| Box::new(snapshot));
+                .then(|| ::std::rc::Rc::new(snapshot));
     }
 
     #[doc(hidden)]
@@ -1339,7 +1340,7 @@ impl TableSelection {
             .int(Prop::CURRENT_INDEX)
             .and_then(|index| usize::try_from(index).ok());
         let snapshot = self.snapshot(model, current, SelectionTarget::Rows, 0, multiple);
-        list.table_selection = multiple.then(|| Box::new(snapshot));
+        list.list_view_mut().selection = multiple.then(|| ::std::rc::Rc::new(snapshot));
     }
 
     /// Apply a scene's selection only while its row order and selection mode still apply.
@@ -1361,7 +1362,7 @@ impl TableSelection {
                 return Ok(None);
             }
             let rows = rows()?;
-            if table.standard_list_stamp != Some(rows.structure_stamp()) || reads.changed() {
+            if table.model_stamp() != Some(rows.structure_stamp()) || reads.changed() {
                 return Ok(None);
             }
             let row_count = rows.row_count();
@@ -1372,13 +1373,13 @@ impl TableSelection {
             {
                 return Ok(None);
             }
-            let selection = if table.table_selection.is_some() {
+            let selection = if table.list_view().selection.is_some() {
                 let Some(selection) =
                     TableSelectionAction::from_control(table, &options.order, action)
                 else {
                     return Ok(None);
                 };
-                if table.table_header.is_none()
+                if table.table_view().header.is_none()
                     && !matches!(
                         selection,
                         TableSelectionAction::Row { .. }
@@ -1411,7 +1412,8 @@ impl TableSelection {
         };
         if let Some(selection) = selection {
             let column_count = table
-                .table_header
+                .table_view()
+                .header
                 .as_ref()
                 .map_or(0, |header| header.columns.len());
             let view = self
@@ -1872,11 +1874,11 @@ mod tests {
         let selection = TableSelection::default();
         let model = 3_i64;
         let mut table = Node::new("TableView", None);
-        table.table_header = Some(Box::new(crate::TableHeader {
+        table.table_view_mut().header = Some(crate::TableHeader {
             columns: (0..3).map(|_| Node::new("TableColumn", None)).collect(),
             sort: None,
-            column_widths: Vec::new(),
-        }));
+            column_widths: Default::default(),
+        });
         for (column, operation) in [(1, RowSelection::Replace), (2, RowSelection::Toggle)] {
             let view = selection.snapshot(&model, None, SelectionTarget::Columns, 3, true);
             assert!(
@@ -1890,7 +1892,7 @@ mod tests {
                     .is_some()
             );
         }
-        table.table_selection = Some(Box::new(selection.snapshot(
+        table.list_view_mut().selection = Some(::std::rc::Rc::new(selection.snapshot(
             &model,
             None,
             SelectionTarget::Columns,

@@ -658,7 +658,7 @@ pub(crate) fn measure_with_width(
 }
 
 fn stable_measurement(node: &Node) -> bool {
-    if node.row_key.is_some() || node.list.is_some() {
+    if node.row_key.is_some() || node.list_view().metrics.is_some() {
         return false;
     }
     match node.kind {
@@ -875,7 +875,7 @@ pub(crate) fn measure_axis(
         .filter(|child| linear_child(node, child));
     let remeasure = matches!(axis, Axis::Horizontal) && children.clone().any(reflows_at_width);
     let alignment = layout_alignment(node);
-    let default_cross = cross_alignment(node, "cross-axis-alignment");
+    let default_cross = cross_alignment(node, Prop::CROSS_AXIS_ALIGNMENT);
     let legacy = legacy_box(node.kind);
     let mut line_infos = Vec::new();
     let mut baseline_extents = [0.0_f32; 2];
@@ -892,7 +892,7 @@ pub(crate) fn measure_axis(
         main_stretch += f64::from(child_main.stretch);
         cross.min = cross.min.max(child_cross.min);
         cross.preferred = cross.preferred.max(child_cross.preferred);
-        let child_alignment = match cross_alignment(child, "cross-axis-self-alignment") {
+        let child_alignment = match cross_alignment(child, Prop::CROSS_AXIS_SELF_ALIGNMENT) {
             CrossAxisAlignment::Auto => default_cross,
             value => value,
         };
@@ -1041,7 +1041,7 @@ pub(crate) fn layout_alignment(node: &Node) -> LayoutAlignment {
     }
 }
 
-pub(crate) fn cross_alignment(node: &Node, property: &str) -> CrossAxisAlignment {
+pub(crate) fn cross_alignment(node: &Node, property: Prop) -> CrossAxisAlignment {
     match node.properties.get(property) {
         Some(Value::CrossAxisAlignment(value)) => *value,
         _ => CrossAxisAlignment::Auto,
@@ -1220,7 +1220,7 @@ pub(crate) fn children(
     let cross_available = axis.other().extent(available);
     let gap = spacing(node);
     let alignment = layout_alignment(node);
-    let default_cross = cross_alignment(node, "cross-axis-alignment");
+    let default_cross = cross_alignment(node, Prop::CROSS_AXIS_ALIGNMENT);
     let legacy = legacy_box(node.kind);
     let cross_properties = axis.other().properties();
 
@@ -1232,7 +1232,7 @@ pub(crate) fn children(
         let metrics = measure(child, available, text);
         let mut main = metrics.along(axis);
         let mut cross = metrics.along(axis.other());
-        let cross_alignment = match cross_alignment(child, "cross-axis-self-alignment") {
+        let cross_alignment = match cross_alignment(child, Prop::CROSS_AXIS_SELF_ALIGNMENT) {
             CrossAxisAlignment::Auto => default_cross,
             value => value,
         };

@@ -11,13 +11,12 @@ impl Interaction {
         let (path, slot) = Self::visible_table_row_header(scene, layout, target)?;
         let table = scene.at_path(path)?;
         let index = table.row_for_slot(slot)?;
-        let action =
-            table
-                .table_selection
-                .as_ref()
-                .map_or(ControlAction::Select(index), |selection| {
-                    ControlAction::TableSelection(selection.row_header_action(index, operation))
-                });
+        let action = table.list_view().selection.as_ref().map_or(
+            ControlAction::Select(index),
+            |selection| {
+                ControlAction::TableSelection(selection.row_header_action(index, operation))
+            },
+        );
         Some(ControlInput {
             path: path.to_vec(),
             action,
@@ -59,7 +58,7 @@ impl Interaction {
             target: target.clone(),
             column,
             start,
-            order: node.table_column_order.clone(),
+            order: node.table_columns().order.clone(),
             mirrored: table.mirrored(),
             claimed: false,
             scroll_wake: None,
@@ -196,7 +195,7 @@ impl Interaction {
             table: Target::from_node(path.to_vec(), node, true, scene.row_key_at(path)),
             from: node.row_for_slot(slot)?,
             row: node.children.get(slot)?.row_key?,
-            stamp: node.standard_list_stamp?,
+            stamp: node.model_stamp()?,
             start,
             claimed: false,
             touch: false,
@@ -304,14 +303,14 @@ impl Interaction {
             NavigationKey::Down => from.checked_add(1)?,
             _ => return None,
         };
-        let count = node.list?.row_count;
+        let count = node.list_view().metrics?.row_count;
         (from < count && to < count).then_some(ControlInput {
             path: path.to_vec(),
             action: ControlAction::MoveRow {
                 from,
                 to,
                 row,
-                stamp: node.standard_list_stamp?,
+                stamp: node.model_stamp()?,
             },
         })
     }

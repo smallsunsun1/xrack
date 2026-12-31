@@ -907,7 +907,7 @@ impl Instance {
             return self.render_tree_view(view, node);
         }
         let model = self.view_model(view)?;
-        node.list = Some(ListMetrics {
+        node.list_view_mut().metrics = Some(ListMetrics {
             row_count: model.row_count(),
             first_row: 0,
         });
@@ -922,7 +922,7 @@ impl Instance {
                 .insert(property, self.list_selection_index(view, &model)?.into());
         }
         let state = self.repeat_state(view);
-        node.standard_list_stamp = model.stamp();
+        node.set_model_stamp(model.stamp());
         if let Some(path) = &view.height_field
             && let Some(Model::Records(records)) = model.source.as_deref()
         {
@@ -932,7 +932,7 @@ impl Instance {
                 _ => Length::default(),
             };
             let base = ListMetrics::row_height(node);
-            node.row_heights = if let Some(positions) = model.positions() {
+            node.list_view_mut().row_heights = if let Some(positions) = model.positions() {
                 state
                     .row_heights
                     .table_snapshot(records.model(), base, positions, field)
@@ -944,7 +944,7 @@ impl Instance {
             && let Some(Model::Records(records)) = model.source.as_deref()
         {
             let path = path.clone();
-            node.list_sections = Some(state.list_sections.snapshot(
+            node.list_view_mut().sections = Some(state.list_sections.snapshot(
                 records.model(),
                 model.positions(),
                 move |record| match record.field_path(&path) {
@@ -1015,7 +1015,7 @@ impl Instance {
             && let Model::Records(records) = model.as_ref()
         {
             let path = path.clone();
-            node.row_heights = state.row_heights.tree_snapshot(
+            node.list_view_mut().row_heights = state.row_heights.tree_snapshot(
                 records.model(),
                 ListMetrics::row_height(node),
                 &tree,
@@ -1064,7 +1064,7 @@ impl Instance {
                 view,
                 range,
                 columns,
-                scene.and_then(|node| node.standard_list_stamp),
+                scene.and_then(|node| node.model_stamp()),
             );
         }
         let model = self.view_model(view)?;

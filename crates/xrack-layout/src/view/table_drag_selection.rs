@@ -49,7 +49,7 @@ impl TableDragSelection {
         parent_row: Option<RowKey>,
         mirrored: bool,
     ) -> Option<Self> {
-        let view = node.table_selection.as_ref()?;
+        let view = node.list_view().selection.as_ref()?;
         if !view.multiple() || !node.boolean("drag-select", false) {
             return None;
         }
@@ -68,7 +68,7 @@ impl TableDragSelection {
             id: ElementId::of(node),
             anchor,
             stamp: view.structure_stamp(),
-            order: node.table_column_order.clone(),
+            order: node.table_columns().order.clone(),
             mirrored,
             target: view.target(),
             additive,
@@ -98,7 +98,7 @@ impl TableDragSelection {
                 || (self.gesture == node.selection_gesture()
                     && self.hold_interval == node.selection_hold_interval()))
             && node.table_selection_drag() == self.drag_handle
-            && node.table_column_order == self.order
+            && node.table_columns().order == self.order
             && item.scroll_axis_reversed(Orientation::Horizontal) == self.mirrored
             && item.visible
             && item.enabled
@@ -111,7 +111,7 @@ impl TableDragSelection {
                                 .all(|&(_, column)| table.is_column_visible(column))
                         })
                 }))
-            && node.table_selection.as_ref().is_some_and(|view| {
+            && node.list_view().selection.as_ref().is_some_and(|view| {
                 view.multiple()
                     && view.target() == self.target
                     && view.structure_stamp() == self.stamp
@@ -170,7 +170,7 @@ impl TableDragSelection {
     pub fn preview(&self, node: &Node, item: &LayoutNode, point: Point) -> Vec<Rect> {
         let (Some(table), Some(_), Some(end)) = (
             item.table.as_ref(),
-            node.list,
+            node.list_view().metrics,
             self.endpoint(node, item, point),
         ) else {
             return Vec::new();
@@ -252,7 +252,11 @@ pub(crate) fn selection_handles(
     node: &Node,
     item: &LayoutNode,
 ) -> Option<[Option<TableSelectionHandle>; 2]> {
-    handles_for_range(node, item, node.table_selection.as_ref()?.drag_range()?)
+    handles_for_range(
+        node,
+        item,
+        node.list_view().selection.as_ref()?.drag_range()?,
+    )
 }
 
 fn handles_for_range(
@@ -260,7 +264,7 @@ fn handles_for_range(
     item: &LayoutNode,
     [(row_a, col_a), (row_b, col_b)]: [(usize, usize); 2],
 ) -> Option<[Option<TableSelectionHandle>; 2]> {
-    let view = node.table_selection.as_ref()?;
+    let view = node.list_view().selection.as_ref()?;
     if !view.multiple() || !node.boolean("drag-select", false) || !item.visible || !item.enabled {
         return None;
     }
@@ -357,6 +361,7 @@ fn span(a: usize, b: usize) -> std::ops::RangeInclusive<usize> {
 
 pub(crate) fn row_edge_delta(node: &Node, item: &LayoutNode, body: Rect, y: f32) -> f32 {
     if let Some(last) = node
+        .list_view()
         .frozen_row_count
         .checked_sub(1)
         .and_then(|i| item.children.get(i))

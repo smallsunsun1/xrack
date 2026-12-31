@@ -12,7 +12,7 @@ fn stack(id: &'static str, child: Node) -> Node {
         |_| {}
     ));
     let mut view = node("StackView", id);
-    view.stack = Some(state.snapshot(&pages, || "home".into()));
+    view.stack_view_mut().snapshot = Some(state.snapshot(&pages, || "home".into()));
     length(&mut view, "width", 220.0);
     length(&mut view, "height", 130.0);
     let mut detail = node("StackPage", "detail");
@@ -74,14 +74,15 @@ fn system_back_lazily_prepares_the_predecessor_and_resumes_from_either_edge() {
         ));
         let mut input = Interaction::default();
         let at_rest = render();
-        assert!(at_rest.swipe_preview.is_none());
+        assert!(at_rest.stack_view().swipe_preview.is_none());
         input.set_reduce_motion(true);
         assert!(!input.follow_system_back(&at_rest, &[], 160.0 * sign));
-        assert!(render().swipe_preview.is_none());
+        assert!(render().stack_view().swipe_preview.is_none());
         input.set_reduce_motion(false);
         assert!(input.follow_system_back(&at_rest, &[], 160.0 * sign));
         let dragging = render();
         let (index, previous) = dragging
+            .stack_view()
             .swipe_preview
             .as_ref()
             .unwrap()
@@ -102,7 +103,7 @@ fn system_back_lazily_prepares_the_predecessor_and_resumes_from_either_edge() {
         assert!(input.finish_system_back(true));
         assert!(state.navigate(&pages, || "home".into(), None, StackNavigation::Pop, |_| {}));
         let popped = render();
-        assert!(popped.swipe_preview.is_none());
+        assert!(popped.stack_view().swipe_preview.is_none());
         let after = frame(&popped);
         let mut transitions = StackTransitions::default();
         let now = Instant::now();
@@ -144,7 +145,7 @@ fn back_return_starts_at_the_drag_offset_and_scales_with_distance() {
         assert!(input.finish_system_back(commit));
         let current = render();
         let after = frame(&current);
-        assert!(current.swipe_preview.is_none());
+        assert!(current.stack_view().swipe_preview.is_none());
         let mut transitions = StackTransitions::default();
         let now = Instant::now();
         transitions.update_with_input((&dragging, &before), (&current, &after), now, Some(&input));
@@ -152,7 +153,7 @@ fn back_return_starts_at_the_drag_offset_and_scales_with_distance() {
         let slide = transitions.at(&[]).unwrap();
         assert_eq!(slide.incoming_offset(), 0.25 * sign);
         let (outgoing, _, offset, clip) = slide.outgoing().next().unwrap();
-        assert_eq!(outgoing.id, Some("home"));
+        assert_eq!(outgoing.element_id(), Some("home"));
         assert_eq!(offset, -0.75 * sign);
         assert_eq!(clip, if sign > 0.0 { 0.0..0.25 } else { 0.75..1.0 });
         let point = Point { x: 10.0, y: 10.0 };
@@ -259,11 +260,11 @@ fn stack_scroll_returns_to_the_same_viewport_and_drops_replaced_or_removed_pages
     let render = |owner: &ItemMounts, input: &mut Interaction| {
         let mut scene = node("Window", "root");
         let mut view = node("StackView", "nav");
-        view.stack = Some(state.snapshot(&pages, initial));
+        view.stack_view_mut().snapshot = Some(state.snapshot(&pages, initial));
         length(&mut view, "width", 220.0);
         length(&mut view, "height", 130.0);
         let mut home = node("StackPage", "home");
-        if view.stack.as_ref().unwrap().current() == Some("home") {
+        if view.stack_view().snapshot.as_ref().unwrap().current() == Some("home") {
             let mut viewport = node("ScrollView", "reader");
             viewport.set_item_mount(owner, "reader");
             length(&mut viewport, "width", 200.0);
@@ -405,7 +406,7 @@ fn outside_focus_finds_a_single_stack_and_keeps_its_revision() {
     let mut scene = node("Window", "root");
     let mut view = stack("route", button("detail-action"));
     length(&mut view, "y", 40.0);
-    let revision = view.stack.as_ref().unwrap().revision();
+    let revision = view.stack_view().snapshot.as_ref().unwrap().revision();
     scene.children.extend([button("toolbar"), view]);
     let frame = frame(&scene);
     let mut input = Interaction::default();

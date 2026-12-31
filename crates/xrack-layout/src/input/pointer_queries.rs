@@ -286,7 +286,7 @@ impl Interaction {
         node: &Node,
         scene: Option<&Node>,
     ) -> bool {
-        node.tree.as_ref().is_some_and(|tree| {
+        node.tree_view().snapshot.as_ref().is_some_and(|tree| {
             let Some(path) = self.scroll_source_path(path, node, scene) else {
                 return false;
             };

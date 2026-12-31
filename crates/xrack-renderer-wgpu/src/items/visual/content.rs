@@ -31,7 +31,7 @@ impl Renderer {
                 controls::menu_header(&mut self.canvas, &self.text, theme, node, layout, active)?
             }
             Content::Video => {
-                if let (Some(key), Some(frame)) = (node.media_key(), &node.media_frame) {
+                if let (Some(key), Some(frame)) = (node.media_key(), &node.media_view().frame) {
                     self.images.draw_video(
                         &mut self.canvas,
                         key,

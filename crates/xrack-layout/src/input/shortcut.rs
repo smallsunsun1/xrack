@@ -212,7 +212,7 @@ pub(crate) fn bindings(
                 },
                 element_id: ElementId::of(node),
                 row_key: scene.row_key_at(path),
-                command: node.action,
+                command: node.button_view().action,
                 auto_repeat: node.boolean("auto-repeat", false),
             });
         }

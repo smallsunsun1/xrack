@@ -3,9 +3,7 @@ use crate::{DialGeometry, NavigationKey, Rect, Size, SliderGeometry, grid::Place
 use xrack_runtime::ItemKind;
 use xrack_runtime::{LayoutDirection, Node, Orientation, RangeAction, SliderInterval, SliderRange};
 
-pub(super) struct Slider {
-    pub interval: bool,
-}
+pub(super) use xrack_runtime::items::Slider;
 
 impl Item for Slider {
     fn update_paint_node(&self, cx: super::PaintUpdate<'_>) -> super::visual::ItemPaintNode {

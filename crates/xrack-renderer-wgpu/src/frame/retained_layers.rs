@@ -4169,7 +4169,7 @@ impl Renderer {
                     };
                     let clip = placed.bounds.intersect(placed.clip).intersect(raster);
                     let interior = shape.contains_rect(clip.inset(-1.0 / scale));
-                    let label = (node.swipe_preview.is_none()
+                    let label = (node.stack_view().swipe_preview.is_none()
                         && placed.visible
                         && !child.scene_texture_only()
                         && matches!(item_paint(child), ItemPaint::Label)
@@ -4469,7 +4469,7 @@ impl Renderer {
         };
         let shape = group.shape;
         if group.children.is_empty()
-            || group.node.swipe_preview.is_some()
+            || group.node.stack_view().swipe_preview.is_some()
             || !layout.visible
             || node.scene_texture_only()
             || !matches!(item_paint(node), ItemPaint::Image { animated: false })
@@ -5124,7 +5124,7 @@ fn collect_idle_controls(
     if !layout.visible {
         return true;
     }
-    if threaded_canvas(node) || node.list.is_some() {
+    if threaded_canvas(node) || node.list_view().metrics.is_some() {
         return false;
     }
     let paint = item_paint(node);

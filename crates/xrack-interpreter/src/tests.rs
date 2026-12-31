@@ -668,7 +668,7 @@ fn virtual_delegate_retains_local_state_and_rejects_replaced_rows() {
     let viewport = |ui: &Instance, index| {
         let mut scene = ui.try_render().unwrap().as_ref().clone();
         let list = &mut scene.children[0];
-        list.list.as_mut().unwrap().first_row = index;
+        list.list_view_mut().metrics.as_mut().unwrap().first_row = index;
         list.children = ui
             .list_rows(&[0], index..index + 1)
             .into_iter()

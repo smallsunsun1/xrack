@@ -84,7 +84,7 @@ impl ButtonHoldTiming {
             });
         }
         let delay = node.int("press-and-hold-interval").unwrap_or(800);
-        (node.press_and_hold_handler && delay > 0).then(|| Self {
+        (node.press_and_hold_handler() && delay > 0).then(|| Self {
             delay: Duration::from_millis(delay.min(60_000) as u64),
             interval: None,
         })

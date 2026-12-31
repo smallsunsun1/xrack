@@ -125,7 +125,7 @@ impl RenderGraph {
         self.first = span.start;
         self.slots.clear();
         self.pending.borrow_mut().clear();
-        if root.list.is_some() {
+        if root.list_view().metrics.is_some() {
             self.pages.clear();
             return;
         }
@@ -222,7 +222,7 @@ impl RenderGraph {
     // mount belong to the keyed painter. Damage to the window itself affects
     // composition, not every child's local content.
     fn partition(&mut self, root: &Node) {
-        if root.list.is_some()
+        if root.list_view().metrics.is_some()
             || root.children.len() + 1 == self.slots.len() && root.children.len() > 64
         {
             return;
@@ -248,7 +248,7 @@ impl RenderGraph {
             {
                 continue;
             }
-            if plan.local() & RenderPlan::STRUCTURE != 0 || child.list.is_some() {
+            if plan.local() & RenderPlan::STRUCTURE != 0 || child.list_view().metrics.is_some() {
                 continue;
             }
             while self.invalid.get(cursor).is_some_and(|r| r.end <= start) {
@@ -340,8 +340,8 @@ impl RenderGraph {
         // A materialized view owns its row wrappers. Its template span
         // describes declarations, not the current visible range. Descending
         // into synthetic ListRows would discard the whole fixed arena.
-        if node.list.is_some() || plan.local() & RenderPlan::STRUCTURE != 0 {
-            self.slots[index].as_mut()?.scoped = node.list.is_some();
+        if node.list_view().metrics.is_some() || plan.local() & RenderPlan::STRUCTURE != 0 {
+            self.slots[index].as_mut()?.scoped = node.list_view().metrics.is_some();
             self.slots[index + 1..end].fill_with(Default::default);
             if end > index + 1 {
                 self.pending

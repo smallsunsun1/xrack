@@ -344,7 +344,7 @@ impl TreeSnapshot {
     #[doc(hidden)]
     pub fn matches_scene_order(&self, scene: Option<&Node>) -> bool {
         scene.is_none_or(|node| {
-            node.tree.as_deref().is_some_and(|old| {
+            node.tree_view().snapshot.as_deref().is_some_and(|old| {
                 std::ptr::eq(self, old) || (self.same_model(old) && self.rows() == old.rows())
             })
         })
@@ -1326,17 +1326,17 @@ impl TreeState {
     /// Publish the same visible rows for layout, painting and input routing.
     #[doc(hidden)]
     pub fn populate_scene(&self, node: &mut Node, tree: Arc<TreeSnapshot>) {
-        node.list = Some(ListMetrics {
+        node.list_view_mut().metrics = Some(ListMetrics {
             row_count: tree.rows().len(),
             first_row: 0,
         });
         node.properties
             .entry("current-key")
             .or_insert(Value::Int(-1));
-        node.tree_selection = node
+        node.tree_view_mut().selection = node
             .boolean(Prop::MULTI_SELECT, false)
             .then(|| self.selection());
-        node.tree = Some(tree);
+        node.tree_view_mut().snapshot = Some(tree);
     }
 
     /// Resolve a scene's positional input to stable rows before changing tree state.
@@ -1353,10 +1353,10 @@ impl TreeState {
         let crate::RoutedEvent::Control(action) = *input.event() else {
             return Ok(None);
         };
-        let Some(snapshot) = &node.tree else {
+        let Some(snapshot) = &node.tree_view().snapshot else {
             return Ok(None);
         };
-        let snapshot_multiple = node.tree_selection.is_some();
+        let snapshot_multiple = node.tree_view().selection.is_some();
         let action = match action {
             ControlAction::Select(index) => {
                 let Some(item) = snapshot.rows().get(index) else {

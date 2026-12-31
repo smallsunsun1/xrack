@@ -89,7 +89,7 @@ enum Mode {
 impl Mode {
     fn for_node(node: &Node) -> Self {
         if matches!(
-            node.table_cell_editor,
+            node.cell_view().editor,
             Some(TableCellEditor::Int | TableCellEditor::Float)
         ) {
             return Self::SignedNumber;

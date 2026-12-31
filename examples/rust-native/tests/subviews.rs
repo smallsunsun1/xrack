@@ -208,11 +208,11 @@ fn replacing_bound_list_and_mesh_refreshes_only_their_projections() {
             .child(SceneView3D::new().child(Model3D::new().mesh(&key)))
     });
     let a = app.render_shared();
-    assert_eq!(a.children[0].list.unwrap().row_count, 1);
+    assert_eq!(a.children[0].list_view().metrics.unwrap().row_count, 1);
     rows.set(vec!["new".into(), "second".into()]);
     let b = app.render_shared();
     assert!(a.children[1].shares_storage_with(&b.children[1]));
-    assert_eq!(b.children[0].list.unwrap().row_count, 2);
+    assert_eq!(b.children[0].list_view().metrics.unwrap().row_count, 2);
     assert_eq!(app.list_rows(&[0], 0..1)[0].text("text"), Some("new"));
     mesh.set("primitive:sphere");
     let c = app.render_shared();

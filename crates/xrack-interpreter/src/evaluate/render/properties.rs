@@ -144,11 +144,15 @@ impl Instance {
                         )
                     }));
                 }
-                node.scroll_event_handler = node.kind == ItemKind::CustomItem
-                    || element.handlers.contains_key("scroll-event");
+                node.set_scroll_event_handler(
+                    node.kind == ItemKind::CustomItem
+                        || element.handlers.contains_key("scroll-event"),
+                );
                 if node.kind == ItemKind::CustomItem {
-                    node.key_handlers = xrack_runtime::KeyPhase::Pressed.mask()
-                        | xrack_runtime::KeyPhase::Released.mask();
+                    node.set_key_handlers(
+                        xrack_runtime::KeyPhase::Pressed.mask()
+                            | xrack_runtime::KeyPhase::Released.mask(),
+                    );
                     node.observe_custom_item_updates();
                 }
             }
@@ -166,7 +170,7 @@ impl Instance {
         if matches!(element.visual, Visual::Builtin(_))
             && element.handlers.contains_key("press-and-hold")
         {
-            node.press_and_hold_handler = true;
+            node.set_press_and_hold_handler(true);
         }
         if let Some(handle) = self.0.focus.get(&element.key) {
             node.set_focus_handle(handle);
@@ -187,10 +191,12 @@ impl Instance {
             element.visual,
             Visual::Builtin(ItemKind::FocusScope | ItemKind::CustomItem)
         ) {
-            node.key_handlers |= xrack_runtime::KeyPhase::ALL
-                .iter()
-                .filter(|phase| element.handlers.contains_key(phase.handler()))
-                .fold(0, |mask, phase| mask | phase.mask());
+            node.add_key_handlers(
+                xrack_runtime::KeyPhase::ALL
+                    .iter()
+                    .filter(|phase| element.handlers.contains_key(phase.handler()))
+                    .fold(0, |mask, phase| mask | phase.mask()),
+            );
         }
         if element.delegate {
             node.set_property("__item-delegate", Value::Bool(true));

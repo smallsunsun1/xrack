@@ -67,7 +67,7 @@ impl Interaction {
     ) -> Option<(Rect, Point)> {
         if !drag.claimed
             || !drag.table.matches_node(node)
-            || node.standard_list_stamp != Some(drag.stamp)
+            || node.model_stamp() != Some(drag.stamp)
             || !node.boolean("movable-rows", false)
             || !layout.visible
             || !layout.enabled
@@ -88,7 +88,7 @@ impl Interaction {
         point: Point,
     ) -> Option<(usize, Rect)> {
         let (visible, point) = Self::row_move_position(drag, node, layout, point)?;
-        let list = node.list?;
+        let list = node.list_view().metrics?;
         let rows = node
             .children
             .iter()
@@ -144,7 +144,7 @@ impl Interaction {
         (drag.claimed
             && drag.table.path == path
             && node.boolean("movable-rows", false)
-            && node.standard_list_stamp == Some(drag.stamp))
+            && node.model_stamp() == Some(drag.stamp))
         .then_some(drag.row)
     }
 
@@ -254,7 +254,7 @@ impl Interaction {
             || !layout.visible
             || !layout.enabled
             || !node.boolean("movable-columns", false)
-            || drag.order != node.table_column_order
+            || drag.order != node.table_columns().order
             || !layout.contains_clip_point(point)
         {
             return None;

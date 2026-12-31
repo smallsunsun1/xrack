@@ -332,7 +332,7 @@ impl Node {
             && matches!(input, InputType::Text | InputType::Search)
             && !crate::is_spin_box(self.kind)
             && !matches!(
-                self.table_cell_editor,
+                self.cell_view().editor,
                 Some(crate::TableCellEditor::Int | crate::TableCellEditor::Float)
             );
         let capitalization = match self.keyboard_capitalization() {

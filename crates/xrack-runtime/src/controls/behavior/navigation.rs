@@ -83,7 +83,7 @@ impl Node {
         tab_is_closable(self, item).then_some(TabClose {
             index,
             row: item.row_key,
-            stamp: self.standard_list_stamp,
+            stamp: self.model_stamp(),
         })
     }
 }
@@ -189,7 +189,7 @@ impl Node {
             to,
             source: group_item(self, from)?.row_key?,
             destination: group_item(self, to)?.row_key?,
-            stamp: self.standard_list_stamp?,
+            stamp: self.model_stamp()?,
         })
     }
 }
@@ -257,7 +257,7 @@ impl Node {
 
     fn push_radio_option_block(&mut self, stamp: Option<(u64, u64)>) {
         let end = self.children.len();
-        let blocks = self.radio_option_blocks.get_or_insert_with(Rc::default);
+        let blocks = self.radio_view_mut().blocks.get_or_insert_with(Rc::default);
         let start = blocks.last().map_or(0, |block| block.end);
         let scope = blocks.len() as u64 + 1;
         Rc::make_mut(blocks).push(RadioOptionBlock { end, stamp });
@@ -280,7 +280,7 @@ impl Node {
         if slot >= self.children.len() {
             return None;
         }
-        let Some(blocks) = &self.radio_option_blocks else {
+        let Some(blocks) = &self.radio_view().blocks else {
             return Some((slot, 0));
         };
         let declaration = blocks.partition_point(|block| block.end <= slot);
@@ -297,7 +297,8 @@ impl Node {
         declaration: usize,
         model: &impl ListModel,
     ) -> bool {
-        self.radio_option_blocks
+        self.radio_view()
+            .blocks
             .as_ref()
             .and_then(|blocks| blocks.get(declaration))
             .and_then(|block| block.stamp)
@@ -471,7 +472,7 @@ impl PageIdentity {
             Self::Row(key)
         } else if let Some(id) = page.shared_element_id() {
             Self::Named(id)
-        } else if let Some(id) = page.id {
+        } else if let Some(id) = page.static_element_id() {
             Self::Named(Arc::from(id))
         } else {
             Self::Slot(slot, page.kind)
@@ -548,7 +549,8 @@ impl SwipePreviewHandle {
             return None;
         };
         let stack = node
-            .stack
+            .stack_view()
+            .snapshot
             .as_ref()
             .filter(|stack| stack.revision() == revision)?;
         let route = stack.routes().get(stack.depth().checked_sub(2)?)?;
@@ -566,7 +568,7 @@ impl Node {
     #[doc(hidden)]
     pub fn enable_swipe_preview(&mut self, handle: SwipePreviewHandle) {
         self.set_swipe_preview_handle(Some(handle));
-        self.swipe_preview = Some(Box::new(SwipePreview { page: None }));
+        self.stack_view_mut().swipe_preview = Some(Box::new(SwipePreview { page: None }));
     }
 }
 
@@ -699,10 +701,10 @@ impl Node {
                 Ok(pages)
             },
         )?;
-        if let Some(preview) = &mut self.swipe_preview {
+        if let Some(preview) = self.swipe_preview_mut() {
             preview.page = if pages.is_empty() { None } else { painted };
         }
-        self.standard_list_stamp = stamp;
+        self.set_model_stamp(stamp);
         self.children.extend(pages);
         Ok(())
     }
@@ -724,12 +726,12 @@ impl Node {
 
     #[doc(hidden)]
     pub fn snapshot_group_options(&mut self, model: &impl ListModel) {
-        self.standard_list_stamp = Some(model.contents_stamp());
+        self.set_model_stamp(Some(model.contents_stamp()));
     }
 
     #[doc(hidden)]
     pub fn group_options_are_current(&self, model: &impl ListModel) -> bool {
-        self.standard_list_stamp == Some(model.contents_stamp())
+        self.model_stamp() == Some(model.contents_stamp())
     }
 }
 
@@ -776,7 +778,7 @@ impl Node {
         mut mount: impl FnMut(usize, &mut Node) -> Result<(), E>,
     ) -> Result<(), E> {
         if self.kind == ItemKind::StackView {
-            self.swipe_preview = None;
+            self.stack_view_mut().swipe_preview = None;
             if !self.is_visible() {
                 return Ok(());
             }
@@ -798,12 +800,14 @@ impl Node {
                 mount(index, &mut self.children[index])?;
             }
             if let Some((handle, index, mut page)) = preview {
-                if let (Some(stack), Some(property)) = (self.stack.as_ref(), handle.1.upgrade()) {
+                if let (Some(stack), Some(property)) =
+                    (self.stack_view().snapshot.as_ref(), handle.1.upgrade())
+                {
                     stack.with_entry(&property, stack.depth() - 2, || mount(index, &mut page))?;
                 } else {
                     mount(index, &mut page)?;
                 }
-                self.swipe_preview = Some(Box::new(SwipePreview {
+                self.stack_view_mut().swipe_preview = Some(Box::new(SwipePreview {
                     page: Some((index, page)),
                 }));
             }
@@ -820,7 +824,7 @@ impl Node {
             mount(slot, &mut page)?;
             painted = Some((slot, page));
         }
-        if let Some(preview) = &mut self.swipe_preview {
+        if let Some(preview) = self.swipe_preview_mut() {
             preview.page = painted;
         }
         Ok(())

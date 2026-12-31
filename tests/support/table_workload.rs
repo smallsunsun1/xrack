@@ -41,7 +41,7 @@ pub fn update_visible<C: Component>(
     rows: &VecModel<String>,
     step: usize,
 ) -> usize {
-    let Some(list) = ui.node(GRID).list else {
+    let Some(list) = ui.node(GRID).list_view().metrics else {
         panic!("table workload needs virtualized rows");
     };
     let index = list.first_row + 2;

@@ -114,7 +114,7 @@ impl<'a> Generator<'a> {
                 ItemKind::TreeView => {
                     let project = tree_projection_method(element_key(element)?);
                     quote! {
-                        let tree = view.tree.as_ref()?;
+                        let tree = view.tree_view().snapshot.as_ref()?;
                         let (live, model) = self.#project();
                         (tree.event_source_index(&live, index, key)?, model)
                     }
@@ -128,7 +128,7 @@ impl<'a> Generator<'a> {
                     };
                     quote! {
                         let rows = #rows;
-                        (rows.positions().event_source_index(view.standard_list_stamp, index)?, rows.source_model().clone())
+                        (rows.positions().event_source_index(view.model_stamp(), index)?, rows.source_model().clone())
                     }
                 }
                 _ => quote!((index, #resolved_model)),
@@ -216,7 +216,7 @@ impl<'a> Generator<'a> {
                 let model_index = if element.require_item_kind() == Ok(ItemKind::TreeView) {
                     let snapshot = tree_snapshot_method(element_key(element)?);
                     quote! {
-                        let tree = view.tree.as_ref()?;
+                        let tree = view.tree_view().snapshot.as_ref()?;
                         let live = self.#snapshot();
                         let index = tree.event_source_index(&live, index, key)?;
                     }
@@ -224,7 +224,7 @@ impl<'a> Generator<'a> {
                     let model = self.table_model(element)?;
                     quote! {
                         let rows = #model;
-                        let index = rows.positions().event_source_index(view.standard_list_stamp, index)?;
+                        let index = rows.positions().event_source_index(view.model_stamp(), index)?;
                     }
                 };
                 let record_history = table_history_item(element)?.is_some();

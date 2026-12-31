@@ -229,6 +229,10 @@ jobs:
           bazel test --lockfile_mode=update --nocache_test_results --test_output=all \
             --test_arg=--nocapture //benchmarks:item_property_benchmark
           python3 tools/ci/performance.py --output "$RUNNER_TEMP/ui-performance.json" --profile "$RUNNER_TEMP/ui-profile.gz"
+          bazel run --lockfile_mode=update -c opt //benchmarks:layout_subtree_benchmark -- 101 --batch-edits > "$RUNNER_TEMP/node-edits.csv"
+          cat "$RUNNER_TEMP/node-edits.csv"
+          bazel run --lockfile_mode=update -c opt //benchmarks:layout_subtree_benchmark -- 101 --item-views > "$RUNNER_TEMP/item-views.csv"
+          cat "$RUNNER_TEMP/item-views.csv"
       - name: Check compiler benchmarks and compile hardware-only harnesses
         if: inputs.compiler-tests && runner.os == 'macOS'
         run: |
@@ -278,6 +282,8 @@ jobs:
           overwrite: true
           path: |
             ${{ runner.temp }}/ui-performance.json
+            ${{ runner.temp }}/node-edits.csv
+            ${{ runner.temp }}/item-views.csv
             ${{ runner.temp }}/ui-profile.gz
       - name: Check spatial scenes on a hardware GPU
         if: github.event_name == 'workflow_dispatch' && inputs.spatial-gpu

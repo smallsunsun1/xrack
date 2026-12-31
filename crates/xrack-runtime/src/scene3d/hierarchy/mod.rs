@@ -6971,7 +6971,7 @@ impl Node {
     /// Resolve rigid-body poses and place particle emitters in the same scene snapshot.
     #[doc(hidden)]
     pub fn prepare_scene_view(&mut self, follow_authored_model: bool) {
-        if self.mounted_physics_source.is_none()
+        if self.metadata.spatial.mounted_physics_source.is_none()
             && let Some(Value::SceneObjects(model)) = self.properties.get("model")
             && model.has_loaded_physics()
             && matches!(
@@ -6980,11 +6980,11 @@ impl Node {
             )
         {
             let model = model.clone();
-            self.data_mut().mounted_physics_source = Some(model);
+            self.spatial_mut().mounted_physics_source = Some(model);
         }
         if (follow_authored_model
-            || self.spatial_physics.is_some()
-            || self.mounted_physics_source.is_some())
+            || self.metadata.spatial.spatial_physics.is_some()
+            || self.metadata.spatial.mounted_physics_source.is_some())
             && let (Some(Value::SceneObjects(model)), Some(Value::PhysicsWorld3D(world))) = (
                 self.properties.get("model"),
                 self.properties.get("physics-world"),

@@ -33,10 +33,10 @@ impl ListAnchor {
         path: &[usize],
         previous: &BTreeMap<Vec<usize>, Self>,
     ) -> Option<Self> {
-        node.list?;
+        node.list_view().metrics?;
         if !layout.visible
             || !node.boolean("preserve-scroll-anchor", false)
-            || node.row_locator().is_none() && node.tree.is_none()
+            || node.row_locator().is_none() && node.tree_view().snapshot.is_none()
             || node
                 .viewport_handle()
                 .as_ref()
@@ -48,7 +48,11 @@ impl ListAnchor {
         let scope = layout
             .nested_list_renderer()
             .map(|renderer| renderer.scope());
-        let tree_root = node.tree.as_ref().map(|tree| tree.root_identity());
+        let tree_root = node
+            .tree_view()
+            .snapshot
+            .as_ref()
+            .map(|tree| tree.root_identity());
         if layout.missing_list_rows {
             // A cancelled row request leaves no new anchor to capture.
             return Self::find(previous, path, scope)
@@ -63,7 +67,7 @@ impl ListAnchor {
             .children
             .iter()
             .enumerate()
-            .skip(node.frozen_row_count)
+            .skip(node.list_view().frozen_row_count)
             .filter_map(|(slot, row)| {
                 if row.kind != ItemKind::ListRow {
                     return None;
@@ -74,7 +78,7 @@ impl ListAnchor {
         if rows.is_empty() {
             return None;
         }
-        let tree_keys = if let Some(tree) = &node.tree {
+        let tree_keys = if let Some(tree) = &node.tree_view().snapshot {
             rows.iter()
                 .map(|&(_, index)| tree.rows().get(index).map(|item| item.key))
                 .collect::<Option<_>>()?
@@ -100,7 +104,7 @@ impl ListAnchor {
         if requested != self.offset {
             return None;
         }
-        let (candidate, index) = if let Some(tree) = &node.tree {
+        let (candidate, index) = if let Some(tree) = &node.tree_view().snapshot {
             self.tree_keys
                 .iter()
                 .enumerate()
@@ -139,7 +143,7 @@ pub(crate) fn capture_list_anchors(
         if !scene.contains_scene_feature(SceneFeature::VirtualList) {
             return;
         }
-        if scene.list.is_some() {
+        if scene.list_view().metrics.is_some() {
             if let Some(renderer) = layout.nested_list_renderer()
                 && layout.visible
             {
@@ -149,7 +153,7 @@ pub(crate) fn capture_list_anchors(
                     .map_or(layout.bounds.width, |table| table.body.width);
                 let cells = ViewCells::new(scene, width);
                 renderer.remember_selection(crate::input::scroll_selection(scene), cells.columns);
-                if let Some(tree) = &scene.tree {
+                if let Some(tree) = &scene.tree_view().snapshot {
                     renderer.remember_tree_root(tree.root_identity());
                 }
                 for axis in [Orientation::Horizontal, Orientation::Vertical] {

@@ -110,8 +110,9 @@ fn rgb_tint(tint: u32) -> vec3f {
 @fragment fn covered_fragment(input: CoveredVertex) -> @location(0) vec4f {
     let axis_distance = min(input.position.xy - input.edges.xy, input.edges.zw - input.position.xy);
     let coverage = clamp(0.5 + min(axis_distance.x, axis_distance.y) * input.scale, 0.0, 1.0);
-    // Match the palette by rounding the covered premultiplied texel.
-    return round(vec4f(rgb_tint(input.tint), 1.0) * coverage * 255.0) / 255.0;
+    // The rectangle palette stores straight RGB and an 8-bit coverage.
+    let alpha = round(coverage * 255.0) / 255.0;
+    return vec4f(rgb_tint(input.tint) * alpha, alpha);
 }
 
 @fragment fn fragment(input: Vertex) -> @location(0) vec4f {

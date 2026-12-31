@@ -115,6 +115,79 @@ fn interpret_example(file: &str) -> xrack_interpreter::Program {
 }
 
 #[test]
+fn retained_layer_reuses_idle_descendants_after_input_rebinding() -> Result<(), String> {
+    use xrack_runtime::{Color, FocusHandle, Length, Node, SceneIndex};
+
+    let device = test_device()?;
+    let handles = [FocusHandle::default(), FocusHandle::default()];
+    let input = Interaction::default();
+    for sharing in [true, false] {
+        let mut renderer = Renderer::with_device(device.clone())?;
+        renderer.set_hinted_layer_sharing_enabled(sharing);
+        let mut button = Node::builder("Button", Some("action"))
+            .property("x", Length(12.).into())
+            .property("y", Length(8.).into())
+            .property("width", Length(108.).into())
+            .property("height", Length(36.).into())
+            .property("background", Color(0x8bd5b5ff).into())
+            .property("text", "Action".to_owned().into())
+            .build();
+        button.set_focus_handle(&handles[0]);
+        let group = Node::builder("Rectangle", Some("strip"))
+            .property("width", Length(144.).into())
+            .property("height", Length(56.).into())
+            .property("cache-rendering-hint", true.into())
+            .child(button)
+            .build();
+        let mut scene = Node::builder("Window", None)
+            .property("background", Color(0xffffffff).into())
+            .child(group)
+            .build();
+        let mut index = SceneIndex::default();
+        index.synchronize(&scene, 1);
+        for _ in 0..5 {
+            renderer.snapshot(&scene, 160, 84, 1., &input)?;
+        }
+        let idle = renderer.snapshot(&scene, 160, 84, 1., &input)?;
+        let warm = renderer.opacity_layer_stats();
+        assert!(warm.reused > 0);
+        for i in 1..=12 {
+            scene.edit(|root| {
+                root.child(0, |strip| {
+                    strip.child(0, |button| {
+                        button.set_focus_handle(&handles[i % 2]);
+                        button.set_key_handlers((i % 2) as u8);
+                    })
+                })
+                .flatten()
+                .unwrap();
+            });
+            let changes = index.synchronize(&scene, 1);
+            assert_eq!((changes.input, changes.measure, changes.paint), (1, 0, 0));
+            let next = renderer.snapshot(&scene, 160, 84, 1., &input)?;
+            assert_same_pixels(&next, &idle);
+        }
+        let after = renderer.opacity_layer_stats();
+        assert_eq!(after.reused - warm.reused, 12);
+        assert_eq!(after.rasterized, warm.rasterized);
+        scene
+            .edit(|root| {
+                root.child(0, |strip| {
+                    strip.child(0, |button| {
+                        button.set_property("text", String::from("Changed").into());
+                    })
+                })
+            })
+            .flatten()
+            .unwrap();
+        let changed = renderer.snapshot(&scene, 160, 84, 1., &input)?;
+        assert_ne!(idle.rgba, changed.rgba);
+        assert_eq!(renderer.opacity_layer_stats().reused, after.reused);
+    }
+    Ok(())
+}
+
+#[test]
 fn retained_button_hint_draws_live_pointer_focus_and_synthetic_states() -> Result<(), String> {
     use std::rc::Rc;
     use xrack_layout::Target;
@@ -1135,7 +1208,7 @@ fn scroll_position_repaints_the_requested_content_and_virtual_rows() {
     assert_eq!(first.pixel(60, 96), Some([0x26, 0x37, 0x50, 0xff]));
     assert_eq!(jumped.pixel(60, 96), Some([0x46, 0x87, 0xda, 0xff]));
     let rows = driver.node("records");
-    assert_eq!(rows.list.unwrap().first_row, 8_998);
+    assert_eq!(rows.list_view().metrics.unwrap().first_row, 8_998);
     assert!(
         rows.children
             .iter()
@@ -1188,7 +1261,15 @@ fn prepending_rows_preserves_anchored_pixels_and_virtualizes_the_rest() {
         .unwrap();
     assert_eq!(before.pixel(190, 56), Some([0x26, 0x37, 0x50, 0xff]));
     assert_eq!(after.pixel(190, 56), before.pixel(190, 56));
-    assert_eq!(driver.node("anchored").list.unwrap().first_row, 501);
+    assert_eq!(
+        driver
+            .node("anchored")
+            .list_view()
+            .metrics
+            .unwrap()
+            .first_row,
+        501
+    );
     assert!(driver.node("anchored").children.len() <= 6);
 }
 
@@ -1361,7 +1442,7 @@ fn preview_retries_cancelled_visible_rows_when_the_base_scene_is_clean() {
     let repeater = Repeater::<_, ()>::default();
     let pending = Cell::new(true);
     let mut list = Node::new("ListView", None);
-    list.list = Some(ListMetrics {
+    list.list_view_mut().metrics = Some(ListMetrics {
         row_count: 2,
         first_row: 0,
     });
@@ -1821,7 +1902,13 @@ fn calendar_browser_virtualizes_months_and_keeps_each_grid_fixed() {
         preview.render_animated(renderer).unwrap();
         let (scene, layout, _) = preview.inspect_frame().unwrap();
         assert_eq!(
-            scene.find("months-view").unwrap().list.unwrap().row_count,
+            scene
+                .find("months-view")
+                .unwrap()
+                .list_view()
+                .metrics
+                .unwrap()
+                .row_count,
             1200
         );
         let before = visible_months(scene, layout);
@@ -3585,7 +3672,7 @@ fn a_state_animates_instance_layout_and_repaints_the_component_input() {
     let banner = [start
         .children
         .iter()
-        .position(|node| node.id == Some("banner"))
+        .position(|node| node.element_id() == Some("banner"))
         .unwrap()];
     let normal = renderer.snapshot(&start, 520, 306, 1.0, &input).unwrap();
     ui.set_warning(true);
@@ -3611,7 +3698,7 @@ fn state_exit_retargets_from_the_current_frame_and_restores_the_live_base() {
     let tile = [start
         .children
         .iter()
-        .position(|node| node.id == Some("tile"))
+        .position(|node| node.element_id() == Some("tile"))
         .unwrap()];
     ui.set_level(2);
     let alarm = ui.render();
@@ -3786,7 +3873,7 @@ fn easing_delay_and_independent_updates_render_on_one_scene_clock() {
         [start
             .children
             .iter()
-            .position(|node| node.id == Some(id))
+            .position(|node| node.element_id() == Some(id))
             .unwrap()]
     };
     let linear = find("linear");
@@ -3904,7 +3991,7 @@ fn bundled_font_collection_shapes_and_paints_without_system_fonts() {
     ))
     .unwrap();
     let scene = BundledFontsDemo::new().render();
-    assert_eq!(scene.fonts.unwrap().sources().len(), 1);
+    assert_eq!(scene.common.fonts.unwrap().sources().len(), 1);
     let input = Interaction::default();
     let frame = renderer.snapshot(&scene, 420, 190, 1.0, &input).unwrap();
     let width = |id| renderer.text.advance_node(scene.find(id).unwrap(), "WWWW");
@@ -3928,7 +4015,10 @@ fn bundled_font_collection_shapes_and_paints_without_system_fonts() {
         .create("BundledFontsDemo")
         .unwrap();
     let loaded = ui.try_render().unwrap();
-    assert_eq!(loaded.loaded_fonts.as_ref().unwrap().sources().len(), 1);
+    assert_eq!(
+        loaded.common.loaded_fonts.as_ref().unwrap().sources().len(),
+        1
+    );
     let interpreted = renderer.snapshot(&loaded, 420, 190, 1.0, &input).unwrap();
     assert_same_pixels(&interpreted, &frame);
     assert_eq!(interpreted.layout, frame.layout);
@@ -3948,7 +4038,7 @@ fn font_picker_prepares_system_and_embedded_families_and_paints_the_draft() {
     let mut ui = FontPickerDemo::new();
     ui.set_picker_open(true);
     let original = ui.get_selected();
-    let embedded = BundledFontsDemo::new().render().fonts;
+    let embedded = BundledFontsDemo::new().render().common.fonts;
     let input = Interaction::default();
     let viewport = Size::new(510.0, 430.0);
     let family = [3, 0, 0, 0, 1];
@@ -3956,7 +4046,7 @@ fn font_picker_prepares_system_and_embedded_families_and_paints_the_draft() {
     let preview = [3, 0, 0, 4];
     let prepare = |ui: &FontPickerDemo, renderer: &mut Renderer, fonts| {
         let mut scene = ui.render();
-        scene.fonts = fonts;
+        scene.common.fonts = fonts;
         renderer.prepare_scene(ui, scene.into(), viewport, &input).0
     };
     let system = prepare(&ui, &mut renderer, None);
@@ -3993,7 +4083,7 @@ fn font_picker_prepares_system_and_embedded_families_and_paints_the_draft() {
 
     let chosen = sample.font("font").unwrap().clone();
     let mut window = Node::new("Window", None);
-    window.fonts = embedded;
+    window.common.fonts = embedded;
     window
         .properties
         .insert("default-font", chosen.clone().into());
@@ -4388,7 +4478,7 @@ fn indicators_use_explicit_snapshot_time_and_stop_requesting_frames_when_static(
         let index = scene
             .children
             .iter()
-            .position(|node| node.id == Some(id))
+            .position(|node| node.element_id() == Some(id))
             .unwrap();
         let area = first.layout.children[index].bounds;
         (area.y as u32..(area.y + area.height) as u32).any(|y| {
@@ -4409,7 +4499,7 @@ fn indicators_use_explicit_snapshot_time_and_stop_requesting_frames_when_static(
     let busy = scene
         .children
         .iter()
-        .position(|node| node.id == Some("busy"))
+        .position(|node| node.element_id() == Some("busy"))
         .unwrap();
     assert!(still.layout.children[busy].visible);
     ui.set_running(false);
@@ -4723,7 +4813,7 @@ fn round_toolbar_paints_the_button_cutout_and_both_separator_orientations() {
         let parent = scene
             .children
             .iter()
-            .position(|node| node.id == Some(toolbar))
+            .position(|node| node.element_id() == Some(toolbar))
             .unwrap();
         frame.layout.at_path(&[parent, 1]).unwrap().bounds
     };
@@ -4778,7 +4868,7 @@ fn disabled_group_preserves_the_content_geometry_and_draws_disabled_text() {
     let group = scene
         .children
         .iter()
-        .position(|node| node.id == Some("delivery"))
+        .position(|node| node.element_id() == Some("delivery"))
         .unwrap();
     let path = [group, 0];
     let before = renderer.snapshot(&scene, 470, 376, 1.0, &input).unwrap();
@@ -5863,7 +5953,16 @@ fn hidden_tree_subtrees_release_their_gpu_row_slots() {
     model.set_row(1, branch);
     let (scene, layout) = renderer.prepare_scene(&ui, ui.render_shared(), viewport, &input);
     let after = renderer.snapshot(&scene, 540, 312, 1.0, &input).unwrap();
-    assert_eq!(scene.at_path(&[1]).unwrap().list.unwrap().row_count, 3);
+    assert_eq!(
+        scene
+            .at_path(&[1])
+            .unwrap()
+            .list_view()
+            .metrics
+            .unwrap()
+            .row_count,
+        3
+    );
     assert_eq!(scene.at_path(&[1, 1]).unwrap().row_key, model.row_key(3));
     let bounds = layout.at_path(&[1, 1, 0, 0]).unwrap().bounds;
     assert!(
@@ -5896,7 +5995,16 @@ fn hidden_table_records_release_their_slots_in_both_gpu_views() {
         let path = [table, 0];
         assert_eq!(initial.at_path(&path).unwrap().row_key, first_key);
         assert_eq!(scene.at_path(&path).unwrap().row_key, next_key);
-        assert_eq!(scene.at_path(&[table]).unwrap().list.unwrap().row_count, 2);
+        assert_eq!(
+            scene
+                .at_path(&[table])
+                .unwrap()
+                .list_view()
+                .metrics
+                .unwrap()
+                .row_count,
+            2
+        );
         let bounds = layout.at_path(&[table, 0, 0, 0]).unwrap().bounds;
         assert!(
             (bounds.y as u32..(bounds.y + bounds.height) as u32).any(|y| {
@@ -5956,7 +6064,8 @@ fn table_heading_artwork_uses_the_column_slot_and_keeps_the_semantic_title() {
     let column = &scene
         .find("source-table")
         .unwrap()
-        .table_header
+        .table_view()
+        .header
         .as_ref()
         .unwrap()
         .columns[1];
@@ -6049,7 +6158,7 @@ fn table_cells_batch_around_clipped_text_with_matching_pixels() {
     let ui = WideTableDemo::new();
     let mut base = ui.render_shared();
     let window = Rc::make_mut(&mut base);
-    window.fonts = BundledFontsDemo::new().render().fonts;
+    window.common.fonts = BundledFontsDemo::new().render().common.fonts;
     window
         .properties
         .insert("default-font-family", "XRack Demo".to_owned().into());
@@ -6295,7 +6404,7 @@ fn table_background_clear_matches_regular_paint() {
         if let Some(background) = background {
             table.properties.insert("background", background.into());
         }
-        table.table_header = Some(Box::new(TableHeader {
+        table.table_view_mut().header = Some(TableHeader {
             columns: (0..3)
                 .map(|_| {
                     let mut column = Node::new("TableColumn", None);
@@ -6304,8 +6413,8 @@ fn table_background_clear_matches_regular_paint() {
                 })
                 .collect(),
             sort: None,
-            column_widths: Vec::new(),
-        }));
+            column_widths: Default::default(),
+        });
         let scene = if wrapped {
             let mut window = Node::new("Window", None);
             window
@@ -6352,7 +6461,7 @@ fn table_header_dividers_share_a_batch_with_identical_pixels() {
         .insert("color-scheme", ColorScheme::System.into());
     scene.properties.insert("frozen-columns", 2_i64.into());
     scene.properties.insert("resizable-columns", true.into());
-    scene.table_header = Some(Box::new(TableHeader {
+    scene.table_view_mut().header = Some(TableHeader {
         columns: (0..18)
             .map(|index| {
                 let mut column = Node::new("TableColumn", None);
@@ -6367,8 +6476,8 @@ fn table_header_dividers_share_a_batch_with_identical_pixels() {
             column: 6,
             descending: false,
         }),
-        column_widths: Vec::new(),
-    }));
+        column_widths: Default::default(),
+    });
     let viewport = Size::new(620.0, 160.0);
     let mut input = Interaction::default();
     let layout = renderer.layout_with_input(&scene, viewport, &input);
@@ -6403,7 +6512,7 @@ fn table_header_dividers_share_a_batch_with_identical_pixels() {
     assert_ne!(light.rgba, batched.rgba);
 
     // Passive headers may batch their captions in addition to the dividers.
-    scene.table_header.as_mut().unwrap().sort = None;
+    scene.table_view_mut().header.as_mut().unwrap().sort = None;
     for direction in [LayoutDirection::LeftToRight, LayoutDirection::RightToLeft] {
         scene
             .properties
@@ -6543,8 +6652,26 @@ fn nested_virtual_list_scroll_repaints_only_its_own_viewport() {
         .unwrap();
     assert_same_pixels(&interpreted_after, &after);
     for scene in [&scrolled, &interpreted_scrolled] {
-        assert_eq!(scene.at_path(&a).unwrap().list.unwrap().first_row, 2);
-        assert_eq!(scene.at_path(&b).unwrap().list.unwrap().first_row, 0);
+        assert_eq!(
+            scene
+                .at_path(&a)
+                .unwrap()
+                .list_view()
+                .metrics
+                .unwrap()
+                .first_row,
+            2
+        );
+        assert_eq!(
+            scene
+                .at_path(&b)
+                .unwrap()
+                .list_view()
+                .metrics
+                .unwrap()
+                .first_row,
+            0
+        );
     }
     assert_eq!(interpreted.take_error(), None);
     let changed = |path: &[usize]| {
@@ -6580,8 +6707,8 @@ fn list_view_only_builds_visible_rows_and_selects_absolute_indices() {
     let records = first.at_path(&path).unwrap();
     let item = layout.at_path(&path).unwrap();
     let first_count = records.children.len();
-    assert_eq!(records.list.unwrap().row_count, 100_000);
-    assert_eq!(records.list.unwrap().first_row, 0);
+    assert_eq!(records.list_view().metrics.unwrap().row_count, 100_000);
+    assert_eq!(records.list_view().metrics.unwrap().first_row, 0);
     assert!((6..=12).contains(&first_count));
     assert_eq!(evaluations.get(), first_count);
     let point = Point {
@@ -6595,14 +6722,30 @@ fn list_view_only_builds_visible_rows_and_selects_absolute_indices() {
     assert!(input.scroll_y(&layout, 32.0));
     let (next, layout) = renderer.prepare_scene(&ui, ui.render_shared(), viewport, &input);
     input.reconcile(&next, &layout);
-    assert_eq!(next.at_path(&path).unwrap().list.unwrap().first_row, 1);
+    assert_eq!(
+        next.at_path(&path)
+            .unwrap()
+            .list_view()
+            .metrics
+            .unwrap()
+            .first_row,
+        1
+    );
     assert_eq!(evaluations.get(), first_count + 1);
     assert!(input.pointer_release_target().is_none());
 
     assert!(input.scroll_y(&layout, 319_968.0));
     let (far, layout) = renderer.prepare_scene(&ui, ui.render_shared(), viewport, &input);
     input.reconcile(&far, &layout);
-    assert_eq!(far.at_path(&path).unwrap().list.unwrap().first_row, 10_000);
+    assert_eq!(
+        far.at_path(&path)
+            .unwrap()
+            .list_view()
+            .metrics
+            .unwrap()
+            .first_row,
+        10_000
+    );
     assert_eq!(evaluations.get(), 2 * first_count + 1);
     input.pointer_press();
     let target = input.pointer_release_target().unwrap();
@@ -6653,7 +6796,7 @@ fn list_view_only_builds_visible_rows_and_selects_absolute_indices() {
     let (shorter, layout) = renderer.prepare_scene(&ui, ui.render_shared(), viewport, &input);
     assert_eq!(layout.at_path(&path).unwrap().scroll.unwrap().offset, 0.0);
     let records = shorter.at_path(&path).unwrap();
-    assert_eq!(records.list.unwrap().first_row, 0);
+    assert_eq!(records.list_view().metrics.unwrap().first_row, 0);
     assert_eq!(records.children.len(), 4);
 }
 use xrack_runtime::{
@@ -7596,7 +7739,10 @@ fn rooted_tree_views_paint_shared_rows_with_relative_indentation() {
     let first = area.children[0].children[0].bounds.x;
     let child = area.children[1].children[0].bounds.x;
     assert!((child - first - 16.0).abs() < 0.1);
-    assert_eq!(scoped.tree.as_ref().unwrap().rows()[1].depth, 1);
+    assert_eq!(
+        scoped.tree_view().snapshot.as_ref().unwrap().rows()[1].depth,
+        1
+    );
     ui.set_query("WINDOW".into());
     let (scene, _) = renderer.prepare_scene(&ui, ui.render_shared(), viewport, &input);
     assert_eq!(
@@ -7674,7 +7820,14 @@ fn tree_view_renders_disclosures_and_indents_expanded_rows() {
             .unwrap();
     }
     assert!(ui.control_at(&scene, &path, ControlAction::Select(1)));
-    let leaf = scene.at_path(&path).unwrap().tree.as_ref().unwrap().rows()[2];
+    let leaf = scene
+        .at_path(&path)
+        .unwrap()
+        .tree_view()
+        .snapshot
+        .as_ref()
+        .unwrap()
+        .rows()[2];
     assert!(ui.control_at(
         &scene,
         &path,
@@ -8407,7 +8560,7 @@ fn standard_table_paints_projected_cells_and_ignores_offscreen_value_edits() {
     ui.set_filter_query(" OffSCREEN ".into());
     let filtered = prepare(&ui, &mut renderer);
     let table = filtered.0.find("inventory-table").unwrap();
-    assert_eq!(table.list.unwrap().row_count, 1);
+    assert_eq!(table.list_view().metrics.unwrap().row_count, 1);
     assert_eq!(table.children.len(), 1);
     assert_eq!(table.children[0].row_key, model.row_key(49_999));
     assert_eq!(
@@ -8570,7 +8723,7 @@ fn programmatic_sort_marks_the_same_header_after_column_reordering() {
         })
     );
     let table = scene.at_path(&path).unwrap();
-    assert_eq!(table.table_column_order.visual_index(4, 1), Some(0));
+    assert_eq!(table.table_columns().order.visual_index(4, 1), Some(0));
     assert_eq!(
         table.children[0].children[0].children[1].text("text"),
         Some("4")
@@ -8609,7 +8762,7 @@ fn table_header_stays_above_partially_scrolled_rows_on_gpu() {
     assert!(input.scroll_y(&layout, 145.0));
     let (scene, layout) = renderer.prepare_scene(&ui, ui.render_shared(), viewport, &input);
     let table = scene.at_path(&path).unwrap();
-    assert_eq!(table.list.unwrap().first_row, 4);
+    assert_eq!(table.list_view().metrics.unwrap().first_row, 4);
     let first_row = &layout.at_path(&path).unwrap().children[0];
     assert!(first_row.bounds.y < first_row.clip.y);
     let frame = renderer.snapshot(&scene, 560, 370, 1.0, &input).unwrap();
@@ -8649,7 +8802,16 @@ fn table_header_stays_above_partially_scrolled_rows_on_gpu() {
     let item = layout.at_path(&path).unwrap();
     let table = item.table.as_ref().unwrap();
     assert_eq!(table.horizontal.offset, 64.0);
-    assert_eq!(scene.at_path(&path).unwrap().list.unwrap().first_row, 4);
+    assert_eq!(
+        scene
+            .at_path(&path)
+            .unwrap()
+            .list_view()
+            .metrics
+            .unwrap()
+            .first_row,
+        4
+    );
     let split = table.columns[1].x as u32;
     let row_y = (table.body.y + 6.0) as u32;
     let frame = renderer.snapshot(&scene, 560, 370, 1.0, &input).unwrap();
@@ -8720,7 +8882,10 @@ fn table_header_stays_above_partially_scrolled_rows_on_gpu() {
     let scroll = item.scroll.unwrap();
     assert_eq!(scroll.offset, scroll.max_offset);
     let table = scene.at_path(&path).unwrap();
-    assert_eq!(table.list.unwrap().first_row + table.children.len(), 100);
+    assert_eq!(
+        table.list_view().metrics.unwrap().first_row + table.children.len(),
+        100
+    );
     assert!(table.children.len() < 12);
     let vertical = item
         .scroll_bars(table)
@@ -9734,7 +9899,13 @@ fn editable_list_delegates_keep_state_by_model_row_identity() {
     let (offscreen, layout) = renderer.prepare_scene(&ui, ui.render_shared(), viewport, &input);
     input.reconcile(&offscreen, &layout);
     assert_eq!(
-        offscreen.at_path(&list).unwrap().list.unwrap().first_row,
+        offscreen
+            .at_path(&list)
+            .unwrap()
+            .list_view()
+            .metrics
+            .unwrap()
+            .first_row,
         50
     );
     assert_eq!(input.focused.as_ref().unwrap().path, list);
@@ -9816,7 +9987,13 @@ fn large_string_model_updates_one_visible_row_without_losing_selection() {
     let base = ui.render_shared();
     let (before, layout) = renderer.prepare_scene(&ui, base.clone(), viewport, &input);
     assert_eq!(
-        before.at_path(&path).unwrap().list.unwrap().first_row,
+        before
+            .at_path(&path)
+            .unwrap()
+            .list_view()
+            .metrics
+            .unwrap()
+            .first_row,
         45_000
     );
     assert!(
@@ -10572,6 +10749,7 @@ fn clipped_long_styled_text_preserves_selection_ink_through_transforms()
         (2.0, 0.0, 1.0, 1.0, 0.0),
         (2.0, 12.0, 1.0, 1.0, 0.0),
         (1.5, -8.0, 0.82, 1.24, -3.0),
+        (2.0, 3.5, 1.1, 0.82, 4.0),
         (1.0, 0.0, -0.77, 1.225, 0.0),
         (1.25, 7.5, 1.18, -0.86, 0.0),
         (2.0, 0.0, 0.56, 0.56, 0.0),
@@ -10735,7 +10913,7 @@ fn moving_card_groups_batch_plain_lines_and_preserve_wrapped_fallbacks()
     ))?;
     let input = Interaction::default();
     let mut root = Node::new("Window", None);
-    root.fonts = BundledFontsDemo::new().render().fonts;
+    root.common.fonts = BundledFontsDemo::new().render().common.fonts;
     root.properties
         .insert("default-font-family", "XRack Demo".to_owned().into());
     for i in 0..10 {
@@ -11477,7 +11655,7 @@ fn fractional_label_bands_keep_their_scissor_coverage() {
     .unwrap();
     let input = Interaction::default();
     let mut scene = Node::new("Window", None);
-    scene.fonts = BundledFontsDemo::new().render().fonts;
+    scene.common.fonts = BundledFontsDemo::new().render().common.fonts;
     scene
         .properties
         .insert("default-font-family", "XRack Demo".to_owned().into());
@@ -11570,7 +11748,7 @@ fn label_bands_with_hard_pixel_coverage_share_a_draw() {
     .unwrap();
     let input = Interaction::default();
     let mut scene = Node::new("Window", None);
-    scene.fonts = BundledFontsDemo::new().render().fonts;
+    scene.common.fonts = BundledFontsDemo::new().render().common.fonts;
     scene
         .properties
         .insert("default-font-family", "XRack Demo".to_owned().into());
@@ -11623,7 +11801,7 @@ fn mixed_label_styles_batch_in_paint_order() {
     .unwrap();
     let input = Interaction::default();
     let mut scene = Node::new("Window", None);
-    scene.fonts = BundledFontsDemo::new().render().fonts;
+    scene.common.fonts = BundledFontsDemo::new().render().common.fonts;
     scene
         .properties
         .insert("default-font-family", "XRack Demo".to_owned().into());
@@ -11688,7 +11866,7 @@ fn outline_labels_batch_around_clipped_labels_with_matching_pixels() {
     ))
     .unwrap();
     let mut scene = Node::new("Window", None);
-    scene.fonts = BundledFontsDemo::new().render().fonts;
+    scene.common.fonts = BundledFontsDemo::new().render().common.fonts;
     scene
         .properties
         .insert("default-font-family", "XRack Demo".to_owned().into());
@@ -11760,7 +11938,7 @@ fn long_wrapped_label_measurements_follow_font_changes() {
     let mut warm = Renderer::with_device(gpu.clone()).unwrap();
     let input = Interaction::default();
     let mut scene = Node::new("Window", None);
-    scene.fonts = BundledFontsDemo::new().render().fonts;
+    scene.common.fonts = BundledFontsDemo::new().render().common.fonts;
     scene
         .properties
         .insert("default-font-family", "XRack Demo".to_owned().into());
@@ -11807,7 +11985,7 @@ fn multiline_label_keeps_visible_glyphs_when_culling_outside_the_target() {
     direct.set_display_batching_enabled(false);
     let input = Interaction::default();
     let mut scene = Node::new("Window", None);
-    scene.fonts = BundledFontsDemo::new().render().fonts;
+    scene.common.fonts = BundledFontsDemo::new().render().common.fonts;
     scene
         .properties
         .insert("default-font-family", "XRack Demo".to_owned().into());
@@ -11888,7 +12066,7 @@ fn positioned_unicode_labels_preserve_bidi_and_fallback_font_order() {
     );
     scene.children.push(label);
 
-    let bundled_fonts = BundledFontsDemo::new().render().fonts;
+    let bundled_fonts = BundledFontsDemo::new().render().common.fonts;
     for scale in [1.0, 2.0] {
         for (bundled, width, y, tint) in [
             (false, 222.0, -45.25, 0x1020_60ff),
@@ -11900,12 +12078,12 @@ fn positioned_unicode_labels_preserve_bidi_and_fallback_font_order() {
             (true, 209.25, -730.625, 0x6020_10ff),
         ] {
             if bundled {
-                scene.fonts = bundled_fonts.clone();
+                scene.common.fonts = bundled_fonts.clone();
                 scene
                     .properties
                     .insert("default-font-family", "XRack Demo".to_owned().into());
             } else {
-                scene.fonts = Default::default();
+                scene.common.fonts = Default::default();
                 scene.properties.remove("default-font-family");
             }
             let properties = &mut scene.children[0].properties;
@@ -11952,7 +12130,7 @@ fn shared_label_reuses_layout_until_its_window_font_changes() {
     let mut renderer = Renderer::with_device(gpu.clone()).unwrap();
     let input = Interaction::default();
     let mut scene = Node::new("Window", None);
-    scene.fonts = BundledFontsDemo::new().render().fonts;
+    scene.common.fonts = BundledFontsDemo::new().render().common.fonts;
     scene
         .properties
         .insert("default-font-family", "XRack Demo".to_owned().into());
@@ -16153,7 +16331,13 @@ fn navigation_stack_renders_only_the_top_and_rejects_a_stale_back_action() {
     assert_eq!(ui.get_navigations(), 1);
     let scene = ui.render_shared();
     let path = [0, 2];
-    let snapshot = scene.at_path(&path).unwrap().stack.as_ref().unwrap();
+    let snapshot = scene
+        .at_path(&path)
+        .unwrap()
+        .stack_view()
+        .snapshot
+        .as_ref()
+        .unwrap();
     assert_eq!(snapshot.routes(), ["overview", "details", "review"]);
     assert_eq!(&*calls.borrow(), &["overview", "review"]);
     let stale = ControlAction::StackBack {
@@ -16194,7 +16378,8 @@ fn navigation_stack_renders_only_the_top_and_rejects_a_stale_back_action() {
         details
             .at_path(&path)
             .unwrap()
-            .stack
+            .stack_view()
+            .snapshot
             .as_ref()
             .unwrap()
             .current(),
@@ -17395,7 +17580,7 @@ fn media_renders_embedded_images_and_vector_paths() {
     // Exercise the precomputed tight bounds as well as the normalized segments.
     badge.properties.remove("viewbox-width");
     badge.properties.remove("viewbox-height");
-    let mut fallback = xrack_runtime::Node::new("Path", badge.id);
+    let mut fallback = xrack_runtime::Node::new("Path", badge.static_element_id());
     fallback.properties = badge.properties.clone();
     assert!(
         fallback
@@ -18253,7 +18438,7 @@ fn animated_gif_samples_composited_frames_and_freezes_offscreen_and_when_paused(
     let pulse = cropped
         .children
         .iter_mut()
-        .find(|node| node.id == Some("pulse"))
+        .find(|node| node.element_id() == Some("pulse"))
         .unwrap();
     pulse.properties.insert("source-clip-x", 16_i64.into());
     let cropped_frame = renderer.snapshot(&cropped, 460, 258, 1.0, &input).unwrap();
@@ -18266,7 +18451,7 @@ fn animated_gif_samples_composited_frames_and_freezes_offscreen_and_when_paused(
     let pulse = cropped
         .children
         .iter_mut()
-        .find(|node| node.id == Some("pulse"))
+        .find(|node| node.element_id() == Some("pulse"))
         .unwrap();
     pulse
         .properties
@@ -18529,7 +18714,7 @@ fn image_colorize_preserves_alpha_and_source_gradients_across_shared_textures() 
     layered
         .children
         .iter_mut()
-        .find(|node| node.id == Some("accent-preview"))
+        .find(|node| node.element_id() == Some("accent-preview"))
         .unwrap()
         .properties
         .insert("opacity", 0.5_f64.into());
@@ -19033,7 +19218,7 @@ fn programmatic_selection_and_cursor_use_independent_gpu_markers() {
     let viewport = Size::new(620.0, 380.0);
     let (scene, _) = renderer.prepare_scene(&ui, ui.render_shared(), viewport, &input);
     let table = scene.find("inventory-table").unwrap();
-    assert_eq!(table.table_selection.as_ref().unwrap().len(), 4);
+    assert_eq!(table.list_view().selection.as_ref().unwrap().len(), 4);
     assert!(table.children[0].children[0].children[0].boolean("table-selected", false));
     assert!(!table.children[2].children[0].children[2].boolean("table-selected", false));
     assert!(table.children[2].children[0].children[2].boolean("table-current", false));
@@ -19086,7 +19271,7 @@ fn table_cell_positioning_draws_the_last_virtual_row_beside_a_frozen_column() {
     // Publish the measured offsets before rebuilding labels that bind to them.
     let (scene, layout) = renderer.prepare_scene(&ui, ui.render_shared(), viewport, &input);
     let table = scene.at_path(&[0, 1]).unwrap();
-    let metrics = table.list.unwrap();
+    let metrics = table.list_view().metrics.unwrap();
     assert!(metrics.first_row > 49_980 && table.children.len() < 12);
     assert_eq!(metrics.first_row + table.children.len(), 50_000);
     let geometry = layout.at_path(&[0, 1]).unwrap().table.as_ref().unwrap();
@@ -19519,7 +19704,8 @@ fn preview_table_header_reorder_keeps_unclaimed_clicks_and_alt_sort() {
         scene
             .at_path(&path)
             .unwrap()
-            .table_column_order
+            .table_columns()
+            .order
             .visual_index(2, 0),
         Some(1)
     );
@@ -19944,12 +20130,12 @@ fn media_texture_updates_pixels_without_affecting_layout() {
     let slot = std::rc::Rc::new(MediaSlot::default());
     slot.populate(&mut media, "video.xr");
     let frame = |pixel: [u8; 4]| MediaFrame::new([4, 4], pixel.repeat(16)).unwrap();
-    media.media_frame = Some(frame([255, 0, 0, 255]));
+    media.media_view_mut().frame = Some(frame([255, 0, 0, 255]));
     root.children.push(media);
     let before = root.clone();
     let input = Interaction::default();
     let first = renderer.snapshot(&before, 320, 180, 1.0, &input).unwrap();
-    root.children[0].media_frame = Some(frame([0, 255, 0, 255]));
+    root.children[0].media_view_mut().frame = Some(frame([0, 255, 0, 255]));
     assert!(before.same_frame_inputs(&root));
     assert!(!before.children[0].same_paint_except_opacity(&root.children[0]));
     let next = renderer.snapshot(&root, 320, 180, 1.0, &input).unwrap();
@@ -21128,7 +21314,13 @@ fn tree_disclosure_replaces_the_native_triangle_and_repaints_on_expansion() {
 
     let path = [2, 0];
     let action = |scene: &Node| {
-        let tree = scene.at_path(&path).unwrap().tree.as_ref().unwrap();
+        let tree = scene
+            .at_path(&path)
+            .unwrap()
+            .tree_view()
+            .snapshot
+            .as_ref()
+            .unwrap();
         let row = tree.rows()[0];
         ControlAction::Tree(TreeAction::SetExpanded {
             key: row.key,

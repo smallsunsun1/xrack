@@ -20,7 +20,7 @@ impl<'a> Generator<'a> {
             for handler in element.children_of(OperationKind::Handler) {
                 if let Some(phase) = key_phase(handler.attr("name")?) {
                     out.extend(
-                        quote!(#name.key_handlers |= ::xrack_runtime::KeyPhase::#phase.mask();),
+                        quote!(#name.add_key_handlers(::xrack_runtime::KeyPhase::#phase.mask());),
                     );
                 }
             }
@@ -121,10 +121,10 @@ impl<'a> Generator<'a> {
         }
         if element.require_item_kind() == Ok(ItemKind::CustomItem) {
             out.extend(
-                quote!(#name.key_handlers |= ::xrack_runtime::KeyPhase::Pressed.mask()
-        | ::xrack_runtime::KeyPhase::Released.mask();),
+                quote!(#name.add_key_handlers(::xrack_runtime::KeyPhase::Pressed.mask()
+        | ::xrack_runtime::KeyPhase::Released.mask());),
             );
-            out.extend(quote!(#name.scroll_event_handler = true;));
+            out.extend(quote!(#name.set_scroll_event_handler(true);));
         }
         if self.pointer_targets.contains(key) {
             let handle = pointer_handle(key);
@@ -140,14 +140,14 @@ impl<'a> Generator<'a> {
                 .children_of(OperationKind::Handler)
                 .any(|handler| handler.attr("name") == Ok("scroll-event"))
             {
-                out.extend(quote!(#name.scroll_event_handler = true;));
+                out.extend(quote!(#name.set_scroll_event_handler(true);));
             }
         }
         if element
             .children_of(OperationKind::Handler)
             .any(|handler| handler.attr("name") == Ok("press-and-hold"))
         {
-            out.extend(quote!(#name.press_and_hold_handler = true;));
+            out.extend(quote!(#name.set_press_and_hold_handler(true);));
         }
         if self.viewport_targets.contains(key) {
             let handle = viewport_handle(key);

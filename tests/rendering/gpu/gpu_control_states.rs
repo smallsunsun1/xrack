@@ -403,10 +403,10 @@ fn rich_text_bold_survives_cjk_fallback_from_a_latin_primary_face() {
     .find(|s| families.iter().any(|f| f.as_str() == *s)) else {
         return;
     };
-    let fonts = bundled_ui::BundledFontsDemo::new().render().fonts;
+    let fonts = bundled_ui::BundledFontsDemo::new().render().common.fonts;
     let mut render = |family: &str, source: &str| {
         let mut root = Node::new("Window", None);
-        root.fonts = fonts;
+        root.common.fonts = fonts;
         let mut field = Node::new("TextEdit", None);
         field.set_property("font-family", family.to_owned().into());
         for (k, n) in [
@@ -450,11 +450,11 @@ fn rich_text_static_italic_fallback_preserves_layout_and_link_geometry() {
         xrack_renderer_wgpu::TextSystem::bundled_only(),
     ))
     .unwrap();
-    let fonts = bundled_ui::BundledFontsDemo::new().render().fonts;
+    let fonts = bundled_ui::BundledFontsDemo::new().render().common.fonts;
     for kind in ["TextEdit", "StyledText"] {
         let mut render = |markup: &str| {
             let mut root = Node::new("Window", None);
-            root.fonts = fonts.clone();
+            root.common.fonts = fonts.clone();
             root.set_property("default-font-family", "XRack Demo".to_owned().into());
             let mut field = Node::new(kind, Some("text"));
             for (key, v) in [

@@ -23,7 +23,7 @@ pub(crate) fn apply(
     // Canvas commands and export layouts can greatly reduce the drawing
     // while its transform still has a finite inverse.
     let threshold = if node.boolean("__canvas-command-state", false)
-        || node.boolean("__canvas-layout", false)
+        || node.boolean(xrack_runtime::PropertyId::CANVAS_LAYOUT, false)
     {
         0.0
     } else {
@@ -114,8 +114,8 @@ fn collect_leaf_changes(
 ) -> Option<()> {
     if !matches!(node.kind, ItemKind::Window | ItemKind::Rectangle)
         || node.application_window
-        || node.list.is_some()
-        || node.table_header.is_some()
+        || node.list_view().metrics.is_some()
+        || node.table_view().header.is_some()
         || layout.table_column_window != xrack_runtime::TableColumnWindow::default()
         || !layout.visible
         || !layout.world_transform().is_identity()

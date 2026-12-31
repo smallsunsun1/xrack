@@ -281,7 +281,8 @@ impl Builder<'_> {
                     .into(),
                 ),
                 Role::Switch | Role::RadioButton => {
-                    let checked = if role == Role::RadioButton && node.button_group.is_none() {
+                    let checked = if role == Role::RadioButton && node.button_view().group.is_none()
+                    {
                         self.path.split_last().is_some_and(|(&index, parent)| {
                             self.root.at_path(parent).and_then(group_index) == Some(index)
                         })

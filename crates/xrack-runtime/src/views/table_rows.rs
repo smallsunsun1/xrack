@@ -159,7 +159,7 @@ pub(crate) fn with_table_rows_in_view<M: ListModel, R, E>(
         let Some(rows) = rows()? else {
             return Ok(None);
         };
-        if view.standard_list_stamp != Some(rows.positions().stamp()) {
+        if view.model_stamp() != Some(rows.positions().stamp()) {
             return Ok(None);
         }
         let source = rows.source();
@@ -323,7 +323,7 @@ impl TableRowPositions {
         visual: usize,
     ) -> Option<usize> {
         match positions {
-            Some(positions) => positions.event_source_index(view.standard_list_stamp, visual),
+            Some(positions) => positions.event_source_index(view.model_stamp(), visual),
             None => Some(visual),
         }
     }
@@ -1009,7 +1009,7 @@ fn try_table_cell_edit_target_with<M: ListModel + Clone, A, E>(
         &dyn Fn() -> Result<Option<TableCellEditTarget<M>>, E>,
     ) -> Result<Option<A>, E>,
 ) -> Result<Option<(TableCellEditTarget<M>, A)>, E> {
-    let Some(stamp) = view.standard_list_stamp else {
+    let Some(stamp) = view.model_stamp() else {
         return Ok(None);
     };
     let Some(visual) = view.row_for_slot(slot) else {

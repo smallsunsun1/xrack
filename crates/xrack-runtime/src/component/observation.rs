@@ -51,8 +51,12 @@ impl Node {
                 }
             }),
         };
-        Rc::make_mut(self.data_mut().observations.get_or_insert_with(Rc::default))
-            .push(observation);
+        Rc::make_mut(
+            self.services_mut()
+                .observations
+                .get_or_insert_with(Rc::default),
+        )
+        .push(observation);
     }
 }
 
@@ -100,7 +104,7 @@ impl ComponentObservers {
                 return;
             }
             let visible = visible && node.is_visible();
-            if let Some(bindings) = &node.observations {
+            if let Some(bindings) = &node.metadata.services.observations {
                 for observation in bindings.iter() {
                     let Some(owner) = (observation.owner)() else {
                         continue;

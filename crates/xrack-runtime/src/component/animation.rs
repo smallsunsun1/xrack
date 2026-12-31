@@ -69,21 +69,89 @@ impl Animation {
     }
 }
 
+// Most animated items have just one declaration. Keep it inside the
+// shared motion object. Multiple declarations retain property-name order.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Motion {
+    standalone: Bindings,
+    pub(crate) state_timings: BTreeMap<&'static str, StateTiming>,
+}
+
+type Binding = (&'static str, Animation);
+
+#[derive(Clone, Debug, Default, PartialEq)]
+enum Bindings {
+    #[default]
+    Empty,
+    One(Binding),
+    Many(Vec<Binding>),
+}
+
+impl Motion {
+    pub(crate) const EMPTY: Self = Self {
+        standalone: Bindings::Empty,
+        state_timings: BTreeMap::new(),
+    };
+
+    pub(crate) fn animations(&self) -> &[Binding] {
+        match &self.standalone {
+            Bindings::Empty => &[],
+            Bindings::One(value) => std::slice::from_ref(value),
+            Bindings::Many(values) => values,
+        }
+    }
+
+    pub(crate) fn animation(&self, name: &str) -> Option<&Animation> {
+        match &self.standalone {
+            Bindings::Empty => None,
+            Bindings::One((key, value)) => (*key == name).then_some(value),
+            Bindings::Many(values) => values
+                .binary_search_by(|(key, _)| (*key).cmp(name))
+                .ok()
+                .map(|i| &values[i].1),
+        }
+    }
+}
+
 impl Node {
     /// Immediate standalone animations do not need a scene entry.
     #[doc(hidden)]
     pub fn set_animation(&mut self, property: &'static str, timing: Animation) {
-        if !timing.is_immediate() {
-            self.animations.insert(property, timing);
+        if timing.is_immediate() {
+            return;
+        }
+        // Resolve the insertion point before writing. Repeating an existing
+        // declaration must not detach the shared node or its motion state.
+        let values = self.common.animations();
+        let at = values.partition_point(|(name, _)| *name < property);
+        let replacing = values.get(at).is_some_and(|(name, _)| *name == property);
+        if replacing && values[at].1 == timing {
+            return;
+        }
+        let next = (property, timing);
+        let bindings = &mut self.motion_mut().standalone;
+        match bindings {
+            Bindings::Empty => *bindings = Bindings::One(next),
+            Bindings::One(value) if replacing => *value = next,
+            Bindings::One(value) => {
+                let mut values = Vec::with_capacity(6);
+                values.extend(if at == 0 {
+                    [next, *value]
+                } else {
+                    [*value, next]
+                });
+                *bindings = Bindings::Many(values);
+            }
+            Bindings::Many(values) if replacing => values[at] = next,
+            Bindings::Many(values) => values.insert(at, next),
         }
     }
 
     #[doc(hidden)]
     pub fn set_state_timing(&mut self, property: &'static str, timing: StateTiming) {
-        self.data_mut()
-            .state_timings
-            .get_or_insert_with(Default::default)
-            .insert(property, timing);
+        if self.common.state_timings().get(property) != Some(&timing) {
+            self.motion_mut().state_timings.insert(property, timing);
+        }
     }
 }
 
@@ -256,7 +324,7 @@ impl SceneTransition {
                 || previous.element_id() != next.element_id()
                 || previous.row_key != next.row_key
                 || previous.row_scope != next.row_scope
-                || previous.loader_mount != next.loader_mount
+                || previous.metadata.services.loader_mount != next.metadata.services.loader_mount
             {
                 return;
             }
@@ -275,20 +343,17 @@ impl SceneTransition {
                     tracks.insert(property, track);
                 }
             };
-            for (&property, &timing) in &next.animations {
+            for &(property, timing) in next.common.animations() {
                 track(property, Some(timing));
             }
-            if let Some(timings) = &next.state_timings {
-                for (&property, next_state) in timings.iter() {
-                    let previous_state = previous
-                        .state_timings
-                        .as_ref()
-                        .and_then(|timings| timings.get(property));
-                    let timing = previous_state
-                        .filter(|state| state.case != next_state.case)
-                        .and_then(|state| next_state.enter.or(state.exit));
-                    track(property, timing);
-                }
+            for (&property, next_state) in next.common.state_timings() {
+                let timing = previous
+                    .common
+                    .state_timings()
+                    .get(property)
+                    .filter(|state| state.case != next_state.case)
+                    .and_then(|state| next_state.enter.or(state.exit));
+                track(property, timing);
             }
             if !tracks.is_empty() {
                 new.tracks.insert(path.clone(), tracks);
@@ -389,7 +454,12 @@ impl SceneTransition {
             for (depth, &index) in path.iter().enumerate() {
                 node = node.and_then(|node| {
                     if node.kind == ItemKind::SceneView3D {
-                        viewport = node.spatial_frame_projection.as_ref().map(|_| depth);
+                        viewport = node
+                            .metadata
+                            .spatial
+                            .spatial_frame_projection
+                            .as_ref()
+                            .map(|_| depth);
                     }
                     node.child_at_mut(index)
                 });
@@ -542,7 +612,7 @@ mod tests {
     fn rectangle(width: f64, timing: Animation) -> Node {
         let mut node = Node::new("Rectangle", Some("bar"));
         node.properties.insert("width", Length(width).into());
-        node.animations.insert("width", timing);
+        node.motion_mut().standalone = Bindings::One(("width", timing));
         node
     }
 
@@ -651,7 +721,7 @@ mod tests {
         ));
 
         let mut immediate = reversed.clone();
-        immediate.animations.clear();
+        immediate.motion_mut().standalone = Bindings::Empty;
         transition.retarget(&reversed, &immediate, time(400));
         assert_eq!(transition.next_frame(time(400)), None);
         assert_eq!(

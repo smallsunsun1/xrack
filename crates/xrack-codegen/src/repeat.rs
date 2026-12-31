@@ -436,7 +436,7 @@ impl<'a> Generator<'a> {
                 .map(|(column, editor)| quote!(#column => #editor,));
             return Ok(quote! {
                 self.__state.#cache.render(
-                    || #model, __range, __xr_columns, __xr_scene.and_then(|node| node.standard_list_stamp), #count, |item| #header,
+                    || #model, __range, __xr_columns, __xr_scene.and_then(|node| node.model_stamp()), #count, |item| #header,
                     |item, column| match column { #(#cells)* _ => ::core::unreachable!() },
                     |column| match column { #(#editors)* _ => ::core::option::Option::None },
                 )

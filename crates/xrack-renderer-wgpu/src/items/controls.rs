@@ -729,7 +729,7 @@ pub(crate) fn table_row_headers(
         let (hovered, resizing) = highlights(slot, row.row_key);
         let selected = row
             .row_key
-            .zip(node.table_selection.as_deref())
+            .zip(node.list_view().selection.as_deref())
             .is_some_and(|(key, selection)| selection.row_header_selected(key));
         if hovered || selected {
             let role = match (hovered, selected) {
