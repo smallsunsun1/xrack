@@ -17,7 +17,7 @@ fn request(
     ui: &WeakComponent<ReloadableInstance>,
     editor: &EditorSources,
 ) -> Reply {
-    let state = if matches!(call.op.as_str(), "ui.model.read@1" | "ui.text@1")
+    let state = if inspect::UI_THREAD_QUERIES.contains(&call.op.as_str())
         || inspect::INPUTS.contains(&call.op.as_str())
     {
         let args = inspect::query(&call.op, &call.args)?;
@@ -68,7 +68,8 @@ pub(crate) fn open(
         ));
     }
     let enabled = |key| env::var_os(key).is_some_and(|v| v == "1");
-    let mut ops = inspect::QUERIES.to_vec();
+    let mut ops = inspect::SNAPSHOT_QUERIES.to_vec();
+    ops.extend_from_slice(inspect::UI_THREAD_QUERIES);
     if enabled("XRACK_CONTROL_UI") {
         ops.extend_from_slice(inspect::INPUTS);
     }

@@ -1080,14 +1080,16 @@ fn legacy_socket_read_is_bound_to_the_project_and_cannot_send_input() {
             "xrack_ui_click",
             json!({"epoch":stamp,"generation":3,"id":"do-not-send"}),
         )
-        + &tool(5, "xrack_ui_tree", json!({}));
+        + &tool(5, "xrack_ui_text", json!({"nodeKey":"root","limit":1}))
+        + &tool(6, "xrack_ui_tree", json!({}));
     let replies = exchange_with(project.path(), &input, &["--allow-control"]);
     let data = |i: usize| &replies[i]["result"]["structuredContent"];
     assert_eq!(data(1)["data"]["nodes"][0]["key"], "root", "{replies:?}");
     assert_eq!(data(2)["data"]["items"][0], "one");
     assert_eq!(data(2)["data"]["sourceVersions"], json!({"main.xr":112}));
     assert_eq!(data(3)["error"]["code"], "CAPABILITY_MISSING");
-    assert_eq!(data(4)["error"]["code"], "DENIED");
+    assert_eq!(data(4)["error"]["code"], "CAPABILITY_MISSING");
+    assert_eq!(data(5)["error"]["code"], "DENIED");
     host.join().unwrap();
 }
 

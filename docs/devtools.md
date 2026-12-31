@@ -203,6 +203,8 @@ Use the exact `nodeKey` from `ui tree` to query an editor or `StyledText`. With 
 & $dev --workspace $project ui text --session $id --node 'root/#notes' --limit 12 --json
 ```
 
+The host must advertise `ui.text@1`. A model socket on its own cannot answer this request. The bridge rejects non-sequential item indices, a repeated continuation offset or a page with the wrong node, generation or snapshot token.
+
 The equivalent MCP arguments are `sessionId`, `nodeKey` and optional `offset`, `limit`, `generation` and `snapshotId`. Pass `nextOffset` as the next offset, retaining both tokens. Restart if the host reports `CURSOR_STALE` or `REVISION_CONFLICT`. Each page contains up to 48 entries. The unit is an editable line, a table cell line, or a display fragment for `StyledText`. `layout.lines` counts visual rows separately. Coordinates are logical window pixels. Rectangles are x, y, width and height. Handle entries are x, y and radius. Cell indices and table depth are zero-based.
 
 `selection` uses committed UTF-8 byte offsets and includes the anchor and caret as UTF-16 indices in `utf16`. `preeditRange` and `displayRange` use UTF-8 byte offsets into the display projection. Counts (including named targets), marks, coordinates and lengths are available without returning document strings, target names, URLs or picture bytes. Password fields and fields marked for current passwords, new passwords or one-time codes return `DENIED`. Unmounted or hidden controls may report `NOT_CAPTURED`.

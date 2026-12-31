@@ -3,17 +3,16 @@ use super::{Fault, Reply};
 use serde_json::{Value, json};
 use std::path::Path;
 
-pub const QUERIES: &[&str] = &[
+pub const SNAPSHOT_QUERIES: &[&str] = &[
     "ui.tree@1",
     "ui.spatial@1",
     "ui.node@1",
-    "ui.text@1",
     "ui.calls@1",
     "ui.stack@1",
     "ui.diagnostics@1",
-    "ui.model.read@1",
     "ui.wait@1",
 ];
+pub const UI_THREAD_QUERIES: &[&str] = &["ui.model.read@1", "ui.text@1"];
 pub const INPUTS: &[&str] = &["ui.click@1", "ui.fill@1"];
 
 pub fn query(op: &str, args: &Value) -> Result<Value, Fault> {
@@ -201,6 +200,53 @@ fn frame_rows(snapshot: &Value, field: &str, args: &Value) -> Vec<Value> {
     result
 }
 
+/// A page can cross a process boundary directly or through the shared Live
+/// projection. Verify that the reply belongs to this read and makes progress.
+pub fn valid_text_page(args: &Value, page: &Value) -> bool {
+    let (Some(key), Some(offset), Some(count), Some(rows)) = (
+        args["nodeKey"].as_str(),
+        page["offset"].as_u64(),
+        page["count"].as_u64(),
+        page["items"].as_array(),
+    ) else {
+        return false;
+    };
+    let limit = args["limit"].as_u64().unwrap_or(12);
+    let Some(next) = offset.checked_add(rows.len() as u64) else {
+        return false;
+    };
+    if !(1..=48).contains(&limit)
+        || offset != args["offset"].as_u64().unwrap_or(0)
+        || rows.len() as u64 > limit
+        || next > count
+        || rows
+            .iter()
+            .enumerate()
+            .any(|(i, row)| row["index"].as_u64() != Some(offset + i as u64))
+    {
+        return false;
+    }
+    let continuation = if next < count {
+        !rows.is_empty() && page["nextOffset"].as_u64() == Some(next)
+    } else {
+        page["nextOffset"].is_null()
+    };
+    continuation
+        && page["nodeKey"] == key
+        && page["generation"].as_u64().is_some()
+        && args
+            .get("generation")
+            .is_none_or(|v| *v == page["generation"])
+        && page["snapshotId"].as_str().is_some_and(|s| !s.is_empty())
+        && args
+            .get("snapshotId")
+            .is_none_or(|v| *v == page["snapshotId"])
+        && matches!(page["unit"].as_str(), Some("line" | "fragment"))
+        && page["layout"].is_object()
+        && page["input"].is_object()
+        && page["format"].is_object()
+}
+
 pub fn project(root: &Path, op: &str, args: &Value, mut snapshot: Value) -> Reply {
     if op == "ui.text@1"
         && let Some(code) = snapshot["textFault"].as_str()
@@ -254,9 +300,7 @@ pub fn project(root: &Path, op: &str, args: &Value, mut snapshot: Value) -> Repl
                     "Text, selection or geometry changed. Read the first page again.",
                 ));
             }
-            if snapshot["nodeKey"] != args["nodeKey"]
-                || snapshot["items"].as_array().is_none_or(|r| r.len() > 48)
-            {
+            if !valid_text_page(args, &snapshot) {
                 return Err(Fault::new(
                     "PROTOCOL_MISMATCH",
                     "Invalid text inspection reply",
@@ -547,6 +591,50 @@ fn summary(snapshot: &Value, generation: Option<u64>) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_pages_reject_mixed_tokens_unbounded_data_and_repeated_offsets() {
+        let args =
+            json!({"nodeKey":"body","limit":2,"generation":3,"offset":1,"snapshotId":"3-11"});
+        let page = json!({"nodeKey":"body","generation":3,"snapshotId":"3-11",
+            "input":{},"format":{},"layout":{},"unit":"line","offset":1,
+            "count":5,"nextOffset":3,"items":[{"index":1},{"index":2}]});
+        assert!(valid_text_page(&args, &page));
+        for (field, value) in [
+            ("offset", json!(0)),
+            ("generation", json!(4)),
+            ("snapshotId", json!("3-12")),
+            ("unit", json!("pixel")),
+            ("count", json!(2)),
+            ("nextOffset", json!(1)),
+            ("nextOffset", json!(4)),
+            ("nextOffset", Value::Null),
+            ("nodeKey", json!("other")),
+            ("items", json!([])),
+            ("items", json!([{"index":1},{"index":1}])),
+            ("items", json!([{"index":1},{"index":2},{"index":3}])),
+        ] {
+            let mut bad = page.clone();
+            bad[field] = value;
+            assert!(!valid_text_page(&args, &bad), "{bad}");
+        }
+        let mut end = page.clone();
+        end["count"] = json!(3);
+        end["nextOffset"] = Value::Null;
+        assert!(valid_text_page(&args, &end));
+        end["items"] = json!([]);
+        end["count"] = json!(1);
+        assert!(valid_text_page(&args, &end));
+        end["nextOffset"] = json!(1);
+        assert!(!valid_text_page(&args, &end));
+        let mut wrap = page;
+        wrap["offset"] = json!(u64::MAX);
+        wrap["count"] = json!(u64::MAX);
+        assert!(!valid_text_page(
+            &json!({"nodeKey":"body","offset":u64::MAX}),
+            &wrap
+        ));
+    }
 
     #[test]
     fn ui_pages_are_stable_only_while_the_exposed_structure_matches() {

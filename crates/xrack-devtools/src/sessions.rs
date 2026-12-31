@@ -89,11 +89,12 @@ mod live {
                 .source(&workspace.root, &path)
                 .is_ok_and(|p| p == source)
         {
-            let mut ops: Vec<_> = super::bridge::inspect::QUERIES
-                .iter()
-                .copied()
-                .filter(|op| !matches!(*op, "ui.model.read@1" | "ui.text@1") || has_queries)
-                .collect();
+            let mut ops = super::bridge::inspect::SNAPSHOT_QUERIES.to_vec();
+            // A v1 query socket advertises model reads only. Text inspection
+            // requires an explicit capability from the current Live host.
+            if has_queries {
+                ops.push("ui.model.read@1");
+            }
             ops.extend(["profile.read@1", "profile.summary@1", "ui.recording@1"]);
             info["entry"] = json!(path);
             info["capabilities"] = json!(ops);
@@ -255,18 +256,7 @@ fn unconfirmed() -> Failure {
 fn valid_reply(op: &str, args: &Value, result: &Value) -> bool {
     match op {
         "ui.wait@1" => result["matched"].is_boolean(),
-        "ui.text@1" => {
-            result["nodeKey"] == args["nodeKey"]
-                && result["generation"].as_u64().is_some()
-                && result["snapshotId"].as_str().is_some_and(|s| !s.is_empty())
-                && result["offset"].as_u64() == Some(args["offset"].as_u64().unwrap_or(0))
-                && result["items"]
-                    .as_array()
-                    .is_some_and(|rows| rows.len() as u64 <= args["limit"].as_u64().unwrap_or(12))
-                && result["layout"].is_object()
-                && result["input"].is_object()
-                && result["format"].is_object()
-        }
+        "ui.text@1" => bridge::inspect::valid_text_page(args, result),
         "ui.click@1" | "ui.fill@1" => {
             result["applied"] == true && result["generation"] == args["generation"]
         }
