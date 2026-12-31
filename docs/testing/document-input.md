@@ -244,7 +244,9 @@ for mode in embedded standalone; do
 done
 ```
 
-**Watch** subscribes to the insertion marker. **Mark** sends `拼🚀音` as preedit. **Float** moves the IME panel up and to the right, leaving only the panel touchable. **Predict** moves the caret after the emoji and before the final character. The IME must observe a caret between the initial and final positions with the original composing range. **Dock** and **Commit** restore the keyboard and replace the mark with `你好🚀`. The embedded test also sends an edit through a retired connection after switching fields. The newly focused field must receive just one commit from the current keyboard. The probe does not predict words. Test each shipping keyboard separately.
+**Watch** subscribes to the insertion marker. **Mark** sends `拼🚀音` as preedit. **Float** moves the IME panel up and to the right, leaving only the panel touchable. **Predict** moves the caret after the emoji and before the final character. The IME must observe a caret between the initial and final positions with the original composing range. **Dock** and **Commit** restore the keyboard and replace the mark with `你好🚀`. The embedded test also sends an edit through a retired connection after switching fields. The newly focused field must receive just one commit from the current keyboard. The fixture moves the prediction caret using a fixed string. Test each shipping keyboard separately.
+
+The AOSP test also reads rendered pixels. It looks for the rocket's warm colors between the two ideographs in the preedit and after the two ideographs in the commit. Measuring advances alone would miss an invisible emoji. The blue composition underline must not count as glyph ink. Use an AOSP image with color emoji. If Android recognizes a physical keyboard, enable **Show on-screen keyboard** in the emulator before running these cases. An input connection can be active while the system still hides the IME window.
 
 ### Mobile keyboard and reader checks
 

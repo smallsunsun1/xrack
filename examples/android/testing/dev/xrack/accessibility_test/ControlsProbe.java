@@ -263,7 +263,7 @@ public final class ControlsProbe extends Instrumentation {
         click(waitForWindowNode(keyboard, "Mark"));
         int end = cursorInEditor(field, base + 4, base);
         require(end > initial, "No advance after composing mixed text");
-        verifyMarkedEmoji(field, initial, end);
+        verifyRocket(field, initial, end, true);
         if (standalone) waitFor("Draft: [draft]", node -> true);
 
         Rect before = bounds(waitForWindowNode(keyboard, "Watch"));
@@ -282,7 +282,8 @@ public final class ControlsProbe extends Instrumentation {
         click(waitForWindowNode(keyboard, "Dock"));
         waitForWindowNode(keyboard, "Float");
         click(waitForWindowNode(keyboard, "Commit"));
-        cursorInEditor(field, base + 4, -1);
+        int committed = cursorInEditor(field, base + 4, -1);
+        verifyRocket(field, initial, committed, false);
         String expected = (standalone ? "draft" : "") + "你好🚀";
         waitFor(field, node -> expected.equals(String.valueOf(node.getText())));
         if (standalone) {
@@ -637,13 +638,13 @@ public final class ControlsProbe extends Instrumentation {
         }
     }
 
-    private void verifyMarkedEmoji(String field, int start, int end) {
-        // The test IME composes a rocket between two ideographs. Measure the
-        // center of the marked range, away from the outline, caret and underline.
+    private void verifyRocket(String field, int start, int end, boolean marked) {
+        // The rocket is in the middle of the mark and at the end of the commit.
+        // The underline, insertion handle and focus ring all use the same blue.
         Rect area = bounds(waitFor(field, AccessibilityNodeInfo::isFocused));
         area.inset(0, area.height() / 8);
-        area.left = start + (end - start) / 3;
-        area.right = end - (end - start) / 3;
+        area.left = start + (marked ? 1 : 2) * (end - start) / 3;
+        area.right = marked ? end - (end - start) / 3 : end;
         require(!area.isEmpty(), "Missing emoji advance");
         long deadline = SystemClock.uptimeMillis() + 3_000;
         do {
@@ -655,9 +656,8 @@ public final class ControlsProbe extends Instrumentation {
                     image.getPixels(row, 0, row.length, area.left, y, row.length, 1);
                     for (int color : row) {
                         int r = Color.red(color), g = Color.green(color), b = Color.blue(color);
-                        int high = Math.max(r, Math.max(g, b));
-                        int low = Math.min(r, Math.min(g, b));
-                        if (high > 128 && high - low > 64 && ++ink >= 8) return;
+                        // Look for the warm flame pixels of the AOSP emoji glyph.
+                        if (r > 145 && r - b > 35 && r - g > 20 && ++ink >= 8) return;
                     }
                 }
             } finally {
@@ -665,7 +665,7 @@ public final class ControlsProbe extends Instrumentation {
             }
             SystemClock.sleep(120);
         } while (SystemClock.uptimeMillis() < deadline);
-        throw new AssertionError("Missing color emoji in the marked range " + area);
+        throw new AssertionError("Missing rocket pixels in " + (marked ? "preedit " : "commit ") + area);
     }
 
     // Read the actual handle in the lower half of the source editor. Guessing

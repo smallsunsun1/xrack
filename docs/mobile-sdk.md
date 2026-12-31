@@ -1189,6 +1189,8 @@ On Android, a surface recreated during rotation keeps a dismissed keyboard close
 
 When an Android input method subscribes to cursor updates, both hosts publish the visible caret and its transformation to the screen. A pending mark can move independently of the committed selection. The host suppresses surrounding-text hints and composing strings in these updates for password and one-time-code inputs. UIKit can query the caret and marked range without relocating the hidden input view during a composition. See [mobile prediction and candidate checks](testing/document-input.md#mobile-candidate-and-prediction-checks).
 
+On Android 12 (API 31) and later, the standalone app and the embedded surface both use Android's color glyph rasterizer. The JNI attachment gives the embedded renderer its Java VM. The renderer retains a font reference for drawing without holding the activity. The [separate keyboard check](testing/document-input.md#cross-process-android-input) verifies the emoji in the composed and committed text on an AOSP image.
+
 ### Hardware Keyboard
 
 Hardware keys follow focus in the native window. Use the arrow keys to move the caret, Tab and Shift+Tab to switch controls and Space to activate a focused button. In `.xr` shortcuts, `Primary` corresponds to Ctrl on Android and Command on iOS and iPadOS.
