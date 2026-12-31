@@ -3,6 +3,8 @@ package dev.xrack.sdk.consumer
 import android.Manifest
 import android.app.Activity
 import android.content.BroadcastReceiver
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Intent
 import android.graphics.Bitmap
@@ -663,6 +665,7 @@ open class EmbeddedActivity : Activity() {
                 }
             }
             if (!geometry) addView(status)
+            if (textMenuOnly) addView(clipboardProbe(view, status))
             if (!gestures && !geometry && !textMenuOnly && !navigation) {
                 addView(compose)
                 addView(bridge)
@@ -674,6 +677,26 @@ open class EmbeddedActivity : Activity() {
                 addView(resize)
             }
         })
+    }
+
+    private fun clipboardProbe(view: XRackSurfaceView, status: TextView) = Button(this).apply {
+        setAllCaps(false)
+        text = "Prepare formatted clipboard"
+        var ready = false
+        setOnClickListener {
+            if (!ready) {
+                val clip = ClipData.newHtmlText(
+                    "XRack test", "North East", "<b>North</b> <a href=\"#east\">East</a>",
+                )
+                checkNotNull(getSystemService(ClipboardManager::class.java)).setPrimaryClip(clip)
+                ready = true
+                text = "Check pasted formatting"
+            } else {
+                val html = (view.getValue("rich-markup") as XRackValue.String).value
+                val preserved = html.contains("<b>North</b>") && html.contains("href=\"#east\"")
+                status.text = if (preserved) "Bold and link preserved" else "Missing pasted formatting"
+            }
+        }
     }
 
     private fun showScreenPrivacy(view: XRackSurfaceView) {

@@ -5,6 +5,8 @@ import android.accessibilityservice.AccessibilityServiceInfo;
 import android.app.Activity;
 import android.app.Instrumentation;
 import android.app.UiAutomation;
+import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.graphics.PointF;
 import android.graphics.Rect;
 import android.os.Bundle;
@@ -123,7 +125,7 @@ public final class ControlsProbe extends Instrumentation {
                         coverage = "embedded SDK selection handle drag and expanded clipboard selection";
                     } else {
                         verifyEmbeddedEditMenu();
-                        coverage = "embedded SDK native text menu cut, paste and password permissions";
+                        coverage = "embedded SDK cut, paste, password permissions and HTML clipboard";
                     }
                 }
                 case "inventory" -> {
@@ -357,6 +359,14 @@ public final class ControlsProbe extends Instrumentation {
         click(waitFor("Paste", AccessibilityNodeInfo::isClickable));
         waitFor("Pasted: [alpha]", node -> true);
 
+        click(waitFor("Prepare formatted clipboard", AccessibilityNodeInfo::isClickable));
+        waitFor("Check pasted formatting", AccessibilityNodeInfo::isClickable);
+        holdEditor("Rich paste destination");
+        click(waitFor("Paste", AccessibilityNodeInfo::isClickable));
+        waitFor("Rich paste destination", node -> "North East".equals(String.valueOf(node.getText())));
+        click(waitFor("Check pasted formatting", AccessibilityNodeInfo::isClickable));
+        waitFor("Bold and link preserved", node -> true);
+
         holdEditor("Protected editor");
         waitFor("Paste", AccessibilityNodeInfo::isClickable);
         require(find("Copy", AccessibilityNodeInfo::isClickable) == null, "password exposed Copy");
@@ -545,12 +555,49 @@ public final class ControlsProbe extends Instrumentation {
         throw new AssertionError("Back at the XRack root did not return control to Android");
     }
 
+    // Read the actual handle in the lower half of the source editor. Guessing
+    // its x position from the window width breaks with larger fallback fonts.
+    private PointF trailingHandle(Rect source) {
+        Bitmap capture = automation.takeScreenshot();
+        require(capture != null, "Could not inspect selection handle");
+        Bitmap image = capture.getConfig() == Bitmap.Config.HARDWARE
+                ? capture.copy(Bitmap.Config.ARGB_8888, false) : capture;
+        try {
+            require(source.intersect(0, 0, image.getWidth(), image.getHeight()), "Editor is off screen");
+            int longest = 0;
+            PointF center = new PointF();
+            int[] row = new int[source.width()];
+            for (int y = source.centerY(); y < source.bottom; y++) {
+                image.getPixels(row, 0, row.length, source.left, y, row.length, 1);
+                int run = 0;
+                for (int i = 0; i < row.length; i++) {
+                    int pixel = row[i];
+                    if (Math.abs(Color.red(pixel) - 0x12) <= 5
+                            && Math.abs(Color.green(pixel) - 0x6d) <= 5
+                            && Math.abs(Color.blue(pixel) - 0x98) <= 5) {
+                        if (++run > longest) {
+                            longest = run;
+                            center.set(source.left + i - run / 2, y);
+                        }
+                    } else {
+                        run = 0;
+                    }
+                }
+            }
+            require(longest >= Math.max(3, source.height() / 8), "No trailing selection handle");
+            return center;
+        } finally {
+            if (image != capture) image.recycle();
+            capture.recycle();
+        }
+    }
+
     private void verifyEmbeddedSelectionDrag() {
         holdEditor("Menu source");
         waitFor("Cut", AccessibilityNodeInfo::isClickable);
         Rect source = bounds(waitFor("Menu source", AccessibilityNodeInfo::isFocused));
-        PointF knob = pointIn(source, 0.14f, 0.84f);
-        PointF expanded = pointIn(source, 0.40f, 0.84f);
+        PointF knob = trailingHandle(source);
+        PointF expanded = new PointF(source.centerX(), knob.y);
         long down = SystemClock.uptimeMillis();
         touch(down, MotionEvent.ACTION_DOWN, 0, knob);
         for (int step = 1; step <= 12; step++) {
@@ -564,13 +611,16 @@ public final class ControlsProbe extends Instrumentation {
         holdEditor("Paste destination");
         click(waitFor("Paste", AccessibilityNodeInfo::isClickable));
         waitFor("Pasted: [alpha beta]", node -> true);
+        holdEditor("Rich paste destination");
+        click(waitFor("Paste", AccessibilityNodeInfo::isClickable));
+        waitFor("Rich paste destination", node -> "alpha beta".equals(String.valueOf(node.getText())));
     }
 
     private void holdEditor(String label) {
         AccessibilityNodeInfo node = waitFor(label, AccessibilityNodeInfo::isEditable);
         node.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
         Rect bounds = bounds(waitFor(label, candidate -> candidate.isFocused() && !screenBounds(candidate).isEmpty()));
-        PointF point = pointIn(bounds, 0.06f, 0.5f);
+        PointF point = new PointF(bounds.left + bounds.height() * 0.5f, bounds.centerY());
         long down = SystemClock.uptimeMillis();
         touch(down, MotionEvent.ACTION_DOWN, 0, point);
         SystemClock.sleep(700);

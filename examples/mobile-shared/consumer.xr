@@ -755,6 +755,7 @@ export component TextMenuConsumer inherits Window {
     in-out property <string> source-value: "alpha beta";
     in-out property <string> target-value: "";
     in-out property <styled-text> rich-value;
+    out property <string> rich-markup <- Strings.to-html(root.rich-value);
 
     source := LineEdit {
         anchor-left: parent.left; anchor-right: parent.right; anchor-margin: 16px;

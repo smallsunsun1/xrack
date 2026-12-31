@@ -735,7 +735,6 @@ py_test(
         "local",
         "manual",
     ],
-    target_compatible_with = ["@platforms//os:macos"],
     deps = ["//examples/android:uiautomator"],
 )
 

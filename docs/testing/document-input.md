@@ -189,17 +189,24 @@ Both Android hosts publish the prepared, clipped caret in physical pixels with a
 
 ### Android selection handles and paste
 
-Use a dedicated ARM64 emulator in portrait with the soft keyboard enabled. The Android SDK consumer includes the `TextMenuConsumer` screen. The standalone document example edits a plain UTF-8 file. The device test replaces the emulator clipboard with synthetic text and only accepts an emulator serial. On a macOS build host, run the following from the project root.
+Use a dedicated emulator in portrait with the soft keyboard enabled. The Android SDK consumer includes the `TextMenuConsumer` screen. The standalone document example edits a plain UTF-8 file. The test accepts only an emulator serial and replaces the emulator clipboard with synthetic text. The following example uses an ARM64 image and a Unix shell.
 
 ```sh
 bazel build --config=android --config=mobile-sdk --repo_env=CARGO_BAZEL_ISOLATED=false \
-  //tests/mobile:android_sdk_consumer
-apk="$(cd bazel-bin/tests/mobile && pwd -P)/android_sdk_consumer.apk"
-bazel test //tests/mobile:embedded_android_ui_test --test_output=all \
-  --test_arg=--serial=emulator-5570 --test_arg="--apk=$apk" --test_arg=--edit-menu
+  //tests/mobile:android_sdk_consumer //examples/android:accessibility_probe
+out="$(bazel info --config=android --config=mobile-sdk bazel-bin)"
+for mode in edit-menu accessibility-ime; do
+  bazel test //tests/mobile:embedded_android_ui_test --test_output=all \
+    --test_arg=--serial=emulator-5570 \
+    --test_arg="--apk=$out/tests/mobile/android_sdk_consumer.apk" \
+    --test_arg="--probe-apk=$out/examples/android/accessibility_probe.apk" \
+    --test_arg="--$mode"
+done
 ```
 
-The test holds the first word in **Menu source**, locates the rendered trailing handle inside the accessible field bounds, drags it past the last word and waits for the floating toolbar to reopen. Cutting must empty the entire source. Pasting into **Paste destination** and **Rich paste destination** must put `alpha beta` in each. The full screen stays in memory for the handle check. Host-side tests also check the handle color in the generated and interpreted screens and verify that formatted paste preserves links and bold text.
+Use `--config=android-x86_64` for an x86-64 image. On Windows include the host tool settings from `--config=android-windows` before the ABI selection in the build and output path commands. Run the test in the host configuration. Both the test and the host command `bazel run //bazel:adb -- devices` use the pinned ADB.
+
+The first menu probe cuts one word, checks the pasted result, sends both plain text and HTML through the Android clipboard, reads the rich destination through the SDK and checks that the password toolbar has no copy or cut action. The second holds the first word in **Menu source**, locates the rendered trailing handle inside the accessible field bounds, drags it past the last word and waits for the floating toolbar to reopen. Cutting must empty the entire source. Pasting into **Paste destination** and **Rich paste destination** must put `alpha beta` in each. The screenshot stays in memory. Host-side tests check the handle color, link and bold text in both the generated and interpreted screens.
 
 ### Mobile keyboard and reader checks
 

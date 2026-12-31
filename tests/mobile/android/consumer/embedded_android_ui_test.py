@@ -1396,10 +1396,14 @@ def verify_record_models(device: Device) -> None:
     device.find("Pinned First (2)")
 
 
-def verify_accessibility(device: Device, probe: Path, *, ime: bool) -> None:
-    if ime:
+def verify_accessibility(device: Device, probe: Path, mode: str) -> None:
+    if mode == "accessibility-ime":
         launch = (ACTIVITY, "--ez", "xrack-accessibility-ime", "true")
         scenarios = (
+            (
+                "embedded-sdk",
+                "embedded SDK button, slider, native IME, host callbacks and record models",
+            ),
             (
                 "embedded-accessibility-ime",
                 "embedded SDK commits marked text before accessibility click",
@@ -1409,6 +1413,18 @@ def verify_accessibility(device: Device, probe: Path, *, ime: bool) -> None:
                 "embedded SDK commits marked text and delivers hardware keys",
             ),
         )
+    elif mode == "edit-menu":
+        launch = (ACTIVITY, "--ez", "xrack-edit-menu", "true")
+        scenarios = (
+            (
+                "embedded-edit-menu",
+                "embedded SDK cut, paste, password permissions and HTML clipboard",
+            ),
+            (
+                "embedded-selection",
+                "embedded SDK selection handle drag and expanded clipboard selection",
+            ),
+        )
     else:
         launch = (f"{PACKAGE}/.LiveStatusActivity",)
         scenarios = (("embedded-live-status", "embedded SDK live region"),)
@@ -1416,10 +1432,12 @@ def verify_accessibility(device: Device, probe: Path, *, ime: bool) -> None:
     try:
         for scenario, coverage in scenarios:
             device.call("shell", "am", "force-stop", PACKAGE)
-            device.call("shell", "am", "start", "-W", "-n", *launch)
-            if ime:
-                # Activity launch can finish before the embedded view publishes its first tree.
+            flags = (ACTIVITY,) if scenario == "embedded-sdk" else launch
+            device.call("shell", "am", "start", "-W", "-n", *flags)
+            if mode == "accessibility-ime":
                 device.find("Embedded input")
+            elif mode == "edit-menu":
+                device.find("Menu source")
             result = device.call(
                 "shell",
                 "am",
@@ -1680,117 +1698,6 @@ def verify_scroll_settles_after_a_flick(device: Device) -> None:
                 )
                 return
     raise AssertionError(f"The flick did not settle after kinetic frames: {labels!r}")
-
-
-def read_screen_pixels(device: Device) -> tuple[int, int, memoryview]:
-    data: bytes = subprocess.check_output(
-        [str(device.adb), "-s", device.serial, "exec-out", "screencap"], timeout=20
-    )
-    width, height, format_code = struct.unpack_from("<III", data)
-    header: int = len(data) - width * height * 4
-    assert format_code in (1, 2) and header in (12, 16), (
-        width,
-        height,
-        format_code,
-        header,
-    )
-    return width, height, memoryview(data)[header:]
-
-
-def editor_bounds(
-    device: Device, name: str, expected: str | None = None
-) -> tuple[int, int, int, int]:
-    deadline: float = time.monotonic() + 15
-    while time.monotonic() < deadline:
-        if "dumped to" in device.call("shell", "uiautomator", "dump", device.dump):
-            root = ElementTree.fromstring(device.call("exec-out", "cat", device.dump))
-            for node in root.iter("node"):
-                if node.get("package") != PACKAGE or name not in (
-                    node.get("content-desc"),
-                    node.get("text"),
-                ):
-                    continue
-                if expected is not None and node.get("text") != expected:
-                    continue
-                left, top, right, bottom = map(
-                    int, re.findall(r"-?\d+", node.attrib["bounds"])
-                )
-                if left < right and top < bottom:
-                    return left, top, right, bottom
-        time.sleep(0.1)
-    raise AssertionError(f"Missing {name} with the expected editor value")
-
-
-def trailing_knob(
-    bounds: tuple[int, int, int, int], width: int, height: int, pixels: memoryview
-) -> tuple[int, int]:
-    # The trailing knob is below the first line. Find its widest solid row
-    # so font fallback, padding and screen density are free to change.
-    left, top, right, bottom = bounds
-    assert 0 <= left < right <= width and 0 <= top < bottom <= height, bounds
-    longest: int = 0
-    center: tuple[int, int] = (0, 0)
-    for y in range((top + bottom) // 2, bottom):
-        length: int = 0
-        for x in range(left, right):
-            i: int = (y * width + x) * 4
-            if (
-                abs(pixels[i] - 0x12) <= 5
-                and abs(pixels[i + 1] - 0x6D) <= 5
-                and abs(pixels[i + 2] - 0x98) <= 5
-            ):
-                length += 1
-                if length > longest:
-                    longest = length
-                    center = x - length // 2, y
-            else:
-                length = 0
-    assert longest >= max(3, (bottom - top) // 8), (
-        "trailing selection handle is missing"
-    )
-    return center
-
-
-def verify_edit_menu(device: Device) -> None:
-    device.call(
-        "shell",
-        "am",
-        "start",
-        "-W",
-        "-S",
-        "-n",
-        ACTIVITY,
-        "--ez",
-        "xrack-edit-menu",
-        "true",
-    )
-
-    def hold(name: str) -> tuple[int, int, int, int]:
-        device.tap(name)
-        device.wait_keyboard_visible(True)
-        bounds = editor_bounds(device, name)
-        left, top, right, bottom = bounds
-        x: int = min((left + right) // 2, left + (bottom - top) // 2)
-        y: int = (top + bottom) // 2
-        device.call("shell", "input", "swipe", *map(str, (x, y, x, y, 900)))
-        return bounds
-
-    source = hold("Menu source")
-    device.find("Cut")
-    start_x, y = trailing_knob(source, *read_screen_pixels(device))
-    end_x: int = (source[0] + source[2]) // 2
-    assert start_x < end_x, "the first word should leave space to expand the selection"
-    device.call("shell", "input", "swipe", *map(str, (start_x, y, end_x, y, 450)))
-    device.tap("Cut")
-    device.find("Source: []")
-
-    hold("Paste destination")
-    device.tap("Paste")
-    device.find("Pasted: [alpha beta]")
-    hold("Rich paste destination")
-    device.tap("Paste")
-    editor_bounds(device, "Rich paste destination", "alpha beta")
-    print("PASS Android selection handle, reopened toolbar, cut and both paste targets")
 
 
 def verify_keyboard_form(device: Device) -> None:
@@ -2358,8 +2265,18 @@ def verify_screen_privacy(device: Device, standalone_apk: Path | None) -> None:
         extras = ()
 
     def visible_at(x: int, y: int) -> bool:
-        width, _, data = read_screen_pixels(device)
-        start: int = (y * width + x) * 4
+        data: bytes = subprocess.check_output(
+            [str(device.adb), "-s", device.serial, "exec-out", "screencap"], timeout=20
+        )
+        width, height, format_code = struct.unpack_from("<III", data)
+        header: int = len(data) - width * height * 4
+        assert format_code in (1, 2) and header in (12, 16), (
+            width,
+            height,
+            format_code,
+            header,
+        )
+        start: int = header + (y * width + x) * 4
         red, green, blue = data[start : start + 3]
         return red > 160 and green < 100 and blue > 150
 
@@ -2468,8 +2385,10 @@ def main() -> None:
     parser.add_argument("--visual-values", action="store_true")
     parser.add_argument("--record-models", action="store_true")
     accessibility = parser.add_mutually_exclusive_group()
-    accessibility.add_argument("--live-status", action="store_true")
-    accessibility.add_argument("--accessibility-ime", action="store_true")
+    for option in ("live-status", "accessibility-ime", "edit-menu"):
+        accessibility.add_argument(
+            f"--{option}", dest="probe_mode", action="store_const", const=option
+        )
     parser.add_argument("--screen-orientation", action="store_true")
     parser.add_argument("--frame-pacing", action="store_true")
     parser.add_argument("--frame-pacing-standalone-apk", type=Path)
@@ -2477,7 +2396,6 @@ def main() -> None:
     parser.add_argument("--orientation-standalone-apk", type=Path)
     parser.add_argument("--render-memory-pressure", action="store_true")
     parser.add_argument("--keyboard-form", action="store_true")
-    parser.add_argument("--edit-menu", action="store_true")
     parser.add_argument("--keyboard-geometry", action="store_true")
     parser.add_argument("--standalone-keyboard-geometry", action="store_true")
     parser.add_argument("--keyboard-scroll", action="store_true")
@@ -2657,22 +2575,18 @@ def main() -> None:
     if args.keyboard_scroll or args.keyboard_scroll_standalone_apk is not None:
         verify_keyboard_scroll(device, args.keyboard_scroll_standalone_apk)
         return
-    if args.keyboard_form or args.edit_menu:
+    if args.keyboard_form:
         try:
-            if args.edit_menu:
-                verify_edit_menu(device)
-            else:
-                verify_keyboard_form(device)
+            verify_keyboard_form(device)
         finally:
             device.call("shell", "am", "force-stop", PACKAGE)
             device.call("shell", "rm", "-f", device.dump)
         return
-    if args.live_status or args.accessibility_ime:
+    if args.probe_mode:
         if args.probe_apk is None:
-            mode = "--accessibility-ime" if args.accessibility_ime else "--live-status"
-            parser.error(f"{mode} requires --probe-apk")
+            parser.error(f"--{args.probe_mode} requires --probe-apk")
         try:
-            verify_accessibility(device, args.probe_apk, ime=args.accessibility_ime)
+            verify_accessibility(device, args.probe_apk, args.probe_mode)
         finally:
             device.call("shell", "am", "force-stop", PACKAGE)
         return

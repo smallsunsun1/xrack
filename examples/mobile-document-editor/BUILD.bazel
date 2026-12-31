@@ -47,6 +47,5 @@ py_test(
     main = "android_ui_test.py",
     python_version = "3.11",
     tags = ["external", "local", "manual"],
-    target_compatible_with = ["@platforms//os:macos"],
     deps = ["//examples/android:uiautomator"],
 )

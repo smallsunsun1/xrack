@@ -673,6 +673,9 @@ fn native_text_menus_edit_once_and_keep_passwords_off_the_clipboard()
     assert_eq!(rich.text(), "North East");
     assert!(rich.runs()[0].style.bold);
     assert_eq!(rich.links()[0].href, "#east");
+    let markup = generated.get_rich_markup();
+    assert!(markup.contains("<b>North</b>") && markup.contains(r##"href="#east""##));
+    assert_eq!(interpreted.get("rich-markup")?, Value::String(markup));
     assert_eq!(interpreted.get("rich-value")?, Value::StyledText(rich));
     assert_eq!(
         interpreted.get("source-value")?,
