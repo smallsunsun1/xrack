@@ -121,6 +121,7 @@ impl Bloom {
         leases: &DisplayLeases,
         lighting: Option<&super::super::screen_lighting::Released<'_>>,
         retained: bool,
+        deferred: Option<&mut Vec<BloomDraw>>,
     ) -> (Option<BloomOutput>, Option<BloomOutput>) {
         if let Some(f) = flare
             && let Some([a, b]) = self.paired(
@@ -154,6 +155,7 @@ impl Bloom {
                 (leases, None),
                 Some(short.levels()),
                 None,
+                None,
             ) else {
                 return (None, None);
             };
@@ -174,6 +176,7 @@ impl Bloom {
                 lighting
                     .filter(|_| flare.is_none_or(|f| f == glow))
                     .map(|v| (v, retained)),
+                deferred,
             )
             .map(|pair| pair.0),
             None,

@@ -22,6 +22,7 @@ class Run:
     pairs: list
     selected: str | None = None
     reused_bytes: int | None = None
+    details: dict | None = None
 
 
 def parse_filters(name: str, log: str) -> Run:
@@ -326,14 +327,117 @@ def nearest(ordered: list[int], pct: int) -> int:
     return ordered[(pct * len(ordered) - 1) // 100]
 
 
-def statistics_for(pairs: list, column: int, *, handoff: bool = False) -> dict:
+def parse_graph(name: str, log: str) -> Run:
+    """Verify the per-arm nearest ranks and actual choices in a managed RDG run."""
+    records = [json.loads(line) for line in log.splitlines() if line.startswith("{")]
+    if not records or not all(isinstance(v, dict) for v in records):
+        raise ValueError("missing benchmark result")
+    data = records[-1]
+    mode = data["scenario"]
+    queued = mode == "Queues"
+    if (
+        mode not in ("Fusion", "Heap", "Queues")
+        or len(records) != 1 + int(queued)
+        or data["output_equal"] is not True
+        or data["quantiles"] != [50, 95]
+        or type(data["reverse"]) is not bool
+        or not data["device"]
+        or not data["backend"]
+    ):
+        raise ValueError("invalid graph benchmark metadata")
+    width, height = data["size"]
+    raw = data["raw_ns"]
+    if (
+        not raw
+        or data["pairs"] != len(raw)
+        or any(type(x) is not int or x < 0 for x in (data["discarded"], data["warmup"]))
+        or any(type(x) is not int or x <= 0 for x in (width, height))
+        or any(
+            len(row) != 4 or any(type(v) is not int or v <= 0 for v in row)
+            for row in raw
+        )
+    ):
+        raise ValueError("invalid graph benchmark intervals")
+    a, b = data["arms"]
+    for i, arm in enumerate((a, b)):
+        for metric, offset in (("cpu_ns", 0), ("gpu_ns", 2)):
+            values = sorted(row[offset + i] for row in raw)
+            if arm[metric] != [nearest(values, rank) for rank in (50, 95)]:
+                raise ValueError(f"incorrect {metric} ranks in arm {i}")
+    if mode == "Fusion" and (len(a["primary"]), len(b["primary"])) != (4, 2):
+        raise ValueError("filter fusion did not execute both programs")
+    if mode == "Heap" and (
+        a["recycled"]
+        or not a["heap"]
+        or a["heap"] != b["heap"]
+        or b["heap"] != b["recycled"]
+    ):
+        raise ValueError("inconsistent heap reuse")
+    details = {key: data[key] for key in ("arms", "warmup", "reverse", "discarded")}
+    if queued:
+        trial = records[0]
+        policy = trial["policy"]
+        choices = trial["candidates"]
+        selected = trial["selected"]
+        active = trial["active"]
+        if (
+            policy not in ("Serial", "Overlap", "GraphicsFirst")
+            or len(choices) not in (2, 3)
+            or type(selected) is not int
+            or not 0 <= selected < len(choices)
+            or active != (0 if policy == "Serial" else selected)
+            or a["compute_set"] != choices[0]
+            or b["compute_set"] != choices[active]
+            or any(arm["independent"] != (policy != "Serial") for arm in (a, b))
+        ):
+            raise ValueError("inconsistent queue choice")
+        details["trial"] = trial
+    pairs = [
+        ((cpu_a, gpu_a), (cpu_b, gpu_b), bool(i % 2) ^ data["reverse"])
+        for i, (cpu_a, cpu_b, gpu_a, gpu_b) in enumerate(raw)
+    ]
+    return Run(
+        name,
+        data["device"],
+        data["backend"],
+        f"{width}x{height}",
+        f"rdg-{mode.lower()}",
+        None,
+        pairs,
+        details=details,
+    )
+
+
+def graph_quantiles(processes: list[dict]) -> dict:
+    result: dict[str, dict] = {}
+    for kind in ("submit", "gpu"):
+        times = [p["metrics"][kind] for p in processes]
+        stats = {
+            arm: {
+                q: statistics.median(t[arm][q] for t in times) for q in ("p50", "p95")
+            }
+            for arm in ("reference_us", "automatic_us")
+        }
+        stats["median_reduction_pct"] = 100 * (
+            1 - stats["automatic_us"]["p50"] / stats["reference_us"]["p50"]
+        )
+        stats["faster_processes"] = sum(
+            t["automatic_us"]["p50"] < t["reference_us"]["p50"] for t in times
+        )
+        result[kind] = stats
+    return result
+
+
+def statistics_for(
+    pairs: list, column: int, *, handoff: bool = False, graph: bool = False
+) -> dict:
     a = [before[column] for before, _, _ in pairs]
     b = [after[column] for _, after, _ in pairs]
 
     def quantiles(values: list[int]) -> dict:
         ordered = sorted(values)
         tail = {f"p{p}": nearest(ordered, p) / 1000 for p in (90, 95, 99)}
-        p50 = nearest(ordered, 50) if handoff else statistics.median(ordered)
+        p50 = nearest(ordered, 50) if handoff or graph else statistics.median(ordered)
         return {"p50": p50 / 1000, **tail}
 
     before, after = quantiles(a), quantiles(b)
@@ -379,7 +483,8 @@ def summarize(runs: list[Run], start: int = 1, count: int | None = None) -> dict
                 f"window exceeds the {total} captured frame pairs in {batch[0].name}"
             )
         handoff = mode.startswith("sampled-")
-        metrics = ("gpu",) if handoff else METRICS
+        graph = mode.startswith("rdg-")
+        metrics = ("submit", "gpu") if graph else ("gpu",) if handoff else METRICS
         if mode.endswith("-handoff"):
             metrics += ("bloom",)
         pooled = []
@@ -390,7 +495,9 @@ def summarize(runs: list[Run], start: int = 1, count: int | None = None) -> dict
             if not sample:
                 raise ValueError(f"no complete pairs in {run.name}")
             pooled.extend(sample)
-            if handoff:
+            if graph:
+                metadata = run.details
+            elif handoff:
                 metadata = {
                     "output_copy_bytes_avoided": run.reused_bytes,
                     "missing_groups": len(window) - len(sample),
@@ -413,7 +520,7 @@ def summarize(runs: list[Run], start: int = 1, count: int | None = None) -> dict
                         pair[2] for pair in sample
                     ),
                     "metrics": {
-                        m: statistics_for(sample, i, handoff=handoff)
+                        m: statistics_for(sample, i, handoff=handoff, graph=graph)
                         for i, m in enumerate(metrics)
                     },
                 }
@@ -430,12 +537,14 @@ def summarize(runs: list[Run], start: int = 1, count: int | None = None) -> dict
                 "pairs": len(pooled),
                 "processes": processes,
                 **(
-                    {"median_of_process_quantiles": process_quantiles(processes)}
+                    {"median_of_process_quantiles": graph_quantiles(processes)}
+                    if graph
+                    else {"median_of_process_quantiles": process_quantiles(processes)}
                     if handoff
                     else {}
                 ),
                 "metrics": {
-                    m: statistics_for(pooled, i, handoff=handoff)
+                    m: statistics_for(pooled, i, handoff=handoff, graph=graph)
                     for i, m in enumerate(metrics)
                 },
             }
@@ -467,11 +576,19 @@ def main(argv=None) -> None:
             seen.add(key)
             try:
                 text = path.read_text(encoding="utf-8-sig")
-                if "sampled_device," in text:
+                if '"raw_ns"' in text:
+                    runs.append(parse_graph(path.name, text))
+                elif "sampled_device," in text:
                     runs.extend(parse_sampled(path.name, text))
                 else:
                     runs.append(parse(path.name, text))
-            except ValueError as error:
+            except (
+                ValueError,
+                KeyError,
+                TypeError,
+                IndexError,
+                AttributeError,
+            ) as error:
                 raise ValueError(f"{path} ({error})") from error
         report = summarize(runs, args.start, args.count)
         args.output.write_text(

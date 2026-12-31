@@ -13,6 +13,7 @@ use super::{append_floats, buffer, shadow::MAX_SHADOW_MAPS};
 const MAX_CACHED_LIGHT_SETS: usize = 8;
 const MAX_DIRECT_LIGHTS: usize = 16;
 mod bins;
+pub(super) use bins::Dispatch as ClusterDispatch;
 use bins::{Grid, Policy};
 
 // World-space Forward+ clusters are reusable across cameras and shadow passes.
@@ -450,6 +451,25 @@ pub(super) fn supports_gpu_grid(limits: &wgpu::Limits) -> bool {
         && limits.max_compute_workgroup_size_x >= 64
         && limits.max_storage_buffer_binding_size >= (CELLS * 16) as u64
 }
+// These are exactly the fields read by bins::KERNEL. A radiance, ambient
+// or shadow-only update need not overwrite the resident mask or rebuild it.
+fn same_grid(old: &[u8], new: &[u8], count: usize) -> bool {
+    let end = UNIFORM_BYTES - CELLS * 16;
+    if old.len() != UNIFORM_BYTES
+        || new.len() != UNIFORM_BYTES
+        || count > MAX_SCENE_LIGHTS
+        || old[16..20] != new[16..20]
+        || old[end - 32..end] != new[end - 32..end]
+    {
+        return false;
+    }
+    (0..count).all(|i| {
+        let start = 32 + i * 80;
+        old[start..start + 16] == new[start..start + 16]
+            && old[start + 28..start + 32] == new[start + 28..start + 32]
+    })
+}
+
 impl LightBuffers {
     pub(super) fn reset_live(&mut self, discard: bool) {
         if discard {
@@ -465,13 +485,13 @@ impl LightBuffers {
         mut state: LightSet,
         slots: [u8; MAX_SCENE_LIGHTS],
         cache_rendering: bool,
-    ) -> wgpu::Buffer {
+    ) -> (wgpu::Buffer, Option<ClusterDispatch>) {
         let count = state.lights().len();
         // Cached views may alternate between several static light sets. Reuse
         // their immutable buffers even when the mesh pass replays a bundle.
         // Clustered lighting still needs the live buffer and grid dispatch.
         if cache_rendering && count <= MAX_DIRECT_LIGHTS {
-            return self.get(device, state, slots);
+            return (self.get(device, state, slots), None);
         }
         state.shadow_slots = slots;
         // Shared descriptors are keyed by buffer identity. An ambient edit
@@ -495,7 +515,7 @@ impl LightBuffers {
             self.resident.next += 1;
             self.header_updates += 1;
             self.uploads += 1;
-            return slot.buffer.clone();
+            return (slot.buffer.clone(), None);
         }
         let gpu = Policy::selected() == Policy::Gpu
             && count > MAX_DIRECT_LIGHTS
@@ -509,18 +529,41 @@ impl LightBuffers {
                 let bytes = state.encode(gpu);
                 (state, bytes)
             });
+        let mask_start = UNIFORM_BYTES - CELLS * 16;
+        if gpu
+            && uploads.replay
+            && let Some(slot) = self.resident.buffers.get_mut(self.resident.next)
+            && same_grid(&slot.contents, &current.1, count)
+            && let Some(size) = wgpu::BufferSize::new(mask_start as u64)
+        {
+            if slot.contents[..mask_start] != current.1[..mask_start] {
+                uploads.copy(
+                    device,
+                    encoder,
+                    &slot.buffer,
+                    0,
+                    &current.1[..mask_start],
+                    size,
+                );
+                slot.contents[..mask_start].copy_from_slice(&current.1[..mask_start]);
+                self.uploads += 1;
+            }
+            self.resident.next += 1;
+            self.encoded = Some(current);
+            return (slot.buffer.clone(), None);
+        }
         let (buffer, changed) =
             self.resident
                 .upload(device, encoder, uploads, "XRack live lights", &current.1);
         self.uploads += u64::from(changed);
-        if gpu && changed {
+        let dispatch = (gpu && changed).then(|| {
+            self.dispatches += 1;
             self.bins
                 .get_or_insert_with(|| bins::Builder::new(device))
-                .record(device, encoder, &buffer);
-            self.dispatches += 1;
-        }
+                .prepare(device, &buffer)
+        });
         self.encoded = Some(current);
-        buffer
+        (buffer, dispatch)
     }
 
     pub(super) fn get(
@@ -723,4 +766,30 @@ mod tests {
             }
         }
     }
+}
+
+#[test]
+fn rdg_light_grid_reuse_tracks_all_classifier_inputs() {
+    let mut old = vec![0; UNIFORM_BYTES];
+    old[16..20].copy_from_slice(&18f32.to_ne_bytes());
+    let start = UNIFORM_BYTES - CELLS * 16;
+    for field in [0, 20, 32 + 32, 32 + 17 * 80 + 19, 32 + 17 * 80 + 60, start] {
+        let mut new = old.clone();
+        new[field] ^= 1;
+        assert!(same_grid(&old, &new, 18), "unused byte {field}");
+    }
+    for field in [
+        16,
+        32,
+        32 + 17 * 80 + 15,
+        32 + 17 * 80 + 28,
+        start - 32,
+        start - 1,
+    ] {
+        let mut new = old.clone();
+        new[field] ^= 1;
+        assert!(!same_grid(&old, &new, 18), "classifier byte {field}");
+    }
+    assert!(!same_grid(&old[..start], &old, 18));
+    assert!(!same_grid(&old, &old, MAX_SCENE_LIGHTS + 1));
 }

@@ -165,6 +165,7 @@ fn benefit(
     passes: &[Scheduled],
     scheduled: &BTreeSet<usize>,
     times: Option<&[u64]>,
+    boundary_join: bool,
 ) -> Option<u64> {
     let mut clocks = BTreeMap::new();
     let mut total = 0u64;
@@ -175,11 +176,7 @@ fn benefit(
     let mut joined = false;
     let mut work = false;
     for p in passes {
-        let t = times
-            .and_then(|v| v.get(p.index))
-            .copied()
-            .unwrap_or(1)
-            .max(1);
+        let t = times.and_then(|v| v.get(p.index)).copied().unwrap_or(1);
         total = total.checked_add(t)?;
         if scheduled.contains(&p.index) {
             if count == 0 {
@@ -212,7 +209,7 @@ fn benefit(
             graphics = graphics.checked_add(t)?;
         }
     }
-    if count != scheduled.len() || !joined || !work {
+    if count != scheduled.len() || (!joined && !boundary_join) || !work {
         return None;
     }
     total.checked_sub(graphics.max(compute)).filter(|&v| v != 0)
@@ -245,7 +242,12 @@ impl Cost {
                 .iter()
                 .map(|p| p.index)
                 .collect();
-            hidden = hidden.checked_add(benefit(&plan.passes[region.start..end], &live, times)?)?;
+            hidden = hidden.checked_add(benefit(
+                &plan.passes[region.start..end],
+                &live,
+                times,
+                region.boundary_joins != 0,
+            )?)?;
             transfer = transfer
                 .checked_add(region.upload_bytes)?
                 .checked_add(region.return_bytes.checked_sub(region.direct_bytes)?)?;
@@ -280,6 +282,7 @@ impl Cost {
 // legal orders. Never move an explicit task or borrow a still-live version.
 fn series<'a>(
     graph: &FrameGraph,
+    versions: &Versions,
     base: &Plan,
     registry: &BTreeMap<usize, ProducerSpec<'a>>,
     limit: u64,
@@ -294,7 +297,7 @@ fn series<'a>(
         .iter()
         .map(|p| p.index)
         .collect::<Vec<_>>();
-    let Ok(plan) = schedule::place_order(graph, base, &[], &order, false, limit) else {
+    let Ok(plan) = schedule::place_order(graph, versions, base, &[], &order, false, limit) else {
         return;
     };
     let groups = schedule::groups(&plan, registry);
@@ -311,6 +314,25 @@ fn series<'a>(
     }
     if choices.len() < 2 {
         return;
+    }
+    // Also try adjoining windows whose consumers cross a later fork.
+    // Window construction inserts the early return before that fork.
+    if choices.windows(2).any(|pair| {
+        pair[0]
+            .0
+            .joins
+            .last()
+            .is_some_and(|(at, _)| *at >= pair[1].0.upload_at())
+    }) {
+        let items = choices
+            .iter()
+            .flat_map(|(_, group)| group.iter().copied())
+            .collect::<Vec<_>>();
+        if let Ok(proposal) =
+            schedule::place_order(graph, versions, base, &items, &order, true, limit)
+        {
+            offer(items, proposal);
+        }
     }
     // Enumerate maximal legal chains from both ends. Rebuild the queue
     // clocks and slot assignment for the entire graph before ranking one.
@@ -340,7 +362,8 @@ fn series<'a>(
             }
         }
         if regions.len() >= 2
-            && let Ok(next) = schedule::place_order(graph, base, &items, &order, true, limit)
+            && let Ok(next) =
+                schedule::place_order(graph, versions, base, &items, &order, true, limit)
         {
             offer(items, next);
         }
@@ -381,6 +404,7 @@ impl Search<'_> {
     }
     fn best(
         &self,
+        versions: &Versions,
         candidates: &[Vec<ProducerSpec<'_>>],
         width: usize,
     ) -> Result<Option<Winner>, String> {
@@ -400,7 +424,8 @@ impl Search<'_> {
             let mut best: Option<Winner> = None;
             for index in block(i) {
                 let items = &candidates[index];
-                let Ok(plan) = schedule::lift(self.graph, self.base, items, true, self.limit)
+                let Ok(plan) =
+                    schedule::lift(self.graph, versions, self.base, items, true, self.limit)
                 else {
                     continue;
                 };
@@ -460,6 +485,28 @@ pub(in crate::rdg) fn choose<'a>(
     limit: u64,
     staging: u64,
 ) -> Result<Selection<'a>, String> {
+    ranked(
+        graph,
+        serial,
+        parallel,
+        programs,
+        times,
+        limit,
+        staging,
+        &[],
+    )
+}
+
+fn ranked<'a>(
+    graph: &FrameGraph,
+    serial: &Plan,
+    parallel: Option<&Plan>,
+    programs: &[ProducerSpec<'a>],
+    times: Option<&[u64]>,
+    limit: u64,
+    staging: u64,
+    excluded: &[BTreeSet<usize>],
+) -> Result<Selection<'a>, String> {
     let mut live = Vec::new();
     let mut seen = BTreeSet::new();
     let positions = serial
@@ -483,7 +530,10 @@ pub(in crate::rdg) fn choose<'a>(
     let mut selected = BTreeSet::new();
     let mut chosen = Vec::new();
     let mut best_plan = serial.clone();
-    if let Some(plan) = parallel {
+    if let Some(plan) = parallel
+        && !live.is_empty()
+    {
+        let versions = graph.versions()?;
         let stages = plan
             .passes
             .iter()
@@ -494,7 +544,10 @@ pub(in crate::rdg) fn choose<'a>(
             .map(|&p| (p.pass, p))
             .collect::<BTreeMap<_, _>>();
         let mut offer = |items: Vec<ProducerSpec<'a>>, proposed: Plan| {
-            if let Some(score) = Cost::measure(graph, &proposed, &items, times)
+            if !excluded
+                .iter()
+                .any(|set| set.len() == items.len() && items.iter().all(|k| set.contains(&k.pass)))
+                && let Some(score) = Cost::measure(graph, &proposed, &items, times)
                 && score.preferred(best, staging)
             {
                 best = score;
@@ -503,21 +556,25 @@ pub(in crate::rdg) fn choose<'a>(
                 best_plan = proposed;
             }
         };
-        series(graph, serial, &registry, limit, staging, &mut offer);
+        series(
+            graph, &versions, serial, &registry, limit, staging, &mut offer,
+        );
         if !serial
             .passes
             .iter()
             .map(|p| p.index)
             .eq(plan.passes.iter().map(|p| p.index))
         {
-            series(graph, plan, &registry, limit, staging, &mut offer);
+            series(
+                graph, &versions, plan, &registry, limit, staging, &mut offer,
+            );
         }
         let mut trials = Vec::new();
         // Stop building ancestor closures once the trial budget is exhausted.
         // The first trial still considers the entire linked region, regardless of size.
         let mut candidates = BTreeSet::new();
         let mut consider = |ids: BTreeSet<usize>| {
-            if !ids.is_empty() && candidates.insert(ids.clone()) {
+            if !ids.is_empty() && !excluded.contains(&ids) && candidates.insert(ids.clone()) {
                 trials.push(
                     ids.iter()
                         .filter_map(|i| registry.get(i).copied())
@@ -534,7 +591,7 @@ pub(in crate::rdg) fn choose<'a>(
             let Some(bytes) = task
                 .uses
                 .iter()
-                .filter(|u| counted.insert(u.resource))
+                .filter(|u| counted.insert(schedule::ViewKey::of(u)))
                 .try_fold(0u64, |n, u| {
                     let slice = schedule::Slice::new(graph.resources[u.resource.0].kind, u)?;
                     n.checked_add(slice.kind.bytes())
@@ -591,7 +648,7 @@ pub(in crate::rdg) fn choose<'a>(
             staging,
             times,
         };
-        if let Some(winner) = search.best(&trials, search.width(trials.len()))?
+        if let Some(winner) = search.best(&versions, &trials, search.width(trials.len()))?
             && winner.cost.preferred(best, staging)
         {
             chosen = std::mem::take(&mut trials[winner.index]);
@@ -610,6 +667,58 @@ pub(in crate::rdg) fn choose<'a>(
         plan: best_plan,
     })
 }
+/// Compile contenders only after every live task has an independent measured
+/// duration. A candidate is still subject to the target's full memory, binding
+/// and fork constraints. The GPU compares the complete submissions afterwards.
+pub(super) fn contenders(
+    g: &FrameGraph,
+    ns: &[u64],
+    options: routes::Options,
+    seed: &routes::Template,
+) -> Result<Vec<routes::Template>, String> {
+    let limit = options.budget.transient.unwrap_or(u64::MAX);
+    // A below-resolution transfer contributes no measured overlap.
+    // Keep the verified topology when a full latency profile is unavailable.
+    let complete = seed
+        .plan
+        .passes
+        .iter()
+        .all(|p| ns.get(p.index).is_some_and(|&n| n != 0));
+    let compile = |parallel| {
+        if complete {
+            g.compile_inner(parallel, true, Some((ns, limit)))
+        } else {
+            g.compile_packed(parallel, Some(limit))
+        }
+    };
+    let serial = compile(false)?;
+    let parallel = compile(true).unwrap_or_else(|_| serial.clone());
+    let kernels = g.kernels().collect::<Vec<_>>();
+    let mut excluded = vec![seed.offload.iter().copied().collect()];
+    let mut result = Vec::new();
+    for _ in 0..2 {
+        let selection = ranked(
+            g,
+            &serial,
+            Some(&parallel),
+            &kernels,
+            Some(ns),
+            limit,
+            options.budget.compute,
+            &excluded,
+        )?;
+        if selection.async_kernels.is_empty() {
+            break;
+        }
+        let Some(next) = routes::Template::new(&selection) else {
+            break;
+        };
+        excluded.push(next.offload.iter().copied().collect());
+        result.push(next);
+    }
+    Ok(result)
+}
+
 #[test]
 fn rdg_auto_fork_uses_measured_costs_and_fits_staging() -> Result<(), String> {
     let mut g = FrameGraph::default();
@@ -710,12 +819,12 @@ fn rdg_parallel_candidate_search_preserves_plan_ties_and_hard_limits() -> Result
             staging: budget,
             times: None,
         };
-        let serial = search.best(&sets, 1)?;
+        let serial = search.best(&g.versions()?, &sets, 1)?;
         if budget == 256 {
             assert_eq!(serial.as_ref().unwrap().index, 0);
         }
         for width in [2, 4, 8] {
-            let other = search.best(&sets, width)?;
+            let other = search.best(&g.versions()?, &sets, width)?;
             assert_eq!(
                 serial.as_ref().map(|v| v.index),
                 other.as_ref().map(|v| v.index)
@@ -751,7 +860,7 @@ fn rdg_benchmark_cold_queue_search() -> Result<(), String> {
             for arm in [round % 2, 1 - round % 2] {
                 let start = Instant::now();
                 let selected = search
-                    .best(&choices, if arm == 0 { 1 } else { width })?
+                    .best(&g.versions()?, &choices, if arm == 0 { 1 } else { width })?
                     .ok_or("no legal candidate")?;
                 let ns = start.elapsed().as_nanos();
                 assert_eq!(choices[selected.index].len(), n);

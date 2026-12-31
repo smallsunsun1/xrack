@@ -24,7 +24,7 @@ impl Layout {
         let mut fields = Self::default();
         for v in views {
             match v {
-                View::Buffer(_, access) | View::Image(_, _, access, _)
+                View::Buffer(_, access) | View::Image(_, _, access, ..)
                     if access.writes()
                         && fields.reads == 0
                         && fields.uniforms == 0
@@ -32,7 +32,7 @@ impl Layout {
                 {
                     fields.writes += 1
                 }
-                View::Buffer(_, Access::StorageRead) | View::Image(_, _, Access::Sample, _)
+                View::Buffer(_, Access::StorageRead) | View::Image(_, _, Access::Sample, ..)
                     if fields.uniforms == 0 && fields.samplers == 0 =>
                 {
                     fields.reads += 1
@@ -61,6 +61,8 @@ fn lower(native: &ComputeCode, layout: Layout) -> Result<ID3DBlob, String> {
         ..Default::default()
     };
     if layout.samplers != 0 {
+        options.sampler_heap_target.comparison_samplers.space = 0;
+        options.sampler_heap_target.comparison_samplers.register = 2048;
         options.sampler_buffer_binding_map.insert(
             hlsl::SamplerIndexBufferKey { group: 0 },
             hlsl::BindTarget {
@@ -184,14 +186,22 @@ pub(super) fn build(
         RegisterSpace: 0,
         OffsetInDescriptorsFromTableStart: 0,
     };
+    // Both typed ranges point at the same validated sampler indices.
+    let sampler_ranges = [
+        sampler_range,
+        D3D12_DESCRIPTOR_RANGE {
+            BaseShaderRegister: 2048,
+            ..sampler_range
+        },
+    ];
     if layout.samplers > 0 {
         params.push(address(D3D12_ROOT_PARAMETER_TYPE_SRV, 0, 1));
         params.push(D3D12_ROOT_PARAMETER {
             ParameterType: D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
             Anonymous: D3D12_ROOT_PARAMETER_0 {
                 DescriptorTable: D3D12_ROOT_DESCRIPTOR_TABLE {
-                    NumDescriptorRanges: 1,
-                    pDescriptorRanges: &sampler_range,
+                    NumDescriptorRanges: sampler_ranges.len() as u32,
+                    pDescriptorRanges: sampler_ranges.as_ptr(),
                 },
             },
             ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,

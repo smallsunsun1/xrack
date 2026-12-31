@@ -4,9 +4,9 @@ use super::layer_compositor::{ImageDraw, begin_composition};
 use std::ops::Range;
 use xrack_runtime::Color;
 
-/// Only the final display transform may travel with the unfinished scene
-/// encoder. Recording any subsequent producer first drains that transform:
-/// the next viewport may recycle its HDR, bloom or effect attachments.
+/// The final display packet and its verified Bloom draws can travel with
+/// the unfinished encoder. Drain them before another producer can recycle
+/// any HDR, Bloom or effect attachment.
 #[derive(Default)]
 pub(crate) struct SceneEncoder {
     encoder: Option<wgpu::CommandEncoder>,
@@ -31,7 +31,7 @@ impl From<&crate::scene3d::DisplayDraw> for RecordedDisplay {
             direct: draw.direct(),
             output: draw.output().clone(),
             inputs: draw.inputs().to_vec(),
-            producer: draw.prefix().cloned(),
+            producer: draw.prefix().map(crate::rdg::FrozenScene::recorded),
         }
     }
 }

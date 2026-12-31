@@ -240,6 +240,7 @@ impl Bloom {
             (leases, protected),
             None,
             None,
+            None,
         )
         .map(|x| x.0)
     }
@@ -254,6 +255,7 @@ impl Bloom {
         (leases, protected): (&DisplayLeases, Option<&wgpu::TextureView>),
         branch: Option<usize>,
         lighting: Option<(&super::screen_lighting::Released<'_>, bool)>,
+        mut deferred: Option<&mut Vec<BloomDraw>>,
     ) -> Option<(BloomOutput, Option<BloomOutput>)> {
         let index = self.pyramids.iter().position(|entry| {
             entry.size == size
@@ -368,6 +370,12 @@ impl Bloom {
             });
         #[cfg(not(xrg_bindings))]
         let (compute_passes, blend_mask, start) = (0usize, settings.mask, 1usize);
+        // Measurements must close in their originating command stream.
+        // A tile prefix can still leave an unmeasured raster suffix.
+        #[cfg(xrg_bindings)]
+        let timed = prefix.as_ref().is_some_and(|p| p.probe.is_some());
+        #[cfg(not(xrg_bindings))]
+        let timed = false;
         if compute_passes == 0 {
             let uniforms = settings.uniforms();
             if pyramid
@@ -391,9 +399,13 @@ impl Bloom {
                 pyramid.source_binding = Some((source.clone(), uniforms, inputs));
             }
             let (_, _, inputs) = pyramid.source_binding.as_ref()?;
-            crate::rdg::sample_images([source]);
-            self.extract
-                .draw(encoder, &pyramid.levels.first()?.view, inputs);
+            self.extract.record(
+                encoder,
+                source,
+                &pyramid.levels.first()?.view,
+                inputs,
+                deferred.as_deref_mut().filter(|_| !timed),
+            );
         }
         let active_levels = pyramid.levels.len().min(requested_levels);
         let active = &mut pyramid.levels[..active_levels];
@@ -419,8 +431,13 @@ impl Bloom {
             } else {
                 (&self.reduce, &previous.reduce_input)
             };
-            crate::rdg::sample_images([&previous.view]);
-            filter.draw(encoder, &smaller[0].view, input);
+            filter.record(
+                encoder,
+                &previous.view,
+                &smaller[0].view,
+                input,
+                deferred.as_deref_mut().filter(|_| !timed),
+            );
         }
         #[cfg(xrg_bindings)]
         if let Some(probe) = prefix.and_then(|p| p.probe) {
@@ -460,8 +477,13 @@ impl Bloom {
                     .get_or_insert_with(|| filter.bind(device, &next.view, &self.sampler, None));
                 (&*filter, &*input)
             };
-            crate::rdg::sample_images([&next.view]);
-            filter.draw(encoder, &larger[index - 1].view, input);
+            filter.record(
+                encoder,
+                &next.view,
+                &larger[index - 1].view,
+                input,
+                deferred.as_deref_mut(),
+            );
         }
         let tile_savings = start - compute_passes.max(1);
         if tile_savings > 0 {
@@ -504,7 +526,50 @@ pub(super) struct Filter {
     label: &'static str,
 }
 
+/// Fully bound display work. Keep its inputs alive until it has been
+/// recorded, including when a later viewport forces an early drain.
+pub(crate) struct BloomDraw {
+    filter: Filter,
+    source: wgpu::TextureView,
+    target: wgpu::TextureView,
+    input: wgpu::BindGroup,
+}
+impl BloomDraw {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn images(&self) -> (&wgpu::Texture, &wgpu::Texture, bool) {
+        (
+            self.source.texture(),
+            self.target.texture(),
+            self.filter.expand,
+        )
+    }
+    pub(crate) fn encode(self, encoder: &mut wgpu::CommandEncoder) {
+        crate::rdg::sample_images([&self.source]);
+        self.filter.draw(encoder, &self.target, &self.input);
+    }
+}
+
 impl Filter {
+    fn record(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &wgpu::TextureView,
+        target: &wgpu::TextureView,
+        input: &wgpu::BindGroup,
+        deferred: Option<&mut Vec<BloomDraw>>,
+    ) {
+        if let Some(list) = deferred {
+            list.push(BloomDraw {
+                filter: self.clone(),
+                source: source.clone(),
+                target: target.clone(),
+                input: input.clone(),
+            });
+        } else {
+            crate::rdg::sample_images([source]);
+            self.draw(encoder, target, input);
+        }
+    }
     pub fn new(
         device: &wgpu::Device,
         shader: &wgpu::ShaderModule,

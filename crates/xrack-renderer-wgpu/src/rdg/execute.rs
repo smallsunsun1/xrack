@@ -10,6 +10,7 @@ pub(super) enum Physical {
 
 pub struct Arena {
     plan: Plan,
+    sealed: bool,
     pub(super) tasks: Vec<Task>,
     desc: Vec<Declaration>,
     handles: Vec<Option<Physical>>,
@@ -207,6 +208,7 @@ impl Arena {
         } else {
             vec![0; plan.slots.len()]
         };
+        let sealed = !placed.is_empty() || !slices.is_empty();
         let mut physical = Vec::new();
         for (&kind, (buf, tex)) in plan.slots.iter().zip(usage) {
             let limits = device.limits();
@@ -310,6 +312,7 @@ impl Arena {
             #[cfg(not(target_family = "wasm"))]
             costs: workers::Costs::new(plan.passes.len()),
             plan,
+            sealed,
             handles,
             offsets,
             desc: graph.resources.clone(),
@@ -317,8 +320,137 @@ impl Arena {
             device: device.clone(),
         })
     }
+    pub(super) fn bind_placed(
+        &mut self,
+        images: &BTreeMap<usize, wgpu::Texture>,
+    ) -> Result<Vec<Resource>, String> {
+        let mut changed = Vec::new();
+        for life in self.plan.resources.iter().flatten() {
+            if let Some(image) = life.slot.and_then(|slot| images.get(&slot)) {
+                if !self.sealed || life.imported || life.exported || self.desc[life.id.0].dedicated
+                {
+                    return Err("cannot replace a visible image".into());
+                }
+                changed.push(life.id);
+                self.handles[life.id.0] = Some(Physical::Texture(image.clone()));
+            }
+        }
+        Ok(changed)
+    }
+    pub(super) fn declarations(&self) -> FrameGraph {
+        FrameGraph {
+            resources: self.desc.clone(),
+            tasks: self.tasks.clone(),
+        }
+    }
     pub fn plan(&self) -> &Plan {
         &self.plan
+    }
+    /// Preserve the exact allocation partition of a retained executor.
+    /// Slot numbering may change. Backing handles and offsets may not.
+    pub(super) fn rebind_schedule(&self, plan: Plan, copies: &[Resource]) -> Result<Self, String> {
+        if self.sealed
+            || !self.offsets.is_empty()
+            || self.plan.slots.len() != plan.slots.len()
+            || self.plan.resources.len() != plan.resources.len()
+        {
+            return Err("schedule changes the retained storage layout".into());
+        }
+        let mut forward = vec![None; plan.slots.len()];
+        let mut inverse = forward.clone();
+        for (old, new) in self.plan.resources.iter().zip(&plan.resources) {
+            match (old, new) {
+                (None, None) => continue,
+                (Some(a), Some(b))
+                    if a.id == b.id
+                        && a.kind == b.kind
+                        && a.imported == b.imported
+                        && a.exported == b.exported =>
+                {
+                    match (a.slot, b.slot) {
+                        (None, None) => continue,
+                        (Some(i), Some(j))
+                            if self.plan.slots[i] == plan.slots[j]
+                                && forward[i].replace(j).is_none_or(|k| k == j)
+                                && inverse[j].replace(i).is_none_or(|k| k == i) => {}
+                        _ => return Err("schedule changes the retained alias partition".into()),
+                    }
+                }
+                _ => return Err("schedule changes live resources".into()),
+            }
+        }
+        for &id in copies {
+            if !match self.handles.get(id.0).and_then(Option::as_ref) {
+                Some(Physical::Buffer(b)) => b.usage().contains(B::COPY_SRC | B::COPY_DST),
+                Some(Physical::Texture(t)) => t.usage().contains(T::COPY_SRC | T::COPY_DST),
+                None => false,
+            } {
+                return Err("retained resource lacks transfer usage".into());
+            }
+        }
+        Ok(Self {
+            #[cfg(not(target_family = "wasm"))]
+            costs: workers::Costs::new(plan.passes.len()),
+            plan,
+            sealed: self.sealed,
+            handles: self.handles.clone(),
+            offsets: Vec::new(),
+            desc: self.desc.clone(),
+            tasks: self.tasks.clone(),
+            device: self.device.clone(),
+        })
+    }
+    /// A different alias partition needs fresh private placement. Keep
+    /// every caller-visible handle, including earlier users of an exported
+    /// slot. Validate the new slot's full usage union before installation.
+    pub(super) fn preserve_visible(&mut self, previous: &Self) -> Result<(), String> {
+        let mut exports = BTreeMap::new();
+        for (desc, handle) in previous.desc.iter().zip(&previous.handles) {
+            if desc.imported {
+                if let Some(handle) = handle {
+                    self.bind(desc.id, handle.clone())?;
+                }
+                continue;
+            }
+            if !desc.exported || desc.kind == Kind::Token {
+                continue;
+            }
+            let old = handle.as_ref().ok_or("missing retained output")?;
+            let slot = self
+                .plan
+                .lifetime(desc.id)
+                .and_then(|r| r.slot)
+                .ok_or("missing output slot")?;
+            let new = self.handles[desc.id.0]
+                .as_ref()
+                .ok_or("unbound output slot")?;
+            let valid = match (old, new) {
+                (Physical::Texture(a), Physical::Texture(b)) => {
+                    a.size() == b.size()
+                        && a.format() == b.format()
+                        && a.sample_count() == b.sample_count()
+                        && a.mip_level_count() == b.mip_level_count()
+                        && a.usage().contains(b.usage())
+                }
+                (Physical::Buffer(a), Physical::Buffer(b)) => {
+                    a.size() == b.size() && a.usage().contains(b.usage())
+                }
+                _ => false,
+            };
+            if !valid
+                || self.offset(desc.id) != 0
+                || previous.offset(desc.id) != 0
+                || exports.insert(slot, old.clone()).is_some()
+            {
+                return Err("incompatible retained export".into());
+            }
+        }
+        for life in self.plan.resources.iter().flatten() {
+            if let Some(handle) = life.slot.and_then(|i| exports.get(&i)) {
+                self.handles[life.id.0] = Some(handle.clone());
+            }
+        }
+        Ok(())
     }
     pub(super) fn replace_plan(&mut self, graph: &FrameGraph, plan: Plan) -> Result<(), String> {
         self.replace_with_copy(graph, plan, &[])
@@ -540,6 +672,9 @@ impl Arena {
         encoder: &mut wgpu::CommandEncoder,
         record: impl FnMut(&Scheduled, Bindings<'_>, &mut wgpu::CommandEncoder) -> Result<(), String>,
     ) -> Result<(), String> {
+        if self.sealed {
+            return Err("placed resources require managed submission".into());
+        }
         self.record(&self.plan.passes, encoder, record)
     }
     pub(super) fn record(
@@ -580,6 +715,9 @@ impl Arena {
         record: impl Fn(&Scheduled, Bindings<'_>, &mut wgpu::CommandEncoder) -> Result<(), String>
         + Sync,
     ) -> Result<Vec<wgpu::CommandBuffer>, String> {
+        if self.sealed {
+            return Err("placed resources require managed submission".into());
+        }
         let schedule = self.costs.schedule(workers);
         let ranges = &schedule.ranges;
         let start = std::time::Instant::now();

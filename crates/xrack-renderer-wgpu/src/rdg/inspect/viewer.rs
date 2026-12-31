@@ -178,7 +178,7 @@ function graph(f,match){
  };
  const phase={planned:"Before recording",observed:"Reconstructed from capture",submitted:"Submitted",region:"Region"}[g.phase];
  const groups=stats.recording_groups==null?"":" · "+stats.recording_groups+" possible recording groups";
- $("regionInfo").textContent=phase+" · "+n+" passes"+groups+" · "+p.culled.length+" culled · "+stats.transitions+" transitions · "+stats.waits+" waits · "+stats.aliases+" alias changes";
+ $("regionInfo").textContent=phase+" · "+n+" passes"+groups+" · "+p.culled.length+" culled · "+stats.transitions+" transitions · "+stats.waits+" waits · "+stats.aliases+" alias changes · "+stats.recorded+" pre-recorded · Logical read "+bytes(stats.read_bytes)+" · write "+bytes(stats.write_bytes);
  const resources=new Map(p.resources.map(v=>[v.id,v])),names=new Map(p.tasks.map(t=>[t.id,t.label]));
  const visible=t=>match(t.label)||t.uses.some(u=>match(resources.get(u.resource)?.label||""));
  const mark=dependencyMap(p,inspect,visible);
@@ -193,6 +193,15 @@ function graph(f,match){
     }
     for(const [title,ids] of [["Dependencies",item.dependencies],["Consumers",p.tasks.filter(t=>t.dependencies.includes(id)).map(t=>t.id)],["Waits",item.waits]]){
         const row=el(panel,"div",null,"row");el(row,"span",title,"muted");ids.forEach(v=>link(row,v));if(!ids.length)el(row,"span","—")
+    }
+    el(panel,"small",(item.recorded?"Already recorded · ":"")+"Logical read "+bytes(item.read_bytes)+" · write "+bytes(item.write_bytes));
+    if(item.causes.length){
+        const reason=table(panel,["From","Dependency","Resource","Range","Payload"],true);
+        for(const e of item.causes){
+            const r=resources.get(e.resource);
+            const row=reason(["",e.cause,r?.label??"—",r?e.start+" … "+e.end:"—",r?bytes(e.bytes):"—"]);
+            link(row[0],e.source);
+        }
     }
     const use=table(panel,["Resource","Access","Start","End","Slot","Discard"],true);
     item.uses.forEach(v=>{const r=resources.get(v.resource);use([r?.label,v.access,v.start,v.end,r?.slot??"External",item.discard.includes(v.resource)?"Yes":""])});
@@ -339,7 +348,7 @@ function events(f,match){
     }
     let title=v.type;
     if(v.type==="heap"){
-       title=v.backend+" · Native heap "+bytes(v.before)+" → "+bytes(v.after)+" · "+v.switches.filter(x=>x.split).length+" split barriers";
+       title=v.backend+" · Native heap "+bytes(v.before)+" → "+bytes(v.after)+" · "+v.switches.filter(x=>x.split).length+" split barriers · "+bytes(v.recycled_bytes)+" recycled";
        if(v.buffers.length){
           const buffers=el(lanes,"section");
           el(buffers,"h3","Buffer packing · "+bytes(v.buffer_before)+" → "+bytes(v.buffer_after));
@@ -364,6 +373,17 @@ function events(f,match){
           for(const edge of v.switches)change([edge.from,edge.to,edge.last_use,edge.release,edge.acquire,edge.split?"Split":"Immediate"]);
        }
     }
+    if(v.type==="schedule_trial"){
+       title="Compute set "+(v.variant+1)+" · "+v.probe+" · tasks "+v.compute.join(", ");
+    }
+    if(v.type==="xrg_variant"){
+       title="XRG candidate · "+v.order.length+" tasks · "+bytes(v.allocated_bytes)+" storage · "+v.waits+" waits";
+    }
+    if(v.type==="xrg_storage_bound")title="Precompiled XRG · "+v.order.length+" tasks · "+bytes(v.baseline_bytes)+" → "+bytes(v.allocated_bytes)+" · Minimum storage proven";
+    if(v.type==="xrg_recording")title=v.scope+" · "+v.movable.length+" movable tasks · "+(v.reordered?"Reordered":"Order retained")+" · "+v.slots+" slots";
+    if(v.type==="graph_setup")title="Background setup · "+us(v.cpu_ns)+" µs · "+(v.success?"Ready":"Failed");
+    if(v.type==="replay")title="Replay · "+v.policy+" · "+v.order.length+" tasks · "+v.inputs+" imports";
+    if(v.type==="deferred_bloom")title="Window Bloom · "+v.draws+" deferred draws";
     if(v.type==="queue_plan"){
        title=v.policy+(v.timing_id?" · #"+v.timing_id:"")+" · "+v.compute_candidates.length+" compute candidates · "+bytes(v.staging_bytes)+" private"+(v.skipped_setup?" · Stable primary schedule":"");
        const panel=el(lanes,"div");el(panel,"h2",title);

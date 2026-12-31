@@ -417,6 +417,8 @@ def xrack_test_suites():
             "//crates/xrack-renderer-wgpu:render_feature_test",
             "//crates/xrack-renderer-wgpu:xrs_pixels_test",
             "//mlir/bindings/rust:builder_types_test",
+            "//mlir/bindings/rust:graph_example_test",
+            "//tools:rdg_plan_test",
         ],
     )
     native.test_suite(
@@ -529,6 +531,7 @@ def xrack_test_suites():
             "//tools:profile_flow_test",
             "//tools:profile_template_test",
             "//tools:rdg_compare_test",
+            "//tools:rdg_replay_test",
             "//tools:rdg_trace_test",
         ],
     )

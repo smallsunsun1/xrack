@@ -1,5 +1,6 @@
 //! Opt-in capture. The normal path does not construct labels or graph dumps.
 use super::*;
+mod access;
 mod analysis;
 pub(crate) mod frame;
 mod history;
@@ -146,10 +147,19 @@ impl Plan {
         commands: &[QueueCommand],
     ) -> serde_json::Value {
         use serde_json::json;
-        let stats = self.metrics(timeline, commands);
+        let mut stats = self.metrics(timeline, commands);
+        let by_id = self
+            .passes
+            .iter()
+            .map(|p| (p.index, p))
+            .collect::<BTreeMap<_, _>>();
+        let mut traffic = access::Traffic::default();
         let weighted = !timeline.is_empty() && !stats["path"]["work_ns"].is_null();
         let tasks:Vec<_>=self.passes.iter().enumerate().map(|(i,p)|{
             let time=weighted.then(||timeline[i].3-timeline[i].2);
+            let bytes=self.traffic(p);
+            traffic.add(bytes);
+            let causes=p.dependencies.iter().filter_map(|id|by_id.get(id)).flat_map(|prior|self.causes(prior,p)).collect::<Vec<_>>();
             let transitions:Vec<_>=p.barriers.iter().map(|b|json!({
                 "resource":b.resource.0,"start":b.range.start,"end":b.range.end,
                 "from":b.from.map(|s|format!("{s:?}")),"to":format!("{:?}",b.to),"alias":b.alias.map(|v|v.0)
@@ -159,17 +169,21 @@ impl Plan {
                 json!({"resource":u.resource.0,"access":format!("{:?}",u.access),"start":u.range.start,"end":u.range.end.min(units)})
             }).collect();
             json!({"id":p.index,"gpu_ns":time,"uses":uses,"resolves":p.resolves.iter().map(|(a,b)|[a.0,b.0]).collect::<Vec<_>>(),"discard":p.discard.iter().map(|v|v.0).collect::<Vec<_>>(),"label":p.name,"pipe":format!("{:?}",p.pipe),"queue":if p.on_compute{"Compute"}else{"Primary"},"wave":p.wave,
-                   "dependencies":p.dependencies,"waits":p.waits,"transitions":transitions})
+                   "read_bytes":bytes.read,"write_bytes":bytes.written,"causes":causes,
+                   "recorded":p.recorded,"dependencies":p.dependencies,"waits":p.waits,"transitions":transitions})
         }).collect();
         let resources:Vec<_>=self.resources.iter().enumerate().filter_map(|(i,r)|{
             let r=r.as_ref()?;
-            Some(json!({"id":i,"kind":format!("{:?}",r.kind),"imported":r.imported,"exported":r.exported,"label":r.name,"first":r.first,"last":r.last,"slot":r.slot,"bytes":r.bytes}))
+            Some(json!({"id":i,"kind":format!("{:?}",r.kind),"units":r.kind.units(),"imported":r.imported,"exported":r.exported,"label":r.name,"first":r.first,"last":r.last,"slot":r.slot,"bytes":r.bytes}))
         }).collect();
         let culled: Vec<_> = self
             .culled
             .iter()
             .map(|(id, name)| json!({"id":id,"label":name}))
             .collect();
+        stats["read_bytes"] = json!(traffic.read);
+        stats["write_bytes"] = json!(traffic.written);
+        stats["recorded"] = json!(self.passes.iter().filter(|p| p.recorded).count());
         json!({"timing_id":self.timing_id,"tasks":tasks,"metrics":stats,"culled":culled,"resources":resources,"logical_bytes":self.logical_bytes,
             "allocated_bytes":self.allocated_bytes, "baseline_bytes":self.baseline_bytes,
             "schedules_tested":self.schedules_tested,"lower_bound_bytes":self.lower_bound_bytes,
@@ -258,6 +272,7 @@ impl Insights {
                         "observed"
                     }
                     "forward dependencies"
+                    | "forward geometry"
                     | "view resources"
                     | "planned submission"
                     | "lighting and Bloom"
@@ -280,7 +295,7 @@ impl Insights {
         let timeline:Vec<_>=self.timeline.iter().map(|(domain,name,start,end)|
             json!({"domain":domain,"name":name,"start_ns":start,"end_ns":end})).collect();
         let feedback: Vec<_> = self.feedback.iter().map(|v| v.json()).collect();
-        json!({"format":"xrack.rdg.v3","gpu":self.gpu_span().map(GpuSpan::json),"events":events,"issues":issues,"pending_workers":pending,"pending_timings":pending_timings,"graphs":graphs,"samples":samples,"timeline":timeline,"feedback":feedback,"previews":self.previews})
+        json!({"format":"xrack.rdg.v4","gpu":self.gpu_span().map(GpuSpan::json),"events":events,"issues":issues,"pending_workers":pending,"pending_timings":pending_timings,"graphs":graphs,"samples":samples,"timeline":timeline,"feedback":feedback,"previews":self.previews})
     }
     #[cfg(test)]
     pub(crate) fn test_folder() -> Result<Option<std::path::PathBuf>, String> {
@@ -305,6 +320,6 @@ impl Insights {
     pub fn html(&self) -> String {
         let mut frame = self.json();
         frame["id"] = serde_json::json!(1);
-        viewer::render(&serde_json::json!({"format":"xrack.history.v3","frames":[frame]}))
+        viewer::render(&serde_json::json!({"format":"xrack.history.v4","frames":[frame]}))
     }
 }

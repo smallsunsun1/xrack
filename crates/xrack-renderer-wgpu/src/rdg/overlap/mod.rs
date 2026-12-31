@@ -28,9 +28,12 @@ use intervals::Interval;
     any(target_os = "windows", target_os = "linux")
 ))]
 mod lanes;
+mod replay;
 mod routes;
+pub use replay::GraphReplay;
 pub(super) mod schedule;
 mod sessions;
+mod tuning;
 #[cfg(all(
     target_arch = "x86_64",
     any(target_os = "windows", target_os = "linux")
@@ -38,6 +41,8 @@ mod sessions;
 pub(super) use lanes::{Join, NativeBatch};
 pub(super) use routes::Routes;
 pub(super) use sessions::Sessions;
+use tuning::Probe as ScheduleProbe;
+pub use tuning::ScheduleFeedback;
 #[cfg(test)]
 mod tests;
 use std::sync::mpsc;
@@ -143,6 +148,8 @@ impl Prepared {
 /// A private snapshot is copied at the fork. The callback records all tasks
 /// except the producer and an optional executor-owned storage draw.
 pub struct OverlapArena {
+    tuning: Option<tuning::Participant>,
+    budget: GraphBudget,
     frames: BTreeMap<Resource, Option<std::sync::Arc<()>>>,
     draws: BTreeMap<usize, direct::Draw>,
     transfers: BTreeMap<usize, pixels::Copy>,
@@ -154,12 +161,14 @@ pub struct OverlapArena {
     arena: Arena,
     lane: ComputeLane,
     timeline: Option<std::sync::Arc<heap::Ownership>>,
+    replay: Option<heap::Replay>,
     heap_report: HeapReport,
     io: transfer::Transfers,
     programs: managed::Programs,
     #[cfg(not(target_family = "wasm"))]
     recorder: recording::Recorder,
     ranges: usize,
+    individual: bool,
     readback: Option<Readback>,
     intervals: Vec<Interval>,
     primary: BTreeMap<usize, Prepared>,
@@ -183,51 +192,103 @@ pub struct OverlapArena {
     initialize: Vec<wgpu::Buffer>,
 }
 
+pub(super) enum Backing<'a> {
+    Replace(Arena),
+    Shared(&'a Arena),
+    Retained { tune: bool },
+}
+
 impl OverlapArena {
-    /// Compile once, then allocate only the selected graph. Native placement
-    /// is restricted to a one-shot execution with no caller-controlled encoder.
+    /// Compile once. Only fully registered graphs can retain a native
+    /// placement recipe because the executor owns all alias transitions.
     pub(super) fn compile(
         lane: &ComputeLane,
         graph: &FrameGraph,
-        limit: Option<u64>,
-        staging: u64,
+        budget: GraphBudget,
         one_shot: Option<QueuePolicy>,
     ) -> Result<Self, String> {
         let optimize = crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native;
         let graph = graph.lower(&lane.device, optimize)?;
+        let staging = if one_shot == Some(QueuePolicy::Serial) {
+            0
+        } else {
+            budget.compute
+        };
         let build = |staging| {
-            let selection = lane.routes.select(
+            let budget = GraphBudget {
+                compute: staging,
+                ..budget
+            };
+            let tune = one_shot.is_none_or(|p| p == QueuePolicy::Auto)
+                && lane.device.features().contains(
+                    wgpu::Features::TIMESTAMP_QUERY
+                        | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS,
+                );
+            let (mut selection, study) = lane.routes.choose(
                 &graph,
                 routes::Options {
-                    limit,
-                    staging,
+                    budget,
                     independent: lane.independent(),
                     optimize,
                 },
+                tune,
             )?;
-            if one_shot.is_none() && limit.is_some_and(|cap| selection.plan.allocated_bytes > cap) {
-                return Err(format!(
-                    "transient payload requires {} bytes",
-                    selection.plan.allocated_bytes
-                ));
-            }
-            Self::prepare(
+            let participant = study.and_then(|s| {
+                let (participant, bound) =
+                    tuning::Participant::prepare(s, &graph, lane, one_shot.is_some())?;
+                selection = bound;
+                Some(participant)
+            });
+            let sealed = one_shot.is_none()
+                && optimize
+                && selection
+                    .plan
+                    .passes
+                    .iter()
+                    .all(|p| graph.tasks[p.index].program.is_some());
+            let mut exec = Self::prepare(
                 lane.clone(),
-                None,
+                sealed.then_some(Backing::Retained {
+                    tune: participant.is_some(),
+                }),
                 &graph,
                 selection,
-                staging,
-                one_shot.map(|policy| (limit, policy)),
-            )
+                budget,
+                one_shot.map(|policy| {
+                    if participant
+                        .as_ref()
+                        .is_some_and(tuning::Participant::probing)
+                    {
+                        QueuePolicy::Overlap
+                    } else {
+                        policy
+                    }
+                }),
+            )?;
+            if exec.can_compare() {
+                exec.tuning = participant;
+            }
+            Ok(exec)
         };
         match build(staging) {
             // A multi-queue lifetime can exclude a physical alias. With a
             // hard cap, try the serial allocation before failing the frame.
             Err(error)
-                if one_shot.is_some() && limit.is_some() && staging != 0 && lane.independent() =>
+                if (budget.transient.is_some() || budget.total.is_some())
+                    && staging != 0
+                    && lane.independent() =>
             {
                 event(|| serde_json::json!({"type":"queue_fallback","reason":error}));
-                build(0).map_err(|serial| format!("{error} (primary retry: {serial})"))
+                let primary =
+                    build(0).map_err(|serial| format!("{error} (primary retry: {serial})"))?;
+                if let Some(total) = budget.total {
+                    let left = total.saturating_sub(primary.allocation().total());
+                    if left > 0 && left < staging {
+                        drop(primary);
+                        return build(left).or_else(|_| build(0));
+                    }
+                }
+                Ok(primary)
             }
             result => result,
         }
@@ -237,11 +298,11 @@ impl OverlapArena {
     }
     pub(super) fn prepare(
         lane: ComputeLane,
-        prior: Option<Arena>,
+        prior: Option<Backing<'_>>,
         graph: &FrameGraph,
         selection: automatic::Selection<'_>,
-        staging_limit: u64,
-        placement: Option<(Option<u64>, QueuePolicy)>,
+        budget: GraphBudget,
+        placement: Option<QueuePolicy>,
     ) -> Result<Self, String> {
         let automatic::Selection {
             plan: schedule,
@@ -250,7 +311,7 @@ impl OverlapArena {
         } = selection;
         let programs = async_kernels.as_slice();
         let primary = primary.as_slice();
-        let native = !programs.is_empty() && staging_limit != 0;
+        let staging_limit = budget.compute;
         let plan = &schedule;
         let count = programs.len();
         if count > 0 && count >= plan.passes.len() {
@@ -259,6 +320,12 @@ impl OverlapArena {
         let mut compiled = Vec::with_capacity(count);
         let mut regions = schedule::Fork::windows(graph, plan, programs)?;
         let scratch = schedule::Scratch::new(graph, &regions)?;
+        // Explicit producer lists may request a wider fork than fits. Only
+        // charge the scratch when the native lane can actually be prepared.
+        let native = !programs.is_empty() && staging_limit != 0 && scratch.bytes <= staging_limit;
+        let io = transfer::Transfers::new(&lane.device, graph, plan)?;
+        let (up, down) = io.sizes();
+        let available = budget.remaining(up, down, if native { scratch.bytes } else { 0 })?;
         let mut copies = Vec::new();
         let prefix = regions.iter().enumerate().flat_map(|(i, r)| {
             plan.passes[r.start..r.end]
@@ -337,21 +404,59 @@ impl OverlapArena {
             }
             compiled.push((which, *spec, position, output, in_place, inputs));
         }
-        let (arena, timeline, heap_report) = if let Some((budget, _)) = placement {
-            heap::managed(&lane.device, graph, schedule, &copies, budget)?
+        if matches!(
+            prior,
+            Some(Backing::Retained { tune: true }) | Some(Backing::Shared(_))
+        ) {
+            // Include future snapshot and return paths now. They cannot
+            // change a retained texture's usage flags after the first draw.
+            for p in &plan.passes {
+                let task = &graph.tasks[p.index];
+                if task.kernel().is_some() {
+                    copies.extend(task.uses.iter().filter_map(|u| {
+                        (!graph.resources[u.resource.0].imported).then_some(u.resource)
+                    }));
+                }
+            }
+            copies.sort_unstable();
+            copies.dedup();
+        }
+        let shared = match &prior {
+            Some(Backing::Shared(old)) => Some(*old),
+            _ => None,
+        };
+        let reuse = shared.and_then(|old| old.rebind_schedule(schedule.clone(), &copies).ok());
+        let sealed = matches!(prior, Some(Backing::Retained { .. }))
+            || placement.is_some()
+            || (shared.is_some() && reuse.is_none());
+        let (arena, timeline, heap_report) = if sealed {
+            let (mut arena, timeline, report) =
+                heap::managed(&lane, graph, schedule, &copies, available)?;
+            if let Some(previous) = shared {
+                arena.preserve_visible(previous)?;
+            }
+            (arena, timeline, report)
         } else {
-            let arena = if let Some(mut previous) = prior {
-                previous.replace_with_copy(graph, schedule, &copies)?;
-                previous
-            } else {
-                Arena::allocate_images(
+            if available.is_some_and(|cap| schedule.allocated_bytes > cap) {
+                return Err(format!(
+                    "transient payload requires {} bytes",
+                    schedule.allocated_bytes
+                ));
+            }
+            let arena = match prior {
+                Some(Backing::Shared(_)) => reuse.ok_or("missing retained schedule")?,
+                Some(Backing::Replace(mut previous)) => {
+                    previous.replace_with_copy(graph, schedule, &copies)?;
+                    previous
+                }
+                Some(Backing::Retained { .. }) | None => Arena::allocate_images(
                     &lane.device,
                     graph,
                     schedule,
                     &copies,
                     BTreeMap::new(),
                     &[],
-                )?
+                )?,
             };
             let total_bytes = arena.plan().allocated_bytes;
             (
@@ -394,27 +499,22 @@ impl OverlapArena {
             "reflected queue consumers v4",
         ));
 
-        let serial_lease =
-            if native && complete && matches!(placement, Some((_, QueuePolicy::Auto))) {
-                lane.sessions.serial(signature)
-            } else {
-                None
-            };
+        let serial_lease = if native && complete && placement == Some(QueuePolicy::Auto) {
+            lane.sessions.serial(signature)
+        } else {
+            None
+        };
         let skipped_setup = serial_lease.is_some();
         #[cfg(all(
             target_arch = "x86_64",
             any(target_os = "windows", target_os = "linux")
         ))]
-        let physical = lanes::storage(
-            &lane,
-            &scratch,
-            !skipped_setup && native && scratch.bytes <= staging_limit,
-        )
-        .unwrap_or_else(|error| {
-            event(|| serde_json::json!({"type":"queue_fallback","reason":error}));
-            tracing::warn!(%error,"using serial storage for compute kernels");
-            Vec::new()
-        });
+        let physical =
+            lanes::storage(&lane, &scratch, !skipped_setup && native).unwrap_or_else(|error| {
+                event(|| serde_json::json!({"type":"queue_fallback","reason":error}));
+                tracing::warn!(%error,"using serial storage for compute kernels");
+                Vec::new()
+            });
         let mut intervals = regions
             .into_iter()
             .enumerate()
@@ -565,14 +665,20 @@ impl OverlapArena {
             &cuts,
             crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native,
         )?;
+        let replay =
+            (placement.is_none() && timeline.is_some()).then(|| heap::Replay::new(graph, &arena));
         let mut executor = Self {
+            tuning: None,
+            budget,
+            replay,
             timeline,
             heap_report,
             #[cfg(not(target_family = "wasm"))]
             recorder: recording::Recorder::new(&arena, &intervals, &programs, signature),
             programs,
             ranges: 0,
-            io: transfer::Transfers::new(&arena)?,
+            individual: false,
+            io,
             readback: None,
             frames: BTreeMap::new(),
             draws: BTreeMap::new(),
@@ -644,14 +750,14 @@ impl OverlapArena {
                         continue;
                     }
                     for (operand, u) in p.uses.iter().enumerate() {
-                        if fork.direct.contains_key(&u.resource) {
-                            let span = &fork.slices[&u.resource].span;
+                        if let Some(key) = fork.direct_view(u) {
+                            let span = &fork.slices[&key].span;
                             if span.start > u.range.start || span.end < u.range.end {
                                 continue;
                             }
                             let source = interval
                                 .private
-                                .get(&u.resource)
+                                .get(&key)
                                 .ok_or("missing forwarded result")?;
                             if shader {
                                 executor.programs.forward(
@@ -705,6 +811,9 @@ impl OverlapArena {
 
     /// Physical shader groups after attachment and queue checks.
     pub fn shader_batches(&self) -> BatchStats {
+        if self.individual {
+            return self.programs.individual_stats();
+        }
         self.programs.stats()
     }
     pub fn recording_ranges(&self) -> usize {
@@ -787,7 +896,8 @@ impl OverlapArena {
             false
         }
     }
-    /// (First consumer pass index, producer count) in primary queue order.
+    /// (Pass before which publication is required, producer count).
+    /// Publication may precede the first reader when scratch is reused.
     pub fn join_points(&self) -> impl Iterator<Item = (usize, usize)> + '_ {
         self.intervals
             .iter()
@@ -851,7 +961,13 @@ impl OverlapArena {
     /// bindings, device limits, graph shape and selected queue assignments.
     /// Changing this key discards outstanding timing tickets from the old work.
     pub fn set_workload(&mut self, work: impl std::hash::Hash) {
+        self.select_workload(work, true);
+    }
+    fn select_workload(&mut self, work: impl std::hash::Hash, manual: bool) {
         if self.can_compare() && self.trial.select(&self.lane.device, self.signature, work) {
+            if manual {
+                self.tuning = None;
+            }
             self.pending = None;
             self.queries = None;
             self.last = None;
@@ -859,6 +975,12 @@ impl OverlapArena {
         }
     }
 
+    fn policy_info<T>(&self, read: impl Fn(&crate::specialization::QueueTrial) -> T) -> T {
+        self.tuning
+            .as_ref()
+            .and_then(|p| p.joint(&read))
+            .unwrap_or_else(|| read(&self.trial))
+    }
     /// GPU observations share the renderer specialization feedback schema.
     pub fn feedback(&self) -> crate::specialization::Feedback {
         let size = self
@@ -873,18 +995,18 @@ impl OverlapArena {
             })
             .max_by_key(|size| u64::from(size[0]) * u64::from(size[1]))
             .unwrap_or([0; 2]);
-        self.trial
-            .feedback(self.signature, size, self.can_compare())
+        self.policy_info(|t| t.feedback(self.signature, size, self.can_compare()))
     }
 
     /// Median GPU duration for serial, compute-first and graphics-first,
     /// in that order. A missing measurement has no estimated substitute.
     pub fn medians_ns(&self) -> [Option<u64>; 3] {
-        self.trial.medians().map(|ns| (ns != 0).then_some(ns))
+        self.policy_info(|t| t.medians())
+            .map(|ns| (ns != 0).then_some(ns))
     }
 
     pub fn preferred(&self) -> QueuePolicy {
-        Self::policies()[self.trial.winner()]
+        Self::policies()[self.policy_info(|t| t.winner())]
     }
     fn policies() -> [QueuePolicy; 3] {
         [
@@ -894,7 +1016,12 @@ impl OverlapArena {
         ]
     }
     pub fn settled(&self) -> bool {
-        !self.can_compare() || self.trial.settled()
+        !self.can_compare()
+            || (self.policy_info(|t| t.settled())
+                && self
+                    .tuning
+                    .as_ref()
+                    .is_none_or(tuning::Participant::settled))
     }
     /// Timing for the most recently submitted batch, when measured.
     pub fn submitted_timing(&self) -> Option<&QueueTiming> {
@@ -931,7 +1058,8 @@ impl OverlapArena {
                     .intervals
                     .iter()
                     .flat_map(|r| &r.region.snapshots)
-                    .all(|&id| {
+                    .all(|v| {
+                        let id = v.resource;
                         self.arena
                             .buffer(id)
                             .is_ok_and(|b| b.usage().contains(wgpu::BufferUsages::COPY_SRC))
@@ -984,21 +1112,20 @@ impl OverlapArena {
         policy: QueuePolicy,
         record: impl FnMut(&Scheduled, Bindings<'_>, &mut wgpu::CommandEncoder) -> Result<(), String>,
     ) -> Result<wgpu::SubmissionIndex, String> {
-        self.submit_inner(policy, None, record)
+        self.submit_inner(policy, None, ScheduleProbe::Normal, record)
     }
     pub(super) fn submit_registered(
         &mut self,
         policy: QueuePolicy,
         width: Option<usize>,
     ) -> Result<wgpu::SubmissionIndex, String> {
-        self.submit_inner(policy, width, |p, _, _| {
-            Err(format!("missing registered command for {}", p.name))
-        })
+        self.managed_turn(policy, width)
     }
     fn submit_inner(
         &mut self,
         policy: QueuePolicy,
         width: Option<usize>,
+        probe: ScheduleProbe,
         mut record: impl FnMut(
             &Scheduled,
             Bindings<'_>,
@@ -1006,6 +1133,19 @@ impl OverlapArena {
         ) -> Result<(), String>,
     ) -> Result<wgpu::SubmissionIndex, String> {
         self.submitted_timing = None;
+        if let Some(replay) = &self.replay
+            && self.timeline.is_none()
+        {
+            let (next, changed) =
+                replay.activate(&self.lane, &mut self.arena, &mut self.heap_report)?;
+            for id in changed {
+                self.programs.invalidate(&self.arena, id);
+                for draw in self.draws.values_mut() {
+                    draw.invalidate(id);
+                }
+            }
+            self.timeline = Some(next);
+        }
         let boundary = inspect::frame::begin_submission();
         if self.pending.is_some() || (self.independent() && !self.available()) {
             self.poll();
@@ -1027,8 +1167,16 @@ impl OverlapArena {
         let split = selected != QueuePolicy::Serial;
         // Additional queries change the workload. Never mix a diagnostic
         // recording with the automatic controller's samples.
-        let detailed = capturing() && turn.is_none() && (!auto || self.settled());
-        let measure = self.timed
+        let detailed = probe == ScheduleProbe::Profile
+            || (matches!(
+                probe,
+                ScheduleProbe::Normal | ScheduleProbe::Policy(_, false)
+            ) && capturing()
+                && turn.is_none()
+                && (!auto || self.settled()));
+        let measure = probe != ScheduleProbe::Busy
+            && (!matches!(probe, ScheduleProbe::Policy(_, false)) || detailed)
+            && self.timed
             && self.pending.is_none()
             && (!auto || turn.is_some() || detailed)
             && (!split || self.can_compare());
@@ -1067,8 +1215,11 @@ impl OverlapArena {
                 || transfers.contains_key(&i)
         };
         let pairs = self.intervals.iter().map(Interval::pairs).sum::<usize>();
+        // The short profile series measures compute producers individually.
+        // Queue-policy trials and user diagnostics keep normal batching.
+        let individual = probe == ScheduleProbe::Profile;
         let layout = if measure && detailed {
-            commands::Layout::new(self, split, pairs)
+            commands::Layout::new(self, split, pairs, individual)
         } else {
             None
         };
@@ -1088,7 +1239,7 @@ impl OverlapArena {
         let registered = |stage: &Scheduled, b: Bindings<'_>, e: &mut wgpu::CommandEncoder| {
             stamps.record(stage.index, e, |e| {
                 if programs.has(stage.index) {
-                    programs.record(arena, stage, direct, e)
+                    programs.record(arena, stage, direct, individual, e)
                 } else if io.has(stage.index) {
                     io.record(stage, b, e, output.as_ref(), split, direct)
                 } else if let Some(job) = primary.get(&stage.index) {
@@ -1125,7 +1276,11 @@ impl OverlapArena {
                 base
             })
             .collect::<Vec<_>>();
-        let timeline = self.timeline.as_ref();
+        // A submitted native event and its activation list are single-use,
+        // including when a later interval fails. Commands::submit keeps the
+        // ownership alive until the graphics queue's completion callback.
+        let ownership = self.timeline.take();
+        let timeline = ownership.as_ref();
         let frame = intervals::Recording {
             arena,
             timeline,
@@ -1142,16 +1297,12 @@ impl OverlapArena {
             self.intervals
                 .iter()
                 .enumerate()
-                .map(|(i, r)| r.record(frame, i, &mut callback))
+                .map(|(i, r)| r.record(frame, i, |_| Ok(false), &mut callback))
                 .collect::<Result<Vec<_>, String>>()
         };
         #[cfg(not(target_family = "wasm"))]
         let (mut packets, ranges) = if let Some(n) = width {
-            let all = &self.intervals;
-            self.recorder
-                .run(n, arena, timeline, queries, registered, |i| {
-                    all[i].record(frame, i, registered)
-                })?
+            self.recorder.run(n, frame, &self.intervals, registered)?
         } else {
             (serial()?, 1)
         };
@@ -1171,7 +1322,7 @@ impl OverlapArena {
                 // before its first native use. It participates in the normal
                 // input semaphore instead of a CPU wait during construction.
                 if !self.initialize.is_empty() {
-                    let mut init = heap::Encoder::new(d, self.timeline.as_ref());
+                    let mut init = heap::Encoder::new(d, timeline);
                     for buffer in &self.initialize {
                         init.clear_buffer(buffer, 0, None);
                     }
@@ -1232,7 +1383,7 @@ impl OverlapArena {
             );
             inspect::frame::queue(&receipt);
             self.submitted_timing = Some(receipt.clone());
-            if !auto || turn.is_some() {
+            if probe == ScheduleProbe::Normal && (!auto || turn.is_some()) {
                 self.pending = Some(Tracked {
                     auto,
                     age: 0,
@@ -1276,20 +1427,21 @@ impl OverlapArena {
             serde_json::json!({"type":"queue_plan","timing_id":self.submitted_timing.as_ref().map(QueueTiming::id),"policy":format!("{selected:?}"),"independent":split,
             "vulkan_families":self.lane.vulkan_families(),"segments":segments,
             "compute_candidates":self.compute_candidates().collect::<Vec<_>>(),"primary":self.primary_kernels().collect::<Vec<_>>(),
-            "staging_bytes":self.private_bytes,"uses_direct":direct,"skipped_setup":self.skipped_setup,
+            "staging_bytes":self.private_bytes,"uses_direct":direct,"skipped_setup":self.skipped_setup,"individual_profile":individual,
             "compute_submissions":if split{sum(|r|r.joins.len() as u64)}else{0},
-            "workload":self.trial.key().map(|v|format!("{v:016x}")),
-            "restored":self.trial.restored(),"settled":self.settled(),
+            "workload":self.policy_info(|t|t.key()).map(|v|format!("{v:016x}")),
+            "restored":self.policy_info(|t|t.restored()),"settled":self.settled(),
             "medians_ns":self.medians_ns(),"preferred":format!("{:?}",self.preferred()),
             "logical_staging_bytes":sum(|r|r.logical_bytes),
-            "private_views":self.intervals.iter().enumerate().flat_map(|(i,r)|r.region.slices.iter().map(move |(id,s)|serde_json::json!({"interval":i,"resource":id.0,"start":s.span.start,"end":s.span.end,"bytes":s.kind.bytes()}))).collect::<Vec<_>>(),
-            "private_slots":self.intervals.iter().flat_map(|r|r.region.slots.iter().map(|(id,slot)|[id.0,r.mapping[*slot]])).collect::<Vec<_>>(),
+            "private_views":self.intervals.iter().enumerate().flat_map(|(i,r)|r.region.slices.iter().map(move |(id,s)|serde_json::json!({"interval":i,"resource":id.resource.0,"start":s.span.start,"end":s.span.end,"bytes":s.kind.bytes()}))).collect::<Vec<_>>(),
+            "private_slots":self.intervals.iter().flat_map(|r|r.region.slots.iter().map(|(id,slot)|[id.resource.0,r.mapping[*slot]])).collect::<Vec<_>>(),
             "input_bytes":if split{sum(|r|r.upload_bytes)}else{0},
             "return_bytes":if split{returns-bypass}else{0},
-            "published":if split{self.intervals.iter().flat_map(|r|r.region.publish.values().flatten().map(|id|id.0)).collect::<Vec<_>>()}else{Vec::new()},
+            "published":if split{self.intervals.iter().flat_map(|r|r.region.publish.values().flatten().map(|id|id.resource.0)).collect::<Vec<_>>()}else{Vec::new()},
             "direct_bytes":bypass,
-            "direct_results":if direct{self.intervals.iter().flat_map(|r|r.region.direct.keys().map(|id|id.0)).collect::<Vec<_>>()}else{Vec::new()},
+            "direct_results":if direct{self.intervals.iter().flat_map(|r|r.region.direct.keys().map(|id|id.resource.0)).collect::<Vec<_>>()}else{Vec::new()},
             "internal_reads":if split{sum(|r|r.internal_reads as u64)}else{0},
+            "boundary_joins":if split{sum(|r|r.boundary_joins as u64)}else{0},
             "image_edges":if split{self.intervals.iter().flat_map(|r|r.image_edges()).collect::<Vec<_>>()}else{Vec::new()},
             "native_images":if split{self.intervals.iter().map(|r|r.region.kinds.iter().filter(|k|!matches!(k,Kind::Buffer{..})).count()).sum::<usize>()}else{0},
             "texture_reads":transfers.values().filter(|transfer|!transfer.to_image).count(),
@@ -1312,12 +1464,13 @@ impl OverlapArena {
             boundary.finish(&self.arena, &submitted);
             inspect::observe_submission(submitted);
         }
-        if self.timeline.is_some() || !self.heap_report.buffers.is_empty() {
+        if timeline.is_some() || !self.heap_report.buffers.is_empty() {
             self.heap_report.emit(&self.lane.device);
         }
         self.readback = self.io.finish(&self.lane.device, &index, output);
         self.retire_frames();
         self.ranges = ranges;
+        self.individual = individual;
         self.used = split;
         self.direct = direct;
         Ok(index)

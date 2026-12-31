@@ -291,6 +291,56 @@ class CompareTest(unittest.TestCase):
             with self.subTest(before=before), self.assertRaises(ValueError):
                 rdg_compare.parse("bad", source.replace(before, after, 1))
 
+    def test_managed_graph_runs_recompute_ranks_and_validate_the_actual_plan(
+        self,
+    ) -> None:
+        arm = {
+            "cpu_ns": [20, 40],
+            "gpu_ns": [40, 80],
+            "independent": False,
+            "compute_set": [0],
+        }
+        data = {
+            "scenario": "Queues",
+            "device": "GPU",
+            "backend": "Vulkan",
+            "size": [1280, 720],
+            "output_equal": True,
+            "warmup": 8,
+            "reverse": False,
+            "pairs": 2,
+            "quantiles": [50, 95],
+            "raw_ns": [[20, 10, 40, 30], [40, 30, 80, 70]],
+            "discarded": 0,
+            "arms": [arm, dict(arm, cpu_ns=[10, 30], gpu_ns=[30, 70])],
+        }
+        trial = {
+            "candidates": [[0], [1]],
+            "active": 0,
+            "selected": 1,
+            "policy": "Serial",
+        }
+
+        def log(record: dict, results: dict) -> str:
+            return json.dumps(record) + "\n" + json.dumps(results)
+
+        run = rdg_compare.parse_graph("ok", log(trial, data))
+        result = rdg_compare.summarize([run])["groups"][0]
+        self.assertEqual(result["pairs"], 2)
+        self.assertEqual(
+            result["median_of_process_quantiles"]["gpu"]["median_reduction_pct"], 25
+        )
+        self.assertEqual(result["processes"][0]["trial"]["active"], 0)
+        for field, value in [
+            ("pairs", 3),
+            ("output_equal", False),
+            ("raw_ns", [[20, 10, 4, 30], [40, 30, 80, 70]]),
+        ]:
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                rdg_compare.parse_graph("bad", log(trial, dict(data, **{field: value})))
+        with self.assertRaisesRegex(ValueError, "queue"):
+            rdg_compare.parse_graph("bad", log(dict(trial, active=1), data))
+
     def test_cli_preserves_input_and_excludes_duplicate_paths(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "run.log"

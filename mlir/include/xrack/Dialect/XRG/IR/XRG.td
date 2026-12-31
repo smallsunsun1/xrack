@@ -86,3 +86,50 @@ def XRG_LoadRowsOp : XRG_Op<"load_rows"> {
   let arguments = (ins I32:$image, I32Attr:$layout, BoolAttr:$ordered);
   let results = (outs I32:$buffer);
 }
+
+// Frame declarations. Resource classes are target-verified descriptor
+// equivalence classes. Class zero has no reusable backing. Buffer coordinates
+// are bytes and texture coordinates are layer * mip_count + mip.
+def XRG_ResourceOp : XRG_Op<"resource"> {
+  let arguments = (ins I32Attr:$id, I32Attr:$storage, I64Attr:$units,
+                       I64Attr:$bytes, StrAttr:$label);
+  let results = (outs I64:$allocation);
+}
+def XRG_ViewOp : XRG_Op<"view"> {
+  let arguments = (ins I64:$allocation, I64Attr:$start, I64Attr:$limit,
+                       I64Attr:$bytes);
+  let results = (outs I64:$slice);
+}
+def XRG_AccessOp : XRG_Op<"access"> {
+  let arguments = (ins I32:$task, I64:$slice, I32Attr:$state,
+                       BoolAttr:$reads, BoolAttr:$writes);
+}
+// Exported versions extend through the end of the frame. Their writers
+// remain live even without an in-frame reader. Empty imports have no writer.
+def XRG_HistoryOp : XRG_Op<"history"> {
+  let arguments = (ins I64:$allocation, Variadic<I32>:$writers,
+                       BoolAttr:$imported, BoolAttr:$exported);
+}
+// A barrier orders two live tasks. An obsolete writer retained only by
+// a write-after-write hazard is not a liveness root.
+def XRG_BarrierOp : XRG_Op<"barrier"> {
+  let arguments = (ins I32:$producer, I32:$consumer);
+}
+def XRG_ProfileOp : XRG_Op<"profile"> {
+  let arguments = (ins I32:$task, I64Attr:$nanoseconds);
+}
+
+// A lowered variant contains one queue instruction per live task and
+// explicit storage reuse proofs. Times are unit costs without a profile.
+def XRG_QueueOp : XRG_Op<"queue"> {
+  let arguments = (ins I32:$task, I32Attr:$lane, I64Attr:$ready,
+                       I64Attr:$critical);
+}
+def XRG_AliasOp : XRG_Op<"alias"> {
+  let arguments = (ins I64:$previous, I64:$next);
+}
+def XRG_VariantOp : XRG_Op<"variant"> {
+  let arguments = (ins I64Attr:$span, I64Attr:$allocated,
+                       I64Attr:$reads, I64Attr:$writes,
+                       I32Attr:$waits, BoolAttr:$measured);
+}

@@ -211,6 +211,21 @@ rust_binary(
 
 # Gpu
 rust_binary(
+    name = "rdg_bench",
+    testonly = True,
+    srcs = ["gpu/rdg.rs"],
+    edition = "2024",
+    tags = ["manual", "requires-gpu"],
+    deps = [
+        "//crates/xrack-renderer-wgpu:xrack_renderer_wgpu",
+        "@crates//:clap",
+        "@crates//:pollster",
+        "@crates//:serde_json",
+        "@crates//:wgpu",
+    ],
+)
+
+rust_binary(
     name = "lantern_relay_bench",
     testonly = True,
     srcs = ["gpu/lantern_relay.rs"],

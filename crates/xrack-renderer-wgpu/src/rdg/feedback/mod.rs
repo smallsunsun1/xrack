@@ -40,6 +40,7 @@ pub(super) fn cost(plan: &Plan, times: &[u64], parallel: bool) -> (u64, u64, u12
 }
 
 impl FrameGraph {
+    #[cfg(any(test, not(xrg_live)))]
     pub(super) fn critical_order(
         &self,
         live: &[usize],
@@ -218,10 +219,13 @@ impl TimedArena {
         )?;
         OverlapArena::prepare(
             lane.clone(),
-            Some(self.arena),
+            Some(super::overlap::Backing::Replace(self.arena)),
             &self.graph,
             selection,
-            staging_limit,
+            GraphBudget {
+                transient: Some(self.limit),
+                ..GraphBudget::with_compute(staging_limit)
+            },
             None,
         )
     }
@@ -245,11 +249,20 @@ impl TimedArena {
                 return Err("producer does not match compiled kernel".into());
             }
         }
+        let versions = self.graph.versions()?;
         let parallel = if lane.independent() && staging_limit != 0 {
             let plan = self
                 .schedule(true)
                 .unwrap_or_else(|_| self.arena.plan().clone());
-            super::overlap::schedule::lift(&self.graph, &plan, programs, true, self.limit).ok()
+            super::overlap::schedule::lift(
+                &self.graph,
+                &versions,
+                &plan,
+                programs,
+                true,
+                self.limit,
+            )
+            .ok()
         } else {
             None
         };
@@ -258,6 +271,7 @@ impl TimedArena {
             Some(plan) => plan,
             None => super::overlap::schedule::lift(
                 &self.graph,
+                &versions,
                 self.arena.plan(),
                 programs,
                 false,
@@ -266,14 +280,17 @@ impl TimedArena {
         };
         OverlapArena::prepare(
             lane.clone(),
-            Some(self.arena),
+            Some(super::overlap::Backing::Replace(self.arena)),
             &self.graph,
             super::overlap::automatic::Selection {
                 plan: schedule,
                 async_kernels: programs.to_vec(),
                 primary: Vec::new(),
             },
-            if native { staging_limit } else { 0 },
+            GraphBudget {
+                transient: Some(self.limit),
+                ..GraphBudget::with_compute(if native { staging_limit } else { 0 })
+            },
             None,
         )
     }
@@ -489,8 +506,7 @@ impl FrameGraph {
         }
         #[cfg(xrg_live)]
         {
-            let plan = graph.compile(false)?;
-            graph.fuse_filters(&plan, u64::from(FusionCost::budget_for(_device)))?;
+            graph.fuse_filters(u64::from(FusionCost::budget_for(_device)))?;
         }
         Ok(Cow::Owned(graph))
     }

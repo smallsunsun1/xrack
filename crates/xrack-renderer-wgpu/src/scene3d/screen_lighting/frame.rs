@@ -224,7 +224,9 @@ impl Layout {
             .filter(|d| d.pair.is_none())
             .map(|d| d.append(&mut b.graph, output, radiance, key.size))
             .transpose()?;
-        let mut plan = b.graph.compile(false)?;
+        let mut plan = b
+            .graph
+            .compile_recording("screen lighting and display", &[])?;
         let mut draws = Vec::new();
         let mut lighting_slots = 0;
         for p in plan

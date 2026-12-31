@@ -13,7 +13,7 @@ use xrack_runtime::{
 
 use super::{
     Attachment, COLOR_FORMAT, HDR_FORMAT, append_floats, attachment_view,
-    bloom::{Bloom, BloomOutput, BloomSettings},
+    bloom::{Bloom, BloomDraw, BloomOutput, BloomSettings},
     buffer,
     color_capture::CaptureViews,
     custom_effect::{EffectList, EffectStats, EffectSurface, Effects},
@@ -386,6 +386,7 @@ pub(super) struct PostProcess {
     pub(super) meter: super::exposure::Meter,
     pub(super) window_target: Option<(wgpu::TextureView, bool)>,
     pub(super) window_display: Option<DisplayDraw>,
+    pending_bloom: Vec<BloomDraw>,
     display_inputs: Option<(DisplayInputs, wgpu::BindGroup)>,
     colors: [VecDeque<Attachment>; 4],
     supersampling: Option<Supersampling>,
@@ -716,6 +717,17 @@ impl PostProcess {
         let bloom_marker = settings
             .bloom
             .and_then(|_| crate::feature_profile::begin("bloom"));
+        debug_assert!(self.pending_bloom.is_empty());
+        let defer_bloom = crate::rdg::adaptive()
+            && !retain_display
+            && settings.fxaa.is_none()
+            && settings.flare.is_none()
+            && settings.metering.is_none()
+            && self
+                .window_target
+                .as_ref()
+                .is_some_and(|(t, defer)| *defer && t == ctx.target)
+            && lighting.is_some_and(|l| l.display.is_some());
         let (glow, shared) = settings.bloom.map_or((None, None), |bloom| {
             self.bloom
                 .get_or_insert_with(|| Bloom::new(ctx.device, queue))
@@ -729,6 +741,7 @@ impl PostProcess {
                     &self.leases,
                     lighting,
                     retain_display,
+                    defer_bloom.then_some(&mut self.pending_bloom),
                 )
         });
         if let Some(m) = bloom_marker {
@@ -766,7 +779,20 @@ impl PostProcess {
                 .glow
                 .as_ref()
                 .is_some_and(|v| display.inputs.get(1) == Some(v.texture()));
-            display.prefix = Some(previous.prefix.for_display(glow));
+            let filters = display
+                .pending
+                .as_ref()
+                .map_or(&[][..], |cmd| cmd.filters.as_slice());
+            let prefix = previous.prefix.for_display(glow, filters);
+            if prefix.pending_filters() != filters.len() {
+                for step in display.take_filters() {
+                    step.encode(ctx.encoder);
+                }
+            }
+            crate::rdg::event(
+                || serde_json::json!({"type":"deferred_bloom","draws":prefix.pending_filters()}),
+            );
+            display.prefix = Some(prefix);
         }
         work.bloom_passes = glow.as_ref().map_or(0, |glow| glow.passes);
         work.bloom_tile_savings = glow.as_ref().map_or(0, |glow| glow.tile_savings);
@@ -1138,6 +1164,7 @@ impl PostProcess {
                 key.images(),
                 self.window_target.as_ref(),
                 &mut self.window_display,
+                &mut self.pending_bloom,
             );
             return result;
         }
@@ -1211,6 +1238,7 @@ impl PostProcess {
             key.images(),
             self.window_target.as_ref(),
             &mut self.window_display,
+            &mut self.pending_bloom,
         );
         // A histogram writes a view-specific gain directly to the uniform.
         // A manual view must never inherit that gain on a cache hit.
@@ -1270,6 +1298,7 @@ impl PostProcess {
             std::iter::once(source),
             self.window_target.as_ref(),
             &mut self.window_display,
+            &mut self.pending_bloom,
         );
         self.reinhard_bindings.truncate(1);
         self.reinhard_bindings.push_front(entry);
@@ -1545,6 +1574,7 @@ pub(crate) struct DisplayDraw {
     pending: Option<DisplayCommand>,
 }
 struct DisplayCommand {
+    filters: Vec<BloomDraw>,
     pipeline: wgpu::RenderPipeline,
     bindings: wgpu::BindGroup,
     size: [u32; 2],
@@ -1593,8 +1623,17 @@ impl DisplayDraw {
         self.target.texture()
     }
 
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn take_filters(&mut self) -> Vec<BloomDraw> {
+        self.pending
+            .as_mut()
+            .map_or_else(Vec::new, |p| std::mem::take(&mut p.filters))
+    }
     pub(crate) fn encode(self, encoder: &mut wgpu::CommandEncoder) {
         if let Some(cmd) = self.pending {
+            for filter in cmd.filters {
+                filter.encode(encoder);
+            }
             ToneMap::encode(
                 &cmd.pipeline,
                 encoder,
@@ -1704,6 +1743,7 @@ impl ToneMap {
         _images: impl Iterator<Item = &'a wgpu::TextureView>,
         window_target: Option<&(wgpu::TextureView, bool)>,
         pending: &mut Option<DisplayDraw>,
+        filters: &mut Vec<BloomDraw>,
     ) {
         if let Some((target, defer)) = window_target
             && target == ctx.target
@@ -1718,6 +1758,7 @@ impl ToneMap {
                 direct: false,
                 target: ctx.target.clone(),
                 pending: defer.then(|| DisplayCommand {
+                    filters: std::mem::take(filters),
                     pipeline: self.pipeline.clone(),
                     bindings: bindings.clone(),
                     size: ctx.size,
@@ -1728,6 +1769,9 @@ impl ToneMap {
             if *defer {
                 return;
             }
+        }
+        for filter in filters.drain(..) {
+            filter.encode(ctx.encoder);
         }
         Self::encode(
             &self.pipeline,

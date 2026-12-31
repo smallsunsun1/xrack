@@ -33,6 +33,24 @@ XrgResult xrackXrgCompile(void *pipeline, const void *module, uint32_t *order,
                           uint8_t *code, uint8_t *slots, uint8_t *filters,
                           size_t capacity, int dump);
 
+// In execution order. Queue times are in ns with a full profile, otherwise
+// in unit costs. For each resource predecessor[i] names a reusable allocation
+// or UINT32_MAX. Neither output keeps references to the source module.
+typedef struct XrgIssue {
+  uint32_t task, lane;
+  uint32_t previous; // Single-use input eligible for fusion or UINT32_MAX.
+  uint64_t ready, critical;
+} XrgIssue;
+typedef struct XrgFrame {
+  XrgIssue *issues;
+  uint32_t *predecessor;
+  size_t tasks, resources;
+  uint64_t span, allocated, reads, writes;
+  uint32_t waits;
+  bool measured;
+} XrgFrame;
+XrgResult xrackXrgFrame(const void *module, XrgFrame *out, int dump);
+
 // Indexed by original image ID. UINT32_MAX denotes a dead image or an
 // external slot. last is inclusive, and equals count for exported versions.
 typedef struct XrgImage {

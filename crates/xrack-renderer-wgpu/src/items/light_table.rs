@@ -131,26 +131,39 @@ impl Table {
         rows.resize(rows.len().next_multiple_of(WIDTH as usize), [0.; 4]);
         Ok(Self { rows })
     }
+    pub(super) fn extent(&self) -> [u32; 2] {
+        [WIDTH, (self.rows.len() / WIDTH as usize) as u32]
+    }
+
     pub(super) fn upload(
         &self,
         d: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
+        slot: Option<&std::sync::OnceLock<wgpu::TextureView>>,
     ) -> wgpu::TextureView {
         let size = wgpu::Extent3d {
             width: WIDTH,
-            height: (self.rows.len() / WIDTH as usize) as u32,
+            height: self.extent()[1],
             depth_or_array_layers: 1,
         };
-        let table = d.create_texture(&wgpu::TextureDescriptor {
-            label: Some("2D light tiles and shadow segments"),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba32Float,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
+        let make = || {
+            d.create_texture(&wgpu::TextureDescriptor {
+                label: Some("2D light tiles and shadow segments"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba32Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            })
+            .create_view(&Default::default())
+        };
+        let table = match slot {
+            Some(slot) => slot.get_or_init(make).clone(),
+            None => make(),
+        };
+        debug_assert_eq!(table.texture().size(), size);
         let bytes = self
             .rows
             .iter()
@@ -172,9 +185,9 @@ impl Table {
                     rows_per_image: Some(size.height),
                 },
             },
-            table.as_image_copy(),
+            table.texture().as_image_copy(),
             size,
         );
-        table.create_view(&Default::default())
+        table
     }
 }

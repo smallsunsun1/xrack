@@ -157,7 +157,7 @@ fn sampled(compare_copy: bool) -> Result<()> {
         },
         src.size(),
     );
-    let mut exec = r.prepare_graph(&g, None, u64::MAX)?;
+    let mut exec = r.prepare_graph(&g, GraphBudget::default())?;
     exec.import_texture(input, &src)?;
     exec.import_texture(target, &dst)?;
     if !exec.independent() {

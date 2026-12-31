@@ -12,6 +12,10 @@ def capture(number=7):
     task = {
         "id": 2,
         "pipe": "Graphics",
+        "read_bytes": 0,
+        "write_bytes": 256,
+        "causes": [],
+        "recorded": False,
         "label": "blit",
         "gpu_ns": 400,
         "wave": 0,
@@ -23,7 +27,7 @@ def capture(number=7):
         "dependencies": [],
     }
     return {
-        "format": "xrack.rdg.v3",
+        "format": "xrack.rdg.v4",
         "id": number,
         "graphs": [
             {
@@ -317,6 +321,7 @@ class TraceTest(unittest.TestCase):
         commands = [e for e in events if e.get("cat") == "xrack.command"]
         self.assertEqual([e["name"] for e in commands], ["dispatch", "blit + outline"])
         self.assertEqual(commands[1]["args"]["predecessors"], [2])
+        self.assertEqual(commands[1]["args"]["write_bytes"], 512)
         self.assertTrue(all(e["args"]["weighted_path"] for e in commands))
         for invalid in (
             {"groups": [1, 2, 2]},
@@ -356,7 +361,7 @@ class TraceTest(unittest.TestCase):
             rdg_trace.export(frame)
 
     def test_frame_filter_and_unique_track_ids(self):
-        history = {"format": "xrack.history.v3", "frames": [capture(15), capture(101)]}
+        history = {"format": "xrack.history.v4", "frames": [capture(15), capture(101)]}
         events = rdg_trace.export(history)["traceEvents"]
         starts = [e for e in events if e["ph"] == "s"]
         self.assertEqual(len(starts), 2)

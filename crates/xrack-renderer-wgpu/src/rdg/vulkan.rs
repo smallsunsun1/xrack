@@ -298,7 +298,7 @@ fn descriptor(view: &View) -> vk::DescriptorType {
     match view {
         View::Buffer(_, Access::Uniform) => vk::DescriptorType::UNIFORM_BUFFER,
         View::Buffer(..) => vk::DescriptorType::STORAGE_BUFFER,
-        View::Image(_, _, Access::Sample, _) => vk::DescriptorType::SAMPLED_IMAGE,
+        View::Image(_, _, Access::Sample, ..) => vk::DescriptorType::SAMPLED_IMAGE,
         View::Image(..) => vk::DescriptorType::STORAGE_IMAGE,
         View::Sampler(_) => vk::DescriptorType::SAMPLER,
     }
@@ -341,6 +341,19 @@ fn sampler(raw: &ash::Device, desc: &wgpu::SamplerDescriptor<'_>) -> Result<vk::
         } else {
             vk::SamplerMipmapMode::NEAREST
         })
+        .compare_enable(desc.compare.is_some())
+        .compare_op(
+            match desc.compare.unwrap_or(wgpu::CompareFunction::Always) {
+                wgpu::CompareFunction::Never => vk::CompareOp::NEVER,
+                wgpu::CompareFunction::Less => vk::CompareOp::LESS,
+                wgpu::CompareFunction::Equal => vk::CompareOp::EQUAL,
+                wgpu::CompareFunction::LessEqual => vk::CompareOp::LESS_OR_EQUAL,
+                wgpu::CompareFunction::Greater => vk::CompareOp::GREATER,
+                wgpu::CompareFunction::NotEqual => vk::CompareOp::NOT_EQUAL,
+                wgpu::CompareFunction::GreaterEqual => vk::CompareOp::GREATER_OR_EQUAL,
+                wgpu::CompareFunction::Always => vk::CompareOp::ALWAYS,
+            },
+        )
         .min_lod(desc.lod_min_clamp)
         .max_lod(desc.lod_max_clamp);
     // SAFETY: state was validated when the shader was reflected. Each
@@ -382,6 +395,7 @@ impl Images {
     fn bind(
         &mut self,
         image: vk::Image,
+        texture: &wgpu::Texture,
         access: Access,
         moves: &super::overlap::image::States,
     ) -> vk::ImageLayout {
@@ -398,9 +412,13 @@ impl Images {
         };
         let (layout, mask) = state(access);
         let range = vk::ImageSubresourceRange::default()
-            .aspect_mask(vk::ImageAspectFlags::COLOR)
-            .level_count(1)
-            .layer_count(1);
+            .aspect_mask(if texture.format().has_depth_aspect() {
+                vk::ImageAspectFlags::DEPTH
+            } else {
+                vk::ImageAspectFlags::COLOR
+            })
+            .level_count(texture.mip_level_count())
+            .layer_count(texture.depth_or_array_layers());
         let barrier = vk::ImageMemoryBarrier::default()
             .image(image)
             .subresource_range(range)
@@ -619,7 +637,7 @@ impl Flight {
                             clear.push((h, b.size()));
                         }
                     }
-                    View::Image(t, view, access, moves) => {
+                    View::Image(t, view, access, moves, _) => {
                         let image = t
                             .as_hal::<Vulkan>()
                             .ok_or("missing Vulkan image")?
@@ -628,7 +646,7 @@ impl Flight {
                             .as_hal::<Vulkan>()
                             .ok_or("missing Vulkan image view")?
                             .raw_handle();
-                        let layout = images.bind(image, *access, moves);
+                        let layout = images.bind(image, t, *access, moves);
                         texture = [vk::DescriptorImageInfo::default()
                             .image_view(handle)
                             .image_layout(layout)];
@@ -903,7 +921,7 @@ impl Slot {
         // any list, even for a batch split into separate native submissions.
         for job in batches.iter().flatten().flat_map(|b| b.flights()) {
             for view in &job.views {
-                if let View::Image(_, _, _, states) = view
+                if let View::Image(_, _, _, states, _) = view
                     && let Some(signal) = states.exit.as_ref().and_then(|v| v.signal.as_ref())
                 {
                     unsafe { signal.raw.reset_event(signal.event) }.map_err(error)?;

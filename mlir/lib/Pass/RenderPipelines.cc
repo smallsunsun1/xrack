@@ -4,6 +4,11 @@
 #include "xrack/Dialect/XRG/Transforms/Passes.h"
 #include "xrack/Dialect/XRS/Transforms/Passes.h"
 
+void xrg::buildFramePipeline(mlir::PassManager &manager) {
+  manager.enableVerifier(true);
+  manager.addPass(createPlanFramePass());
+}
+
 void xrg::buildRowPipeline(mlir::PassManager &manager) {
   manager.enableVerifier(true);
   manager.addPass(createForwardRowsPass());

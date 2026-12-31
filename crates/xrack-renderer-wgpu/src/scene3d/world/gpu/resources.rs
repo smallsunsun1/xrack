@@ -291,7 +291,7 @@ impl Resources {
             }
             previous.insert(op, pass);
         }
-        let region = storage.graph.compile(false)?;
+        let region = storage.graph.compile_recording("GpuWorld", &[])?;
         if region.passes.len() != order.len() {
             return Err("incomplete world execution plan".into());
         }

@@ -220,6 +220,7 @@ impl Trace {
                 name: format!("batch {batch}/{}", p.name),
                 program: None,
                 async_eligible: p.on_compute,
+                recorded: p.recorded,
                 pipe: p.pipe,
                 uses,
                 keep: true,
@@ -265,6 +266,7 @@ impl Trace {
                 return Err("unexpected explicit edge on observed command".into());
             }
             p.async_eligible = false;
+            p.recorded = true;
             frame.tasks.push(p);
         }
         Ok(())

@@ -83,7 +83,8 @@ pub use batch::{BatchPlan, BatchStats, ColorTarget, Command, DepthTarget, Dispat
 pub(crate) use kernels::{Argument, ComputeChain, Kernel, Launch};
 mod heap;
 pub use heap::{
-    HeapArena, HeapReport, HeapSwitch, ImageCommand, ImageInput, PlacedBuffer, PlacedSlot,
+    HeapArena, HeapCacheStats, HeapReport, HeapSwitch, ImageCommand, ImageInput, PlacedBuffer,
+    PlacedSlot,
 };
 mod execute;
 mod feedback;
@@ -92,9 +93,11 @@ mod filter_fusion;
 pub use feedback::TimedArena;
 mod overlap;
 pub use overlap::{
-    OverlapArena, ProducerSpec, QueueCommand, QueueMeasurement, QueuePolicy, QueueSample,
-    QueueTiming,
+    GraphReplay, OverlapArena, ProducerSpec, QueueCommand, QueueMeasurement, QueuePolicy,
+    QueueSample, QueueTiming, ScheduleFeedback,
 };
+#[cfg(xrg_live)]
+mod compiler;
 mod packing;
 mod pixels;
 // Desktop builds compile the MLIR policy as part of the build. Other targets
@@ -121,7 +124,7 @@ pub use managed::{
 mod submit;
 mod transfer;
 mod window;
-pub use external::{Extracted, GraphBudget, GraphSubmission};
+pub use external::{Extracted, GraphAllocation, GraphBudget, GraphSubmission};
 pub use transfer::{Downloads, Readback};
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use window::{FrozenScene, WindowShape};
@@ -130,11 +133,15 @@ pub(crate) use submit::{Atlas, Attachments, PreparedSubmission, Submissions};
 #[cfg(not(target_family = "wasm"))]
 mod parallel;
 #[cfg(not(target_family = "wasm"))]
+mod setup;
+#[cfg(not(target_family = "wasm"))]
 mod workers;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use inspect::frame::{WindowReceipt, window_receipt};
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use parallel::start_coverage;
+#[cfg(not(target_family = "wasm"))]
+pub use setup::GraphSetup;
 #[cfg(not(target_family = "wasm"))]
 pub(crate) use workers::Timeline as RecordingTimeline;
 #[cfg(not(target_family = "wasm"))]
@@ -227,6 +234,39 @@ impl Kind {
         }
     }
 }
+impl Kind {
+    /// The declared payload of a view. Texture ranges may cross layer
+    /// boundaries. Sum whole layers arithmetically even for large arrays.
+    fn view_bytes(self, range: Range<u64>) -> u64 {
+        match self {
+            Kind::Buffer { .. } => range.end - range.start,
+            Kind::Image {
+                size: [w, h],
+                mips,
+                format,
+                ..
+            } => {
+                let m = u64::from(mips);
+                let mut total = 0u64;
+                for level in 0..mips {
+                    let at = |n: u64| n / m + u64::from(n % m > u64::from(level));
+                    let layers = at(range.end) - at(range.start);
+                    let bytes = Kind::Image {
+                        size: [(w >> level).max(1), (h >> level).max(1)],
+                        mips: 1,
+                        layers: 1,
+                        format,
+                    }
+                    .bytes();
+                    total = total.saturating_add(layers.saturating_mul(bytes));
+                }
+                total
+            }
+            _ => self.bytes(),
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Resource(usize, usize);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -250,6 +290,13 @@ pub enum Access {
     Write,
 }
 impl Access {
+    fn reads(self) -> bool {
+        !self.writes()
+            || matches!(
+                self,
+                Self::StorageReadWrite | Self::ColorLoad | Self::DepthLoad
+            )
+    }
     fn writes(self) -> bool {
         matches!(
             self,
@@ -318,6 +365,7 @@ struct Task {
     name: String,
     program: Option<Program>,
     async_eligible: bool,
+    recorded: bool,
     pipe: Pipe,
     uses: Vec<Use>,
     keep: bool,
@@ -343,6 +391,35 @@ pub struct FrameGraph {
     resources: Vec<Declaration>,
     tasks: Vec<Task>,
 }
+#[derive(Clone, Copy)]
+enum QueueAssignment<'a> {
+    Primary,
+    Eligible,
+    Selected(&'a [bool]),
+}
+impl QueueAssignment<'_> {
+    fn declared(async_compute: bool) -> Self {
+        if async_compute {
+            Self::Eligible
+        } else {
+            Self::Primary
+        }
+    }
+}
+
+/// Coordinate-compressed uses and the reaching definitions before physical
+/// barriers are introduced. The same proof feeds XRG and placement.
+struct Versions {
+    keys: Vec<Vec<u64>>,
+    uses: Vec<BTreeMap<(usize, usize), Access>>,
+    edges: Vec<BTreeSet<usize>>,
+    declared: Vec<usize>,
+    #[cfg(xrg_live)]
+    exports: Vec<Vec<Option<usize>>>,
+    #[cfg(xrg_live)]
+    effects: Vec<usize>,
+}
+
 #[derive(Default, Clone)]
 struct Cell {
     writer: Option<usize>,
@@ -366,6 +443,8 @@ pub struct Scheduled {
     pub index: usize,
     pub name: String,
     pub pipe: Pipe,
+    /// Already encoded in this position of a primary command buffer.
+    pub recorded: bool,
     /// True only for work assigned to the independent compute queue.
     pub on_compute: bool,
     pub dependencies: Vec<usize>,
@@ -468,6 +547,7 @@ impl FrameGraph {
             name: name.into(),
             program: None,
             async_eligible: pipe == Pipe::Compute,
+            recorded: false,
             pipe,
             uses: uses.into_iter().collect(),
             keep,
@@ -564,7 +644,7 @@ impl FrameGraph {
     // Coordinate compression preserves independent mips and byte ranges
     // without allocating a state entry per byte or per texel.
     fn boundaries(&self) -> Result<Vec<Vec<u64>>, String> {
-        let mut keys = Vec::new();
+        let mut keys = Vec::with_capacity(self.resources.len());
         for r in &self.resources {
             if r.name.trim().is_empty()
                 || r.kind.units() == 0
@@ -649,10 +729,17 @@ impl FrameGraph {
                 {
                     terminal.insert(r.id);
                 }
-                keys[u.resource.0].extend([u.range.start, end]);
+                // Both outer boundaries are already present. Whole-resource
+                // users need no extra allocation or sorting.
+                if u.range.start != 0 {
+                    keys[u.resource.0].push(u.range.start);
+                }
+                if end != r.kind.units() {
+                    keys[u.resource.0].push(end);
+                }
             }
         }
-        for k in &mut keys {
+        for k in keys.iter_mut().filter(|k| k.len() > 2) {
             k.sort_unstable();
             k.dedup();
         }
@@ -664,6 +751,19 @@ impl FrameGraph {
     /// proof of ordering across both lanes.
     pub fn compile(&self, async_compute: bool) -> Result<Plan, String> {
         self.compile_inner(async_compute, false, None)
+    }
+
+    /// Compile at a scene layout cache miss. The renderer exposes only
+    /// still-unrecorded pure commands with a complete binding contract.
+    pub(crate) fn compile_recording(&self, scope: &str, movable: &[usize]) -> Result<Plan, String> {
+        #[cfg(xrg_live)]
+        if self.tasks.len() > 1
+            && crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native
+        {
+            return self.recording_order(scope, movable);
+        }
+        let _ = (scope, movable);
+        self.compile(false)
     }
 
     /// Search independent pass orders at graph construction time. The original
@@ -688,17 +788,12 @@ impl FrameGraph {
         Ok(plan)
     }
 
-    fn compile_inner(
-        &self,
-        async_compute: bool,
-        search: bool,
-        profile: Option<(&[u64], u64)>,
-    ) -> Result<Plan, String> {
+    fn versions(&self) -> Result<Versions, String> {
         let keys = self.boundaries()?;
         let mut writes: Vec<Vec<Option<usize>>> =
             keys.iter().map(|k| vec![None; k.len() - 1]).collect();
-        let mut edges = Vec::new();
-        let mut uses = Vec::new();
+        let mut edges = Vec::with_capacity(self.tasks.len());
+        let mut uses = Vec::with_capacity(self.tasks.len());
         let mut roots = vec![];
         let mut discarded = BTreeSet::new();
         for (i, p) in self.tasks.iter().enumerate() {
@@ -720,10 +815,7 @@ impl FrameGraph {
                         }
                         continue;
                     }
-                    let loads = matches!(
-                        u.access,
-                        Access::StorageReadWrite | Access::ColorLoad | Access::DepthLoad
-                    );
+                    let loads = u.access.writes() && u.access.reads();
                     if discarded.contains(&(ri, j)) && (loads || !u.access.writes()) {
                         return Err(format!("{}: read after discard of {}", p.name, r.name));
                     }
@@ -762,6 +854,8 @@ impl FrameGraph {
             edges.push(deps);
             uses.push(access);
         }
+        #[cfg(xrg_live)]
+        let effect_count = roots.len();
         for (r, w) in self.resources.iter().zip(&writes) {
             if r.exported {
                 if discarded
@@ -780,6 +874,12 @@ impl FrameGraph {
                 }
             }
         }
+        #[cfg(xrg_live)]
+        let effects = if effect_count == 0 {
+            Vec::new()
+        } else {
+            roots[..effect_count].to_vec()
+        };
         let mut live = vec![false; self.tasks.len()];
         while let Some(i) = roots.pop() {
             if !std::mem::replace(&mut live[i], true) {
@@ -791,7 +891,37 @@ impl FrameGraph {
             .enumerate()
             .filter_map(|(i, &v)| v.then_some(i))
             .collect();
-        let mut best = self.place(async_compute, &keys, &uses, &mut edges, &declared)?;
+        Ok(Versions {
+            keys,
+            uses,
+            edges,
+            declared,
+            #[cfg(xrg_live)]
+            exports: writes,
+            #[cfg(xrg_live)]
+            effects,
+        })
+    }
+
+    fn compile_inner(
+        &self,
+        async_compute: bool,
+        search: bool,
+        profile: Option<(&[u64], u64)>,
+    ) -> Result<Plan, String> {
+        let mut versions = self.versions()?;
+        #[cfg(xrg_live)]
+        let lowering = search || profile.is_some();
+        #[cfg(not(xrg_live))]
+        let lowering = false;
+        let mut edges = if lowering {
+            versions.edges.clone()
+        } else {
+            std::mem::take(&mut versions.edges)
+        };
+        let declared = &versions.declared;
+        let queues = QueueAssignment::declared(async_compute);
+        let mut best = self.place(queues, &versions, &mut edges, declared, None)?;
         if !search && profile.is_none() {
             return Ok(best);
         }
@@ -805,14 +935,14 @@ impl FrameGraph {
             return Err("incomplete or invalid GPU profile".into());
         }
         let cap = profile.map_or(u64::MAX, |(_, cap)| cap);
-        let floor = self.storage_floor(&best);
+        let floor = self.storage_floor(&best, async_compute);
         best.lower_bound_bytes = Some(floor);
         // A proof of minimal storage does not imply a minimum pass count.
         // Only a single queue can coalesce these command groups.
         let continuation = if async_compute {
             None
         } else {
-            self.continuation_order(&declared, &edges)
+            self.continuation_order(declared, &edges)
         };
         let packed = times.is_none() && best.minimum_storage_proven();
         if packed && continuation.is_none() {
@@ -833,28 +963,101 @@ impl FrameGraph {
         let baseline = best.allocated_bytes;
         let mut tested = 1;
         let mut score = cost(&best);
-        let mut orders = if packed {
-            Vec::new()
-        } else {
-            self.orders(&declared, &edges, times)
-        };
-        if let Some(order) = continuation {
-            orders.retain(|other| *other != order);
-            orders.insert(0, order);
-        }
-        for order in orders {
-            let candidate = self.place(async_compute, &keys, &uses, &mut edges.clone(), &order)?;
+        // Rank every verified candidate. Missing the theoretical lower
+        // bound does not imply that the candidate misses the caller's cap.
+        let mut consider = |candidate: Plan| {
             tested += 1;
             let proposed = cost(&candidate);
-            if policy::prefer_order(
+            if !policy::prefer_order(
                 score.0, score.1, score.2, score.3, proposed.0, proposed.1, proposed.2, proposed.3,
                 cap,
             ) {
-                best = candidate;
-                score = proposed;
-                if !group_cost && times.is_none() && best.allocated_bytes == floor {
-                    break;
+                return false;
+            }
+            best = candidate;
+            score = proposed;
+            !group_cost && times.is_none() && best.allocated_bytes == floor
+        };
+        // The precompiled XRG release ranking is enough when its order
+        // proves the exact bound. Never use this shortcut for a latency
+        // profile, pass merging or an independent queue assignment.
+        #[cfg(xrg_live)]
+        if !async_compute
+            && !group_cost
+            && times.is_none()
+            && policy::order_search(declared.len() as u64, self.resources.len() as u64, false).1
+            && let Some(order) = self.pressure_order(declared, &edges)
+        {
+            let plan = self.place(queues, &versions, &mut edges.clone(), &order, None)?;
+            if consider(plan) {
+                event(|| {
+                    serde_json::json!({
+                        "type":"xrg_storage_bound","order":order,
+                        "baseline_bytes":baseline,"allocated_bytes":floor
+                    })
+                });
+                return Ok(Plan {
+                    baseline_bytes: baseline,
+                    lower_bound_bytes: Some(floor),
+                    schedules_tested: tested,
+                    ..best
+                });
+            }
+        }
+        let mut preferred = Vec::new();
+        #[cfg(xrg_live)]
+        let mut proposals = Vec::new();
+        #[cfg(xrg_live)]
+        if !packed && declared.len() > 1 {
+            let mut propose = |profile| -> Result<(), String> {
+                let proposed =
+                    self.lower_frame(&versions, &edges, async_compute, profile, false, None)?;
+                let order: Vec<_> = proposed.order.iter().map(|q| q.task).collect();
+                if &order != declared {
+                    preferred.retain(|prior| *prior != order);
+                    proposals.push((order.clone(), proposed.predecessor));
+                    preferred.insert(0, order);
                 }
+                Ok(())
+            };
+            // A profile may favor latency over the only order fitting the cap.
+            // Keep the pressure candidate for graphs outside beam-search limits.
+            if times.is_some()
+                && policy::order_search(declared.len() as u64, self.resources.len() as u64, true).1
+            {
+                propose(None)?;
+            }
+            propose(times)?;
+        }
+        if let Some(order) = continuation {
+            preferred.retain(|other| *other != order);
+            preferred.insert(0, order);
+        }
+        // A verified compiler proposal can meet the storage lower bound.
+        // Expand the bounded frontier only if the scoring loop still needs
+        // another candidate. Timed and render-pass comparisons keep all
+        // alternatives and the original priority on ties.
+        let alternatives = std::iter::once_with(|| {
+            if packed {
+                Vec::new()
+            } else {
+                self.orders(declared, &edges, times)
+            }
+        })
+        .flatten()
+        .filter(|order| !preferred.contains(order));
+        for order in preferred.iter().cloned().chain(alternatives) {
+            #[cfg(xrg_live)]
+            let aliases = proposals
+                .iter()
+                .rev()
+                .find(|(ids, _)| *ids == order)
+                .map(|(_, a)| a.as_slice());
+            #[cfg(not(xrg_live))]
+            let aliases = None;
+            let candidate = self.place(queues, &versions, &mut edges.clone(), &order, aliases)?;
+            if consider(candidate) {
+                break;
             }
         }
         if best.allocated_bytes > cap {
@@ -868,20 +1071,25 @@ impl FrameGraph {
 
     fn place(
         &self,
-        async_compute: bool,
-        keys: &[Vec<u64>],
-        uses: &[BTreeMap<(usize, usize), Access>],
+        queues: QueueAssignment<'_>,
+        versions: &Versions,
         edges: &mut [BTreeSet<usize>],
         order: &[usize],
+        aliases: Option<&[Option<usize>]>,
     ) -> Result<Plan, String> {
+        let Versions { keys, uses, .. } = versions;
         let mut cells: Vec<Vec<Cell>> = keys
             .iter()
             .map(|k| vec![Cell::default(); k.len() - 1])
             .collect();
-        let mut passes = Vec::new();
+        let mut passes = Vec::with_capacity(order.len());
         let mut waves = vec![0; self.tasks.len()];
         let mut resources = vec![None::<Lifetime>; self.resources.len()];
-        let lane = |i: usize| async_compute && self.tasks[i].async_eligible;
+        let lane = |i: usize| match queues {
+            QueueAssignment::Primary => false,
+            QueueAssignment::Eligible => self.tasks[i].async_eligible,
+            QueueAssignment::Selected(mask) => mask[i],
+        };
         for &i in order {
             let p = &self.tasks[i];
             let mut barriers = vec![];
@@ -953,6 +1161,7 @@ impl FrameGraph {
                 name: p.name.clone(),
                 pipe: p.pipe,
                 on_compute: lane(i),
+                recorded: p.recorded,
                 dependencies: deps.iter().copied().collect(),
                 waits: deps
                     .iter()
@@ -963,7 +1172,8 @@ impl FrameGraph {
                 wave,
             });
         }
-        let clocks = async_compute.then(|| self.retirement_clocks(&passes));
+        let clocks =
+            (!matches!(queues, QueueAssignment::Primary)).then(|| self.retirement_clocks(&passes));
         let mut slots = Vec::<Kind>::new();
         let mut owners = Vec::<(usize, usize)>::new();
         let mut logical_bytes = 0u64;
@@ -977,6 +1187,7 @@ impl FrameGraph {
         // Tiny graphs are cheaper to scan. Index wide layouts to avoid
         // rescanning every live owner for every new allocation.
         let mut free = (order.len() > 64).then(packing::SlotIndex::default);
+        let mut bindings = aliases.map(|_| vec![None::<usize>; self.resources.len()]);
         for (first, i) in order {
             let desc = &self.resources[i];
             let life = resources[i].as_mut().ok_or("missing resource interval")?;
@@ -996,8 +1207,30 @@ impl FrameGraph {
                     .as_ref()
                     .is_none_or(|clock| clock[owners[slot].1].precedes(&clock[i]))
             };
+            let exact = aliases.is_some() && !desc.sized_binding;
             let slot = if desc.dedicated {
                 None
+            } else if exact {
+                // Materialize the compiler's descriptor reuse chain only after
+                // rechecking the actual queue waits and the current slot owner.
+                if let Some(old) = aliases.and_then(|a| a[i]) {
+                    let slot = bindings
+                        .as_ref()
+                        .and_then(|b| b[old])
+                        .ok_or("unbound XRG alias")?;
+                    if owners[slot].1 != old
+                        || owners[slot].0 >= first
+                        || self.resources[old].dedicated
+                        || self.resources[old].sized_binding
+                        || slots[slot] != desc.kind
+                        || !ready(slot)
+                    {
+                        return Err("XRG alias failed the retirement proof".into());
+                    }
+                    Some(slot)
+                } else {
+                    None
+                }
             } else if let Some(free) = &mut free {
                 free.take(first, &slots, desc.kind, desc.sized_binding, ready)
             } else {
@@ -1047,7 +1280,11 @@ impl FrameGraph {
                 owners.push((life.last, i));
                 slots.len() - 1
             };
-            if !desc.dedicated
+            if let Some(bindings) = &mut bindings {
+                bindings[i] = Some(index);
+            }
+            if !exact
+                && !desc.dedicated
                 && !desc.exported
                 && let Some(pool) = &mut free
             {

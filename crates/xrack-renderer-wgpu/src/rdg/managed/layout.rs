@@ -31,8 +31,7 @@ impl Sampler {
     ))]
     pub fn portable(&self) -> bool {
         let s = &self.0;
-        s.compare.is_none()
-            && s.border_color.is_none()
+        s.border_color.is_none()
             && s.anisotropy_clamp == 1
             && ![s.address_mode_u, s.address_mode_v, s.address_mode_w]
                 .contains(&wgpu::AddressMode::ClampToBorder)
@@ -346,9 +345,16 @@ pub(super) fn bind(
                 let u = &uses[i];
                 let image = match source(i) {
                     Some((Physical::Texture(t), 0))
-                        if u.access == Access::Sample && u.range.end - u.range.start == 1 =>
+                        if u.access == Access::Sample
+                            && u.range.end - u.range.start
+                                == u64::from(t.mip_level_count())
+                                    * u64::from(t.depth_or_array_layers()) =>
                     {
-                        subview(t, &u.resource.at(0..1, u.access), dim)?
+                        subview(
+                            t,
+                            &u.resource.at(0..u.range.end - u.range.start, u.access),
+                            dim,
+                        )?
                     }
                     Some(_) => return Err("invalid forwarded texture binding".into()),
                     None => view(arena, u, dim)?,

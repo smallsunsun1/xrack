@@ -1,7 +1,7 @@
 //! Window composition is scheduled while the display and layer packets
 //! still have their inputs and before the window worker opens any pass.
-//! Earlier scene commands are a fixed prefix. Their original declaration
-//! IDs tie the actual HDR producer to the deferred display read.
+//! Recorded scene commands form a fixed prefix. A verified Bloom suffix
+//! and the display transform remain executable work in the window plan.
 use super::*;
 #[cfg(not(target_family = "wasm"))]
 use crate::frame::composition::{Op, Pass, RecordedDisplay};
@@ -12,11 +12,15 @@ pub(crate) struct FrozenScene {
     graph: Arc<FrameGraph>,
     output: Resource,
     lighting_end: usize,
+    pending: usize,
     bloom: Option<Resource>,
 }
 impl PartialEq for FrozenScene {
     fn eq(&self, rhs: &Self) -> bool {
-        Arc::ptr_eq(&self.graph, &rhs.graph) && self.output == rhs.output && self.bloom == rhs.bloom
+        Arc::ptr_eq(&self.graph, &rhs.graph)
+            && self.output == rhs.output
+            && self.bloom == rhs.bloom
+            && self.pending == rhs.pending
     }
 }
 impl Eq for FrozenScene {}
@@ -42,13 +46,14 @@ impl FrozenScene {
         for desc in &mut graph.resources {
             desc.exported = false
         }
-        for task in &mut graph.tasks {
-            task.keep = true
+        for i in 0..graph.tasks.len() {
+            graph.recorded(i);
         }
         Self {
             graph: Arc::new(graph),
             output,
             lighting_end: count,
+            pending: 0,
             bloom: bloom.map(|v| v.1),
         }
     }
@@ -84,11 +89,92 @@ impl FrozenScene {
     }
 
     #[cfg(not(target_family = "wasm"))]
-    pub(crate) fn for_display(&self, read_glow: bool) -> Self {
-        Self {
+    pub(crate) fn for_display(
+        &self,
+        read_glow: bool,
+        filters: &[crate::scene3d::BloomDraw],
+    ) -> Self {
+        let mut result = Self {
             bloom: self.bloom.filter(|_| read_glow),
+            pending: 0,
+            ..self.clone()
+        };
+        if result.bloom.is_some() && !filters.is_empty() && self.matches_filters(filters) {
+            result.pending = filters.len();
+        }
+        result
+    }
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn recorded(&self) -> Self {
+        Self {
+            pending: 0,
             ..self.clone()
         }
+    }
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn pending_filters(&self) -> usize {
+        self.pending
+    }
+    #[cfg(not(target_family = "wasm"))]
+    fn matches_filters(&self, filters: &[crate::scene3d::BloomDraw]) -> bool {
+        let Some(start) = self
+            .graph
+            .tasks
+            .len()
+            .checked_sub(filters.len())
+            .filter(|i| *i >= self.lighting_end)
+        else {
+            return false;
+        };
+        let mut bound = BTreeMap::new();
+        for (task, filter) in self.graph.tasks[start..].iter().zip(filters) {
+            let [source, target] = task.uses.as_slice() else {
+                return false;
+            };
+            let (read, write, load) = filter.images();
+            if task.pipe != Pipe::Graphics
+                || source.access != Access::Sample
+                || target.access
+                    != if load {
+                        Access::ColorLoad
+                    } else {
+                        Access::Color
+                    }
+                || read == write
+            {
+                return false;
+            }
+            for (u, texture) in [(source, read), (target, write)] {
+                let kind = self.graph.resources[u.resource.0].kind;
+                let (size, format) = match kind {
+                    Kind::Attachment {
+                        size,
+                        format,
+                        samples: 1,
+                    }
+                    | Kind::Image {
+                        size,
+                        format,
+                        mips: 1,
+                        layers: 1,
+                    } => (size, format),
+                    _ => return false,
+                };
+                if size != [texture.width(), texture.height()]
+                    || format != texture.format()
+                    || texture.sample_count() != 1
+                    || texture.mip_level_count() != 1
+                    || texture.depth_or_array_layers() != 1
+                    || bound
+                        .insert(u.resource, texture)
+                        .is_some_and(|prior| prior != texture)
+                {
+                    return false;
+                }
+            }
+        }
+        self.bloom
+            .is_some_and(|id| bound.get(&id).copied() == filters.last().map(|p| p.images().1))
     }
 }
 
@@ -101,7 +187,13 @@ struct Operand {
 #[derive(Clone, PartialEq, Eq)]
 struct Job {
     label: &'static str,
+    table: Option<[u32; 2]>,
     operands: Vec<Operand>,
+}
+pub(super) struct WindowJob {
+    pub pass: usize,
+    pub movable: bool,
+    table: Option<Resource>,
 }
 type Producer = Option<(FrozenScene, usize, Option<usize>)>;
 #[derive(Clone, PartialEq, Eq)]
@@ -187,6 +279,7 @@ impl<'a> Catalog<'a> {
         });
         let job = Job {
             label: "display transform",
+            table: None,
             operands,
         };
         (slot, job, producer)
@@ -352,6 +445,11 @@ impl WindowShape {
             });
             jobs.push(Job {
                 label: name,
+                table: if let Pass::Shader(draw) = pass {
+                    draw.table_size()
+                } else {
+                    None
+                },
                 operands,
             });
         }
@@ -403,8 +501,14 @@ impl WindowShape {
             producer,
         })
     }
+    fn pending_filters(&self) -> usize {
+        self.producer
+            .as_ref()
+            .filter(|(_, _, glow)| glow.is_some())
+            .map_or(0, |(prefix, _, _)| prefix.pending)
+    }
     pub(super) fn len(&self) -> usize {
-        self.jobs.len()
+        self.jobs.len() + self.pending_filters()
     }
 
     fn link_producer(
@@ -412,10 +516,9 @@ impl WindowShape {
         ids: &mut [Resource],
         producer: &Producer,
         scope: &str,
-        mut fence: usize,
-    ) -> Result<usize, String> {
+        mut fence: Vec<usize>,
+    ) -> Result<Vec<usize>, String> {
         if let Some((prefix, source, glow)) = producer {
-            let begin = graph.tasks.len();
             let mut abbreviated;
             let child = if glow.is_none() && prefix.lighting_end < prefix.graph.tasks.len() {
                 abbreviated = (*prefix.graph).clone();
@@ -428,10 +531,24 @@ impl WindowShape {
             if let (Some(id), Some(index)) = (prefix.bloom, glow) {
                 ids[*index] = linked.resource(id)?;
             }
-            for pass in begin..graph.tasks.len() {
-                // Already recorded in this order. Keep every boundary.
-                graph.depends_on(pass, fence)?;
-                fence = pass;
+            let versions = child.versions()?;
+            let mut exit = vec![true; child.tasks.len()];
+            for (local, parents) in versions.edges.iter().enumerate() {
+                if parents.is_empty() {
+                    for &prior in &fence {
+                        graph.depends_on(linked.pass(local)?, prior)?;
+                    }
+                }
+                for &prior in parents {
+                    exit[prior] = false;
+                }
+            }
+            if !exit.is_empty() {
+                fence = exit
+                    .into_iter()
+                    .enumerate()
+                    .filter_map(|(i, tail)| tail.then(|| linked.pass(i)))
+                    .collect::<Result<_, _>>()?;
             }
         }
 
@@ -610,7 +727,7 @@ impl WindowShape {
         graph: &mut FrameGraph,
         stage: &mut Vec<Use>,
         ids: &mut [Resource],
-    ) -> Result<Vec<usize>, String> {
+    ) -> Result<Vec<WindowJob>, String> {
         if let Some(slot) = self.display {
             let index = stage
                 .iter()
@@ -619,7 +736,7 @@ impl WindowShape {
             stage.remove(index);
         }
         let anchor = graph.pass("scene inputs", Pipe::Graphics, stage.clone(), true);
-        let mut fence = anchor;
+        let mut fence = vec![anchor];
         for (index, (job, prefix)) in self.recorded.iter().enumerate() {
             let scope = format!("view {}", index + 1);
             fence = Self::link_producer(graph, ids, prefix, &scope, fence)?;
@@ -629,34 +746,110 @@ impl WindowShape {
                 .iter()
                 .map(|u| ids[u.slot].at(u.range.clone(), u.access));
             let pass = graph.pass(format!("{scope}/{}", job.label), Pipe::Graphics, uses, true);
-            graph.depends_on(pass, fence)?;
-            fence = pass;
+            graph.recorded(pass);
+            for &prior in &fence {
+                graph.depends_on(pass, prior)?;
+            }
+            fence = vec![pass];
         }
         fence = Self::link_producer(graph, ids, &self.producer, "view", fence)?;
         if !self.recorded.is_empty() && self.jobs.is_empty() {
-            let edge = graph.resource("recorded scene", Kind::Token, false);
-            graph.tasks[fence].uses.push(edge.all(Access::Write));
-            stage.push(edge.all(Access::Read));
+            for &last in &fence {
+                let edge = graph.resource("recorded scene", Kind::Token, false);
+                graph.tasks[last].uses.push(edge.all(Access::Write));
+                stage.push(edge.all(Access::Read));
+            }
         }
         #[cfg(xrg_live)]
         let retained = self.retained_draws()?;
         #[cfg(not(xrg_live))]
         let retained: Option<Vec<bool>> = None;
-        let mut jobs = Vec::with_capacity(self.jobs.len());
+        let mut jobs = Vec::with_capacity(self.len());
+        let start = graph
+            .tasks
+            .len()
+            .checked_sub(self.pending_filters())
+            .ok_or("unmatched display filters")?;
+        for pass in start..graph.tasks.len() {
+            // These suffix draws have immutable bind groups but have not
+            // opened a render pass yet. Preserve the reduction/expand order.
+            graph.tasks[pass].recorded = false;
+            jobs.push(WindowJob {
+                pass,
+                table: None,
+                movable: false,
+            });
+        }
         for (index, job) in self.jobs.iter().enumerate() {
             if retained.as_ref().is_some_and(|keep| !keep[index]) {
                 // Preserve declaration IDs for worker payloads and the inspector.
                 // An erased draw has no physical uses or external side effects.
-                jobs.push(graph.pass(job.label, Pipe::Graphics, [], false));
+                jobs.push(WindowJob {
+                    pass: graph.pass(job.label, Pipe::Graphics, [], false),
+                    table: None,
+                    movable: false,
+                });
                 continue;
             }
-            let uses = job
+            let mut uses = job
                 .operands
                 .iter()
-                .map(|u| ids[u.slot].at(u.range.clone(), u.access));
-            let i = graph.pass(job.label, Pipe::Graphics, uses, true);
-            graph.depends_on(i, fence)?;
-            jobs.push(i);
+                .map(|u| ids[u.slot].at(u.range.clone(), u.access))
+                .collect::<Vec<_>>();
+            // A table copy and the consuming draw travel in one worker job.
+            // Erased draws create neither an upload nor a virtual texture.
+            let table = if let Some(size) = job.table {
+                let kind = Kind::Image {
+                    size,
+                    format: wgpu::TextureFormat::Rgba32Float,
+                    mips: 1,
+                    layers: 1,
+                };
+                let image = graph.resource("2D light table", kind, false);
+                let rows = graph.resource(
+                    "2D light rows",
+                    Kind::Buffer {
+                        bytes: kind.bytes(),
+                    },
+                    true,
+                );
+                let copy = graph.pass(
+                    "upload 2D light table",
+                    Pipe::Copy,
+                    [rows.all(Access::CopySrc), image.all(Access::CopyDst)],
+                    false,
+                );
+                for &prior in &fence {
+                    graph.depends_on(copy, prior)?;
+                }
+                uses.push(image.all(Access::Sample));
+                Some(image)
+            } else {
+                None
+            };
+            let pass = graph.pass(job.label, Pipe::Graphics, uses, true);
+            if table.is_none() {
+                for &prior in &fence {
+                    graph.depends_on(pass, prior)?;
+                }
+            }
+            let movable = table.is_none()
+                && (self.display.is_none() || index != 0)
+                && job.operands.split_last().is_some_and(|(target, reads)| {
+                    target.access == Access::Color
+                        && target.range == (0..u64::MAX)
+                        && matches!(self.resources[target.slot].1, Kind::Attachment { .. })
+                        && reads.iter().all(|u| {
+                            u.slot != target.slot
+                                && !u.access.writes()
+                                && self.resources[u.slot].1 != Kind::Token
+                        })
+                });
+            jobs.push(WindowJob {
+                pass,
+                table,
+                movable,
+            });
         }
         Ok(jobs)
     }
@@ -667,30 +860,60 @@ pub(super) struct WindowOrder {
     declared: usize,
     order: Vec<usize>,
     costs: workers::Costs,
+    table_indices: Vec<Option<usize>>,
+    resident: Vec<Option<std::sync::OnceLock<wgpu::TextureView>>>,
 }
 
 #[cfg(not(target_family = "wasm"))]
 impl WindowOrder {
-    pub fn new(plan: &Plan, jobs: &[usize]) -> Result<Option<Self>, String> {
+    pub fn new(plan: &Plan, jobs: &[WindowJob]) -> Result<Option<Self>, String> {
         if jobs.is_empty() {
             return Ok(None);
         }
         let order = plan
             .passes
             .iter()
-            .filter_map(|p| jobs.binary_search(&p.index).ok())
+            .filter_map(|p| jobs.binary_search_by_key(&p.index, |job| job.pass).ok())
             .collect::<Vec<_>>();
         let mut check = order.clone();
         check.extend(
             plan.culled
                 .iter()
-                .filter_map(|(i, _)| jobs.binary_search(i).ok()),
+                .filter_map(|(i, _)| jobs.binary_search_by_key(i, |job| job.pass).ok()),
         );
         check.sort_unstable();
         if order.is_empty() || check.into_iter().ne(0..jobs.len()) {
             return Err("incomplete scene schedule".into());
         }
+        // All uses are ordered inside the primary submission. Only the
+        // destination view is shared. Upload buffers belong to one encoding.
+        // Limit retained tables to 2 MiB per cached window shape.
+        let mut room = 2u64 << 20;
+        let mut slots = BTreeMap::new();
+        let mut resident = Vec::new();
+        let mut table_indices = Vec::new();
+        if jobs.iter().any(|job| job.table.is_some()) {
+            for &job in &order {
+                let Some(id) = jobs[job].table else {
+                    table_indices.push(None);
+                    continue;
+                };
+                let life = plan.lifetime(id).ok_or("missing window table lifetime")?;
+                let slot = life.slot.ok_or("missing window table slot")?;
+                let index = *slots.entry(slot).or_insert_with(|| {
+                    let retain = life.bytes <= room;
+                    if retain {
+                        room -= life.bytes;
+                    }
+                    resident.push(retain.then(std::sync::OnceLock::new));
+                    resident.len() - 1
+                });
+                table_indices.push(Some(index));
+            }
+        }
         Ok(Some(Self {
+            table_indices,
+            resident,
             declared: jobs.len(),
             costs: workers::Costs::new(order.len()),
             order,
@@ -700,14 +923,22 @@ impl WindowOrder {
 
 #[cfg(not(target_family = "wasm"))]
 enum Work {
+    Bloom(crate::scene3d::BloomDraw),
     Display(crate::scene3d::DisplayDraw),
     Draw(Pass),
 }
 #[cfg(not(target_family = "wasm"))]
 impl Work {
-    fn encode(self, d: &wgpu::Device, encoder: &mut wgpu::CommandEncoder) {
+    fn encode(
+        self,
+        d: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        table: Option<&std::sync::OnceLock<wgpu::TextureView>>,
+    ) {
         match self {
+            Self::Bloom(v) => v.encode(encoder),
             Self::Display(v) => v.encode(encoder),
+            Self::Draw(Pass::Shader(draw)) => draw.encode_with_table(d, encoder, table),
             Self::Draw(v) => v.encode(d, encoder),
         }
     }
@@ -718,24 +949,27 @@ impl PreparedSubmission {
         &self,
         device: &wgpu::Device,
         mut scene: Option<wgpu::CommandEncoder>,
-        display: Option<crate::scene3d::DisplayDraw>,
+        mut display: Option<crate::scene3d::DisplayDraw>,
         passes: Vec<Pass>,
     ) -> (Option<wgpu::CommandBuffer>, Vec<wgpu::CommandBuffer>) {
         use std::time::Instant;
         use xrack_painter::renderer::timing;
-        let count = passes.len() + usize::from(display.is_some());
-        let tasks = display
+        let filters = display.as_mut().map_or_else(Vec::new, |d| d.take_filters());
+        let count = filters.len() + passes.len() + usize::from(display.is_some());
+        let tasks = filters
             .into_iter()
-            .map(Work::Display)
+            .map(Work::Bloom)
+            .chain(display.into_iter().map(Work::Display))
             .chain(passes.into_iter().map(Work::Draw));
         let Some(plan) = self
             .window_order()
-            .filter(|p| count > 1 && p.declared == count)
+            .filter(|p| (count > 1 || !p.resident.is_empty()) && p.declared == count)
         else {
             for task in tasks {
                 task.encode(
                     device,
                     scene.get_or_insert_with(|| device.create_command_encoder(&Default::default())),
+                    None,
                 );
             }
             return (scene.map(wgpu::CommandEncoder::finish), Vec::new());
@@ -749,6 +983,11 @@ impl PreparedSubmission {
         let start = Instant::now();
         let schedule = plan.costs.schedule(width);
         let trace = workers::Timeline::new(start, schedule.ranges.len());
+        let scratch = plan
+            .resident
+            .iter()
+            .map(|slot| slot.is_none().then(std::sync::OnceLock::new))
+            .collect::<Vec<_>>();
         let mut payload = tasks.map(Some).collect::<Vec<_>>();
         let mut chunks = schedule
             .ranges
@@ -777,7 +1016,13 @@ impl PreparedSubmission {
                 .unwrap_or_else(|| device.create_command_encoder(&Default::default()));
             for (i, op) in chunk.1.drain(..).enumerate() {
                 let t = Instant::now();
-                op.encode(device, &mut encoder);
+                let table = plan
+                    .table_indices
+                    .get(chunk.0 + i)
+                    .copied()
+                    .flatten()
+                    .and_then(|slot| plan.resident[slot].as_ref().or(scratch[slot].as_ref()));
+                op.encode(device, &mut encoder, table);
                 plan.costs
                     .observe(chunk.0 + i, t.elapsed().as_nanos() as u64);
             }
@@ -956,6 +1201,7 @@ fn rdg_window_culling_preserves_intermediate_readers_and_partial_views() -> Resu
     };
     let draw = |src: Option<usize>, dst| Job {
         label: "window",
+        table: None,
         operands: src
             .into_iter()
             .map(|slot| Operand {
@@ -1008,5 +1254,121 @@ fn rdg_window_culling_preserves_intermediate_readers_and_partial_views() -> Resu
         layers: 1,
     };
     assert!(shape.retained_draws()?.is_none());
+    Ok(())
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[test]
+fn rdg_linked_prefix_keeps_real_branches_and_frontier() -> Result<(), String> {
+    let kind = Kind::Attachment {
+        size: [32, 32],
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        samples: 1,
+    };
+    let mut child = FrameGraph::default();
+    let ao = child.resource("AO", Kind::Buffer { bytes: 4 }, true);
+    let output = child.resource("output", kind, true);
+    let depth = child.resource("depth", kind, true);
+    child.pass(
+        "independent",
+        Pipe::Compute,
+        [ao.all(Access::StorageWrite)],
+        false,
+    );
+    child.pass("depth", Pipe::Graphics, [depth.all(Access::Color)], false);
+    child.pass(
+        "draw",
+        Pipe::Graphics,
+        [depth.all(Access::Sample), output.all(Access::Color)],
+        true,
+    );
+    let prefix = FrozenScene::new(child, output, 3, None);
+    let mut g = FrameGraph::default();
+    let anchor = g.pass("uploads", Pipe::Copy, [], true);
+    let mut ids = [g.resource("surface", kind, true)];
+    let tails = WindowShape::link_producer(
+        &mut g,
+        &mut ids,
+        &Some((prefix, 0, None)),
+        "view",
+        vec![anchor],
+    )?;
+    assert_eq!(tails, [1, 3]);
+    let display = g.pass(
+        "display",
+        Pipe::Graphics,
+        [ids[0].all(Access::Sample)],
+        true,
+    );
+    for id in tails {
+        g.depends_on(display, id)?;
+    }
+    let plan = g.compile(true)?;
+    assert_eq!(plan.passes[2].dependencies, [anchor]);
+    assert_eq!(plan.passes[1].wave, plan.passes[2].wave);
+    assert!(
+        plan.passes[1..4]
+            .iter()
+            .all(|p| p.recorded && !p.on_compute)
+    );
+    assert!(!plan.passes[4].recorded);
+    assert_eq!(plan.passes[4].dependencies, [1, 3]);
+    Ok(())
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[test]
+fn rdg_window_light_table_lifetimes_follow_actual_draws() -> Result<(), String> {
+    let kind = Kind::Attachment {
+        size: [64, 64],
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        samples: 1,
+    };
+    let jobs = [1, 1, 2, 1024]
+        .into_iter()
+        .enumerate()
+        .map(|(slot, height)| Job {
+            label: "2D shader",
+            table: Some([256, height]),
+            operands: vec![Operand {
+                slot,
+                range: 0..u64::MAX,
+                access: Access::Color,
+            }],
+        })
+        .collect();
+    let shape = WindowShape {
+        resources: vec![("color", kind); 4],
+        canvas: 0,
+        display: None,
+        producer: None,
+        jobs,
+        recorded: vec![],
+        packets: vec![],
+        atlases: [None; 2],
+        readback: None,
+    };
+    let mut g = FrameGraph::default();
+    let mut ids = shape.resources(&mut g, &BTreeMap::new())?;
+    let jobs = shape.append(&mut g, &mut Vec::new(), &mut ids)?;
+    let plan = g.compile(false)?;
+    let order = WindowOrder::new(&plan, &jobs)?.ok_or("missing shader work")?;
+    assert_eq!(order.table_indices, [Some(0), Some(0), Some(1), Some(2)]);
+    assert!(order.resident[0].is_some() && order.resident[2].is_none());
+    assert_eq!(plan.logical_bytes - plan.allocated_bytes, 4096);
+    assert_eq!(
+        plan.passes.iter().filter(|p| p.pipe == Pipe::Copy).count(),
+        4
+    );
+    for job in jobs {
+        let table = job.table.ok_or("missing table")?;
+        let life = plan.lifetime(table).ok_or("missing light table layout")?;
+        assert_eq!(life.last, life.first + 1);
+        assert!(
+            plan.passes[life.last]
+                .dependencies
+                .contains(&plan.passes[life.first].index)
+        );
+    }
     Ok(())
 }

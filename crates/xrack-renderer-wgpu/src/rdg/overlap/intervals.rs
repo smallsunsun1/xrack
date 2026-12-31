@@ -28,7 +28,7 @@ pub(super) struct Interval {
         target_arch = "x86_64",
         any(target_os = "windows", target_os = "linux")
     ))]
-    pub private: BTreeMap<Resource, Physical>,
+    pub private: BTreeMap<schedule::ViewKey, Physical>,
 }
 
 pub(super) struct Packet {
@@ -90,6 +90,7 @@ impl Interval {
         &self,
         frame: Recording<'_>,
         index: usize,
+        window: impl FnOnce(&mut heap::Encoder<'_>) -> Result<bool, String>,
         mut record: impl FnMut(
             &Scheduled,
             Bindings<'_>,
@@ -190,7 +191,9 @@ impl Interval {
         if !split {
             stamp(&mut first, 1);
         }
-        first.record(arena, self.region.end..self.cut, &mut record)?;
+        if !window(&mut first)? {
+            first.record(arena, self.region.end..self.cut, &mut record)?;
+        }
         stamp(&mut first, if split { 1 } else { 2 });
         let direct = split && !self.region.direct.is_empty();
         let direct = direct && allow_direct;
@@ -215,12 +218,12 @@ impl Interval {
                                 Physical::Buffer(b) => tail.copy_buffer_to_buffer(
                                     b,
                                     0,
-                                    arena.buffer(id)?,
-                                    arena.offset(id) + self.region.slices[&id].span.start,
+                                    arena.buffer(id.resource)?,
+                                    arena.offset(id.resource) + self.region.slices[&id].span.start,
                                     b.size(),
                                 ),
                                 Physical::Texture(t) => {
-                                    let dst = arena.texture(id)?;
+                                    let dst = arena.texture(id.resource)?;
                                     tail.copy_texture_to_texture(
                                         t.as_image_copy(),
                                         lanes::plane(dst, &self.region, id),
@@ -240,7 +243,11 @@ impl Interval {
                         for (pos, p) in passes.iter().enumerate().take(end).skip(*start) {
                             let draw = draws.get(&p.index).filter(|d| d.reads_private());
                             let copy = transfers.get(&p.index).filter(|c| {
-                                c.to_image && self.region.direct.contains_key(&c.buffer)
+                                c.to_image
+                                    && self
+                                        .region
+                                        .direct
+                                        .contains_key(&schedule::ViewKey::base(c.buffer))
                             });
                             if draw.is_none() && copy.is_none() {
                                 continue;
@@ -260,7 +267,7 @@ impl Interval {
                             } else if let Some(copy) = copy {
                                 let source = self
                                     .private
-                                    .get(&copy.buffer)
+                                    .get(&schedule::ViewKey::base(copy.buffer))
                                     .ok_or("missing native image source")?;
                                 stamps.record(p.index, &mut tail, |enc| {
                                     copy.record(arena, enc, Some(source.buffer()?))

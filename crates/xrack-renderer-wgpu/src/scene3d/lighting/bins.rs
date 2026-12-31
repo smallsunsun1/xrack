@@ -98,12 +98,7 @@ impl Builder {
             last: None,
         }
     }
-    pub fn record(
-        &mut self,
-        d: &wgpu::Device,
-        e: &mut wgpu::CommandEncoder,
-        lights: &wgpu::Buffer,
-    ) {
+    pub fn prepare(&mut self, d: &wgpu::Device, lights: &wgpu::Buffer) -> Dispatch {
         if self.last.as_ref().is_some_and(|(old, _)| old != lights) {
             self.last = None
         }
@@ -126,7 +121,37 @@ impl Builder {
                 }),
             )
         });
+        Dispatch {
+            pipeline: self.pipeline.clone(),
+            group: group.clone(),
+            output: self.output.clone(),
+            lights: lights.clone(),
+        }
+    }
+}
+
+/// An immutable dispatch can move as a unit with its clear and uniform tail copy.
+pub(in crate::scene3d) struct Dispatch {
+    pipeline: wgpu::ComputePipeline,
+    group: wgpu::BindGroup,
+    output: wgpu::Buffer,
+    lights: wgpu::Buffer,
+}
+impl Dispatch {
+    pub fn bytes(&self) -> u64 {
+        self.output.size()
+    }
+
+    pub fn record(self, e: &mut wgpu::CommandEncoder) {
         e.clear_buffer(&self.output, 0, None);
+        crate::rdg::compute_ranges([
+            (
+                &self.lights,
+                0..UNIFORM_BYTES as u64 - BYTES,
+                crate::rdg::Access::Uniform,
+            ),
+            (&self.output, 0..BYTES, crate::rdg::Access::StorageReadWrite),
+        ]);
         let mut pass = crate::viewport_gpu_timing::compute_pass(
             e,
             &wgpu::ComputePassDescriptor {
@@ -135,10 +160,16 @@ impl Builder {
             },
         );
         pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &*group, &[]);
+        pass.set_bind_group(0, &self.group, &[]);
         pass.dispatch_workgroups((CELLS * 4).div_ceil(64) as u32, 1, 1);
         drop(pass);
-        e.copy_buffer_to_buffer(&self.output, 0, lights, UNIFORM_BYTES as u64 - BYTES, BYTES);
+        e.copy_buffer_to_buffer(
+            &self.output,
+            0,
+            &self.lights,
+            UNIFORM_BYTES as u64 - BYTES,
+            BYTES,
+        );
     }
 }
 
@@ -255,7 +286,7 @@ mod tests {
                 mapped_at_creation: false,
             });
             let mut e = d.create_command_encoder(&Default::default());
-            builder.record(d, &mut e, &buffer);
+            builder.prepare(d, &buffer).record(&mut e);
             e.copy_buffer_to_buffer(&buffer, offset as u64, &dst, 0, BYTES);
             renderer.queue.submit([e.finish()]);
             let (tx, rx) = std::sync::mpsc::channel();

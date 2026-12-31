@@ -28,6 +28,21 @@ pub(super) struct Layout {
     mip: u32,
     layer: u32,
 }
+// Decode byte/255 with a fixed binary32 result. Scaling an intermediate
+// directly with floating division lets fast math reassociate the next
+// filter's multiply across a quantization boundary. Since 2^24 = 255*65793+1,
+// n*65793 fits exactly in binary32. The missing n/255 at this scale is
+// strictly over half and at most one ULP for every nonzero byte. Advance
+// one ULP and subtract 24 exponent steps together. Clamp zero separately.
+const UNORM8: &str = r#"
+fn xrack_unorm8(word:u32)->vec4f{
+    let v=(vec4u(word)>>vec4u(0u,8u,16u,24u)) & vec4u(255u);
+    let scaled=bitcast<vec4i>(vec4f(v*vec4u(65793u)));
+    let adjust=(24i<<23u)-1i;
+    return bitcast<vec4f>(max(scaled-vec4i(adjust),vec4i(0)));
+}
+"#;
+
 impl Layout {
     fn from(graph: &FrameGraph, plane: ImagePlane, output: bool) -> Result<(Self, u64), String> {
         use wgpu::TextureFormat as T;
@@ -95,8 +110,8 @@ impl Layout {
     fn decode(self, lo: &str, hi: &str) -> Result<String, String> {
         use wgpu::TextureFormat as T;
         Ok(match self.format {
-            T::Rgba8Unorm => format!("unpack4x8unorm({lo})"),
-            T::Bgra8Unorm => format!("unpack4x8unorm({lo}).bgra"),
+            T::Rgba8Unorm => format!("xrack_unorm8({lo})"),
+            T::Bgra8Unorm => format!("xrack_unorm8({lo}).bgra"),
             T::Rgba16Float => format!("vec4f(unpack2x16float({lo}),unpack2x16float({hi}))"),
             T::Rg16Float => format!("vec4f(unpack2x16float({lo}),0.,1.)"),
             T::R32Float | T::Depth32Float => format!("vec4f(bitcast<f32>({lo}),0.,0.,1.)"),
@@ -125,12 +140,23 @@ impl Layout {
                 hi.ok_or("missing half-precision channels")?
             )),
             wgpu::TextureFormat::Rg16Float => Ok(format!("vec4f(xrack_half_pair({lo}),0.,1.)")),
+            // Keep the producer's rounded binary32 value across the join.
+            // A plain inverse bitcast is folded before reassociation. Split
+            // and restore the sign explicitly, including negative zero.
+            wgpu::TextureFormat::R32Float => Ok(
+                "vec4f(select(abs(value.x),-abs(value.x),bitcast<u32>(value.x)>=0x80000000u),0.,0.,1.)".into()
+            ),
             _ => self.decode(lo, hi.unwrap_or("")),
         }
     }
 
     pub(super) fn kernel(self, dst: Self, source: &str) -> Result<String, String> {
         let load = self.decode("xrack_input[i]", "xrack_input[i+1u]")?;
+        let decoder = if load.contains("xrack_unorm8(") || source.contains("xrack_unorm8(") {
+            UNORM8
+        } else {
+            ""
+        };
         let (lo, hi) = dst.encode()?;
         let mut store = format!("xrack_output[i]={lo};");
         if let Some(hi) = hi {
@@ -144,6 +170,7 @@ impl Layout {
 @group(0) @binding(1) var<storage,read> xrack_input:array<u32>;
 const input_size=vec2u({w}u,{h}u);
 const output_size=vec2u({x}u,{y}u);
+{decoder}
 fn load_pixel(p:vec2i)->vec4f{{
     if any(p<vec2i(0)) || any(vec2u(p)>=input_size){{return vec4f(0.);}}
     let i=u32(p.y)*{}u+u32(p.x)*{}u;
@@ -495,4 +522,72 @@ pub(super) fn portable_row_plan() -> Result<u64, String> {
         mask |= 1u64 << id;
     }
     Ok(mask)
+}
+
+#[test]
+fn rdg_unorm_decoder_matches_every_binary32_channel() {
+    for n in 0u32..=255 {
+        let scaled = ((n * 65793) as f32).to_bits();
+        let bits = scaled.saturating_sub((24 << 23) - 1);
+        assert_eq!(bits, (n as f32 / 255.).to_bits(), "{n}");
+    }
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+#[test]
+#[ignore = "requires GPU readback"]
+fn rdg_unorm_decoder_preserves_all_rgba_and_bgra_bits() -> Result<(), String> {
+    use wgpu::TextureFormat as T;
+    let renderer = super::tests::renderer()?;
+    let kind = |format| Kind::Image {
+        size: [256, 4],
+        mips: 1,
+        layers: 1,
+        format,
+    };
+    for format in [T::Rgba8Unorm, T::Bgra8Unorm] {
+        let mut graph = FrameGraph::default();
+        let src = graph
+            .resource("packed channels", kind(format), false)
+            .plane(0, 0);
+        let dst = graph
+            .resource("unpacked value", kind(T::R32Float), false)
+            .plane(0, 0);
+        let mut bytes = Vec::new();
+        let mut reference = Vec::new();
+        for row in 0..4 {
+            for n in 0..=u8::MAX {
+                let mut rgba = [0u8; 4];
+                rgba[row] = n;
+                if format == T::Bgra8Unorm {
+                    rgba.swap(0, 2);
+                }
+                bytes.extend(rgba);
+                reference.extend((f32::from(n) / 255.).to_le_bytes());
+            }
+        }
+        graph.upload_image("ramp", src, bytes)?;
+        graph.image_filter(
+            "channel",
+            src,
+            dst,
+            "fn filter_pixel(p:vec2u)->vec4f{return vec4f(load_pixel(vec2i(p))[p.y]);}",
+        )?;
+        let index = graph.read_image("float bits", dst)?;
+        let submission =
+            renderer.submit_graph(&graph, &[], GraphBudget::default(), QueuePolicy::Serial)?;
+        let data = submission
+            .readback
+            .ok_or("missing channel readback")?
+            .wait()?;
+        for (i, (a, b)) in data[&index]
+            .chunks_exact(4)
+            .zip(reference.chunks_exact(4))
+            .enumerate()
+        {
+            assert_eq!(a, b, "{format:?} channel {} byte {}", i / 256, i % 256);
+        }
+        assert_eq!(data[&index].len(), reference.len());
+    }
+    Ok(())
 }

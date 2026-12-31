@@ -2,6 +2,7 @@
 //! streamed actors join the same viewport via its pre-color stage. Live and
 //! precompiled XRG plans consume the same immutable view facts.
 pub(super) mod calibration;
+pub(in crate::scene3d) mod indices;
 pub(in crate::scene3d) mod triangles;
 use super::shadow::ShadowAtlas;
 use crate::rdg::tables;

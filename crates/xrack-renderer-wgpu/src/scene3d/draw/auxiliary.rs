@@ -166,6 +166,7 @@ impl OcclusionPass<'_> {
 
 pub(super) struct Lighting<'a> {
     pub lights: wgpu::Buffer,
+    pub clusters: Option<super::super::lighting::ClusterDispatch>,
     pub shadow: &'a shadow::ShadowAtlas,
     pub matrices: wgpu::Buffer,
     pub guides: Option<Arc<[xrack_runtime::PhysicsDebugVertex]>>,
@@ -191,7 +192,7 @@ impl<'a> Lighting<'a> {
         storage: LightStorage,
     ) -> Self {
         stats.last_forward_lights = lights.lights().len() as u32;
-        let lights = if !matches!(storage, LightStorage::Immutable) {
+        let (lights, clusters) = if !matches!(storage, LightStorage::Immutable) {
             buffers.live(
                 ctx.device,
                 ctx.encoder,
@@ -206,7 +207,7 @@ impl<'a> Lighting<'a> {
                 ),
             )
         } else {
-            buffers.get(ctx.device, lights, shadow.atlas.slots)
+            (buffers.get(ctx.device, lights, shadow.atlas.slots), None)
         };
         stats.light_buffer_uploads = buffers.uploads;
         stats.light_header_updates = buffers.header_updates;
@@ -232,6 +233,7 @@ impl<'a> Lighting<'a> {
         };
         Self {
             lights,
+            clusters,
             shadow,
             matrices,
             guides,

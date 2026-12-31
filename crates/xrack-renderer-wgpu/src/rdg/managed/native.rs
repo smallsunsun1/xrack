@@ -2,6 +2,7 @@
 //! selected entry and remap its descriptor positions, never the shader math.
 use super::*;
 use layout::Location;
+use overlap::schedule::ViewKey;
 use wgpu::naga as n;
 
 impl Shader {
@@ -30,11 +31,14 @@ impl Shader {
             return false;
         }
         let mut seen = BTreeSet::new();
-        if let Grid::Indirect { buffer, .. } = grid {
+        if let Grid::Indirect { buffer, offset } = grid {
             if graph.resources[buffer.0].sized_binding {
                 return false;
             }
-            seen.insert(buffer);
+            seen.insert(ViewKey {
+                resource: buffer,
+                start: offset,
+            });
         }
         for binding in &self.bindings {
             let Some((_, var)) = module.global_variables.iter().find(|(_, v)| {
@@ -47,12 +51,16 @@ impl Shader {
                 return false;
             };
             let i = match &binding.location {
-                Location::Buffer(i) | Location::Texture(i, wgpu::TextureViewDimension::D2) => *i,
+                Location::Buffer(i)
+                | Location::Texture(
+                    i,
+                    wgpu::TextureViewDimension::D2 | wgpu::TextureViewDimension::D2Array,
+                ) => *i,
                 Location::Sampler(s)
                     if s.portable()
                         && matches!(
                             module.types[var.ty].inner,
-                            n::TypeInner::Sampler { comparison: false }
+                            n::TypeInner::Sampler { comparison } if comparison==s.0.compare.is_some()
                         ) =>
                 {
                     continue;
@@ -62,7 +70,7 @@ impl Shader {
             let u = &uses[i];
             let r = &graph.resources[u.resource.0];
             if r.sized_binding
-                || !seen.insert(r.id)
+                || !seen.insert(ViewKey::of(u))
                 || (r.imported && u.access.writes())
                 || overlap::schedule::Slice::new(r.kind, u).is_none()
             {
@@ -81,19 +89,30 @@ impl Shader {
                 Kind::Image { format, .. }
                 | Kind::Attachment {
                     format, samples: 1, ..
-                } if !format.is_depth_stencil_format() && heap::formats::supported(format) => {
-                    match module.types[var.ty].inner {
-                        n::TypeInner::Image {
-                            class: n::ImageClass::Storage { access, .. },
-                            ..
-                        } => access == n::StorageAccess::STORE && u.access == Access::StorageWrite,
-                        n::TypeInner::Image {
-                            class: n::ImageClass::Sampled { multi: false, .. },
-                            ..
-                        } => u.access == Access::Sample,
-                        _ => false,
+                } if heap::formats::supported(format) => match module.types[var.ty].inner {
+                    n::TypeInner::Image {
+                        class: n::ImageClass::Storage { access, .. },
+                        ..
+                    } => {
+                        !format.is_depth_stencil_format()
+                            && access == n::StorageAccess::STORE
+                            && u.access == Access::StorageWrite
                     }
-                }
+                    n::TypeInner::Image {
+                        class: n::ImageClass::Depth { multi: false },
+                        ..
+                    } => {
+                        matches!(
+                            format,
+                            wgpu::TextureFormat::Depth16Unorm | wgpu::TextureFormat::Depth32Float
+                        ) && u.access == Access::Sample
+                    }
+                    n::TypeInner::Image {
+                        class: n::ImageClass::Sampled { multi: false, .. },
+                        ..
+                    } => u.access == Access::Sample,
+                    _ => false,
+                },
                 _ => false,
             };
             if !ok {
@@ -124,6 +143,7 @@ pub(in crate::rdg) enum View {
         wgpu::TextureView,
         Access,
         overlap::image::States,
+        wgpu::TextureViewDimension,
     ),
     Sampler(wgpu::SamplerDescriptor<'static>),
 }
@@ -134,8 +154,8 @@ pub(in crate::rdg) struct Native {
 impl Native {
     pub(in crate::rdg) fn bind(
         task: &Task,
-        storage: &BTreeMap<Resource, Physical>,
-        states: Option<&BTreeMap<Resource, overlap::image::States>>,
+        storage: &BTreeMap<ViewKey, Physical>,
+        states: Option<&BTreeMap<ViewKey, overlap::image::States>>,
         lane: &ComputeLane,
     ) -> Result<Self, String> {
         let Some(Program::Shader(s)) = &task.program else {
@@ -162,7 +182,10 @@ impl Native {
             let view = match &b.location {
                 Location::Buffer(i) | Location::Texture(i, _) => {
                     let u = &task.uses[*i];
-                    match storage.get(&u.resource).ok_or("missing private resource")? {
+                    match storage
+                        .get(&ViewKey::of(u))
+                        .ok_or("missing private resource")?
+                    {
                         Physical::Buffer(buf) => {
                             let cap = if u.access == Access::Uniform {
                                 limits.max_uniform_buffer_binding_size
@@ -174,15 +197,31 @@ impl Native {
                             }
                             View::Buffer(buf.clone(), u.access)
                         }
-                        Physical::Texture(img) => View::Image(
-                            img.clone(),
-                            img.create_view(&Default::default()),
-                            u.access,
-                            states
-                                .and_then(|m| m.get(&u.resource))
-                                .ok_or("missing private texture state")?
-                                .clone(),
-                        ),
+                        Physical::Texture(img) => {
+                            let Location::Texture(_, dimension) = b.location else {
+                                return Err("expected texture binding".into());
+                            };
+                            let desc = wgpu::TextureViewDescriptor {
+                                dimension: Some(dimension),
+                                aspect: if img.format().is_depth_stencil_format() {
+                                    wgpu::TextureAspect::DepthOnly
+                                } else {
+                                    wgpu::TextureAspect::All
+                                },
+                                usage: Some(execute::texture_use(u.access).0),
+                                ..Default::default()
+                            };
+                            View::Image(
+                                img.clone(),
+                                img.create_view(&desc),
+                                u.access,
+                                states
+                                    .and_then(|m| m.get(&ViewKey::of(u)))
+                                    .ok_or("missing private texture state")?
+                                    .clone(),
+                                dimension,
+                            )
+                        }
                     }
                 }
                 Location::Sampler(sampler) => View::Sampler(sampler.0.clone()),

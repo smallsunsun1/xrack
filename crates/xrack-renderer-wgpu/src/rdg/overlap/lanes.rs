@@ -5,6 +5,8 @@ fn private_image(
     lane: &ComputeLane,
     size: [u32; 2],
     format: wgpu::TextureFormat,
+    mips: u32,
+    layers: u32,
     write: bool,
 ) -> Result<Physical, String> {
     use wgpu::TextureUsages as U;
@@ -13,10 +15,14 @@ fn private_image(
         usage |= U::STORAGE_BINDING;
     }
     let d = &lane.device;
-    if !format
-        .guaranteed_format_features(d.features())
-        .allowed_usages
-        .contains(usage)
+    if layers == 0
+        || layers > d.limits().max_texture_array_layers
+        || mips == 0
+        || (write && (mips != 1 || format.is_depth_stencil_format()))
+        || !format
+            .guaranteed_format_features(d.features())
+            .allowed_usages
+            .contains(usage)
         || size
             .iter()
             .any(|&v| v == 0 || v > d.limits().max_texture_dimension_2d)
@@ -29,9 +35,9 @@ fn private_image(
         size: wgpu::Extent3d {
             width: size[0],
             height: size[1],
-            depth_or_array_layers: 1,
+            depth_or_array_layers: layers,
         },
-        mip_level_count: 1,
+        mip_level_count: mips,
         sample_count: 1,
         format,
         usage,
@@ -72,13 +78,20 @@ pub(super) fn storage(
                 size,
                 format,
                 samples: 1,
-            }
-            | Kind::Image {
+            } => private_image(lane, size, format, 1, 1, layout.image_writes.contains(&i)),
+            Kind::Image {
                 size,
                 format,
-                mips: 1,
-                layers: 1,
-            } => private_image(lane, size, format, layout.image_writes.contains(&i)),
+                mips,
+                layers,
+            } => private_image(
+                lane,
+                size,
+                format,
+                mips,
+                layers,
+                layout.image_writes.contains(&i),
+            ),
             _ => Err("invalid private compute kind".into()),
         })
         .collect()
@@ -87,7 +100,7 @@ pub(super) fn storage(
 pub(super) fn plane<'a>(
     t: &'a wgpu::Texture,
     fork: &schedule::Fork,
-    id: Resource,
+    id: schedule::ViewKey,
 ) -> wgpu::TexelCopyTextureInfo<'a> {
     let index = fork.slices[&id].span.start;
     let count = u64::from(t.mip_level_count());
@@ -106,7 +119,7 @@ pub(super) struct ArgumentChecks {
 impl ArgumentChecks {
     pub fn new(
         d: &wgpu::Device,
-        storage: &BTreeMap<Resource, Physical>,
+        storage: &BTreeMap<schedule::ViewKey, Physical>,
         fork: &schedule::Fork,
     ) -> Result<Option<Self>, String> {
         if fork.indirect.is_empty() || storage.is_empty() {
@@ -175,7 +188,7 @@ impl ArgumentChecks {
 pub(super) fn upload(
     enc: &mut wgpu::CommandEncoder,
     arena: &Arena,
-    buffers: &BTreeMap<Resource, Physical>,
+    buffers: &BTreeMap<schedule::ViewKey, Physical>,
     fork: &schedule::Fork,
     transfers: &BTreeMap<usize, pixels::Copy>,
     stamps: commands::Stamps<'_>,
@@ -190,23 +203,39 @@ pub(super) fn upload(
             continue;
         };
         if fork.snapshots.contains(&id) {
-            let src = arena.texture(id)?;
-            enc.copy_texture_to_texture(plane(src, fork, id), dst.as_image_copy(), dst.size());
+            let src = arena.texture(id.resource)?;
+            for level in 0..dst.mip_level_count() {
+                let mut source = plane(src, fork, id);
+                source.mip_level += level;
+                let mut target = dst.as_image_copy();
+                target.mip_level = level;
+                let mut size = dst.size();
+                size.width = (size.width >> level).max(1);
+                size.height = (size.height >> level).max(1);
+                enc.copy_texture_to_texture(source, target, size);
+            }
         } else {
-            let view = dst.create_view(&Default::default());
-            let _clear = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("RDG initialize compute image"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
+            for layer in 0..dst.depth_or_array_layers() {
+                let view = dst.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer: layer,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                });
+                let _clear = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("RDG initialize compute image"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    ..Default::default()
+                });
+            }
         }
         enc.transition_resources(
             std::iter::empty(),
@@ -229,15 +258,21 @@ pub(super) fn upload(
             stamps.record(*index, enc, |e| transfer.record(arena, e, Some(dst)))?;
             continue;
         }
-        let src = arena.buffer(id)?;
+        let src = arena.buffer(id.resource)?;
         let slice = &fork.slices[&id].span;
-        if slice.end > arena.byte_count(id)?
+        if slice.end > arena.byte_count(id.resource)?
             || slice.end - slice.start != dst.size()
             || !src.usage().contains(wgpu::BufferUsages::COPY_SRC)
         {
             return Err("invalid compute snapshot source".into());
         }
-        enc.copy_buffer_to_buffer(src, arena.offset(id) + slice.start, dst, 0, dst.size());
+        enc.copy_buffer_to_buffer(
+            src,
+            arena.offset(id.resource) + slice.start,
+            dst,
+            0,
+            dst.size(),
+        );
     }
     Ok(())
 }
@@ -398,6 +433,10 @@ impl Interval {
         let grid = match kernel.grid {
             Grid::Direct(n) => NativeGrid::Direct(n),
             Grid::Indirect { buffer, offset } => {
+                let buffer = schedule::ViewKey {
+                    resource: buffer,
+                    start: offset,
+                };
                 if !fork.indirect.contains(&buffer) || fork.slices[&buffer].span.start != offset {
                     return Err("missing native grid validation".into());
                 }
@@ -419,7 +458,7 @@ impl Interval {
         } else {
             let mut views = Vec::with_capacity(1 + kernel.inputs.len());
             let b = buffers
-                .get(&kernel.output)
+                .get(&schedule::ViewKey::base(kernel.output))
                 .ok_or("missing private output")?
                 .buffer()?;
             views.push(View::Buffer(
@@ -432,7 +471,7 @@ impl Interval {
             ));
             for input in &kernel.inputs {
                 let b = buffers
-                    .get(input)
+                    .get(&schedule::ViewKey::base(*input))
                     .ok_or("missing private input")?
                     .buffer()?;
                 views.push(View::Buffer(b.clone(), Access::StorageRead))

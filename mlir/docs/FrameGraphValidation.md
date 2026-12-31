@@ -2,9 +2,147 @@
 
 This is a coverage and measurement record for XRack. [Epic's RDG overview](https://dev.epicgames.com/documentation/en-us/unreal-engine/render-dependency-graph-in-unreal-engine) describes engine-wide dependency analysis, scheduling, allocation and inspection. The timings compare XRack configurations on one machine. The Unreal reference describes capabilities only.
 
+## Whole-frame compiler and adaptive execution
+
+The [XRG frame pass](../lib/Dialect/XRG/Transforms/PlanFrame.cc) and [device placement](../../crates/xrack-renderer-wgpu/src/rdg/mod.rs) share subresource boundaries and live task IDs. The compiler checks the final writer of each exported interval and rejects stale, missing, duplicate or read-only producers. The host rechecks retired owners and the actual queue assignment before recording. Tests also cover partial uploads, read-before-overwrite ordering, empty imports and 64-bit offsets.
+
+The Windows test host used an Intel Core i7-14700KF and a GeForce RTX 4080 with driver 580.88. Measurements below are offscreen. They exclude presentation. Other application and build processes can affect CPU timings and tail latency.
+
+The live and precompiled graph tests requested parallel recording. The full Scene3D suite used Vulkan only. Other runs checked the hardware defaults and reduced queue capabilities. The counts overlap.
+
+| Checks | Vulkan | DX12 |
+| --- | ---: | ---: |
+| Live RDG selection | 194 | 194 |
+| Precompiled RDG selection | 172 | 172 |
+| Default environment | 10 | 10 |
+| Disabled adaptation, independent compute and parallel recording | 4 | 4 |
+| Independent compute disabled | 14 | 14 |
+| Two queues in the graphics family | 16 | n/a |
+| Standard renderer | 431 | 431 |
+| GPU integration | 349 | 349 |
+| Window damage | 52 | 52 |
+| Lantern Relay | 7 | 7 |
+| Full Scene3D suite | 332 | — |
+| Live Render Feature selection | 51 | 51 |
+| Precompiled Render Feature selection | 41 | — |
+
+The standard renderer suite leaves device fixtures and benchmarks opt-in. The GPU integration suite skipped one manual video export. The 51-case Vulkan run disabled independent compute. XRG passed 43 plan tests with the runtime compiler and 13 without it. The builder documentation passed six checks in the live build and two in the precompiled build. On Windows the live documentation check compiles the example and the Rust test target executes [that same source](../bindings/rust/graph/depth_example.rs). The precompiled build runs it both ways. The three Python unit suites passed 29 tests. The full integration suites preceded the final scheduling refinements. The live and precompiled RDG selections cover the final planner.
+
+Each API produced 37 live reports covering 42 frames and 155 graph instances, plus 29 precompiled reports covering 34 frames and 129 graphs. Across both configurations, 568 plans passed offline replay and Perfetto export. All 132 standalone HTML files matched their JSON after accounting for the frame ID added to a single report. No timing or worker receipt remained pending. In the DX12 precompiled queue trial one invalid timestamp sample was rejected and replaced before settlement.
+
+The 66-pass `storage-proof` fixture verifies the shortcut at an 8,580-byte baseline and a 388-byte lower bound. The viewer records 32 alias changes and 34 physical slots. The [65-pass budget check](FrameGraph.md#scheduling-to-a-memory-budget) exercises the other outcome. The best verified layout fits the budget but exceeds the lower bound.
+
+The [plan generator](../../crates/xrack-renderer-wgpu/rdg_plan_cases.rs) builds 512 repeatable graphs with aligned byte ranges, mip chains, layers, imports and partial overwrites. The [offline test](../../tools/profiling/rdg_plan_test.py) tracks the writer of every byte or plane independently of the declared edges. All 1,024 comparisons of single- and dual-queue schedules preserved each read and export version. The 2,048 plans included 43 storage reductions in the live build and 42 in the precompiled build. Each configuration exercised waits in 482 packed cases. The largest randomly generated plan had 117 live passes. This is a CPU check of logical schedules. The device fixtures also verify actual readbacks.
+
+### What the window can still record
+
+Both backends produced byte-identical window and direct readbacks in the [linked viewport fixtures](../../crates/xrack-renderer-wgpu/src/scene3d/instances/indirect/tests/highlights.rs). The table compares captures immediately before and after handing Bloom's raster suffix to the window worker. The submission retains the same logical passes, allocation and declared traffic. The Scene boundary also lists the newly deferred draws as explicit prerequisites. A change in the number already recorded measures how much work remains available to a worker. It does not establish a frame-time reduction.
+
+| Fixture | Logical passes | Already recorded before | Already recorded after |
+| --- | ---: | ---: | ---: |
+| Single viewport and HUD | 28 | 17 | 8 |
+| Two viewports and HUD | 46 | 35 | 26 |
+| Two-view snapshot with readback | 46 | 36 | 36 |
+
+The renderer records the first view’s pending work before the next view can reuse its scratch. In the final view, the worker receives extraction, four reductions and four expansions with the actual inputs, targets and load operations. In a separate default-settings comparison, turning off adaptive selection, async compute and parallel recording replaced the shared SSR/GI trace with two traces. The default single view used 28 logical passes and 28,017,700 bytes of declared reads. The diagnostic run used 29 and 32,625,972. Both plans allocated 2,457,280 bytes. These are graph counters and cannot measure physical memory bandwidth.
+
+### Search setup cost
+
+The comparison uses the local optimized build from before this work at `d8ee9354` and the updated build. Each process ran 22 rounds of alternating serial and policy-selected searches, dropped four warmups and reported the ninth smallest remaining duration. The table uses medians across seven pairs of fresh processes, alternating which binary ran first. Both arms include evaluation of every candidate. Program creation, pipeline compilation and rendering are outside the measurement.
+
+| Live passes | Candidates | Workers | Previous ms | Updated ms | Change |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 17 | 15 | 1 | 0.2154 | 0.1466 | −31.9% |
+| 33 | 31 | 5 | 0.4946 | 0.3413 | −31.0% |
+| 65 | 63 | 8 | 1.6652 | 0.9182 | −44.9% |
+| 129 | 127 | 8 | 4.2325 | 2.9328 | −30.7% |
+
+[The candidate search](../../crates/xrack-renderer-wgpu/src/rdg/overlap/automatic.rs) now shares compressed ranges and reaching definitions across all assignments. Worker tasks keep separate edge updates, queue clocks and storage plans. This reduces first-use work. A cached route skips the search. In the 256-pass repeated layout the median cache-hit time changed from 47.34 µs to 46.93 µs. The 16- and 64-pass cache hits changed from 2.91 to 3.34 µs and 12.59 to 12.78 µs. The improvements in this table apply to registration.
+
+### Large CPU-only plans
+
+[The independent-branch fixture](../../crates/xrack-renderer-wgpu/rdg_plan_cases.rs) places all 64 KiB producers before all four-byte summaries. On one lane, each summary can follow its producer and free the scratch. With the producers on compute and the summaries on graphics, each summary waits for its producer. There is no return edge, so compute cannot prove that graphics has finished with any prior slot. At 4,096 passes these two schedules need 73,728 and 134,225,920 planned bytes respectively. No GPU allocation occurs in this check.
+
+This diagnostic isolates the last compiler changes in this revision. The first build expanded the bounded search immediately and used the simultaneous-use and export bounds. The final build delays extra enumeration, checks one-way queue lifetimes and interns whole-resource views directly. Wide, untimed single-queue graphs also try the precompiled XRG release policy. If the resulting allocation proves minimum storage with no pending merge comparison, no further search is necessary. Otherwise the full pipeline runs and all verified candidates compete under the same scoring rules.
+
+Both builds used optimized Bazel compiler and dependency settings. Seven pairs of processes alternated which build ran first. Each process discarded two initial compilations of each shape and measured seven more. The table reports the median of process medians in milliseconds for planning without a cached route.
+
+| Passes | Single queue before → after | One-way waits before → after |
+| ---: | ---: | ---: |
+| 64 | 2.9142 → 0.3013 | 2.3901 → 0.0398 |
+| 256 | 1.2279 → 0.3665 | 1.2105 → 0.2116 |
+| 1,024 | 5.3753 → 1.5033 | 5.4002 → 0.9049 |
+| 4,096 | 24.3889 → 6.3581 | 30.4830 → 3.8480 |
+
+The updated planner took less time in all seven repetitions of each case. A preliminary implementation without the precompiled release check had increased the 256-pass single-queue time by 0.084 ms. That case improved by 70.2% in the final build. The 4,096-pass plan still takes 6.36 ms to prepare on one lane. Use [background preparation](FrameGraph.md#preparing-a-graph-off-the-calling-thread) to keep a large one-time setup off the frame thread. Run `bazel run --config=fast-ui //crates/xrack-renderer-wgpu:rdg_plan_cases -- --timings` for the current measurements. Normal test execution checks the storage and wait counts without a timing threshold.
+
+### Paired submission results
+
+Each row compares two configurations of the updated [benchmark](../../benchmarks/gpu/rdg.rs) at the listed resolution. These 4–10 command workloads were measured after the shader and queue changes and before the final wide-graph shortcut. Seven fresh processes per row used 16 warmups and 96 complete pairs each. Each pair alternates which arm starts. Even-numbered runs reverse the initial order. CPU values measure encoding and submission. GPU timestamps cover the submission including transfers. Polling, mapping and readback comparison are outside both intervals. Values are medians of the per-process quantiles in microseconds. Every requested readback matched byte for byte at the beginning and end of each trial. All 8,064 measured pairs were complete. An earlier 1080p series ran with unrelated GPU work. Utilization was still around 90% after that benchmark exited. These tables use a fresh series started after the adapter returned to idle, with a repeat at 720p under the same conditions.
+
+| Backend | Resolution | Experiment | CPU P50 | CPU P95 | GPU P50 | GPU P95 |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| DX12 | 1280 × 720 | Filter fusion | 174.70 → 144.50 | 200.70 → 170.10 | 388.48 → 344.99 | 389.89 → 349.38 |
+| DX12 | 1280 × 720 | Heap reuse | 677.80 → 226.50 | 814.90 → 382.20 | 479.30 → 478.82 | 480.35 → 481.92 |
+| DX12 | 1280 × 720 | Compute sets | 125.00 → 130.00 | 157.90 → 158.40 | 144.80 → 144.74 | 145.41 → 145.44 |
+| Vulkan | 1280 × 720 | Filter fusion | 82.50 → 72.50 | 106.20 → 90.60 | 585.73 → 553.98 | 616.45 → 581.63 |
+| Vulkan | 1280 × 720 | Heap reuse | 336.90 → 125.30 | 739.80 → 331.00 | 481.28 → 481.28 | 482.30 → 482.30 |
+| Vulkan | 1280 × 720 | Compute sets | 57.80 → 54.50 | 94.80 → 92.20 | 174.08 → 174.08 | 178.18 → 179.20 |
+| DX12 | 1920 × 1080 | Filter fusion | 209.40 → 171.10 | 236.10 → 194.00 | 832.80 → 751.04 | 893.89 → 785.82 |
+| DX12 | 1920 × 1080 | Heap reuse | 893.10 → 302.90 | 1168.80 → 493.90 | 1055.26 → 1054.78 | 1336.93 → 1340.19 |
+| DX12 | 1920 × 1080 | Compute sets | 144.40 → 143.80 | 171.10 → 177.60 | 307.01 → 307.04 | 307.87 → 307.74 |
+| Vulkan | 1920 × 1080 | Filter fusion | 102.60 → 88.30 | 126.80 → 109.70 | 1267.71 → 1212.42 | 1466.37 → 1396.74 |
+| Vulkan | 1920 × 1080 | Heap reuse | 570.60 → 179.90 | 1243.80 → 520.60 | 1055.74 → 1054.72 | 1400.83 → 1412.10 |
+| Vulkan | 1920 × 1080 | Compute sets | 88.50 → 90.90 | 124.10 → 121.60 | 436.22 → 404.48 | 450.56 → 419.84 |
+
+- Two interleaved filter chains used two dispatches instead of four. Ten logical commands became eight with the same allocation. Every process had a lower GPU median with fusion. The reduction was 11.2% on DX12 and 5.4% on Vulkan at 720p, then 9.8% and 4.4% respectively at 1080p.
+- Both heap arms already alias LDR and HDR images. The first clears the idle cache before submission and the second reuses a retired block. Reuse lowered median submission time by 63–68% in these cases. GPU medians changed by about 0.1% or less. Cache eviction is outside the timed interval. The test isolates the CPU cost of reacquiring storage and does not estimate an application-wide saving.
+- The queue trial budgets private storage for one of two compute producers. It compares the initial and learned assignment using the same final queue policy. Calibration used 31–114 submissions before warmup. DX12 selected serial execution in all 14 runs. At 720p Vulkan kept the original serial schedule six times and changed the compute set once. Its GPU median was unchanged.
+
+### How often automatic compute selection helped
+
+Vulkan switched the active set in four of the first seven 1080p runs. Fourteen follow-up runs switched four more times. In all 21 runs together, eight used the new set with graphics first, twelve kept the original serial schedule and one used the original set with graphics first. The learning controller can reject the winning offload set if the original serial schedule is better.
+
+All eight changed assignments reduced GPU time compared with the original assignment under the same final policy. Their individual median reductions were 9.7–11.6%. Across all 21 runs the median of the individual percentage reductions was 0.28%. The medians of the two GPU-time columns were 420.86 and 408.58 µs. Their ratio is a different statistic and can hide the frequency of unchanged choices. This experiment separates membership from policy selection. It does not compare an unconditional serial schedule with automatic execution or include the cost of learning.
+
+### Existing filter path
+
+The existing three-filter [linked workload](../../crates/xrack-renderer-wgpu/src/rdg/overlap/tests/filters.rs) was already eligible for fusion before this work. Both versions ran the eight-command fused arm at 1920 × 1080 with two image copies, graphics load 1 and fixed serial execution. Seven process pairs alternated the local build based on `d8ee9354` and the final build. Each process produced 210 complete pairs and the comparison retained frames 31–210. Every program matched the reference image within its own build.
+
+| Backend | Previous GPU P50 | Current GPU P50 | Change | Previous → current CPU P50 |
+| --- | ---: | ---: | ---: | ---: |
+| DX12 | 580.61 µs | 585.73 µs | +0.88% | 180.0 → 180.0 µs |
+| Vulkan | 781.31 µs | 786.43 µs | +0.66% | 101.4 → 92.6 µs |
+
+Both GPU medians increased by 5.12 µs. The new row conversion fixes an observed one-level color error near a quantization boundary. An early implementation that counted leading zeros cost more on this path. The final version uses an exact 24-bit product and exponent adjustment. The GPU ramp check compares 2,048 binary32 values against the scalar reference over every channel of RGBA8 and BGRA8. The interleaved fusion results above measure a different case with new dispatch elimination.
+
+### Reproduction for this revision
+
+Use the [managed test selection](#reproduce-the-managed-checks) below. The normal desktop configuration uses live MLIR. Repeat with `--config=render-aot` to exercise the precompiled runtime. For the diagnostic viewport comparison set `XRACK_RDG_ADAPTIVE=0`, `XRACK_RDG_ASYNC=0` and `XRACK_RDG_PARALLEL=0`. For DX12 these runs used `WGPU_DX12_COMPILER=dxc`. Match the frame ID, scope and occurrence when comparing reports.
+
+```sh
+bazel test //mlir/xrg:plan_test //mlir/bindings/rust:builder_types_test \
+  //mlir/bindings/rust:graph_example_test \
+  //tools:rdg_compare_test //tools:rdg_replay_test //tools:rdg_trace_test //tools:rdg_plan_test
+bazel run //mlir/xrg:runtime-schedules -- --check
+python3 tools/profiling/rdg_replay.py window-plan.json \
+  --scope "planned submission" --baseline previous/window-plan.json
+```
+
+For [paired benchmarks](../../benchmarks/README.md#render-graph-comparisons), set `WGPU_BACKEND` and `XRACK_GPU_BACKEND` to the same API. Set `XRACK_RDG_PARALLEL=0` to isolate dispatches from CPU recording width. Run each process once per scenario and backend. Reverse the order and add `--reverse` on alternate repetitions. Add `--width 1920 --height 1080` for the larger comparison.
+
+```sh
+bazel run --config=fast-ui //benchmarks:rdg_bench -- fusion --warmup 16 --pairs 96 > fusion-1.log
+bazel run --config=fast-ui //benchmarks:rdg_bench -- heap --warmup 16 --pairs 96 > heap-1.log
+bazel run --config=fast-ui //benchmarks:rdg_bench -- queues --warmup 16 --pairs 96 > queues-1.log
+python3 tools/profiling/rdg_compare.py fusion-*.log heap-*.log queues-*.log -o results.json
+```
+
+For the previous-build comparison, run `rdg_benchmark_linked_filter_regions` with `XRACK_RDG_FILTER_HEIGHT=1080`, `XRACK_RDG_FILTER_PAIRS=210`, `XRACK_TEST_FILTER_ROWS=1` and `XRACK_RDG_PARALLEL=0`. Alternate `XRACK_EFFECT_ROUND` between even and odd values. Run the comparison tool separately for each build with `--start 31 --count 180`.
+
 ## Managed graph verification
 
-These checks use XRack on one Windows host with an NVIDIA GeForce RTX 4080. The tests compare rendering paths on the same API. They do not compare GPU timings with an Unreal executable.
+These earlier checks use XRack on one Windows host with an NVIDIA GeForce RTX 4080. The tests compare rendering paths on the same API. They do not compare GPU timings with an Unreal executable.
 
 The standard renderer target passed 415 tests with 100 explicitly ignored. The wider renderer selection below passed all 162 tests on each API with parallel recording enabled. The Render Feature target passed 36 tests on each API. These selections overlap. Other successful checks included 39 XRG tests and 474 interpreter parity cases. The Windows GPU integration suite passed 349 tests with one ignored on each API. Window damage passed all 52 tests on each API. The precompiled renderer selection passed 115 tests per API.
 
@@ -95,7 +233,8 @@ bazel test --config=fast-ui --nocache_test_results --test_output=all \
   --test_arg=rdg_profile_ready --test_arg=bad_profile_rows \
   --test_arg=shared_highlights_different_thresholds --test_arg=tune_screen_with_highlights \
   --test_arg=shadow_layers_validate --test_arg=feature_graph_ \
-  --test_arg=xrs_compile::tests:: \
+  --test_arg=xrs_compile::tests:: --test_arg=rdg_light_grid_reuse \
+  --test_arg=gpu_masks_match_packed_masks --test_arg=resident_indices_observe_world_depth \
   --test_arg=--skip --test_arg=rdg_benchmark \
   //crates/xrack-renderer-wgpu:texture_budget_test
 ```
@@ -296,16 +435,16 @@ Run the [linked filter comparison](#linked-filter-regions-and-single-bloom) and 
 | Culling | Backward reachability and [XRG window version scheduling](../../crates/xrack-renderer-wgpu/src/rdg/window.rs) | The managed plugin test removes a dead shader and retains the consumer. Full-target deferred clears can drop overwritten versions. |
 | Shader reflection | [Naga](../../crates/xrack-renderer-wgpu/src/rdg/reflection/mod.rs), reachable entries and minimum buffer sizes | Device validation checks format and complete pipeline compatibility. |
 | Subresources | Buffer byte intervals, layer and mip ranges, per-range discard and initialization | The shadow atlas registers array and layer views. Unknown view ranges remain separate. |
-| Transient storage | [Native image heaps](../../crates/xrack-renderer-wgpu/src/rdg/heap/mod.rs), [buffer ranges](../../crates/xrack-renderer-wgpu/src/rdg/heap/buffers.rs), cross-region handoff | Selected formats, mip chains, arrays and MSAA on Vulkan and DX12. Sealed graphs pack buffer lifetimes and aligned slices. Imported, pinned, co-bound and exported resources retain their required isolation. |
-| Pass merging | [BatchPlan](../../crates/xrack-renderer-wgpu/src/rdg/batch/mod.rs) and [ComputeChain](../../crates/xrack-renderer-wgpu/src/rdg/kernels.rs) | The tests cover non-adjacent overlays in a linked region, loaded color and depth, 4× MSAA and a final resolve, indexed and indirect draws, samplers, MRT and depth. The compute paths include AO, visibility, particles, GI, shadow fitting and managed plugins. |
-| Async compute | [Automatic placement](../../crates/xrack-renderer-wgpu/src/rdg/overlap/automatic.rs) across multiple fork and join intervals | Includes structured storage, [typed compute](../../crates/xrack-renderer-wgpu/src/rdg/managed/native.rs), uniform and sampler bindings, pitched filters, Vulkan same-family and separate-family queues and DX12. Native dispatch accepts multiple private outputs and checked indirect arguments. Compatible shader, geometry, indirect, copy and readback consumers bind those results directly. Each participating texture contributes one color mip and layer to an interval. |
+| Transient storage | [Native image heaps](../../crates/xrack-renderer-wgpu/src/rdg/heap/mod.rs), [buffer ranges](../../crates/xrack-renderer-wgpu/src/rdg/heap/buffers.rs), cross-region handoff | Selected formats, mip chains, arrays and MSAA on Vulkan and DX12. Repeated executions obtain new image wrappers over retired blocks. Sealed graphs pack buffer lifetimes and aligned slices. Imported, pinned, co-bound and exported resources retain their required isolation. |
+| Pass merging | [BatchPlan](../../crates/xrack-renderer-wgpu/src/rdg/batch/mod.rs) and [ComputeChain](../../crates/xrack-renderer-wgpu/src/rdg/kernels.rs) | The tests cover non-adjacent overlays in a linked region, loaded color and depth, 4× MSAA and a final resolve, indexed and indirect draws, samplers, MRT and depth. The compute paths include AO, visibility, particles, GI, shadow fitting and managed plugins. Compatible resident triangle draws share a physical render pass. |
+| Async compute | [Automatic placement](../../crates/xrack-renderer-wgpu/src/rdg/overlap/automatic.rs) across multiple fork and join intervals | Includes structured storage, [typed compute](../../crates/xrack-renderer-wgpu/src/rdg/managed/native.rs), uniform and sampler bindings, pitched filters, Vulkan same-family and separate-family queues and DX12. Native dispatch accepts multiple private outputs and checked indirect arguments. Compatible shader, geometry, indirect, copy and readback consumers bind those results directly. The private binding tests cover disjoint slices of a parent, sampled mip chains, 2D arrays and depth comparison. Storage images use one mip per view. |
 | Split barriers | Vulkan events and DX12 paired transitions | Eligible heap ownership changes and independent work between [private image uses](../../crates/xrack-renderer-wgpu/src/rdg/overlap/image.rs). Wgpu tracks transitions on ordinary resources. |
-| CPU recording | [Weighted partitioning](../../crates/xrack-renderer-wgpu/src/rdg/workers.rs), preparation, graph schedule reuse, typed commands and deferred composition | Recorded commands retain graph order. Opaque host code is never assumed thread-safe. |
-| Frame coverage | [World and forward declarations](../../crates/xrack-renderer-wgpu/src/scene3d/screen_lighting/forward.rs), screen lighting, display, [window composition](../../crates/xrack-renderer-wgpu/src/rdg/window.rs) and painter packets | Physical identities connect multiple viewports to Canvas. Recorded world commands preserve their order. Opaque callbacks, external textures and presentation can still impose fixed boundaries. |
-| Inspection | [Frame history](../../crates/xrack-renderer-wgpu/src/rdg/inspect/history.rs), [Perfetto export](FrameGraph.md#inspect-dependencies-in-perfetto), resource lifetimes, per-fork and per-command timing, actual CPU thread spans, heap offsets and [resource previews](FrameGraph.md#inspect-an-overwritten-resource) | Timed path weights require a complete matching timeline. Merged groups use one duration each. An incomplete path is ranked by number of passes. |
+| CPU recording | [Weighted partitioning](../../crates/xrack-renderer-wgpu/src/rdg/workers.rs), preparation, graph schedule reuse, typed commands and deferred composition | [Background setup](../../crates/xrack-renderer-wgpu/src/rdg/setup.rs) and recording within a fork use the worker pool. Recorded commands retain graph order. Opaque host code is never assumed thread-safe. |
+| Frame coverage | [World and forward declarations](../../crates/xrack-renderer-wgpu/src/scene3d/screen_lighting/forward.rs), screen lighting, display, [window composition](../../crates/xrack-renderer-wgpu/src/rdg/window.rs) and painter packets | Physical identities connect multiple viewports to Canvas. A matching Bloom suffix and the pending display are worker jobs. Recorded world commands preserve their order. Opaque callbacks, external textures and presentation can still impose fixed boundaries. |
+| Inspection | [Frame history](../../crates/xrack-renderer-wgpu/src/rdg/inspect/history.rs), [Perfetto export](FrameGraph.md#inspect-dependencies-in-perfetto), resource lifetimes, per-fork and per-command timing, actual CPU thread spans, heap offsets and [resource previews](FrameGraph.md#inspect-an-overwritten-resource) | [Offline validation](../../tools/profiling/rdg_replay.py) checks queue clocks and dependencies. [Executable replay](../../crates/xrack-renderer-wgpu/src/rdg/overlap/replay.rs) requires the managed program and equivalent imports. Timed path weights require a complete matching timeline. Merged groups use one duration each. An incomplete path is ranked by number of passes. |
 | Shader fusion | Shared SSR/GI receiver work, MRT Bloom and flare, pure independent filter chains | Guarded by equivalent sample grids, formats, shader effects, output budgets and measured performance. |
-| GPU specialization | Local decisions, 4- and 8-way joint comparisons, queue order, cold start, cached replay and drift | Measured policies check repeatable frame regressions. Named TimedArena graphs replay verified per-pass costs. Fresh automatic launches use in-memory learning. A writable profile directory enables cross-process reuse. |
-| Compiler transforms | [MLIR image rewrites](../lib/Dialect/XRG/Transforms/Images.cc) and [plan verification](../bindings/rust/graph/verify.rs) | Live filter fusion requires a single same-coordinate read at each consumer. Non-adjacent fusion cannot cross an impure region, preserved intermediate or storage hazard. |
+| GPU specialization | Local decisions, 4- and 8-way joint comparisons, queue order, cold start, cached replay and drift | The [compute set trial](../../crates/xrack-renderer-wgpu/src/rdg/overlap/tuning.rs) measures up to three legal assignments, then compares queue policies against the original serial order. Measured policies check repeatable frame regressions. Named TimedArena graphs replay verified per-pass costs. Fresh automatic launches use in-memory learning. A writable profile directory enables cross-process reuse. |
+| Compiler transforms | [MLIR image rewrites](../lib/Dialect/XRG/Transforms/Images.cc) and [plan verification](../bindings/rust/graph/verify.rs) | The [frame pass](../lib/Dialect/XRG/Transforms/PlanFrame.cc) schedules typed resource uses with order edges and verifies whole-resource retirement before aliasing. Live filter fusion requires a single same-coordinate read at each consumer. Non-adjacent fusion cannot cross an impure region, preserved intermediate or storage hazard. |
 
 ## Linked filters and single Bloom
 

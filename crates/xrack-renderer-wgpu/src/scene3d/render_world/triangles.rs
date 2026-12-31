@@ -34,6 +34,12 @@ pub(in crate::scene3d) struct Pipelines {
     emit: wgpu::ComputePipeline,
     stream: bool,
 }
+struct Dispatch {
+    groups: [wgpu::BindGroup; 3],
+    masks: Buffer,
+    blocks: u32,
+}
+
 impl Pipelines {
     pub(in crate::scene3d) fn new(d: &Device, stream: bool) -> Self {
         let code = if stream {
@@ -84,11 +90,21 @@ impl Pipelines {
         blocks: u32,
         inputs: &[(u32, &Buffer)],
     ) {
-        enc.clear_buffer(&out.masks, 0, None);
         if blocks == 0 {
+            enc.clear_buffer(&out.masks, 0, None);
             enc.clear_buffer(&out.args, 0, None);
             return;
         }
+        self.record_group(enc, &[self.prepare_dispatch(d, out, blocks, inputs)]);
+    }
+
+    fn prepare_dispatch(
+        &self,
+        d: &Device,
+        out: &Packet,
+        blocks: u32,
+        inputs: &[(u32, &Buffer)],
+    ) -> Dispatch {
         let run = |pipe: &wgpu::ComputePipeline, inputs: &[(u32, &Buffer)]| {
             d.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("Scene triangle resources"),
@@ -114,6 +130,23 @@ impl Pipelines {
             index.extend([inputs[0], inputs[2]]);
         }
         let emit = run(&self.emit, &index);
+        Dispatch {
+            groups: [classify, scan, emit],
+            masks: out.masks.clone(),
+            blocks,
+        }
+    }
+
+    // Each resident packet owns its mask, output and indirect arguments.
+    // All clears precede the compute scope. Dispatch boundaries preserve
+    // the per-packet storage dependencies inside that scope.
+    fn record_group(&self, enc: &mut wgpu::CommandEncoder, dispatches: &[Dispatch]) {
+        if dispatches.is_empty() {
+            return;
+        }
+        for job in dispatches {
+            enc.clear_buffer(&job.masks, 0, None);
+        }
         let mut pass = crate::viewport_gpu_timing::compute_pass(
             enc,
             &wgpu::ComputePassDescriptor {
@@ -121,19 +154,20 @@ impl Pipelines {
                 timestamp_writes: None,
             },
         );
-        for (pipe, group, n) in [
-            (&self.classify, &classify, blocks),
-            (&self.scan, &scan, 1),
-            (&self.emit, &emit, blocks),
-        ] {
+        for (stage, pipe) in [&self.classify, &self.scan, &self.emit]
+            .into_iter()
+            .enumerate()
+        {
             pass.set_pipeline(pipe);
-            pass.set_bind_group(0, group, &[]);
-            pass.dispatch_workgroups(n, 1, 1);
+            for job in dispatches {
+                pass.set_bind_group(0, &job.groups[stage], &[]);
+                pass.dispatch_workgroups(if stage == 1 { 1 } else { job.blocks }, 1, 1);
+            }
         }
     }
 }
 pub(in crate::scene3d) struct Packet {
-    masks: Buffer,
+    pub(super) masks: Buffer,
     pub elements: Buffer,
     pub args: Buffer,
     pub samples: Option<Buffer>,
@@ -261,6 +295,7 @@ impl Native {
         ),
         depth: Option<&world::ViewDepth>,
         stats: &mut SceneDrawStats,
+        lighting: &mut super::super::screen_lighting::ScreenLighting,
     ) -> Draws {
         let (camera, size, [x, y, w, h], samples) = view;
         let depth = depth.filter(|p| {
@@ -331,8 +366,10 @@ impl Native {
         } else {
             0
         };
+        let mut dispatches = Vec::new();
+        let mut inputs = super::indices::Inputs::default();
         for (draw, object, asset, blocks, count) in candidates {
-            if blocks < threshold {
+            if blocks < threshold || ready.contains_key(&draw.source) {
                 continue;
             }
             let kind = &object.mesh;
@@ -381,6 +418,7 @@ impl Native {
             // A shared pyramid is transient. Reusing indices from another
             // depth producer could keep an uncovered surface hidden.
             if depth.is_none() && entry.projection == params {
+                inputs.add(&mesh.vertices, &entry.packet, None);
                 stats.gpu_triangle_reuses += 1;
                 ready.insert(draw.source, entry.packet.clone());
                 continue;
@@ -389,21 +427,43 @@ impl Native {
             entry.projection = params;
             stats.gpu_triangle_tests += 1;
             stats.gpu_triangle_depth_tests += u64::from(depth.is_some());
-            self.kernels
-                .get_or_insert_with(|| Pipelines::new(d, false))
-                .record(
-                    d,
-                    enc,
-                    &entry.packet,
-                    blocks,
-                    &[
-                        (0, &info),
-                        (1, &mesh.vertices),
-                        (2, remap),
-                        (9, depth.map_or(&mesh.vertices, |p| &p.intervals)),
-                    ],
-                );
+            inputs.add(
+                &mesh.vertices,
+                &entry.packet,
+                Some((&info, remap, depth.map(|p| &p.intervals))),
+            );
+            dispatches.push(
+                self.kernels
+                    .get_or_insert_with(|| Pipelines::new(d, false))
+                    .prepare_dispatch(
+                        d,
+                        &entry.packet,
+                        blocks,
+                        &[
+                            (0, &info),
+                            (1, &mesh.vertices),
+                            (2, remap),
+                            (9, depth.map_or(&mesh.vertices, |p| &p.intervals)),
+                        ],
+                    ),
+            );
             ready.insert(draw.source, entry.packet.clone());
+        }
+        let group = lighting.bind_geometry(inputs.layout);
+        if !dispatches.is_empty()
+            && let Some(kernels) = &self.kernels
+        {
+            let width = if group { dispatches.len() } else { 1 };
+            for chunk in dispatches.chunks(width) {
+                kernels.record_group(enc, chunk);
+            }
+            crate::rdg::event(|| {
+                serde_json::json!({
+                    "type":"geometry_recording","packets":ready.len(),
+                    "rebuilt":dispatches.len(),"compute_passes":dispatches.len().div_ceil(width),
+                    "dispatches":3*dispatches.len()
+                })
+            });
         }
         ready
     }
@@ -462,6 +522,8 @@ fn resident_indices_observe_world_depth_and_keep_the_source_order()
         Use::STORAGE,
     );
     let packet = Packet::new(&device, 1, false);
+    let grouped = Packet::new(&device, 1, false);
+    let second = Packet::new(&device, 1, false);
     for (format, remap) in [(0, &verts), (1, &short), (2, &long)] {
         for (mode, count, first) in [(2, 6, 27), (1, 9, 30), (3, 3, 30)] {
             let mut data = vec![];
@@ -483,14 +545,57 @@ fn resident_indices_observe_world_depth_and_keep_the_source_order()
                 1,
                 &[(0, &info), (1, &verts), (2, remap), (9, &pyramid)],
             );
+            data[124..128].copy_from_slice(&1u32.to_ne_bytes());
+            let other = buffer(&device, "Second camera", &data, Use::UNIFORM);
+            kernels.record_group(
+                &mut encoder,
+                &[
+                    kernels.prepare_dispatch(
+                        &device,
+                        &grouped,
+                        1,
+                        &[(0, &info), (1, &verts), (2, remap), (9, &pyramid)],
+                    ),
+                    kernels.prepare_dispatch(
+                        &device,
+                        &second,
+                        1,
+                        &[(0, &other), (1, &verts), (2, &verts), (9, &pyramid)],
+                    ),
+                ],
+            );
+            let mut source = super::indices::Inputs::default();
+            source.add(&verts, &grouped, Some((&info, remap, Some(&pyramid))));
+            source.add(&verts, &second, Some((&other, &verts, None)));
+            source.add(&verts, &packet, None);
+            let mut graph = crate::rdg::FrameGraph::default();
+            let uses = source.layout.declare(&mut graph);
+            use crate::rdg::Pipe;
+            graph.pass("clear", Pipe::Copy, uses.clear, false);
+            graph.pass("classify", Pipe::Compute, uses.classify, false);
+            graph.pass("prefix", Pipe::Compute, uses.prefix, false);
+            graph.pass("emit", Pipe::Compute, uses.emit, false);
+            graph.pass("draw", Pipe::Graphics, uses.draw, true);
+            let plan = graph.compile(false)?;
+            // The shared mesh changes from storage read to vertex input.
+            assert_eq!(plan.passes[4].dependencies, [1, 2, 3]);
+            assert!(plan.passes[4].barriers.iter().any(|t| {
+                t.from == Some(crate::rdg::Access::StorageRead)
+                    && t.to == crate::rdg::Access::Vertex
+            }));
+            assert_eq!(plan.passes[4].uses.len(), 7);
             let read = device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
-                size: 40,
+                size: 120,
                 usage: Use::MAP_READ | Use::COPY_DST,
                 mapped_at_creation: false,
             });
             encoder.copy_buffer_to_buffer(&packet.args, 0, &read, 0, 4);
             encoder.copy_buffer_to_buffer(&packet.elements, 0, &read, 4, 36);
+            for (base, job) in [(40, &grouped), (80, &second)] {
+                encoder.copy_buffer_to_buffer(&job.args, 0, &read, base, 4);
+                encoder.copy_buffer_to_buffer(&job.elements, 0, &read, base + 4, 36);
+            }
             queue.submit([encoder.finish()]);
             let (tx, rx) = std::sync::mpsc::channel();
             read.slice(..)
@@ -505,6 +610,8 @@ fn resident_indices_observe_world_depth_and_keep_the_source_order()
                 .map(|x| u32::from_ne_bytes(*x))
                 .collect();
             assert_eq!(out[0], count);
+            assert_eq!(&out[..1 + count as usize], &out[10..11 + count as usize]);
+            assert_eq!(&out[20..], &[9, 0, 1, 2, 3, 4, 5, 6, 7, 8]);
             assert!(
                 out[1..]
                     .iter()

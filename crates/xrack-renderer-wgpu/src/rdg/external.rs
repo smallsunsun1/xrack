@@ -2,7 +2,7 @@
 //! private resource so that a later encode cannot silently overwrite it.
 use super::*;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GraphBudget {
     /// Limit on ordinary slots plus actual native heap requirements.
     /// None uses the compiler's preferred placement.
@@ -11,6 +11,9 @@ pub struct GraphBudget {
     pub compute: u64,
     /// Combined live upload and download bytes, including row alignment.
     pub transfer: Option<u64>,
+    /// Combined active resources, compute scratch, uploads and downloads.
+    /// Imports and unclaimed blocks in the device pool are excluded.
+    pub total: Option<u64>,
 }
 
 impl Default for GraphBudget {
@@ -19,9 +22,60 @@ impl Default for GraphBudget {
             transient: None,
             compute: u64::MAX,
             transfer: None,
+            total: None,
         }
     }
 }
+impl GraphBudget {
+    pub fn with_compute(bytes: u64) -> Self {
+        Self {
+            compute: bytes,
+            ..Self::default()
+        }
+    }
+    pub(super) fn remaining(
+        &self,
+        upload: u64,
+        download: u64,
+        compute: u64,
+    ) -> Result<Option<u64>, String> {
+        let transfer = upload
+            .checked_add(download)
+            .ok_or("transfer size overflow")?;
+        if self.transfer.is_some_and(|cap| transfer > cap) {
+            return Err("graph transfer budget exceeded".into());
+        }
+        if compute > self.compute {
+            return Err("graph compute budget exceeded".into());
+        }
+        let Some(cap) = self.total else {
+            return Ok(self.transient);
+        };
+        let available = cap
+            .checked_sub(transfer)
+            .and_then(|v| v.checked_sub(compute))
+            .ok_or("graph total budget exhausted by transfers and compute")?;
+        Ok(Some(self.transient.unwrap_or(u64::MAX).min(available)))
+    }
+}
+
+/// Active payload for one submission. Native allocations include alignment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GraphAllocation {
+    pub transient: u64,
+    pub compute: u64,
+    pub upload: u64,
+    pub download: u64,
+}
+impl GraphAllocation {
+    pub fn total(self) -> u64 {
+        self.transient
+            .saturating_add(self.compute)
+            .saturating_add(self.upload)
+            .saturating_add(self.download)
+    }
+}
+
 #[derive(Default)]
 pub struct Extracted {
     buffers: BTreeMap<Resource, wgpu::Buffer>,
@@ -56,6 +110,8 @@ impl Extracted {
 
 pub struct GraphSubmission {
     pub feedback: crate::specialization::Feedback,
+    pub schedule: Option<ScheduleFeedback>,
+    pub allocation: GraphAllocation,
     /// Last retired timing for this graph, never a prediction for in-flight work.
     pub previous_sample: Option<QueueSample>,
     /// Timestamp receipt from this exact submission, if it was measured.
@@ -71,6 +127,15 @@ pub struct GraphSubmission {
     pub recording_ranges: usize,
 }
 impl OverlapArena {
+    pub fn allocation(&self) -> GraphAllocation {
+        let (upload, download) = self.transfer_storage();
+        GraphAllocation {
+            transient: self.heap_report().total_bytes,
+            compute: self.private_bytes(),
+            upload,
+            download,
+        }
+    }
     pub fn submit_managed(&mut self, policy: QueuePolicy) -> Result<wgpu::SubmissionIndex, String> {
         let width = match std::env::var("XRACK_RDG_PARALLEL").as_deref() {
             Ok("0") => None,
@@ -94,6 +159,8 @@ impl OverlapArena {
         Ok(GraphSubmission {
             index,
             feedback,
+            schedule: self.schedule_feedback(),
+            allocation: self.allocation(),
             previous_sample,
             timing: self.submitted_timing().cloned(),
             outputs: Extracted::collect(self.arena()),
@@ -146,25 +213,7 @@ impl crate::Renderer {
         budget: GraphBudget,
         policy: QueuePolicy,
     ) -> Result<GraphSubmission, String> {
-        let staging = if policy == QueuePolicy::Serial {
-            0
-        } else {
-            budget.compute
-        };
-        let mut exec = OverlapArena::compile(
-            &self.compute,
-            graph,
-            budget.transient,
-            staging,
-            Some(policy),
-        )?;
-        let (up, down) = exec.transfer_storage();
-        if up
-            .checked_add(down)
-            .is_none_or(|n| budget.transfer.is_some_and(|cap| n > cap))
-        {
-            return Err("graph transfer budget exceeded".into());
-        }
+        let mut exec = OverlapArena::compile(&self.compute, graph, budget, Some(policy))?;
         exec.bind_all(inputs)?;
         exec.submit_and_extract(policy)
     }
