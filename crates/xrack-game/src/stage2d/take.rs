@@ -1,0 +1,191 @@
+use super::*;
+use crate::asset_id::digest;
+
+/// Frozen contacts, fragments, water and bound particle inputs. A take is a
+/// visual recording and is never accepted as a stream of gameplay commands.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Take {
+    pub source: String,
+    pub frames: Vec<Sample>,
+}
+
+impl Plan {
+    /// Books and chunk catalogs reference immutable external image pages.
+    /// Hash the resolved skill parameters and modules, not their path alone.
+    pub fn identity(&self) -> Result<String> {
+        let mut scene = self.scene.clone();
+        // Cooked mesh placement does not alter contacts or the input journal.
+        scene.geometry.clear();
+        let mut keys = vec![digest(&scene.encode()?)];
+        for book in self.books.values() {
+            keys.push(digest(&book.encode()?));
+        }
+        if let Some(world) = &self.index {
+            keys.push(digest(
+                &serde_json::to_vec(world).map_err(|e| e.to_string())?,
+            ));
+        }
+        if let Some(recipe) = &self.water {
+            keys.push(digest(&recipe.encode()?));
+        }
+        for skill in &self.skills {
+            keys.push(digest(&skill.script.encode()?));
+            keys.push(digest(&skill.graph.encode()?));
+            keys.push(digest(&text(&skill.class)?));
+        }
+        Ok(digest(keys.join("/").as_bytes()))
+    }
+    pub fn record(&self) -> Result<Take> {
+        let mut playback = self.start()?;
+        let mut frames = vec![playback.frame.clone()];
+        let mut bytes = 0usize;
+        for _ in 0..self.scene.duration {
+            playback.step(self)?;
+            bytes += serde_json::to_vec(&playback.frame)
+                .map_err(|e| e.to_string())?
+                .len();
+            yes(bytes <= Take::LIMIT, "Split this take into shorter clips")?;
+            frames.push(playback.frame.clone());
+        }
+        Ok(Take {
+            source: self.identity()?,
+            frames,
+        })
+    }
+}
+
+impl Take {
+    pub const LIMIT: usize = 256 << 20;
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        let bytes = serde_json::to_vec(self).map_err(|e| e.to_string())?;
+        yes(
+            bytes.len() <= Self::LIMIT,
+            "Stage recording exceeds 256 MiB",
+        )?;
+        Ok(bytes)
+    }
+    pub fn decode(plan: &Plan, bytes: &[u8]) -> Result<Self> {
+        yes(
+            bytes.len() <= Self::LIMIT,
+            "Stage recording exceeds 256 MiB",
+        )?;
+        let take: Self = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        take.validate(plan)?;
+        Ok(take)
+    }
+    pub fn validate(&self, plan: &Plan) -> Result<()> {
+        yes(
+            self.source == plan.identity()?
+                && self.frames.len() == plan.scene.duration as usize + 1,
+            "Stage or linked assets changed. Bake a new take.",
+        )?;
+        let mut removed = BTreeSet::new();
+        let mut entered = BTreeSet::new();
+        let mut hits = 0u32;
+        for (i, frame) in self.frames.iter().enumerate() {
+            yes(
+                frame.tick as usize == i
+                    && frame.anchors.len() == plan.skills.len()
+                    && frame.anchors.iter().copied().all(point)
+                    && point(frame.camera)
+                    && frame.surface.iter().all(|v| v.is_finite())
+                    && frame.surface.len() <= 65536
+                    && frame.water_volume.is_finite()
+                    && frame.water_volume >= 0.
+                    && removed.is_subset(&frame.destroyed),
+                "Invalid stage sample or nonmonotonic destruction",
+            )?;
+            for &(layer, cell) in frame.destroyed.difference(&removed) {
+                yes(
+                    plan.map
+                        .as_ref()
+                        .is_some_and(|map| map.get(layer, cell).is_some()),
+                    "Recording removed a missing tile",
+                )?;
+            }
+            removed.clone_from(&frame.destroyed);
+            for (id, layers) in &frame.poses {
+                let actor = plan
+                    .scene
+                    .actors
+                    .iter()
+                    .find(|a| a.id == *id)
+                    .ok_or("Recording contains an unknown actor")?;
+                for (key, pose) in layers {
+                    let rig = plan
+                        .rigs
+                        .get(&(actor.atlas.clone(), key.clone()))
+                        .ok_or("Recording contains an unknown rig")?;
+                    rig.from_world(pose.clone())?;
+                }
+            }
+            for (cast, name, value) in &frame.values {
+                plan.skills
+                    .get(*cast)
+                    .ok_or("Unknown recorded effect")?
+                    .program
+                    .check_parameter(name, *value)?;
+            }
+            for input in &frame.triggers {
+                let effect = plan
+                    .skills
+                    .get(input.cast)
+                    .ok_or("Invalid event recipient")?;
+                yes(
+                    input.event.valid_input(&effect.graph)
+                        && effect
+                            .program
+                            .signal(&vfx::Signal::Channel(input.channel.clone()))
+                            == Some(input.event.signals()),
+                    "Invalid recorded particle event",
+                )?;
+            }
+            let mut pieces = BTreeSet::new();
+            for v in &frame.fragments {
+                yes(
+                    v.cast < plan.skills.len() && pieces.insert((v.cast, v.draw.id)),
+                    "Unknown cast or duplicate recorded fragment",
+                )?;
+                yes(
+                    plan.books
+                        .get(&v.atlas)
+                        .is_some_and(|b| b.sprites.contains_key(&v.sprite)),
+                    "Unknown recorded fragment sprite",
+                )?;
+                v.draw.validate()?;
+            }
+            for hit in &frame.contact_events {
+                yes(
+                    i > 0
+                        && pieces.contains(&(hit.cast, hit.piece))
+                        && point(hit.at)
+                        && hit.impulse.is_finite()
+                        && hit.impulse >= 0.,
+                    "Invalid recorded contact",
+                )?;
+                match hit.kind {
+                    SurfaceContact::Solid => {
+                        hits = hits.checked_add(1).ok_or("Too many recorded contacts")?
+                    }
+                    SurfaceContact::WaterEntry => {
+                        yes(
+                            plan.scene.water.is_some() && entered.insert(hit.piece),
+                            "Duplicate water entry or missing water surface",
+                        )?;
+                    }
+                }
+            }
+            yes(
+                hits == frame.contacts
+                    && entered.len() == frame.water_entries as usize
+                    && frame.splashes >= frame.water_entries,
+                "Recorded contact counts disagree with events",
+            )?;
+            for key in &frame.sounds {
+                yes(plan.users.contains_key(key)&&plan.skills.iter().zip(&plan.scene.casts).any(|(skill,cast)|skill.script.cues.iter().any(|c|matches!(&c.action,Action::Sound{file} if asset(&cast.skill,file).as_ref()==Ok(key)))),"Unknown recorded sound")?;
+            }
+        }
+        Ok(())
+    }
+}

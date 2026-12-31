@@ -151,7 +151,7 @@ fn map(root: Node<'_, '_>) -> Result<Fields, String> {
             "tileheight",
             "hexsidelength",
         ],
-        &[],
+        &["parallaxoriginx", "parallaxoriginy"],
         &["infinite"],
     )?;
     attach_properties(root, &mut data)?;
@@ -241,8 +241,18 @@ fn layer(node: Node<'_, '_>) -> Result<Fields, String> {
         &["tintcolor", "mode"],
         &["id", "width", "height", "x", "y"],
         &["offsetx", "offsety", "opacity", "parallaxx", "parallaxy"],
-        &["visible"],
+        &["visible", "repeatx", "repeaty"],
     )?;
+    if tag == "imagelayer"
+        && let Some(image) = children(node, "image").next()
+    {
+        if let Some(name) = image.attribute("source") {
+            data.insert("image".into(), json!(name));
+        }
+        if let Some(trans) = image.attribute("trans") {
+            data.insert("transparentcolor".into(), json!(trans));
+        }
+    }
     let kind = if tag == "layer" { "tilelayer" } else { tag };
     data.insert("type".into(), json!(kind));
     data.insert("name".into(), json!(node.attribute("name").unwrap_or("")));

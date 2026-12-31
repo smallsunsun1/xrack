@@ -4,6 +4,8 @@ use panel::{BLUE, Diagram, MINT, PLUM, WARM};
 use xrack_runtime::{PhysicsWorld3D, Point3D, Vector3D};
 
 enum Change {
+    Surface(tile_art::Coating),
+    Bake(tiled::LightRevision),
     Objects(Vec<art::Landmark>),
     Cells(Vec<Edit>),
     Paths(Vec<art::Strip>),
@@ -44,13 +46,13 @@ pub(super) struct Terrain {
     next: u64,
     clock: u64,
     collision: Boundary,
+    ledges: Vec<art::Occluder>,
+    contour: tile_art::Outline,
     focus: Point,
     zoom: f32,
     // A branch or an evicted undo item can make the saved state unreachable.
     saved_at: Option<usize>,
-    saved_light: bool,
-    page_mode: bool,
-    pages_dirty: bool,
+    refresh_light: bool,
     document: Option<PathBuf>,
     pub hits: usize,
 }
@@ -132,7 +134,6 @@ impl Terrain {
             zoom = 1.;
         }
         let stamps = stamps::Stamps::load(path, &source.map)?;
-        let source_has_no_pages = source.page_count() == 0;
         let mut result = Self {
             objects: Default::default(),
             source,
@@ -166,23 +167,16 @@ impl Terrain {
             next: 1 << 40,
             clock: 0,
             collision: Boundary::default(),
+            ledges: vec![],
+            contour: Default::default(),
             focus,
             zoom,
             saved_at: Some(0),
-            saved_light: false,
-            page_mode: !source_has_no_pages,
-            pages_dirty: false,
+            refresh_light: false,
             document: None,
             hits: 0,
         };
         result.rebuild()?;
-        if let Some(file) = path.filter(|_| !result.page_mode) {
-            let page = result.source.index.load_light_map(|key| {
-                atelier::read(&folder(file).join(key), art::LightMap::MAX_BYTES)
-            })?;
-            result.saved_light = page.is_some();
-            result.stage.borrow_mut().art.baked = page;
-        }
         Ok(result)
     }
     pub fn name(&self) -> String {
@@ -195,12 +189,11 @@ impl Terrain {
             )
     }
     pub fn dirty(&self) -> bool {
-        self.pages_dirty
-            || self.saved_at != Some(self.undo.len())
+        self.saved_at != Some(self.undo.len())
             || !self.pending.is_empty()
             || self.sketch.changed
             || !self.objects.samples.is_empty()
-            || (!self.page_mode && self.saved_light != self.stage.borrow().art.baked.is_some())
+            || !self.contour.vertices.is_empty()
     }
     pub fn export(&self, file: &Path) -> Result<()> {
         required(file, "xrworld")?;
@@ -213,16 +206,10 @@ impl Terrain {
         if self.sketch.changed {
             return Err("Finish or cancel the active spline before saving".into());
         }
-        self.source.write_lit(
-            file,
-            art::AtlasSettings::default(),
-            self.stage
-                .borrow()
-                .art
-                .baked
-                .as_ref()
-                .filter(|_| !self.page_mode),
-        )?;
+        if !self.contour.vertices.is_empty() {
+            return Err("Apply or cancel the tile collision outline".into());
+        }
+        self.source.write(file, art::AtlasSettings::default())?;
         Ok(())
     }
     pub fn save(&mut self, file: &Path) -> Result<()> {
@@ -230,8 +217,6 @@ impl Terrain {
         self.stamps.shelf.save(file, &self.source.map)?;
         self.document = Some(file.to_owned());
         self.saved_at = Some(self.undo.len());
-        self.pages_dirty = false;
-        self.saved_light = self.stage.borrow().art.baked.is_some();
         Ok(())
     }
     pub fn reload(&mut self) -> Result<()> {
@@ -282,21 +267,13 @@ impl Terrain {
     fn rebuild(&mut self) -> Result<()> {
         let bounds = self.bounds();
         self.source.open_window(bounds)?;
-        let mut edges = vec![];
-        let mut walls = vec![];
-        for slot in self.source.index.layers.iter().filter(|l| l.visible) {
-            let projected = self
-                .source
-                .index
-                .boundary(&self.source.map, slot, bounds, true)?;
-            edges.extend_from_slice(projected.edges());
-            let boundary = self
-                .source
-                .index
-                .boundary(&self.source.map, slot, bounds, false)?;
-            walls.extend(boundary.edges().iter().map(|e| (e.a, e.b)));
-        }
-        self.collision = Boundary::new(walls)?;
+        let frame = self
+            .source
+            .index
+            .contacts(&self.source.map, bounds, self.clock * 1000 / 60)?;
+        let edges = frame.occlusion;
+        self.ledges = frame.one_way;
+        self.collision = frame.collisions;
         let mut stage = self.stage.borrow_mut();
         stage.camera.center = self.focus;
         stage.camera.zoom = self.zoom;
@@ -311,9 +288,12 @@ impl Terrain {
             ..Default::default()
         };
         stage.art.bounds = bounds;
-        if self.page_mode {
-            stage.art.baked = self.source.preview_pages(bounds)?;
-        }
+        stage.art.baked = if self.lighting {
+            self.source.preview_pages(bounds)?
+        } else {
+            None
+        };
+        self.refresh_light = false;
 
         stage.art.lighting.edges = edges;
         drop(stage);
@@ -391,6 +371,9 @@ impl Terrain {
         Ok(())
     }
     pub fn tool(&mut self, k: usize) -> Result<()> {
+        if !self.contour.vertices.is_empty() && !matches!(k, 27..=29) {
+            return Err("Apply the tile shape or restart the outline".into());
+        }
         if self.sketch.changed && !(8..13).contains(&k) {
             return Err("Apply the current path or choose Cancel spline".into());
         }
@@ -428,6 +411,36 @@ impl Terrain {
                     self.objects.samples.clear();
                     self.tool = 18;
                 }
+            }
+            27 => {
+                self.tool = 27;
+                self.guide = true;
+                self.contour = Default::default();
+            }
+            28 => {
+                let path = art::Contour {
+                    vertices: self.contour.vertices.clone(),
+                };
+                path.validate()?;
+                let id = self.contour.tile;
+                let tile = self
+                    .source
+                    .map
+                    .palette
+                    .get_mut(&id)
+                    .ok_or("The selected tile no longer exists")?;
+                let prior = tile.clone();
+                tile.outlines = vec![path];
+                tile.solid = true;
+                self.remember(Change::Tile(id, Box::new(prior)));
+                self.tool = 0;
+                self.contour = Default::default();
+                self.rebuild()?;
+            }
+            29 => {
+                self.contour = Default::default();
+                self.tool = 0;
+                self.edit("tile-contours", "[]")?;
             }
             26 => self.bake_section()?,
             17 => self.lamp_edit(self.lamps.delete())?,
@@ -499,9 +512,9 @@ impl Terrain {
         self.tool = 16;
         Ok(())
     }
-    pub fn bake_light(&self) -> Result<()> {
-        let mut stage = self.stage.borrow_mut();
-        let mut source = stage.art.clone();
+    pub fn sample_light(&self) -> Result<art::LightMap> {
+        let mut source = self.stage.borrow().art.clone();
+        source.baked = None;
         self.source.index.lights.apply(
             &mut source.lighting,
             self.mounted.first,
@@ -510,28 +523,49 @@ impl Terrain {
         // Keep short-lived physics pieces out of the static receivers.
         source.draws.retain(|draw| draw.id < (1 << 40));
         source.bake([100, 39], 6)?;
-        stage.art.baked = source.baked;
+        source.baked.ok_or_else(|| "Empty region map".into())
+    }
+    fn publish_lighting(&mut self, change: Option<(art::LightMap, bool)>) -> Result<()> {
+        let mut previous = self.source.light_revision();
+        let bounds = self.bounds();
+        match change {
+            Some((map, true)) => self.source.freeze_region(map)?,
+            Some((map, false)) => self.source.freeze_base(map)?,
+            None => self.source.clear_bakes(bounds),
+        }
+        let page = match self.source.preview_pages(bounds) {
+            Ok(p) => p,
+            Err(e) => {
+                self.source.exchange_lighting(&mut previous);
+                return Err(e);
+            }
+        };
+        self.lighting = true;
+        self.stage.borrow_mut().art.baked = page;
+        self.refresh_light = false;
+        self.remember(Change::Bake(previous));
         Ok(())
     }
-
+    /// In a paged document a normal bake replaces just the view. A base
+    /// remains available outside the new section.
+    pub fn bake_light(&mut self) -> Result<()> {
+        self.publish_lighting(Some((self.sample_light()?, self.source.page_count() != 0)))
+    }
     pub fn bake_section(&mut self) -> Result<()> {
         self.pose(self.clock, &mut AtelierDesk::new())?;
-        self.bake_light()?;
-        let page = self
-            .stage
-            .borrow()
-            .art
-            .baked
-            .clone()
-            .ok_or("Empty region map")?;
-        self.source.freeze_region(page)?;
-        self.pages_dirty = true;
-        self.page_mode = true;
-        Ok(())
+        self.publish_lighting(Some((self.sample_light()?, true)))
     }
-    pub fn lights(&mut self) {
+    pub fn clear_lighting(&mut self) -> Result<()> {
+        self.publish_lighting(None)
+    }
+    pub fn lights(&mut self) -> Result<()> {
         self.lighting = !self.lighting;
-        self.stage.borrow_mut().art.baked = None;
+        self.stage.borrow_mut().art.baked = if self.lighting {
+            self.source.preview_pages(self.bounds())?
+        } else {
+            None
+        };
+        Ok(())
     }
     pub fn paint_with(&mut self, id: u32) -> Result<()> {
         if let Some(raw) = id.checked_sub(stamps::CARD) {
@@ -583,7 +617,8 @@ impl Terrain {
         Ok(())
     }
     fn remember(&mut self, change: Change) {
-        if !matches!(&change, Change::Brushes(_)) {
+        if !matches!(&change, Change::Brushes(_) | Change::Bake(_)) {
+            self.refresh_light = true;
             self.stage.borrow_mut().art.baked = None;
         }
         if self.saved_at.is_some_and(|n| n > self.undo.len()) {
@@ -636,6 +671,13 @@ impl Terrain {
         // Transfer whole lists between undo and redo. A rejected operation
         // must retain both the previous entry and its baked lighting.
         match change {
+            Change::Surface(surface) => surface.apply(
+                &mut self.source,
+                &mut self.mounted,
+                &mut self.stage.borrow_mut(),
+                false,
+            )?,
+            Change::Bake(revision) => self.source.exchange_lighting(revision),
             Change::Objects(items) => std::mem::swap(&mut self.source.index.landmarks, items),
             Change::Paths(items) => std::mem::swap(&mut self.source.index.strips, items),
             Change::Lamp(lamp) => {
@@ -674,6 +716,20 @@ impl Terrain {
         }
     }
     pub fn stroke(&mut self, phase: &str, point: Point, delta: Point) -> Result<()> {
+        if self.tool == 27 {
+            if phase == "begin" {
+                let p = difference(self.world(point), self.layer().translation(self.focus));
+                self.brush = self.contour.append(
+                    &self.source.map,
+                    self.layer().key,
+                    p,
+                    self.clock * 1000 / 60,
+                )?;
+            } else if phase == "cancel" {
+                self.contour = Default::default();
+            }
+            return Ok(());
+        }
         if phase == "cancel" {
             self.lamps.cancel();
             self.objects.cancel();
@@ -819,7 +875,11 @@ impl Terrain {
         }
         if self.tool == 2 {
             let before = self.source.map.get(layer, cell);
-            if let Some(hit) = self.source.map.damage(layer, cell, u16::MAX)? {
+            if let Some(hit) =
+                self.source
+                    .map
+                    .damage_at(layer, cell, u16::MAX, self.clock * 1000 / 60)?
+            {
                 self.record(vec![Edit {
                     layer,
                     at: cell,
@@ -919,7 +979,25 @@ impl Terrain {
         self.clock = tick;
         self.rebuild()
     }
-    pub fn pose(&self, tick: u64, ui: &mut AtelierDesk) -> Result<()> {
+    pub fn pose(&mut self, tick: u64, ui: &mut AtelierDesk) -> Result<()> {
+        if self
+            .source
+            .map
+            .palette
+            .values()
+            .any(|v| v.platform.is_some_and(|p| p.travel != [0.; 2]))
+        {
+            self.clock = tick;
+            self.rebuild()?;
+        }
+        if self.refresh_light {
+            self.stage.borrow_mut().art.baked = if self.lighting {
+                self.source.preview_pages(self.bounds())?
+            } else {
+                None
+            };
+            self.refresh_light = false;
+        }
         let mut stage = self.stage.borrow_mut();
         let art = &mut stage.art;
         art.clear_draws();
@@ -955,6 +1033,15 @@ impl Terrain {
             for edge in self.collision.edges().iter().take(8192) {
                 line(&mut outline, self.project(edge.a), self.project(edge.b));
             }
+            for edge in self.ledges.iter().take(4096) {
+                let a = self.project(edge.a);
+                let b = self.project(edge.b);
+                line(&mut outline, a, b);
+                let [x, y] = scale(translate(a, b), 0.5);
+                line(&mut outline, [x, y], [x, y - 10.]);
+                line(&mut outline, [x - 3., y - 6.], [x, y - 10.]);
+                line(&mut outline, [x + 3., y - 6.], [x, y - 10.]);
+            }
         }
         let n = self
             .fragments
@@ -970,6 +1057,21 @@ impl Terrain {
         let mut dots = self
             .sketch
             .commands(|p| self.project(translate(p, offset)), &mut outline);
+        if self.tool == 27 {
+            let project = |p| self.project(translate(self.contour.transform.map(p), offset));
+            for pair in self.contour.vertices.windows(2) {
+                line(&mut outline, project(pair[0]), project(pair[1]));
+            }
+            for &p in &self.contour.vertices {
+                let [x, y] = project(p);
+                dots.push(StrokeDot {
+                    x: x.into(),
+                    y: y.into(),
+                    radius: 4.,
+                    tone: Color(WARM),
+                });
+            }
+        }
         if self.tool == 16 {
             self.lamps
                 .overlay(&lights.lights, |p| self.project(p), &mut dots, &mut outline);
@@ -1012,6 +1114,27 @@ impl Terrain {
         Ok(())
     }
     pub fn edit(&mut self, key: &str, value: &str) -> Result<()> {
+        if key == "tile-material" {
+            let file = (!value.trim().is_empty()).then(|| {
+                let dir = self
+                    .document
+                    .as_deref()
+                    .or(self.original.as_deref())
+                    .map(folder)
+                    .unwrap_or(Path::new("."));
+                dir.join(value.trim())
+            });
+            let mut edit = tile_art::Coating::for_tile(&self.source, self.brush, file.as_deref())?;
+            edit.apply(
+                &mut self.source,
+                &mut self.mounted,
+                &mut self.stage.borrow_mut(),
+                true,
+            )?;
+            self.remember(Change::Surface(edit));
+            self.fragments.clear();
+            return self.rebuild();
+        }
         if key == "live-weight" {
             let w = fields::number(value, 0., 1.)?;
             let mut stage = self.stage.borrow_mut();
@@ -1077,6 +1200,31 @@ impl Terrain {
                     .ok_or("Select a tile")?;
                 let prior = meta.clone();
                 match key {
+                    "platform-one-way" | "platform-travel" | "platform-period"
+                    | "platform-conveyor" => {
+                        let mut platform = meta.platform.unwrap_or_default();
+                        match key {
+                            "platform-one-way" => platform.one_way = value.parse().map_err(err)?,
+                            "platform-travel" => {
+                                platform.travel = serde_json::from_str(value).map_err(err)?
+                            }
+                            "platform-period" => platform.period_ms = value.parse().map_err(err)?,
+                            _ => platform.conveyor = fields::number(value, -1e5, 1e5)?,
+                        }
+                        platform.validate()?;
+                        meta.platform = Some(platform);
+                        meta.solid = true;
+                    }
+                    "tile-contours" => {
+                        let shapes: Vec<art::Contour> = serde_json::from_str(value).map_err(err)?;
+                        if shapes.len() > 256 {
+                            return Err("Too many tile colliders".into());
+                        }
+                        for shape in &shapes {
+                            shape.validate()?;
+                        }
+                        meta.outlines = shapes;
+                    }
                     "hp" => meta.hit_points = value.parse().map_err(err)?,
                     "solid" => meta.solid = value.parse().map_err(err)?,
                     "occlude" => meta.occludes = value.parse().map_err(err)?,
@@ -1175,6 +1323,9 @@ impl Terrain {
                 "obj-delete",
                 "auto-match",
                 "map-bake-region",
+                "map-collider",
+                "map-apply-collider",
+                "map-reset-collider",
             ]
             .into_iter()
             .enumerate()
@@ -1196,11 +1347,37 @@ impl Terrain {
                 self.stage.borrow().art.live_weight,
             ),
             field("brush", "Tile ID", self.brush),
+            field("tile-material", "Import .xrm2d", ""),
             field("zoom", "Zoom", self.zoom),
             field("center", "View center", fields::point(self.focus)),
             field("hp", "Hit points", meta.hit_points),
             field("solid", "Solid", meta.solid),
             field("occlude", "Cast shadows", meta.occludes),
+            field(
+                "platform-one-way",
+                "One way",
+                meta.platform.unwrap_or_default().one_way,
+            ),
+            field(
+                "platform-travel",
+                "Moving platform",
+                pose::json(&meta.platform.unwrap_or_default().travel),
+            ),
+            field(
+                "platform-period",
+                "Period / ms",
+                meta.platform.unwrap_or_default().period_ms,
+            ),
+            field(
+                "platform-conveyor",
+                "Conveyor / px per second",
+                meta.platform.unwrap_or_default().conveyor,
+            ),
+            field(
+                "tile-contours",
+                "Contact contours",
+                pose::json(&meta.outlines),
+            ),
             field("action", "On break", meta.action.as_deref().unwrap_or("")),
             field("sound", "Break sound", meta.sound.as_deref().unwrap_or("")),
         ];

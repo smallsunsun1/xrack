@@ -38,6 +38,9 @@ pub struct Frame {
     pub pivot: Point,
     pub sockets: BTreeMap<String, Attachment>,
     pub collision: Vec<Contour>,
+    /// Authored in normalized coordinates of the original source frame.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub silhouette: Vec<Contour>,
 }
 impl Frame {
     pub fn source_size(&self) -> [u32; 2] {
@@ -259,6 +262,7 @@ impl Atlas {
                     pivot: src.pivot,
                     sockets: src.sockets.clone(),
                     collision,
+                    silhouette: Vec::new(),
                 },
             );
         }

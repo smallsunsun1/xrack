@@ -242,6 +242,16 @@ fn material_at(v:Pixel)->Receiver{
         color*=vec4f(albedo_linear(texel.rgb),texel.a);
     }
     if (flags&4u)!=0u{color.a*=footprint(matte,uv,sx,sy,m).a;}
+    if m.relief.z>0.{
+        let cell=vec2u(clamp((uv-m.region.xy)/max(m.region.zw-m.region.xy,vec2f(1e-6)),vec2f(0.),vec2f(1.))*63.99);
+        var n=cell.x*1664525u+cell.y*1013904223u;
+        n=(n^(n>>16u))*2246822519u;
+        let d=f32((n^(n>>13u))&65535u)/65536.-m.relief.z;
+        if d<0.{discard;}
+        if m.relief.w>0.{
+            m.emission=vec4f(m.emission.rgb+m.color.rgb*max(0.,1.-d/m.relief.w),m.emission.w);
+        }
+    }
     if color.a<=bitcast<f32>(m.properties.z){discard;}
     var normal=vec3f(0.,0.,1.);
     if (flags&2u)!=0u{

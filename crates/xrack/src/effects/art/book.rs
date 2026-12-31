@@ -19,6 +19,9 @@ pub struct Appearance {
     pub motion: RigPlayback,
     pub shapes: BTreeMap<String, f32>,
     pub material: Material,
+    /// An explicit nearest/smooth override follows shared material resolution.
+    pub smooth: Option<bool>,
+    pub shadow: Option<ShadowSource>,
     pub hidden: bool,
     pub outfit: Option<String>,
     pub opacity: Option<f32>,
@@ -220,8 +223,17 @@ impl Mounted {
                     .checked_add(frame.page)
                     .ok_or("Atlas index overflow")?,
             );
+            draw.silhouette = frame.shadow_uv(self.atlas.pages[frame.page as usize].pixels.size());
+            if let Some(source) = look.and_then(|l| l.shadow) {
+                draw.material.shadow = source;
+            }
             draw.material.tint[3] *= opacity;
-            draw.material.blend = part.blend;
+            if part.blend != Blend::Alpha {
+                draw.material.blend = part.blend;
+            }
+            if let Some(smooth) = look.and_then(|l| l.smooth) {
+                draw.material.smooth = smooth;
+            }
             draw.clip = actor.clip;
             if let Some(baked) = &self.book.baked {
                 for channel in &mut draw.material.tint[..3] {
@@ -333,6 +345,7 @@ impl Mounted {
             };
             d.clip = actor.clip;
             d.material = self.book.material(key, self.first, d.material)?;
+            d.silhouette = frame.shadow_uv(self.atlas.pages[frame.page as usize].pixels.size());
             d.material.lights &= actor.material.lights;
             d.material.tint[3] *= actor.material.tint[3];
             d.material.sheet = Some(
@@ -361,6 +374,68 @@ impl Mounted {
         }
         Ok(draws)
     }
+    pub(super) fn tile_surface(&self, key: &str, layer: &MapLayer) -> Result<Material> {
+        let f = self.atlas.frames.get(key).ok_or("Missing tile frame")?;
+        let mut m = self.book.material(
+            key,
+            self.first,
+            Material {
+                tint: layer.tint,
+                blend: layer.blend,
+                ..Default::default()
+            },
+        )?;
+        m.sheet = Some(self.first.checked_add(f.page).ok_or("Tile page overflow")?);
+        Ok(m)
+    }
+    fn background(
+        &self,
+        stage: &mut Artwork,
+        layer: &MapLayer,
+        image: &MapImage,
+        offset: Point,
+        base: &mut u64,
+    ) -> Result<()> {
+        let frame = self
+            .atlas
+            .frames
+            .get(&image.frame)
+            .ok_or("Missing image layer frame")?;
+        let size = frame.size.map(|n| n as f32);
+        let material = self.tile_surface(&image.frame, layer)?;
+        let mesh = self
+            .atlas
+            .mesh(&image.frame)
+            .ok_or("Missing image layer mesh")?;
+        let span = |axis: usize| {
+            if image.repeat[axis] {
+                (((stage.bounds[0][axis] - offset[axis]) / size[axis]).floor() as i32)
+                    ..(((stage.bounds[1][axis] - offset[axis]) / size[axis]).ceil() as i32)
+            } else {
+                0..1
+            }
+        };
+        let (xs, ys) = (span(0), span(1));
+        if xs.len().saturating_mul(ys.len()) > 65536 {
+            return Err("Too many image layer repeats in this view".into());
+        }
+        for y in ys {
+            for x in xs.clone() {
+                let mut draw = Draw::new(*base, mesh.clone());
+                draw.material = material;
+                draw.silhouette =
+                    frame.shadow_uv(self.atlas.pages[frame.page as usize].pixels.size());
+                draw.transform.offset = std::array::from_fn(|i| {
+                    offset[i] + frame.pivot[i] + [x, y][i] as f32 * size[i]
+                });
+                draw.key.plane = layer.order;
+                draw.key.at = draw.transform.offset;
+                stage.draws.push(draw);
+                *base = base.checked_add(1).ok_or("Image layer ID overflow")?;
+            }
+        }
+        Ok(())
+    }
     pub fn map(
         &self,
         art: &mut Artwork,
@@ -373,13 +448,16 @@ impl Mounted {
         let mut base = first_id;
         let outcome = (|| {
             for layer in &index.layers {
-                let n = art.add_tiles(ms, map, layer, &self.atlas, self.first, base)?;
+                let n = art.add_tiles(ms, map, layer, self, base)?;
                 base = base.checked_add(n as u64).ok_or("Tile ID overflow")?;
                 if !layer.visible {
                     continue;
                 }
                 let camera = std::array::from_fn(|i| (art.bounds[0][i] + art.bounds[1][i]) * 0.5);
                 let offset = layer.translation(camera);
+                if let Some(image) = &layer.image {
+                    self.background(art, layer, image, offset, &mut base)?;
+                }
                 for marker in index
                     .landmarks
                     .iter()
@@ -406,13 +484,9 @@ impl Mounted {
                         *p = tile.offset(local, size);
                     }
                     let mut draw = Draw::new(base, mesh);
-                    draw.material.sheet = Some(
-                        self.first
-                            .checked_add(f.page)
-                            .ok_or("Tile object page overflow")?,
-                    );
+                    draw.material = self.tile_surface(key, layer)?;
+                    draw.silhouette = f.shadow_uv(self.atlas.pages[f.page as usize].pixels.size());
                     draw.transform = tr;
-                    draw.material.tint = layer.tint;
                     draw.key.plane = layer.order;
                     draw.key.at = tr.offset;
                     art.draws.push(draw);
@@ -423,15 +497,21 @@ impl Mounted {
                     .iter()
                     .filter(|p| p.layer == layer.key && p.visible(art.bounds, offset))
                 {
-                    for (page, mesh) in path.meshes(&self.atlas, &map.palette, ms)? {
+                    for (tile, mesh) in path.tile_meshes(&self.atlas, &map.palette, ms)? {
                         let mut d = Draw::new(base, mesh);
-                        d.material.sheet =
-                            Some(self.first.checked_add(page).ok_or("Strip page overflow")?);
+                        let key = map
+                            .palette
+                            .get(&tile)
+                            .ok_or("Unknown strip tile")?
+                            .sample(ms);
+                        d.material = self.tile_surface(key, layer)?;
+                        let frame = &self.atlas.frames[key];
+                        d.silhouette =
+                            frame.shadow_uv(self.atlas.pages[frame.page as usize].pixels.size());
                         d.transform.offset = offset;
                         d.key.at = offset;
                         d.key.plane = layer.order;
                         d.key.order = 1;
-                        d.material.tint = layer.tint;
                         art.draws.push(d);
                         base = base.checked_add(1).ok_or("Strip ID overflow")?;
                     }

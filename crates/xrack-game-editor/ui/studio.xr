@@ -1008,7 +1008,7 @@ export component Studio inherits Window {
     resource-new-dialog := FileDialog {mode:save-file;title <- @tr("standalone-editors");
         file-name <- root.new-kind==1 ? "New.xrmaterial" : root.new-kind==2 ? "New.xranim" : root.new-kind==4 ? "New.xrmix"
             : root.new-kind==5 ? "New.xrvfx" : root.new-kind==6 ? "New.xrsprite"
-            : root.new-kind==7 ? "New.xrworld" : "New.xreffect";
+            : root.new-kind==7 ? "New.xrworld" : root.new-kind==8 ? "New.xrstage" : "New.xreffect";
         accepted(paths)=>{root.launch-document.emit("create",self.selected-file);}
         failed(error)=>{root.notice=error;}
     }

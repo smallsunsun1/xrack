@@ -1,6 +1,6 @@
 {
   "target": "windows-x86_64",
-  "build": "tidelight-01",
+  "build": "tidelight-03",
   "entry": "Tidelight.exe",
   "required": [
     "tide-content/pilot.xratlas",
@@ -10,7 +10,11 @@
     "tide-content/beacon.xrworld",
     "tide-content/currents.xrvfx",
     "tide-content/ember.xrvfxlib",
-    "tide-content/ocean.xrwater"
+    "tide-content/ocean.xrwater",
+    "tide-content/bridge.xrstage",
+    "tide-content/flare.xrskill",
+    "tide-content/fall.xrskill",
+    "tide-content/skill.xrfxtype"
   ],
   "chunks": {
     "core": [
@@ -23,8 +27,14 @@
           ".xrvfxlib",
           ".xrworld",
           ".xrchunk",
+          ".xrlight",
           ".png",
           ".xrwater",
+          ".xrstage",
+          ".xrskill",
+          ".xrfxtype",
+          ".xra",
+          ".xrtake",
           ".wav"
         ]
       }

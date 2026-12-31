@@ -5767,6 +5767,7 @@ dependencies = [
 name = "xrack-assets"
 version = "0.16.0"
 dependencies = [
+ "base64",
  "naga",
  "png",
  "resvg",

@@ -525,8 +525,8 @@ or WebGPU. Its graph imports a sibling module through the same resolver.
 
 Choose **2D & VFX Atelier** in the Studio project center or its Resources
 tab. It opens a separate window using Studio's current display language.
-The Resources tab can also create an effect graph, layered sprite or tile
-world. **Open resource** accepts layered image sources and Tiled maps.
+The Resources tab can also create an effect graph, layered sprite, tile
+world or 2D stage. **Open resource** accepts layered image sources and Tiled maps.
 
 Run the domain editor directly, or use the same commands after
 `xrack-studio atelier`. The first launch opens a procedural ribbon effect.
@@ -539,14 +539,25 @@ bazel run //crates/xrack-game-editor:xrack-studio -- atelier --sample skin
 bazel run //crates/xrack-game-editor:xrack-atelier -- --sample map
 ```
 
-Use **Open** for a graph, a layered image, a sprite project, a Tiled map or
-a water recipe. The Studio `asset` command also accepts `.xrvfx`,
-`.xrsprite`, `.xrworld` and `.xrwater`.
+Use **Open** for a graph, layered image, sprite project, Tiled map, water
+recipe or [2D stage](stage2d.md). Studio routes `.xrvfx`, `.xrsprite`,
+`.xrworld`, `.xrwater`, `.xrstage` and `.xrskill` to the same application.
 Use `--locale zh-CN` on the Atelier command to select simplified Chinese at
 startup, or switch the interface language in the top bar.
 **Save** writes editable work. **Export** writes the runtime index and its
 referenced files. Always ship the index and its pages or chunks together.
 Use absolute paths for command-line inputs and outputs with `bazel run`.
+
+#### Assemble a stage
+
+Choose **Stage**. Drag files onto the canvas or use **Add asset**. Move an
+actor with the pointer. Choose a skill and click empty space to set its
+target. Select an event in the timeline to jump to its first visible
+frame. Drag it horizontally to retime the shared event. The first
+inspector section applies to this instance. The shared timeline and
+bindings affect other users of the skill. **Inspect** shows the live
+input readings and asset dependencies. See [Stage and skill assets](stage2d.md)
+for editable templates, takes, profiles and export.
 
 #### Graph and particle inspection
 
@@ -558,6 +569,11 @@ input with no armed output to release the wire. The compiler prevents cycles,
 invalid attribute writes and references to missing nodes. A failed transaction
 leaves the last usable program intact.
 
+* Select an emitter to suggest its incoming event. The event name and
+  arrows on the canvas cycle external inputs. Click a point or choose
+  **Trigger**. **Event links** also exposes preview velocity, contact
+  normal, impact strength and typed payload fields. These values enter
+  the timeline journal. Save a simulation recording to replay the inputs.
 * Use **Event links** to connect an emitter or game input to another emitter.
   Select the signal, number of children, inherited lanes, tint and velocity.
   The next fixed step consumes the previous step's events.
@@ -616,6 +632,20 @@ import keeps the last valid preview. Live flipbook installation checks the
 graph, image pixels and mesh attributes, including changes at the same path.
 
 #### Layered sprites and terrain
+
+In **Rig & shape**, select the state controller and choose **8 directions**
+to lay out a center and eight movement samples. Drag an existing point to
+move it and change its clip in the inspector. Drag an empty part of the
+plot to sample the motion. Preview inputs are recorded at the current
+tick and replayed on a backward seek. The reference clip synchronizes
+the phase and contact cues. An independent action can start at the
+selected joint. Set transition priority, duration, easing and interruption
+policy on the source state. Combined conditions support `All` and `Any`.
+
+For cutout art, choose **Material** and select `Alpha` as the shadow
+source. To draw a separate shape choose **Draw shadow**, click its
+vertices and choose **Apply outline**. **Reset outline** restores the
+mesh boundary. Each material edit can be undone.
 
 Select **Rig & shape**. Use **Bind grid** for a regular deformable mesh or
 **Bind alpha** to follow visible texels. Select a joint below the view, lock
@@ -728,6 +758,12 @@ pose. Turn it off to resume dynamic lighting. A baked map exported with terrain
 is stored in its own `.xrlight` file. The bake covers the current view.
 Moving a light or changing the geometry invalidates it. Sprite bakes are
 preview-only because instance transforms and animation belong to the game.
+
+When a world already uses regions, **Light bake** and `--bake-light`
+replace the viewed region. **Clear bake** removes overlapping pages
+and any overlapping base bake from the document. Undo restores the
+previous references. A preview lighting toggle leaves the stored bake
+alone. Saving the stage to another directory copies unmodified regions.
 
 Choose **Bake region** for one part of a streamed world. Use the inspector's
 live weight to blend in the current indirect field. Editing a region

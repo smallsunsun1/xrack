@@ -4,7 +4,9 @@ mod auto;
 mod game;
 mod harbor;
 mod host;
+mod inspection;
 mod paint;
+mod rehearsal;
 #[cfg(all(test, feature = "render-test"))]
 mod render;
 #[cfg(all(test, not(feature = "render-test")))]
@@ -15,13 +17,21 @@ use game::Mode;
 use harbor::Harbor;
 use host::{Host, mount};
 use std::path::PathBuf;
-use tidelight_ui::Tidelight;
+use tidelight_ui::{FxLine, Tidelight};
 use xrack::{
     effects::{self, art as view},
     game::{art2d as art, vfx as fx},
 };
 #[derive(Parser)]
 struct Options {
+    /// Play an external .xrstage. A bare --stage opens the bridge rehearsal.
+    #[arg(long,num_args=0..=1,default_missing_value="bridge.xrstage")]
+    stage: Option<PathBuf>,
+    /// Reuse a verified contact and water recording made by Atelier.
+    #[arg(long, requires = "stage")]
+    take: Option<PathBuf>,
+    #[arg(long,default_value="desktop",value_parser=["desktop","mobile-compute","mobile-cpu"])]
+    tier: String,
     /// UI language. The standalone launchers choose Simplified Chinese.
     #[arg(long, default_value = "en-US")]
     locale: String,
@@ -105,6 +115,9 @@ fn snapshot(host: Host, path: &std::path::Path) -> Result<()> {
     std::fs::write(path, png).map_err(|e| e.to_string())
 }
 fn run(opts: Options) -> Result<()> {
+    if let Some(input) = &opts.stage {
+        return rehearsal::run(input, &opts);
+    }
     let mut game = Harbor::load()?;
     game.gi = opts.indirect;
     game.quiet = opts.quiet || opts.snapshot.is_some();

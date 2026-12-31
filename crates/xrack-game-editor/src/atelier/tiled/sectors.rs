@@ -2,9 +2,23 @@
 //! published read-only catalog. Saving to another directory preserves every
 //! unloaded chunk and never writes into the original package.
 use super::*;
+use std::sync::Arc;
+
+type Bake = (u64, Arc<LightMap>);
+
+/// Shared samples keep undo entries cheap, including across Save As.
+#[derive(Clone, Default)]
+pub struct LightRevision {
+    pages: Vec<Bake>,
+    base: Option<Bake>,
+    published: Vec<LightSection>,
+    file: Option<String>,
+}
+
 #[derive(Default)]
 pub struct Partitions {
-    pages: Vec<(u64, LightMap)>,
+    pages: Vec<Bake>,
+    base: Option<Bake>,
     pub(super) source: PathBuf,
     names: BTreeMap<Region, String>,
     modified: BTreeMap<Region, Vec<u8>>,
@@ -128,11 +142,62 @@ impl Imported {
         index.retain_current_pages()?;
         Ok(index)
     }
+    pub fn light_revision(&self) -> LightRevision {
+        LightRevision {
+            pages: self.partitions.pages.clone(),
+            base: self.partitions.base.clone(),
+            published: self.index.irradiance.clone(),
+            file: self.index.light_map.clone(),
+        }
+    }
+    pub fn exchange_lighting(&mut self, other: &mut LightRevision) {
+        std::mem::swap(&mut self.partitions.pages, &mut other.pages);
+        std::mem::swap(&mut self.partitions.base, &mut other.base);
+        std::mem::swap(&mut self.index.irradiance, &mut other.published);
+        std::mem::swap(&mut self.index.light_map, &mut other.file);
+    }
+    pub fn clear_bakes(&mut self, bounds: [Point; 2]) {
+        let visible =
+            |b: [Point; 2]| (0..2).all(|i| b[0][i] < bounds[1][i] && b[1][i] > bounds[0][i]);
+        self.partitions.pages.retain(|p| !visible(p.1.bounds));
+        self.index.irradiance.retain(|p| !visible(p.bounds));
+        if self
+            .partitions
+            .base
+            .as_ref()
+            .is_some_and(|p| visible(p.1.bounds))
+        {
+            self.partitions.base = None;
+            self.index.light_map = None;
+        }
+    }
+    pub fn freeze_base(&mut self, map: LightMap) -> Result<()> {
+        map.validate()?;
+        let key = self.revision()?.light_key()?;
+        self.partitions.base = Some((key, Arc::new(map)));
+        self.index.light_map = None;
+        Ok(())
+    }
+    pub(super) fn read_base(&mut self) -> Result<()> {
+        if let Some(base) = self
+            .index
+            .load_light_map(|key| read(&self.partitions.source.join(key), LightMap::MAX_BYTES))?
+        {
+            self.partitions.base = Some((self.index.light_key()?, Arc::new(base)));
+        }
+        Ok(())
+    }
+    pub(super) fn valid_base(&self) -> Result<Option<&LightMap>> {
+        let Some((key, page)) = &self.partitions.base else {
+            return Ok(None);
+        };
+        Ok((*key == self.revision()?.light_key()?).then_some(page.as_ref()))
+    }
     pub fn freeze_region(&mut self, map: LightMap) -> Result<()> {
         map.validate()?;
         let key = self.revision()?.section_key(map.bounds)?;
         self.partitions.pages.retain(|p| p.1.bounds != map.bounds);
-        self.partitions.pages.push((key, map));
+        self.partitions.pages.push((key, Arc::new(map)));
         Ok(())
     }
     pub fn page_count(&self) -> usize {
@@ -154,12 +219,13 @@ impl Imported {
         Ok(data)
     }
     pub fn preview_pages(&self, bounds: [Point; 2]) -> Result<Option<LightMap>> {
+        let base = self.valid_base()?.cloned();
         if self.page_count() == 0 {
-            return Ok(None);
+            return Ok(base);
         }
         let mut preview = self.revision()?;
         let staged = self.stage_pages(&mut preview)?;
-        preview.visible_light(bounds, [100, 39], |name| {
+        preview.compose_light(bounds, [100, 39], base, |name| {
             if let Some(bytes) = staged.get(name) {
                 Ok(bytes.clone())
             } else {

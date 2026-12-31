@@ -44,8 +44,18 @@ pub struct Allowance {
     pub representation: Representation,
     pub slots: u32,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Admission {
+    Required,
+    Visible,
+    Reduced,
+    OutsideView,
+    VolumeBudget,
+    ParticleBudget,
+}
 #[derive(Clone, Debug)]
 pub struct Allocation {
+    pub reasons: BTreeMap<Source, Admission>,
     pub choices: BTreeMap<Source, Allowance>,
     pub particles: u64,
     pub cells: u64,
@@ -145,6 +155,7 @@ impl Governor {
         let max_cells = (self.volume_cells as u64).saturating_mul(u64::from(self.level)) / 4;
         let (mut particles, mut cells) = (0u64, 0u64);
         let mut choices = BTreeMap::new();
+        let mut reasons = BTreeMap::new();
         for item in ranked {
             let need = item.cells as u64;
             let free = max_slots.saturating_sub(particles);
@@ -159,18 +170,20 @@ impl Governor {
             } else {
                 Representation::Hidden
             };
-            let representation = if item.interactive {
-                Representation::Live
+            let (representation, reason) = if item.interactive {
+                (Representation::Live, Admission::Required)
             } else if !item.visible || item.coverage == 0. {
-                Representation::Hidden
-            } else if need > max_cells.saturating_sub(cells)
-                || slots == 0 && need == 0
-                || item.baked && slots * 4 < requested
-            {
-                fallback
+                (Representation::Hidden, Admission::OutsideView)
+            } else if need > max_cells.saturating_sub(cells) {
+                (fallback, Admission::VolumeBudget)
+            } else if slots == 0 && need == 0 || item.baked && slots * 4 < requested {
+                (fallback, Admission::ParticleBudget)
+            } else if slots < requested {
+                (Representation::Live, Admission::Reduced)
             } else {
-                Representation::Live
+                (Representation::Live, Admission::Visible)
             };
+            reasons.insert(item.source, reason);
             let admitted = if representation == Representation::Live {
                 particles += slots;
                 cells += need;
@@ -192,6 +205,7 @@ impl Governor {
             )?;
         }
         Ok(Allocation {
+            reasons,
             choices,
             particles,
             cells,

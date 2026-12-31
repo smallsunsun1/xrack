@@ -1,6 +1,6 @@
 use super::*;
 
-fn load(root: &FsPath, dir: &FsPath, name: &str) -> Result<Image> {
+pub(super) fn load(root: &FsPath, dir: &FsPath, name: &str) -> Result<Image> {
     let path = resolve(root, dir, name)?;
     let pixels = xrack_assets::decode_png(&read(&path, 80 << 20)?)?;
     Image::new(pixels.size, pixels.rgba)
@@ -109,6 +109,16 @@ fn metadata(
             .and_then(|v| u16::try_from(v).ok())
             .ok_or("Invalid hit_points value")?;
     }
+    if let Some(platform) = values.get("xr_platform") {
+        let settings: Platform = match platform.as_str() {
+            Some(s) => serde_json::from_str(s),
+            None => serde_json::from_value(platform.clone()),
+        }
+        .map_err(|e| format!("Invalid xr_platform on tile {gid}: {e}"))?;
+        settings.validate()?;
+        info.platform = Some(settings);
+        info.solid = true;
+    }
     info.material = label("material");
     info.sound = label("sound");
     info.action = label("action");
@@ -137,6 +147,7 @@ struct Source<'a> {
     layout: Layout,
     bytes: usize,
     images: &'a mut Vec<SpriteInput>,
+    surfaces: &'a mut BTreeMap<String, SurfaceMaps>,
     entries: BTreeMap<u32, TileInfo>,
 }
 impl Source<'_> {
@@ -236,6 +247,26 @@ impl Source<'_> {
                         }
                     }
                 }
+                if let Some(url) = info.properties.get("xr_material").and_then(Value::as_str) {
+                    let (root, _) = self
+                        .paths
+                        .ok_or("Open the source map for material references")?;
+                    let path = resolve(root, directory.ok_or("Tileset has no folder")?, url)?;
+                    let surface: crate::atelier::material::Surface =
+                        serde_json::from_slice(&read(&path, 1 << 20)?)
+                            .map_err(|e| format!("Invalid material '{url}': {e}"))?;
+                    for key in surface.paths() {
+                        resolve(root, folder(&path), key)?;
+                    }
+                    let maps = surface.resolve(&path, src.size())?;
+                    for img in maps.channels.iter().flatten() {
+                        self.bytes += img.pixels().len();
+                        if self.bytes > 256 << 20 {
+                            return Err("Tile material textures exceed decoded budget".into());
+                        }
+                    }
+                    self.surfaces.insert(info.frame.clone(), maps);
+                }
                 let mut input = SpriteInput::centered(&info.frame, src);
                 input.collision = Some(vec![]);
                 self.images.push(input);
@@ -259,11 +290,13 @@ pub(super) fn palette(
     layout: Layout,
     paths: Option<(&FsPath, &FsPath)>,
     images: &mut Vec<SpriteInput>,
+    surfaces: &mut BTreeMap<String, SurfaceMaps>,
 ) -> Result<BTreeMap<u32, TileInfo>> {
     let mut source = Source {
         layout,
         paths,
         images,
+        surfaces,
         bytes: 0,
         entries: BTreeMap::new(),
     };

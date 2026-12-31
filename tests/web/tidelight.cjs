@@ -4,7 +4,8 @@ const assert = require("node:assert/strict");
 const {once} = require("node:events");
 const path = require("node:path");
 const fs = require("node:fs/promises");
-const {createServer, launch} = require("../../examples/web/tests/browser.cjs");
+const {launch} = require("../../examples/web/tests/browser.cjs");
+const {siteServer} = require("../../examples/tidelight/serve.cjs");
 
 async function exercise(browser, url, captures) {
     const page = await browser.newPage({hasTouch:true, viewport:{width:1280,height:720}});
@@ -151,13 +152,20 @@ async function main() {
     const dir=path.resolve(process.argv[2]);
     const captures=process.argv[3];
     if(captures) await fs.mkdir(captures,{recursive:true});
-    const server=createServer(dir);
+    const server=await siteServer(dir);
     server.listen(0,"127.0.0.1");
     await once(server,"listening");
     let browser;
     try{
         browser=await launch();
         const url="http://127.0.0.1:"+server.address().port+"/";
+        const {pages} = await (await fetch(url+"catalog.json")).json();
+        for (const file of pages) {
+            const response = await fetch(url+"content/"+file, {method:"HEAD"});
+            assert.equal(response.status, 200, file);
+            assert.ok(Number(response.headers.get("Content-Length")) > 0, file);
+        }
+        assert.equal((await fetch(url+"content/not-in-catalog.xrstage")).status, 404);
         await phone(browser,url,captures);
         await exercise(browser,url,captures);
     }finally{

@@ -8,9 +8,12 @@ use panel::{Diagram, MINT, PLUM};
 pub(super) struct Work {
     pub start: Option<Point>,
     pub end: Option<Point>,
-    pub parameters: BTreeMap<String, f32>,
+    pub replay: art::MotionReplay,
     pub active: String,
+    pub elapsed: u64,
     pub state: usize,
+    pub point: usize,
+    pub moving: Option<usize>,
     spring: art::ChainSpring,
     previous: Option<u64>,
     solved: Option<art::Pose>,
@@ -125,12 +128,73 @@ pub(super) fn edit(
             if graph.entry == selected {
                 graph.entry = value.into();
             }
+            for layer in &mut graph.overlays {
+                for k in &mut layer.states {
+                    if k == &selected {
+                        *k = value.into();
+                    }
+                }
+            }
             for t in &mut graph.transitions {
                 if t.from == selected {
                     t.from = value.into();
                 }
                 if t.to == selected {
                     t.to = value.into();
+                }
+            }
+        }
+        "states-axis" | "states-sync" => {
+            let state = graph.states.get_mut(&selected).ok_or("Choose a state")?;
+            if key == "states-axis" {
+                state.vertical = value.trim().into();
+            } else {
+                state.sync = (!value.is_empty()).then(|| value.into())
+            }
+        }
+        "states-overlays" => graph.overlays = as_json(value)?,
+        "states-layer" => {
+            graph.overlays.retain(|o| o.root != j as u16);
+            if !value.is_empty() {
+                graph.overlays.push(art::MotionOverlay {
+                    root: j as u16,
+                    clip: value.into(),
+                    parameter: "attack".into(),
+                    mode: art::MixMode::Override,
+                    synchronized: false,
+                    states: vec![selected.clone()],
+                });
+            }
+        }
+        "states-transition-priority"
+        | "states-transition-mode"
+        | "states-transition-ms"
+        | "states-transition-ease"
+        | "states-condition" => {
+            let t = graph
+                .transitions
+                .iter_mut()
+                .find(|t| t.from == selected)
+                .ok_or("Choose a transition destination first")?;
+            match key {
+                "states-transition-priority" => t.priority = value.parse().map_err(err)?,
+                "states-transition-ms" => t.fade_ms = value.parse().map_err(err)?,
+                "states-condition" => t.gate = as_json(value)?,
+                "states-transition-mode" => {
+                    t.interrupt = match value.to_lowercase().as_str() {
+                        "open" => art::Interrupt::Open,
+                        "higherpriority" => art::Interrupt::HigherPriority,
+                        "locked" => art::Interrupt::Locked,
+                        _ => return Err("Choose Open, HigherPriority or Locked".into()),
+                    }
+                }
+                _ => {
+                    t.curve = match value.to_lowercase().as_str() {
+                        "linear" => art::Ease::Linear,
+                        "smooth" => art::Ease::Smooth,
+                        "hold" => art::Ease::Hold,
+                        _ => return Err("Choose Linear, Smooth or Hold".into()),
+                    }
                 }
             }
         }
@@ -150,7 +214,14 @@ pub(super) fn edit(
         }
         "states-route" => {
             // A simple destination edit creates a reusable triggered transition.
-            graph.transitions.retain(|t| t.from != selected);
+            if let Some(i) = graph.transitions.iter().position(|t| t.from == selected) {
+                if value.is_empty() {
+                    graph.transitions.remove(i);
+                } else {
+                    graph.transitions[i].to = value.to_string();
+                }
+                return s.validate();
+            }
             if !value.is_empty() {
                 graph.transitions.push(art::Transition {
                     from: selected,
@@ -158,6 +229,9 @@ pub(super) fn edit(
                     gate: art::Gate::Above("trigger".into(), 0.5),
                     fade_ms: 120,
                     minimum_ms: 0,
+                    priority: 0,
+                    interrupt: art::Interrupt::Open,
+                    curve: art::Ease::Linear,
                 });
             }
         }
@@ -213,6 +287,17 @@ pub(super) fn fields_for(
             field("states-name", "State", name),
             field("states-start", "Entry state", &g.entry),
             field("states-key", "Blend parameter", &state.parameter),
+            field("states-axis", "Vertical axis", &state.vertical),
+            field(
+                "states-sync",
+                "Timing source",
+                state.sync.as_deref().unwrap_or(""),
+            ),
+            field(
+                "states-clip",
+                "Selected sample",
+                state.points.get(work.point).map_or("", |p| p.clip.as_str()),
+            ),
             field("states-line", "Blend points", json(&state.points)),
             field(
                 "states-route",
@@ -226,11 +311,40 @@ pub(super) fn fields_for(
             field(
                 "states-parameters",
                 "Preview values",
-                json(&work.parameters),
+                json(work.replay.values()),
             ),
+            field(
+                "states-layer",
+                "Masked action on this joint",
+                g.overlays
+                    .iter()
+                    .find(|o| o.root == j as u16)
+                    .map_or("", |o| o.clip.as_str()),
+            ),
+            field("states-overlays", "Masked layers", json(&g.overlays)),
             field("states-links", "Transitions", json(&g.transitions)),
             field("states-data", "Controller", json(g)),
         ]);
+        if let Some(t) = g.transitions.iter().find(|t| &t.from == name) {
+            rows.splice(
+                8..8,
+                [
+                    field("states-transition-priority", "Priority", t.priority),
+                    field("states-transition-ms", "Fade / ms", t.fade_ms),
+                    field(
+                        "states-transition-ease",
+                        "Fade curve",
+                        format!("{:?}", t.curve),
+                    ),
+                    field(
+                        "states-transition-mode",
+                        "Allow interruption",
+                        format!("{:?}", t.interrupt),
+                    ),
+                    field("states-condition", "Conditions", json(&t.gate)),
+                ],
+            );
+        }
     } else if tool == 21 {
         if let Some(c) = m.current() {
             let at = motion::cursor(c, tick).min(c.duration_ms - 1);
@@ -271,53 +385,142 @@ pub(super) fn fields_for(
 }
 impl Work {
     pub fn reset(&mut self) {
+        self.replay.rewind();
+        self.active.clear();
+        self.elapsed = 0;
+        self.last_cue.clear();
         self.spring.reset();
         self.solved = None;
         self.previous = None;
         self.start = None;
         self.end = None;
     }
-    pub fn controller(&mut self, rig: &Skin, ms: u64) -> Result<art::RigPlayback> {
-        let mut player = art::Animator::default();
-        player.parameters = self.parameters.clone();
-        let sample = player.advance(&rig.motion, u32::try_from(ms).map_err(err)?)?;
+    pub fn record(&mut self, tick: u64, values: BTreeMap<String, f32>) -> Result<()> {
+        self.replay.record(tick, values)?;
+        if self.previous.is_some_and(|n| n >= tick) {
+            self.spring.reset();
+            self.previous = None;
+            self.solved = None;
+        }
+        Ok(())
+    }
+    pub fn controller(&mut self, rig: &Skin, tick: u64) -> Result<art::RigPlayback> {
+        let sample = self.replay.sample(&rig.motion, tick, 60)?;
         self.active = sample.state;
-        self.last_cue = sample
-            .events
-            .last()
-            .map(|c| c.cue.name.clone())
+        self.elapsed = sample.elapsed;
+        self.last_cue = self
+            .replay
+            .last_cue()
+            .map(|v| v.cue.name.clone())
             .unwrap_or_default();
         Ok(sample.play)
     }
-    pub fn constrain(&mut self, style: &mut view::Appearance, rig: &Skin, ms: u64) -> Result<()> {
+    pub fn constrain(
+        &mut self,
+        style: &mut view::Appearance,
+        rig: &Skin,
+        tick: u64,
+        controller: bool,
+    ) -> Result<()> {
         if rig.motion.springs.is_empty() || !style.motion.enabled {
+            self.previous = None;
+            self.solved = None;
+            self.spring.reset();
             return Ok(());
         }
-        if self.previous != Some(ms) {
+        if self.previous.is_some_and(|last| last > tick) {
+            self.spring.reset();
+            self.previous = None;
+            self.solved = None;
+        }
+        let start = self.previous.map_or(0, |n| n + 1);
+        // Integrate every skipped fixed step. A long seek cannot be
+        // approximated by stepping the final pose for a single display frame.
+        for step in start..=tick {
+            let ms = step * 1000 / 60;
+            let playback = if controller {
+                self.replay.sample(&rig.motion, step, 60)?.play
+            } else {
+                style.motion.clone()
+            };
             let mut local = rig.rest();
-            let anim = rig.animate(&style.motion, ms)?;
+            let anim = rig.animate(&playback, ms)?;
             for ((l, a), j) in local.iter_mut().zip(anim.deltas).zip(&rig.joints) {
                 *l = a.transform().then(*l);
                 if let Some(delta) = style.joints.get(&j.name) {
                     *l = delta.then(*l);
                 }
             }
-            let mut dt = ms.saturating_sub(self.previous.unwrap_or(ms));
-            if dt == 0 || dt > 250 {
-                self.spring.reset();
-                dt = 16;
-            }
-            self.solved = Some(self.spring.constrained_pose(
-                rig,
-                &local,
-                &style.targets,
-                &[],
-                dt as f32 * 0.001,
-            )?);
-            self.previous = Some(ms);
+            self.solved =
+                Some(
+                    self.spring
+                        .constrained_pose(rig, &local, &style.targets, &[], 1. / 60.)?,
+                );
+            self.previous = Some(step);
         }
         style.solved = self.solved.clone();
         Ok(())
+    }
+    pub fn plot(&self, graph: &art::MotionGraph, ui: &mut AtelierDesk) {
+        let Some(state) = graph.states.values().nth(self.state) else {
+            return;
+        };
+        let mut points = Vec::new();
+        let mut wire = String::from("M10 108 L206 108 M108 10 L108 206");
+        let position = |p: &art::BlendPoint| {
+            [
+                108. + p.at.clamp(-1., 1.) * 92.,
+                108. - p.y.clamp(-1., 1.) * 92.,
+            ]
+        };
+        if !state.vertical.is_empty()
+            && let Ok(p) = state.grid()
+            && let Ok(mesh) = xrack::game::animation::Triangulation::build(&p)
+        {
+            for &[a, b, c] in mesh.triangles() {
+                for (i, j) in [(a, b), (b, c), (c, a)] {
+                    line(
+                        &mut wire,
+                        position(&state.points[i]),
+                        position(&state.points[j]),
+                    );
+                }
+            }
+        }
+        for (i, p) in state.points.iter().enumerate() {
+            let [x, y] = position(p);
+            points.push(StrokeDot {
+                x: x.into(),
+                y: y.into(),
+                radius: if self.point == i { 6. } else { 4. },
+                tone: Color(if self.point == i { MINT } else { PLUM }),
+            });
+        }
+        let v = |name: &str| {
+            f64::from(
+                self.replay
+                    .values()
+                    .get(name)
+                    .copied()
+                    .unwrap_or_default()
+                    .clamp(-1., 1.),
+            )
+        };
+        points.push(StrokeDot {
+            x: 108. + v(&state.parameter) * 92.,
+            y: 108. - v(&state.vertical) * 92.,
+            radius: 3.,
+            tone: Color(panel::WARM),
+        });
+        ui.set_blend_wires(wire);
+        ui.set_blend_points(points);
+        ui.set_blend_name(
+            state
+                .points
+                .get(self.point)
+                .map(|p| p.clip.clone())
+                .unwrap_or_default(),
+        );
     }
     pub fn diagram(&self, graph: &art::MotionGraph, out: &mut Diagram) {
         let mut ids = BTreeMap::new();
@@ -333,7 +536,7 @@ impl Work {
                 i,
                 name,
                 &label,
-                [18. + (i / 2) as f32 * 200., 26. + (i % 2) as f32 * 90.],
+                [252. + (i / 2) as f32 * 200., 26. + (i % 2) as f32 * 90.],
                 i == self.state,
                 if name == &self.active { MINT } else { PLUM },
             );

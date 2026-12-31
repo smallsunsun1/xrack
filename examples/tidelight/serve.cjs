@@ -2,7 +2,7 @@
 // exclusively to loopback and needs no package manager or third-party modules.
 const {createServer} = require("node:http");
 const {createReadStream} = require("node:fs");
-const {realpath,stat} = require("node:fs/promises");
+const {realpath,stat,readFile} = require("node:fs/promises");
 const {join,sep} = require("node:path");
 const {spawn} = require("node:child_process");
 
@@ -11,11 +11,18 @@ const mime = {
     wasm:"application/wasm", wav:"audio/wav", png:"image/png", ttf:"font/ttf",
     txt:"text/plain; charset=utf-8", json:"application/json",
 };
-const files = /^(?:index\.html|catalog\.json|ui\.ttf|font-license\.txt|tidelight(?:\.js|_bg\.wasm)|snippets\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.js|content\/[a-z0-9_-]+\.(?:xratlas|xrworld|xrchunk|xrvfx|xrvfxlib|xrwater|png|wav))$/i;
+const files = /^(?:index\.html|catalog\.json|ui\.ttf|font-license\.txt|tidelight(?:\.js|_bg\.wasm)|snippets\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.js)$/i;
 
-async function start(){
-    const root = await realpath(__dirname);
-    await Promise.all(["index.html","catalog.json","tidelight_bg.wasm"].map(name=>stat(join(root,name))));
+async function siteServer(folder){
+    const root = await realpath(folder);
+    const catalog = JSON.parse(await readFile(join(root,"catalog.json"), "utf8"));
+    const pages = new Set(catalog.pages.map(name=>{
+        if (typeof name !== "string" || !/^[a-z0-9_-]+\.[a-z0-9]+$/i.test(name)) {
+            throw Error("Invalid content name");
+        }
+        return "content/"+name;
+    }));
+    await Promise.all(["index.html","tidelight_bg.wasm"].map(name=>stat(join(root,name))));
     const server = createServer(async (request,response)=>{
         try{
             if (!["GET","HEAD"].includes(request.method)) {
@@ -27,7 +34,7 @@ async function start(){
                 return;
             }
             const relative = request.url.split("?")[0].slice(1) || "index.html";
-            if(!files.test(relative)) throw Error("Unknown route");
+            if(!files.test(relative) && !pages.has(relative)) throw Error("Unknown route");
             const path = await realpath(join(root,relative));
             if(!path.startsWith(root+sep)) throw Error("External file");
             const info = await stat(path);
@@ -46,6 +53,11 @@ async function start(){
             response.writeHead(404).end();
         }
     });
+    return server;
+}
+
+async function start(){
+    const server = await siteServer(__dirname);
     server.listen(0,"127.0.0.1",()=>{
         const base="http://127.0.0.1:"+server.address().port+"/";
         const address=base+(process.argv.includes("--en")?"?lang=en-US":"");
@@ -59,4 +71,7 @@ async function start(){
         }
     });
 }
-start().catch(e=>{console.error(e.message);process.exitCode=1;});
+module.exports = {siteServer};
+if (require.main === module) {
+    start().catch(e=>{console.error(e.message);process.exitCode=1;});
+}

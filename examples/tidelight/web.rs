@@ -7,6 +7,7 @@ mod auto;
 mod game;
 mod harbor;
 mod host;
+mod inspection;
 mod paint;
 
 use art::Result;

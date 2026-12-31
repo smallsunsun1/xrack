@@ -358,3 +358,54 @@ impl Preview {
         record_objects(&RecordList::new("Shard", rows), |_| None, |_| None)
     }
 }
+
+pub(super) fn receiver() -> Arc<SceneModel> {
+    let material = MeshAsset3D::new(MeshAsset::Static(Mesh3D::Box));
+    let rows = [
+        ("wall", [0., 0., -1.3], [12., 8., 0.1]),
+        ("floor", [0., -1.4, 0.], [12., 0.1, 5.]),
+    ]
+    .into_iter()
+    .map(|(id, [x, y, z], size)| {
+        model(
+            &material,
+            id.into(),
+            Pose {
+                at: Point3D::new(x, y, z),
+                rotation: Vector3D::default(),
+            },
+            size,
+            Color(0x8792a7ff),
+        )
+    })
+    .collect();
+    record_objects(&RecordList::new("Shard", rows), |_| None, |_| None)
+}
+
+pub(super) fn lamp(l: fx::SceneLamp) -> atelier_ui::EffectLamp {
+    let gain = l.spec.color.into_iter().fold(1f32, f32::max);
+    let rgb = l.spec.color.map(|v| {
+        let c = (v / gain).clamp(0., 1.);
+        let u = if c <= 0.0031308 {
+            c * 12.92
+        } else {
+            1.055 * c.powf(1. / 2.4) - 0.055
+        };
+        (u * 255.).round() as u8
+    });
+    atelier_ui::EffectLamp {
+        kind: "point".into(),
+        x: l.at[0].into(),
+        y: l.at[1].into(),
+        z: l.at[2].into(),
+        yaw: 0.,
+        elevation: 0.,
+        intensity: (gain * l.spec.gain).into(),
+        range: l.spec.range.into(),
+        inner_angle: 0.,
+        outer_angle: 45.,
+        color: Color(u32::from_be_bytes([rgb[0], rgb[1], rgb[2], 255])),
+        casts_shadow: l.spec.shadows,
+        layers: i64::from(l.spec.mask),
+    }
+}

@@ -1552,7 +1552,7 @@ resource-anim = New animation
 resource-effect = New particles
 resource-open = Open resource
 resource-model = Animation preview mesh
-standalone-filter = Studio resources (*.xrmaterial *.xranim *.xreffect *.xrmix *.xrvfx *.xrsprite *.xrworld *.xrwater *.png *.psd *.psb *.ase *.aseprite *.tmj *.tmx)
+standalone-filter = Studio resources (*.xrmaterial *.xranim *.xreffect *.xrmix *.xrvfx *.xrsprite *.xratlas *.xrworld *.xrwater *.xrstage *.xrskill *.png *.psd *.psb *.ase *.aseprite *.tmj *.tmx)
 cells-editor = Edit a world cell
 cells-hint = Enter signed cell coordinates and choose an indexed scene. Parent hierarchies load together. Save appends the changed pages.
 cell-x-label = Cell X
@@ -2241,3 +2241,5 @@ atelier-open = 2D & VFX Atelier
 atelier-new-graph = Effect graph
 atelier-new-sprite = Layered sprite
 atelier-new-map = Tile world
+
+atelier-new-stage = 2D stage

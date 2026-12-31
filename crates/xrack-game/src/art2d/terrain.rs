@@ -67,7 +67,8 @@ impl Strip {
         }
         (0..2).all(|axis| hi[axis] >= bounds[0][axis] && lo[axis] <= bounds[1][axis])
     }
-    pub fn meshes(
+    /// The first element identifies the palette tile, including decoration variants.
+    pub fn tile_meshes(
         &self,
         atlas: &Atlas,
         tiles: &BTreeMap<u32, TileInfo>,
@@ -99,11 +100,11 @@ impl Strip {
             for p in &mut mesh.uv {
                 *p = uv(f, size, *p);
             }
-            out.push((f.page, mesh));
+            out.push((id, mesh));
         }
         let (f, size) = frame(self.border)?;
         out.push((
-            f.page,
+            self.border,
             self.path
                 .stroke(self.tolerance, self.repeat)?
                 .packed(f, size)?,
@@ -116,7 +117,7 @@ impl Strip {
             for point in &mut mesh.points {
                 *point = placement.map(*point);
             }
-            out.push((f.page, mesh));
+            out.push((id, mesh));
         }
         Ok(out)
     }
@@ -182,10 +183,20 @@ impl WorldIndex {
         bounds: [Point; 2],
         shadows: bool,
     ) -> Result<Boundary> {
+        self.boundary_at(map, layer, bounds, shadows, 0)
+    }
+    pub fn boundary_at(
+        &self,
+        map: &WorldMap,
+        layer: &MapLayer,
+        bounds: [Point; 2],
+        shadows: bool,
+        ms: u64,
+    ) -> Result<Boundary> {
         let camera = mul(add(bounds[0], bounds[1]), 0.5);
         let delta = layer.translation(camera);
-        let window = map.layout.window(bounds.map(|v| sub(v, delta)))?;
-        let mut segments = map.segments(layer.key, window, shadows)?;
+        let window = map.coverage(bounds.map(|v| sub(v, delta)))?;
+        let mut segments = map.segments_at(layer.key, window, shadows, ms)?;
         for path in self
             .strips
             .iter()
@@ -253,6 +264,29 @@ impl Decoration {
     }
 }
 impl Strip {
+    /// Sample by normalized arc length. Velocity and position share the
+    /// same flattened path that produces the rendered strip.
+    pub fn sample_path(&self, u: f32) -> Result<(Point, Point)> {
+        require((0.0..=1.).contains(&u), "Path progress must be normalized")?;
+        let points = self.path.flatten(self.tolerance)?;
+        let length: f32 = points.windows(2).map(|p| len(sub(p[1].0, p[0].0))).sum();
+        let mut remaining = u * length;
+        let mut last = None;
+        for pair in points.windows(2) {
+            let dir = sub(pair[1].0, pair[0].0);
+            let distance = len(dir);
+            if distance < 1e-6 {
+                continue;
+            }
+            let axis = mul(dir, 1. / distance);
+            if remaining <= distance {
+                return Ok((add(pair[0].0, mul(axis, remaining)), axis));
+            }
+            remaining -= distance;
+            last = Some((pair[1].0, axis));
+        }
+        last.ok_or_else(|| "Empty motion path".into())
+    }
     pub fn details(
         &self,
         stroke: &Stroke,

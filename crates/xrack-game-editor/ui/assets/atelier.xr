@@ -1,6 +1,27 @@
 translations "i18n/catalog.toml";
 import { EffectLayer2D, ArtLayer2D } from "../../../xrack/ui/effects.xr";
 
+export struct EffectLamp {
+    kind:string, x:float,y:float,z:float, yaw:float,elevation:float, color:color,
+    intensity:float,range:float, inner-angle:float,outer-angle:float, casts-shadow:bool,layers:int
+}
+export struct StageMark {owner:int,key:int,x:float,y:float,title:string,tone:color,active:bool}
+component StageKey inherits Rectangle {
+    in property <StageMark> stamp;
+    signal change(owner:int,key:int,dx:float);
+    private property <length> start;
+    width:91px;height:24px;border-radius:4px;
+    border-width:1px;border-color <- root.stamp.active?#fff1a5:root.stamp.tone;
+    background <- move-point.has-hover||root.stamp.active?#334f63:#1b2f41;
+    Text{x:6px;width:80px;height:24px;vertical-alignment:center;font-size:11px;overflow <- elide;max-lines:1;
+        color <- root.stamp.tone;text <- root.stamp.title;}
+    move-point := TouchArea {width:100%;height:100%;cursor-shape:pointer;accessible-name <- root.stamp.title;
+        pointer-event(e)=>{
+            if e.kind==PointerEventKind.down{root.start=e.x;}
+            if e.kind==PointerEventKind.up{root.change.emit(root.stamp.owner,root.stamp.key,(e.x - root.start)/1px);}
+        }
+    }
+}
 export struct PanelItem { id:int, title:string, detail:string, active:bool, tone:color, topic:string, sockets:int }
 export struct FormValue { key:string, title:string, content:string, editable:bool, topic:string, ordinal:int }
 export struct FxCard {
@@ -142,6 +163,23 @@ export component AtelierDesk inherits Window {
     title <- @tr("fx-title");
     width: 1360px; height: 854px; background:#0e131c;
     in property <int> mode;
+    in property <float> stage-width:800;
+    in property <float> stage-height:308;
+    in property <bool> stage-take;
+    in property <int> stage-tier;
+    in property <float> tick-pitch:5;
+    in property <[StageMark]> stage-keys;
+    in property <string> stage-port;
+    in property <string> stage-source;
+    in property <bool> stage-bound;
+    in property <[StageMark]> stage-tracks;
+    private property <string> sound-file;
+    private property <bool> stage-hover;
+    private property <float> drop-x:400;
+    private property <float> drop-y:154;
+    signal place-files(files:[string],x:float,y:float);
+    cue-audio := SoundEffect{source <- root.sound-file;volume:0.32;}
+    public function play-cue(path:string){root.sound-file=path;cue-audio.play();}
     in property <string> document;
     in property <string> failure;
     in property <Metric> status;
@@ -168,6 +206,7 @@ export component AtelierDesk inherits Window {
     out property <bool> chinese <- I18n.locale()=="zh-CN";
     in property <bool> baked;
     in property <scenemodel3d> scenery;
+    in property <[EffectLamp]> lamps;
     in property <bool> guide;
     in property <bool> gi;
     in property <bool> flow-mode;
@@ -182,6 +221,11 @@ export component AtelierDesk inherits Window {
     in property <bool> multi-select;
     in property <bool> particle-table;
     in property <bool> library-page;
+    in property <string> event-input;
+    in property <bool> controller-view;
+    in property <string> blend-name;
+    in property <string> blend-wires;
+    in property <[StrokeDot]> blend-points;
     in property <string> query;
     private property <bool> posing <- root.mode==1 && root.motion;
     in property <int> update-id;
@@ -212,6 +256,7 @@ export component AtelierDesk inherits Window {
     in property <int> accent-index;
     in-out property <bool> playing;
     private property <bool> closing;
+    private property <bool> blend-held;
     private property <length> start-x;
     private property <length> start-y;
     private property <bool> pressed;
@@ -234,6 +279,14 @@ export component AtelierDesk inherits Window {
         mode:open-file; title <- @tr("fx-choose"); name-filters:[@tr("fx-fxfilter")];
         accepted(paths)=>{root.io.emit("open",self.selected-file);}
     }
+    stage-asset := FileDialog {
+        mode:open-file;title <- @tr("stage-place");name-filters:[@tr("stage-filter-files")];
+        accepted(paths)=>{root.io.emit("place",self.selected-file);}
+    }
+    stage-recording := FileDialog {
+        mode:open-file;title <- @tr("stage-open-take");
+        accepted(paths)=>{root.io.emit("open-take",self.selected-file);}
+    }
     module-file := FileDialog {
         mode:save-file; title <- @tr("fx-export-module"); file-name:"module.xrvfxlib";
         accepted(paths)=>{root.io.emit("module",self.selected-file);}
@@ -251,11 +304,11 @@ export component AtelierDesk inherits Window {
         accepted(paths)=>{root.io.emit("sheet",self.selected-file);}
     }
     export-file := FileDialog {
-        mode:save-file; title <- @tr("fx-output"); file-name <- root.mode==2?"terrain.xrworld":root.mode==3?"cove.xrwater":"frames.xratlas";
+        mode:save-file; title <- @tr("fx-output"); file-name <- root.mode==4?"scene.xrstage":root.mode==2?"terrain.xrworld":root.mode==3?"cove.xrwater":"frames.xratlas";
         accepted(paths)=>{root.io.emit("export",self.selected-file);}
     }
     archive-file := FileDialog {
-        mode:save-file; title <- @tr("fx-cache"); file-name:"take.xrsim";
+        mode:save-file; title <- @tr("fx-cache"); file-name <- root.mode==4?"take.xrtake":"take.xrsim";
         accepted(paths)=>{root.io.emit("cache",self.selected-file);}
     }
     private pure function metric(entry:Metric)->string{
@@ -270,7 +323,7 @@ export component AtelierDesk inherits Window {
     Shortcut {sequence:"Primary+S";activated=>{save-file.open();}}
     Shortcut {sequence:"Primary+O";activated=>{open-file.open();}}
     frame := FrameAnimation {
-        running <- (root.playing || root.probe-pending) && !root.scrubbing;
+        running <- (root.playing || root.probe-pending || root.mode==4) && !root.scrubbing;
         triggered(delta,elapsed,tick)=>{root.pulse.emit(delta);}
     }
     page := ScrollView {
@@ -290,8 +343,10 @@ export component AtelierDesk inherits Window {
             label <- @tr("fx-map");go=>{root.command.emit("workspace",2);}}
         water-page := DeskButton {x:582px;y:13px;width:84px;height:34px;quiet:true;selected <- root.mode==3;
             label <- @tr("water-title");go=>{root.command.emit("workspace",3);}}
-        Text {x:675px;y:15px;width:144px;height:31px;color <- root.dirty?#ffca8f:#8596ac;font-size:12px;
-            text <- root.document + (root.dirty?"   •":"");max-lines:1;overflow <- elide;vertical-alignment:center;}
+        stage-page := DeskButton {x:672px;y:13px;width:98px;height:34px;quiet:true;selected <- root.mode==4;
+            label <- @tr("stage-title");go=>{root.command.emit("workspace",4);}}
+        Text {x:775px;y:15px;width:50px;visible <- root.dirty;height:31px;color <- root.dirty?#ffca8f:#8596ac;font-size:12px;
+            text <- "●";max-lines:1;overflow <- elide;vertical-alignment:center;}
         language := DeskButton {x:832px;y:14px;width:78px;quiet:true;label <- @tr("fx-other-language");go=>{root.command.emit("language",0);}}
         undo-edit := DeskButton {x:917px;y:14px;width:68px;quiet:true;label <- @tr("undo");go=>{root.command.emit("undo",0);}}
         redo-edit := DeskButton {x:988px;y:14px;width:68px;quiet:true;label <- @tr("redo");go=>{root.command.emit("redo",0);}}
@@ -301,7 +356,7 @@ export component AtelierDesk inherits Window {
 
         Rectangle {x:14px;y:73px;width:206px;height:685px;border-radius:9px;background:#171d28;}
         Text {x:27px;y:86px;width:180px;height:22px;font-size:11px;font-weight:700;color:#8e9db5;
-            text <- root.mode==0 ? @tr("fx-entities") : root.mode==3 ? @tr("water-solvers") : @tr("fx-layers");vertical-alignment:center;}
+            text <- root.mode==4 ? @tr("stage-actions") : root.mode==0 ? @tr("fx-entities") : root.mode==3 ? @tr("water-solvers") : @tr("fx-layers");vertical-alignment:center;}
         if root.mode==0: Rectangle {x:147px;y:82px;width:63px;height:26px;background:#171d28;
             create-emitter := DeskButton {x:0px;width:29px;height:26px;label:"+";go=>{root.command.emit("emitter-add",0);}}
             drop-emitter := DeskButton {x:34px;width:29px;height:26px;label:"−";go=>{root.command.emit("emitter-remove",0);}}
@@ -340,14 +395,21 @@ export component AtelierDesk inherits Window {
             }}
         canvas-view := DeskButton {x:858px;y:80px;width:86px;height:27px;label <- @tr("fx-live");
             quiet:true;selected <- !root.world;go=>{root.command.emit("view",0);}}
-        spatial-view := DeskButton {x:948px;y:80px;width:86px;height:27px;label <- @tr("fx-world");
+        spatial-view := DeskButton {visible <- root.mode!=4;x:948px;y:80px;width:86px;height:27px;label <- @tr("fx-world");
             quiet:true;selected <- root.world;go=>{root.command.emit("view",1);}}
+        stage-insert := DeskButton {visible <- root.mode==4;x:948px;y:80px;width:86px;height:27px;selected:true;
+            label <- @tr("stage-place");go=>{stage-asset.open();}}
+        stage-open := DeskButton {visible <- root.mode==4;x:759px;y:80px;width:92px;height:27px;label <- @tr("stage-open-take");go=>{stage-recording.open();}}
         viewport := Rectangle {x:240px;y:115px;width:800px;height:308px;clip:true;background:#0b101a;
             Path {width:800px;height:308px;viewbox-width:800;viewbox-height:308;commands <- root.mesh-path;
                 visible <- root.mode==0;stroke <- root.flow-mode?#76dfc3:#182231;stroke-width:1px;fill:#00000000;}
             if !root.world: Rectangle {width:800px;height:308px;background:#00000000;
                 if root.mode!=0: ArtLayer2D {
-                    source <- root.view-name;frame <- root.update-id;view-width:800px;view-height:308px;
+                    x <- root.mode==4?(800 - root.stage-width)*0.5px:0px;
+                    y <- root.mode==4?(308 - root.stage-height)*0.5px:0px;
+                    source <- root.view-name;frame <- root.update-id;
+                    view-width <- root.mode==4?root.stage-width*1px:800px;
+                    view-height <- root.mode==4?root.stage-height*1px:308px;
                 }
                 EffectLayer2D {width:800px;height:308px;source <- root.overlay-name;frame <- root.update-id;}
                 Path {width:800px;height:308px;viewbox-width:800;viewbox-height:308;commands <- root.mesh-path;
@@ -361,7 +423,8 @@ export component AtelierDesk inherits Window {
             pool-view := SceneView3D {
                 visible <- root.world;width:800px;height:308px;
                 camera-yaw <- root.mode==3?16:12;camera-pitch <- root.mode==3?30:8;camera-distance <- root.mode==3?6.85:6.4;
-                scene-background:#101929;ambient-intensity:0.65;
+                scene-background:#101929;ambient-intensity <- Model.count(root.lamps)>0?0.22:0.65;
+                lights <- root.lamps;
                 model <- root.scenery;
                 render-extensions <- root.mode==3? [] : root.mode==0 ? [root.overlay-name] : [root.view-name,root.overlay-name];
                 render-extension-revision <- root.update-id;
@@ -391,6 +454,28 @@ export component AtelierDesk inherits Window {
                     }
                 }
             }
+            asset-drop := DropArea {
+                visible <- root.mode==4;enabled <- root.mode==4;
+                width:800px;height:308px;accept-files <- root.mode==4;
+                file-extensions:["xratlas","xrworld","xrvfx","xrskill","xrwater","png"];
+                position-changed(x,y)=>{root.drop-x=x/1px;root.drop-y=y/1px;}
+                files-entered(paths)=>{root.stage-hover=true;}
+                files-dropped(paths)=>{root.stage-hover=false;root.place-files.emit(paths,root.drop-x,root.drop-y);}
+                files-failed(reason)=>{root.stage-hover=false;}
+                exited=>{root.stage-hover=false;}
+                if root.stage-hover: Rectangle{x:5px;y:5px;width:790px;height:298px;border-color:#75f4d2;border-width:2px;
+                    background:#0c2538cd;border-radius:6px;
+                    Text{width:100%;height:100%;horizontal-alignment:center;vertical-alignment:center;
+                        font-size:17px;color:#93f5d7;text <- @tr("stage-drop");}
+                }
+            }
+            Rectangle {x:411px;y:270px;width:379px;height:32px;border-radius:6px;background:#132236ed;
+                visible <- root.mode==0 && root.event-input!="" && !root.baked && !root.flow-mode && !root.world;
+                event-prev := DeskButton {x:3px;y:2px;width:38px;height:28px;label:"‹";go=>{root.command.emit("event-next",1);}}
+                event-name := DeskButton {x:45px;y:2px;width:202px;height:28px;selected:true;label <- root.event-input;go=>{root.command.emit("event-next",0);}}
+                event-next := DeskButton {x:251px;y:2px;width:38px;height:28px;label:"›";go=>{root.command.emit("event-next",0);}}
+                event-fire := DeskButton {x:293px;y:2px;width:83px;height:28px;label <- @tr("fx-trigger-event");go=>{root.command.emit("event-fire",0);}}
+            }
             Rectangle {x:10px;y:275px;width:385px;height:24px;border-radius:6px;background:#0d1320cb;
                 Text {x:8px;y:0px;width:367px;height:24px;color:#afc1da;font-size:11px;vertical-alignment:center;
                     text <- root.posing?@tr("fx-motion-note",clip:root.clip-label,tick:root.ticks,zoom:root.rig-zoom):root.metric(root.legend);max-lines:1;overflow <- elide;}
@@ -399,7 +484,15 @@ export component AtelierDesk inherits Window {
 
         Rectangle {x:232px;y:444px;width:816px;height:314px;background:#171d28;border-radius:9px;}
         Text {x:247px;y:454px;width <- (root.posing||root.mode==2)?112px:214px;height:22px;vertical-alignment:center;font-size:13px;font-weight:700;color:#e6edf8;
-            text <- root.posing ? @tr("fx-motion-scope",clip:root.clip-label) : root.mode==1 ? @tr("fx-rig-scope") : root.mode==2 && root.lamp-mode ? @tr("fx-lamp-collection") : root.mode==2 ? @tr("fx-map-scope",count:root.turns) : root.scope;max-lines:1;overflow <- elide;}
+            text <- root.mode==4?@tr("stage-sequence"):root.posing ? @tr("fx-motion-scope",clip:root.clip-label) : root.mode==1 ? @tr("fx-rig-scope") : root.mode==2 && root.lamp-mode ? @tr("fx-lamp-collection") : root.mode==2 ? @tr("fx-map-scope",count:root.turns) : root.scope;max-lines:1;overflow <- elide;}
+        if root.mode==4: Rectangle{x:460px;y:450px;width:580px;height:30px;background:#00000000;
+            stage-copy := DeskButton{x:4px;width:108px;height:28px;label <- @tr("stage-duplicate");go=>{root.playing=false;root.command.emit("stage-copy",0);}}
+            stage-event := DeskButton{x:118px;width:106px;height:28px;label <- @tr("stage-use");go=>{root.playing=false;root.command.emit("stage-event",0);}}
+            stage-tier := DeskButton{x:230px;width:130px;height:28px;label <- root.stage-tier==0?@tr("stage-desktop"):root.stage-tier==1?@tr("stage-compute"):@tr("stage-cpu");go=>{root.command.emit("stage-tier",0);}}
+            stage-take := DeskButton{x:366px;width:98px;height:28px;selected <- root.stage-take;
+                label <- root.stage-take?@tr("stage-unfreeze"):@tr("stage-freeze");go=>{root.command.emit("stage-take",0);}}
+            stage-reload := DeskButton{x:470px;width:103px;height:28px;label <- @tr("fx-reload");go=>{root.command.emit("sample",0);}}
+        }
         if root.mode==0: Rectangle {x:464px;y:451px;width:570px;height:30px;background:#00000000;
             flow := DeskButton {x:1px;width:96px;height:28px;selected <- root.flow-mode;label <- @tr("fx-flow");go=>{root.command.emit("field",0);}}
             route := DeskButton {x:103px;width:92px;height:28px;label <- @tr("fx-routing");go=>{root.command.emit("links",0);}}
@@ -435,9 +528,42 @@ export component AtelierDesk inherits Window {
                 Path {x:0px;y:0px;width <- root.canvas-width*1px;height <- root.canvas-height*1px;
                     viewbox-width <- root.canvas-width;viewbox-height <- root.canvas-height;
                     commands <- root.wiring;stroke:#789ac8;stroke-width:2px;fill:#00000000;}
+                if root.mode==4: Rectangle {width <- root.canvas-width*1px;height <- root.canvas-height*1px;background:#101723;
+                    for lane in root.stage-tracks: Rectangle{x:0px;y <- lane.y*1px;width <- root.canvas-width*1px;height:25px;background:#1a2636;
+                        Text{x:10px;width:118px;height:25px;vertical-alignment:center;overflow <- elide;max-lines:1;font-size:12px;
+                            color <- lane.active?#82ecd4:#a7b7d4;text <- lane.title;}
+                    }
+                    for point in root.stage-keys:StageKey{
+                        x <- point.x*1px;y <- point.y*1px;stamp <- point;
+                        change(owner,key,dx)=>{root.playing=false;root.canvas.emit("stage-cue",owner,key,dx,0);}
+                    }
+                    Rectangle{x <- (134 + root.ticks*root.tick-pitch)*1px;width:2px;height <- root.canvas-height*1px;background:#ffe19b;}
+                }
+                if root.mode==1 && root.controller-view: Rectangle {
+                    x:6px;y:6px;width:226px;height:222px;border-radius:8px;background:#182436;
+                    Path {width:216px;height:216px;viewbox-width:216;viewbox-height:216;
+                        commands <- root.blend-wires;stroke:#47637f;stroke-width:1px;fill:#00000000;}
+                    for pt in root.blend-points: Rectangle {
+                        x <- (pt.x - pt.radius)*1px;y <- (pt.y - pt.radius)*1px;
+                        width <- pt.radius*2px;height <- pt.radius*2px;border-radius <- pt.radius*1px;background <- pt.tone;
+                    }
+                    blend-pad := TouchArea {width:216px;height:216px;accessible-name <- @tr("fx-blend-samples");
+                        pointer-event(e)=>{
+                            if e.kind==PointerEventKind.down {root.playing=false;root.blend-held=true;root.canvas.emit("blend-start",0,0,e.x/1px,e.y/1px);}
+                            if e.kind==PointerEventKind.move && root.blend-held {root.canvas.emit("blend-move",0,0,e.x/1px,e.y/1px);}
+                            if e.kind==PointerEventKind.up && root.blend-held {root.blend-held=false;root.canvas.emit("blend-end",0,0,e.x/1px,e.y/1px);}
+                            if e.kind==PointerEventKind.cancel {root.blend-held=false;root.canvas.emit("blend-cancel",0,0,0,0);}
+                        }
+                    }
+                }
                 for card in root.nodes: GraphBlock {node <- card;solver <- root.mode==3;edit(op,key,port,x,y)=>{root.canvas.emit(op,key,port,x,y);}}
                 for slot in root.ports: GraphSocket {port <- slot;wire(source)=>{root.canvas.emit("wire",slot.id,slot.input,source,0);}}
             }
+        }
+        if root.mode==1 && root.controller-view: Rectangle {x:248px;y:724px;width:778px;height:26px;background:#171d28;
+            blend-grid := DeskButton {width:118px;height:26px;label <- @tr("fx-eight-directions");go=>{root.playing=false;root.canvas.emit("blend-grid",0,0,0,0);}}
+            Text {x:130px;width:642px;height:26px;vertical-alignment:center;font-size:11px;color:#bdd4ef;max-lines:1;overflow <- elide;
+                text <- @tr("fx-blend-guide",clip:root.blend-name);}
         }
         if root.posing: Rectangle {x:648px;y:724px;width:390px;height:28px;background:#00000000;
             key-now := DeskButton {x:0px;width:83px;height:27px;label <- @tr("fx-motion-key");selected:true;go=>{root.playing=false;root.command.emit("motion",1);}}
@@ -457,8 +583,18 @@ export component AtelierDesk inherits Window {
             attach := DeskButton {x:329px;width:94px;height:26px;label <- @tr("fx-attach-module");go=>{attach-file.open();}}
             publish := DeskButton {x:428px;width:104px;height:26px;label <- @tr("fx-export-module");go=>{module-file.open();}}
         }
-        Text {x:248px;y:727px;width <- root.mode==0?243px:root.posing?392px:781px;height:21px;color:#8ea2bd;font-size:11px;
-            text <- root.posing ? @tr("fx-motion-keys",index:root.selection,count:Model.count(root.marks)) : root.description;
+        if root.mode==4 && root.stage-port!="":Rectangle{x:245px;y:724px;width:798px;height:27px;background:#171d28;
+            choose-field := DeskButton{x:0px;width:249px;height:26px;label <- @tr("stage-port",name:root.stage-port);
+                go=>{root.command.emit("select-port",0);}}
+            choose-binding := DeskButton{x:258px;width:246px;height:26px;label <- @tr("stage-prompt",name:@tr("stage-binding-source",name:root.stage-source));
+                go=>{root.command.emit("select-source",0);}}
+            apply-binding := DeskButton{x:514px;width:136px;height:26px;label <- @tr("stage-apply");selected <- root.stage-bound;
+                go=>{root.playing=false;root.command.emit("bind-port",0);}}
+            unset-binding := DeskButton{x:660px;width:126px;height:26px;label <- @tr("stage-reset-value");
+                go=>{root.playing=false;root.command.emit("reset-port",0);}}
+        }
+        Text {x:248px;y:727px;visible <- !(root.mode==1&&root.controller-view)&&(root.mode!=4||root.stage-port=="");width <- root.mode==0?243px:root.posing?392px:781px;height:21px;color:#8ea2bd;font-size:11px;
+            text <- root.mode==4?@tr("stage-guide"):root.posing ? @tr("fx-motion-keys",index:root.selection,count:Model.count(root.marks)) : root.description;
             max-lines:1;overflow <- elide;vertical-alignment:center;}
 
         Rectangle {x:1060px;y:73px;width:286px;height:685px;background:#171d28;border-radius:9px;}
@@ -494,9 +630,9 @@ export component AtelierDesk inherits Window {
             Path {x:6px;y:7px;width:242px;height:43px;viewbox-width:242;viewbox-height:43;
                 commands <- root.ramp;stroke:#77dec2;stroke-width:1.8px;fill:#77dec21a;}
         }
-        cache := DeskButton {x:1076px;y:706px;width:118px;label <- root.mode==0 ? @tr("fx-cache") : @tr("fx-reset-brush");
-            go=>{if root.mode==0 {archive-file.open();} else {root.command.emit("reset-brush",0);}}}
-        bake := DeskButton {x:1202px;y:706px;width:128px;selected:true;label <- root.mode==0 ? @tr("fx-bake") : @tr("fx-output");
+        cache := DeskButton {x:1076px;y:706px;width:118px;label <- root.mode==4?@tr("stage-cache"):root.mode==0 ? @tr("fx-cache") : @tr("fx-reset-brush");
+            go=>{if root.mode==0||root.mode==4 {archive-file.open();} else {root.command.emit("reset-brush",0);}}}
+        bake := DeskButton {x:1202px;y:706px;width:128px;selected:true;label <- root.mode==4?@tr("stage-save"):root.mode==0 ? @tr("fx-bake") : @tr("fx-output");
             go=>{export-file.open();}}
 
         Rectangle {x:14px;y:770px;width:1332px;height:49px;border-radius:9px;background:#171d28;}
@@ -533,7 +669,7 @@ export component AtelierDesk inherits Window {
             label <- root.mode==0 ? @tr("fx-marks") : @tr("fx-focus");
             go=>{root.command.emit("stop",0);}}
         Text {x:20px;y:822px;width:1260px;height:29px;font-size:12px;vertical-alignment:center;
-            text <- root.failure!="" ? root.failure : root.status.kind!="" ? root.metric(root.status) : root.posing ? @tr("fx-motion-prep") : root.mode==2 && root.copying ? @tr("fx-stamp-guide") : root.mode==2 && root.lamp-mode ? @tr("fx-place-note") : root.hint;color <- root.failure==""?#98a8bf:#ffac98;max-lines:1;overflow <- elide;}
+            text <- root.failure!="" ? root.failure : root.status.kind!="" ? root.metric(root.status) : root.mode==4&&root.stage-take?@tr("stage-take-hint"):root.mode==4?@tr("stage-help"):root.posing ? @tr("fx-motion-prep") : root.mode==2 && root.copying ? @tr("fx-stamp-guide") : root.mode==2 && root.lamp-mode ? @tr("fx-place-note") : root.hint;color <- root.failure==""?#98a8bf:#ffac98;max-lines:1;overflow <- elide;}
         Text {x:1270px;y:822px;width:68px;height:29px;font-size:11px;vertical-alignment:center;horizontal-alignment:right;
             text <- ""+root.frequency+" Hz";color:#8d9fb6;}
     }

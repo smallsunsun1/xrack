@@ -35,6 +35,8 @@ pub(super) struct Emitter {
     pub palette: usize,
     pub pencil: Option<super::flow_paint::Pencil>,
     pub channel: usize,
+    pub input: event_input::EventInput,
+    pub test_values: BTreeMap<String, fx::Payload>,
     pub scale: f32,
 }
 fn clip(sample: Sample) -> EffectGraph {
@@ -126,6 +128,8 @@ impl Emitter {
             palette: 0,
             pencil: None,
             channel: 3,
+            input: Default::default(),
+            test_values: Default::default(),
             scale,
         };
         out.select(page)?;
@@ -185,7 +189,7 @@ impl Emitter {
                 self.watch(layer.start as usize)?;
             }
         }
-        Ok(())
+        self.input_for_selection(None)
     }
     pub fn watch(&mut self, slot: usize) -> Result<()> {
         self.timeline.inspect(Some(fx::Inspect {
@@ -238,6 +242,12 @@ impl Emitter {
         self.binding = key;
         if self.page().is_err() {
             self.select(0)?;
+        } else {
+            let name = self.input.name.clone();
+            self.test_values
+                .retain(|key, _| self.program.payloads.contains_key(key));
+            let preferred = self.test_routes().contains(&name).then_some(name.as_str());
+            self.input_for_selection(preferred)?;
         }
         Ok(())
     }
@@ -391,8 +401,10 @@ impl Emitter {
         ]
     }
     pub fn trigger(&mut self, x: f32, y: f32) -> Result<()> {
-        let position = self.effect_point([x, y]);
-        let action = if self.program.flow.is_some() {
+        self.fire(self.effect_point([x, y]))
+    }
+    pub fn fire(&mut self, position: fx::V3) -> Result<()> {
+        let action = if self.input.name == "@fluid" {
             let jet = fx::Injection {
                 center: position,
                 radius: 0.46,
@@ -403,17 +415,10 @@ impl Emitter {
             };
             Command::Puff(jet)
         } else {
-            let signal = self
-                .doc
-                .asset()
-                .links
-                .iter()
-                .find(|l| l.source.is_none())
-                .map(|link| link.signal.clone())
-                .ok_or("Connect an external event to an emitter first")?;
-            Command::Trigger(fx::Event::external(&self.program, &signal, position)?)
+            Command::Trigger(self.test_event(&self.input, position)?)
         };
         self.timeline.schedule(self.timeline.cursor(), action)?;
+        self.input.position = position;
         self.seek(self.timeline.cursor() + 1)
     }
     pub fn toggle_stop(&mut self) {

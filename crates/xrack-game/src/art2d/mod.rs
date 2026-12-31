@@ -19,9 +19,12 @@ mod order;
 mod pack;
 mod page;
 mod pager;
+mod platform;
 mod remesh;
 mod rig;
 mod rules;
+mod shadows;
+use shadows::validate_silhouette;
 mod skeleton;
 mod stream;
 mod terrain;
@@ -41,7 +44,8 @@ pub use map::*;
 pub use motion::*;
 pub use objects::*;
 pub use order::{
-    Blend, Camera, Clip, Draw, Focus, Material, SortAxis, SortKey, View, WaterSurface, order,
+    Blend, Camera, Clip, Draw, Focus, Material, ShadowSource, SortAxis, SortKey, View,
+    WaterSurface, order,
 };
 pub use pack::{
     Atlas, AtlasPage, AtlasSettings, Attachment, Costume, Frame, FrameKey, Library, Slot,
@@ -49,6 +53,7 @@ pub use pack::{
 };
 pub use page::*;
 pub use pager::*;
+pub use platform::*;
 pub use rig::{ChainSpring, Deformed, Influences, Joint, Morph, Pose, Skin, Spring};
 pub use rules::*;
 pub use stream::*;

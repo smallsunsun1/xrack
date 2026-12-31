@@ -148,6 +148,7 @@ impl Book {
                     "Sprite rectangle outside texture",
                 )?;
             }
+            validate_silhouette(&f.silhouette)?;
             for c in &f.collision {
                 c.validate()?;
             }
@@ -168,6 +169,10 @@ impl Book {
                         .flatten()
                         .all(|v| self.pages.get(v as usize).is_some_and(|p| p.size == dims)),
                 "Material maps must match the packed albedo",
+            )?;
+            require(
+                mat.shadow != ShadowSource::Outline || !sprite.silhouette.is_empty(),
+                "Paint an outline before using hand-authored shadows",
             )?;
             let mut d = Draw::new(1, sprite.mesh(dims));
             d.material = *mat;
@@ -298,6 +303,14 @@ impl Book {
             v.map(|x| x.checked_add(first).ok_or("Material page overflow"))
                 .transpose()
         };
+        m.smooth |= spec.smooth;
+        m.shadow = spec.shadow;
+        m.dissolve = m.dissolve.max(spec.dissolve);
+        m.rim = m.rim.max(spec.rim);
+        if m.blend == Blend::Alpha {
+            m.blend = spec.blend;
+            m.water = spec.water;
+        }
         m.normals = m.normals.or(relocate(spec.normals)?);
         m.mask = m.mask.or(relocate(spec.mask)?);
         m.glow = m.glow.or(relocate(spec.glow)?);

@@ -15,6 +15,7 @@ pub struct Surface {
     pub packed: Option<String>,
     pub emission: Option<String>,
     pub settings: Material,
+    pub silhouette: Vec<xrack_game::art2d::Contour>,
 }
 impl Surface {
     pub fn write(&self, base: &Path, file: &Path) -> Result<()> {
@@ -36,6 +37,7 @@ impl Surface {
     pub fn resolve(&self, base: &Path, size: [u32; 2]) -> Result<SurfaceMaps> {
         let mut maps = SurfaceMaps {
             material: self.settings,
+            silhouette: self.silhouette.clone(),
             ..Default::default()
         };
         for (i, name) in [&self.normal, &self.opacity, &self.packed, &self.emission]

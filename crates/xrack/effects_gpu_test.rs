@@ -905,6 +905,16 @@ fn baked_billboard_uses_no_storage_buffers_and_rejects_stale_data() -> Test {
     assert_eq!(limited.len(), 1);
     assert_eq!(limited[0].tick.index, 1_000_003);
     assert_eq!(player.dropped_captures(), 2);
+    player.feedback(12);
+    player.inspect(true);
+    player.inspect(false);
+    player.seek(1_000_016)?;
+    window.children[0].set_property("revision", Value::Int(26));
+    let _ = renderer.snapshot(&window, 256, 160, 1., &Default::default())?;
+    let business = player.poll()?;
+    assert_eq!(business.len(), 10);
+    assert!(business.iter().all(|r| r.particles.is_empty()));
+    assert_eq!(player.dropped_captures(), 2);
     Ok(())
 }
 
@@ -2069,5 +2079,452 @@ fn centered_bakes_match_the_authored_vertical_axis() -> Test {
             "{space:?} {x} {y}"
         );
     }
+    Ok(())
+}
+
+#[test]
+fn full_inspection_releases_only_the_debugger_request() -> Test {
+    use xrack::effects::{Director, Player};
+    let mut bus = Bus::default();
+    let source = Source(19);
+    let mut director = Director::new(Governor::new(8192, 8192, 10.)?);
+    let player = Player::new(
+        EffectGraph {
+            emitters: vec![Layer {
+                capacity: 32,
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+        Default::default(),
+        Limits::desktop(),
+    )?;
+    director.attach(source, "Decoration", player.clone(), None)?;
+    director.visibility(source, 0, 0., 999., false)?;
+    assert_eq!(director.frame(&mut bus, None)?.particles, 0);
+    for _ in 0..2 {
+        player.inspect(true);
+        player.compact();
+        assert_eq!(director.frame(&mut bus, None)?.particles, 32);
+        player.inspect(false);
+        assert_eq!(director.frame(&mut bus, None)?.particles, 0);
+    }
+    player.feedback(12);
+    player.inspect(true);
+    player.inspect(false);
+    assert_eq!(director.frame(&mut bus, None)?.particles, 32);
+    player.feedback(0);
+    assert_eq!(director.frame(&mut bus, None)?.particles, 0);
+    Ok(())
+}
+
+#[test]
+fn a_hidden_halo_still_illuminates_receivers_and_layer_masks_limit_the_draw() -> Test {
+    use xrack::{
+        effects::{
+            Player, Projection, Surface,
+            art::{ArtRenderer, Artwork, Plane},
+        },
+        game::art2d::{Blend, Clip, Draw, Mesh},
+    };
+    let (device, q) = device()?;
+    let mut renderer = ArtRenderer::new(&device);
+    let format = w::TextureFormat::Rgba8Unorm;
+    let mut stage = Artwork::new([256., 160.]);
+    stage.lighting.ambient = [0.; 3];
+    let mut paint = |art: &Artwork| -> Result<_, Box<dyn std::error::Error>> {
+        let t = target(&device, format, 1);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let stats = renderer.draw(
+            &q,
+            &mut encoder,
+            art,
+            Surface {
+                target: &t.create_view(&Default::default()),
+                size: [256, 160],
+                format,
+                depth: None,
+                scissor: None,
+                clear: true,
+            },
+            Projection::canvas(256., 160.),
+            Plane::default(),
+        )?;
+        Ok((take(&device, &q, &t, encoder)?, stats))
+    };
+    let pixel = |a: &[u8], x: usize, c: usize| a[(80 * 256 + x) * 4 + c];
+    let mut wall = Draw::new(1, Mesh::grid([256., 160.], [1; 2])?);
+    wall.material.lights = 2;
+    stage.draws.push(wall);
+    let g = EffectGraph {
+        space: Space::Canvas,
+        frequency: 60,
+        channels: vec!["impact".into()],
+        emitters: vec![Layer {
+            rate: 0,
+            outputs: vec![],
+            illumination: Some(EmitterLight {
+                color: [1., 0., 0.],
+                mask: 2,
+                range: 95.,
+                gain: 4.,
+                seconds: 0.2,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }],
+        links: vec![Link::new(
+            None,
+            Signal::Channel("impact".into()),
+            "source",
+            1,
+        )],
+        ..Default::default()
+    };
+    let program = g.compile(Limits::desktop())?;
+    let p = Player::new(g, Default::default(), Limits::desktop())?;
+    p.send(Event::external(
+        &program,
+        &Signal::Channel("impact".into()),
+        [128., 80., 0.],
+    )?)?;
+    p.seek(1)?;
+    stage.effects.push(p.clone());
+    let (lit, stats) = paint(&stage)?;
+    assert_eq!(stats.effect_lights, 1);
+    assert!(pixel(&lit, 128, 0) > 70 && pixel(&lit, 128, 1) < 3 && pixel(&lit, 10, 0) < 4);
+    p.configure_world([1., 2., 3.], 0.5, 0.)?;
+    let lights = p.scene_lights(1)?;
+    assert_eq!(lights[0].at, [65., 42., 3.]);
+    assert_eq!(lights[0].spec.range, 47.5);
+    stage.draws[0].material.lights = 1;
+    let (unlit, _) = paint(&stage)?;
+    assert!(pixel(&unlit, 128, 0) < 4);
+    p.compact();
+    p.seek(18)?;
+    assert_eq!(stage.frame_lighting()?.lights.len(), 0);
+    let emitter = |name: &str, x: f32, color: [f32; 4], plane: i32, clip: Clip| Layer {
+        name: name.into(),
+        position: [x, 80., 0.],
+        rate: 0,
+        burst: 1,
+        size: 100.,
+        capacity: 8,
+        color,
+        canvas: CanvasSlot {
+            plane,
+            order: 0,
+            clip,
+        },
+        outputs: vec![Output::Sprite {
+            sheet: None,
+            additive: false,
+        }],
+        ..Default::default()
+    };
+    let graph = EffectGraph {
+        space: Space::Canvas,
+        frequency: 60,
+        emitters: vec![
+            emitter("back", 64., [1., 0., 0., 1.], -1, Clip::None),
+            emitter("front", 148., [0., 1., 0., 1.], 2, Clip::Inside(9)),
+        ],
+        ..Default::default()
+    };
+    let p = Player::new(graph, Default::default(), Limits::desktop())?;
+    p.feedback(8);
+    p.seek(2)?;
+    stage.effects = vec![p.clone()];
+    let mut writer = Draw::new(2, Mesh::grid([148., 160.], [1; 2])?);
+    writer.clip = Clip::Write(9);
+    writer.key.plane = -2;
+    stage.draws.clear();
+    stage.draws.push(writer);
+    let mut blue = Draw::new(3, Mesh::grid([100., 160.], [1; 2])?);
+    blue.material.tint = [0., 0., 1., 1.];
+    blue.material.lights = 0;
+    stage.draws.push(blue);
+    for mixed in [false, true] {
+        if mixed {
+            let mut layer = Draw::new(4, Mesh::grid([256., 160.], [1; 2])?);
+            layer.key.plane = 3;
+            layer.material.blend = Blend::Screen;
+            layer.material.tint = [0., 0., 0., 0.];
+            stage.draws.push(layer);
+        }
+        let (rgba, stats) = paint(&stage)?;
+        assert_eq!(stats.effect_passes, 2);
+        assert!(pixel(&rgba, 64, 2) > 245 && pixel(&rgba, 64, 0) < 5);
+        assert!(pixel(&rgba, 140, 1) > 230 && pixel(&rgba, 156, 1) < 5);
+        assert_eq!(p.simulated(), 2);
+    }
+    assert_eq!(p.poll()?.len(), 2);
+    Ok(())
+}
+
+#[test]
+fn region_pool_dispatch_is_once_per_tick_across_two_cameras_and_a_teleport() -> Test {
+    use xrack::effects::{Diagnosis, Director, RegionPool, TraceFilter};
+    let graph = EffectGraph {
+        frequency: 60,
+        space: Space::Canvas,
+        channels: vec!["ground".into()],
+        payloads: [("ground".into(), Channel::new())].into(),
+        emitters: vec![Layer {
+            name: "dust".into(),
+            rate: 0,
+            capacity: 56,
+            ..Default::default()
+        }],
+        links: vec![Link::new(None, Signal::Channel("ground".into()), "dust", 4)],
+        ..Default::default()
+    };
+    let mut bus = Bus::default();
+    let observer = |key: &str, x: f32| Observer {
+        name: key.into(),
+        eye: [x, 0., 0.],
+        bounds: Bounds {
+            min: [x - 20., -10., -2.],
+            max: [x + 20., 10., 2.],
+        },
+    };
+    let item = |sequence, x| RegionMessage {
+        sequence,
+        channel: "ground".into(),
+        message: Message {
+            point: [x, 0., 0.],
+            values: Payload::new(),
+        },
+    };
+    let class = EffectType {
+        idle_ticks: 4,
+        cell: 16.,
+        mobile_cpu: RegionPolicy {
+            slots: 20,
+            listeners: 4,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut director = Director::new(Governor::new(80, 0, 10.)?);
+    let mut pool = RegionPool::new(
+        Source(50),
+        "dust.xrvfx",
+        graph.clone(),
+        Default::default(),
+        class.clone(),
+        DeviceTier::MobileCpu,
+        false,
+    )?;
+    let views = [observer("left", 0.), observer("right", 0.)];
+    let a = pool.step(
+        0,
+        &[item(1, -0.1), item(2, 0.), item(3, 0.1), item(1, -0.1)],
+        &views,
+        &mut director,
+        &mut bus,
+    )?;
+    assert_eq!((a.active, a.delivered, a.repeated), (2, 3, 1));
+    let plan = director.frame(&mut bus, None)?;
+    assert_eq!(plan.particles, 40);
+    assert_eq!(director.find("dust.xrvfx", 0).len(), 2);
+    let frame = director.capture(0).unwrap();
+    assert_eq!(
+        frame
+            .matching(TraceFilter {
+                resource: Some("dust"),
+                camera: Some("left"),
+                emitter: Some("dust"),
+                channel: Some("ground"),
+                ..Default::default()
+            })
+            .len(),
+        2
+    );
+    assert_eq!(frame.trace.len(), 3);
+    assert_eq!(
+        frame.diagnose(Source(50), "ground"),
+        Diagnosis::AwaitingSimulation
+    );
+    assert!(
+        pool.step(
+            1,
+            &[item(4, 0.), item(4, 3.)],
+            &views,
+            &mut director,
+            &mut bus
+        )
+        .is_err()
+    );
+    let b = pool.step(
+        1,
+        &[item(4, 0.), item(5, 321.)],
+        &[observer("portal", 320.)],
+        &mut director,
+        &mut bus,
+    )?;
+    assert_eq!((b.active, b.outside, b.delivered), (3, 1, 1));
+    let p = director.frame(&mut bus, None)?;
+    assert_eq!(p.particles, 20);
+    assert_eq!(p.reasons[&Source(50)], Admission::OutsideView);
+    let c = pool.step(5, &[], &[], &mut director, &mut bus)?;
+    assert_eq!(c.retired, 3);
+    assert_eq!(director.players().count(), 0);
+    director.missing(Source(55), Some("map/impact.png"));
+    director.frame(&mut bus, None)?;
+    assert!(matches!(
+        director.capture(0).unwrap().diagnose(Source(55), "ground"),
+        Diagnosis::MissingAsset(_)
+    ));
+    let mut hero = RegionPool::new(
+        Source(80),
+        "critical.xrvfx",
+        graph,
+        Default::default(),
+        class,
+        DeviceTier::Desktop,
+        true,
+    )?;
+    hero.step(10, &[item(9, 6000.)], &views, &mut director, &mut bus)?;
+    let p = director.frame(&mut bus, None)?;
+    assert_eq!(p.reasons[&Source(80)], Admission::Required);
+    hero.clear(&mut director, &mut bus);
+    Ok(())
+}
+
+#[test]
+fn receiver_pixels_follow_the_posed_cutout_and_dissolve_shadow_source() -> Test {
+    use xrack::{
+        effects::{
+            Projection, Surface,
+            art::{ArtRenderer, Artwork, Plane},
+        },
+        game::art2d::*,
+    };
+    let (d, q) = device()?;
+    let mut stage = Artwork::new([256., 160.]);
+    stage.lighting.ambient = [0.; 3];
+    let mut light = Lamp::point([55., 80.], 230., [1.; 3]);
+    light.shadows = true;
+    light.mask = 1;
+    light.intensity = 4.;
+    stage.lighting.lights.push(light);
+    let mut paper = Draw::new(1, Mesh::grid([256., 160.], [1; 2])?);
+    paper.material.lights = 1;
+    let mut cutout = Draw::new(2, Mesh::grid([12., 160.], [1; 2])?);
+    cutout.material = Material {
+        sheet: Some(0),
+        lights: 0,
+        cast: 1,
+        shadow: ShadowSource::Alpha,
+        cutoff: 0.5,
+        ..Default::default()
+    };
+    cutout.transform.offset = [105., 0.];
+    let mut image = Image::blank([12, 160])?;
+    for y in 0..160 {
+        for x in 0..12 {
+            if !(62..98).contains(&y) {
+                image.put([x, y], [255; 4]);
+            }
+        }
+    }
+    stage.textures.push(image);
+    stage.draws = vec![paper, cutout];
+    let mut renderer = ArtRenderer::new(&d);
+    let format = w::TextureFormat::Rgba8Unorm;
+    let mut samples = |stage: &Artwork| -> Result<[u8; 2]> {
+        let t = target(&d, format, 1);
+        let mut enc = d.create_command_encoder(&Default::default());
+        renderer.draw(
+            &q,
+            &mut enc,
+            stage,
+            Surface {
+                target: &t.create_view(&Default::default()),
+                size: [256, 160],
+                format,
+                depth: None,
+                scissor: None,
+                clear: true,
+            },
+            Projection::canvas(256., 160.),
+            Plane::default(),
+        )?;
+        let p = take(&d, &q, &t, enc).map_err(|e| e.to_string())?;
+        Ok([p[(80 * 256 + 148) * 4], p[(22 * 256 + 148) * 4]])
+    };
+    let alpha = samples(&stage)?;
+    assert!(
+        alpha[0] > 30 && alpha[1] < 3,
+        "hole and material were {alpha:?}"
+    );
+    stage.draws[1].material.shadow = ShadowSource::Mesh;
+    assert!(samples(&stage)?[0] < 3);
+    stage.draws[1].material.shadow = ShadowSource::Outline;
+    stage.draws[1].silhouette = vec![Contour {
+        vertices: vec![[0., 0.], [1., 0.], [1., 0.15], [0., 0.15]],
+    }];
+    let custom = samples(&stage)?;
+    assert!(
+        custom[0] > 30 && custom[1] > 20,
+        "custom shape was {custom:?}"
+    );
+    stage.draws[1].material.shadow = ShadowSource::Alpha;
+    stage.draws[1].material.dissolve = 1.;
+    assert!(stage.lighting_for_pose()?.edges.is_empty());
+    assert_eq!(samples(&stage)?, custom);
+    Ok(())
+}
+
+#[test]
+fn a_contact_storm_uses_bounded_listeners_and_keeps_exact_totals_when_debug_history_fills() -> Test
+{
+    use xrack::effects::{Director, RegionPool};
+    let graph = EffectGraph {
+        space: Space::Canvas,
+        frequency: 60,
+        event_capacity: 128,
+        channels: vec!["hit".into()],
+        payloads: [("hit".into(), Channel::new())].into(),
+        emitters: vec![Layer {
+            name: "burst".into(),
+            capacity: 128,
+            rate: 0,
+            ..Default::default()
+        }],
+        links: vec![Link::new(None, Signal::Channel("hit".into()), "burst", 1)],
+        ..Default::default()
+    };
+    let mut pool = RegionPool::new(
+        Source(100),
+        "sparks.xrvfx",
+        graph,
+        Default::default(),
+        EffectType::default(),
+        DeviceTier::Desktop,
+        false,
+    )?;
+    let mut bus = Bus::default();
+    let mut director = Director::new(Governor::new(4096, 0, 10.)?);
+    let messages = (0..3072)
+        .map(|sequence| RegionMessage {
+            sequence,
+            channel: "hit".into(),
+            message: Message {
+                point: [5., 2., 0.],
+                values: Default::default(),
+            },
+        })
+        .collect::<Vec<_>>();
+    let stats = pool.step(3, &messages, &[], &mut director, &mut bus)?;
+    assert_eq!((stats.active, stats.delivered), (24, 3072));
+    director.frame(&mut bus, None)?;
+    let capture = director.capture(0).unwrap();
+    assert_eq!(capture.delivery.delivered, 3072);
+    assert_eq!((capture.trace.len(), capture.omitted), (2048, 1024));
+    assert_eq!(capture.rows.iter().map(|v| v.target).sum::<u64>(), 24);
+    pool.clear(&mut director, &mut bus);
+    assert_eq!(director.players().count(), 0);
     Ok(())
 }

@@ -2,6 +2,7 @@
 mod curves;
 mod demos;
 mod effect;
+mod event_input;
 mod fields;
 mod flow_paint;
 mod lamps;
@@ -10,12 +11,14 @@ mod objects;
 mod panel;
 mod paths;
 mod pose;
+mod production;
 mod rupture;
 mod session;
 mod skin;
 mod stamps;
 #[cfg(all(test, feature = "atelier_tests"))]
 mod tests;
+mod tile_art;
 mod tiles;
 mod wet;
 
@@ -57,6 +60,7 @@ pub enum Sample {
     Fire,
     Skin,
     Map,
+    Stage,
 }
 
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
@@ -79,7 +83,7 @@ pub struct Options {
     /// Target layout for both the preview and the published simulation.
     #[arg(long, value_enum)]
     pub profile: Option<Profile>,
-    /// Open an effect, a supported image or a Tiled map.
+    /// Open an effect, stage, sprite, water recipe or tiled world.
     #[arg(long)]
     pub source: Option<PathBuf>,
     /// Apply an inspector edit such as layer/rate=40. Use --save-as to persist edits.
@@ -117,10 +121,10 @@ pub struct Options {
     /// Save editable source. This is separate from cooked pages.
     #[arg(long)]
     pub save_as: Option<PathBuf>,
-    /// Write an external .xratlas or .xrworld bundle.
+    /// Write an external .xratlas, .xrworld, .xrwater or .xrstage bundle.
     #[arg(long)]
     pub export: Option<PathBuf>,
-    /// Write a sparse simulation recording and associated .xrstate files.
+    /// Save a graph recording (.xrsim) or a complete stage take (.xrtake).
     #[arg(long)]
     pub cache: Option<PathBuf>,
     /// Load a recording made for this graph before rendering.

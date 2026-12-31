@@ -131,6 +131,9 @@ fn node_lines(node: &Node, out: &mut Vec<FormValue>) {
 }
 impl Emitter {
     pub fn edit(&mut self, key: &str, text: &str) -> Result<()> {
+        if key == "preview-event" || key.starts_with("event-") {
+            return self.edit_input(key, text);
+        }
         match key {
             "first-row" => {
                 let value = text.parse::<usize>().map_err(err)?;
@@ -175,6 +178,53 @@ impl Emitter {
                     (key == "annotation").then_some(text),
                     (key == "node-group").then_some(text),
                 );
+            }
+            "canvas-plane" | "canvas-order" | "canvas-mask" | "lamp-enabled" | "lamp-setup"
+            | "halo-enabled" => {
+                let i = self.layer().ok_or("Select an emitter")?;
+                return self.doc.edit(|g| {
+                    let l = &mut g.emitters[i];
+                    match key {
+                        "canvas-plane" => l.canvas.plane = text.parse().map_err(err)?,
+                        "canvas-order" => l.canvas.order = text.parse().map_err(err)?,
+                        "canvas-mask" => l.canvas.clip = serde_json::from_str(text).map_err(err)?,
+                        "lamp-enabled" => {
+                            if text.parse::<bool>().map_err(err)? {
+                                if l.illumination.is_none() {
+                                    l.illumination = Some(fx::EmitterLight {
+                                        range: if g.space == fx::Space::World {
+                                            3.
+                                        } else {
+                                            120.
+                                        },
+                                        anchor: if l.rate > 0 || l.burst > 0 {
+                                            fx::LightAnchor::Emitter
+                                        } else {
+                                            fx::LightAnchor::Contact
+                                        },
+                                        ..Default::default()
+                                    })
+                                }
+                            } else {
+                                l.illumination = None;
+                            }
+                        }
+                        "lamp-setup" => l.illumination = serde_json::from_str(text).map_err(err)?,
+                        _ => {
+                            let on = text.parse::<bool>().map_err(err)?;
+                            let is_halo = |o: &fx::Output| matches!(o, fx::Output::Light { .. });
+                            if on && !l.outputs.iter().any(is_halo) {
+                                l.outputs.push(fx::Output::Light {
+                                    range: l.size * 4.,
+                                    intensity: 0.4,
+                                });
+                            } else if !on {
+                                l.outputs.retain(|o| !is_halo(o));
+                            }
+                        }
+                    }
+                    Ok(())
+                });
             }
             "particle-surface" => {
                 let i = self.layer().ok_or("Select an emitter")?;
@@ -301,6 +351,9 @@ impl Emitter {
             rows.push(field("brush-force", "Acceleration", p.force));
         }
         if self.links {
+            self.input_rows(&mut rows);
+        }
+        if self.links {
             rows.push(row("graph/channels", "Named channels", &g.channels));
             rows.push(row("graph/payloads", "Typed payload fields", &g.payloads));
             for (index, link) in g.links.iter().enumerate() {
@@ -351,6 +404,21 @@ impl Emitter {
                     "Material operations",
                     &layer.shading,
                 ));
+                rows.extend([
+                    field("canvas-plane", "Canvas layer", layer.canvas.plane),
+                    field("canvas-order", "Order", layer.canvas.order),
+                    row("canvas-mask", "Canvas clip", &layer.canvas.clip),
+                    field(
+                        "halo-enabled",
+                        "Halo",
+                        layer
+                            .outputs
+                            .iter()
+                            .any(|o| matches!(o, fx::Output::Light { .. })),
+                    ),
+                    field("lamp-enabled", "Scene light", layer.illumination.is_some()),
+                    row("lamp-setup", "Light properties", &layer.illumination),
+                ]);
                 rows.push(row("layer/rate", "Particles per second", &layer.rate));
                 rows.push(row("layer/burst", "Initial burst", &layer.burst));
                 rows.push(row("layer/lifetime", "Lifetime  /  s", &layer.lifetime));
@@ -360,8 +428,17 @@ impl Emitter {
                     "layer",
                     &serde_json::to_value(layer).map_err(err)?,
                     &[
-                        "rate", "burst", "lifetime", "capacity", "spawn", "update", "impact",
-                        "shading", "death",
+                        "rate",
+                        "burst",
+                        "lifetime",
+                        "capacity",
+                        "spawn",
+                        "update",
+                        "impact",
+                        "shading",
+                        "death",
+                        "illumination",
+                        "canvas",
                     ],
                 );
             }

@@ -32,7 +32,9 @@ pub enum Blend {
     LinearDodge,
     Water,
 }
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(
+    Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
 pub enum Clip {
     #[default]
     None,
@@ -75,6 +77,13 @@ impl WaterSurface {
             && self.reflect + self.transmit <= 1.
     }
 }
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShadowSource {
+    #[default]
+    Mesh,
+    Alpha,
+    Outline,
+}
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct Material {
@@ -90,6 +99,10 @@ pub struct Material {
     /// Normalized crop, excluding atlas padding.
     pub region: Option<[f32; 4]>,
     pub cast: u32,
+    pub shadow: ShadowSource,
+    /// Fraction removed and the width of the luminous rim in noise space.
+    pub dissolve: f32,
+    pub rim: f32,
     pub shadow_opacity: f32,
 
     pub tint: [f32; 4],
@@ -106,6 +119,27 @@ pub struct Material {
 }
 
 impl Material {
+    fn coverage(self, uv: Point) -> Option<f32> {
+        if self.dissolve <= 0. {
+            return Some(0.);
+        }
+        let r = self.region.unwrap_or([0., 0., 1., 1.]);
+        let coord = |i: usize| {
+            (((uv[i] - r[i]) / (r[i + 2] - r[i]).max(1e-6)).clamp(0., 1.) * 63.99) as u32
+        };
+        let mut n = coord(0)
+            .wrapping_mul(1664525)
+            .wrapping_add(coord(1).wrapping_mul(1013904223));
+        n = (n ^ (n >> 16)).wrapping_mul(2246822519);
+        let d = ((n ^ (n >> 13)) & 65535) as f32 / 65536. - self.dissolve;
+        (d >= 0.).then(|| {
+            if self.rim > 0. {
+                (1. - d / self.rim).max(0.)
+            } else {
+                0.
+            }
+        })
+    }
     pub fn tap_count(self, size: [u32; 2], dx: Point, dy: Point) -> u32 {
         if !self.smooth {
             return 1;
@@ -135,6 +169,9 @@ impl Default for Material {
             relief: [0.; 2],
             region: None,
             cast: 0,
+            shadow: Default::default(),
+            dissolve: 0.,
+            rim: 0.,
             shadow_opacity: 1.,
             metalness: 0.,
             lights: u32::MAX,
@@ -157,6 +194,10 @@ pub struct Draw {
     pub material: Material,
     pub clip: Clip,
     pub elevation: f32,
+    /// Outline in the same texture coordinates as the mesh. It follows
+    /// packed rotations, deformation and mirrored instances.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub silhouette: Vec<Contour>,
 }
 impl Draw {
     pub fn new(id: u64, mesh: Mesh) -> Self {
@@ -168,6 +209,7 @@ impl Draw {
             material: Material::default(),
             clip: Clip::None,
             elevation: 0.,
+            silhouette: Vec::new(),
         }
     }
     pub fn validate(&self) -> Result<()> {
@@ -186,9 +228,16 @@ impl Draw {
                 && m.region.is_none_or(|r| {
                     r.iter().all(|t| (0.0..=1.).contains(t)) && r[0] <= r[2] && r[1] <= r[3]
                 })
-                && [m.cutoff, m.metalness, m.roughness, m.shadow_opacity]
-                    .iter()
-                    .all(|x| (0.0..=1.).contains(x)),
+                && [
+                    m.cutoff,
+                    m.metalness,
+                    m.roughness,
+                    m.shadow_opacity,
+                    m.dissolve,
+                    m.rim,
+                ]
+                .iter()
+                .all(|x| (0.0..=1.).contains(x)),
             "Invalid artwork transform or material",
         )
     }
@@ -428,68 +477,102 @@ impl Blend {
     }
 }
 
-fn fragment(draw: &Draw, point: Point, textures: &[Image]) -> Option<(Point, f32, [u32; 3])> {
+pub(super) fn fragment(
+    draw: &Draw,
+    point: Point,
+    textures: &[Image],
+) -> Option<(Point, f32, [u32; 3])> {
     let m = draw.transform.inverse()?;
     let p = m.map(point);
-    for &[i, j, k] in draw.mesh.indices.as_chunks::<3>().0 {
-        let [a, b, c] = [i, j, k].map(|q| draw.mesh.points[q as usize]);
-        let den = cross(sub(b, a), sub(c, a));
-        if den.abs() < 1e-9 {
-            continue;
+    for &face in draw.mesh.indices.as_chunks::<3>().0 {
+        if let Some(hit) = triangle(draw, face, p, m, textures, false) {
+            return Some(hit);
         }
-        let u = cross(sub(p, a), sub(c, a)) / den;
-        let v = cross(sub(b, a), sub(p, a)) / den;
-        if u >= -1e-6 && v >= -1e-6 && u + v <= 1.000001 {
-            let [s, t, r] = [i, j, k].map(|q| draw.mesh.uv[q as usize]);
-            let mut uv = add(s, add(mul(sub(t, s), u), mul(sub(r, s), v)));
-            let mat = draw.material;
-            if let Some(id) = mat.surface {
-                let tex = textures.get(id as usize)?;
-                let depth = sample(tex, uv, mat.repeat)[3] as f32 / 255. - 0.5;
-                let bounds = mat.region.unwrap_or([0., 0., 1., 1.]);
-                for i in 0..2 {
-                    let w = uv[i] + depth * mat.relief[i] / tex.size()[i] as f32;
-                    uv[i] = if mat.repeat && mat.region.is_none() {
-                        w.rem_euclid(1.)
-                    } else {
-                        w.clamp(bounds[i], bounds[i + 2])
-                    };
+    }
+    None
+}
+
+/// Evaluate a single posed triangle. Shadow rasterization traverses its
+/// pixel bounds instead of searching the entire rig for each texel.
+pub(super) fn triangle(
+    draw: &Draw,
+    [i, j, k]: [u32; 3],
+    p: Point,
+    m: Transform,
+    textures: &[Image],
+    shadow: bool,
+) -> Option<(Point, f32, [u32; 3])> {
+    let [a, b, c] = [i, j, k].map(|q| draw.mesh.points[q as usize]);
+    let den = cross(sub(b, a), sub(c, a));
+    if den.abs() < 1e-9 {
+        return None;
+    }
+    let u = cross(sub(p, a), sub(c, a)) / den;
+    let v = cross(sub(b, a), sub(p, a)) / den;
+    if u >= -1e-6 && v >= -1e-6 && u + v <= 1.000001 {
+        let [s, t, r] = [i, j, k].map(|q| draw.mesh.uv[q as usize]);
+        let mut uv = add(s, add(mul(sub(t, s), u), mul(sub(r, s), v)));
+        let mat = draw.material;
+        if shadow {
+            match mat.shadow {
+                ShadowSource::Mesh => return Some((uv, mat.tint[3], [i, j, k])),
+                ShadowSource::Outline => {
+                    return intersections(&draw.silhouette, uv).then_some((
+                        uv,
+                        mat.tint[3],
+                        [i, j, k],
+                    ));
                 }
+                ShadowSource::Alpha => {}
             }
-            let mut alpha = draw.material.tint[3];
-            for id in [draw.material.sheet, draw.material.mask]
-                .into_iter()
-                .flatten()
-            {
-                let tex = textures.get(id as usize)?;
-                if !mat.smooth {
-                    alpha *= sample(tex, uv, draw.material.repeat)[3] as f32 / 255.;
+        }
+        if let Some(id) = mat.surface {
+            let tex = textures.get(id as usize)?;
+            let depth = sample(tex, uv, mat.repeat)[3] as f32 / 255. - 0.5;
+            let bounds = mat.region.unwrap_or([0., 0., 1., 1.]);
+            for i in 0..2 {
+                let w = uv[i] + depth * mat.relief[i] / tex.size()[i] as f32;
+                uv[i] = if mat.repeat && mat.region.is_none() {
+                    w.rem_euclid(1.)
                 } else {
-                    let ds = |axis: Point| {
-                        let t0 = m.vector(axis);
-                        let u = cross(t0, sub(c, a)) / den;
-                        let v = cross(sub(b, a), t0) / den;
-                        add(mul(sub(t, s), u), mul(sub(r, s), v))
-                    };
-                    let du = ds([1., 0.]);
-                    let dv = ds([0., 1.]);
-                    let n = mat.tap_count(tex.size(), du, dv);
-                    let mut total = 0.;
-                    for y in 0..n {
-                        for x in 0..n {
-                            let t = |i| (i as f32 + 0.5) / n as f32 - 0.5;
-                            let q = add(uv, add(mul(du, t(x)), mul(dv, t(y))));
-                            let bounded = mat.region.map_or(q, |limit| {
-                                std::array::from_fn(|i| q[i].clamp(limit[i], limit[i + 2]))
-                            });
-                            total += sample(tex, bounded, mat.repeat)[3] as f32 / 255.;
-                        }
-                    }
-                    alpha *= total / (n * n) as f32;
-                }
+                    w.clamp(bounds[i], bounds[i + 2])
+                };
             }
-            return (alpha > draw.material.cutoff).then_some((uv, alpha, [i, j, k]));
         }
+        mat.coverage(uv)?;
+        let mut alpha = draw.material.tint[3];
+        for id in [draw.material.sheet, draw.material.mask]
+            .into_iter()
+            .flatten()
+        {
+            let tex = textures.get(id as usize)?;
+            if !mat.smooth {
+                alpha *= sample(tex, uv, draw.material.repeat)[3] as f32 / 255.;
+            } else {
+                let ds = |axis: Point| {
+                    let t0 = m.vector(axis);
+                    let u = cross(t0, sub(c, a)) / den;
+                    let v = cross(sub(b, a), t0) / den;
+                    add(mul(sub(t, s), u), mul(sub(r, s), v))
+                };
+                let du = ds([1., 0.]);
+                let dv = ds([0., 1.]);
+                let n = mat.tap_count(tex.size(), du, dv);
+                let mut total = 0.;
+                for y in 0..n {
+                    for x in 0..n {
+                        let t = |i| (i as f32 + 0.5) / n as f32 - 0.5;
+                        let q = add(uv, add(mul(du, t(x)), mul(dv, t(y))));
+                        let bounded = mat.region.map_or(q, |limit| {
+                            std::array::from_fn(|i| q[i].clamp(limit[i], limit[i + 2]))
+                        });
+                        total += sample(tex, bounded, mat.repeat)[3] as f32 / 255.;
+                    }
+                }
+                alpha *= total / (n * n) as f32;
+            }
+        }
+        return (alpha > draw.material.cutoff).then_some((uv, alpha, [i, j, k]));
     }
     None
 }
@@ -664,7 +747,12 @@ impl View<'_> {
                     } * emissive[3]
                         * m.emission[i];
                     *albedo = m.blend.channel(col, a, *albedo, coverage);
-                    surface.emission[i] = m.blend.channel(energy, a, surface.emission[i], coverage);
+                    surface.emission[i] = m.blend.channel(
+                        energy + m.coverage(uv).unwrap_or_default() * m.tint[i],
+                        a,
+                        surface.emission[i],
+                        coverage,
+                    );
                 }
                 coverage += a * (1. - coverage);
                 surface.mask = m.lights;

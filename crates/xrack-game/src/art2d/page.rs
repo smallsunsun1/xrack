@@ -130,8 +130,24 @@ impl WorldIndex {
         size: [u32; 2],
         mut get: impl FnMut(&str) -> Result<Vec<u8>>,
     ) -> Result<Option<LightMap>> {
+        let base = self.load_light_map(&mut get)?;
+        self.compose_light(bounds, size, base, get)
+    }
+
+    /// Composite a resident base with locally published pages. Authoring and
+    /// streaming use identical sampling and overlap rules.
+    pub fn compose_light(
+        &self,
+        bounds: [Point; 2],
+        size: [u32; 2],
+        base: Option<LightMap>,
+        mut get: impl FnMut(&str) -> Result<Vec<u8>>,
+    ) -> Result<Option<LightMap>> {
+        if let Some(page) = &base {
+            page.validate()?;
+        }
         if self.irradiance.is_empty() {
-            return self.load_light_map(get);
+            return Ok(base);
         }
         require(
             area_ok(bounds) && size.iter().all(|n| (1..=1024).contains(n)),
@@ -167,7 +183,7 @@ impl WorldIndex {
                 }
             }
         };
-        if let Some(base) = self.load_light_map(&mut get)? {
+        if let Some(base) = base {
             overlay(&base);
         }
         for page in self.irradiance.iter().filter(|s| overlap(bounds, s.bounds)) {

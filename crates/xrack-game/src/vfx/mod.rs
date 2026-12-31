@@ -11,13 +11,17 @@ mod events;
 mod field;
 mod kernel;
 mod library;
+mod presentation;
+mod regions;
 pub use library::{Interface, Library, Module};
+pub use presentation::*;
+pub use regions::*;
 mod medium;
 pub use kernel::*;
 mod presets;
 mod simulation;
 mod spatial;
-pub use spatial::{Bounds, Delivery, Message, Spatial};
+pub use spatial::{Bounds, Delivery, DeliveryStatus, Message, Spatial, TraceDelivery};
 mod surfaces;
 pub use surfaces::{Detail, SceneSelection};
 #[cfg(test)]
@@ -146,6 +150,11 @@ impl EffectGraph {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Layer {
+    /// Independent of the additive sprite halo, which remains a draw output.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub illumination: Option<EmitterLight>,
+    #[serde(skip_serializing_if = "CanvasSlot::ordinary")]
+    pub canvas: CanvasSlot,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub shading: Vec<Paint>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -182,6 +191,8 @@ impl Default for Layer {
     fn default() -> Self {
         Self {
             name: "source".into(),
+            illumination: None,
+            canvas: Default::default(),
             passes: vec![],
             shading: vec![],
             soft_depth: None,

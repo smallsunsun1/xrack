@@ -99,3 +99,42 @@ fn retained_window_renders_scrubbing_costumes_pause_and_live_simulation() -> Res
     assert_eq!(player.simulated(), 0);
     Ok(())
 }
+
+#[test]
+fn bridge_rehearsal_matches_live_and_baked_on_screen_after_scrubbing() -> Result<()> {
+    use xrack::game::stage2d::Scene;
+    let source = assets::Source::locate()?;
+    let recipe = Scene::decode(&source.read("bridge.xrstage")?)?;
+    let mut production =
+        effects::stage2d::Production::open(recipe, fx::DeviceTier::Desktop, |key| {
+            source.read(key)
+        })?;
+    production.seek(64)?;
+    let host = rehearsal::mount_stage(production, "zh-CN", std::path::Path::new("."), false, true)?;
+    let weak = host.ui.as_weak();
+    let mut view = PreviewScene::new(Box::new(host.ui));
+    let mut ui = weak.upgrade().ok_or("No rehearsal UI")?;
+    let mut gpu = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))
+    .map_err(|e| e.to_string())?;
+    let mut frame =
+        || -> Result<Vec<u8>> { Ok(view.snapshot_at_scale(&mut gpu, 1)?.rgba.to_vec()) };
+    let reference = frame()?;
+    ui.emit_intent("take".into());
+    assert!(ui.get_baked_stage());
+    for _ in 0..40 {
+        ui.emit_intent("forward".into());
+    }
+    assert!(distance(&reference, &frame()?) > 1300);
+    for _ in 0..40 {
+        ui.emit_intent("back".into());
+    }
+    assert_eq!(ui.get_stage_tick(), 64);
+    assert_eq!(distance(&reference, &frame()?), 0);
+    ui.emit_intent("take".into());
+    assert_eq!(distance(&reference, &frame()?), 0);
+    assert!(ui.get_error_text().is_empty());
+    Ok(())
+}

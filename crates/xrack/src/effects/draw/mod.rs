@@ -152,11 +152,18 @@ impl Upload {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Placement<'a> {
+    pub layer: fx::CanvasSlot,
+    pub stencil: Option<(&'a w::TextureView, u32, bool)>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 struct Key {
     format: w::TextureFormat,
     depth: u32,
     additive: bool,
+    mask: Option<(u32, bool)>,
 }
 struct Batch {
     pipeline: w::RenderPipeline,
@@ -275,7 +282,13 @@ impl Painter {
             self.device.create_render_pipeline(&w::RenderPipelineDescriptor{
                 label:Some("Particle surface"),layout:None,
                 vertex:w::VertexState{module:&shader,entry_point:Some("vertex_main"),compilation_options:Default::default(),buffers:&[]},
-                primitive:Default::default(),depth_stencil:None,multisample:Default::default(),
+                primitive:Default::default(),depth_stencil:key.mask.map(|(mask,outside)|{
+                    let face=w::StencilFaceState{
+                        compare:if outside{w::CompareFunction::NotEqual}else{w::CompareFunction::Equal},
+                        ..w::StencilFaceState::IGNORE
+                    };
+                    w::DepthStencilState{format:w::TextureFormat::Stencil8,depth_write_enabled:Some(false),depth_compare:Some(w::CompareFunction::Always),stencil:w::StencilState{front:face,back:face,read_mask:mask,write_mask:0},bias:Default::default()}
+                }),multisample:Default::default(),
                 fragment:Some(w::FragmentState{module:&shader,entry_point:Some("fragment_main"),compilation_options:Default::default(),
                     targets:&[Some(w::ColorTargetState{format:key.format,blend:Some(blend),write_mask:w::ColorWrites::ALL})]}),
                 multiview_mask:None,cache:None,
@@ -289,6 +302,7 @@ impl Painter {
         projection: Projection,
         e: &fx::CompiledEmitter,
         output: &fx::Output,
+        mask: Option<(u32, bool)>,
     ) -> Result<Batch, String> {
         let mut options = [0f32; 4];
         let mut route = [e.start, 0, 0, 0];
@@ -352,6 +366,7 @@ impl Painter {
             format: surface.format,
             additive,
             depth: surface.depth.map_or(0, |d| d.sample_count),
+            mask,
         };
         let pipeline = self.pipeline(key);
         let mesh = if let Some(name) = key_mesh {
@@ -448,6 +463,17 @@ impl Painter {
         surface: Surface<'_>,
         projection: Projection,
     ) -> Result<usize, String> {
+        self.draw_placed(encoder, streams, surface, projection, None)
+    }
+    pub(super) fn draw_placed(
+        &mut self,
+        encoder: &mut w::CommandEncoder,
+        streams: Streams<'_>,
+        surface: Surface<'_>,
+        projection: Projection,
+        placement: Option<Placement<'_>>,
+    ) -> Result<usize, String> {
+        let stencil = placement.and_then(|p| p.stencil);
         if surface.size.contains(&0)
             || surface.target.texture().sample_count() != 1
             || !projection
@@ -463,15 +489,22 @@ impl Painter {
             return Err("Invalid effect projection".into());
         }
         let mut batches = Vec::new();
-        if streams.program.flow.is_some() {
+        if streams.program.flow.is_some() && placement.is_none_or(|p| p.layer.ordinary()) {
             batches.push(self.volume(&streams, &surface, projection)?);
         }
         for e in &streams.program.emitters {
-            if e.count == 0 {
+            if e.count == 0 || placement.is_some_and(|p| p.layer != e.layer.canvas) {
                 continue;
             }
             for o in &e.layer.outputs {
-                let b = self.batch(&streams, &surface, projection, e, o)?;
+                let b = self.batch(
+                    &streams,
+                    &surface,
+                    projection,
+                    e,
+                    o,
+                    stencil.map(|(_, mask, outside)| (mask, outside)),
+                )?;
                 if b.vertices > 0 {
                     batches.push(b);
                 }
@@ -479,6 +512,16 @@ impl Painter {
         }
         let mut pass = encoder.begin_render_pass(&w::RenderPassDescriptor {
             label: Some("Draw game effects"),
+            depth_stencil_attachment: stencil.map(|(view, _, _)| {
+                w::RenderPassDepthStencilAttachment {
+                    view,
+                    depth_ops: None,
+                    stencil_ops: Some(w::Operations {
+                        load: w::LoadOp::Load,
+                        store: w::StoreOp::Store,
+                    }),
+                }
+            }),
             color_attachments: &[Some(w::RenderPassColorAttachment {
                 view: surface.target,
                 resolve_target: None,
@@ -496,6 +539,9 @@ impl Painter {
         });
         if let Some([x, y, w, h]) = surface.scissor {
             pass.set_scissor_rect(x, y, w, h);
+        }
+        if let Some((_, mask, _)) = stencil {
+            pass.set_stencil_reference(mask);
         }
         for b in &batches {
             pass.set_pipeline(&b.pipeline);

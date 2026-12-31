@@ -84,6 +84,12 @@ impl Commands {
         };
         // Queue callbacks also cover the case where a later interval
         // fails after this one has been issued.
+        // Only native alias markers need the device retained. WebGPU
+        // owns the submitted buffers and its Device is thread-local.
+        #[cfg(all(
+            target_arch = "x86_64",
+            any(target_os = "windows", target_os = "linux")
+        ))]
         q.on_submitted_work_done(move || drop(owner));
         result
     }

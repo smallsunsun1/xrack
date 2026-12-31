@@ -229,6 +229,8 @@ fn valid_cell(cell: Cell) -> bool {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct TileInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<Platform>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terrain: Option<AutoTile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alignment: Option<Point>,
@@ -264,6 +266,7 @@ impl TileInfo {
     pub fn new(frame: impl Into<String>) -> Self {
         Self {
             frame: frame.into(),
+            platform: None,
             alignment: None,
             terrain: None,
             extent: None,
@@ -505,6 +508,9 @@ impl WorldMap {
     pub fn new(layout: Layout, palette: BTreeMap<u32, TileInfo>) -> Result<Self> {
         layout.validate()?;
         for t in palette.values() {
+            if let Some(p) = t.platform {
+                p.validate()?;
+            }
             if let Some(rule) = &t.terrain {
                 rule.validate()?;
                 require(
@@ -641,6 +647,15 @@ impl WorldMap {
         self.transaction(edits)
     }
     pub fn damage(&mut self, layer: i32, cell: Cell, amount: u16) -> Result<Option<Shatter>> {
+        self.damage_at(layer, cell, amount, 0)
+    }
+    pub fn damage_at(
+        &mut self,
+        layer: i32,
+        cell: Cell,
+        amount: u16,
+        ms: u64,
+    ) -> Result<Option<Shatter>> {
         let Some(mut t) = self.get(layer, cell) else {
             return Ok(None);
         };
@@ -654,8 +669,12 @@ impl WorldMap {
             tile: t,
             cell,
             layer,
-            position: self.layout.center(cell),
-            shapes: self.shapes(cell, t, meta),
+            position: add(self.layout.center(cell), meta.displacement(ms)),
+            shapes: self
+                .shapes(cell, t, meta)
+                .into_iter()
+                .map(|s| s.transform(Transform::trs(meta.displacement(ms), 0., [1.; 2])))
+                .collect(),
             sound: meta.sound.clone(),
             action: meta.action.clone(),
         });
@@ -740,15 +759,28 @@ impl WorldMap {
         window: [Cell; 2],
         shadows: bool,
     ) -> Result<Vec<(Point, Point)>> {
+        self.segments_at(layer, window, shadows, 0)
+    }
+    pub fn segments_at(
+        &self,
+        layer: i32,
+        window: [Cell; 2],
+        shadows: bool,
+        ms: u64,
+    ) -> Result<Vec<(Point, Point)>> {
         let mut edges = BTreeSet::new();
         let mut outline = Vec::new();
         self.visit(layer, window, |cell, tile, info| {
             if !(if shadows { info.occludes } else { info.solid }) {
                 return;
             }
-            if !info.outlines.is_empty() {
+            if !shadows && info.platform.is_some_and(|p| p.one_way) {
+                return;
+            }
+            if !info.outlines.is_empty() || info.platform.is_some_and(|p| p.travel != [0.; 2]) {
+                let movement = info.displacement(ms);
                 for c in self.shapes(cell, tile, info) {
-                    outline.extend(c.edges());
+                    outline.extend(c.edges().map(|(a, b)| (add(a, movement), add(b, movement))));
                 }
                 return;
             }

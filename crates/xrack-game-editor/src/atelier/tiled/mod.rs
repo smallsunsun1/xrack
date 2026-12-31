@@ -13,7 +13,7 @@ mod brushes;
 mod objects;
 mod sectors;
 pub use brushes::Brushes;
-pub use sectors::Partitions;
+pub use sectors::{LightRevision, Partitions};
 mod tileset;
 
 type Properties = BTreeMap<String, Value>;
@@ -107,6 +107,7 @@ pub struct Imported {
     pub index: WorldIndex,
     pub map: WorldMap,
     pub images: Vec<SpriteInput>,
+    pub surfaces: BTreeMap<String, SurfaceMaps>,
     pub warnings: Vec<String>,
 }
 impl Imported {
@@ -129,12 +130,21 @@ impl Imported {
         }
         let mut data = document(&path)?;
         objects::expand(&mut data, &root, folder(&path))?;
-        Self::build(data, Some((&root, folder(&path))))
+        let mut result = Self::build(data, Some((&root, folder(&path))))?;
+        for warning in &mut result.warnings {
+            *warning = format!(
+                "{} — {warning}",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            );
+        }
+        Ok(result)
     }
     fn build(data: Value, paths: Option<(&FsPath, &FsPath)>) -> Result<Self> {
         let projection = Projection::new(&data)?;
         let mut images = vec![];
-        let palette = tileset::palette(&data, projection.layout, paths, &mut images)?;
+        let mut surfaces = BTreeMap::new();
+        let palette =
+            tileset::palette(&data, projection.layout, paths, &mut images, &mut surfaces)?;
         let index = WorldIndex {
             irradiance: vec![],
             strips: vec![],
@@ -149,12 +159,14 @@ impl Imported {
             properties: properties(&data)?,
         };
         let mut state = Reader {
+            paths,
             projection,
             import: Self {
                 partitions: Default::default(),
                 map: index.world()?,
                 index,
                 images,
+                surfaces,
                 warnings: vec![],
             },
             count: 0,
@@ -167,6 +179,12 @@ impl Imported {
             visible: true,
             offset: [0.; 2],
             parallax: [1.; 2],
+            parallax_origin: [
+                number(&data, "parallaxoriginx", 0.)?,
+                number(&data, "parallaxoriginy", 0.)?,
+            ],
+            blend: Blend::Alpha,
+            image: None,
             tint: [1.; 4],
             properties: BTreeMap::new(),
         };
@@ -175,9 +193,10 @@ impl Imported {
         Ok(state.import)
     }
     pub fn sprites(&self, settings: AtlasSettings) -> Result<Bundle> {
-        let atlas = Atlas::pack(&self.images, settings)?;
+        let mut atlas = Atlas::pack(&self.images, settings)?;
+        let materials = atlas.pack_surfaces(self.surfaces.clone(), settings.padding)?;
         let book = Book {
-            materials: Default::default(),
+            materials,
             wardrobes: BTreeMap::new(),
             baked: None,
             canvas: self.index.layout.size.map(|x| x as u32),
@@ -221,7 +240,7 @@ impl Imported {
             index.atlas = Some(blob(dir, "xratlas", &book.encode()?)?);
         }
         self.publish_pages(dir, &mut index)?;
-        if let Some(page) = lighting {
+        if let Some(page) = lighting.or(self.valid_base()?) {
             let data = page.encode(index.light_key()?)?;
             index.light_map = Some(blob(dir, "xrlight", &data)?);
         }
@@ -381,13 +400,14 @@ impl Projection {
     }
 }
 
-struct Reader {
+struct Reader<'a> {
+    paths: Option<(&'a FsPath, &'a FsPath)>,
     projection: Projection,
     import: Imported,
     count: usize,
     keys: BTreeSet<i32>,
 }
-impl Reader {
+impl Reader<'_> {
     fn layers(&mut self, parent: &Value, base: &MapLayer, depth: usize) -> Result<()> {
         if depth > 64 {
             return Err("Layer nesting exceeds 64 levels".into());
@@ -400,8 +420,30 @@ impl Reader {
             let key = int(row, "id", -(1 + order))?;
             let mut color = tint(text(row, "tintcolor"))?;
             color[3] *= number(row, "opacity", 1.)?;
-            let layer = MapLayer {
+            let name = text(row, "name");
+            let blend = match text(row, "mode") {
+                "normal" | "" => base.blend,
+                "multiply" => Blend::Multiply,
+                "screen" => Blend::Screen,
+                "add" => Blend::Add,
+                "overlay" => Blend::Overlay,
+                "darken" => Blend::Darken,
+                "lighten" => Blend::Lighten,
+                "difference" => Blend::Difference,
+                "subtract" => Blend::Subtract,
+                mode => {
+                    self.import.warnings.push(format!("Layer '{name}' ({key}) uses unsupported mode '{mode}'. Imported with parent blending."));
+                    base.blend
+                }
+            };
+            if text(row, "type") == "group" && blend != Blend::Alpha {
+                self.import.warnings.push(format!("Group '{name}' ({key}) uses stacked blending. Mode is applied to children individually."));
+            }
+            let mut layer = MapLayer {
                 key,
+                blend,
+                image: None,
+                parallax_origin: base.parallax_origin,
                 order,
                 name: text(row, "name").to_owned(),
                 visible: base.visible && row["visible"].as_bool().unwrap_or(true),
@@ -420,6 +462,44 @@ impl Reader {
                 "group" => {
                     self.layers(row, &layer, depth + 1)?;
                     continue;
+                }
+                "imagelayer" => {
+                    let url = text(row, "image");
+                    let Some((root, dir)) = self.paths.filter(|_| !url.is_empty()) else {
+                        self.import.warnings.push(format!(
+                            "Image layer '{name}' ({key}) needs a file-backed image source."
+                        ));
+                        continue;
+                    };
+                    let mut pixels = tileset::load(root, dir, url)?;
+                    let total = self
+                        .import
+                        .images
+                        .iter()
+                        .map(|v| v.image.pixels().len())
+                        .sum::<usize>();
+                    if total.saturating_add(pixels.pixels().len()) > 256 << 20 {
+                        return Err("Map images exceed decoded budget".into());
+                    }
+                    if let Some(value) = row["transparentcolor"].as_str() {
+                        let color = tint(value)?.map(|t| (t * 255.).round() as u8);
+                        let [w, h] = pixels.size();
+                        for y in 0..h {
+                            for x in 0..w {
+                                if pixels.get([x, y])[..3] == color[..3] {
+                                    pixels.put([x, y], [0; 4]);
+                                }
+                            }
+                        }
+                    }
+                    let frame = format!("image-{key}");
+                    let mut input = SpriteInput::centered(&frame, pixels);
+                    input.collision = Some(vec![]);
+                    self.import.images.push(input);
+                    layer.image = Some(MapImage {
+                        frame,
+                        repeat: [row["repeatx"] == true, row["repeaty"] == true],
+                    });
                 }
                 "tilelayer" => {
                     let mut occupied = BTreeSet::new();
@@ -570,26 +650,54 @@ impl Imported {
         }
         let bundle = Bundle::open(&binding)?;
         let mut images = vec![];
+        let mut surfaces = BTreeMap::new();
         let mut decoded = 0usize;
         for (name, sprite) in bundle.book.sprites {
-            decoded += Image::byte_count(sprite.size)?;
-            if decoded > 256 << 20 {
-                return Err("Unpacked map tiles exceed the authoring budget".into());
-            }
-            let mut image = Image::blank(sprite.size)?;
-            let source = &bundle.atlas.pages[sprite.page as usize].pixels;
-            let [x, y] = sprite.trim;
-            let [w, h] = sprite.source_size();
-            for row in 0..h {
-                for col in 0..w {
-                    let [u, v] = if sprite.rotated {
-                        [h - 1 - row, col]
-                    } else {
-                        [col, row]
-                    };
-                    let color = source.get([sprite.rect[0] + u, sprite.rect[1] + v]);
-                    image.put([x + col, y + row], color);
+            let mut unpack = |page: u32| -> Result<Image> {
+                decoded = decoded
+                    .checked_add(Image::byte_count(sprite.size)?)
+                    .ok_or("Map image allocation overflow")?;
+                if decoded > 256 << 20 {
+                    return Err("Unpacked map tiles exceed the authoring budget".into());
                 }
+                let mut image = Image::blank(sprite.size)?;
+                let source = &bundle
+                    .atlas
+                    .pages
+                    .get(page as usize)
+                    .ok_or("Missing map image page")?
+                    .pixels;
+                let [x, y] = sprite.trim;
+                let [w, h] = sprite.source_size();
+                for row in 0..h {
+                    for col in 0..w {
+                        let [u, v] = if sprite.rotated {
+                            [h - 1 - row, col]
+                        } else {
+                            [col, row]
+                        };
+                        image.put(
+                            [x + col, y + row],
+                            source.get([sprite.rect[0] + u, sprite.rect[1] + v]),
+                        );
+                    }
+                }
+                Ok(image)
+            };
+            let image = unpack(sprite.page)?;
+            if let Some(mut spec) = bundle.book.materials.get(&name).copied() {
+                let mut maps = SurfaceMaps::default();
+                for (dest, index) in maps.channels.iter_mut().zip([
+                    spec.normals.take(),
+                    spec.mask.take(),
+                    spec.surface.take(),
+                    spec.glow.take(),
+                ]) {
+                    *dest = index.map(&mut unpack).transpose()?;
+                }
+                maps.material = spec;
+                maps.silhouette = sprite.silhouette.clone();
+                surfaces.insert(name.clone(), maps);
             }
             images.push(SpriteInput {
                 key: name,
@@ -599,12 +707,15 @@ impl Imported {
                 collision: Some(sprite.collision),
             });
         }
-        Ok(Self {
+        let mut result = Self {
             partitions,
             map,
             index,
             images,
+            surfaces,
             warnings: vec![],
-        })
+        };
+        result.read_base()?;
+        Ok(result)
     }
 }

@@ -584,3 +584,64 @@ fn linked_effects_reopen_with_overrides_and_survive_a_whole_selection_edit() -> 
     assert_eq!(loaded.asset().emitters.len(), 2);
     Ok(())
 }
+
+#[test]
+fn stage_only_pack_collects_skills_types_and_pages_and_checks_the_live_graph() -> super::Result<()>
+{
+    use std::collections::BTreeMap;
+    use xrack_assets::{AssetDatabase, cook::CookIndex};
+    use xrack_game::{stage2d as data, vfx};
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let hero = painted().build()?.write(&dir.join("hero.xratlas"))?;
+    let shot = data::Scene {
+        actors: vec![data::Actor {
+            id: "Hero".into(),
+            atlas: "hero.xratlas".into(),
+            ..Default::default()
+        }],
+        casts: vec![data::Cast {
+            id: "Dash".into(),
+            actor: Some("Hero".into()),
+            skill: "dash.xrskill".into(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let skill = data::Skill {
+        graph: "smoke.xrvfx".into(),
+        class: Some("moves.xrfxtype".into()),
+        ..Default::default()
+    };
+    std::fs::write(dir.join("scene.xrstage"), shot.encode()?).unwrap();
+    std::fs::write(dir.join("moves.xrfxtype"), b"{}").unwrap();
+    std::fs::write(dir.join("dash.xrskill"), skill.encode()?).unwrap();
+    let graph = vfx::EffectGraph {
+        emitters: vec![Default::default()],
+        ..Default::default()
+    };
+    std::fs::write(dir.join("smoke.xrvfx"), graph.encode()?).unwrap();
+    let mut db = AssetDatabase::default();
+    db.register("scene.xrstage", "scene.xrstage".into(), Default::default())
+        .unwrap();
+    let mut frozen = BTreeMap::new();
+    dependencies::include(dir, &mut db, &mut frozen).map_err(|e| e.to_string())?;
+    let inputs = &db.source("scene.xrstage").unwrap().inputs;
+    for name in [
+        "moves.xrfxtype",
+        "smoke.xrvfx",
+        "dash.xrskill",
+        "hero.xratlas",
+        &hero.pages[0].file,
+    ] {
+        assert!(inputs.iter().any(|p| p.ends_with(name)), "{name}");
+    }
+    let packed = dir.join("bundle");
+    CookIndex::publish_snapshot(&db, dir, "sample", &frozen, None, &packed)
+        .map_err(|e| e.to_string())?;
+    let before = db.clone();
+    std::fs::write(dir.join("smoke.xrvfx"), b"invalid").unwrap();
+    assert!(dependencies::include(dir, &mut db, &mut BTreeMap::new()).is_err());
+    assert_eq!(before, db);
+    Ok(())
+}
