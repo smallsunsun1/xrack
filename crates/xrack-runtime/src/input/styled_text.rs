@@ -796,6 +796,23 @@ impl StyledText {
         &self,
         range: std::ops::Range<usize>,
     ) -> impl Iterator<Item = (std::ops::Range<usize>, TextStyle, Option<&StyledLink>)> + '_ {
+        self.borrowed_spans(range)
+            .map(|(r, style, link)| (r, style.cloned().unwrap_or_default(), link))
+    }
+
+    /// Layout checks can compare marks in place. Gaps have no explicit
+    /// style. Spans still split at all image and link boundaries.
+    #[doc(hidden)]
+    pub fn borrowed_spans(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> impl Iterator<
+        Item = (
+            std::ops::Range<usize>,
+            Option<&TextStyle>,
+            Option<&StyledLink>,
+        ),
+    > + '_ {
         let mut at = range.start;
         let end = self.text().get(range.clone()).map_or(at, |_| range.end);
         let runs = self.run_view();
@@ -809,7 +826,7 @@ impl StyledText {
                 return None;
             }
             let mut to = end;
-            let mut style = TextStyle::default();
+            let mut style = None;
             let mut target = None;
             if let Some(image) = images.get(i) {
                 to = to.min(if image.start == at {
@@ -822,7 +839,7 @@ impl StyledText {
                 if run.start > at {
                     to = to.min(run.start);
                 } else {
-                    style = run.style.clone();
+                    style = Some(run.style);
                     to = to.min(run.end);
                 }
             }

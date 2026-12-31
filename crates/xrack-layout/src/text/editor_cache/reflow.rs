@@ -145,13 +145,13 @@ fn independent_prefix(a: &str, b: &str, first: usize) -> bool {
 }
 
 fn matching_spans(doc: &StyledText, a: &Range<usize>, b: &Range<usize>) -> bool {
-    let mut other = doc.spans(b.clone());
-    for (part, style, link) in doc.spans(a.clone()) {
+    let mut other = doc.borrowed_spans(b.clone());
+    for (part, style, link) in doc.borrowed_spans(a.clone()) {
         let Some((r, s, l)) = other.next() else {
             return false;
         };
         if part.len() != r.len()
-            || style.transform != TextTransform::None
+            || style.is_some_and(|s| s.transform != TextTransform::None)
             || style != s
             || link.is_some() != l.is_some()
         {
@@ -283,6 +283,49 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn resizing_preserves_hard_ranges_across_crlf_empty_lines_and_edits() {
+        let original = StyledText::from_plain_text(
+            "a\r\n\r\nlong text that wraps at many widths\n\r中😀\n".repeat(16),
+        );
+        let at = original.text().find("long").unwrap() + 2;
+        let changed = original.with_typed_text(at..at, "中", None).unwrap();
+        let split = changed.with_typed_text(at..at, "\n", None).unwrap();
+        let mut warm = EditorShapeCache::word_shaped();
+        for value in [&original, &changed, &split, &changed, &original] {
+            for width in [480., 112., 56., 507., 41., 480.] {
+                let actual = layout(value, &mut warm, width).0;
+                let fresh = layout(value, &mut EditorShapeCache::default(), width).0;
+                assert!(actual == fresh, "incorrect hard range at {width}");
+            }
+        }
+    }
+
+    #[test]
+    fn shared_rows_check_borrowed_styles_and_link_boundaries() {
+        let doc = StyledText::from_html(concat!(
+            "<p>Log <b>ABC</b> <a href='#a'>42</a></p>",
+            "<p>Log <b>DEF</b> <a href='#b'>20</a></p>",
+            "<p>Log <i>GHI</i> <a href='#b'>20</a></p>",
+            "<p>Log <b>JKL</b> <a href='#b'>2</a>0</p>",
+            "<p>Log <b>MNO</b> 20</p>",
+        ))
+        .unwrap();
+        let parts = doc
+            .text()
+            .match_indices("Log")
+            .map(|(i, _)| i..i + 10)
+            .collect::<Vec<_>>();
+        assert!(matching_spans(&doc, &parts[0], &parts[1]));
+        for row in &parts[2..] {
+            assert!(!matching_spans(&doc, &parts[0], row));
+        }
+        let shifted = doc.with_typed_text(1..1, "北", None).unwrap();
+        let at = |i: usize| (parts[i].start + "北".len())..(parts[i].end + "北".len());
+        assert!(!matching_spans(&shifted, &at(1), &at(2)));
+        assert!(!matching_spans(&shifted, &at(1), &at(3)));
     }
 
     #[test]

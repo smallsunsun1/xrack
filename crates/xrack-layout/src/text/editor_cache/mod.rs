@@ -153,21 +153,29 @@ impl EditorShapeCache {
         }
         self.floats = None;
         let grid = TableGrid::measure(document, area.width, line_height / 1.4, wrap, &measure);
-        let mut inputs = Vec::with_capacity(self.parts.len());
-        TextAreaLayout::hard_lines(
-            document.text(),
-            area.width,
-            Some((document, &grid)),
-            |r, w| inputs.push((r, w)),
-        );
-        let count = inputs.len();
+        let compatible = self.geometry == Some((line_height, wrap));
+        let same = compatible && self.document == *document;
+        // A resize cannot add or remove a hard separator. Reuse the previous
+        // partition without scanning the UTF-8 buffer or copying its ranges.
+        // Tables can have inner widths and cell-specific line separators.
+        let inputs = if same && grid.is_empty() {
+            None
+        } else {
+            let mut parts = Vec::with_capacity(self.parts.len());
+            TextAreaLayout::hard_lines(
+                document.text(),
+                area.width,
+                Some((document, &grid)),
+                |r, w| parts.push((r, w)),
+            );
+            Some(parts)
+        };
+        let count = inputs.as_ref().map_or(self.parts.len(), Vec::len);
         let mut parts = Vec::with_capacity(count);
         let mut lines =
             Vec::with_capacity(count.max(self.lines.len().min(count.saturating_mul(2))));
         let mut visual: Vec<VisualTextLine> = Vec::with_capacity(lines.capacity());
         let mut reflow = reflow::Reflow::default();
-        let compatible = self.geometry == Some((line_height, wrap));
-        let same = compatible && self.document == *document;
         let edit = if compatible && self.parts.len() == count {
             document.inline_edit_since(&self.document)
         } else {
@@ -182,7 +190,11 @@ impl EditorShapeCache {
         // resizes. Neither previous revisions nor prior layouts form a chain.
         let mut budget = 65536usize;
         let mut retained = 6 * 1024 * 1024usize;
-        for (index, (bytes, width)) in inputs.into_iter().enumerate() {
+        for index in 0..count {
+            let (bytes, width) = match &inputs {
+                Some(inputs) => inputs[index].clone(),
+                None => (self.parts[index].bytes.clone(), area.width),
+            };
             let gutter = lists.gutter(bytes.start);
             let matches = |old: &Part| {
                 compatible
