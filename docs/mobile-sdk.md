@@ -1187,23 +1187,23 @@ Set `dismiss-keyboard-on-drag: true;` on a scrolling viewport to reclaim space w
 
 On Android, a surface recreated during rotation keeps a dismissed keyboard closed when it restores the editor. Tap the focused field to open the keyboard again. [Rotation and editing example](../examples/mobile-adaptive/README.md)
 
+When an Android input method subscribes to cursor updates, both hosts publish the visible caret and its transformation to the screen. A pending mark can move independently of the committed selection. The host suppresses surrounding-text hints and composing strings in these updates for password and one-time-code inputs. UIKit can query the caret and marked range without relocating the hidden input view during a composition. See [mobile prediction and candidate checks](testing/document-input.md#mobile-candidate-and-prediction-checks).
+
 ### Hardware Keyboard
 
-External keyboard follows the focus of the original window and embedded view. When the focus is placed in XRack, the focus button can be activated in spaces by moving the text cursor with the arrow key, using Tab and Shift+Tab to switch the control. `.xr` for shortcuts `Primary` corresponds to Ctrl on Android and to Comand on iOS and iPadOS. Edit controls continue to process group text through system input.
+Hardware keys follow focus in the native window. Use the arrow keys to move the caret, Tab and Shift+Tab to switch controls and Space to activate a focused button. In `.xr` shortcuts, `Primary` corresponds to Ctrl on Android and Command on iOS and iPadOS.
 
-In an Android embedded editor, the system input method can consume hardware keys before they reach the view. When a key reaches XRack during composition, XRack commits the marked text before dispatching the key. Text validation and `edited` callbacks run at the composition commit, and the key applies only if the same editor session is still active.
+An Android IME can consume a hardware key before it reaches the embedded view. When XRack receives a key during composition it commits the mark and runs validation and the `edited` callback. Only a key for the same active session can affect the editor.
 
-The SDK consumption example `HardwareKeyboardConsumer` validates text editing, focus switching and shortcuts. `--ez xrack-keyboard true`, iOS's `XRackConsumer` scheme is used `--keyboard` when Android starts `EmbeddedActivity`.
-
-Focus input box, enter `12`, press the left arrow key and enter `3`, the interface should be displayed `Draft: [132]`. Enter `4` after pressing Ctrl+A or Comand+A, it should be shown `Draft: [4]`. Press Tab and spaces to add `Confirmed` one, press `Primary+Shift+K` add `Shortcut` one, and then press Shift+Tab to return the input box. Android's `embedded-keyboard` probe can automatically verify this path, and iOS emulator can be executed from the connected keyboard or via the simulator HID event.
+Start `HardwareKeyboardConsumer` with `--ez xrack-keyboard true` on Android or `--keyboard` in the iOS `XRackConsumer` scheme. Enter `12`, move left and type `3`. Expect `Draft: [132]`. Press Ctrl+A or Command+A and type `4` to replace the selection. Tab and Space increment `Confirmed`. Press `Primary+Shift+K` to increment `Shortcut`, then Shift+Tab to return to the editor. The Android `embedded-keyboard` probe runs the same scenario.
 
 ### Long Press Edit Menu
 
-Long presses text controls such as embedded view `LineEdit` to execute selection, copy, cut and paste with an edit menu. Cuts update `.xr` text after the system clipboard has been written successfully and pastes the current selection. The menu for the password field follows the copy and cut limits for XRack.
+Tap an editor to place the caret. Drag its single handle to move the insertion point. Hold on text to select a word or inside an existing selection to keep it. Dragging either endpoint fixes the other endpoint. At the edge of a multiline editor the view scrolls until the finger lifts. The menu then reflects the updated selection. A cancelled contact does not open a menu.
 
-When the word is long, you can drag the handle at either end of the selection and keep it in place at the other end. When you drag to the edge of a multiline edit box, the text continues to scroll to extend the selection. When you release the handle, the edit menu will be re-opened by an updated selection. Android edits the menu using the system. iOS displays the UIKit floating toolbar when the selection can drag, and maintains the System Edit menu at the cursor.
+The host completes a cut only after the clipboard write succeeds. Password fields block copy and cut. Android uses its system editing menu. iOS uses the UIKit toolbar for a dragged selection and the system edit menu at the caret. The magnifier redraws the editor under the finger and excludes other views. Use `cursor-width`, `selection-handle-radius`, `selection-handle-color` and `selection-magnification` on the editor. A magnification of 1 hides the lens.
 
-The SDK consumption example `TextMenuConsumer` shows the process from one input box to another to paste. Android started the Example Fax `--ez xrack-edit-menu true`, iOS `XRackConsumer` scheme use `--edit-menu`.
+Open the shared [TextMenuConsumer](../examples/mobile-shared/consumer.xr) with `--ez xrack-edit-menu true` on Android or `--edit-menu` in the iOS `XRackConsumer` scheme. Check the plain source and destination, the protected editor and the formatted destination.
 
 ### Formatted text in embedded editors
 
