@@ -9,12 +9,12 @@ on:
   workflow_dispatch:
     inputs:
       focus:
-        description: Run all desktop checks, one compiler host or a Windows ray regression
+        description: Run all desktop checks, one compiler or runtime host, or Windows ray tests
         type: choice
-        options: [full, compiler, windows-arm64-ray, windows-materials]
+        options: [full, compiler, runtime, windows-arm64-ray, windows-materials]
         default: full
-      compiler-host:
-        description: Platform for the compiler-only run
+      host:
+        description: Platform for compiler or runtime checks
         type: choice
         options: [macos-26, ubuntu-24.04, ubuntu-24.04-arm, windows-2025, windows-11-arm]
         default: macos-26
@@ -90,7 +90,8 @@ jobs:
       fail-fast: false
       matrix:
         os: >-
-          ${{ fromJSON(inputs.focus == 'windows-arm64-ray' && '["windows-11-arm"]' ||
+          ${{ fromJSON(inputs.focus == 'runtime' && format('[{0}]', toJSON(inputs.host)) ||
+             inputs.focus == 'windows-arm64-ray' && '["windows-11-arm"]' ||
              inputs.focus == 'windows-materials' && '["windows-2025","windows-11-arm"]' ||
              '["macos-26","ubuntu-24.04","ubuntu-24.04-arm","windows-2025","windows-11-arm"]') }}
     steps:
@@ -219,7 +220,7 @@ jobs:
           if-no-files-found: error
 
   compiler:
-    if: github.event_name != 'schedule' && (github.event_name != 'push' || github.ref != 'refs/heads/main') && inputs.focus != 'windows-arm64-ray' && inputs.focus != 'windows-materials'
+    if: github.event_name != 'schedule' && (github.event_name != 'push' || github.ref != 'refs/heads/main') && (!inputs.focus || inputs.focus == 'full' || inputs.focus == 'compiler')
     strategy:
       fail-fast: false
       matrix:
@@ -236,7 +237,7 @@ jobs:
             target: aarch64-pc-windows-msvc
     uses: ./.github/workflows/ci-host.yml
     with:
-      selected: ${{ inputs.focus != 'compiler' || inputs.compiler-host == matrix.os }}
+      selected: ${{ inputs.focus != 'compiler' || inputs.host == matrix.os }}
       os: ${{ matrix.os }}
       target: ${{ matrix.target }}
       source-sha: ${{ inputs.source-sha || github.sha }}
