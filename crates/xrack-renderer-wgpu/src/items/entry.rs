@@ -1650,7 +1650,36 @@ pub(crate) fn draw_area(
     let styled = projected
         .as_ref()
         .map(|styles| crate::text::editor::StyledEditor::new(text_system, node, styles));
-    for index in layout.visible_lines(scroll) {
+    let visible = layout.visible_lines(scroll);
+    let retain = scroll.y > 0.
+        && styled.is_some()
+        && display.selection.is_empty()
+        && display.composition.is_empty()
+        && !display.placeholder;
+    let mut ink = retain.then(|| text_system.editor_ink.borrow_mut());
+    if let Some(cache) = &mut ink
+        && !cache.begin(
+            &layout,
+            visible.clone(),
+            crate::text::editor_ink::Appearance {
+                area,
+                horizontal: scroll.x,
+                foreground,
+                link: node.color("link-color").unwrap_or(theme.focus),
+                enabled,
+                size,
+            },
+        )
+    {
+        ink = None;
+    }
+    for index in visible {
+        if ink
+            .as_mut()
+            .is_some_and(|cache| cache.replay(canvas, index, scroll.y))
+        {
+            continue;
+        }
         let x = origin + layout.line_offset(index);
         let line = &layout.lines[index];
         let Some(visual) = layout.visual_line(index) else {
@@ -1658,7 +1687,21 @@ pub(crate) fn draw_area(
         };
         let y = area.y + layout.line_top(index) - scroll.y;
         let height = layout.line_height_at(index);
-        if let Some(mut frame) = layout.table_frame(index) {
+        let frame = layout.table_frame(index);
+        let start = if ink.is_some()
+            && projected
+                .as_ref()
+                .is_none_or(|doc| doc.images_in(line.clone()).is_empty())
+        {
+            let (top, bottom) = frame.as_ref().map_or((y, y + height), |cell| {
+                let top = cell.bounds.y + area.y - scroll.y;
+                (top.min(y), (top + cell.bounds.height).max(y + height))
+            });
+            canvas.begin_text_ink(top, bottom)
+        } else {
+            None
+        };
+        if let Some(mut frame) = frame {
             frame.bounds.x += origin;
             frame.bounds.y += area.y - scroll.y;
             crate::text::styled_text::draw_cell(canvas, frame, color(foreground));
@@ -1770,6 +1813,9 @@ pub(crate) fn draw_area(
                 Rect::new(x + span.start, y + height - 2.0, span.end - span.start, 1.0),
                 color(theme.focus),
             );
+        }
+        if let (Some(cache), Some(start)) = (&mut ink, start) {
+            cache.record(canvas, index, scroll.y, start);
         }
     }
     // Paint floats independently. Their text anchors can be above the

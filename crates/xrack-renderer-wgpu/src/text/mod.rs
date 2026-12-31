@@ -4,6 +4,8 @@ pub(crate) mod cell_glyphs;
 #[cfg(any(target_os = "android", target_os = "ios"))]
 pub(crate) mod color_glyphs;
 pub(crate) mod editor;
+pub(crate) mod editor_ink;
+pub use editor_ink::EditorInkStats;
 pub(crate) mod glyph_masks;
 pub(crate) mod inline_images;
 mod inspection;
@@ -2129,6 +2131,7 @@ pub struct TextSystem {
     typography: Rc<()>,
     intrinsic_measurements: xrack_layout::IntrinsicMeasurements,
     edit_layout: RefCell<Option<EditLayout>>,
+    pub(crate) editor_ink: RefCell<editor_ink::Lines>,
     edit_line: RefCell<Option<EditLine>>,
     label_layouts: RefCell<LabelCache>,
     pub(super) label_glyphs: RefCell<crate::label_glyphs::Cache>,
@@ -2342,6 +2345,7 @@ impl TextSystem {
             typography: Rc::new(()),
             intrinsic_measurements: Default::default(),
             edit_layout: RefCell::default(),
+            editor_ink: RefCell::default(),
             edit_line: RefCell::default(),
             label_layouts: RefCell::default(),
             label_glyphs: RefCell::default(),
@@ -2369,6 +2373,7 @@ impl TextSystem {
         self.font_scale = scale;
         self.invalidate_intrinsic_measurements();
         self.edit_layout.get_mut().take();
+        self.editor_ink.get_mut().clear();
         self.edit_line.get_mut().take();
         self.styled_layouts.get_mut().clear();
         true
@@ -2381,6 +2386,7 @@ impl TextSystem {
         self.system_bold_text = enabled;
         self.invalidate_intrinsic_measurements();
         self.edit_layout.get_mut().take();
+        self.editor_ink.get_mut().clear();
         self.edit_line.get_mut().take();
         self.styled_layouts.get_mut().clear();
         true
@@ -2408,6 +2414,7 @@ impl TextSystem {
             }
             self.active_fonts = fonts;
             self.edit_layout.get_mut().take();
+            self.editor_ink.get_mut().clear();
             self.edit_line.get_mut().take();
             self.styled_layouts.get_mut().clear();
         }
@@ -3247,12 +3254,13 @@ impl TextSystem {
                 self.advance_node(node, text)
             });
             let styled = editor::StyledEditor::new(self, node, styles);
-            shapes.layout(
+            shapes.layout_aligned(
                 styles,
                 area,
                 size * 1.4,
                 wrap,
                 &lists,
+                alignment,
                 |range| styled.advance(range),
                 |range| styled.shape(range),
                 {
@@ -3286,10 +3294,10 @@ impl TextSystem {
                 },
                 |text| self.shape_visual_line(text, &paint, false),
             )
-        }
-        .aligned_paragraphs(text, styles, alignment, |text| {
-            self.advance_painted(text, &paint)
-        });
+            .aligned_paragraphs(text, None, alignment, |text| {
+                self.advance_painted(text, &paint)
+            })
+        };
         self.edit_layout.replace(Some(EditLayout {
             shapes,
             family: family.to_owned(),

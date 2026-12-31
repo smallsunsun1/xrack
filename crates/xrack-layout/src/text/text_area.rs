@@ -688,54 +688,115 @@ impl TextAreaLayout {
             self.lines
                 .iter()
                 .enumerate()
-                .map(|(index, line)| {
-                    if line.is_empty()
-                        && let Some(x) = self.grid.edge_x(index)
-                    {
-                        return x;
-                    }
-                    let value = &text[line.clone()];
-                    let alignment = alignment.at_paragraph(document, line.start);
-                    let natural = alignment.needs_natural_direction();
-                    let (width, rtl) = self.visual_line(index).map_or_else(
-                        || {
-                            (
-                                advance(value),
-                                natural && get_base_direction(value) == Direction::Rtl,
-                            )
-                        },
-                        |line| (line.width(), natural && line.is_rtl()),
-                    );
-                    let mut inset = self
-                        .insets
-                        .as_ref()
-                        .map_or_else(Default::default, |v| v[index]);
-                    let band = self.grid.band(index);
-                    inset.left += band.left;
-                    inset.right += band.right;
-                    if let Some(cell) = self.grid.at(index) {
-                        let free = (cell.inner_width()
-                            - width
-                            - inset.total()
-                            - self.lists.gutter(line.start))
-                        .max(0.);
-                        return cell.rect.x
-                            + cell.padding[3]
-                            + inset.left
-                            + self.lists.leading(line.start)
-                            + alignment.offset(free, rtl);
-                    }
-                    let gutter = self.lists.gutter(line.start);
-                    self.lists.leading(line.start)
-                        + inset.left
-                        + alignment.offset(
-                            (self.area.width - width - 1.0 - gutter - inset.total()).max(0.0),
-                            rtl,
-                        )
-                })
+                .map(|(index, _)| self.aligned_offset(text, document, alignment, index, &advance))
                 .collect()
         });
         self
+    }
+
+    fn aligned_offset(
+        &self,
+        text: &str,
+        document: Option<&xrack_runtime::StyledText>,
+        alignment: TextAlignment,
+        index: usize,
+        advance: &impl Fn(&str) -> f32,
+    ) -> f32 {
+        let line = &self.lines[index];
+        if line.is_empty()
+            && let Some(x) = self.grid.edge_x(index)
+        {
+            return x;
+        }
+        let value = &text[line.clone()];
+        let alignment = alignment.at_paragraph(document, line.start);
+        let natural = alignment.needs_natural_direction();
+        let (width, rtl) = self.visual_line(index).map_or_else(
+            || {
+                (
+                    advance(value),
+                    natural && get_base_direction(value) == Direction::Rtl,
+                )
+            },
+            |line| (line.width(), natural && line.is_rtl()),
+        );
+        let mut inset = self
+            .insets
+            .as_ref()
+            .map_or_else(Default::default, |v| v[index]);
+        let band = self.grid.band(index);
+        inset.left += band.left;
+        inset.right += band.right;
+        if let Some(cell) = self.grid.at(index) {
+            let free = (cell.inner_width() - width - inset.total() - self.lists.gutter(line.start))
+                .max(0.);
+            return cell.rect.x
+                + cell.padding[3]
+                + inset.left
+                + self.lists.leading(line.start)
+                + alignment.offset(free, rtl);
+        }
+        let gutter = self.lists.gutter(line.start);
+        self.lists.leading(line.start)
+            + inset.left
+            + alignment.offset(
+                (self.area.width - width - 1.0 - gutter - inset.total()).max(0.0),
+                rtl,
+            )
+    }
+
+    pub(super) fn can_patch_editor(
+        &self,
+        lines: &Arc<[Range<usize>]>,
+        visual: &Arc<[VisualTextLine]>,
+    ) -> bool {
+        self.grid.is_empty()
+            && self.lists.is_empty()
+            && Arc::ptr_eq(&self.lines, lines)
+            && self.visual.as_ref().is_some_and(|v| Arc::ptr_eq(v, visual))
+    }
+
+    pub(super) fn release_editor_arrays(&mut self) {
+        self.lines = Arc::default();
+        self.visual = None;
+    }
+
+    pub(super) fn patch_editor(
+        mut self,
+        doc: &xrack_runtime::StyledText,
+        area: Rect,
+        alignment: TextAlignment,
+        lines: Arc<[Range<usize>]>,
+        visual: Arc<[VisualTextLine]>,
+        changed: Range<usize>,
+    ) -> Self {
+        self.lines = lines;
+        self.visual = Some(visual);
+        if let Some(insets) = self.insets.as_mut() {
+            let insets = Arc::make_mut(insets);
+            for index in changed.clone() {
+                insets[index] = super::paragraph_layout::Insets::at(doc, self.lines[index].start);
+            }
+        }
+        if let Some(mut offsets) = self.offsets.take() {
+            for index in changed.clone() {
+                Arc::make_mut(&mut offsets)[index] =
+                    self.aligned_offset(doc.text(), Some(doc), alignment, index, &|_| {
+                        unreachable!("missing editor line")
+                    });
+            }
+            self.offsets = Some(offsets);
+        }
+        let inspect = if self.max_scroll.x > 0. {
+            0..self.lines.len()
+        } else {
+            changed
+        };
+        let widest = inspect
+            .map(|i| self.content_line_width(i))
+            .fold(0., f32::max);
+        self.max_scroll.x = (widest + 1. - area.width).max(0.);
+        self.with_viewport(area)
     }
 
     #[doc(hidden)]

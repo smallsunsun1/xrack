@@ -14,7 +14,10 @@ use std::{
 use imgref::ImgVec;
 use rgb::RGBA8;
 
+mod recorded_text;
 mod text;
+#[doc(hidden)]
+pub use recorded_text::{TextInk, TextInkStart};
 
 mod error;
 pub use error::ErrorKind;
@@ -3414,7 +3417,7 @@ pub use rgb;
 
 /// An atlas run in local coordinates. The texture, alpha and clip already
 /// belong to the draw command. Vertex offsets are assigned after handoff.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct QuadBatch {
     quads: Vec<Quad>,
     swapped: Vec<bool>,

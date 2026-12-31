@@ -700,6 +700,104 @@ fn text_view_matches_the_painted_caret_and_hover_across_scroll_and_ime() {
 }
 
 #[test]
+fn editor_scroll_replays_only_matching_glyphs_and_cell_borders() {
+    use xrack_layout::{Point, TextPosition};
+    use xrack_runtime::{Color, Length, Node, StyledText};
+    let (mut cached, mut direct) = renderers();
+    direct.text.set_editor_ink_enabled(false);
+    let mut html = String::from("<table cellspacing='2' cellpadding='3' border='1' width='100%'>");
+    for row in 0..32 {
+        html.push_str(&format!(
+            "<tr><td>R{row:04}</td><td><b>Field</b> {row}</td><td>文字 and <i>notes</i></td></tr>"
+        ));
+    }
+    html.push_str("</table>");
+    let mut scene = Node::new("Window", None);
+    let mut editor = Node::new("TextArea", Some("body"));
+    let grid = StyledText::from_html(&html).unwrap();
+    editor.set_editable_styled_text(grid.clone());
+    for (name, n) in [
+        ("x", 7.),
+        ("y", 9.),
+        ("width", 418.),
+        ("height", 217.),
+        ("font-size", 16.),
+        ("padding", 4.),
+    ] {
+        editor.set_property(name, Length(n).into());
+    }
+    editor.set_property("color", Color(0x152430ff).into());
+    scene.children.push(editor);
+    let mut input = Interaction::default();
+    let base = cached.layout(&scene, Size::new(440., 240.));
+    let target = input.accessibility_target(&scene, &base, &[0]).unwrap();
+    let mut draw = |scene: &Node, input: &Interaction, scale: f32| {
+        let render = |r: &mut Renderer| {
+            r.snapshot(
+                scene,
+                (440. * scale) as u32,
+                (240. * scale) as u32,
+                scale,
+                input,
+            )
+            .unwrap()
+        };
+        let a = render(&mut cached);
+        let b = render(&mut direct);
+        assert_eq!(a.layout, b.layout);
+        assert_same_pixels(&a, &b);
+        let stats = cached.text.editor_ink_stats();
+        assert!(stats.retained_bytes <= 2 * 1024 * 1024);
+        assert_eq!(direct.text.editor_ink_stats().replayed, 0);
+        stats
+    };
+    for scale in [1., 1.5, 2.] {
+        let mut hits = 0;
+        for (i, y) in [
+            12., 24., 36., 48., 36., 24., 12., 12.25, 12.5, 224., 236., 248., 700., 24.,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            input.set_text_scroll(&target, Point { x: 0., y });
+            let stats = draw(&scene, &input, scale);
+            if i == 0 {
+                hits = stats.replayed;
+            }
+            if i == 2 {
+                assert!(
+                    stats.replayed > hits,
+                    "no retained ink at {scale}: {stats:?}"
+                );
+            }
+        }
+    }
+    scene.children[0].set_property("color", Color(0xb81744ff).into());
+    draw(&scene, &input, 1.);
+    scene.children[0].set_property("width", Length(361.).into());
+    draw(&scene, &input, 1.);
+    input.set_text_scroll(&target, Point { x: 0., y: 36. });
+    draw(&scene, &input, 1.);
+    input.focus_target(&scene, &base, target);
+    input.sync_editor(&scene);
+    input.editor.as_mut().unwrap().set_selection(
+        grid.text(),
+        0,
+        TextPosition {
+            offset: grid.text().len(),
+            trailing: true,
+        },
+    );
+    draw(&scene, &input, 1.);
+    input.clear_focus();
+    let changed = StyledText::from_html(&html.replace("Field", "River")).unwrap();
+    scene.children[0].set_editable_styled_text(changed);
+    draw(&scene, &input, 1.);
+    scene.children[0].set_property("transform-rotation", 0.11_f64.into());
+    draw(&scene, &input, 1.);
+}
+
+#[test]
 fn text_inspection_tracks_styled_caret_selection_ime_and_unseen_rows() {
     use xrack_layout::{Point, TextPosition, layout};
     use xrack_runtime::{InputType, Length, Node, StyledText};

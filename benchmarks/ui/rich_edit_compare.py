@@ -12,6 +12,7 @@ import hashlib
 import json
 import math
 import os
+import platform
 import statistics
 import subprocess
 import sys
@@ -288,7 +289,14 @@ def stats(values: list[float]) -> dict[str, float]:
 
 
 def measure(
-    binary: Path | None, folder: Path, markup: str, frames: int, warm: int
+    binary: Path | None,
+    folder: Path,
+    markup: str,
+    frames: int,
+    warm: int,
+    *,
+    gpu_passes: bool = False,
+    direct: bool = False,
 ) -> dict[str, Any]:
     import psutil
 
@@ -301,6 +309,14 @@ def measure(
         XRACK_RICH_WARMUP=str(warm),
         QML_DISABLE_DISK_CACHE="1",
     )
+    for switch, enabled in (
+        ("XRACK_RICH_GPU_PASSES", gpu_passes),
+        ("XRACK_RICH_DIRECT", direct),
+    ):
+        if enabled and binary:
+            env[switch] = "1"
+        else:
+            env.pop(switch, None)
     if sys.platform == "win32":
         env.update(WGPU_BACKEND="dx12", QSG_RHI_BACKEND="d3d12", QT_SCALE_FACTOR="1")
     if folder.name.startswith(("picture-", "float-")):
@@ -335,6 +351,7 @@ def measure(
     ):
         proc = psutil.Process(child.pid)
         memory: dict[str, int] = {}
+        cpu: dict[str, float] = {}
         try:
             for phase in ("ready", "loaded", "edit", "scroll", "complete"):
                 until = time.monotonic() + 600
@@ -342,6 +359,8 @@ def measure(
                     if child.poll() is not None or time.monotonic() > until:
                         raise RuntimeError(f"Worker stopped during {phase} in {folder}")
                     time.sleep(0.005)
+                clock = proc.cpu_times()
+                cpu[phase] = clock.user + clock.system
                 info = proc.memory_info()
                 memory[phase] = getattr(info, "private", info.rss)
                 (folder / (phase + ".ack")).touch()
@@ -369,6 +388,10 @@ def measure(
             swatches[operation] = count
         result["image_pixels"] = swatches
     result["memory"] = memory
+    result["memory_metric"] = "private" if hasattr(info, "private") else "rss"
+    result["process_cpu_seconds"] = cpu
+    if binary and gpu_passes:
+        read_passes(result, folder)
     result["summary"] = {
         op: stats(
             [x["total"] for x in result["frames"] if x["op"] == op and not x["warm"]]
@@ -377,6 +400,33 @@ def measure(
     }
     result["folder"] = folder.name
     return result
+
+
+def read_passes(sample: dict[str, Any], folder: Path) -> None:
+    """Match complete measured UI intervals to the exact submission serial."""
+    path = folder / "gpu-passes.csv"
+    if not path.is_file():
+        if sample.get("gpuTiming") == "requested":
+            raise ValueError(f"Missing requested GPU timings in {folder}")
+        return
+    sequence = {frame["serial"]: frame for frame in sample["frames"]}
+    with path.open(encoding="utf-8", newline="") as stream:
+        for row in csv.DictReader(stream):
+            item = sequence.get(int(row["frame"]))
+            busy, span = int(row["ui_busy_ns"]), int(row["ui_span_ns"])
+            if (
+                item is None
+                or "gpu_busy" in item
+                or busy <= 0
+                or busy > span
+                or int(row["pass_count"]) < 1
+            ):
+                raise ValueError(f"Invalid GPU timestamp in {folder}")
+            item.update(
+                gpu_busy=busy / 1e6,
+                gpu_span=span / 1e6,
+                gpu_passes=int(row["pass_count"]),
+            )
 
 
 def sample_host(path: Path, stop: threading.Event) -> None:
@@ -421,13 +471,32 @@ def main() -> None:
         default=0,
         help="Start at this zero-based rotation to repeat a complete interrupted trial in a new directory.",
     )
+    parser.add_argument(
+        "--gpu-passes",
+        action="store_true",
+        help="Collect UI pass timestamps on XRack. Run separately from ordinary fence timings.",
+    )
+    parser.add_argument(
+        "--xrack-only",
+        action="store_true",
+        help="Use only the native worker. Non-image workloads need no Qt installation.",
+    )
+    parser.add_argument(
+        "--compare-ink",
+        action="store_true",
+        help="Rotate a second XRack worker with editor command replay disabled. Verify its readbacks.",
+    )
     args = parser.parse_args()
+    if args.gpu_passes and args.frames + args.warmup > 1365:
+        parser.error("Too many frames for a single timestamp capture")
     if min(args.frames, args.runs) <= 0 or min(args.first_run, args.warmup) < 0:
         parser.error("Use positive counts and nonnegative warm-up and rotation.")
     engines: dict[str, Path | None] = {
         "qt": None,
         "xrack": args.xrack.resolve(strict=True),
     }
+    if args.xrack_only:
+        del engines["qt"]
     if args.before:
         engines["before"] = args.before.resolve(strict=True)
     digests: dict[str, str] = {}
@@ -437,10 +506,31 @@ def main() -> None:
                 digests[name] = hashlib.file_digest(stream, "sha256").hexdigest()
     if len(set(digests.values())) != len(digests):
         parser.error("The old and new executable have identical contents.")
+    if args.compare_ink:
+        engines["direct"] = engines["xrack"]
+        digests["direct"] = digests["xrack"]
     workloads = args.cases + args.current_only
     if len(workloads) != len(set(workloads)):
         parser.error("Each workload must appear only once")
     args.output.mkdir(parents=True, exist_ok=True)
+    # Record the planned rotations independently. A worker may exit after a
+    # complete workload but before the next, leaving valid, partial JSON.
+    manifest = {
+        "os": platform.platform(),
+        "cpu": platform.processor() or platform.machine(),
+        "cores": os.cpu_count(),
+        "viewport": SIZE,
+        "frames": args.frames,
+        "warmup": args.warmup,
+        "gpu_passes": args.gpu_passes,
+        "runs": list(range(args.first_run, args.first_run + args.runs)),
+        "cases": {
+            case: [k for k in engines if k != "before" or case not in args.current_only]
+            for case in workloads
+        },
+    }
+    with (args.output / "manifest.json").open("x", encoding="utf8") as file:
+        json.dump(manifest, file, indent=2)
     stop = threading.Event()
     with ThreadPoolExecutor(max_workers=1) as pool:
         sampler = pool.submit(sample_host, args.output / "host.csv", stop)
@@ -485,11 +575,32 @@ def compare(
             start = run % len(order)
             order = order[start:] + order[:start]
             reference = None
+            rendered: dict[str, bytes] | None = None
             for name in order:
                 folder = args.output / f"{kind}-{amount}-{run}-{name}"
                 result = measure(
-                    engines[name], folder, content, args.frames, args.warmup
+                    engines[name],
+                    folder,
+                    content,
+                    args.frames,
+                    args.warmup,
+                    gpu_passes=args.gpu_passes,
+                    direct=name == "direct",
                 )
+                if args.compare_ink and name in ("xrack", "direct"):
+                    if result.get("ink", {}).get("enabled") != (name == "xrack"):
+                        raise ValueError(
+                            "Worker did not confirm the requested replay mode"
+                        )
+                    textures = {
+                        op: (folder / f"{op}.png").read_bytes()
+                        for op in ("load", "scroll", "edit", "width")
+                    }
+                    if rendered is not None and textures != rendered:
+                        raise ValueError(
+                            f"Editor ink changed a readback for {case}, rotation {run}"
+                        )
+                    rendered = textures
                 if sys.platform == "win32":
                     if result["api"].lower() not in {"dx12", "d3d12"}:
                         raise RuntimeError(f"Expected Direct3D 12 in {folder}")
@@ -538,9 +649,11 @@ def compare(
                     flush=True,
                 )
                 all_results.append(result)
-                (args.output / "samples.json").write_text(
-                    json.dumps(all_results, indent=2), encoding="utf8"
+                temporary = args.output / "samples.tmp"
+                temporary.write_text(
+                    json.dumps(all_results, indent=2, allow_nan=False), encoding="utf8"
                 )
+                temporary.replace(args.output / "samples.json")
 
 
 if __name__ == "__main__":

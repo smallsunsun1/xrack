@@ -2,6 +2,8 @@
 
 Run from the repository root. Keep peer implementations, timing harnesses and comparison scripts here. [Regression tests](../tests/) own correctness assertions and can provide shared workloads through [test support](../tests/support/). Running the XRack suites does not require a Qt SDK.
 
+For rich text, use the [frame comparison and regression checks](../docs/testing/rich-text.md#automated-performance-checks). The driver can compare XRack with Qt Quick, check the output with and without scroll replay, or record XRack alone. The regression check compares matched process CPU, UI pass timestamps and memory samples on a single host.
+
 For the CPU cost of editing one label in a window with roughly ten thousand nodes, run `bazel run --config=fast-ui //benchmarks:layout_subtree_benchmark -- 31`. The CSV reports the first frame, median and P95 in nanoseconds after five warm-up edits. The last two columns count calls to fixed text metrics and reused local layouts per edit. The benchmark excludes source construction, GPU drawing and presentation. Append `--unique` after the iteration count to give every unchanged label distinct text of the same length. Run the same harness against both builds and alternate binary order. The 127 and 128 label groups straddle the former local subtree limit.
 
 For per-stage offscreen timings, run

@@ -121,7 +121,7 @@ use std::{
     sync::{Arc, OnceLock},
     time::Duration,
 };
-pub use text::TextSystem;
+pub use text::{EditorInkStats, TextSystem};
 pub use theme::Theme;
 use theme::{Palette, PaletteRole as Role};
 use transform::{CanvasTransform, canvas_transform, has_device_scale, has_pixel_aligned_scale};

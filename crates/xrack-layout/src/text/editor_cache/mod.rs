@@ -1,6 +1,7 @@
 //! Reuse local shaping across document revisions. Byte offsets and visual
 //! geometry live in different spaces. Newlines can shift the entire suffix
 //! without changing a single glyph there.
+mod local;
 mod word_shapes;
 use super::table_grid::TableGrid;
 use super::visual_text::SavedLine;
@@ -15,6 +16,7 @@ use xrack_runtime::{StyledText, TextWrap};
 #[doc(hidden)]
 pub struct EditorShapeCache {
     word_shaped: bool,
+    placed: Option<(crate::TextAlignment, Box<TextAreaLayout>)>,
     document: StyledText,
     geometry: Option<(f32, TextWrap)>,
     parts: Vec<Part>,
@@ -125,6 +127,7 @@ impl EditorShapeCache {
         shape: impl Fn(Range<usize>) -> VisualTextLine,
         mut font_metrics: impl FnMut(&xrack_runtime::TextStyle) -> InlineLineMetrics,
     ) -> TextAreaLayout {
+        self.placed = None;
         let measure = |r: Range<usize>| lists.gutter(r.start) + advance(r);
         if super::float_layout::needed(document) {
             if self.geometry.is_some() {

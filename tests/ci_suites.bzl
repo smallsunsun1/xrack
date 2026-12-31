@@ -10,6 +10,7 @@ def xrack_test_suites():
         name = "ci_core",
         tags = ["manual"],
         tests = [
+            "//benchmarks:rich_edit_guard_test",
             "//tools/dev:dev_test",
             "//crates/xrack-core:core_test",
             "//crates/xrack-devtools:devtools_test",

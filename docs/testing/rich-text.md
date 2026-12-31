@@ -49,6 +49,29 @@ The picture sample reuses a known 1 × 1 RGBA pixel at a 24 × 18 display size. 
 
 The timer starts at the editor operation and ends after the GPU fence. Screenshots come from the timed texture outside the interval. The measured costs include the engine's own text layout, drawing, command submission and GPU wait. Phase boundaries differ between engines. Compare wall time and inspect phase breakdowns within each engine. OS event delivery, IME latency, presentation and monitor refresh are outside the measurement. The Qt worker uses Python to invoke QML and the scene graph. Private process memory includes driver and host allocations. Compare changes from the primed editor. Font fallback, line heights and the number of visible rows can differ.
 
+### Automated performance checks
+
+Use two captures on the same host, with the same driver, font configuration and workload order. Use a fresh output directory for each. This example uses psutil and only the XRack worker. Add PySide6 for image checks or a Qt comparison. Keep the baseline and its manifest together.
+
+```sh
+bazel test //benchmarks:rich_edit_guard_test
+for build in reference candidate; do
+  python benchmarks/ui/rich_edit_compare.py --xrack ".tools/$build/ui_text_benchmark" \
+    --xrack-only --gpu-passes --runs 3 --frames 48 --warmup 16 \
+    --cases mixed_tail:2048 styled:1536 grid:256 wrap:512 --output ".tools/$build/profile" || exit 1
+done
+python benchmarks/ui/rich_edit_guard.py .tools/candidate/profile/samples.json \
+  --baseline .tools/reference/profile/samples.json --require-gpu --report .tools/comparison.json
+```
+
+Run a second comparison without `--gpu-passes` and `--require-gpu` for ordinary wall time. Query collection adds work. The [guard](../../benchmarks/ui/rich_edit_guard.py) can also validate a single capture without `--baseline`. It checks the recorded plan against the actual sample order, frame serials, operation counts, warm-up, input hashes, initial layout, adapter and process counters. Keep at least three rotations for a decision. A failed check returns 1 for a regression or 2 for an incomplete or mismatched capture. A report path must be new.
+
+- Wall time ends at the fence. Host time sums the change, scene preparation and submission wall times. CPU consumption uses the process user and system clocks between checkpoints, amortized over all operations including warm-up. It includes readback, formatting the result and barrier work. Timer granularity can make one phase noisy.
+- The GPU columns come from completed UI render pass timestamps matched by frame serial. Busy time sums the passes. Span includes gaps. Fence waits remain separate. Unsupported devices have no GPU metrics. `--require-gpu` rejects them. In a supported capture all frames need a timestamp.
+- Memory reports the largest of five process samples and growth above the primed editor. Windows uses private bytes where available, other systems can use RSS. Short-lived allocations between samples can escape this check.
+- For frame times, compute median and P95 within a rotation after warm-up, then take the median of each statistic across rotations. Keep worst frames and single-load CPU readings for investigation. The default gate fails increases exceeding both 20% and the absolute tolerance of 0.15 ms, 0.5 ms of process CPU or 8 MiB. Tune with `--percent`, `--floor-ms`, `--cpu-ms` and `--floor-mib` after repeated runs on the target host.
+- To isolate scroll replay, add `--compare-ink` to both runs. The second worker uses the same executable with replay disabled. The driver compares all four final textures byte for byte and records the number of captured and replayed rows plus retained bytes. Use the GPU tests below for frame-by-frame pixel checks at different scales.
+
 ## Inspecting results
 
 Use a private Qt Quick 6.12.1 offscreen platform. Set `QT_QPA_PLATFORM=offscreen` before constructing the application and verify the active platform. Set the QML editor format explicitly to `RichText` or `MarkdownText`. In XRack, use `Strings.from-html` or `Strings.from-markdown`. Supply image assets separately. Whole-document parsing and clipboard import have different trust boundaries.
@@ -211,4 +234,4 @@ The [control fixture](../../tests/ui/controls/control_states.xr) tests generated
 - Pseudo-classes, automatic external resource loads, CSS background pictures and paginated printing are outside this editor. A separate Qt Quick 6.12.1 D3D12 test on this host counted 5,400 target-color pixels for a 90 × 60 image, but none for a paragraph, table cell or body background using the same PNG. Both local files and data URLs were tried. This observation is specific to that rendering path.
 - Each cell owns its own flow of paragraphs and inner tables. Each grid is limited to 64 columns and 4096 slots. Nesting stops at eight grids. A wide image or minimum column width can cause horizontal overflow. The editor has no page layout engine.
 - The HTML and Markdown parsers accept a bounded subset. The clipboard reads paired plain text and local formatting. It can decode size-limited PNG data. Arbitrary URLs, file names and unrecognized references never initiate an image load.
-- AccessKit exposes text runs, descriptions and row or column indices. Speech, touch handles and IME candidate placement still need real platform, screen reader and keyboard combinations.
+- AccessKit exposes text runs, descriptions and row or column indices. [Screen reader and input checks](document-input.md) cover Orca, NVDA and X11 Pinyin. Complete the interactive matrix for each target keyboard, operating system, speech engine and display scale.

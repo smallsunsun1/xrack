@@ -1,5 +1,5 @@
 load("@rules_cc//cc:objc_library.bzl", "objc_library")
-load("@rules_python//python:defs.bzl", "py_binary")
+load("@rules_python//python:defs.bzl", "py_binary", "py_test")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
 load("//bazel:xrack.bzl", "xr_ui_library")
 
@@ -478,6 +478,18 @@ rust_test(
         "@crates//:serde_json",
         "@crates//:wgpu",
     ],
+)
+
+py_test(
+    name = "rich_edit_guard_test",
+    size = "small",
+    srcs = [
+        "ui/rich_edit_guard.py",
+        "ui/rich_edit_guard_test.py",
+    ],
+    imports = ["ui"],
+    main = "ui/rich_edit_guard_test.py",
+    python_version = "3.11",
 )
 
 rust_test(

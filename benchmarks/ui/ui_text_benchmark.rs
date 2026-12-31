@@ -252,6 +252,17 @@ fn rich_editor_frames() -> Result<(), Box<dyn std::error::Error>> {
         None,
     ))?;
     let info = renderer.adapter.get_info();
+    let profile = env::var_os("XRACK_RICH_GPU_PASSES").is_some();
+    let direct = env::var_os("XRACK_RICH_DIRECT").is_some();
+    renderer.text.set_editor_ink_enabled(!direct);
+    let gpu_supported = renderer
+        .device
+        .features()
+        .contains(wgpu::Features::TIMESTAMP_QUERY);
+    let capture = (profile && gpu_supported).then(xrack_renderer_wgpu::GpuPassCapture::default);
+    if profile && count.saturating_add(warm) > 1365 {
+        return Err("A pass capture holds at most 4096 frames".into());
+    }
     let viewport = Size::new(800., 480.);
     let target = renderer.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Rich editor frame"),
@@ -332,6 +343,12 @@ fn rich_editor_frames() -> Result<(), Box<dyn std::error::Error>> {
             input.sync_editor(&scene);
         }
         for tick in 0..n {
+            let serial = frames.len() as u64 + 1;
+            if let Some(capture) = &capture
+                && operation != "prime"
+            {
+                capture.sample(&mut renderer, serial, 1);
+            }
             let t0 = Instant::now();
             match operation {
                 "load" => {
@@ -403,6 +420,9 @@ fn rich_editor_frames() -> Result<(), Box<dyn std::error::Error>> {
                 timeout: Some(Duration::from_secs(30)),
             })?;
             let done = Instant::now();
+            if capture.is_some() {
+                renderer.poll_viewport_gpu_timing();
+            }
             if operation == "load" {
                 let part = &layout.children[0];
                 let (area, _) =
@@ -432,7 +452,7 @@ fn rich_editor_frames() -> Result<(), Box<dyn std::error::Error>> {
             }
             if operation != "prime" {
                 frames.push(serde_json::json!({
-                    "op":operation,"tick":tick,"warm":tick<warm && operation!="load",
+                    "op":operation,"tick":tick,"serial":serial,"warm":tick<warm && operation!="load",
                     "change":milliseconds(changed-t0),"prepare":milliseconds(ready-changed),
                     "submit":milliseconds(submitted-ready),"wait":milliseconds(done-submitted),
                     "total":milliseconds(done-t0),"submitted":fence.is_some()
@@ -487,7 +507,17 @@ fn rich_editor_frames() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
     }
-    let result = serde_json::json!({"engine":"XRack","gpu":info.name,"api":format!("{:?}",info.backend),"geometry":geometry,"frames":frames,"textEnd":doc.text()});
+    if let Some(capture) = capture {
+        renderer.poll_viewport_gpu_timing();
+        capture.write_ui_csv(fs::File::create(dir.join("gpu-passes.csv"))?)?;
+    }
+    let ink = renderer.text.editor_ink_stats();
+    let result = serde_json::json!({
+        "engine":"XRack","gpu":info.name,"api":format!("{:?}",info.backend),"geometry":geometry,"frames":frames,"textEnd":doc.text(),
+        "driver": [info.vendor, info.device, info.driver, info.driver_info],
+        "gpuTiming":if !profile{"off"}else if !gpu_supported{"unsupported"}else{"requested"},
+        "ink":{"enabled":!direct,"recorded":ink.recorded,"replayed":ink.replayed,"bytes":ink.retained_bytes}
+    });
     fs::write(dir.join("result.json"), serde_json::to_vec(&result)?)?;
     rich_barrier(&dir, "complete")?;
     Ok(())

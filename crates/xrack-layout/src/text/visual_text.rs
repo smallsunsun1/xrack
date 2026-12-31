@@ -495,7 +495,21 @@ impl VisualTextLine {
         }
     }
     pub fn is_rtl(&self) -> bool {
-        self.geometry().rtl
+        match &self.0 {
+            VisualLineStorage::Ready(g) => g.rtl,
+            VisualLineStorage::Deferred(line) => {
+                if let Some(g) = line.geometry.get() {
+                    return g.rtl;
+                }
+                // A direction query for alignment must not expand every
+                // offscreen paragraph into grapheme and caret arrays.
+                !Self::is_simple_ltr(&line.text)
+                    && BidiInfo::new(&line.text, None)
+                        .paragraphs
+                        .first()
+                        .is_some_and(|p| p.level.is_rtl())
+            }
+        }
     }
     pub fn graphemes(&self) -> &[VisualGrapheme] {
         &self.geometry().cells
