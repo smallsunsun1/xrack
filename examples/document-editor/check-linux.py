@@ -382,6 +382,23 @@ def candidate(ibus: bool) -> tuple[int, int] | None:
     return int(fields["X"]), int(fields["Y"])
 
 
+def settled_candidate(ibus: bool) -> tuple[int, int]:
+    # The GTK panel can become visible while the final preedit draw is still
+    # in flight. Sample its geometry only once it stops moving.
+    deadline = time.monotonic() + 5
+    position = candidate(ibus)
+    since = time.monotonic()
+    while time.monotonic() < deadline:
+        if position and (not ibus or time.monotonic() - since >= 0.32):
+            return position
+        poll()
+        current = candidate(ibus)
+        if current != position:
+            position = current
+            since = time.monotonic()
+    raise AssertionError(f"Missing or unstable X11 candidate at {position}")
+
+
 def body(node: Atspi.Accessible) -> str:
     node.clear_cache()
     return Atspi.Text.get_text(node, 0, -1)
@@ -401,9 +418,9 @@ def compose(
     if glyph.height <= 0 or Atspi.Text.get_caret_offset(node) != index:
         raise AssertionError(f"No committed caret geometry for character {index}")
     key(window, *syllables)
-    position = candidate(ibus)
-    if not position or body(node) != before:
-        raise AssertionError("Missing candidate window or preedit changed the document")
+    position = settled_candidate(ibus)
+    if body(node) != before:
+        raise AssertionError("Preedit changed the committed document")
     x, y = position
     lines = run("xdotool", "getwindowgeometry", "--shell", window).splitlines()
     bounds = dict(line.split("=", 1) for line in lines if "=" in line)
@@ -571,17 +588,27 @@ def exercise_cells(
             wayland_mark(window, trace, syllables)
         else:
             key(window, *syllables)
-        if trace is None and not candidate(ibus):
-            raise AssertionError("Missing candidate on the active table cell")
+            settled_candidate(ibus)
     key(window, "space")
+    if trace is None:
+        deadline = time.monotonic() + 5
+        while candidate(ibus):
+            if time.monotonic() >= deadline:
+                raise AssertionError("The candidate stayed open after conversion")
+            poll()
     key(window, "Return")
-    for cell in cells:
-        cell.clear_cache()
-    values = [cell.get_name() for cell in cells]
-    if values != ["Network team", "你好"]:
-        raise AssertionError(
-            f"The candidate was committed to the wrong table cell: {values!r}"
-        )
+    deadline = time.monotonic() + 5
+    while True:
+        for cell in cells:
+            cell.clear_cache()
+        values = [cell.get_name() for cell in cells]
+        if values == ["Network team", "你好"]:
+            break
+        if values != ["Network team", "Network team"] or time.monotonic() >= deadline:
+            raise AssertionError(
+                f"Unexpected table values after conversion: {values!r}"
+            )
+        poll()
     protocol = "Wayland" if trace else "X11"
     print(f"Passed {protocol} Pinyin switching between two equal table cells.")
 
