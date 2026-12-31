@@ -9,10 +9,15 @@ on:
   workflow_dispatch:
     inputs:
       focus:
-        description: Run all desktop checks or isolate a Windows ray regression
+        description: Run all desktop checks, one compiler host or a Windows ray regression
         type: choice
-        options: [full, windows-arm64-ray, windows-materials]
+        options: [full, compiler, windows-arm64-ray, windows-materials]
         default: full
+      compiler-host:
+        description: Platform for the compiler-only run
+        type: choice
+        options: [macos-26, ubuntu-24.04, ubuntu-24.04-arm, windows-2025, windows-11-arm]
+        default: macos-26
       package-vsix:
         description: Build and smoke-test the five VSIX packages
         type: boolean
@@ -76,7 +81,7 @@ jobs:
         run: cargo test --locked --lib -p xrack-core -p xrack-syntax
 
   runtime:
-    if: github.event_name != 'schedule' && (github.event_name != 'push' || github.ref != 'refs/heads/main')
+    if: github.event_name != 'schedule' && (github.event_name != 'push' || github.ref != 'refs/heads/main') && inputs.focus != 'compiler'
     name: Cargo runtime (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     # A cold release build plus the Linux package verification can exceed 30 minutes.
@@ -231,6 +236,7 @@ jobs:
             target: aarch64-pc-windows-msvc
     uses: ./.github/workflows/ci-host.yml
     with:
+      selected: ${{ inputs.focus != 'compiler' || inputs.compiler-host == matrix.os }}
       os: ${{ matrix.os }}
       target: ${{ matrix.target }}
       source-sha: ${{ inputs.source-sha || github.sha }}

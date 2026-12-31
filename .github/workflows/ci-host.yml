@@ -3,6 +3,9 @@ name: Desktop platform checks
 on:
   workflow_call:
     inputs:
+      selected:
+        type: boolean
+        default: true
       os:
         required: true
         type: string
@@ -24,6 +27,7 @@ permissions:
 
 jobs:
   compiler:
+    if: inputs.selected
     name: Bazel compiler (${{ inputs.os }})
     runs-on: ${{ inputs.os }}
     # Cold LLVM builds need time for the release checks and cache upload on every runner.
