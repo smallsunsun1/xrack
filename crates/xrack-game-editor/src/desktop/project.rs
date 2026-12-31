@@ -255,16 +255,20 @@ pub(super) fn stream_map(
 }
 pub(super) fn bundle(editor: &Editor, dir: &Path) -> io::Result<()> {
     let executable = std::env::current_exe()?;
-    fs::create_dir(dir)?;
-    let target = dir.join(format!("xrack-player{}", std::env::consts::EXE_SUFFIX));
-    let result = editor
-        .write_project(&dir.join("content.xrgame"), true)
-        .and_then(|_| fs::copy(executable, target))
-        .map(|_| ());
-    if result.is_err() {
-        let _ = fs::remove_dir_all(dir);
+    if dir.try_exists()? {
+        return Err(invalid("Choose a new output directory"));
     }
-    result
+    let parent = dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let staging = tempfile::tempdir_in(parent)?;
+    let payload = staging.path().join("build");
+    fs::create_dir(&payload)?;
+    let target = payload.join(format!("xrack-player{}", std::env::consts::EXE_SUFFIX));
+    editor.write_project(&payload.join("content.xrgame"), true)?;
+    crate::player_runtime::stage_player(&executable, &target)?;
+    fs::rename(payload, dir)
 }
 pub(super) fn destination(path: &Path, extension: &str) -> io::Result<PathBuf> {
     let stem = path

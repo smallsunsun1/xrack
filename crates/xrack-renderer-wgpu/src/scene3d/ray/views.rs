@@ -111,6 +111,25 @@ impl Slots {
         &mut self.views[self.used - 1].trace
     }
 
+    /// A checkpoint seek can reproduce the same camera and pose as the
+    /// previous draw. Invalidate the sampling sequence even in that case.
+    /// Preserve submitted geometry, acceleration structures and programs.
+    fn rewind(&mut self) {
+        if self.used != 0 {
+            // Unsubmitted encodes may also have touched the geometry.
+            self.finish(false);
+            return;
+        }
+        for slot in &mut self.views {
+            let pass = &mut slot.trace;
+            pass.recorded = false;
+            pass.refining = false;
+            pass.motion = None;
+            pass.material_inputs = Default::default();
+            pass.history = None;
+        }
+    }
+
     fn finish(&mut self, submitted: bool) {
         self.spill = None;
         self.views.truncate(if submitted { self.used } else { 0 });
@@ -151,6 +170,12 @@ pub(in crate::scene3d) struct View {
 }
 
 impl crate::scene3d::SceneRenderer {
+    pub(crate) fn reset_ray_history(&mut self) {
+        if let Some(ray) = &mut self.ray {
+            ray.slots.rewind();
+        }
+    }
+
     /// A full cache trim invalidates view-owned acceleration structures,
     /// queues, motion and sampling sequence. Keep compiled ray programs.
     pub(crate) fn trim_ray_views(&mut self) {
@@ -235,6 +260,32 @@ mod tests {
             capture: None,
             logical_size: [64., 32.],
         }
+    }
+
+    #[test]
+    fn checkpoint_seek_resets_every_camera_and_preserves_submitted_geometry() {
+        let mut slots = Slots::default();
+        let mut motions = vec![];
+        for (n, id) in ["world", "mirror"].into_iter().enumerate() {
+            let trace = slots.select(Some(owner(id)));
+            let motion = trace.motion(&[0, 1]);
+            motions.push(motion);
+            trace.recorded = true;
+            trace.refining = true;
+            trace.scene.triangles = n + 5;
+        }
+        slots.used = 0;
+        slots.rewind();
+        assert_eq!(slots.views.len(), 2);
+        for (i, id) in ["world", "mirror"].into_iter().enumerate() {
+            let trace = slots.select(Some(owner(id)));
+            assert!(!trace.recorded && !trace.refining);
+            assert_eq!(trace.scene.triangles, i + 5);
+            assert!(!std::rc::Rc::ptr_eq(&motions[i], &trace.motion(&[0, 1])));
+        }
+        // A frame that was never submitted must not preserve its BLAS.
+        slots.rewind();
+        assert!(slots.views.is_empty() && slots.spill.is_none());
     }
 
     #[test]

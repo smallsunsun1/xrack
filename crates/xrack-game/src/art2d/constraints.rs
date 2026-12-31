@@ -89,7 +89,7 @@ fn turn(t: &mut Transform, angle: f32) {
     t.y = r.vector(t.y);
 }
 fn angle(a: Point, b: Point) -> f32 {
-    cross(a, b).atan2(dot(a, b))
+    crate::math2d::heading([dot(a, b), cross(a, b)])
 }
 fn xyz([x, y]: Point) -> [f64; 3] {
     [x as f64, y as f64, 0.]
@@ -265,9 +265,9 @@ impl ChainSpring {
                 if l * d < 1e-8 {
                     continue;
                 }
-                let theta = ((l * l + d * d - obstacle.radius * obstacle.radius) / (2. * l * d))
-                    .clamp(-1., 1.)
-                    .acos();
+                let cosine = ((l * l + d * d - obstacle.radius * obstacle.radius) / (2. * l * d))
+                    .clamp(-1., 1.);
+                let theta = f64::from(cosine).acos() as f32;
                 let dir = if cross(c, v) < 0. { -1. } else { 1. };
                 let dest = Transform::trs([0.; 2], theta * dir, [1.; 2]).vector(c);
                 let inv = parent(&skin.joints[i], &world)?;

@@ -25,6 +25,8 @@ pub struct Artwork {
     pub draws: Vec<Draw>,
     /// Each clock may draw in several planes. A player belongs here once.
     pub effects: Vec<super::Player>,
+    /// A shared cap for dynamic particle lamps, separate from authored lighting.
+    pub effect_light_limit: usize,
     pub textures: Vec<Image>,
     pub skins: BTreeMap<u64, Skinning>,
     pub sort: SortAxis,
@@ -43,6 +45,7 @@ impl Artwork {
         Self {
             draws: vec![],
             effects: Vec::new(),
+            effect_light_limit: 128,
             textures: vec![],
             skins: BTreeMap::new(),
             sort: SortAxis::Document,
@@ -107,7 +110,7 @@ impl Artwork {
     }
     pub fn frame_lighting(&self) -> Result<std::borrow::Cow<'_, Lighting>> {
         let mut lighting = self.lighting_for_pose()?;
-        let mut available = 128;
+        let mut available = self.effect_light_limit.min(128);
         for player in &self.effects {
             let lamps = player.planar_lights(available)?;
             if lamps.is_empty() {

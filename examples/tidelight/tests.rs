@@ -512,6 +512,12 @@ fn authored_bridge_replays_a_shared_skill_with_two_sockets_water_and_debris() ->
     })?;
     assert_eq!(live.plan.users["flare.xrskill"].len(), 2);
     assert_eq!(live.plan.users["ember.xrvfxlib"].len(), 3);
+    for branch in ["surface", "direction"] {
+        assert_eq!(
+            live.plan.users[&format!("impact/{branch}/sparks.xrvfxlib")].len(),
+            3
+        );
+    }
     assert_ne!(live.frame.anchors[0], live.frame.anchors[1]);
     let route_open = |p: &Production| {
         p.navigation
@@ -738,7 +744,9 @@ fn native_rehearsal_window_live_pause_step_bake_and_restart() -> Check {
     let root = std::path::Path::new(".");
     let scene = xrack::game::stage2d::Scene::decode(&source.read("bridge.xrstage")?)?;
     let mut player =
-        effects::stage2d::Production::open(scene, fx::DeviceTier::Desktop, |key| source.read(key))?;
+        effects::stage2d::Production::open(scene, fx::DeviceTier::Desktop, move |key| {
+            source.read(key)
+        })?;
     player.seek(62)?;
     let host = rehearsal::mount_stage(player, "zh-CN", root, true, true)?;
     let mut d = UiDriver::headless(host.ui, Size::new(1280., 720.));
@@ -769,5 +777,375 @@ fn native_rehearsal_window_live_pause_step_bake_and_restart() -> Check {
     tap(&mut d, [761., 57.])?;
     assert_eq!(d.component().get_stage_tick(), 0);
     assert_eq!(d.component().get_error_text(), "");
+    Ok(())
+}
+
+#[test]
+fn skill_overlay_returns_to_motion_and_delivers_lifecycle_only_on_advance() -> Result<()> {
+    use xrack::game::stage2d::{
+        Action, Animation, AnimationPhase as Phase, EndMode, Marker, Scene, Skill,
+    };
+    let assets = assets::Source::locate()?;
+    let mut level = Scene::decode(&assets.read("bridge.xrstage")?)?;
+    level.casts.truncate(1);
+    level.casts[0].start = 0;
+    let clip = |tick, clip: &str, end: EndMode, priority| Marker {
+        tick,
+        action: Action::Animate(Animation {
+            clip: clip.into(),
+            end,
+            priority,
+            fade_in_ms: 60,
+            fade_out_ms: 80,
+            ..Default::default()
+        }),
+    };
+    let mut script = Skill::decode(&assets.read("flare.xrskill")?)?;
+    script.cues = vec![
+        clip(0, "Strike", EndMode::Auto, 5),
+        clip(1, "Watch", EndMode::Auto, 1),
+        clip(25, "Run", EndMode::Loop, 1),
+        clip(26, "Surge", EndMode::Hold, 7),
+        Marker {
+            tick: 50,
+            action: Action::Resume { fade_ms: 100 },
+        },
+    ];
+    let mut play = effects::stage2d::Production::open(level, fx::DeviceTier::Desktop, |name| {
+        if name == "flare.xrskill" {
+            script.encode()
+        } else {
+            assets.read(name)
+        }
+    })?;
+    play.advance(20)?;
+    assert!(play.frame.clips.is_empty());
+    assert_eq!(
+        play.motion_events
+            .iter()
+            .map(|e| e.phase)
+            .collect::<Vec<_>>(),
+        [Phase::Start, Phase::BlendOut, Phase::Complete]
+    );
+    play.advance(29)?;
+    assert_eq!(play.frame.clips["Dawn"].animation.clip, "Surge");
+    assert_eq!(
+        play.motion_events
+            .iter()
+            .filter(|e| e.phase == Phase::Interrupted)
+            .count(),
+        1
+    );
+    play.advance(7)?;
+    assert!(play.frame.clips.is_empty());
+    assert_eq!(play.motion_events.last().unwrap().phase, Phase::Complete);
+    let take = play.plan.record()?;
+    take.validate(&play.plan)?;
+    play.use_take(Some(std::sync::Arc::new(take)))?;
+    play.seek(12)?;
+    assert!(play.motion_events.is_empty());
+    assert_eq!(play.frame.clips["Dawn"].animation.clip, "Strike");
+    play.advance(8)?;
+    assert!(play.frame.clips.is_empty());
+    assert_eq!(
+        play.motion_events
+            .iter()
+            .filter(|e| e.phase == Phase::Complete)
+            .count(),
+        1
+    );
+    Ok(())
+}
+
+#[test]
+fn a_visible_decoration_cannot_steal_the_ground_contact() -> Result<()> {
+    use xrack::game::stage2d::{Plan, Scene};
+    let source = assets::Source::locate()?;
+    let scene = Scene::decode(&source.read("bridge.xrstage")?)?;
+    let mut plan = Plan::prepare(scene, fx::DeviceTier::Desktop, |key| source.read(key))?;
+    let world = plan.index.as_mut().unwrap();
+    let mut extra = world.layers[0].clone();
+    extra.key = 99;
+    extra.order = -900;
+    extra.name = "Clouds".into();
+    world.layers.insert(0, extra);
+    let take = plan.record()?;
+    let inputs = &take.frames[59].bindings;
+    let value = |field: &str| {
+        inputs
+            .iter()
+            .find(|v| v.field == field && !v.fallback)
+            .map(|v| v.value)
+    };
+    assert_eq!(
+        value("impact.faceNormal"),
+        Some(fx::Datum::Direction([0., -1., 0.]))
+    );
+    assert_eq!(value("impact.surfaceId"), Some(fx::Datum::Integer(4)));
+    Ok(())
+}
+
+#[test]
+fn every_campaign_profile_keeps_the_same_combat_and_debris_timeline() -> Result<()> {
+    let source = assets::Source::locate()?;
+    let mut reference = None;
+    let mut slots = vec![];
+    for tier in fx::DeviceTier::ALL {
+        let mut game = Harbor::open(&source, tier)?;
+        assert_eq!(game.tier, tier);
+        assert_eq!(
+            game.stage.borrow().art.effect_light_limit,
+            usize::from(game.policy.lights)
+        );
+        slots.push(game.graph.program(fx::Source(1)).unwrap().count);
+        complete(&mut game)?;
+        let g = &game.run;
+        let outcome = (
+            g.total,
+            g.defeats,
+            g.broken,
+            g.score,
+            g.hits,
+            g.sigils,
+            game.inputs,
+            game.splash_count,
+        );
+        assert_eq!(g.total, 1763);
+        assert_eq!(outcome, *reference.get_or_insert(outcome));
+    }
+    assert!(slots[0] > slots[1] && slots[1] > slots[2], "{slots:?}");
+    assert!(fx::DeviceTier::parse("invalid").is_err());
+    Ok(())
+}
+
+#[test]
+fn impact_modules_read_each_surface_input_and_change_the_result() -> Result<()> {
+    let source = assets::Source::locate()?;
+    let (mut graph, _) =
+        fx::EffectGraph::link(&source.read("currents.xrvfx")?, |name| source.read(name))?;
+    let p = graph.compile(fx::Limits::desktop())?;
+    assert!(p.unread_fields("impact").is_empty());
+    let emit = |tag, normal, weapon| -> Result<fx::Particle> {
+        let attrs = [
+            ("surfaceId".into(), fx::Datum::Integer(tag)),
+            ("faceNormal".into(), fx::Datum::Direction(normal)),
+            ("weapon".into(), fx::Datum::Point(weapon)),
+        ]
+        .into();
+        let mut live = p.instance();
+        assert!(live.feed(fx::Event::message(&p, "impact", [192., 92., 0.], &attrs)?));
+        for _ in 0..3 {
+            live.step();
+        }
+        live.particles()
+            .iter()
+            .find(|p| p.alive())
+            .copied()
+            .ok_or_else(|| "No impact particles".into())
+    };
+    let up = [0., -1., 0.];
+    let from = [100., 92., 0.];
+    let wood = emit(4, up, from)?;
+    let stone = emit(8, up, from)?;
+    let brass = emit(13, up, from)?;
+    assert_ne!(wood.color(), stone.color());
+    assert_ne!(wood.diameter(), stone.diameter());
+    assert_ne!(brass.color(), stone.color());
+    assert_ne!(wood.velocity(), emit(4, [1., 0., 0.], from)?.velocity());
+    assert_ne!(wood.position(), emit(4, up, [192., -80., 0.])?.position());
+    let index = graph
+        .emitters
+        .iter()
+        .position(|e| e.name == "Cinders")
+        .unwrap();
+    graph.emitters[index].spawn = Default::default();
+    assert_eq!(
+        graph
+            .compile(fx::Limits::desktop())?
+            .unread_fields("impact"),
+        vec!["faceNormal", "weapon"]
+    );
+    Ok(())
+}
+
+#[test]
+fn camera_cuts_cannot_remove_the_floor_beneath_live_debris() -> Result<()> {
+    use xrack::game::stage2d::{Action, Plan, Scene, Skill, StageView, Waypoint};
+    let source = assets::Source::locate()?;
+    let mut scene = Scene::decode(&source.read("bridge.xrstage")?)?;
+    scene.casts.retain(|c| c.skill == "fall.xrskill");
+    scene.streaming.follow_actors = false;
+    scene.streaming.lookahead = 0;
+    let mut skill = Skill::decode(&source.read("fall.xrskill")?)?;
+    skill
+        .cues
+        .retain(|m| matches!(m.action, Action::Fracture { .. }));
+    let saved = skill.encode()?;
+    let read = |name: &str| {
+        if name == "fall.xrskill" {
+            Ok(saved.clone())
+        } else {
+            source.read(name)
+        }
+    };
+    let original = Plan::prepare(scene.clone(), fx::DeviceTier::Desktop, read)?.record()?;
+    let last = original.frames.last().unwrap();
+    assert!(last.contacts > 0 && last.water_entries == 0);
+    let across = [7710., 360.];
+    scene.camera_path = vec![
+        Waypoint {
+            tick: 59,
+            at: scene.camera,
+        },
+        Waypoint {
+            tick: 60,
+            at: across,
+        },
+        Waypoint {
+            tick: 158,
+            at: across,
+        },
+        Waypoint {
+            tick: 159,
+            at: scene.camera,
+        },
+    ];
+    for scout in [false, true] {
+        if scout {
+            scene.streaming.views.push(StageView {
+                name: "Pier".into(),
+                center: scene.camera,
+                size: scene.view,
+                ..Default::default()
+            });
+        }
+        let plan = Plan::prepare(scene.clone(), fx::DeviceTier::Desktop, read)?;
+        let take = plan.record()?;
+        assert_eq!(take.frames[109].camera, across);
+        for (a, b) in original.frames.iter().zip(&take.frames) {
+            assert_eq!(
+                a.contact_events, b.contact_events,
+                "tick {} scout {scout}",
+                a.tick
+            );
+            assert_eq!(a.water_entries, b.water_entries);
+            assert_eq!(a.surface, b.surface);
+            assert_eq!(a.fragments.len(), b.fragments.len());
+            for (one, two) in a.fragments.iter().zip(&b.fragments) {
+                assert_eq!(one.draw.transform, two.draw.transform);
+            }
+        }
+    }
+    scene.camera = across;
+    scene.camera_path.clear();
+    scene.streaming.views.clear();
+    let unseen = Plan::prepare(scene, fx::DeviceTier::MobileCpu, read)?;
+    assert_eq!(unseen.map.as_ref().unwrap().regions().count(), 0);
+    let pages = unseen.playback_pages()?;
+    assert!(pages.iter().any(|p| p.ends_with(".xrchunk")));
+    let offscreen = unseen.record()?;
+    let end = offscreen.frames.last().unwrap();
+    assert_eq!((end.contacts, end.water_entries), (last.contacts, 0));
+    Ok(())
+}
+
+#[test]
+fn rig_markers_follow_joint_ownership_and_only_fire_on_forward_steps() -> Result<()> {
+    use xrack::game::stage2d::{Action, Animation, EndMode, Marker, Scene, Skill};
+    let source = assets::Source::locate()?;
+    let mut scene = Scene::decode(&source.read("bridge.xrstage")?)?;
+    scene.actors.retain(|v| v.id == "Dawn");
+    scene.casts.truncate(1);
+    scene.casts[0].start = 0;
+    scene.duration = 70;
+    let mut skill = Skill::decode(&source.read("flare.xrskill")?)?;
+    for controlled in [false, true] {
+        if controlled {
+            let mut control = art::MotionInputs::default();
+            control.changes.insert(0, [("speed".into(), 1.)].into());
+            scene.actors[0].controller = Some(control);
+        }
+        for (key, end, root, steps, names) in [
+            (
+                "Strike",
+                EndMode::Auto,
+                Some("swordArm"),
+                20,
+                vec!["blade", "land", "crescent", "arc", "land"],
+            ),
+            (
+                "Strike",
+                EndMode::Auto,
+                None,
+                20,
+                vec!["blade", "crescent", "arc"],
+            ),
+            (
+                "Surge",
+                EndMode::Loop,
+                None,
+                24,
+                vec!["flash", "flash", "flash"],
+            ),
+            ("Run", EndMode::Hold, None, 66, vec!["land", "land"]),
+        ] {
+            skill.cues = vec![Marker {
+                tick: 0,
+                action: Action::Animate(Animation {
+                    clip: key.into(),
+                    root: root.map(String::from),
+                    end,
+                    ..Default::default()
+                }),
+            }];
+            let mut play = effects::stage2d::Production::open(
+                scene.clone(),
+                fx::DeviceTier::Desktop,
+                |name| {
+                    if name == "flare.xrskill" {
+                        skill.encode()
+                    } else {
+                        source.read(name)
+                    }
+                },
+            )?;
+            assert!(play.motion_cues.is_empty());
+            play.advance(steps)?;
+            let events = play.motion_cues.clone();
+            assert_eq!(
+                events
+                    .iter()
+                    .map(|e| e.marker.cue.name.as_str())
+                    .collect::<Vec<_>>(),
+                names,
+                "{key} / {root:?} / controlled {controlled}"
+            );
+            if root.is_some() {
+                assert_eq!(
+                    events.iter().map(|e| e.cast).collect::<Vec<_>>(),
+                    [Some(0), None, Some(0), Some(0), None]
+                );
+            }
+            let mut take = play.plan.record()?;
+            take.validate(&play.plan)?;
+            let index = events[0].tick as usize;
+            take.frames[index].motion_cues[0].marker.cue.name.push('!');
+            assert!(take.validate(&play.plan).is_err());
+            take.frames[index].motion_cues[0].marker.cue.name.pop();
+            play.use_take(Some(std::sync::Arc::new(take)))?;
+            play.seek(0)?;
+            play.seek(steps)?;
+            assert!(play.motion_cues.is_empty());
+            play.seek(0)?;
+            let mut stepped = vec![];
+            for _ in 0..steps {
+                play.advance(1)?;
+                stepped.extend(play.motion_cues.clone());
+                play.advance(0)?;
+                assert!(play.motion_cues.is_empty());
+            }
+            assert_eq!(stepped, events);
+        }
+    }
     Ok(())
 }

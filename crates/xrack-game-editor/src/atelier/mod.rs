@@ -16,6 +16,8 @@ pub mod library;
 pub mod material;
 #[cfg(not(feature = "bazel_headless"))]
 pub mod production;
+#[cfg(not(feature = "bazel_headless"))]
+pub mod publish_stage;
 pub mod tiled;
 pub mod timeline;
 

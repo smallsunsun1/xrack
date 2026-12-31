@@ -216,14 +216,32 @@ impl Desk {
         let start = self.scene().casts[i].start;
         let tick = self.player.frame.tick.saturating_sub(start);
         let marker = self.marker;
-        let channel = self.player.plan.skills[i]
-            .graph
-            .links
-            .iter()
-            .find_map(|l| match &l.signal {
-                fx::Signal::Channel(name) if l.source.is_none() => Some(name.clone()),
-                _ => None,
-            });
+        let channel = self.entry(i);
+        let animation = if op == "animate" {
+            let owner = self.scene().casts[i]
+                .actor
+                .as_ref()
+                .ok_or("Attach an animated actor first")?;
+            let actor = self
+                .scene()
+                .actors
+                .iter()
+                .find(|v| v.id == *owner)
+                .ok_or("Missing actor")?;
+            let clip = self.player.plan.books[&actor.atlas]
+                .rigs
+                .values()
+                .flat_map(|r| r.motion.clips.keys())
+                .next()
+                .ok_or("No animation clips")?
+                .clone();
+            Some(seq::Animation {
+                clip,
+                ..Default::default()
+            })
+        } else {
+            None
+        };
         let emission = channel
             .map(|key| seq::Emission::channel(&self.player.plan.skills[i].graph, &key))
             .transpose()?;
@@ -234,7 +252,11 @@ impl Desk {
                     .ok_or("Select a marker")?;
                 s.cues.remove(n);
             } else {
-                let action = if op == "add-camera" {
+                let action = if let Some(motion) = animation {
+                    seq::Action::Animate(motion)
+                } else if op == "resume" {
+                    seq::Action::Resume { fade_ms: 100 }
+                } else if op == "add-camera" {
                     seq::Action::Camera {
                         offset: [0., -8.],
                         duration: 10,
@@ -291,7 +313,60 @@ impl Desk {
         }
         self.seek(u64::from(time) + 1)
     }
+    pub(super) fn entry(&self, i: usize) -> Option<String> {
+        let current = &self.player.plan.scene.casts[i];
+        current.event.clone().or_else(|| {
+            seq::external_events(&self.player.plan.skills[i].graph)
+                .into_iter()
+                .next()
+        })
+    }
+    pub fn cycle_event(&mut self) -> Result<()> {
+        let i = self.cast().ok_or("Select an effect instance")?;
+        let events = seq::external_events(&self.player.plan.skills[i].graph);
+        let choice = self.entry(i).ok_or("No external event on this graph")?;
+        let j = events
+            .iter()
+            .position(|v| *v == choice)
+            .ok_or("Missing external event")?;
+        self.edit("cast-event", &events[(j + 1) % events.len()])
+    }
+    pub fn fork_skill(&mut self) -> Result<()> {
+        let i = self.cast().ok_or("Select a shared skill")?;
+        let original = self.scene().casts[i].skill.clone();
+        let current = &self.player.plan.skills[i];
+        let mut copy = current.script.clone();
+        if original.ends_with(".xrvfx") {
+            copy.graph = original.rsplit('/').next().ok_or("Missing graph")?.into();
+        }
+        let stem = original.rsplit_once('.').ok_or("Missing extension")?.0;
+        let key = (1..=8192)
+            .map(|n| format!("{stem}-copy-{n}.xrskill"))
+            .find(|candidate| {
+                !self.doc.get().skills.contains_key(candidate)
+                    && !self.root.join(candidate).exists()
+                    && !self.player.plan.users.contains_key(candidate)
+            })
+            .ok_or("Unable to name the local skill")?;
+        self.change(|doc| {
+            doc.skills.insert(key.clone(), copy);
+            doc.scene.casts[i].skill = key;
+            Ok(())
+        })
+    }
     pub fn edit(&mut self, k: &str, value: &str) -> Result<()> {
+        if k == "stage-context" {
+            return self.choose_by_name(value);
+        }
+        if k == "stage-private" {
+            self.require_owner()?;
+            return if value.parse::<bool>().map_err(err)? {
+                self.fork_skill()
+            } else {
+                Ok(())
+            };
+        }
+        self.require_owner()?;
         if k == "stage-template" {
             return self.template(value);
         }
@@ -325,6 +400,27 @@ impl Desk {
                     "skill-parameter" => s.parameters = parse(value)?,
                     "skill-class" => s.class = opt(value),
                     "skill-graph" => s.graph = value.into(),
+                    "skill-motion" | "skill-end" | "skill-fade-in" | "skill-fade-out"
+                    | "skill-mask" | "skill-priority" => {
+                        let Some(seq::Action::Animate(a)) = selected
+                            .and_then(|j| s.cues.get_mut(j))
+                            .map(|m| &mut m.action)
+                        else {
+                            return Err("Choose an animation marker".into());
+                        };
+                        match k {
+                            "skill-motion" => a.clip = value.into(),
+                            "skill-end" => {
+                                a.end =
+                                    serde_json::from_value(serde_json::Value::String(value.into()))
+                                        .map_err(err)?
+                            }
+                            "skill-fade-in" => a.fade_in_ms = value.parse().map_err(err)?,
+                            "skill-fade-out" => a.fade_out_ms = value.parse().map_err(err)?,
+                            "skill-mask" => a.root = opt(value),
+                            _ => a.priority = value.parse().map_err(err)?,
+                        }
+                    }
                     "skill-action" => {
                         let cue = selected
                             .and_then(|j| s.cues.get_mut(j))
@@ -340,6 +436,8 @@ impl Desk {
             let d = &mut doc.scene;
             match k {
                 "stage-camera" => d.camera = parse(value)?,
+                "stage-path" => d.camera_path = parse(value)?,
+                "stage-streaming" => d.streaming = parse(value)?,
                 "stage-view" => d.view = parse(value)?,
                 "stage-duration" => d.duration = value.parse().map_err(err)?,
                 "stage-map" => d.map = opt(value),
@@ -384,7 +482,18 @@ impl Desk {
                     let c = &mut d.casts[cast.ok_or("Select a skill")?];
                     match k {
                         "cast-id" => c.id = value.into(),
-                        "cast-asset" => c.skill = value.into(),
+                        "cast-asset" => {
+                            c.skill = value.into();
+                            c.event = None;
+                        }
+                        "cast-event" => c.event = opt(value),
+                        "cast-layer" => {
+                            c.collision_layer = if value.trim().is_empty() {
+                                None
+                            } else {
+                                parse(value)?
+                            }
+                        }
                         "cast-owner" => c.actor = opt(value),
                         "cast-socket" => c.socket = opt(value),
                         "cast-start" => c.start = value.parse().map_err(err)?,

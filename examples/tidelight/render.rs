@@ -106,7 +106,7 @@ fn bridge_rehearsal_matches_live_and_baked_on_screen_after_scrubbing() -> Result
     let source = assets::Source::locate()?;
     let recipe = Scene::decode(&source.read("bridge.xrstage")?)?;
     let mut production =
-        effects::stage2d::Production::open(recipe, fx::DeviceTier::Desktop, |key| {
+        effects::stage2d::Production::open(recipe, fx::DeviceTier::Desktop, move |key| {
             source.read(key)
         })?;
     production.seek(64)?;
@@ -136,5 +136,38 @@ fn bridge_rehearsal_matches_live_and_baked_on_screen_after_scrubbing() -> Result
     ui.emit_intent("take".into());
     assert_eq!(distance(&reference, &frame()?), 0);
     assert!(ui.get_error_text().is_empty());
+    Ok(())
+}
+
+#[test]
+fn campaign_tiers_select_the_actual_device_backend_and_change_presentation() -> Result<()> {
+    let source = assets::Source::locate()?;
+    let mut device = pollster::block_on(Renderer::new(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))
+    .map_err(|e| e.to_string())?;
+    let mut images = vec![];
+    for tier in fx::DeviceTier::ALL {
+        let mut game = Harbor::open(&source, tier)?;
+        game.enter(0, false)?;
+        control(&mut game, 75)?;
+        let player = game.player.clone();
+        let host = mount(game, "en-US", false)?;
+        assert_eq!(host.ui.get_fx_tier(), tier.label());
+        let mut view = PreviewScene::new(Box::new(host.ui));
+        images.push(view.snapshot_at_scale(&mut device, 1)?.rgba.to_vec());
+        let backend = player.backend().ok_or("No live player after submission")?;
+        if tier == fx::DeviceTier::MobileCpu {
+            assert_eq!(backend, effects::Backend::Host);
+        } else {
+            assert!(matches!(
+                backend,
+                effects::Backend::Compute | effects::Backend::Host
+            ));
+        }
+    }
+    assert_ne!(images[0], images[1]);
+    assert_ne!(images[1], images[2]);
     Ok(())
 }

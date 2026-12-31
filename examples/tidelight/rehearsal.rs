@@ -2,10 +2,14 @@
 //! Changing the stage, sprite pages, graphs or recordings requires no relink.
 use super::*;
 use effects::stage2d::Production;
-use std::{cell::RefCell, path::Path, rc::Rc, sync::Arc};
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
+use std::{cell::RefCell, rc::Rc, sync::Arc};
+#[cfg(not(target_arch = "wasm32"))]
 use xrack::game::stage2d::{Scene, Take};
 use xrack_runtime::SceneScope;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn run(input: &Path, opts: &Options) -> Result<()> {
     let file = if input.is_file() {
         input.to_path_buf()
@@ -19,7 +23,9 @@ pub fn run(input: &Path, opts: &Options) -> Result<()> {
         .canonicalize()
         .map_err(|e| format!("Missing stage {}: {e}", file.display()))?;
     let root = file.parent().ok_or("Stage has no directory")?;
-    let read = |key: &str| -> Result<Vec<u8>> {
+    let dir = root.to_path_buf();
+    let read = move |key: &str| -> Result<Vec<u8>> {
+        let root = dir.as_path();
         xrack::game::stage2d::asset("", key)?;
         let item = root
             .join(key)
@@ -31,11 +37,7 @@ pub fn run(input: &Path, opts: &Options) -> Result<()> {
         std::fs::read(item).map_err(|e| e.to_string())
     };
     let scene = Scene::decode(&std::fs::read(&file).map_err(|e| e.to_string())?)?;
-    let tier = match opts.tier.as_str() {
-        "mobile-compute" => fx::DeviceTier::MobileCompute,
-        "mobile-cpu" => fx::DeviceTier::MobileCpu,
-        _ => fx::DeviceTier::Desktop,
-    };
+    let tier = fx::DeviceTier::parse(&opts.tier)?;
     let mut player = Production::open(scene, tier, read)?;
     if let Some(file) = &opts.take {
         let take = Take::decode(
@@ -81,12 +83,25 @@ pub fn run(input: &Path, opts: &Options) -> Result<()> {
     xrack_platform_winit::run(host.ui).map_err(|e| e.to_string())
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub(super) fn mount_stage(
-    player: Production,
+    player: Production<'static>,
     locale: &str,
     root: &Path,
     realtime: bool,
     quiet: bool,
+) -> Result<Host> {
+    let root = root.to_path_buf();
+    bind_stage(player, locale, realtime, quiet, move |ui, path| {
+        ui.invoke_stage_audio(root.join(path).to_string_lossy().replace('\\', "/"));
+    })
+}
+pub(super) fn bind_stage(
+    player: Production<'static>,
+    locale: &str,
+    realtime: bool,
+    quiet: bool,
+    play_sound: impl Fn(&mut Tidelight, &str) + 'static,
 ) -> Result<Host> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static ID: AtomicU64 = AtomicU64::new(1);
@@ -105,7 +120,6 @@ pub(super) fn mount_stage(
     ui.set_generation(1);
     ui.set_baked_stage(player.baked());
     let mut scope = SceneScope::new();
-    let root = root.to_path_buf();
     let state = Rc::new(RefCell::new(player));
     scope.keep(ui.intent().connect_component(ui.as_weak(), move |ui, key| {
         let result = (|| -> Result<()> {
@@ -123,9 +137,7 @@ pub(super) fn mount_stage(
                     player.advance(1)?;
                     if !ui.get_sound_off() {
                         for event in &player.sounds {
-                            ui.invoke_stage_audio(
-                                root.join(event).to_string_lossy().replace('\\', "/"),
-                            );
+                            play_sound(ui, event);
                         }
                     }
                 }

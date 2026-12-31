@@ -1858,6 +1858,33 @@ fn host_rebuild_waits_for_idle_and_keeps_the_previous_player_on_failure() -> io:
 }
 
 #[test]
+fn single_batch_trial_rewind_does_not_accumulate_a_future_view() -> io::Result<()> {
+    let project = fixture();
+    let host = exe();
+    // With no intermediate draws, the camera, lights and posed models at
+    // the final tick match the last pre-seek frame. Their history must not.
+    let proof = studio::preflight_with_frames(
+        project.path(),
+        studio::GameProfile::new()?,
+        studio::Preflight {
+            target: "desktop",
+            ticks: 12,
+            host: Some(&host),
+            output: None,
+            patch: None,
+        },
+        check_release,
+        None,
+        Some((check_trial, None)),
+    );
+    assert!(proof.ready(), "{}", proof.json()?);
+    let details: serde_json::Value = serde_json::from_str(&proof.json()?)?;
+    assert_eq!(details["trial_batches"], 1);
+    assert_eq!(details["trial_events"], 0);
+    Ok(())
+}
+
+#[test]
 fn preflight_checks_real_relocated_game_host_frames() -> io::Result<()> {
     let tmp = fixture();
     let dest = tempfile::tempdir()?;

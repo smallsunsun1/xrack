@@ -5,6 +5,18 @@
 use core::alloc::{GlobalAlloc, Layout};
 use core::ffi::c_void;
 
+/// The CRT override imports the architecture-specific redirection DLL.
+/// A desktop host that republishes itself must carry both files.
+pub const PLAYER_LIBRARIES: &[&str] = &[
+    "mimalloc-override.dll",
+    if cfg!(target_arch = "aarch64") {
+        "mimalloc-redirect-arm64.dll"
+    } else {
+        "mimalloc-redirect.dll"
+    },
+];
+pub const PLAYER_NOTICE: (&str, &[u8]) = ("mimalloc.txt", include_bytes!("LICENSE-mimalloc"));
+
 // These symbols come from the same @mimalloc target as the native overrides.
 unsafe extern "C" {
     fn mi_malloc_aligned(size: usize, alignment: usize) -> *mut c_void;

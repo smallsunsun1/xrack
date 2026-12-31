@@ -80,7 +80,7 @@ impl Default for Transform {
 impl Transform {
     /// Radians in the logical XY plane.
     pub fn trs(position: Point, angle: f32, scale: Point) -> Self {
-        let (s, c) = angle.sin_cos();
+        let (s, c) = crate::math2d::sin_cos(angle);
         Self {
             x: [c * scale[0], s * scale[0]],
             y: [-s * scale[1], c * scale[1]],
@@ -183,7 +183,7 @@ fn cross(a: Point, b: Point) -> f32 {
     a[0] * b[1] - a[1] * b[0]
 }
 fn len(a: Point) -> f32 {
-    a[0].hypot(a[1])
+    crate::math2d::length(a)
 }
 fn norm(p: Point) -> Point {
     mul(p, 1. / len(p).max(1e-8))

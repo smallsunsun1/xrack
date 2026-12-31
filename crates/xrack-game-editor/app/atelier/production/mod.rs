@@ -8,6 +8,7 @@ use std::sync::Arc;
 use xrack::game::stage2d as seq;
 mod bindings;
 mod editing;
+mod owners;
 mod panel;
 mod templates;
 mod watch;
@@ -16,7 +17,7 @@ pub(super) struct Desk {
     root: PathBuf,
     file: Option<PathBuf>,
     doc: History<Document>,
-    pub player: Production,
+    pub player: Production<'static>,
     pub binding: String,
     _handle: effects::Binding,
     selection: usize,
@@ -26,9 +27,20 @@ pub(super) struct Desk {
     drag: Option<(usize, art::Point)>,
     pub filter: String,
     watch: watch::Assets,
+    versions: atelier::publish_stage::Revisions,
+    context: owners::Context,
 }
 impl Desk {
     pub fn open(file: Option<&Path>, profile: Option<Profile>, tick: u64) -> Result<Self> {
+        Self::open_in(file, profile, tick, None)
+    }
+    pub fn open_in(
+        file: Option<&Path>,
+        profile: Option<Profile>,
+        tick: u64,
+        scope: Option<&Path>,
+    ) -> Result<Self> {
+        let mut context = owners::Context::default();
         let level = match profile {
             Some(Profile::MobileCompute) => DeviceTier::MobileCompute,
             Some(Profile::MobileCpu) => DeviceTier::MobileCpu,
@@ -68,28 +80,25 @@ impl Desk {
                 });
             } else if is_skill {
                 let asset = doc.import(&root, file)?;
-                // A skill can reference actors and water owned by its stage.
-                // Prefer the first lexical owner in the same asset directory.
-                let mut owners = std::fs::read_dir(&root)
-                    .map_err(err)?
-                    .filter_map(|v| v.ok().map(|d| d.path()))
-                    .filter(|p| p.extension().is_some_and(|v| v == "xrstage") && !p.is_symlink())
-                    .collect::<Vec<_>>();
-                owners.sort();
-                for path in owners {
-                    if let Ok(s) = Document::open(&path)
-                        && let Some(i) = s.scene.casts.iter().position(|c| c.skill == asset)
-                    {
-                        let mut desk = Self::open(Some(&path), profile, tick)?;
-                        desk.select(s.scene.actors.len() + 1 + i)?;
-                        return Ok(desk);
+                context = owners::Context::discover(file, scope.unwrap_or(&root), tick)?;
+                if let Some(index) = context.preferred() {
+                    match context.clone().open(index, profile, false) {
+                        Ok(owner) => return Ok(owner),
+                        Err(_) if context.choices.len() > 1 => context.selected = None,
+                        Err(e) => return Err(e),
                     }
+                }
+                if context.pending {
+                    let mut pending = Self::open(None, profile, 0)?;
+                    pending.context = context;
+                    return Ok(pending);
                 }
                 let skill = seq::Skill::decode(&atelier::read(file, 8 << 20)?)?;
                 if skill.cues.iter().any(|m| {
                     matches!(
                         m.action,
-                        seq::Action::Animate { .. }
+                        seq::Action::Animate(_)
+                            | seq::Action::Resume { .. }
                             | seq::Action::Fracture { .. }
                             | seq::Action::BreakTile { .. }
                             | seq::Action::Splash { .. }
@@ -118,10 +127,14 @@ impl Desk {
         } else {
             doc.scene.actors.len() + 1
         };
+        let file = file.filter(|_| !is_skill && !is_atlas).map(Path::to_owned);
+        let versions = doc.revisions(&root, file.as_deref(), &player.plan)?;
         let mut result = Self {
+            context,
+            versions,
             watch: Default::default(),
             root,
-            file: file.filter(|_| !is_skill && !is_atlas).map(Path::to_owned),
+            file,
             doc: History::new(doc)?,
             player,
             binding,
@@ -140,6 +153,9 @@ impl Desk {
         self.doc.dirty()
     }
     pub fn name(&self) -> String {
+        if self.context.pending {
+            return self.context.title.clone();
+        }
         self.file
             .as_deref()
             .map_or_else(|| "scene.xrstage".into(), name)
@@ -173,7 +189,13 @@ impl Desk {
         self.marker = None;
         Ok(())
     }
-    fn install(&mut self, play: Production) -> Result<()> {
+    fn install(&mut self, play: Production<'static>) -> Result<()> {
+        self.doc
+            .get()
+            .track_skills(&self.root, &play.plan, &mut self.versions)?;
+        self.bind_player(play)
+    }
+    fn bind_player(&mut self, play: Production<'static>) -> Result<()> {
         let name = registration("stage");
         let binding = play.bind(&name)?;
         self.binding = name;
@@ -187,9 +209,11 @@ impl Desk {
         Ok(())
     }
     fn change(&mut self, run: impl FnOnce(&mut Document) -> Result<()>) -> Result<()> {
+        self.require_owner()?;
         let mut draft = self.doc.get().clone();
         run(&mut draft)?;
         let player = draft.launch(&self.root, self.player.quality, self.player.frame.tick)?;
+        draft.scene = player.plan.scene.clone();
         self.doc.edit(|v| {
             *v = draft;
             Ok(())
@@ -230,9 +254,11 @@ impl Desk {
         if clean && let Some(file) = &self.file {
             let doc = Document::open(file)?;
             let next = doc.launch(&self.root, self.player.quality, self.player.frame.tick)?;
+            let versions = doc.revisions(&self.root, Some(file), &next.plan)?;
             let history = History::new(doc)?;
-            self.install(next)?;
+            self.bind_player(next)?;
             self.doc = history;
+            self.versions = versions;
             self.watch = self.files();
             self.marker = None;
             return Ok(());
@@ -256,24 +282,29 @@ impl Desk {
         self.install(next)
     }
     pub fn save(&mut self, file: &Path, save: bool) -> Result<()> {
+        self.require_owner()?;
         let current = self.doc.get();
         let verified = current.launch(&self.root, self.player.quality, self.player.frame.tick)?;
-        current.save(&self.root, file, &verified.plan)?;
+        let (reloaded, linked, versions) = current.save(
+            &self.root,
+            file,
+            &verified.plan,
+            &self.versions,
+            self.player.frame.tick,
+        )?;
         let root = folder(file).canonicalize().map_err(err)?;
-        let reloaded = Document::open(file)?;
-        let linked = reloaded.launch(&root, self.player.quality, self.player.frame.tick)?;
-        if linked.plan.identity()? != verified.plan.identity()? {
-            return Err("Saved stage identity changed during publication".into());
-        }
         if save {
-            if self.root != root || !current.mounts.is_empty() {
+            if self.root != root || !current.mounts.is_empty() || self.file.as_deref() != Some(file)
+            {
+                self.context = Default::default();
                 self.root = root;
                 self.doc = History::new(reloaded)?;
             } else {
                 self.doc.mark_saved()?;
             }
             self.file = Some(file.into());
-            self.install(linked)?;
+            self.bind_player(linked)?;
+            self.versions = versions;
         }
         Ok(())
     }
@@ -281,12 +312,14 @@ impl Desk {
         self.player.seek(tick.min(self.duration()) as u32)
     }
     pub fn cache(&mut self, file: &Path) -> Result<()> {
+        self.require_owner()?;
         required(file, "xrtake")?;
         let take = self.player.plan.record()?;
         take.validate(&self.player.plan)?;
         atelier::publish(file, &take.encode()?)
     }
     pub fn replay(&mut self, file: &Path) -> Result<()> {
+        self.require_owner()?;
         let take = seq::Take::decode(&self.player.plan, &atelier::read(file, seq::Take::LIMIT)?)?;
         self.player.use_take(Some(Arc::new(take)))
     }
@@ -302,8 +335,12 @@ impl Desk {
         let plan = &self.player.plan;
         let s = &self.player.frame;
         serde_json::json!({
+            "needs_context":self.context.pending,"residents":self.player.resident_regions(),"light_pages":self.player.resident_light_pages(),
+            "context":self.context.selected,
+            "owners":self.context.choices.iter().map(|o|(&o.key,&o.actor)).collect::<Vec<_>>(),
+            "entries":self.player.plan.scene.casts.iter().map(|c|(&c.id,&c.event)).collect::<Vec<_>>(),
             "actors":plan.scene.actors.len(),"instances":plan.skills.len(),"profile":format!("{:?}",plan.tier),
-            "ticks":plan.scene.duration,"baked":self.player.baked(),"bindings":s.bindings,
+            "ticks":plan.scene.duration,"baked":self.player.baked(),"bindings":s.bindings,"animations":s.clips, "motion_events":s.motion_events, "motion_cues":s.motion_cues,
             "contacts":s.contacts,"water_entries":s.water_entries,"contact_events":s.contact_events,"pieces":s.fragments.len(),"destroyed":s.destroyed,
             "splashes":s.splashes,"volume":s.water_volume,"events":s.triggers.len(),
             "alive":self.player.particle_count(),"assets":plan.users,

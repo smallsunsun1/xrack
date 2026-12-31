@@ -11,6 +11,22 @@ pub enum DeviceTier {
     MobileCpu,
 }
 impl DeviceTier {
+    pub fn parse(label: &str) -> Result<Self, String> {
+        match label {
+            "desktop" => Ok(Self::Desktop),
+            "mobile-compute" => Ok(Self::MobileCompute),
+            "mobile-cpu" => Ok(Self::MobileCpu),
+            _ => Err(format!("Unknown effects tier '{label}'")),
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Desktop => "desktop",
+            Self::MobileCompute => "mobile-compute",
+            Self::MobileCpu => "mobile-cpu",
+        }
+    }
+
     pub const ALL: [Self; 3] = [Self::Desktop, Self::MobileCompute, Self::MobileCpu];
     pub fn limits(self) -> Limits {
         match self {
@@ -23,6 +39,8 @@ impl DeviceTier {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RegionPolicy {
+    /// Scale presentation density without changing the incoming event stream.
+    pub density: f32,
     pub listeners: u16,
     pub slots: u32,
     pub lights: u16,
@@ -31,6 +49,7 @@ pub struct RegionPolicy {
 impl Default for RegionPolicy {
     fn default() -> Self {
         Self {
+            density: 1.,
             listeners: 64,
             slots: 4096,
             lights: 16,
@@ -57,12 +76,14 @@ impl Default for EffectType {
             priority: 0,
             desktop: Default::default(),
             mobile_compute: RegionPolicy {
+                density: 0.8,
                 listeners: 32,
                 slots: 2048,
                 lights: 8,
                 max_distance: 8000.,
             },
             mobile_cpu: RegionPolicy {
+                density: 0.5,
                 listeners: 12,
                 slots: 640,
                 lights: 3,
@@ -89,7 +110,8 @@ impl EffectType {
             .chain(self.critical)
         {
             check(
-                (1..=4096).contains(&v.listeners)
+                (0.01..=1.).contains(&v.density)
+                    && (1..=4096).contains(&v.listeners)
                     && (1..=MAX_PARTICLES).contains(&v.slots)
                     && v.lights <= 128
                     && (0.0..=1e7).contains(&v.max_distance),
@@ -107,6 +129,31 @@ impl EffectType {
             DeviceTier::MobileCompute => self.mobile_compute,
             DeviceTier::MobileCpu => self.mobile_cpu,
         }
+    }
+    /// Keep the source graph unchanged for recordings and dependency hashes.
+    /// Only rates, pool sizes and external visual bursts are tier-specific.
+    pub fn variant(&self, source: &EffectGraph, tier: DeviceTier, critical: bool) -> EffectGraph {
+        let mut graph = source.clone();
+        let density = self.policy(tier, critical).density;
+        if density < 1. {
+            let scale = |value: u32| {
+                if value == 0 {
+                    0
+                } else {
+                    ((value as f32 * density).round() as u32).max(1)
+                }
+            };
+            for emitter in &mut graph.emitters {
+                emitter.rate = scale(emitter.rate);
+                emitter.capacity = scale(emitter.capacity);
+            }
+            for link in &mut graph.links {
+                if link.source.is_none() {
+                    link.count = scale(link.count);
+                }
+            }
+        }
+        graph
     }
     pub fn limits(&self, tier: DeviceTier, critical: bool) -> Limits {
         let mut limits = tier.limits();

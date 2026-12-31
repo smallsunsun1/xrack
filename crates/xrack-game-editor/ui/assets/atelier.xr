@@ -62,6 +62,14 @@ component KeyDiamond inherits Rectangle {
         background <- root.cue ? #5de8cc : root.morph ? #c19aff : #ffca79;}
     tick-tap := TouchArea {width:100%;height:100%;cursor-shape:pointer;clicked=>{root.chosen.emit();}}
 }
+component OwnerRow inherits Rectangle {
+    in property <PanelItem> item;
+    signal choose();
+    width:680px;height:58px;background <- root.item.active?#1d4945:#101927;border-radius:6px;
+    Text{x:14px;y:8px;width:530px;height:22px;font-size:14px;font-weight:600;color:#ecf2f6;text <- root.item.title;max-lines:1;overflow <- elide;}
+    Text{x:14px;y:31px;width:530px;height:19px;font-size:12px;color:#8edac8;text <- root.item.detail;max-lines:1;overflow <- elide;}
+    launch := DeskButton{x:553px;y:13px;width:114px;height:32px;solid-accent:true;label <- @tr("stage-owner-pick");go=>{root.choose.emit();}}
+}
 component StackRow inherits Rectangle {
     in property <PanelItem> item;
     private property <string> caption <- root.item.topic==""||root.item.topic=="rig"||root.item.topic=="pixels" ?
@@ -166,6 +174,9 @@ export component AtelierDesk inherits Window {
     in property <float> stage-width:800;
     in property <float> stage-height:308;
     in property <bool> stage-take;
+    in property <bool> choose-owner;
+    in property <[PanelItem]> owner-rows;
+    in property <string> stage-entry;
     in property <int> stage-tier;
     in property <float> tick-pitch:5;
     in property <[StageMark]> stage-keys;
@@ -393,7 +404,9 @@ export component AtelierDesk inherits Window {
             visible <- root.mode==0;selected <- root.baked;go=>{
                 if root.baked{root.command.emit("live",0);}else{sheet-file.open();}
             }}
-        canvas-view := DeskButton {x:858px;y:80px;width:86px;height:27px;label <- @tr("fx-live");
+        stage-channel := DeskButton {x:858px;y:80px;width:86px;height:27px;visible <- root.mode==4&&root.stage-entry!="";label <- root.stage-entry;
+            go=>{root.playing=false;root.command.emit("stage-channel",0);}}
+        canvas-view := DeskButton {visible <- root.mode!=4;x:858px;y:80px;width:86px;height:27px;label <- @tr("fx-live");
             quiet:true;selected <- !root.world;go=>{root.command.emit("view",0);}}
         spatial-view := DeskButton {visible <- root.mode!=4;x:948px;y:80px;width:86px;height:27px;label <- @tr("fx-world");
             quiet:true;selected <- root.world;go=>{root.command.emit("view",1);}}
@@ -487,7 +500,7 @@ export component AtelierDesk inherits Window {
             text <- root.mode==4?@tr("stage-sequence"):root.posing ? @tr("fx-motion-scope",clip:root.clip-label) : root.mode==1 ? @tr("fx-rig-scope") : root.mode==2 && root.lamp-mode ? @tr("fx-lamp-collection") : root.mode==2 ? @tr("fx-map-scope",count:root.turns) : root.scope;max-lines:1;overflow <- elide;}
         if root.mode==4: Rectangle{x:460px;y:450px;width:580px;height:30px;background:#00000000;
             stage-copy := DeskButton{x:4px;width:108px;height:28px;label <- @tr("stage-duplicate");go=>{root.playing=false;root.command.emit("stage-copy",0);}}
-            stage-event := DeskButton{x:118px;width:106px;height:28px;label <- @tr("stage-use");go=>{root.playing=false;root.command.emit("stage-event",0);}}
+            stage-event := DeskButton{x:118px;width:106px;height:28px;label <- root.stage-entry!=""?@tr("stage-event-add",name:root.stage-entry):@tr("stage-use");go=>{root.playing=false;root.command.emit("stage-event",0);}}
             stage-tier := DeskButton{x:230px;width:130px;height:28px;label <- root.stage-tier==0?@tr("stage-desktop"):root.stage-tier==1?@tr("stage-compute"):@tr("stage-cpu");go=>{root.command.emit("stage-tier",0);}}
             stage-take := DeskButton{x:366px;width:98px;height:28px;selected <- root.stage-take;
                 label <- root.stage-take?@tr("stage-unfreeze"):@tr("stage-freeze");go=>{root.command.emit("stage-take",0);}}
@@ -668,6 +681,17 @@ export component AtelierDesk inherits Window {
         impact := DeskButton {x:1126px;y:779px;width:201px;selected <- root.paused-at-event;
             label <- root.mode==0 ? @tr("fx-marks") : @tr("fx-focus");
             go=>{root.command.emit("stop",0);}}
+        if root.mode==4 && root.choose-owner: Rectangle {x:12px;y:70px;width:1336px;height:749px;background:#090e18f9;border-radius:10px;
+            TouchArea{width:100%;height:100%;}
+            Rectangle{x:295px;y:88px;width:746px;height:538px;background:#172332;border-radius:10px;border-width:1px;border-color:#395168;
+                Text{x:26px;y:20px;width:690px;height:38px;vertical-alignment:center;font-size:20px;font-weight:700;color:#edfaf5;text <- @tr("stage-owner-heading");}
+                Text{x:26px;y:65px;width:694px;height:44px;font-size:13px;color:#b9cddf;text <- @tr("stage-owner-description");max-lines:2;}
+                ScrollView{x:22px;y:115px;width:701px;height:401px;content-width:684px;content-height <- Math.max(401,Model.count(root.owner-rows)*65)*1px;
+                    for row[n] in root.owner-rows: OwnerRow{y <- n*65px;item <- row;
+                        choose=>{root.playing=false;root.command.emit("stage-owner",row.id);}}
+                }
+            }
+        }
         Text {x:20px;y:822px;width:1260px;height:29px;font-size:12px;vertical-alignment:center;
             text <- root.failure!="" ? root.failure : root.status.kind!="" ? root.metric(root.status) : root.mode==4&&root.stage-take?@tr("stage-take-hint"):root.mode==4?@tr("stage-help"):root.posing ? @tr("fx-motion-prep") : root.mode==2 && root.copying ? @tr("fx-stamp-guide") : root.mode==2 && root.lamp-mode ? @tr("fx-place-note") : root.hint;color <- root.failure==""?#98a8bf:#ffac98;max-lines:1;overflow <- elide;}
         Text {x:1270px;y:822px;width:68px;height:29px;font-size:11px;vertical-alignment:center;horizontal-alignment:right;

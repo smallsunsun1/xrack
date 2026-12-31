@@ -128,7 +128,7 @@ impl Basin {
                 continue;
             }
             let a = self.center(i);
-            let t = ((p[0] - a[0]).hypot(p[1] - a[1]) / radius).min(1.);
+            let t = (crate::math2d::length([p[0] - a[0], p[1] - a[1]]) / radius).min(1.);
             if t < 1. {
                 let w = (1. - t * t).powi(2);
                 weights.push((i, w));

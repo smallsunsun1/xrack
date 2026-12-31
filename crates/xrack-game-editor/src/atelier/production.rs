@@ -1,10 +1,13 @@
 //! Desktop stage transactions. Keep sources and cooked art outside the executable.
-use super::{Result, publish, read};
+use super::{
+    Result,
+    publish_stage::{Batch, Revisions},
+    read,
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    io::Write,
     path::{Path, PathBuf},
 };
 use xrack::effects::stage2d::Production;
@@ -89,11 +92,18 @@ impl Document {
                 .replace('\\', "/"),
         )
     }
-    pub fn launch(&self, root: &Path, tier: vfx::DeviceTier, tick: u32) -> Result<Production> {
+    pub fn launch(
+        &self,
+        root: &Path,
+        tier: vfx::DeviceTier,
+        tick: u32,
+    ) -> Result<Production<'static>> {
+        let files = self.clone();
+        let directory = root.to_path_buf();
         let mut play = Production::load(
             self.scene.clone(),
             tier,
-            |key| self.contents(root, key),
+            move |key| files.contents(&directory, key),
             |key| {
                 let path = self.resolve(root, key)?;
                 let mesh =
@@ -110,7 +120,8 @@ impl Document {
         for (skill, cast) in play.plan.skills.iter().zip(&self.scene.casts) {
             for device in vfx::DeviceTier::ALL {
                 let compiled = skill
-                    .graph
+                    .class
+                    .variant(&skill.graph, device, cast.critical)
                     .compile(skill.class.limits(device, cast.critical))
                     .map_err(|e| format!("{} / {device:?}: {e}", cast.id))?;
                 if cast.critical && compiled.count == 0 && compiled.flow.is_none() {
@@ -122,16 +133,62 @@ impl Document {
         Ok(play)
     }
 
+    pub fn revisions(
+        &self,
+        root: &Path,
+        file: Option<&Path>,
+        plan: &data::Plan,
+    ) -> Result<Revisions> {
+        let mut revisions = Revisions::stage(file, &self.scene)?;
+        self.track_skills(root, plan, &mut revisions)?;
+        Ok(revisions)
+    }
+    pub fn track_skills(
+        &self,
+        root: &Path,
+        plan: &data::Plan,
+        versions: &mut Revisions,
+    ) -> Result<()> {
+        let mut observed = BTreeMap::new();
+        for (cast, skill) in plan.scene.casts.iter().zip(&plan.skills) {
+            let key = &cast.skill;
+            if !key.ends_with(".xrskill")
+                || self.skills.contains_key(key)
+                || self.generated.contains_key(key)
+            {
+                continue;
+            }
+            if let Some(previous) = observed.insert(key, &skill.script) {
+                if previous != &skill.script {
+                    return Err(format!("Shared skill '{key}' changed while loading"));
+                }
+                continue;
+            }
+            let path = self.resolve(root, key)?;
+            versions.remember(&path, |bytes| Ok(Skill::decode(bytes)? == skill.script))?;
+        }
+        Ok(())
+    }
+
     /// Copy a verified dependency set first. Publish the stage last. The
     /// destination never references the editor's absolute import paths.
-    pub fn save(&self, root: &Path, target: &Path, plan: &data::Plan) -> Result<()> {
+    pub fn save(
+        &self,
+        root: &Path,
+        target: &Path,
+        plan: &data::Plan,
+        versions: &Revisions,
+        tick: u32,
+    ) -> Result<(Self, Production<'static>, Revisions)> {
+        plan.preflight()?;
+        let mut batch = Batch::default();
         if target.extension().is_none_or(|v| v != "xrstage") {
             return Err("Choose an .xrstage file".into());
         }
         let folder = super::folder(target);
         fs::create_dir_all(folder).map_err(|e| e.to_string())?;
         let base = folder.canonicalize().map_err(|e| e.to_string())?;
-        let mut stage = self.scene.clone();
+        let mut stage = plan.scene.clone();
         stage.geometry.clear();
         let mut keys = plan.users.keys().cloned().collect::<BTreeSet<_>>();
         for skill in &plan.skills {
@@ -159,7 +216,10 @@ impl Document {
                         .map_err(|e| e.to_string())?;
                     let interface = writer.finish().map_err(|e| e.to_string())?;
                     let bytes = read(&payload, 256 << 20)?;
-                    let name = super::blob(&base, "xra", &bytes)?;
+                    let name = format!("{}.xra", xrack_game::asset_id::digest(&bytes));
+                    if !stage.geometry.values().any(|page| page.file == name) {
+                        batch.add(&base.join(&name), &bytes, versions, target)?;
+                    }
                     stage.geometry.insert(
                         key.clone(),
                         data::MeshPage {
@@ -179,7 +239,6 @@ impl Document {
                 }
             }
         }
-        let mut jobs = vec![];
         for key in keys {
             data::asset("", &key)?;
             let destination = base.join(&key);
@@ -201,20 +260,11 @@ impl Document {
                 return Err("Refusing to replace a linked stage asset".into());
             }
             if let Some(content) = self.generated.get(&key) {
-                if destination.exists() && read(&destination, 64 << 20)? != content.as_bytes() {
-                    return Err(format!("Export conflict for template '{key}'"));
-                }
+                batch.add(&destination, content.as_bytes(), versions, target)?;
                 continue;
             }
-            if self.skills.contains_key(&key) {
-                if destination.exists()
-                    && root.canonicalize().map_err(|e| e.to_string())? != base
-                    && read(&destination, 8 << 20)? != self.skills[&key].encode()?
-                {
-                    return Err(format!(
-                        "Conflicting skill '{key}'. Choose another destination."
-                    ));
-                }
+            if let Some(skill) = self.skills.get(&key) {
+                batch.add(&destination, &skill.encode()?, versions, target)?;
                 continue;
             }
             let source = self.resolve(root, &key)?;
@@ -226,34 +276,23 @@ impl Document {
                     return Err(format!("Export conflict for '{key}'"));
                 }
             } else {
-                jobs.push((source, destination));
+                batch.copy(source, destination)?;
             }
         }
-        for (src, dest) in jobs {
-            let mut source = fs::File::open(src).map_err(|e| e.to_string())?;
-            let mut temp =
-                tempfile::NamedTempFile::new_in(super::folder(&dest)).map_err(|e| e.to_string())?;
-            std::io::copy(&mut source, &mut temp).map_err(|e| e.to_string())?;
-            temp.flush().map_err(|e| e.to_string())?;
-            temp.persist_noclobber(dest).map_err(|e| e.to_string())?;
-        }
-        for (key, content) in &self.generated {
-            if plan.users.contains_key(key) {
-                let dest = base.join(data::asset("", key)?);
-                if !dest.exists() {
-                    publish(&dest, content.as_bytes())?;
-                }
+        batch.add(target, &stage.encode()?, versions, target)?;
+        batch.finish(|| {
+            let reloaded = Self::open(target)?;
+            let linked = reloaded.launch(&base, plan.tier, tick)?;
+            if linked.plan.identity()? != plan.identity()? {
+                return Err("Saved stage identity changed during publication".into());
             }
-        }
-        for (key, skill) in &self.skills {
-            if plan.users.contains_key(key) {
-                publish(&base.join(data::asset("", key)?), &skill.encode()?)?;
-            }
-        }
-        publish(target, &stage.encode()?)
+            // Capture the versions before releasing the publication locks.
+            let saved = reloaded.revisions(&base, Some(target), &linked.plan)?;
+            Ok((reloaded, linked, saved))
+        })
     }
 }
-fn same_file(a: &Path, b: &Path) -> Result<bool> {
+pub(super) fn same_file(a: &Path, b: &Path) -> Result<bool> {
     use std::io::Read;
     let mut left = fs::File::open(a).map_err(|e| e.to_string())?;
     let mut right = fs::File::open(b).map_err(|e| e.to_string())?;

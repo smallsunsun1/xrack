@@ -10,7 +10,7 @@ pub struct Take {
     pub frames: Vec<Sample>,
 }
 
-impl Plan {
+impl Plan<'_> {
     /// Books and chunk catalogs reference immutable external image pages.
     /// Hash the resolved skill parameters and modules, not their path alone.
     pub fn identity(&self) -> Result<String> {
@@ -36,6 +36,29 @@ impl Plan {
         }
         Ok(digest(keys.join("/").as_bytes()))
     }
+    pub fn preflight(&self) -> Result<()> {
+        // Scene binding and contact sampling is independent of device LOD.
+        // Check the target programs first, then run the shared clock once.
+        for (cast, skill) in self.scene.casts.iter().zip(&self.skills) {
+            for tier in vfx::DeviceTier::ALL {
+                let compiled = skill
+                    .class
+                    .variant(&skill.graph, tier, cast.critical)
+                    .compile(skill.class.limits(tier, cast.critical))
+                    .map_err(|e| format!("{} / {tier:?}: {e}", cast.id))?;
+                yes(
+                    !cast.critical || compiled.count > 0 || compiled.flow.is_some(),
+                    &format!("{} has no visible emitter on {tier:?}", cast.id),
+                )?;
+            }
+        }
+        let mut playback = self.start()?;
+        for _ in 0..self.scene.duration {
+            playback.step(self)?;
+        }
+        Ok(())
+    }
+
     pub fn record(&self) -> Result<Take> {
         let mut playback = self.start()?;
         let mut frames = vec![playback.frame.clone()];
@@ -96,15 +119,70 @@ impl Take {
                     && removed.is_subset(&frame.destroyed),
                 "Invalid stage sample or nonmonotonic destruction",
             )?;
+            yes(
+                frame.lighting_damage.len() <= frame.destroyed.len()
+                    && frame.lighting_damage.iter().all(|d| {
+                        d.cast != 0
+                            && d.bounds.into_iter().all(point)
+                            && (0..2).all(|axis| d.bounds[0][axis] <= d.bounds[1][axis])
+                    }),
+                "Invalid light damage",
+            )?;
             for &(layer, cell) in frame.destroyed.difference(&removed) {
                 yes(
-                    plan.map
-                        .as_ref()
-                        .is_some_and(|map| map.get(layer, cell).is_some()),
+                    plan.tile_at_source(layer, cell)?.is_some(),
                     "Recording removed a missing tile",
                 )?;
             }
             removed.clone_from(&frame.destroyed);
+            for (id, clip) in &frame.clips {
+                let actor = plan
+                    .scene
+                    .actors
+                    .iter()
+                    .find(|a| a.id == *id)
+                    .ok_or("Missing recorded actor")?;
+                clip.validate(plan, actor, frame.tick)?;
+            }
+            yes(
+                frame.motion_cues.len() <= 65536
+                    && frame
+                        .motion_cues
+                        .windows(2)
+                        .all(|p| p[0].marker.at_ms <= p[1].marker.at_ms),
+                "Invalid recorded motion marker order",
+            )?;
+            for cue in &frame.motion_cues {
+                cue.validate(plan, frame.tick)?;
+            }
+            for event in &frame.motion_events {
+                yes(
+                    event.tick <= frame.tick
+                        && event.tick.saturating_add(1) >= frame.tick
+                        && plan
+                            .scene
+                            .casts
+                            .get(event.cast)
+                            .and_then(|c| c.actor.as_ref())
+                            == Some(&event.actor),
+                    "Invalid motion event",
+                )?;
+            }
+            for (id, parts) in &frame.controllers {
+                let actor = plan
+                    .scene
+                    .actors
+                    .iter()
+                    .find(|a| a.id == *id && a.controller.is_some())
+                    .ok_or("Missing controller")?;
+                for (name, play) in parts {
+                    let rig = plan
+                        .rigs
+                        .get(&(actor.atlas.clone(), name.clone()))
+                        .ok_or("Missing recorded controller rig")?;
+                    rig.animate(play, millis(frame.tick))?;
+                }
+            }
             for (id, layers) in &frame.poses {
                 let actor = plan
                     .scene

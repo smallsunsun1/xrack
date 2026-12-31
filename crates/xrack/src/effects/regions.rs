@@ -52,6 +52,7 @@ impl RegionPool {
             return Err("Invalid pool resource or source interval".into());
         }
         let limits = class.limits(tier, critical);
+        let graph = class.variant(&graph, tier, critical);
         let program = graph.compile(limits)?;
         Player::new(graph.clone(), assets.clone(), limits)?;
         Ok(Self {

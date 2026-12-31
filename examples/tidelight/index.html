@@ -34,18 +34,19 @@ const names = ["leap", "slash", "surge", "chime", "crack", "ouch", "splash", "pu
 const volume = [.31,.34,.31,.27,.38,.38,.35,.32,.38];
 const sounds = new Map();
 function playSound(index) {
-    const track = sounds.get(names[index - 1]);
+    const key = typeof index === "string" ? index.replace(/\.wav$/i,"") : names[index-1];
+    const track = sounds.get(key);
     if (!track || context?.state !== "running") return;
     const clip = context.createBufferSource(), gain = context.createGain();
     clip.buffer = track;
-    gain.gain.value = volume[index - 1];
+    gain.gain.value = volume[index - 1] ?? 0.38;
     clip.connect(gain).connect(context.destination);
     clip.start();
 }
 try {
     if (!navigator.gpu) throw Error("Open this site on localhost or HTTPS in a WebGPU browser.");
     const {default:init, Pages} = await import("./tidelight.js");
-    const [{pages, language:defaultLanguage}, font] = await Promise.all([
+    const [{pages, language:defaultLanguage, campaign, stages}, font] = await Promise.all([
         fetch("catalog.json", {cache:"no-cache"}).then(r=>r.json()), bytes("ui.ttf"), init()
     ]);
     const requested = new URLSearchParams(location.search).get("lang");
@@ -56,22 +57,40 @@ try {
         canvas.setAttribute("aria-label", document.title);
         text.textContent="正在点亮栈桥…";
     }
-    const archive = new Pages();
-    progress.max = pages.length;
+    const options=new URLSearchParams(location.search);
+    const tier=options.get("tier")||"desktop";
+    const stage=options.get("stage")||"";
+    const take=options.get("take")||"";
+    if(stage && !Object.hasOwn(stages,stage))throw Error("Choose a packaged stage.");
+    const available=new Set(pages);
+    if(take && (!stage || !available.has(take) || !take.endsWith(".xrtake"))) throw Error("Choose a packaged take and its stage.");
+    const archive = new Pages(), loaded=new Set();
     progress.value = 0;
-    for (let i=0; i<pages.length; i+=6) {
-        await Promise.all(pages.slice(i,i+6).map(async name => {
-            if (!/^[a-z0-9_-]+\.[a-z0-9]+$/i.test(name)) throw Error("Invalid content name");
-            const data = await bytes("content/" + name);
-            if (name.endsWith(".wav")) {
-                if (context) sounds.set(name.slice(0,-4), await context.decodeAudioData(data.buffer));
-            } else {
-                archive.insert(name, data);
-            }
-            progress.value++;
-        }));
+    async function load(names){
+        const tasks=Array.from(new Set(names)).filter(name=>!loaded.has(name));
+        progress.max=loaded.size+tasks.length;
+        for(let i=0;i<tasks.length;i+=6){
+            await Promise.all(tasks.slice(i,i+6).map(async name=>{
+                if (!available.has(name)||name.split("/").some(part=>!part||part==="."||part===".."||part.includes("\\")))throw Error("Unknown resource "+name);
+                const data=await bytes("content/"+name.split("/").map(encodeURIComponent).join("/"));
+                if(name.toLowerCase().endsWith(".wav")){
+                    if(context)sounds.set(name.slice(0,-4),await context.decodeAudioData(data.buffer));
+                }else{
+                    archive.insert(name,data);
+                }
+                loaded.add(name);
+                progress.value++;
+            }));
+        }
     }
-    globalThis.tidelight = await archive.play(canvas, language, font, playSound);
+    if(stage){
+        await load(stages[stage].filter(name=>!/\.(xrchunk|xrlight)$/i.test(name)));
+        await load(archive.spatial(stage,tier));
+        if(take)await load([take]);
+    }else{
+        await load(campaign);
+    }
+    globalThis.tidelight = await archive.play(canvas,language,tier,stage,take,font,playSound);
     panel.remove();
     canvas.focus();
 } catch (error) {

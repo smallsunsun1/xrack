@@ -19,7 +19,8 @@ xr_ui_library(
     sources = _CONTROLS,
 )
 
-_ART = glob(["content/*"])
+# Preserve the path below content/, including repeated basenames in different scenes.
+_ART = glob(["content/**"])
 
 _ENV = {"XRACK_TIDE_ROOT": "$(rlocationpath content/dawn.xrworld)"}
 
@@ -83,8 +84,7 @@ xr_game_bundle(
     recipe = "release.json",
     mapped = {
         ":tidelight": "Tidelight.exe",
-        ":tide_content": "tide-content/",
-    },
+    } | {p: "tide-" + p for p in _ART},
     content_defined = True,
     parallel_compression = True,
     compression_level = 3,

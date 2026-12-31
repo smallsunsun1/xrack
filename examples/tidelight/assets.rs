@@ -36,14 +36,7 @@ impl Source {
         })
     }
     pub fn read(&self, name: &str) -> Result<Vec<u8>> {
-        if name.starts_with('.')
-            || name.is_empty()
-            || !name
-                .bytes()
-                .all(|v| v.is_ascii_alphanumeric() || matches!(v, b'_' | b'-' | b'.'))
-        {
-            return Err(format!("Invalid content key '{name}'"));
-        }
+        xrack::game::stage2d::asset("", name)?;
         #[cfg(target_arch = "wasm32")]
         let data = self
             .pages
@@ -55,7 +48,8 @@ impl Source {
             let p = self.root.join(name);
             std::fs::read(p).map_err(|e| format!("Cannot read {name}: {e}"))?
         };
-        if !xrack::game::asset_id::matches(name, &data) {
+        let file = name.rsplit('/').next().ok_or("Empty file name")?;
+        if !xrack::game::asset_id::matches(file, &data) {
             return Err(format!("Damaged page {name}"));
         }
         Ok(data)

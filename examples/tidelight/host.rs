@@ -52,6 +52,12 @@ fn publish(ui: &mut Tidelight, game: &Harbor) -> Result<()> {
     ui.set_demo(game.guided);
     ui.set_event_no(game.sound_index);
     ui.set_diagnostic(game.stats);
+    ui.set_fx_tier(game.tier.label().into());
+    ui.set_fx_slots_limit(i64::from(game.policy.slots));
+    ui.set_fx_light_limit(i64::from(game.policy.lights));
+    ui.set_fx_fallback(
+        game.tier.limits().compute && game.player.backend() == Some(effects::Backend::Host),
+    );
     if game.stats {
         let capture = game.capture();
         game.inspector.publish(ui, game);

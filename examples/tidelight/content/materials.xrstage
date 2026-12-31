@@ -1,0 +1,80 @@
+{
+  "duration": 174,
+  "view": [
+    1280,
+    720
+  ],
+  "camera": [
+    1008,
+    360
+  ],
+  "ambient": [
+    0.55,
+    0.6,
+    0.83
+  ],
+  "background": "rain.png",
+  "map": "rain.xrworld",
+  "water": {
+    "file": "ocean.xrwater",
+    "level": 602,
+    "left": 320,
+    "width": 1360,
+    "plane": 60,
+    "reflect": 0.45
+  },
+  "casts": [
+    {
+      "id": "Stone",
+      "skill": "surface.xrskill",
+      "offset": [
+        423,
+        476
+      ],
+      "target": [
+        528,
+        536
+      ],
+      "collision_layer": 1
+    },
+    {
+      "id": "Water",
+      "skill": "surface.xrskill",
+      "offset": [
+        870,
+        530
+      ],
+      "target": [
+        765,
+        590
+      ],
+      "collision_layer": 1
+    },
+    {
+      "id": "Pier",
+      "skill": "surface.xrskill",
+      "offset": [
+        999,
+        476
+      ],
+      "target": [
+        1104,
+        536
+      ],
+      "collision_layer": 1
+    },
+    {
+      "id": "Brass",
+      "skill": "surface.xrskill",
+      "offset": [
+        1593,
+        476
+      ],
+      "target": [
+        1488,
+        536
+      ],
+      "collision_layer": 1
+    }
+  ]
+}

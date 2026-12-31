@@ -87,12 +87,13 @@ pub struct Options {
     #[arg(long)]
     pub source: Option<PathBuf>,
     /// Apply an inspector edit such as layer/rate=40. Use --save-as to persist edits.
-    #[arg(long="set",value_name="PROPERTY=VALUE",conflicts_with_all=["sheet","replay"])]
+    /// During stage replay, select the context, item or inspection filter only.
+    #[arg(long = "set", value_name = "PROPERTY=VALUE", conflicts_with = "sheet")]
     pub edits: Vec<String>,
     /// Initial display language. Leave empty to follow the system.
     #[arg(long)]
     pub locale: Option<String>,
-    /// Root permitted for tileset and image references.
+    /// Root for map references and the stages using a shared skill.
     #[arg(long)]
     pub root: Option<PathBuf>,
     #[arg(long, value_enum, default_value = "aurora")]
@@ -144,6 +145,13 @@ pub struct Options {
     /// Open the window after checking, saving or exporting.
     #[arg(long)]
     pub edit: bool,
+}
+
+pub(super) fn stage_selection(command: &str) -> bool {
+    matches!(
+        command.split_once('=').map(|v| v.0),
+        Some("stage-context" | "stage-filter" | "stage-item")
+    )
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -260,7 +268,7 @@ fn capture(ui: AtelierDesk, path: &Path, state: &Session) -> Result<()> {
     let weak = ui.as_weak();
     let mut scene = PreviewScene::new(Box::new(ui));
     let mut frame = scene.snapshot_at_scale(&mut renderer, 1).map_err(err)?;
-    if state.inspect {
+    if state.needs_probe() {
         let mut window = weak.upgrade().ok_or("Inspector window closed")?;
         state.effect.probe(&mut window)?;
         if window.get_probe_pending() {
@@ -284,9 +292,12 @@ pub fn run(options: &Options) -> Result<()> {
     let mut state = Session::new(options)?;
     for edit in &options.edits {
         let (key, value) = edit.split_once('=').ok_or("Use --set PROPERTY=VALUE")?;
-        state.property(key, value)?;
+        // Resolve an explicit preview before applying any edits or replay.
+        if key != "stage-context" || state.mode != session::Mode::Stage {
+            state.property(key, value)?;
+        }
     }
-    if !options.edits.is_empty() {
+    if state.mode == session::Mode::Effect && !options.edits.is_empty() {
         state.effect.synchronize()?;
     }
     if let Some(slot) = options.inspect_slot {
@@ -314,6 +325,13 @@ pub fn run(options: &Options) -> Result<()> {
             return Err("Choose a sprite layer to export a material".into());
         }
         state.skin.save_material(file)?;
+    }
+    if options.check
+        && state.mode == session::Mode::Stage
+        && options.save_as.is_none()
+        && options.export.is_none()
+    {
+        state.production.player.plan.preflight()?;
     }
     if let Some(path) = &options.save_as {
         state.save(path)?;
@@ -348,8 +366,8 @@ pub fn run(options: &Options) -> Result<()> {
     if let Some(path) = &options.snapshot {
         let mut ui = AtelierDesk::new();
         state.language(&mut ui)?;
-        state.publish(&mut ui, true)?;
         ui.set_playing(false);
+        state.publish(&mut ui, true)?;
         capture(ui, path, &state)?;
     }
     if live {

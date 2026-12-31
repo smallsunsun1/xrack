@@ -5,6 +5,7 @@ load("@rules_rust//rust:defs.bzl", "rust_library")
 rust_library(
     name = "windows_allocator",
     srcs = ["windows.rs"],
+    compile_data = ["LICENSE-mimalloc"],
     crate_name = "xrack_windows_allocator",
     edition = "2024",
     target_compatible_with = ["@platforms//os:windows"],

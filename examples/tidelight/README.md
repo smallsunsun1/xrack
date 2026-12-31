@@ -146,6 +146,46 @@ the staging step. It refuses to ship a page found verbatim inside the module.
 [Browser verification](../../tests/web/tidelight.cjs) drives touch, keyboard,
 resize, pause, takeover and all three crossings without a game-state setter.
 
+## Quality settings and stage playback
+
+The same three profiles apply to the full campaign and independent scenes.
+Use `--tier desktop`, `--tier mobile-compute` or `--tier mobile-cpu`. The F
+panel shows the requested tier, live backend and limits. The desktop and
+mobile compute requests can fall back to host simulation on a device
+without the required compute features. A CPU profile still uses the GPU for
+drawing. The external [effect class](content/skill.xrfxtype) controls slots,
+listener count, light count and emission density. Interactive cases preserve
+the gameplay event stream.
+
+The hit example reads three fields. The incoming weapon position affects
+origin and initial velocity. The contact normal sets the direction. The
+surface identifier selects spray, wood, stone or brass appearance. The
+[direction](content/impact/direction/sparks.xrvfxlib) and
+[surface](content/impact/surface/sparks.xrvfxlib) modules intentionally share
+a base filename. Keep their directories when publishing.
+Open `--stage materials.xrstage` to see four instances of the same skill
+on stone, a water gap, a wooden pier and brass. The first impact fires at
+step 6. Inspect step 7 for the material readings and step 17 for the trails.
+The water gap deliberately exercises the off-surface fallback.
+
+The web staging command accepts an optional content root after the language.
+It reads the extension list from the release recipe and recursively indexes
+portable relative paths. Both the native Bazel bundle and web host retain
+subdirectories. The browser loads the chosen graph, its referenced files
+and the spatial pages used by the authored camera paths. It prefetches
+the finite shot before playback. The native reader can request pages on
+individual steps.
+
+~~~sh
+node examples/tidelight/stage.cjs "$out" "$FONT" "$FONT_LICENSE" zh-CN "$CONTENT"
+node "$out/serve.cjs" --stage bridge.xrstage --tier mobile-compute
+~~~
+
+Use a query such as `?stage=bridge.xrstage&tier=mobile-cpu` on the local
+site. Include `&take=bridge.xrtake` to open a matching recording from the
+content root. The stage and take names are relative paths in the published
+catalog. Leaving out the stage opens the three-crossing game.
+
 ## Find a missing effect
 
 Press **F** during a crossing. Each row in the scene list names an instance,

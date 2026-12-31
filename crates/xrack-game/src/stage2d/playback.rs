@@ -41,11 +41,15 @@ pub struct Sample {
     pub tick: u32,
     pub camera: Point,
     pub anchors: Vec<Point>,
-    pub clips: BTreeMap<String, (String, u32)>,
+    pub clips: BTreeMap<String, ActiveClip>,
+    pub controllers: BTreeMap<String, BTreeMap<String, art::RigPlayback>>,
+    pub motion_events: Vec<AnimationEvent>,
+    pub motion_cues: Vec<MotionCue>,
     /// Posed joints shared by sprite drawing, secondary motion and sockets.
     pub poses: BTreeMap<String, BTreeMap<String, Vec<Transform>>>,
     pub hidden: BTreeSet<String>,
     pub destroyed: BTreeSet<(i32, art::Cell)>,
+    pub lighting_damage: Vec<art::LightDamage>,
     pub fragments: Vec<Fragment>,
     pub triggers: Vec<Trigger>,
     pub values: Vec<(usize, String, vfx::V4)>,
@@ -81,35 +85,38 @@ pub struct Playback {
     pub water: Option<liquid::Playback>,
     world: PhysicsWorld3D,
     wall: Option<i64>,
+    wall_edges: Vec<art::Occluder>,
     pieces: Vec<Debris>,
     flights: Vec<Flight>,
     camera: Option<(Point, u32, u32)>,
     submerged: BTreeSet<u64>,
     next_id: u64,
     springs: BTreeMap<(String, String), art::ChainSpring>,
+    controllers: BTreeMap<(String, String), art::MotionReplay>,
     previous_anchors: Vec<Point>,
 }
-impl Plan {
+impl Plan<'_> {
     pub fn start(&self) -> Result<Playback> {
         let gravity = self.scene.gravity / self.scene.pixels_per_meter;
         let mut playback = Playback {
             frame: Sample {
-                camera: self.scene.camera,
+                camera: self.scene.camera_at(0),
                 ..Default::default()
             },
             map: self.map.clone(),
             water: self.water.as_ref().map(liquid::Recipe::start).transpose()?,
             world: PhysicsWorld3D::new(Vector3D::new(0., gravity.into(), 0.), 1. / HZ as f64),
             wall: None,
+            wall_edges: Vec::new(),
             pieces: vec![],
             flights: vec![],
             camera: None,
             submerged: BTreeSet::new(),
             next_id: 1 << 45,
             springs: BTreeMap::new(),
+            controllers: BTreeMap::new(),
             previous_anchors: Vec::new(),
         };
-        playback.rebuild(self)?;
         playback.sample_surface(self);
         playback.pose(self)?;
         Ok(playback)
@@ -121,8 +128,10 @@ impl Plan {
 impl Playback {
     fn pose(&mut self, plan: &Plan) -> Result<()> {
         let tick = self.frame.tick;
+        self.frame.controllers.clear();
         let mut poses: BTreeMap<String, BTreeMap<String, Vec<Transform>>> = BTreeMap::new();
         let mut active = BTreeSet::new();
+        let mut sampled = BTreeSet::new();
         for actor in &plan.scene.actors {
             if actor.sprite.is_some() || self.frame.hidden.contains(&actor.id) {
                 continue;
@@ -135,10 +144,47 @@ impl Playback {
                 let Some(skin) = plan.rigs.get(&(actor.atlas.clone(), part.sprite.clone())) else {
                     continue;
                 };
+                if !sampled.insert((&actor.id, &part.sprite)) {
+                    continue;
+                }
+                let mut events = Vec::new();
+                if let Some(inputs) = &actor.controller
+                    && !skin.motion.graph.states.is_empty()
+                {
+                    let identity = (actor.id.clone(), part.sprite.clone());
+                    let replay = match self.controllers.entry(identity) {
+                        std::collections::btree_map::Entry::Vacant(entry) => {
+                            let mut next = art::MotionReplay::default();
+                            next.replace(inputs.clone())?;
+                            entry.insert(next)
+                        }
+                        std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
+                    };
+                    let pass = replay.step_sample(&skin.motion, u64::from(tick), HZ)?;
+                    events = pass.events;
+                    self.frame
+                        .controllers
+                        .entry(actor.id.clone())
+                        .or_default()
+                        .insert(part.sprite.clone(), pass.play);
+                } else if tick > 0
+                    && let Some(key) = &actor.clip
+                    && let Some(clip) = skin.motion.clips.get(key)
+                {
+                    let after = (tick > 1).then(|| millis(tick - 1));
+                    for (at_ms, cue) in clip.events(after, millis(tick))? {
+                        events.push(art::FiredCue {
+                            at_ms,
+                            clip: key.clone(),
+                            cue: cue.clone(),
+                        });
+                    }
+                }
+                self.frame.collect_cues(actor, &part.sprite, skin, events)?;
                 if skin.motion.springs.is_empty() {
                     continue;
                 }
-                let play = actor.motion(skin, tick, &self.frame.clips)?;
+                let play = actor.motion(skin, &part.sprite, &self.frame)?;
                 let sample = skin.animate(&play, millis(tick))?;
                 let mut joints = skin.rest();
                 for (joint, delta) in joints.iter_mut().zip(sample.deltas) {
@@ -159,6 +205,8 @@ impl Playback {
                     .insert(part.sprite.clone(), matrix.world);
             }
         }
+        self.frame.motion_cues.sort_by_key(|cue| cue.marker.at_ms);
+        self.frame.finish_motions();
         self.springs.retain(|key, _| active.contains(key));
         self.frame.poses = poses;
         let anchors = plan
@@ -174,17 +222,21 @@ impl Playback {
         let (Some(index), Some(world)) = (&plan.index, &self.map) else {
             return Ok(());
         };
-        let frame = index.contacts(
-            world,
-            plan.bounds(self.frame.camera),
-            millis(self.frame.tick),
-        )?;
-        let next = if frame.collisions.edges().is_empty() {
+        let tick = self.frame.tick;
+        let areas = plan
+            .debris
+            .iter()
+            .filter(|a| a.start < tick && tick <= a.last)
+            .map(|a| a.bounds)
+            .collect::<Vec<_>>();
+        let boundary = index.collision_areas(world, self.frame.camera, &areas, millis(tick))?;
+        if boundary.edges() == self.wall_edges {
+            return Ok(());
+        }
+        let next = if boundary.edges().is_empty() {
             None
         } else {
-            let shape = frame
-                .collisions
-                .walls(1. / plan.scene.pixels_per_meter, 1., 12.)?;
+            let shape = boundary.walls(1. / plan.scene.pixels_per_meter, 1., 12.)?;
             let id = self.world.add_body(
                 Point3D::default(),
                 Vector3D::default(),
@@ -206,9 +258,16 @@ impl Playback {
             self.world.remove(id);
         }
         self.wall = next;
+        self.wall_edges = boundary.edges().to_vec();
         Ok(())
     }
-    fn inputs<'a>(&'a self, plan: &'a Plan, source: usize, socket: Point) -> Inputs<'a> {
+    fn inputs<'a>(
+        &'a self,
+        plan: &'a Plan,
+        source: usize,
+        socket: Point,
+        layer: Option<i32>,
+    ) -> Result<Inputs<'a>> {
         let cast = &plan.scene.casts[source];
         let v = self.previous_anchors.get(source).copied().unwrap_or(socket);
         let velocity = [
@@ -217,20 +276,19 @@ impl Playback {
             0.,
         ];
         let target = cast.target.unwrap_or(socket);
-        let normal = self.map.as_ref().and_then(|m| {
-            let layer = plan.index.as_ref()?.layers.iter().find(|l| l.visible)?;
-            let shift = layer.translation(self.frame.camera);
-            let at = [target[0] - shift[0], target[1] - shift[1]];
-            let height = m.layout.size[1];
-            m.landing(
-                layer.key,
-                art::Feet::at([at[0], at[1] - height], [at[0], at[1] + height], 0.),
-                millis(self.frame.tick),
-                millis(self.frame.tick),
-            )
-            .ok()?
-            .map(|s| [s.normal[0], s.normal[1], 0.])
-        });
+        let surface = if let (Some(map), Some(index)) = (&self.map, &plan.index) {
+            Surface::find(
+                map,
+                index,
+                self.frame.camera,
+                target,
+                cast.collision_layer.or(layer),
+                self.frame.tick,
+                velocity,
+            )?
+        } else {
+            None
+        };
         let water = match (&plan.scene.water, &self.water) {
             (
                 Some(w),
@@ -241,25 +299,31 @@ impl Playback {
             ) => Some((w, b)),
             _ => None,
         };
-        Inputs {
+        Ok(Inputs {
             tick: self.frame.tick.saturating_sub(cast.start),
             socket,
             target: cast.target,
             velocity,
-            normal,
-            map: self.map.as_ref(),
+            surface,
             index: plan.index.as_ref(),
             camera: self.frame.camera,
             water,
-        }
+        })
     }
     fn emit(&mut self, plan: &Plan, i: usize, e: &Emission, at: Point) -> Result<()> {
         let mut rows = Vec::new();
-        let mut event = e.event(
-            &plan.skills[i].program,
-            &self.inputs(plan, i, at),
-            &mut rows,
-        )?;
+        let mut event = e
+            .event(
+                &plan.skills[i].program,
+                &self.inputs(plan, i, at, contact_layer(&e.fields))?,
+                &mut rows,
+            )
+            .map_err(|err| {
+                format!(
+                    "{} / {}: {err}",
+                    plan.scene.casts[i].id, plan.scene.casts[i].skill
+                )
+            })?;
         let anchor = plan.anchor(&plan.scene.casts[i], &self.frame)?;
         let projection = plan.placement(i, anchor);
         let inverse = projection.inverse().ok_or("Invalid simulation space")?;
@@ -274,6 +338,32 @@ impl Playback {
         particle.data[vfx::VEL][..3].copy_from_slice(&[u, v, z / projection.x[0]]);
         if projection.y[1] < 0. {
             particle.data[vfx::HIT][1] *= -1.;
+        }
+        // Typed spatial fields are authored in canvas coordinates just
+        // like the event origin. Preserve the W lane of points and vectors.
+        let program = &plan.skills[i].program;
+        if let Some(schema) = program.payloads.get(&e.channel) {
+            for (field, kind) in schema {
+                if !matches!(kind, vfx::FieldType::Point | vfx::FieldType::Direction) {
+                    continue;
+                }
+                let lane = program
+                    .attribute(field)
+                    .ok_or("Missing spatial event field")?;
+                let [x, y, z, _] = particle.data[lane];
+                let data = if *kind == vfx::FieldType::Point {
+                    let [u, v] = inverse.map([x, y]);
+                    [u, v, z / projection.x[0]]
+                } else if e.fields.get(field).is_some_and(|b| {
+                    matches!(b.source, Source::Velocity | Source::RelativeVelocity)
+                }) {
+                    let [u, v] = inverse.vector([x, y]);
+                    [u, v, z / projection.x[0]]
+                } else {
+                    [x, y * projection.y[1].signum(), z]
+                };
+                particle.data[lane][..3].copy_from_slice(&data);
+            }
         }
         self.frame.bindings.extend(rows);
         self.frame.triggers.push(Trigger {
@@ -309,7 +399,7 @@ impl Playback {
             origin: impact,
             pieces: n,
             speed,
-            inherited: [12., -0.4 * speed],
+            inherited: streaming::debris_speed(speed),
             seed: 17 + self.next_id as u32,
             ..Default::default()
         };
@@ -318,7 +408,7 @@ impl Playback {
             meters_per_unit: 1. / plan.scene.pixels_per_meter,
             layer: 2,
             mask: 1,
-            ttl: 5.,
+            ttl: streaming::DEBRIS_SECONDS as f32,
             ..Default::default()
         };
         let bodies = art::Debris::attach(
@@ -435,7 +525,7 @@ impl Playback {
                                 cast: batch.source,
                                 piece,
                                 at,
-                                impulse: a.hypot(b),
+                                impulse: crate::math2d::length([a, b]),
                             });
                             splashes.push((batch.source, at));
                         }
@@ -448,7 +538,7 @@ impl Playback {
             self.splash(plan, id, p, 0.35)?;
         }
         if let (Some(recipe), Some(state)) = (&plan.water, &mut self.water) {
-            state.seek(recipe, self.frame.tick + 1)?;
+            state.seek(recipe, self.frame.tick)?;
         }
         self.sample_surface(plan);
         Ok(())
@@ -473,6 +563,11 @@ impl Playback {
         }
     }
     pub fn step(&mut self, plan: &Plan) -> Result<()> {
+        let step = self.frame.tick;
+        self.step_inner(plan)
+            .map_err(|e| format!("Stage frame {} (step {}): {e}", step + 1, step))
+    }
+    fn step_inner(&mut self, plan: &Plan) -> Result<()> {
         let tick = self.frame.tick;
         yes(tick < plan.scene.duration, "End of stage")?;
         self.frame.triggers.clear();
@@ -481,6 +576,9 @@ impl Playback {
         self.frame.sounds.clear();
         self.frame.fragments.clear();
         self.frame.contact_events.clear();
+        self.frame.motion_events.clear();
+        self.frame.motion_cues.clear();
+        let destroyed = self.frame.destroyed.len();
         for (i, (cast, skill)) in plan.scene.casts.iter().zip(&plan.skills).enumerate() {
             let mut anchor = self.frame.anchors[i];
             let Some(age) = tick.checked_sub(cast.start) else {
@@ -489,10 +587,8 @@ impl Playback {
             let start = skill.script.cues.partition_point(|q| q.tick < age);
             let end = skill.script.cues.partition_point(|q| q.tick <= age);
             for m in &skill.script.cues[start..end] {
-                if let Action::Animate { clip } = &m.action {
-                    let id = cast.actor.as_ref().ok_or("Missing animation actor")?;
-                    self.frame.clips.insert(id.clone(), (clip.clone(), tick));
-                    self.frame.poses.remove(id);
+                if matches!(m.action, Action::Animate(_) | Action::Resume { .. }) {
+                    self.frame.override_motion(plan, i, &m.action)?;
                     anchor = plan.anchor(cast, &self.frame)?;
                 }
             }
@@ -506,7 +602,7 @@ impl Playback {
                     &mut readings,
                     format!("{}.{}", cast.id, k),
                     b,
-                    &self.inputs(plan, i, anchor),
+                    &self.inputs(plan, i, anchor, contact_layer(&skill.script.bindings))?,
                 )?;
                 self.frame
                     .values
@@ -515,7 +611,7 @@ impl Playback {
             self.frame.bindings.extend(readings);
             for marker in &skill.script.cues[start..end] {
                 match &marker.action {
-                    Action::Animate { .. } => {}
+                    Action::Animate(_) | Action::Resume { .. } => {}
                     Action::Sound { file } => self.frame.sounds.push(asset(&cast.skill, file)?),
                     Action::Set { parameter, value } => self.frame.values.push((
                         i,
@@ -547,12 +643,47 @@ impl Playback {
                     } => self.fracture(plan, i, actor, *pieces, *speed, target)?,
                     Action::BreakTile { layer, cell } => {
                         let map = self.map.as_mut().ok_or("Missing breakable map")?;
-                        if map
-                            .damage_at(*layer, *cell, u16::MAX, millis(tick))?
-                            .is_some()
+                        if self.frame.destroyed.contains(&(*layer, *cell)) {
+                            continue;
+                        }
+                        yes(
+                            map.get(*layer, *cell)
+                                .is_some_and(|tile| map.palette[&tile.id].hit_points > 0),
+                            &format!(
+                                "{}: missing breakable tile on layer {} at {:?}",
+                                cast.id, layer, cell
+                            ),
+                        )?;
+                        if let Some(broken) =
+                            map.damage_at(*layer, *cell, u16::MAX, millis(tick))?
                         {
+                            let meta = &map.palette[&broken.tile.id];
+                            let mut cast = plan
+                                .ground
+                                .as_ref()
+                                .and_then(|k| {
+                                    plan.books[k].materials.get(meta.sample(millis(tick)))
+                                })
+                                .map_or(0, |m| m.cast);
+                            if meta.occludes {
+                                cast = u32::MAX;
+                            }
+                            if cast != 0 {
+                                let mut lo = broken.position;
+                                let mut hi = lo;
+                                for p in broken.shapes.iter().flat_map(|p| &p.vertices) {
+                                    for i in 0..2 {
+                                        lo[i] = lo[i].min(p[i]);
+                                        hi[i] = hi[i].max(p[i]);
+                                    }
+                                }
+                                self.frame.lighting_damage.push(art::LightDamage {
+                                    layer: *layer,
+                                    bounds: [lo, hi],
+                                    cast,
+                                });
+                            }
                             self.frame.destroyed.insert((*layer, *cell));
-                            self.rebuild(plan)?;
                         }
                     }
                 }
@@ -561,7 +692,7 @@ impl Playback {
         let mut shots = vec![];
         self.flights.retain(|flight| {
             let age = tick - flight.start;
-            if age % flight.interval == 0 || age == flight.duration {
+            if age.is_multiple_of(flight.interval) || age == flight.duration {
                 let t = age as f32 / flight.duration as f32;
                 let at = std::array::from_fn(|i| flight.from[i] * (1. - t) + flight.to[i] * t);
                 shots.push((flight.cast, flight.channel.clone(), at));
@@ -579,7 +710,8 @@ impl Playback {
                 p,
             )?;
         }
-        self.frame.camera = plan.scene.camera;
+        let last_camera = self.frame.camera;
+        self.frame.camera = plan.scene.camera_at(tick + 1);
         if let Some((delta, begin, duration)) = self.camera {
             let t = ((tick - begin) as f32 / duration as f32).min(1.);
             let weight = (1. - t) * (1. - t);
@@ -587,15 +719,36 @@ impl Playback {
                 *x += d * weight;
             }
         }
-        if self.map.as_ref().is_some_and(|m| {
-            m.palette
-                .values()
-                .any(|v| v.platform.is_some_and(|p| p.travel != [0.; 2]))
-        }) {
+        self.frame.tick += 1;
+        let paged = if let Some(map) = self.map.as_mut() {
+            plan.page(map, &self.frame)?
+        } else {
+            false
+        };
+        if (paged
+            || destroyed != self.frame.destroyed.len()
+            || plan
+                .debris
+                .iter()
+                .any(|a| a.start == tick || a.last == tick)
+            || last_camera != self.frame.camera
+            || self.map.as_ref().is_some_and(|m| {
+                m.palette
+                    .values()
+                    .any(|v| v.platform.is_some_and(|p| p.travel != [0.; 2]))
+            }))
+            && (!self.pieces.is_empty() || self.wall.is_some())
+        {
             self.rebuild(plan)?;
         }
         self.physics(plan)?;
-        self.frame.tick += 1;
         self.pose(plan)
     }
+}
+
+fn contact_layer(bindings: &BTreeMap<String, Binding>) -> Option<i32> {
+    bindings.values().find_map(|b| match b.source {
+        Source::Material { layer } => Some(layer),
+        _ => None,
+    })
 }

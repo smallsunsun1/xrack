@@ -194,14 +194,53 @@ impl WorldIndex {
         ms: u64,
     ) -> Result<Boundary> {
         let camera = mul(add(bounds[0], bounds[1]), 0.5);
-        let delta = layer.translation(camera);
-        let window = map.coverage(bounds.map(|v| sub(v, delta)))?;
-        let mut segments = map.segments_at(layer.key, window, shadows, ms)?;
-        for path in self
-            .strips
+        self.layer_boundary(
+            map,
+            layer,
+            layer.translation(camera),
+            &[bounds],
+            shadows,
+            ms,
+        )
+    }
+
+    /// Construct only the collision geometry in the active simulation
+    /// areas. Do not connect distant actors with an enclosing rectangle.
+    pub(crate) fn collision_areas(
+        &self,
+        map: &WorldMap,
+        camera: Point,
+        areas: &[[Point; 2]],
+        ms: u64,
+    ) -> Result<Boundary> {
+        let mut walls = Vec::new();
+        if !areas.is_empty() {
+            for layer in self.layers.iter().filter(|layer| layer.visible) {
+                let field =
+                    self.layer_boundary(map, layer, layer.translation(camera), areas, false, ms)?;
+                walls.extend(field.edges().iter().map(|e| (e.a, e.b)));
+            }
+        }
+        Boundary::new(walls)
+    }
+
+    fn layer_boundary(
+        &self,
+        map: &WorldMap,
+        layer: &MapLayer,
+        delta: Point,
+        areas: &[[Point; 2]],
+        shadows: bool,
+        ms: u64,
+    ) -> Result<Boundary> {
+        let windows = areas
             .iter()
-            .filter(|p| p.layer == layer.key && p.visible(bounds, delta))
-        {
+            .map(|r| map.coverage(r.map(|v| sub(v, delta))))
+            .collect::<Result<Vec<_>>>()?;
+        let mut segments = map.segments_over(layer.key, &windows, shadows, ms)?;
+        for path in self.strips.iter().filter(|p| {
+            p.layer == layer.key && areas.iter().any(|bounds| p.visible(*bounds, delta))
+        }) {
             if if shadows { path.occludes } else { path.solid } {
                 for contour in path.contours()? {
                     segments.extend(contour.edges());

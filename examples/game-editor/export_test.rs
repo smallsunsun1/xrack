@@ -399,15 +399,38 @@ fn independent_studio_defaults_to_empty_and_diagnoses_native_requirements() -> i
             .status()?
             .success()
     );
+    let moved = tmp.path().join("Relocated player");
+    fs::rename(&out, &moved)?;
+    #[cfg(windows)]
+    {
+        let redirect = if cfg!(target_arch = "aarch64") {
+            "mimalloc-redirect-arm64.dll"
+        } else {
+            "mimalloc-redirect.dll"
+        };
+        for file in ["mimalloc-override.dll", redirect] {
+            assert_eq!(
+                fs::read(moved.join(file))?,
+                fs::read(editor.with_file_name(file))?
+            );
+        }
+        assert!(fs::read_to_string(moved.join("mimalloc.txt"))?.contains("MIT License"));
+    }
+    let launched = Command::new(
+        moved
+            .join("xrack-player")
+            .with_extension(std::env::consts::EXE_EXTENSION),
+    )
+    .current_dir(tmp.path())
+    .args(["--check", "60"])
+    .output()?;
     assert!(
-        Command::new(
-            out.join("xrack-player")
-                .with_extension(std::env::consts::EXE_EXTENSION)
-        )
-        .args(["--check", "60"])
-        .status()?
-        .success()
+        launched.status.success(),
+        "Relocated player exited with {}: {}",
+        launched.status,
+        String::from_utf8_lossy(&launched.stderr)
     );
+    assert!(String::from_utf8_lossy(&launched.stdout).contains("60 ticks"));
     fs::rename(
         project.join("scene.xrscene"),
         project.join("renamed.xrscene"),

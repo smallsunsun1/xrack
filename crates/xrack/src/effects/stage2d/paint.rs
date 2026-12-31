@@ -54,7 +54,7 @@ fn sea(art: &mut view::Artwork, water: &data::Water, sample: &data::Sample) -> R
     art.draws.push(draw);
     Ok(())
 }
-impl Production {
+impl Production<'_> {
     pub fn draw(&self) -> Result<()> {
         let mut view = self
             .stage
@@ -88,11 +88,6 @@ impl Production {
                 .lights
                 .apply(&mut art.lighting, lib.first, lib.atlas.pages.len())?;
             art.lighting.edges = index.contacts(map, art.bounds, t)?.occlusion;
-            if !self.removed.is_empty() {
-                art.baked = None
-            } else if art.baked.is_none() {
-                art.baked = self.bake.clone();
-            }
         }
         art.lighting.ambient = scene.ambient;
         for (index, actor) in scene.actors.iter().enumerate() {
@@ -132,7 +127,7 @@ impl Production {
                         style.outfit = actor.outfit.clone();
                     }
                     if let Some(rig) = lib.rigs.get(&part.sprite) {
-                        style.motion = actor.motion(rig, s.tick, &s.clips)?;
+                        style.motion = actor.motion(rig, &part.sprite, s)?;
                         if let Some(pose) = s.poses.get(&actor.id).and_then(|p| p.get(&part.sprite))
                         {
                             style.solved = Some(rig.from_world(pose.clone())?);
