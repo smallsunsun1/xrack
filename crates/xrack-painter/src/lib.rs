@@ -2552,19 +2552,29 @@ where
             && xx > 0.
             && yy > 0.
             && self.renderer.accepts_glyph_instances();
+        let batch = QuadBatch {
+            quads,
+            swapped: Vec::new(),
+            transform,
+        };
+        // Resolving a rotated scissor against another clip can move the
+        // entire clip stack to the stencil. An offscreen bitmap glyph must
+        // not change how subsequent visible selection edges are covered.
+        if self.device_pixel_coverage && !self.clip_stack.is_empty() {
+            let bounds = batch.bounds();
+            let (width, height) = self.render_target_size();
+            if bounds.maxx <= 0.0
+                || bounds.maxy <= 0.0
+                || bounds.minx >= width
+                || bounds.miny >= height
+            {
+                return;
+            }
+        }
         if self.renderer.accepts_quads() || compact {
-            self.record_quads(
-                QuadBatch {
-                    quads,
-                    swapped: Vec::new(),
-                    transform,
-                },
-                paint,
-                texture,
-                compact,
-            );
+            self.record_quads(batch, paint, texture, compact);
         } else {
-            let vertices = Self::quad_vertices(&quads, &[], transform);
+            let vertices = Self::quad_vertices(&batch.quads, &batch.swapped, transform);
             self.render_triangles(&vertices, &transform, paint, texture);
         }
     }
