@@ -236,9 +236,15 @@ impl VisualTextLine {
         Self::from_advances(text, Advances::new(text, glyphs), width)
     }
 
-    pub(super) fn same_advances(&self, other: &Self) -> bool {
-        matches!((&self.0,&other.0), (VisualLineStorage::Deferred(a),VisualLineStorage::Deferred(b))
-            if a.glyphs==b.glyphs && a.width==b.width)
+    pub(super) fn matching_advance_bytes(&self, other: &Self) -> Option<usize> {
+        match (&self.0, &other.0) {
+            (VisualLineStorage::Deferred(a), VisualLineStorage::Deferred(b))
+                if a.text.len() == b.text.len() && a.width == b.width && a.glyphs == b.glyphs =>
+            {
+                Some(a.text.len())
+            }
+            _ => None,
+        }
     }
 
     /// Only used after proving glyph and break equivalence. Never retain a

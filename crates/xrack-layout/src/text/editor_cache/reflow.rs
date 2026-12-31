@@ -13,12 +13,12 @@ pub(super) struct Reflow {
 }
 
 pub(super) struct Match {
-    pub first: usize,
-    pub proof: WrapRecord,
+    pub rows: Range<usize>,
+    pub proof: Option<WrapRecord>,
 }
 
 impl Reflow {
-    // Compare complete paragraph measurements from the same font context.
+    // Compare full paragraphs or their measured prefixes in the same font context.
     // All indices expire with this layout pass.
     #[allow(clippy::too_many_arguments)]
     pub fn find(
@@ -33,19 +33,18 @@ impl Reflow {
         lines: &[Range<usize>],
     ) -> Option<Match> {
         let row = past.get(index)?;
-        if (row.lines.len() != 1 && words.is_none())
+        if row.lines.is_empty()
             || row.bytes.len() < 16
             || row.bytes.len() > 4096
             || row.gutter != 0.
             || width <= 0.
-            || (width >= row.width && words.is_none())
             || !doc.inline_images().is_empty()
             || !doc.paragraphs().is_empty()
         {
             return None;
         }
         let shape = &measured[row.lines.start];
-        if words.is_none() && shape.width() < width {
+        if row.lines.len() == 1 && words.is_none() && shape.width() < width {
             return None;
         }
         let group = (
@@ -65,7 +64,10 @@ impl Reflow {
         };
         let model = current.get(prior)?;
         let old = past.get(prior)?;
-        let proof = model.wraps.iter().find(|p| p.widths.contains(&width))?;
+        // The wrap cache has a byte ceiling. Even after eviction the
+        // current pass has exact rows at this width. Never treat them as
+        // evidence for another width without a retained interval.
+        let proof = model.wraps.iter().find(|p| p.widths.contains(&width));
         let a = &doc.text()[old.bytes.clone()];
         let b = &doc.text()[row.bytes.clone()];
         let through = if let Some(words) = words {
@@ -80,17 +82,18 @@ impl Reflow {
             }
             a.len()
         } else {
-            if !shape.same_advances(&measured[old.lines.start]) {
-                return None;
-            }
-            lines[model.lines.start].end - model.bytes.start
+            // A different word must fit in both first lines. Later
+            // characters and all their styles are identical, including
+            // when several narrow rows coalesce into a single line.
+            let prior_len = shape.matching_advance_bytes(&measured[old.lines.start])?;
+            (lines[model.lines.start].end - model.bytes.start).min(prior_len)
         };
         if !independent_prefix(a, b, through) || !matching_spans(doc, &old.bytes, &row.bytes) {
             return None;
         }
         Some(Match {
-            first: model.lines.start,
-            proof: proof.clone(),
+            rows: model.lines.clone(),
+            proof: proof.cloned(),
         })
     }
 }
@@ -226,6 +229,30 @@ mod tests {
             assert!(again == cold, "at {width}");
         }
         assert!(original == layout(&doc, &mut EditorShapeCache::default(), 600.).0);
+    }
+
+    #[test]
+    fn eviction_does_not_force_whole_document_reshaping_when_widening() {
+        let data = (0..96)
+            .map(|n| format!("Line {n:04} crossing the canal with 水面 and مرحبا"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let doc = StyledText::from_plain_text(data);
+        let mut cache = EditorShapeCache::word_shaped();
+        let (small, _) = layout(&doc, &mut cache, 212.);
+        assert!(small.lines.len() > 96);
+        for width in [600., 254., 192., 402., 152., 602.] {
+            for p in &mut cache.parts {
+                p.wraps.clear();
+                p.alternates.clear();
+                p.measures.clear();
+                p.words = None;
+            }
+            let (next, recomputed) = layout(&doc, &mut cache, width);
+            let (reference, _) = layout(&doc, &mut EditorShapeCache::default(), width);
+            assert!(next == reference, "mismatch at {width}");
+            assert!(recomputed < 10, "shaped {recomputed} at width {width}");
+        }
     }
 
     #[test]

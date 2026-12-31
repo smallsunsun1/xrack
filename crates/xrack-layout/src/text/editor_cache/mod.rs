@@ -267,12 +267,20 @@ impl EditorShapeCache {
                     None
                 };
                 if let Some(hit) = repeated {
-                    hit.proof.append(bytes.clone(), &mut lines);
-                    shared = Some(hit.first);
-                    if wraps.len() >= 8 {
-                        wraps.remove(0);
+                    shared = Some(hit.rows.start);
+                    let mut from = bytes.start;
+                    for i in hit.rows {
+                        let next = from + lines[i].len();
+                        lines.push(from..next);
+                        from = next;
                     }
-                    wraps.push(hit.proof);
+                    debug_assert_eq!(from, bytes.end);
+                    if let Some(proof) = hit.proof {
+                        if wraps.len() >= 8 {
+                            wraps.remove(0);
+                        }
+                        wraps.push(proof);
+                    }
                 } else {
                     let mut widths = 0.0f32..f32::INFINITY;
                     TextAreaLayout::wrap_hard_line(
