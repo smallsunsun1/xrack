@@ -34,6 +34,7 @@ py_library(
         "//examples/mobile-camera:__pkg__",
         "//examples/mobile-credentials:__pkg__",
         "//examples/mobile-document-preview:__pkg__",
+        "//examples/mobile-document-editor:__pkg__",
         "//examples/mobile-documents:__pkg__",
         "//examples/mobile-downloads:__pkg__",
         "//examples/mobile-file-drop:__pkg__",
