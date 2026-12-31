@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn plain_gap_edits_match_rebuilding_marks_links_paragraphs_and_boundary_cases() {
+    let source=StyledText::from_html("<p><a href='#one'>Here</a> plain words <b>next</b></p><p align='right'>tail <i>end</i></p>").unwrap();
+    let at = source.text().find("words").unwrap();
+    for (range, updated) in [(at..at, "more "), (at..at + 2, ""), (at..at + 3, "WOW")] {
+        let fast = source.splice_plain_gap(&range, updated).unwrap();
+        let expected = source
+            .with_fragment(range.clone(), &StyledText::from_plain_text(updated))
+            .unwrap();
+        assert_eq!(fast, expected);
+        assert_eq!(fast.inline_edit_since(&source), Some(at));
+        assert_eq!(
+            source.with_typed_text(range, updated, None).unwrap(),
+            expected
+        );
+        assert!(std::ptr::eq(fast.links(), source.links()));
+    }
+    for (range, insert) in [
+        (0..1, "A"),
+        (4..4, "plain"),
+        (at..at, "\u{301}"),
+        (at..at, "\n"),
+        (at..at, "🏆"),
+    ] {
+        assert!(source.splice_plain_gap(&range, insert).is_none());
+    }
+    assert_eq!(source.text(), "Here plain words next\ntail end");
+}
+
+#[test]
 fn planned_images_validate_every_occurrence_before_loading_by_asset_identity() {
     for (format, source) in [
         (

@@ -236,6 +236,22 @@ impl VisualTextLine {
         Self::from_advances(text, Advances::new(text, glyphs), width)
     }
 
+    pub(super) fn same_advances(&self, other: &Self) -> bool {
+        matches!((&self.0,&other.0), (VisualLineStorage::Deferred(a),VisualLineStorage::Deferred(b))
+            if a.glyphs==b.glyphs && a.width==b.width)
+    }
+
+    /// Only used after proving glyph and break equivalence. Never retain a
+    /// different row's source in a deferred caret map.
+    pub(super) fn for_equivalent_text(&self, text: &str) -> Self {
+        match &self.0 {
+            VisualLineStorage::Deferred(line) if line.text.as_ref() != text => {
+                Self::from_advances(text, line.glyphs.clone(), line.width)
+            }
+            _ => self.clone(),
+        }
+    }
+
     pub(super) fn sequential_advances(&self, text: &str) -> Option<Arc<[f32]>> {
         if let VisualLineStorage::Deferred(d) = &self.0
             && d.text.as_ref() == text

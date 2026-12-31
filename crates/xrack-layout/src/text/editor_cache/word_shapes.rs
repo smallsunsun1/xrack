@@ -3,6 +3,7 @@
 use super::*;
 use unicode_segmentation::UnicodeSegmentation;
 
+#[derive(PartialEq)]
 struct Word {
     end: u16,
     glyph_end: u16,
@@ -11,6 +12,7 @@ struct Word {
     cut: bool,
 }
 
+#[derive(PartialEq)]
 pub(super) struct WordShapes {
     ends: Box<[Word]>,
     glyphs: Arc<[f32]>,
@@ -80,7 +82,7 @@ impl WordShapes {
             + 2 * std::mem::size_of::<usize>()
     }
 
-    fn stop(&self, at: usize) -> Option<usize> {
+    pub(super) fn stop(&self, at: usize) -> Option<usize> {
         if at == 0 {
             return Some(0);
         }

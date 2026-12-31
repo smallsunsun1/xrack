@@ -586,23 +586,26 @@ impl StyledText {
         if typing_style.is_none() && text[replaced.clone()] == *marked {
             return Ok(self.clone());
         }
+        let same_paragraph = !text[replaced.clone()].contains(['\r', '\n']);
+        let (style, link) =
+            typing_attributes(self, replaced.start, same_paragraph.then_some(replaced.end));
+        let style = typing_style
+            .or(style)
+            .filter(|s| *s != TextStyle::default());
+        if style.is_none()
+            && link.is_none()
+            && let Some(next) = self.splice_plain_gap(&replaced, marked)
+        {
+            return Ok(next);
+        }
         let mut builder = ParagraphBuilder {
             text: String::with_capacity(text.len() - replaced.len() + marked.len()),
             runs: Vec::with_capacity(self.runs().len() + 2),
             links: Vec::with_capacity(self.links().len() + 2),
             ..Default::default()
         };
-        let same_paragraph = !text[replaced.clone()].contains(['\r', '\n']);
-        let (style, link) =
-            typing_attributes(self, replaced.start, same_paragraph.then_some(replaced.end));
         builder.append(self, 0..replaced.start);
-        builder.insert(
-            marked,
-            typing_style
-                .or(style)
-                .filter(|s| *s != TextStyle::default()),
-            link,
-        );
+        builder.insert(marked, style, link);
         builder.append_through(self, replaced.end..text.len());
         builder.finish_typing(self, replaced, marked)
     }

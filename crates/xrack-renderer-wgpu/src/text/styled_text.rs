@@ -138,6 +138,21 @@ pub(crate) fn draw_cell(
     );
     let mut paint = Paint::color(border.color.map(color).unwrap_or(tint));
     paint.set_line_width(stroke);
+    // A rectangular miter strip has no overlapping fragments if the
+    // opposite anti-aliased edges are disjoint. Use one stroke pass for
+    // ordinary table frames and keep stencil coverage for narrow cells,
+    // transformed edges and device masks.
+    let [sx, b, c, sy, _, _] = canvas.transform().0;
+    if b == 0.
+        && c == 0.
+        && sx == sy
+        && sx > 0.
+        && stroke * sx >= 1.
+        && (rect.width.min(rect.height) - 2. * stroke) * sx >= 2.
+        && !canvas.device_pixel_coverage()
+    {
+        paint.set_stencil_strokes(false);
+    }
     canvas.stroke_path(&path, &paint);
 }
 

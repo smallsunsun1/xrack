@@ -481,6 +481,75 @@ impl StyledText {
         }
     }
 
+    /// Replace ordinary text in an unformatted gap. No style or image can
+    /// change sides and ASCII neighbors isolate any grapheme context. Keep
+    /// the existing arcs whenever the suffix does not need new offsets.
+    pub(super) fn splice_plain_gap(
+        &self,
+        range: &std::ops::Range<usize>,
+        replacement: &str,
+    ) -> Option<Self> {
+        let text = self.text();
+        if self.runs().is_empty() && self.links().is_empty()
+            || !self.anchors().is_empty()
+            || !self.inline_images().is_empty()
+            || self.paragraphs().iter().any(|p| p.style.cell.is_some())
+            || self.paragraph_style_at(range.start).rule
+        {
+            return None;
+        }
+        let plain = |b: u8| matches!(b, b' '..=b'~');
+        if !replacement.bytes().all(plain)
+            || !text.as_bytes()[range.clone()].iter().copied().all(plain)
+            || (range.start > 0 && !plain(text.as_bytes()[range.start - 1]))
+            || (range.end < text.len() && !plain(text.as_bytes()[range.end]))
+        {
+            return None;
+        }
+
+        let runs = self.runs();
+        let links = self.links();
+        let run = runs.partition_point(|r| r.end < range.start);
+        let link = links.partition_point(|r| r.end < range.start);
+        // Let the general builder handle mark inheritance, touching ranges
+        // and any coalescing of previously adjacent annotations.
+        if runs.get(run).is_some_and(|r| r.start <= range.end)
+            || links.get(link).is_some_and(|r| r.start <= range.end)
+            || runs
+                .windows(2)
+                .any(|r| r[0].end == r[1].start && r[0].style == r[1].style)
+            || links
+                .windows(2)
+                .any(|r| r[0].end == r[1].start && r[0].href == r[1].href)
+        {
+            return None;
+        }
+        let mut updated = String::with_capacity(text.len() - range.len() + replacement.len());
+        updated.push_str(&text[..range.start]);
+        updated.push_str(replacement);
+        updated.push_str(&text[range.end..]);
+        let (_, mut runs, mut links) = self.shared_parts();
+        if range.len() != replacement.len() {
+            let shift = |byte| range.start + replacement.len() + (byte - range.end);
+            if run < runs.len() {
+                for item in &mut Arc::make_mut(&mut runs)[run..] {
+                    item.start = shift(item.start);
+                    item.end = shift(item.end);
+                }
+            }
+            if link < links.len() {
+                for item in &mut Arc::make_mut(&mut links)[link..] {
+                    item.start = shift(item.start);
+                    item.end = shift(item.end);
+                }
+            }
+        }
+        let mut result = Self::from_owned(updated.into(), runs, links);
+        result
+            .rebase_inline_metadata(self, range, replacement, true)
+            .then_some(result)
+    }
+
     /// Record a verified local edit. Neither the text nor the paragraph
     /// before or after the edited paragraph needs to be segmented again.
     /// This is only used for a fresh, validated splice of text and annotations.

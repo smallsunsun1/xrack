@@ -798,6 +798,51 @@ fn editor_scroll_replays_only_matching_glyphs_and_cell_borders() {
 }
 
 #[test]
+fn editor_resize_with_equal_width_words_matches_cold_mixed_script_geometry() {
+    use xrack_layout::Rect;
+    use xrack_renderer_wgpu::TextSystem;
+    use xrack_runtime::{Length, Node, StyledText, TextWrap};
+
+    let system = TextSystem::system().expect("editor fonts");
+    let mut field = Node::new("TextArea", Some("notes"));
+    field.set_property("font-size", Length(16.).into());
+    field.set_property("padding", Length(0.).into());
+    field.set_property("wrap", TextWrap::WordWrap.into());
+    let mut source = String::new();
+    for n in 0..72 {
+        source.push_str(&format!("<p style='margin:0'>Boat {n:04} · <b>pier {:02}</b> route {:05} near 水面 مرحبا 👩‍💻</p>",n%8,n*7));
+    }
+    let original = StyledText::from_html(&source).unwrap();
+    let edited = original.with_typed_text(1..2, "off", None).unwrap();
+    let mut long = String::new();
+    for n in 0..48 {
+        long.push_str(&format!("<p style='margin:0'>Train {n:03} from <b>East</b> via north gate. The first ticket is for passenger {n:03} in the front carriage. Please arrive early at the station. Bring your card, maps and luggage.</p>"));
+    }
+    let wrapped = StyledText::from_html(&long).unwrap();
+    for doc in [&original, &edited, &wrapped] {
+        field.set_editable_styled_text(doc.clone());
+        for width in [
+            750., 362., 750., 331.0625, 286.5, 750., 249., 127.5, 91., 750., 368.,
+        ] {
+            let bounds = Rect::new(0., 0., width, 190.);
+            let (warm, _) = system.text_area_caret(&field, bounds, None);
+            let cold = TextSystem::system().expect("reference fonts");
+            let (reference, _) = cold.text_area_caret(&field, bounds, None);
+            assert!(warm == reference, "different reflow at width {width}");
+            for i in 0..warm.lines.len() {
+                let first = warm.visual_line(i).expect("warm visual row");
+                let other = reference.visual_line(i).expect("cold visual row");
+                assert_eq!(
+                    first.graphemes(),
+                    other.graphemes(),
+                    "row {i} at width {width}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn text_inspection_tracks_styled_caret_selection_ime_and_unseen_rows() {
     use xrack_layout::{Point, TextPosition, layout};
     use xrack_runtime::{InputType, Length, Node, StyledText};

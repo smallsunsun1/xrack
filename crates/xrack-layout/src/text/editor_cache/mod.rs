@@ -2,6 +2,7 @@
 //! geometry live in different spaces. Newlines can shift the entire suffix
 //! without changing a single glyph there.
 mod local;
+mod reflow;
 mod word_shapes;
 use super::table_grid::TableGrid;
 use super::visual_text::SavedLine;
@@ -31,6 +32,7 @@ pub struct EditorShapeCache {
 /// For unindented paragraphs every decision in a wrap compares one
 /// measured advance against the same available width. The intersection
 /// of those decisions is exact, including at a fractional-pixel boundary.
+#[derive(Clone)]
 struct WrapRecord {
     widths: Range<f32>,
     // Byte positions of soft breaks, relative to this paragraph.
@@ -162,7 +164,8 @@ impl EditorShapeCache {
         let mut parts = Vec::with_capacity(count);
         let mut lines =
             Vec::with_capacity(count.max(self.lines.len().min(count.saturating_mul(2))));
-        let mut visual = Vec::with_capacity(lines.capacity());
+        let mut visual: Vec<VisualTextLine> = Vec::with_capacity(lines.capacity());
+        let mut reflow = reflow::Reflow::default();
         let compatible = self.geometry == Some((line_height, wrap));
         let same = compatible && self.document == *document;
         let edit = if compatible && self.parts.len() == count {
@@ -224,6 +227,7 @@ impl EditorShapeCache {
             }
             let previous = prior.map(|i| &self.parts[i]);
             let start = lines.len();
+            let mut shared = None;
             measures.truncate(budget);
             budget -= measures.len();
             if let Some(p) = previous.filter(|p| {
@@ -243,70 +247,98 @@ impl EditorShapeCache {
                 chosen.append(bytes.clone(), &mut lines);
                 wraps.push(chosen);
             } else {
-                let mut widths = 0.0f32..f32::INFINITY;
-                TextAreaLayout::wrap_hard_line(
-                    document.text(),
-                    bytes.clone(),
-                    width,
-                    wrap,
-                    |r| {
-                        let (Ok(a), Ok(b)) = (
-                            u32::try_from(r.start - bytes.start),
-                            u32::try_from(r.end - bytes.start),
-                        ) else {
-                            widths.end = 0.;
-                            return measure(r);
-                        };
-                        let key = (a, b);
-                        let result = if let Some(w) = words
-                            .as_ref()
-                            .and_then(|w| w.advance(a as usize..b as usize))
-                        {
-                            lists.gutter(r.start) + w
-                        } else {
-                            match measures.binary_search_by_key(&key, |&(key, _)| key) {
-                                Ok(i) => measures[i].1,
-                                Err(i) => {
-                                    let value = measure(r);
-                                    if budget > 0 && measures.len() < 128 {
-                                        measures.insert(i, (key, value));
-                                        budget -= 1;
-                                    }
-                                    value
-                                }
-                            }
-                        };
-                        if !result.is_finite() {
-                            widths.end = 0.;
-                        } else if result <= width {
-                            widths.start = widths.start.max(result);
-                        } else {
-                            widths.end = widths.end.min(result);
-                        }
-                        result
-                    },
-                    |_| 0,
-                    true,
-                    Some(document),
-                    &mut lines,
-                );
-                if width > 0.
-                    && widths.contains(&width)
-                    && lines.len() - start > 1
-                    && retained >= std::mem::size_of::<WrapRecord>()
-                    && (document.paragraphs().is_empty() || {
-                        let style = document.paragraph_style_at(bytes.start);
-                        style.quote_depth == 0
-                            && style.first_line_indent.pixels() == 0.
-                            && style.margin_left.pixels() == 0.
-                            && style.margin_right.pixels() == 0.
-                    })
-                    && let Some(proof) = WrapRecord::capture(widths, &bytes, &lines[start..])
+                let repeated = if same
+                    && self.word_shaped
+                    && wrap == TextWrap::WordWrap
+                    && prior == Some(index)
+                    && self.parts.len() >= 16
                 {
+                    reflow.find(
+                        document,
+                        index,
+                        width,
+                        &self.parts,
+                        &self.visual,
+                        words.as_deref(),
+                        &parts,
+                        &lines,
+                    )
+                } else {
+                    None
+                };
+                if let Some(hit) = repeated {
+                    hit.proof.append(bytes.clone(), &mut lines);
+                    shared = Some(hit.first);
                     if wraps.len() >= 8 {
                         wraps.remove(0);
                     }
-                    wraps.push(proof);
+                    wraps.push(hit.proof);
+                } else {
+                    let mut widths = 0.0f32..f32::INFINITY;
+                    TextAreaLayout::wrap_hard_line(
+                        document.text(),
+                        bytes.clone(),
+                        width,
+                        wrap,
+                        |r| {
+                            let (Ok(a), Ok(b)) = (
+                                u32::try_from(r.start - bytes.start),
+                                u32::try_from(r.end - bytes.start),
+                            ) else {
+                                widths.end = 0.;
+                                return measure(r);
+                            };
+                            let key = (a, b);
+                            let result = if let Some(w) = words
+                                .as_ref()
+                                .and_then(|w| w.advance(a as usize..b as usize))
+                            {
+                                lists.gutter(r.start) + w
+                            } else {
+                                match measures.binary_search_by_key(&key, |&(key, _)| key) {
+                                    Ok(i) => measures[i].1,
+                                    Err(i) => {
+                                        let value = measure(r);
+                                        if budget > 0 && measures.len() < 128 {
+                                            measures.insert(i, (key, value));
+                                            budget -= 1;
+                                        }
+                                        value
+                                    }
+                                }
+                            };
+                            if !result.is_finite() {
+                                widths.end = 0.;
+                            } else if result <= width {
+                                widths.start = widths.start.max(result);
+                            } else {
+                                widths.end = widths.end.min(result);
+                            }
+                            result
+                        },
+                        |_| 0,
+                        true,
+                        Some(document),
+                        &mut lines,
+                    );
+                    if width > 0.
+                        && widths.contains(&width)
+                        && lines.len() - start > 1
+                        && retained >= std::mem::size_of::<WrapRecord>()
+                        && (document.paragraphs().is_empty() || {
+                            let style = document.paragraph_style_at(bytes.start);
+                            style.quote_depth == 0
+                                && style.first_line_indent.pixels() == 0.
+                                && style.margin_left.pixels() == 0.
+                                && style.margin_right.pixels() == 0.
+                        })
+                        && let Some(proof) = WrapRecord::capture(widths, &bytes, &lines[start..])
+                    {
+                        if wraps.len() >= 8 {
+                            wraps.remove(0);
+                        }
+                        wraps.push(proof);
+                    }
                 }
             }
             let size = std::mem::size_of::<WrapRecord>();
@@ -339,8 +371,12 @@ impl EditorShapeCache {
                             }),
                     );
                 }
-                let shaped = cached
-                    .map(|i| self.visual[i].clone())
+                let shaped = shared
+                    .map(|first| {
+                        visual[first + (visual.len() - start)]
+                            .for_equivalent_text(&document.text()[line.clone()])
+                    })
+                    .or_else(|| cached.map(|i| self.visual[i].clone()))
                     .or_else(|| {
                         let i = alternates.iter().position(|(r, _)| *r == relative)?;
                         Some(
