@@ -207,6 +207,13 @@ The equivalent MCP arguments are `sessionId`, `nodeKey` and optional `offset`, `
 
 `selection` uses committed UTF-8 byte offsets and includes the anchor and caret as UTF-16 indices in `utf16`. `preeditRange` and `displayRange` use UTF-8 byte offsets into the display projection. Counts (including named targets), marks, coordinates and lengths are available without returning document strings, target names, URLs or picture bytes. Password fields and fields marked for current passwords, new passwords or one-time codes return `DENIED`. Unmounted or hidden controls may report `NOT_CAPTURED`.
 
+To verify this path, build a Live host and both clients. The [end-to-end probe](../tests/tooling/check_live_text.py) launches a temporary copy of the AsyncDemo interface with fixed text, identifies its own session by process ID and compares a page and its continuation through both transports. It checks stale tokens, UTF-16 offsets, a named target, StyledText and denied fields. On Windows it uses a separate desktop. On Linux use a display with a graphics adapter or Xvfb with software Vulkan.
+
+```sh
+bazel build --config=fast-ui //examples/async_demo:async_demo_live //:xrack-dev //:xrack-mcp
+python tests/tooling/check_live_text.py --bazel-bin "$(bazel info --config=fast-ui bazel-bin)"
+```
+
 Pin both `snapshotId` and `generation` while paging a UI or spatial tree.
 Changing a dynamic list may invalidate the projection without reloading
 the source. The spatial snapshot covers at most 512 retained objects
