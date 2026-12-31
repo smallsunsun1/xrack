@@ -65,6 +65,16 @@ python benchmarks/ui/rich_edit_guard.py .tools/candidate/profile/samples.json \
   --report .tools/comparison.json
 ```
 
+On a shared workstation, interleave the reference and candidate with `--before`. Both executables must have the instrumented harness. Use a multiple of the worker count for balanced rotations. A paired run checks the same thresholds on both workers in the same capture. Compare the submission and wait breakdown with the pass timestamps when a wall-time regression appears.
+
+```sh
+python benchmarks/ui/rich_edit_compare.py --xrack .tools/candidate/ui_text_benchmark \
+  --before .tools/reference/ui_text_benchmark --xrack-only --gpu-passes --compare-ink \
+  --cases mixed_tail:2048 styled:1536 grid:256 wrap:512 --runs 9 --output .tools/paired
+python benchmarks/ui/rich_edit_guard.py .tools/paired/samples.json --paired \
+  --require-gpu --frame-budget-ms 16.67 --report .tools/paired-comparison.json
+```
+
 Run a second comparison without `--gpu-passes` and `--require-gpu` for ordinary wall time. Query collection adds work. The [guard](../../benchmarks/ui/rich_edit_guard.py) can also validate a single capture without `--baseline`. It checks the recorded plan against the actual sample order, frame serials, operation counts, warm-up, input hashes, initial layout, adapter and process counters. Keep at least three rotations for a decision. A failed check returns 1 for a regression or 2 for an incomplete or mismatched capture. A report path must be new.
 
 - Wall time ends at the fence. Host time sums the change, scene preparation and submission wall times. CPU consumption uses the process user and system clocks between checkpoints, amortized over all operations including warm-up. It includes readback, formatting the result and barrier work. Timer granularity can make one phase noisy.

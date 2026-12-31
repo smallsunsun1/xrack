@@ -158,6 +158,23 @@ class TestGuard(unittest.TestCase):
             with self.assertRaises(ValueError):
                 guard.frame_budget(summary, invalid)
 
+    def test_paired_comparison_checks_both_workers_and_rotations(self):
+        plan, rows = capture()
+        with self.assertRaises(ValueError):
+            guard.summarize(plan, rows, worker="before")
+        plan["cases"]["grid:48"].append("before")
+        pairs = []
+        for row in rows:
+            old = copy.deepcopy(row)
+            old.update(name="before", binary_sha256="b" * 64)
+            pairs.extend([old, row] if row["run"] % 2 else [row, old])
+        new = guard.summarize(plan, pairs)
+        old = guard.summarize(plan, pairs, worker="before")
+        self.assertEqual(guard.compare(new, old), [])
+        pairs[1]["frames"][-1].pop("gpu_busy")
+        with self.assertRaises(ValueError):
+            guard.summarize(plan, pairs, worker="before")
+
     def test_unsupported_is_never_zero(self):
         for timing in ("off", "unsupported"):
             summary = guard.summarize(*capture(timing))

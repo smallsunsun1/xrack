@@ -120,7 +120,9 @@ def summarize(
     *,
     require_gpu: bool = False,
     min_runs: int = 3,
+    worker: str = "xrack",
 ) -> dict[str, Any]:
+    require(worker in ("xrack", "before"), "Expected a regular XRack worker")
     runs, cases = plan["runs"], plan["cases"]
     require(
         len(runs) >= min_runs > 0
@@ -131,10 +133,10 @@ def summarize(
     require(
         cases
         and all(
-            "xrack" in names and len(set(names)) == len(names)
+            "xrack" in names and worker in names and len(set(names)) == len(names)
             for names in cases.values()
         ),
-        "Missing XRack or duplicate engine",
+        f"Missing XRack or {worker} trial, or duplicate engine",
     )
     require(
         type(plan["frames"]) is int
@@ -154,11 +156,11 @@ def summarize(
     )
     output: dict[str, Any] = {"manifest": plan, "cases": {}}
     for row in data:
-        if row["name"] != "xrack":
+        if row["name"] != worker:
             continue
         require(
-            row["engine"] == "XRack" and row["ink"]["enabled"] is True,
-            "Expected the normal XRack worker",
+            row["engine"] == "XRack" and row.get("ink", {}).get("enabled") is True,
+            f"{worker} must come from an instrumented XRack binary with normal drawing",
         )
         require(
             row["api"]
@@ -291,16 +293,22 @@ def frame_budget(report: dict[str, Any], limit: float) -> list[dict[str, Any]]:
     return over
 
 
-def read(path: Path, args: argparse.Namespace) -> dict[str, Any]:
+def read(path: Path) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     data = json.loads(path.read_text(encoding="utf8"))
     plan = json.loads(path.with_name("manifest.json").read_text(encoding="utf8"))
-    return summarize(plan, data, require_gpu=args.require_gpu, min_runs=args.min_runs)
+    return plan, data
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("samples", type=Path)
-    parser.add_argument(
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument(
+        "--paired",
+        action="store_true",
+        help="Compare with the --before worker in the same rotations. Both builds must record the same counters.",
+    )
+    source.add_argument(
         "--baseline",
         type=Path,
         help="Baseline samples.json with its adjacent manifest.json",
@@ -323,14 +331,34 @@ def main() -> int:
     )
     args = parser.parse_args()
     try:
-        report = read(args.samples, args)
+        capture = read(args.samples)
+        report = summarize(
+            *capture, require_gpu=args.require_gpu, min_runs=args.min_runs
+        )
         over = []
         if args.frame_budget_ms is not None:
             over = frame_budget(report, args.frame_budget_ms)
             report.update(frame_budget_ms=args.frame_budget_ms, over_budget=over)
         failures = []
-        if args.baseline:
-            previous = read(args.baseline, args)
+        if args.baseline or args.paired:
+            previous = summarize(
+                *(capture if args.paired else read(args.baseline)),
+                require_gpu=args.require_gpu,
+                min_runs=args.min_runs,
+                worker="before" if args.paired else "xrack",
+            )
+            if args.paired:
+                require(
+                    report["binary_sha256"] != previous["binary_sha256"],
+                    "Paired binaries must differ",
+                )
+            report["comparison"] = "paired" if args.paired else "separate"
+            report["thresholds"] = {
+                "percent": args.percent,
+                "floor_ms": args.floor_ms,
+                "cpu_ms": args.cpu_ms,
+                "floor_mib": args.floor_mib,
+            }
             failures = compare(
                 report,
                 previous,
@@ -364,7 +392,7 @@ def main() -> int:
         "memory",
         report["memory_metric"],
     )
-    if args.baseline:
+    if args.baseline or args.paired:
         print(len(failures), "regressions")
         for item in failures:
             print(
