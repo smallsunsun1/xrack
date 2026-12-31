@@ -719,6 +719,11 @@ fn embedded_tap_drag_and_hold_share_caret_affinity_and_menu_lifetime()
         assert_eq!(selection, [10, 10]);
         assert!(view.touch(62, Cancel, at));
         assert!(view.take_text_menu().is_none());
+        assert!(
+            view.begin_text_menu(start).is_none(),
+            "cancelled contact held a menu"
+        );
+        view.touch(64, Begin, start);
         let word = view.begin_text_menu(start).ok_or("missing menu")?;
         view.snapshot()?;
         assert!(view.text_menu_is_current(word.session));
@@ -733,6 +738,7 @@ fn embedded_tap_drag_and_hold_share_caret_affinity_and_menu_lifetime()
         view.snapshot()?;
         let all = view.take_text_menu().ok_or("missing expanded menu")?;
         assert!(view.text_menu_is_current(all.session));
+        view.touch(65, Begin, start);
         let repeated = view.begin_text_menu(start).ok_or("hold inside selection")?;
         assert!(view.text_menu_is_current(repeated.session));
         assert!(!view.text_menu_is_current(all.session));
@@ -1371,6 +1377,19 @@ fn embedded_native_input_preserves_preedit_selection_and_callback_order()
         view.snapshot()?;
         assert!(view.ime_area().is_some());
         assert!(!view.native_text_edit(edit("a拼🚀音cd", [3, 3], Some([1, 5]))));
+        // An invalid UTF-16 stop during preedit retires the keyboard session.
+        // Reject the old connection even if it subsequently sends valid text.
+        let recovered = view.editor().ok_or("editor after invalid suggestion")?;
+        assert_ne!(recovered.session, original.session);
+        assert_eq!(recovered.text, original.text);
+        assert!(!view.native_text_edit(edit("anihcd", [4, 4], Some([1, 4]))));
+        let edit = |text, selection, marked| EmbeddedTextEdit {
+            session: recovered.session,
+            expected: &recovered.text,
+            text,
+            selection,
+            marked,
+        };
         assert!(view.native_text_edit(edit("anihcd", [4, 4], Some([1, 4]))));
         assert_eq!(
             view.editor().ok_or("no editor during preedit")?.text,
