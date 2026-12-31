@@ -1,13 +1,14 @@
 diff --git a/src/platform_impl/linux/x11/event_processor.rs b/src/platform_impl/linux/x11/event_processor.rs
 --- a/src/platform_impl/linux/x11/event_processor.rs
 +++ b/src/platform_impl/linux/x11/event_processor.rs
-@@ -74,2 +74,5 @@
+@@ -74,2 +74,6 @@
      pub is_composing: bool,
 +    // IBus XIM may keep sending draws on one preedit session across commits.
 +    pub ibus_preedit: Option<xproto::Window>,
 +    pub ibus_cancelled: Option<xproto::Window>,
++    pub ibus_recheck: u8,
  }
-@@ -77,8 +80,3 @@
+@@ -77,8 +81,3 @@
  impl EventProcessor {
 -    pub fn process_event<T: 'static, F>(&mut self, xev: &mut XEvent, mut callback: F)
 -    where
@@ -17,7 +18,7 @@ diff --git a/src/platform_impl/linux/x11/event_processor.rs b/src/platform_impl/
 -
 +    fn drain_ime_requests(&mut self) {
          let window_target = Self::window_target_mut(&mut self.target);
-@@ -101,2 +99,11 @@
+@@ -101,2 +100,11 @@
          }
 +    }
 +
@@ -29,18 +30,18 @@ diff --git a/src/platform_impl/linux/x11/event_processor.rs b/src/platform_impl/
 +
 +        self.drain_ime_requests();
 
-@@ -105,2 +112,4 @@
+@@ -105,2 +113,4 @@
              let window_id = mkwid(window as xproto::Window);
 +            let same_ibus = self.ibus_preedit == Some(window as xproto::Window);
 +            let moved_spot = same_ibus && matches!(&event, ImeEvent::Update(_, _));
              let event = match event {
-@@ -108,2 +117,5 @@
+@@ -108,2 +118,5 @@
                  ImeEvent::Start => {
 +                    self.ibus_preedit = std::env::var("XMODIFIERS")
 +                        .is_ok_and(|mods| mods.split('@').any(|m| m.eq_ignore_ascii_case("im=ibus")))
 +                        .then_some(window as xproto::Window);
                      self.is_composing = true;
-@@ -111,3 +123,10 @@
+@@ -111,3 +124,10 @@
                  },
 -                ImeEvent::Update(text, position) if self.is_composing => {
 +                ImeEvent::Update(text, position)
@@ -52,7 +53,7 @@ diff --git a/src/platform_impl/linux/x11/event_processor.rs b/src/platform_impl/
 +                {
 +                    self.is_composing = true;
                      WindowEvent::Ime(Ime::Preedit(text, Some((position, position))))
-@@ -115,3 +134,7 @@
+@@ -115,3 +135,7 @@
                  ImeEvent::End => {
 -                    self.is_composing = false;
 +                    if same_ibus || self.ibus_preedit.is_none() {
@@ -61,7 +62,7 @@ diff --git a/src/platform_impl/linux/x11/event_processor.rs b/src/platform_impl/
 +                        self.is_composing = false;
 +                    }
                      // Issue empty preedit on `Done`.
-@@ -120,3 +143,7 @@
+@@ -120,3 +144,7 @@
                  ImeEvent::Disabled => {
 -                    self.is_composing = false;
 +                    if same_ibus || self.ibus_preedit.is_none() {
@@ -70,15 +71,16 @@ diff --git a/src/platform_impl/linux/x11/event_processor.rs b/src/platform_impl/
 +                        self.is_composing = false;
 +                    }
                      WindowEvent::Ime(Ime::Disabled)
-@@ -127,2 +154,7 @@
+@@ -127,2 +155,8 @@
              callback(&self.target, Event::WindowEvent { window_id, event });
 +            // The updated spot is queued from within the preedit callback.
 +            // Send it before sleeping, even when no further key is pressed.
 +            if moved_spot {
++                self.ibus_recheck = 4;
 +                self.drain_ime_requests();
 +            }
          }
-@@ -166,2 +198,27 @@
+@@ -166,2 +200,28 @@
                  let xev: &XKeyEvent = xev.as_ref();
 +                // IBus XIM can consume Escape and hide the candidate panel
 +                // without sending PreeditDone. The corresponding key release
@@ -97,6 +99,7 @@ diff --git a/src/platform_impl/linux/x11/event_processor.rs b/src/platform_impl/
 +                        });
 +                    // Draws queued before cancellation can arrive after it.
 +                    // The next non-modifier press starts accepting draws again.
++                    if self.ibus_preedit == Some(owner) { self.ibus_recheck = 4; }
 +                    self.ibus_cancelled = escape.then_some(owner);
 +                    if escape && self.is_composing {
 +                        self.is_composing = false;
@@ -109,8 +112,28 @@ diff --git a/src/platform_impl/linux/x11/event_processor.rs b/src/platform_impl/
 diff --git a/src/platform_impl/linux/x11/mod.rs b/src/platform_impl/linux/x11/mod.rs
 --- a/src/platform_impl/linux/x11/mod.rs
 +++ b/src/platform_impl/linux/x11/mod.rs
-@@ -331,2 +331,4 @@
+@@ -331,2 +331,5 @@
              is_composing: false,
 +            ibus_preedit: None,
 +            ibus_cancelled: None,
++            ibus_recheck: 0,
          };
+@@ -465,2 +468,12 @@
+
++        // Xlib may read ahead during an XIM exchange, leaving queued
++        // replies without another socket wakeup. Recheck briefly after
++        // activity, counting completed waits only. An idle mark must sleep.
++        const IBUS_TICK: Duration = Duration::from_millis(32);
++        let recheck_ibus = !has_pending && self.event_processor.is_composing
++            && self.event_processor.ibus_preedit.is_some()
++            && self.event_processor.ibus_recheck > 0;
++        if recheck_ibus {
++            timeout = min_timeout(timeout, Some(IBUS_TICK));
++        }
+         self.state.x11_readiness = Readiness::EMPTY;
+@@ -477,2 +490,5 @@
+         // to be considered here
++        if recheck_ibus && start.elapsed() >= IBUS_TICK {
++            self.event_processor.ibus_recheck -= 1;
++        }
+         let cause = match self.control_flow() {
