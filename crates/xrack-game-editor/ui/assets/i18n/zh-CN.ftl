@@ -158,7 +158,7 @@ fx-start = 重新播放
 fx-focus = 聚焦
 fx-enter = 修改数值并按回车确认。
 fx-titlegraph = 节点图
-fx-fxfilter = 创作资源 (*.xrvfx *.psd *.psb *.aseprite *.ase *.png *.tmj *.tmx *.xreffect *.xrsprite *.xrworld *.xrwater)
+fx-fxfilter = 创作资源 (*.xrvfx *.psd *.psb *.aseprite *.ase *.png *.tmj *.tmx *.xreffect *.xrsprite *.xratlas *.xrworld *.xrwater *.xrstage *.xrskill)
 
 fx-reset-brush = 重置画笔
 
@@ -171,6 +171,20 @@ fx-other-language = English
 fx-outfit = 换装
 
 fx-tool-caption = { $code ->
+    [stage-motion] 复制动作输入
+    [map-collider] 绘制碰撞
+    [map-apply-collider] 应用轮廓
+    [map-reset-collider] 重置轮廓
+    [stage-fire] 火焰
+    [stage-ripple] 浪花
+    [stage-entry] 入水
+    [stage-fracture] 精灵破碎
+    [stage-reflect] 反射水面
+    [stage-copy] 复制实例
+    [stage-delete] 移除实例
+    [stage-event] 新增事件
+    [stage-camera-key] 镜头关键帧
+    [stage-delete-key] 删除事件
     [liquid-planar] 二维水箱
     [liquid-space] 三维水池
     [liquid-shore] 浅水岸线
@@ -179,6 +193,9 @@ fx-tool-caption = { $code ->
     [liquid-clear] 移除扰动
     [op-lookup] 采样 { $name }
     [op-formula] { $name }
+    [skin-contour] 手绘投影
+    [skin-finish] 应用投影
+    [skin-reset-outline] 重置投影
     [skin-material] 材质
     [map-bake-region] 烘焙当前分区
     [obj-move] 选择对象
@@ -256,6 +273,20 @@ fx-tool-caption = { $code ->
    *[other] { $name }
     }
 fx-tool-explain = { $code ->
+    [stage-motion] 从骨骼与形变复制按帧记录
+    [map-collider] 从任一图块开始点击
+    [map-apply-collider] 闭合并更新所有同类图块
+    [map-reset-collider] 使用默认网格形状
+    [stage-fire] 带场景光源的火焰
+    [stage-ripple] 生成波浪和水面倒影
+    [stage-entry] 水花与水面扰动同步
+    [stage-fracture] 将选中道具打散为碎片
+    [stage-reflect] 为场景加入浅水模拟
+    [stage-copy] 复用角色和绑定的技能
+    [stage-delete] 移除所选实例及其关联项
+    [stage-event] 在当前帧触发特效
+    [stage-camera-key] 从当前帧开始镜头偏移
+    [stage-delete-key] 删除当前技能的选中关键帧
     [liquid-planar] 平面粒子与网格求解
     [liquid-space] 三维自由液面
     [liquid-shore] 变水深与波浪传播
@@ -264,6 +295,9 @@ fx-tool-explain = { $code ->
     [liquid-clear] 保留水体初始状态
     [op-lookup] 数据表或矩阵
     [op-formula] 自定义表达式
+    [skin-contour] 在图层上点击添加顶点
+    [skin-finish] 闭合并预览投影
+    [skin-reset-outline] 恢复网格轮廓
     [skin-material] 设置贴图和动态阴影
     [map-bake-region] 保留其他区域的光照页
     [obj-move] 拖动标记或形状
@@ -383,6 +417,89 @@ fx-property = { $code ->
     [mat-cutoff] 透明度阈值
     [annotation] 节点注释
     [node-group] 节点分组
+    [preview-event] 预览事件
+    [event-names] 可用事件
+    [event-position] 触发位置 (XYZ)
+    [event-velocity] 速度 (XYZ)
+    [event-normal] 接触法线
+    [event-impact] 撞击强度
+    [states-axis] 纵轴参数
+    [states-sync] 同步参考动作
+    [states-clip] 当前采样点动作
+    [states-layer] 所选关节的动作
+    [states-overlays] 遮罩动作层
+    [states-transition-priority] 过渡优先级
+    [states-transition-ms] 过渡时长 / 毫秒
+    [states-transition-mode] 打断策略
+    [states-transition-ease] 过渡曲线
+    [states-condition] 过渡条件
+    [mat-smooth] 平滑采样
+    [mat-source] 投影轮廓来源
+    [mat-outline] 投影轮廓
+    [mat-dissolve] 溶解比例
+    [mat-rim] 溶解发光边缘
+    [mat-blend] 表面混合
+    [mat-water] 水面响应
+    [canvas-plane] 绘制层
+    [canvas-order] 层内顺序
+    [canvas-mask] 精灵遮罩
+    [halo-enabled] 光晕
+    [lamp-enabled] 照亮场景
+    [lamp-setup] 场景光源参数
+    [platform-one-way] 单向平台
+    [platform-travel] 往返位移 / 像素
+    [platform-period] 往返周期 / 毫秒
+    [platform-conveyor] 传送带 / 像素每秒
+    [tile-contours] 图块碰撞轮廓
+    [stage-file] 放置外部资源
+    [stage-item] 按名称选择
+    [stage-filter] 资源或实例筛选
+    [stage-duration] 时长 / 帧
+    [stage-camera] 相机中心 / 像素
+    [stage-view] 视口尺寸
+    [stage-ambient] 环境光 RGB
+    [stage-map] 地图 .xrworld
+    [stage-water] 水体与倒影
+    [stage-bg] 背景 PNG
+    [stage-gravity] 重力 / 像素每秒²
+    [stage-scale] 每米像素数
+    [stage-casts] 全部技能实例
+    [stage-actors] 全部角色
+    [actor-id] 角色名称
+    [actor-at] 世界坐标 / 像素
+    [actor-scale] 局部缩放
+    [actor-angle] 旋转 / 度
+    [actor-layer] 排序层
+    [actor-order] 层内顺序
+    [actor-atlas] 外部图集
+    [actor-sequence] 动画序列
+    [actor-frame] 静态精灵
+    [actor-clip] 初始动作
+    [actor-outfit] 装扮
+    [actor-path] 移动关键帧
+    [actor-tint] 颜色
+    [actor-mask] 受光通道
+    [actor-cast] 投影通道
+    [actor-clip-mask] 遮罩
+    [cast-id] 实例名称
+    [cast-asset] 技能资源
+    [cast-owner] 关联角色
+    [cast-socket] 骨骼或挂点
+    [cast-start] 起始帧
+    [cast-offset] 局部偏移 / 像素
+    [cast-target] 世界坐标目标
+    [cast-tint] 实例颜色
+    [cast-critical] 保护关键技能
+    [cast-parameters] 实例参数
+    [skill-cues] 共享时间轴
+    [skill-action] 选中事件
+    [skill-bindings] 场景数据绑定
+    [skill-parameter] 共享参数
+    [skill-class] 质量分级文件
+    [skill-graph] 共享特效图
+    [cast-local] 跟随挂点移动
+    [tile-material] 导入 .xrm2d，留空清除
+    [actor-controller] 动作输入轨道
     [preview-scale] 每单位像素数
     [imports] 共享模块
     [instantiate] 发射器  /  路径=名称
@@ -544,6 +661,9 @@ fx-copy-region = 截取笔刷
 fx-stamp-guide = 拖选地图区域创建笔刷，起点即为锚点。点击下方笔刷卡片即可复用。
 
 fx-metric = { $kind ->
+    [stage-count] { $a } 个角色   ·   { $b } 个技能实例
+    [stage-rate] 粒子 { $a }   ·   水面扰动 { $b }
+    [stage-deps] 外部资源 { $a }   ·   场景绑定 { $b }
     [reload-art] 已重载贴图 { $a }   ·   网格 { $b }
     [pool] 存活 { $a } / { $b }   ·   发射器 { $c }
     [traffic] 生成 { $a }   ·   撞击 { $b }   ·   事件 { $c }
@@ -558,6 +678,9 @@ fx-metric = { $kind ->
     [skin] 变形目标 { $a }   ·   三角形 { $b }
     [layers] 图层 { $a }   ·   图像 { $b }
     [bind] 选择网格绑定后绘制权重
+    [state-time] { $a }   ·   状态时间 { $b } 毫秒   ·   最近提示 { $c }
+    [contour-points] 轮廓草稿   ·   { $a } 个顶点   ·   撤销可移除末点
+    [shadow-mode] { $a }   ·   受光掩码 { $b }   ·   投影掩码 { $c }
     [frame] 第 { $a } 帧   /   共 { $b } 帧
     [brush] 笔刷   ·   { $a } 像素   /   { $b }%   ·   { $c }
     [water-stats] 扰动 { $a }  ·  时长 { $b } 帧
@@ -570,6 +693,7 @@ fx-metric = { $kind ->
     [warnings] 导入警告 { $a }
     [world] 图块 { $a }   /   分块 { $b }
     [stamp] { $a }   ·   笔刷 { $b }   /   { $c }×
+    [stage-pieces] 碎片 { $a }   ·   接触点 { $b }   ·   入水 { $c }
     [pieces] 碎片 { $a }   ·   接触 { $b }
     [lamps] 光源 { $a }   ·   边界 { $b }
     [sheet] 烘焙预览   ·   点击图集回到实时模拟
@@ -634,3 +758,48 @@ water-step = { $code ->
     [wave] 波面重建
    *[other] { $code }
 }
+
+fx-trigger-event = 触发
+
+fx-eight-directions = 八方向混合
+fx-blend-samples = 混合采样点
+fx-blend-guide = { $clip }  ·  拖动采样点调整位置，拖动空白区域预览动作。
+
+stage-title = 场景装配
+stage-place = 放入资源
+stage-filter-files = 场景资源 (*.xratlas *.xrworld *.xrwater *.xrvfx *.xrskill *.png)
+stage-drop = 将地图、图集、特效或技能拖到此处
+stage-guide = 拖动演员调整位置，选中技能后点击画布设置目标，拖动时间轴事件可调整所有共用此技能的实例。
+stage-open-take = 打开录制
+stage-cache = 录制场景
+stage-unfreeze = 实时模拟
+stage-freeze = 烘焙回放
+stage-sequence = 技能时间轴
+stage-actions = 角色与特效
+stage-save = 导出场景
+stage-duplicate = 复制实例
+stage-use = 新增事件
+stage-desktop = 桌面
+stage-compute = 移动 GPU
+stage-cpu = 移动 CPU
+stage-help = 可直接拖入外部资源，保存后写入场景和已编辑的技能。
+stage-summary = 预览与回放使用同一份模拟数据
+
+stage-apply = 绑定
+stage-reset-value = 默认值
+stage-port = 输入 · { $name }
+stage-prompt = 来源 · { $name }
+stage-take-hint = 已录制水体与碰撞。需要改变游戏输入时，请切回实时模拟。
+stage-binding-source = { $name ->
+    [Time] 相对时间
+    [Velocity] 挂点速度
+    [Normal] 表面法线
+    [Socket] 骨骼或挂点
+    [Target] 撞击目标
+    [Material] 地表编号
+    [SplinePoint] 样条位置
+    [SplineDirection] 样条切线
+    [WaterDepth] 水深
+    [WaterLevel] 水面高度
+   *[other] 常量
+    }

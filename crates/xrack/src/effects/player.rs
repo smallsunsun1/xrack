@@ -139,6 +139,10 @@ struct Playback {
     resident: Option<Resident>,
     target: u64,
     inputs: BTreeMap<u64, Vec<fx::Event>>,
+    lighting: fx::LightTrack,
+    disposable: bool,
+    light_limit: usize,
+    local_to_canvas: crate::game::art2d::Transform,
     uniforms: BTreeMap<(u64, String), fx::V4>,
     pending: VecDeque<Pending>,
     feedback: VecDeque<Capture>,
@@ -156,7 +160,7 @@ impl Playback {
     // Hidden and baked views progress on the global clock without owning
     // a pool. A live input, an inspector or a bus always requires real ticks.
     fn passive(&self, limits: fx::Limits) -> Option<Backend> {
-        if self.live() {
+        if self.mandatory() {
             return None;
         }
         let choice = self.choice.map(|a| a.representation);
@@ -192,9 +196,14 @@ impl Playback {
         .max()
         .unwrap_or(0)
     }
+    fn mandatory(&self) -> bool {
+        self.live()
+            && (!self.disposable || self.inspect || self.queue_limit > 0 || self.tracking.is_some())
+    }
     fn live(&self) -> bool {
         self.interactive
             || self.tracking.is_some()
+            || self.inspect
             || self.queue_limit > 0
             || self.checkpoint.is_some()
             || !self.uniforms.is_empty()
@@ -262,6 +271,7 @@ impl Playback {
         encoder: &mut w::CommandEncoder,
         target: Surface<'_>,
         projection: Projection,
+        placement: Option<super::draw::Placement<'_>>,
     ) -> Result<(), String> {
         let limits = device_limits(device, self.limits);
         let passive = self.passive(limits);
@@ -286,7 +296,12 @@ impl Playback {
             return Ok(());
         }
         self.hidden = false;
-        if passive == Some(Backend::Flipbook) {
+        let can_flatten = placement.is_none_or(|slot| {
+            slot.stencil.is_none()
+                && self.graph.emitters.iter().all(|l| l.canvas == slot.layer)
+                && (self.graph.medium.is_none() || slot.layer.ordinary())
+        });
+        if can_flatten && passive == Some(Backend::Flipbook) {
             self.flipbook
                 .as_mut()
                 .ok_or("Install an effect flipbook before playback")?
@@ -361,6 +376,9 @@ impl Playback {
         self.replay_start = self.replay_start.max(dormant);
         self.dormant = None;
         self.baked_tick = None;
+        // Full inspection borrows a single feedback slot when the game
+        // requests none. Never overwrite the host's subscription.
+        let captures = self.queue_limit.max(usize::from(self.inspect));
         let state = self
             .resident
             .as_mut()
@@ -394,8 +412,8 @@ impl Playback {
                         }
                         system
                             .step(&mut compute, self.inputs.get(&t).map_or(&[], Vec::as_slice))?;
-                        if self.queue_limit > 0 && t >= self.replay_start {
-                            if self.pending.len() + self.feedback.len() < self.queue_limit {
+                        if captures > 0 && t >= self.replay_start {
+                            if self.pending.len() + self.feedback.len() < captures {
                                 let snap = system.snapshot(&mut compute, self.inspect);
                                 self.pending.push_back(snap.on_submit(&compute));
                             } else {
@@ -440,8 +458,8 @@ impl Playback {
                             }
                         }
                         let stats = system.step();
-                        if self.queue_limit > 0 && t >= self.replay_start {
-                            if self.feedback.len() < self.queue_limit {
+                        if captures > 0 && t >= self.replay_start {
+                            if self.feedback.len() < captures {
                                 self.feedback.push_back(Capture {
                                     tick: fx::Tick {
                                         index: t,
@@ -473,7 +491,9 @@ impl Playback {
             Simulation::Gpu(g) => g.streams(),
             Simulation::Host(h, b) => b.streams(h),
         };
-        state.painter.draw(encoder, streams, target, projection)?;
+        state
+            .painter
+            .draw_placed(encoder, streams, target, projection, placement)?;
         Ok(())
     }
 }
@@ -484,21 +504,21 @@ impl Player {
     pub(super) fn shares_clock(&self, other: &Self) -> bool {
         Rc::ptr_eq(&self.0, &other.0)
     }
-    pub(super) fn demand(&self, id: fx::Source) -> Result<(fx::Demand, u64), String> {
-        let p = self.0.borrow();
-        let compiled = p.graph.compile(p.limits)?;
-        Ok((fx::Demand::new(id, &compiled), compiled.storage_bytes()))
+    pub(super) fn program(&self) -> Result<std::sync::Arc<fx::Compiled>, String> {
+        let p = self.0.try_borrow().map_err(|_| "Busy effect player")?;
+        p.graph.compile(p.limits)
     }
     pub(super) fn requirements(&self) -> (bool, bool) {
         let p = self.0.borrow();
         (
-            p.live(),
-            p.flipbook.is_some() && p.preference != Preference::Simulation,
+            p.mandatory(),
+            !p.live() && p.flipbook.is_some() && p.preference != Preference::Simulation,
         )
     }
 
     pub fn new(graph: fx::EffectGraph, assets: Assets, limits: fx::Limits) -> Result<Self, String> {
-        let source_key = graph.compile(limits)?.source_key;
+        let program = graph.compile(limits)?;
+        let source_key = program.source_key;
         for output in graph.emitters.iter().flat_map(|l| &l.outputs) {
             if let fx::Output::Sprite {
                 sheet: Some(input), ..
@@ -530,6 +550,10 @@ impl Player {
             inspect: false,
             target: 0,
             inputs: BTreeMap::new(),
+            lighting: fx::LightTrack::new(&program),
+            disposable: false,
+            light_limit: 128,
+            local_to_canvas: Default::default(),
             injections: BTreeMap::new(),
             environment: BTreeMap::new(),
             uniforms: BTreeMap::new(),
@@ -562,7 +586,7 @@ impl Player {
     pub fn apply_budget(&self, choice: Option<fx::Allowance>) -> Result<(), String> {
         let mut p = self.0.borrow_mut();
         if let Some(c) = choice {
-            if p.live() && c.representation != fx::Representation::Live {
+            if p.mandatory() && c.representation != fx::Representation::Live {
                 return Err("Interactive effects need a live allowance".into());
             }
             if c.representation == fx::Representation::Sheet && p.flipbook.is_none() {
@@ -599,6 +623,7 @@ impl Player {
         let program = p.graph.compile(p.limits)?;
         program.instance().restore(&state)?;
         p.target = state.tick;
+        p.lighting.clear();
         p.replay_start = state.tick;
         p.checkpoint = Some(state);
         p.pending.clear();
@@ -618,13 +643,18 @@ impl Player {
         p.uniforms.clear();
         Ok(())
     }
+    pub(super) fn resume_lit(
+        &self,
+        state: fx::Snapshot,
+        history: fx::LightTrack,
+    ) -> Result<(), String> {
+        self.resume(state)?;
+        self.0.borrow_mut().lighting = history;
+        Ok(())
+    }
     /// Explicit inspection enables full particle and trail readback.
     pub fn inspect(&self, enabled: bool) {
-        let mut p = self.0.borrow_mut();
-        p.inspect = enabled;
-        if enabled {
-            p.queue_limit = p.queue_limit.clamp(1, 4);
-        }
+        self.0.borrow_mut().inspect = enabled;
     }
     pub fn target(&self) -> u64 {
         self.0.borrow().target
@@ -649,6 +679,7 @@ impl Player {
             p.pending.clear();
             p.feedback.clear();
             p.inputs.retain(|&key, _| key < tick);
+            p.lighting.rewind(tick);
             p.injections.retain(|&k, _| k < tick);
             p.slots.retain(|&k, _| k < tick);
             if !passive {
@@ -671,6 +702,7 @@ impl Player {
     pub fn reset(&self) {
         let mut p = self.0.borrow_mut();
         p.target = 0;
+        p.lighting.clear();
         p.baked_tick = None;
         p.dormant = None;
         p.checkpoint = None;
@@ -695,7 +727,13 @@ impl Player {
     pub fn compact(&self) {
         let mut p = self.0.borrow_mut();
         let tick = p.position(p.target);
-        p.interactive = p.live();
+        // Only retiring simulation inputs makes this player forward-only.
+        // Observing or hiding a decorative source must remain reversible.
+        p.interactive |= p.inputs.keys().any(|&t| t < tick)
+            || p.uniforms.keys().any(|(t, _)| *t < tick)
+            || p.environment.keys().any(|&t| t < tick)
+            || p.injections.keys().any(|&t| t < tick);
+        p.lighting.compact(tick);
         let last = p.slots.range(..tick).next_back().map(|(&k, _)| k);
         p.slots.retain(|&k, _| k >= tick || Some(k) == last);
         p.inputs.retain(|&k, _| k >= tick);
@@ -847,6 +885,7 @@ impl Player {
             return Err("Effect inbox is full".into());
         }
         events.push(event);
+        p.lighting.record(tick, &event);
         Ok(())
     }
     pub fn feedback(&self, queue: usize) {
@@ -922,6 +961,95 @@ impl Player {
         bus.flush_gpu(source, |event| self.send(event))?;
         Ok(sent)
     }
+    /// Supply receiver lighting without forcing GPU readback. Scene hosts
+    /// can project these records to their regular SceneView3D light model.
+    pub fn light_limit(&self, budget: usize) {
+        self.0.borrow_mut().light_limit = budget.min(128);
+    }
+    pub(super) fn region(&self, critical: bool, budget: u16) {
+        let mut p = self.0.borrow_mut();
+        p.disposable = !critical;
+        p.light_limit = budget as usize;
+    }
+    pub fn scene_lights(&self, limit: usize) -> Result<Vec<fx::SceneLamp>, String> {
+        let p = self.0.try_borrow().map_err(|_| "Reentrant light query")?;
+        if p.passive(p.limits) == Some(Backend::Hidden) {
+            return Ok(Vec::new());
+        }
+        let [x, y, z, scale] = p.world;
+        p.lighting
+            .sample(p.target, limit.min(p.light_limit))
+            .into_iter()
+            .map(|l| l.transformed([x, y, z], scale))
+            .collect()
+    }
+    pub fn place(&self, placement: crate::game::art2d::Transform) -> Result<(), String> {
+        if !placement.valid() || placement.inverse().is_none() {
+            return Err("Invalid particle placement".into());
+        }
+        self.0.borrow_mut().local_to_canvas = placement;
+        Ok(())
+    }
+    pub fn planar_lights(&self, limit: usize) -> Result<Vec<crate::game::art2d::Lamp>, String> {
+        let p = self.0.try_borrow().map_err(|_| "Reentrant light query")?;
+        if p.passive(p.limits) == Some(Backend::Hidden) {
+            return Ok(Vec::new());
+        }
+        Ok(p.lighting
+            .sample(p.target, limit.min(p.light_limit))
+            .into_iter()
+            .map(|s| {
+                let mut l = s.planar();
+                let m = p.local_to_canvas;
+                l.position = m.map(l.position);
+                let factor = (m.x[0] * m.y[1] - m.x[1] * m.y[0]).abs().sqrt();
+                l.radius *= factor;
+                l.softness *= factor;
+                l.elevation *= factor;
+                l
+            })
+            .collect())
+    }
+    pub(super) fn groups(&self) -> Result<Vec<fx::CanvasSlot>, String> {
+        let p = self
+            .0
+            .try_borrow()
+            .map_err(|_| "Reentrant effect ordering")?;
+        let mut slots = p
+            .graph
+            .emitters
+            .iter()
+            .map(|l| l.canvas)
+            .collect::<Vec<_>>();
+        if p.graph.medium.is_some() || slots.is_empty() {
+            slots.push(fx::CanvasSlot::default());
+        }
+        slots.sort();
+        slots.dedup();
+        Ok(slots)
+    }
+    pub(super) fn planar(
+        &self,
+        device: &w::Device,
+        queue: &w::Queue,
+        encoder: &mut w::CommandEncoder,
+        surface: Surface<'_>,
+        projection: Projection,
+        placement: super::draw::Placement<'_>,
+    ) -> Result<(), String> {
+        let mut p = self
+            .0
+            .try_borrow_mut()
+            .map_err(|_| "Reentrant planar effect")?;
+        let m = p.local_to_canvas;
+        let mut projection = projection;
+        for row in &mut projection.clip {
+            let old = *row;
+            let d = |v: [f32; 2]| old[0] * v[0] + old[1] * v[1];
+            *row = [d(m.x), d(m.y), old[2], old[3] + d(m.offset)];
+        }
+        p.draw(device, queue, encoder, surface, projection, Some(placement))
+    }
     pub fn register(&self, name: &str) -> Result<Binding, String> {
         let canvas = self.clone();
         let paint = super::display::register(name, move |ctx, q| {
@@ -972,6 +1100,7 @@ impl Player {
                     clear: true,
                 },
                 projection,
+                None,
             )
         })?;
         let scene = renderer::register_scene_extension(name, self.clone())?;
@@ -1022,6 +1151,7 @@ impl SceneRenderExtension for Player {
                 clear: false,
             },
             projection,
+            None,
         )
     }
 }

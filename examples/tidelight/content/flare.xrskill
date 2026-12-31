@@ -1,0 +1,120 @@
+{
+  "graph": "currents.xrvfx",
+  "class": "skill.xrfxtype",
+  "bindings": {
+    "glow": {
+      "source": "WaterDepth",
+      "fallback": {
+        "Scalar": 1
+      }
+    }
+  },
+  "cues": [
+    {
+      "tick": 0,
+      "action": {
+        "Animate": {
+          "clip": "Pulse"
+        }
+      }
+    },
+    {
+      "tick": 1,
+      "action": {
+        "Emit": {
+          "channel": "step",
+          "from_target": false
+        }
+      }
+    },
+    {
+      "tick": 7,
+      "action": {
+        "Sound": {
+          "file": "pulse.wav"
+        }
+      }
+    },
+    {
+      "tick": 8,
+      "action": {
+        "Emit": {
+          "channel": "slash",
+          "from_target": false
+        }
+      }
+    },
+    {
+      "tick": 8,
+      "action": {
+        "Projectile": {
+          "duration": 32,
+          "channel": "spell",
+          "interval": 3
+        }
+      }
+    },
+    {
+      "tick": 40,
+      "action": {
+        "Emit": {
+          "channel": "impact",
+          "from_target": true,
+          "fields": {
+            "weapon": {
+              "source": "Socket"
+            },
+            "faceNormal": {
+              "source": "Normal",
+              "fallback": {
+                "Direction": [
+                  0,
+                  -1,
+                  0
+                ]
+              }
+            },
+            "surfaceId": {
+              "source": {
+                "Material": {
+                  "layer": 1
+                }
+              },
+              "fallback": {
+                "Integer": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "tick": 40,
+      "action": {
+        "Sound": {
+          "file": "crack.wav"
+        }
+      }
+    },
+    {
+      "tick": 40,
+      "action": {
+        "Camera": {
+          "offset": [
+            9,
+            -6
+          ],
+          "duration": 12
+        }
+      }
+    },
+    {
+      "tick": 55,
+      "action": {
+        "Animate": {
+          "clip": "Watch"
+        }
+      }
+    }
+  ]
+}

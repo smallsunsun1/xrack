@@ -1,0 +1,319 @@
+//! Dedicated stage and ability timeline authoring. History contains only
+//! editable documents. Loading a bad binding cannot replace a working player.
+use super::*;
+use atelier::production::Document;
+use effects::stage2d::Production;
+use fx::DeviceTier;
+use std::sync::Arc;
+use xrack::game::stage2d as seq;
+mod bindings;
+mod editing;
+mod panel;
+mod templates;
+mod watch;
+
+pub(super) struct Desk {
+    root: PathBuf,
+    file: Option<PathBuf>,
+    doc: History<Document>,
+    pub player: Production,
+    pub binding: String,
+    _handle: effects::Binding,
+    selection: usize,
+    marker: Option<usize>,
+    port: usize,
+    source: usize,
+    drag: Option<(usize, art::Point)>,
+    pub filter: String,
+    watch: watch::Assets,
+}
+impl Desk {
+    pub fn open(file: Option<&Path>, profile: Option<Profile>, tick: u64) -> Result<Self> {
+        let level = match profile {
+            Some(Profile::MobileCompute) => DeviceTier::MobileCompute,
+            Some(Profile::MobileCpu) => DeviceTier::MobileCpu,
+            _ => DeviceTier::Desktop,
+        };
+        let root = file
+            .map(folder)
+            .unwrap_or_else(|| Path::new("."))
+            .canonicalize()
+            .map_err(err)?;
+        let is_skill = file.is_some_and(|p| {
+            p.extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("xrskill"))
+        });
+        let is_atlas = file.is_some_and(|p| {
+            p.extension()
+                .is_some_and(|s| s.eq_ignore_ascii_case("xratlas"))
+        });
+        let mut doc = Document::default();
+        if let Some(file) = file {
+            if is_atlas {
+                let book = art::Book::decode(&atelier::read(file, 64 << 20)?)?;
+                let sprite = if book
+                    .sample("default", 0)
+                    .is_none_or(|(_, e)| e.parts.is_empty())
+                {
+                    book.sprites.keys().next().cloned()
+                } else {
+                    None
+                };
+                let path = doc.import(&root, file)?;
+                doc.scene.actors.push(seq::Actor {
+                    atlas: path,
+                    at: doc.scene.camera,
+                    sprite,
+                    ..Default::default()
+                });
+            } else if is_skill {
+                let asset = doc.import(&root, file)?;
+                // A skill can reference actors and water owned by its stage.
+                // Prefer the first lexical owner in the same asset directory.
+                let mut owners = std::fs::read_dir(&root)
+                    .map_err(err)?
+                    .filter_map(|v| v.ok().map(|d| d.path()))
+                    .filter(|p| p.extension().is_some_and(|v| v == "xrstage") && !p.is_symlink())
+                    .collect::<Vec<_>>();
+                owners.sort();
+                for path in owners {
+                    if let Ok(s) = Document::open(&path)
+                        && let Some(i) = s.scene.casts.iter().position(|c| c.skill == asset)
+                    {
+                        let mut desk = Self::open(Some(&path), profile, tick)?;
+                        desk.select(s.scene.actors.len() + 1 + i)?;
+                        return Ok(desk);
+                    }
+                }
+                let skill = seq::Skill::decode(&atelier::read(file, 8 << 20)?)?;
+                if skill.cues.iter().any(|m| {
+                    matches!(
+                        m.action,
+                        seq::Action::Animate { .. }
+                            | seq::Action::Fracture { .. }
+                            | seq::Action::BreakTile { .. }
+                            | seq::Action::Splash { .. }
+                    )
+                }) {
+                    return Err(
+                        "Open the owning stage for skills that need actors, tiles or water".into(),
+                    );
+                }
+                doc.scene.casts.push(seq::Cast {
+                    id: "Preview".into(),
+                    offset: doc.scene.camera,
+                    skill: asset,
+                    target: Some([820., 400.]),
+                    ..Default::default()
+                });
+            } else {
+                doc = Document::open(file)?;
+            }
+        }
+        let player = doc.launch(&root, level, tick.min(u64::from(doc.scene.duration)) as u32)?;
+        let binding = registration("stage");
+        let handle = player.bind(&binding)?;
+        let selection = if doc.scene.casts.is_empty() {
+            0
+        } else {
+            doc.scene.actors.len() + 1
+        };
+        let mut result = Self {
+            watch: Default::default(),
+            root,
+            file: file.filter(|_| !is_skill && !is_atlas).map(Path::to_owned),
+            doc: History::new(doc)?,
+            player,
+            binding,
+            _handle: handle,
+            selection,
+            marker: None,
+            port: 0,
+            source: 0,
+            drag: None,
+            filter: String::new(),
+        };
+        result.watch = result.files();
+        Ok(result)
+    }
+    pub fn dirty(&self) -> bool {
+        self.doc.dirty()
+    }
+    pub fn name(&self) -> String {
+        self.file
+            .as_deref()
+            .map_or_else(|| "scene.xrstage".into(), name)
+    }
+    pub fn duration(&self) -> u64 {
+        self.player.plan.scene.duration.into()
+    }
+    pub fn tick(&self) -> u64 {
+        self.player.frame.tick.into()
+    }
+    fn scene(&self) -> &seq::Scene {
+        &self.doc.get().scene
+    }
+    fn cast(&self) -> Option<usize> {
+        self.selection
+            .checked_sub(self.scene().actors.len() + 1)
+            .filter(|i| *i < self.scene().casts.len())
+    }
+    fn actor(&self) -> Option<usize> {
+        self.selection
+            .checked_sub(1)
+            .filter(|i| *i < self.scene().actors.len())
+    }
+    pub fn select(&mut self, i: usize) -> Result<()> {
+        if i > self.scene().actors.len() + self.scene().casts.len() {
+            return Err("Unknown stage item".into());
+        }
+        self.selection = i;
+        self.port = 0;
+        self.source = 0;
+        self.marker = None;
+        Ok(())
+    }
+    fn install(&mut self, play: Production) -> Result<()> {
+        let name = registration("stage");
+        let binding = play.bind(&name)?;
+        self.binding = name;
+        self._handle = binding;
+        self.player = play;
+        self.watch = self.files();
+        self.selection = self
+            .selection
+            .min(self.scene().actors.len() + self.scene().casts.len());
+        self.drag = None;
+        Ok(())
+    }
+    fn change(&mut self, run: impl FnOnce(&mut Document) -> Result<()>) -> Result<()> {
+        let mut draft = self.doc.get().clone();
+        run(&mut draft)?;
+        let player = draft.launch(&self.root, self.player.quality, self.player.frame.tick)?;
+        self.doc.edit(|v| {
+            *v = draft;
+            Ok(())
+        })?;
+        if let Err(e) = self.install(player) {
+            self.doc.undo()?;
+            return Err(e);
+        }
+        Ok(())
+    }
+    pub fn history(&mut self, back: bool) -> Result<()> {
+        let found = if back {
+            self.doc.undo()?
+        } else {
+            self.doc.redo()?
+        };
+        if !found {
+            return Ok(());
+        }
+        let result = self
+            .doc
+            .get()
+            .launch(&self.root, self.player.quality, self.player.frame.tick)
+            .and_then(|p| self.install(p));
+        if let Err(e) = result {
+            if back {
+                self.doc.redo()?;
+            } else {
+                self.doc.undo()?;
+            }
+            return Err(e);
+        }
+        self.marker = None;
+        Ok(())
+    }
+    pub fn reload(&mut self) -> Result<()> {
+        let clean = !self.doc.dirty();
+        if clean && let Some(file) = &self.file {
+            let doc = Document::open(file)?;
+            let next = doc.launch(&self.root, self.player.quality, self.player.frame.tick)?;
+            let history = History::new(doc)?;
+            self.install(next)?;
+            self.doc = history;
+            self.watch = self.files();
+            self.marker = None;
+            return Ok(());
+        }
+        let next =
+            self.doc
+                .get()
+                .launch(&self.root, self.player.quality, self.player.frame.tick)?;
+        self.install(next)
+    }
+    pub fn tier(&mut self) -> Result<()> {
+        let tier = match self.player.quality {
+            DeviceTier::Desktop => DeviceTier::MobileCompute,
+            DeviceTier::MobileCompute => DeviceTier::MobileCpu,
+            DeviceTier::MobileCpu => DeviceTier::Desktop,
+        };
+        let next = self
+            .doc
+            .get()
+            .launch(&self.root, tier, self.player.frame.tick)?;
+        self.install(next)
+    }
+    pub fn save(&mut self, file: &Path, save: bool) -> Result<()> {
+        let current = self.doc.get();
+        let verified = current.launch(&self.root, self.player.quality, self.player.frame.tick)?;
+        current.save(&self.root, file, &verified.plan)?;
+        let root = folder(file).canonicalize().map_err(err)?;
+        let reloaded = Document::open(file)?;
+        let linked = reloaded.launch(&root, self.player.quality, self.player.frame.tick)?;
+        if linked.plan.identity()? != verified.plan.identity()? {
+            return Err("Saved stage identity changed during publication".into());
+        }
+        if save {
+            if self.root != root || !current.mounts.is_empty() {
+                self.root = root;
+                self.doc = History::new(reloaded)?;
+            } else {
+                self.doc.mark_saved()?;
+            }
+            self.file = Some(file.into());
+            self.install(linked)?;
+        }
+        Ok(())
+    }
+    pub fn seek(&mut self, tick: u64) -> Result<()> {
+        self.player.seek(tick.min(self.duration()) as u32)
+    }
+    pub fn cache(&mut self, file: &Path) -> Result<()> {
+        required(file, "xrtake")?;
+        let take = self.player.plan.record()?;
+        take.validate(&self.player.plan)?;
+        atelier::publish(file, &take.encode()?)
+    }
+    pub fn replay(&mut self, file: &Path) -> Result<()> {
+        let take = seq::Take::decode(&self.player.plan, &atelier::read(file, seq::Take::LIMIT)?)?;
+        self.player.use_take(Some(Arc::new(take)))
+    }
+    pub fn toggle_take(&mut self) -> Result<()> {
+        let recording = if self.player.baked() {
+            None
+        } else {
+            Some(Arc::new(self.player.plan.record()?))
+        };
+        self.player.use_take(recording)
+    }
+    pub fn summary(&self) -> serde_json::Value {
+        let plan = &self.player.plan;
+        let s = &self.player.frame;
+        serde_json::json!({
+            "actors":plan.scene.actors.len(),"instances":plan.skills.len(),"profile":format!("{:?}",plan.tier),
+            "ticks":plan.scene.duration,"baked":self.player.baked(),"bindings":s.bindings,
+            "contacts":s.contacts,"water_entries":s.water_entries,"contact_events":s.contact_events,"pieces":s.fragments.len(),"destroyed":s.destroyed,
+            "splashes":s.splashes,"volume":s.water_volume,"events":s.triggers.len(),
+            "alive":self.player.particle_count(),"assets":plan.users,
+        })
+    }
+    pub fn audio(&self, ui: &mut AtelierDesk) -> Result<()> {
+        for path in &self.player.sounds {
+            let source = self.doc.get().resolve(&self.root, path)?;
+            ui.invoke_play_cue(source.to_string_lossy().replace('\\', "/"));
+        }
+        Ok(())
+    }
+}

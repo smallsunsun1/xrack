@@ -168,6 +168,17 @@ fn tap<C: Component>(driver: &mut UiDriver<C>, point: [f32; 2]) -> Check {
 }
 fn keyboard<C: Component>(ui: C) -> Check {
     let mut driver = UiDriver::headless(ui, Size::new(1280., 720.));
+    for p in [
+        [527., 184.],
+        [817., 184.],
+        [542., 224.],
+        [697., 224.],
+        [837., 224.],
+        [582., 295.],
+        [856., 145.],
+    ] {
+        tap(&mut driver, p)?;
+    }
     for (key, down) in [("d", true), ("w", true), ("j", true), ("k", true)] {
         assert_eq!(
             driver.dispatch_focus_key(
@@ -211,6 +222,38 @@ fn keyboard_and_touch_dispatch_match_in_interpreter_and_aot() -> Check {
     aot.set_mode(1);
     live.set("sound-off", Value::Bool(true))?;
     aot.set_sound_off(true);
+    use xrack_runtime::{RecordList, RecordValue};
+    live.set("diagnostic", Value::Bool(true))?;
+    live.set("fx-total", Value::Int(1))?;
+    aot.set_diagnostic(true);
+    aot.set_fx_total(1);
+    let v = FxLine {
+        id: "16".into(),
+        title: "Smoke".into(),
+        channel: "step".into(),
+        used: 4,
+        wanted: 10,
+        active: false,
+        action: "observe/16/0".into(),
+    };
+    let record = RecordValue::new(
+        "FxLine",
+        [
+            ("id".into(), Value::String(v.id.clone())),
+            ("title".into(), Value::String(v.title.clone())),
+            ("channel".into(), Value::String(v.channel.clone())),
+            ("used".into(), Value::Int(v.used)),
+            ("wanted".into(), Value::Int(v.wanted)),
+            ("active".into(), Value::Bool(v.active)),
+            ("action".into(), Value::String(v.action.clone())),
+        ]
+        .into(),
+    );
+    aot.set_fx_instances(vec![v]);
+    live.set(
+        "fx-instances",
+        Value::RecordList(RecordList::new("FxLine", vec![record])),
+    )?;
     let one = Rc::new(RefCell::new(Vec::new()));
     let two = Rc::new(RefCell::new(Vec::new()));
     let v = one.clone();
@@ -246,6 +289,13 @@ fn keyboard_and_touch_dispatch_match_in_interpreter_and_aot() -> Check {
     assert_eq!(
         *one.borrow(),
         [
+            "filter-asset",
+            "filter-source",
+            "filter-camera",
+            "filter-event",
+            "filter-emitter",
+            "observe/16/0",
+            "filter-clear",
             "jump",
             "attack",
             "rush",
@@ -419,5 +469,305 @@ fn holding_the_effects_table_does_not_stop_the_game_or_change_its_inputs() -> Re
     h.command("meter-hold")?;
     h.command("reset")?;
     assert!(h.capture().is_none());
+    Ok(())
+}
+
+#[test]
+fn inspecting_an_impact_finds_the_last_delivery_without_mutating_the_game() -> Result<()> {
+    let mut h = Harbor::load()?;
+    h.command("guide")?;
+    h.command("stats")?;
+    h.command("emitter-next")?;
+    let mut found = false;
+    for _ in 0..480 {
+        h.step(Keys::default())?;
+        if h.capture()
+            .is_some_and(|f| f.trace.iter().any(|v| v.channel == "impact"))
+        {
+            found = true;
+            break;
+        }
+    }
+    assert!(found);
+    let tick = h.scene_tick;
+    h.command("emitter-event")?;
+    assert_eq!(h.scene_tick, tick);
+    let frame = h.capture().unwrap();
+    assert_eq!(frame.rows[0].emitters[h.emitter].name, "Cinders");
+    assert!(frame.trace.iter().any(|v| v.channel == "impact"));
+    assert_eq!(frame.rows[0].resource, "currents.xrvfx");
+    h.command("stats")?;
+    assert!(!h.stats && h.tape.is_empty());
+    Ok(())
+}
+
+#[test]
+fn authored_bridge_replays_a_shared_skill_with_two_sockets_water_and_debris() -> Result<()> {
+    use effects::stage2d::Production;
+    use xrack::game::stage2d::{Scene, Take};
+    let source = assets::Source::locate()?;
+    let scene = Scene::decode(&source.read("bridge.xrstage")?)?;
+    let mut live = Production::open(scene.clone(), fx::DeviceTier::Desktop, |name| {
+        source.read(name)
+    })?;
+    assert_eq!(live.plan.users["flare.xrskill"].len(), 2);
+    assert_eq!(live.plan.users["ember.xrvfxlib"].len(), 3);
+    assert_ne!(live.frame.anchors[0], live.frame.anchors[1]);
+    let route_open = |p: &Production| {
+        p.navigation
+            .as_ref()
+            .is_some_and(|grid| grid.is_open([2160., 576.], |_| true))
+    };
+    assert!(!route_open(&live));
+    let take = live.plan.record()?;
+    assert_eq!(take.frames[60].fragments.len(), 14);
+    assert!(take.frames[60].hidden.contains("Box"));
+    assert_eq!(take.frames[100].destroyed.len(), 3);
+    assert!(take.frames[160].splashes > 1);
+    assert!(
+        take.frames[55]
+            .bindings
+            .iter()
+            .any(|r| !r.fallback && r.field.contains("glow"))
+    );
+    let mut origins = Vec::new();
+    for i in [0, 1] {
+        let hit = take
+            .frames
+            .iter()
+            .flat_map(|f| &f.triggers)
+            .find(|v| v.cast == i && v.channel == "impact")
+            .unwrap();
+        let fields = hit.event.payload(&live.plan.skills[i].program, "impact")?;
+        let fx::Datum::Point(at) = fields["weapon"] else {
+            panic!("expected a weapon point")
+        };
+        origins.push(at);
+        assert!(matches!(fields["faceNormal"], fx::Datum::Direction(_)));
+        assert!(matches!(fields["surfaceId"], fx::Datum::Integer(_)));
+    }
+    assert_ne!(origins[0], origins[1]);
+    let bytes = take.encode()?;
+    live.advance(100)?;
+    assert!(route_open(&live));
+    let profile = live.frame.surface.clone();
+    assert!(live.sounds.iter().any(|s| s == "splash.wav"));
+    assert_eq!(live.frame.contacts, take.frames[100].contacts);
+    assert!(live.stage.borrow().art.view().validate().is_ok());
+    live.seek(35)?;
+    assert!(!route_open(&live));
+    assert!(!live.frame.hidden.contains("Box") && live.sounds.is_empty());
+    assert!(live.particle_count() > 0);
+    assert!(!live.stage.borrow().art.frame_lighting()?.lights.is_empty());
+    live.seek(100)?;
+    assert_eq!(profile, live.frame.surface);
+    for tier in [fx::DeviceTier::MobileCompute, fx::DeviceTier::MobileCpu] {
+        let mut low = Production::open(scene.clone(), tier, |name| source.read(name))?;
+        low.use_take(Some(std::sync::Arc::new(Take::decode(&low.plan, &bytes)?)))?;
+        low.seek(100)?;
+        assert_eq!(profile, low.frame.surface);
+        assert_eq!(low.frame.contacts, live.frame.contacts);
+        assert_eq!(low.frame.destroyed, live.frame.destroyed);
+        assert!(route_open(&low));
+        assert!(low.sounds.is_empty());
+        low.use_take(None)?;
+        assert_eq!(profile, low.frame.surface);
+    }
+    let mut broken = scene;
+    broken.casts[0].socket = Some("not-a-bone".into());
+    assert!(Production::open(broken, fx::DeviceTier::Desktop, |name| source.read(name)).is_err());
+    Ok(())
+}
+
+#[test]
+fn decorative_sources_are_shared_and_retired_without_losing_combat_effects() -> Result<()> {
+    let mut h = Harbor::load()?;
+    h.command("guide")?;
+    h.command("stats")?;
+    for _ in 0..70 {
+        h.step(Keys::default())?;
+    }
+    assert!(h.regions.players().count() > 0);
+    let n = h.capture().unwrap().rows[0].emitters.len();
+    for _ in 0..n {
+        h.command("emitter-next")?;
+    }
+    assert!(h.inspected.0 >= 16);
+    assert!(
+        h.capture()
+            .unwrap()
+            .rows
+            .iter()
+            .any(|row| row.source == h.inspected)
+    );
+    h.command("stats")?;
+    h.enter(1, false)?;
+    assert_eq!(h.regions.players().count(), 0);
+    assert_eq!(h.stage.borrow().art.effects.len(), 1);
+    Ok(())
+}
+
+#[test]
+fn visible_emitter_rows_filter_and_page_over_the_pinned_capture() -> Result<()> {
+    let mut game = Harbor::load()?;
+    game.command("guide")?;
+    game.command("stats")?;
+    for _ in 0..70 {
+        game.step(Keys::default())?;
+    }
+    game.command("meter-hold")?;
+    let mut ui = Tidelight::new();
+    let refresh = |g: &Harbor, ui: &mut Tidelight| g.inspector.publish(ui, g);
+    refresh(&game, &mut ui);
+    let total = ui.get_fx_total();
+    assert!(total > 6);
+    let pinned = game.capture().unwrap().serial;
+    game.command("filter-next")?;
+    refresh(&game, &mut ui);
+    assert_eq!(ui.get_fx_page(), 2);
+    let secondary = ui.get_fx_instances()[0].clone();
+    game.command(&secondary.action)?;
+    assert!(game.inspected.0 >= 16);
+    game.command("filter-asset")?;
+    game.command("filter-camera")?;
+    game.command("filter-source")?;
+    for _ in 0..12 {
+        game.command("filter-event")?;
+        refresh(&game, &mut ui);
+        if ui.get_where_event() == "impact" {
+            break;
+        }
+    }
+    assert_eq!(ui.get_where_event(), "impact");
+    assert_eq!(ui.get_where_asset(), "currents.xrvfx");
+    assert_eq!(ui.get_where_source(), "#1");
+    assert_eq!(ui.get_where_camera(), "Harbor");
+    assert_eq!(ui.get_fx_total(), 1);
+    let first = ui.get_fx_instances()[0].clone();
+    assert_eq!(first.title, "Cinders");
+    game.command(&first.action)?;
+    game.command("filter-emitter")?;
+    refresh(&game, &mut ui);
+    assert_eq!(ui.get_where_emitter(), "Blade");
+    assert_eq!(ui.get_fx_total(), 0);
+    game.command("filter-clear")?;
+    game.step(Keys::default())?;
+    refresh(&game, &mut ui);
+    assert_eq!(ui.get_fx_total(), total);
+    assert_eq!(pinned, game.capture().unwrap().serial);
+    assert!(
+        ui.get_fx_instances()
+            .iter()
+            .any(|row| row.active && row.title == "Cinders")
+    );
+    game.command("meter-live")?;
+    assert!(game.capture().unwrap().serial > pinned);
+    game.command("stats")?;
+    assert!(game.tape.is_empty());
+    Ok(())
+}
+
+#[test]
+fn contacts_keep_the_same_order_in_recordings_and_each_live_device_profile() -> Result<()> {
+    use effects::stage2d::Production;
+    use xrack::game::stage2d::{Action, Scene, Skill, SurfaceContact, Take};
+    let source = assets::Source::locate()?;
+    let scene = Scene::decode(&source.read("bridge.xrstage")?)?;
+    for collapse in [true, false] {
+        let mut skill = Skill::decode(&source.read("fall.xrskill")?)?;
+        if !collapse {
+            skill
+                .cues
+                .retain(|cue| !matches!(cue.action, Action::BreakTile { .. }));
+        }
+        let script = skill.encode()?;
+        let read = |name: &str| {
+            if name == "fall.xrskill" {
+                Ok(script.clone())
+            } else {
+                source.read(name)
+            }
+        };
+        let desktop = Production::open(scene.clone(), fx::DeviceTier::Desktop, read)?;
+        let mut take = desktop.plan.record()?;
+        let mut kinds = [0usize; 2];
+        for frame in &take.frames {
+            for hit in &frame.contact_events {
+                kinds[usize::from(hit.kind == SurfaceContact::WaterEntry)] += 1;
+            }
+        }
+        if collapse {
+            assert_eq!(kinds[1], 14);
+        } else {
+            assert!(
+                kinds[0] > 0,
+                "intact bridge should catch some fragments: {kinds:?}"
+            );
+        }
+        let bytes = take.encode()?;
+        for tier in [fx::DeviceTier::MobileCpu, fx::DeviceTier::MobileCompute] {
+            let mut low = Production::open(scene.clone(), tier, read)?;
+            let replay = Take::decode(&low.plan, &bytes)?;
+            for expected in replay.frames.iter().skip(1) {
+                low.advance(1)?;
+                assert_eq!(low.frame.tick, expected.tick);
+                assert_eq!(
+                    low.frame.contact_events, expected.contact_events,
+                    "{tier:?} tick {}",
+                    expected.tick
+                );
+                assert_eq!(low.frame.destroyed, expected.destroyed);
+                assert_eq!(low.frame.surface, expected.surface);
+                assert_eq!(low.frame.sounds, expected.sounds);
+            }
+        }
+        let sample = take
+            .frames
+            .iter_mut()
+            .find(|f| !f.contact_events.is_empty())
+            .ok_or("No contact samples")?;
+        sample.contact_events[0].piece = 0;
+        assert!(take.validate(&desktop.plan).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn native_rehearsal_window_live_pause_step_bake_and_restart() -> Check {
+    let source = assets::Source::locate()?;
+    let root = std::path::Path::new(".");
+    let scene = xrack::game::stage2d::Scene::decode(&source.read("bridge.xrstage")?)?;
+    let mut player =
+        effects::stage2d::Production::open(scene, fx::DeviceTier::Desktop, |key| source.read(key))?;
+    player.seek(62)?;
+    let host = rehearsal::mount_stage(player, "zh-CN", root, true, true)?;
+    let mut d = UiDriver::headless(host.ui, Size::new(1280., 720.));
+    assert_eq!(d.component().get_stage_tick(), 62);
+    assert!(d.advance_tick());
+    let start = d.component().get_stage_tick();
+    assert!(start > 62);
+    tap(&mut d, [394., 54.])?;
+    assert!(d.component().get_stage_paused());
+    assert!(d.advance_tick());
+    assert_eq!(d.component().get_stage_tick(), start);
+    tap(&mut d, [487., 54.])?;
+    assert_eq!(d.component().get_stage_tick(), start + 1);
+    tap(&mut d, [301., 52.])?;
+    assert_eq!(d.component().get_stage_tick(), start);
+    tap(&mut d, [600., 54.])?;
+    assert!(d.component().get_baked_stage());
+    assert_eq!(d.component().get_stage_tick(), start);
+    tap(&mut d, [396., 51.])?;
+    for _ in 0..35 {
+        assert!(d.advance_tick());
+    }
+    let after = d.component().get_stage_tick();
+    assert!(after >= start + 35);
+    tap(&mut d, [607., 58.])?;
+    assert!(!d.component().get_baked_stage());
+    assert_eq!(d.component().get_stage_tick(), after);
+    tap(&mut d, [761., 57.])?;
+    assert_eq!(d.component().get_stage_tick(), 0);
+    assert_eq!(d.component().get_error_text(), "");
     Ok(())
 }

@@ -23,6 +23,8 @@ pub struct Skinning {
 #[derive(Clone)]
 pub struct Artwork {
     pub draws: Vec<Draw>,
+    /// Each clock may draw in several planes. A player belongs here once.
+    pub effects: Vec<super::Player>,
     pub textures: Vec<Image>,
     pub skins: BTreeMap<u64, Skinning>,
     pub sort: SortAxis,
@@ -40,6 +42,7 @@ impl Artwork {
     pub fn new(size: Point) -> Self {
         Self {
             draws: vec![],
+            effects: Vec::new(),
             textures: vec![],
             skins: BTreeMap::new(),
             sort: SortAxis::Document,
@@ -87,46 +90,36 @@ impl Artwork {
             return Ok(std::borrow::Cow::Borrowed(&self.lighting));
         }
         let mut lighting = self.lighting.clone();
-        for d in self.draws.iter().filter(|v| {
-            v.material.cast != 0
-                && v.material.tint[3] > v.material.cutoff
-                && v.material.shadow_opacity > 0.
-        }) {
-            d.validate()?;
-            let deformed;
-            let points = if let Some(b) = self.skins.get(&d.id) {
-                deformed = b.rig.deform(&b.pose, &b.shapes)?.positions;
-                if deformed.len() != d.mesh.points.len() {
-                    return Err("Shadow mesh does not match its skin".into());
+        if self.skins.is_empty() {
+            lighting.edges.extend(self.view().shadow_edges()?);
+        } else {
+            lighting.edges.extend(
+                View {
+                    items: &self.resolved()?,
+                    textures: &self.textures,
+                    sort: self.sort,
                 }
-                &deformed
-            } else {
-                &d.mesh.points
-            };
-            let mut border = std::collections::BTreeSet::new();
-            for &[a, b, c] in d.mesh.indices.as_chunks::<3>().0 {
-                for (i, j) in [(a, b), (b, c), (c, a)] {
-                    let pair = (i.min(j), i.max(j));
-                    if !border.remove(&pair) {
-                        border.insert(pair);
-                    }
-                }
-            }
-            for (i, j) in border {
-                let a = d.transform.map(points[i as usize]);
-                let b = d.transform.map(points[j as usize]);
-                if a != b {
-                    lighting.edges.push(Occluder {
-                        a,
-                        b,
-                        mask: d.material.cast,
-                        opacity: d.material.shadow_opacity * d.material.tint[3].min(1.),
-                    });
-                }
-            }
+                .shadow_edges()?,
+            );
         }
         lighting.validate(&self.textures)?;
         Ok(std::borrow::Cow::Owned(lighting))
+    }
+    pub fn frame_lighting(&self) -> Result<std::borrow::Cow<'_, Lighting>> {
+        let mut lighting = self.lighting_for_pose()?;
+        let mut available = 128;
+        for player in &self.effects {
+            let lamps = player.planar_lights(available)?;
+            if lamps.is_empty() {
+                continue;
+            }
+            available -= lamps.len();
+            lighting.to_mut().lights.extend(lamps);
+            if available == 0 {
+                break;
+            }
+        }
+        Ok(lighting)
     }
     pub fn bake(&mut self, size: [u32; 2], bounces: u32) -> Result<()> {
         let items = self.resolved()?;
@@ -174,8 +167,7 @@ impl Artwork {
         time_ms: u64,
         map: &WorldMap,
         layer: &MapLayer,
-        atlas: &Atlas,
-        first: u32,
+        library: &Mounted,
         base: u64,
     ) -> Result<usize> {
         if !layer.visible {
@@ -184,12 +176,11 @@ impl Artwork {
         let delta = layer.translation(std::array::from_fn(|i| {
             (self.bounds[0][i] + self.bounds[1][i]) * 0.5
         }));
-        let window = map
-            .layout
-            .window(self.bounds.map(|p| [p[0] - delta[0], p[1] - delta[1]]))?;
+        let window = map.coverage(self.bounds.map(|p| [p[0] - delta[0], p[1] - delta[1]]))?;
+        let atlas = &library.atlas;
         let mut next = Vec::new();
         let mut missing = None;
-        map.visit(layer.key, window, |cell, t, _| {
+        map.visit(layer.key, window, |cell, t, physical| {
             let info = match map.appearance(layer.key, cell, t, time_ms) {
                 Ok(v) => v,
                 Err(e) => {
@@ -212,11 +203,19 @@ impl Artwork {
             }
             let mut d = Draw::new(base.saturating_add(next.len() as u64), mesh);
             let center = map.layout.center(cell);
-            d.transform.offset = std::array::from_fn(|i| center[i] + info.offset[i] + delta[i]);
-            d.material.tint = layer.tint;
+            let shift = physical.displacement(time_ms);
+            d.transform.offset =
+                std::array::from_fn(|i| center[i] + info.offset[i] + delta[i] + shift[i]);
+            d.material = match library.tile_surface(key, layer) {
+                Ok(m) => m,
+                Err(e) => {
+                    missing = Some(e);
+                    return;
+                }
+            };
+            d.silhouette = f.shadow_uv(atlas.pages[f.page as usize].pixels.size());
             d.key.at = d.transform.offset;
             d.key.plane = layer.order;
-            d.material.sheet = first.checked_add(f.page);
             next.push(d);
         })?;
         if let Some(name) = missing {
@@ -250,6 +249,19 @@ impl Default for Plane {
     }
 }
 impl Plane {
+    fn effects(self, mut projection: Projection) -> Projection {
+        for row in &mut projection.clip {
+            let src = *row;
+            let dot = |v: [f32; 3]| src[0] * v[0] + src[1] * v[1] + src[2] * v[2];
+            *row = [
+                dot(self.x),
+                dot(self.y),
+                dot(self.normal),
+                dot(self.origin) + src[3],
+            ];
+        }
+        projection
+    }
     pub fn canvas(camera: Camera) -> Result<Self> {
         let t = camera.matrix()?;
         Ok(Self {
@@ -275,6 +287,7 @@ struct BindingKey {
     textures: [Option<u32>; 5],
 }
 struct Batch {
+    order: (i32, i32),
     binding: BindingKey,
     first: u32,
     end: u32,
@@ -287,6 +300,8 @@ pub struct ArtStats {
     pub bone_matrices: u32,
     pub light_indices: u32,
     pub probes: u32,
+    pub effect_passes: u32,
+    pub effect_lights: u32,
 }
 pub struct ArtRenderer {
     stack: Option<mix::Stack>,
@@ -310,6 +325,7 @@ struct Geometry {
     bones: Vec<u32>,
     items: Vec<u32>,
     batches: Vec<Batch>,
+    masks: HashMap<u32, u32>,
 }
 fn matrix(t: Transform, extra: [f32; 2]) -> [u32; 8] {
     [
@@ -332,10 +348,23 @@ fn geometry(art: &Artwork, surface: &Surface<'_>) -> Result<Geometry> {
         bones: vec![],
         items: vec![],
         batches: vec![],
+        masks: HashMap::new(),
     };
-    let mut masks = HashMap::new();
+    let mut anchors = HashMap::new();
+    for d in &art.draws {
+        if d.key.group != 0 {
+            anchors
+                .entry(d.key.group)
+                .or_insert((d.key.plane, d.key.order));
+        }
+    }
+    let masks = &mut g.masks;
     for (item_id, index) in order(&art.draws, art.sort)?.into_iter().enumerate() {
         let d = &art.draws[index];
+        let order = anchors
+            .get(&d.key.group)
+            .copied()
+            .unwrap_or((d.key.plane, d.key.order));
         let m = d.material;
         let (clip, id) = match d.clip {
             Clip::None => (0, 0),
@@ -420,7 +449,7 @@ fn geometry(art: &Artwork, surface: &Surface<'_>) -> Result<Geometry> {
         g.items
             .extend(m.region.unwrap_or([0., 0., 1., 1.]).map(f32::to_bits));
         g.items
-            .extend([m.relief[0], m.relief[1], 0., 0.].map(f32::to_bits));
+            .extend([m.relief[0], m.relief[1], m.dissolve, m.rim].map(f32::to_bits));
         let v = m.water;
         g.items.extend(
             [
@@ -436,14 +465,15 @@ fn geometry(art: &Artwork, surface: &Surface<'_>) -> Result<Geometry> {
             .map(f32::to_bits),
         );
         let end = g.indices.len() as u32;
-        if let Some(batch) = g
-            .batches
-            .last_mut()
-            .filter(|b| b.binding == binding && !m.blend.backdrop())
-        {
+        if let Some(batch) = g.batches.last_mut().filter(|b| {
+            b.binding == binding
+                && !m.blend.backdrop()
+                && (art.effects.is_empty() || b.order == order)
+        }) {
             batch.end = end;
         } else {
             g.batches.push(Batch {
+                order,
                 binding,
                 first,
                 end,
@@ -829,6 +859,8 @@ impl ArtRenderer {
             bone_matrices: (geo.bones.len() / 8) as u32,
             light_indices: 0,
             probes: 0,
+            effect_passes: 0,
+            effect_lights: 0,
         };
         let mut header = projection
             .clip
@@ -845,7 +877,11 @@ impl ArtRenderer {
             ]
             .map(f32::to_bits),
         );
-        let lighting = art.lighting_for_pose()?;
+        let lighting = art.frame_lighting()?;
+        stats.effect_lights = lighting
+            .lights
+            .len()
+            .saturating_sub(art.lighting.lights.len()) as u32;
         let table = lights(art, lighting.as_ref(), &mut header, &mut stats)?;
         for v in [plane.origin, plane.x, plane.y, plane.normal] {
             header.extend(v.map(f32::to_bits));
@@ -969,14 +1005,74 @@ impl ArtRenderer {
         }
         let stack = self.stack.as_ref().filter(|_| mixed);
         let canvas = stack.map_or(surface.target, |s| &s.canvas);
-        mix::Layers {
+        let layers = mix::Layers {
             colors: vec![canvas],
             stencil: &self.stencil.as_ref().ok_or("Missing sprite stencil")?.1,
             snapshots: &snapshots,
             clear: surface.clear || mixed,
             rect: surface.scissor,
+        };
+        let mut passes = Vec::new();
+        for (i, player) in art.effects.iter().enumerate() {
+            if art.effects[..i].iter().any(|p| p.shares_clock(player)) {
+                return Err("Attach a player only once per art view".into());
+            }
+            for slot in player.groups()? {
+                passes.push((slot, player));
+            }
         }
-        .paint(encoder, &indices, &batches);
+        passes.sort_by_key(|(slot, _)| (slot.plane, slot.order));
+        stats.effect_passes = passes.len() as u32;
+        let mut start = 0;
+        let mut first = true;
+        let projection = plane.effects(projection);
+        for (slot, player) in passes {
+            let end = geo
+                .batches
+                .partition_point(|b| b.order <= (slot.plane, slot.order));
+            if first || end > start {
+                layers.segment(encoder, &indices, &batches[start..end], first, false);
+                first = false;
+                start = end;
+            }
+            let stencil = match slot.clip {
+                Clip::Inside(id) | Clip::Outside(id) => {
+                    let bit = 1u32.checked_shl(geo.masks.len() as u32).unwrap_or_default();
+                    let mask = *geo.masks.entry(id).or_insert(bit);
+                    if mask == 0 || mask > 255 {
+                        return Err("More than eight independent planar masks".into());
+                    }
+                    Some((layers.stencil, mask, matches!(slot.clip, Clip::Outside(_))))
+                }
+                Clip::Write(_) => return Err("An effect cannot write the art stencil".into()),
+                Clip::None => None,
+            };
+            player.planar(
+                &self.device,
+                queue,
+                encoder,
+                Surface {
+                    target: canvas,
+                    format: if mixed {
+                        w::TextureFormat::Rgba16Float
+                    } else {
+                        surface.format
+                    },
+                    depth: surface.depth,
+                    size: surface.size,
+                    scissor: surface.scissor,
+                    clear: false,
+                },
+                projection,
+                super::draw::Placement {
+                    layer: slot,
+                    stencil,
+                },
+            )?;
+        }
+        if first || start < batches.len() {
+            layers.segment(encoder, &indices, &batches[start..], first, true);
+        }
         if let Some(stack) = stack {
             stack.resolve(encoder, &surface);
         }

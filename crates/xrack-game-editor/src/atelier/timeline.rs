@@ -149,6 +149,18 @@ impl Timeline {
         self.bytes = 0;
         Ok(())
     }
+    pub fn lights(&self, limit: usize) -> Vec<SceneLamp> {
+        let at = self.cursor();
+        let mut track = LightTrack::new(self.state.program());
+        for (&tick, actions) in self.journal.range(track.first_tick(at)..at) {
+            for event in actions {
+                if let Command::Trigger(e) = event {
+                    track.record(tick, e);
+                }
+            }
+        }
+        track.sample(at, limit)
+    }
     pub fn inputs(&self, tick: u64) -> &[Command] {
         self.journal.get(&tick).map_or(&[], Vec::as_slice)
     }

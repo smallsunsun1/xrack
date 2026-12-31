@@ -161,9 +161,20 @@ impl Layers<'_> {
         indices: &w::Buffer,
         batches: &[Prepared],
     ) {
+        self.segment(encoder, indices, batches, true, true);
+    }
+    /// Preserve the current color and stencil while particle layers interleave.
+    pub(super) fn segment(
+        &self,
+        encoder: &mut w::CommandEncoder,
+        indices: &w::Buffer,
+        batches: &[Prepared],
+        first: bool,
+        finish: bool,
+    ) {
         let mut start = 0;
-        let mut clear = self.clear;
-        let mut fresh = true;
+        let mut clear = first && self.clear;
+        let mut fresh = first;
         loop {
             let special = batches.get(start).is_some_and(|v| v.4);
             // An artistic first layer sees transparent black, independent of
@@ -202,7 +213,7 @@ impl Layers<'_> {
                         } else {
                             w::LoadOp::Load
                         },
-                        store: if last {
+                        store: if last && finish {
                             w::StoreOp::Discard
                         } else {
                             w::StoreOp::Store

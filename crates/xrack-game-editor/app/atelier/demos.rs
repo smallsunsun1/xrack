@@ -438,6 +438,7 @@ pub(super) fn island() -> super::Result<super::tiled::Imported> {
     map.transaction(edits)?;
     Ok(super::tiled::Imported {
         partitions: Default::default(),
+        surfaces: Default::default(),
         index: WorldIndex {
             irradiance: vec![],
             strips: vec![],
@@ -450,6 +451,9 @@ pub(super) fn island() -> super::Result<super::tiled::Imported> {
                 visible: true,
                 offset: [0.; 2],
                 parallax: [1.; 2],
+                parallax_origin: [0.; 2],
+                blend: Default::default(),
+                image: None,
                 tint: [1.; 4],
                 properties: Default::default(),
             }],

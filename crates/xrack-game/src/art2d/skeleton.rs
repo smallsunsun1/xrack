@@ -101,6 +101,10 @@ impl Skin {
                 cue.joint = cue.joint.map(remap);
             }
         }
+        next.motion.graph.overlays.retain(|v| v.root != id);
+        for layer in &mut next.motion.graph.overlays {
+            layer.root = remap(layer.root);
+        }
         next.motion.constraints.retain(|c| c.end != id);
         for c in &mut next.motion.constraints {
             c.end = remap(c.end);
@@ -288,6 +292,9 @@ impl Skin {
         }
         let mut next = self.clone();
         next.motion = source.motion.clone();
+        for layer in &mut next.motion.graph.overlays {
+            layer.root = map(layer.root);
+        }
         for c in next.motion.clips.values_mut() {
             c.joints = std::mem::take(&mut c.joints)
                 .into_iter()

@@ -390,3 +390,128 @@ fn regional_baking_replaces_just_changed_footprints_and_checks_external_maps() -
     );
     Ok(())
 }
+
+#[test]
+fn tiled_modes_origins_and_repeating_images_survive_import_and_cooking() -> Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let mut png = vec![];
+    xrack_assets::write_rgba_png(&mut png, [8; 2], &[255; 256])?;
+    fs::write(dir.path().join("sky.png"), png).unwrap();
+    let file = dir.path().join("source.tmx");
+    fs::write(&file,r#"<map orientation="orthogonal" tilewidth="8" tileheight="8" parallaxoriginx="120">
+    <tileset firstgid="1" columns="1" tilecount="1" tilewidth="8" tileheight="8"><image source="sky.png"/></tileset>
+    <imagelayer name="sky" id="1" repeatx="1" mode="screen" parallaxx="0.6"><image source="sky.png"/></imagelayer>
+    <layer name="path" id="2" width="1" height="1" mode="multiply"><data encoding="csv">1</data></layer>
+    <objectgroup id="3" name="sun" mode="hard-light"/>
+    </map>"#).unwrap();
+    let import = Imported::open(dir.path(), &file)?;
+    assert_eq!(import.warnings.len(), 1);
+    assert!(import.warnings[0].contains("sun") && import.warnings[0].contains("hard-light"));
+    let out = dir.path().join("sky.xrworld");
+    import.write(&out, Default::default())?;
+    let saved = Imported::reopen(&out)?;
+    let sky = &saved.index.layers[0];
+    assert_eq!(sky.translation([120., 10.]), [0.; 2]);
+    assert!((sky.translation([130., 10.])[0] - 4.).abs() < 1e-4);
+    assert_eq!(sky.blend, Blend::Screen);
+    assert_eq!(sky.image.as_ref().unwrap().repeat, [true, false]);
+    assert_eq!(saved.index.layers[1].blend, Blend::Multiply);
+    Ok(())
+}
+
+#[test]
+fn shared_surface_survives_tile_atlas_repack_with_companion_pages() -> Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("tiles.tmj");
+    let mut bytes = Vec::new();
+    xrack_assets::write_rgba_png(&mut bytes, [8; 2], &[255; 256])?;
+    fs::write(dir.path().join("stone.png"), bytes).unwrap();
+    fs::write(
+        dir.path().join("rock.xrm2d"),
+        r#"{"settings":{"smooth":true,"cast":3},"emission":"stone.png"}"#,
+    )
+    .unwrap();
+    fs::write(&main, json!({
+        "orientation":"orthogonal","tilewidth":8,"tileheight":8,"parallaxoriginx":-16,
+        "tilesets":[{"firstgid":1,"tilewidth":8,"tileheight":8,"columns":1,"tilecount":1,"image":"stone.png",
+          "tiles":[{"id":0,"properties":[{"name":"xr_material","type":"file","value":"rock.xrm2d"}]}]}],
+        "layers":[{"id":1,"mode":"screen","type":"tilelayer","width":1,"height":1,"data":[1]}]}).to_string()).unwrap();
+    let w = Imported::open(dir.path(), &main)?;
+    let path = dir.path().join("temp/map.xrworld");
+    let first = w.write(&path, Default::default())?;
+    let reload = Imported::reopen(&path)?;
+    let book = reload.sprites(Default::default())?.book;
+    let mat = book.material("tile-1", 7, Material::default())?;
+    assert_eq!(mat.cast, 3);
+    assert!(mat.smooth && mat.glow.is_some_and(|p| p >= 8));
+    let second = reload.write(&dir.path().join("copy/map.xrworld"), Default::default())?;
+    assert_eq!(first.atlas, second.atlas);
+    assert_eq!(first.layers[0].blend, Blend::Screen);
+    assert_eq!(first.layers[0].parallax_origin, [-16., 0.]);
+    Ok(())
+}
+
+#[test]
+fn a_broken_support_updates_the_navigation_mask_shadows_and_particle_field() -> Result<()> {
+    let mut world = sparse_world()?;
+    let tile = world.map.palette.get_mut(&1).unwrap();
+    tile.hit_points = 1;
+    tile.solid = true;
+    tile.occludes = true;
+    let p = world.map.layout.center([0; 2]);
+    let bounds = [[-8.; 2], [24.; 2]];
+    let check = |w: &Imported, solid: bool| -> Result<()> {
+        let snapshot = w.index.contacts(&w.map, bounds, 0)?;
+        let nav = snapshot.navigation(2., 0.)?;
+        assert_eq!(nav.is_open(p.map(f64::from), |_| true), !solid);
+        assert_eq!(snapshot.occlusion.is_empty(), !solid);
+        assert_eq!(snapshot.collisions.edges().is_empty(), !solid);
+        assert_eq!(snapshot.particles(2., 4.)?.shapes.is_empty(), !solid);
+        Ok(())
+    };
+    check(&world, true)?;
+    world.map.damage_at(1, [0, 0], 1, 0)?;
+    check(&world, false)?;
+    Ok(())
+}
+
+#[test]
+fn a_mixed_light_map_keeps_remote_regions_and_undo_restores_the_visible_page() -> Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = sparse_world()?;
+    let make = |x: f32, value: f32| LightMap {
+        bounds: [[x, 0.], [x + 16., 16.]],
+        size: [2; 2],
+        direct: vec![[0.; 3]; 4],
+        indirect: vec![[value; 3]; 4],
+        distance: vec![0.; 4],
+        ao: vec![1.; 4],
+    };
+    source.freeze_base(make(0., 0.15))?;
+    source.freeze_region(make(0., 0.3))?;
+    source.freeze_region(make(128., 0.7))?;
+    let file = dir.path().join("lit.xrworld");
+    let catalog = source.write(&file, Default::default())?;
+    assert!(catalog.light_map.is_some());
+    assert_eq!(catalog.irradiance.len(), 2);
+    let mut reread = Imported::reopen(&file)?;
+    let mut previous = reread.light_revision();
+    reread.clear_bakes([[0., 0.], [16., 16.]]);
+    let cleared = reread.write(&dir.path().join("copy/cleared.xrworld"), Default::default())?;
+    assert!(cleared.light_map.is_none());
+    assert_eq!(cleared.irradiance, &catalog.irradiance[1..]);
+    reread.exchange_lighting(&mut previous);
+    let copy = reread.write(
+        &dir.path().join("roundtrip/lit.xrworld"),
+        Default::default(),
+    )?;
+    assert_eq!(copy.light_map, catalog.light_map);
+    assert_eq!(copy.irradiance, catalog.irradiance);
+    let sample = copy
+        .visible_light([[0., 0.], [16., 16.]], [4, 4], |p| {
+            Ok(fs::read(dir.path().join("roundtrip").join(p)).unwrap())
+        })?
+        .unwrap();
+    assert!((sample.indirect[0][0] - 0.3).abs() < 1e-5);
+    Ok(())
+}

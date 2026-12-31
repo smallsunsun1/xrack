@@ -36,7 +36,7 @@ one finger while moving to keep the other control pressed.
 With F active, choose **Freeze FX** to pin the recent event history.
 Use **Previous** and **Next** to walk the captured frames. **Live FX**
 resumes inspection of new frames. The game keeps running while data is
-pinned. The last two rows continue showing live art and gameplay counts.
+pinned. The art and water counters keep showing live gameplay data.
 
 The counter shows collected embers and the number available in this
 crossing. Its color changes when you have enough. The three gates need
@@ -46,14 +46,34 @@ the last gate. A lit lantern restores health. Falling into the water costs
 one heart and returns the pilot to the last checkpoint. Replaying a
 crossing restores the score, clock and collectibles banked on entry.
 
+## Rehearse the bridge
+
+Run the [authored scene](content/bridge.xrstage) in the desktop player
+or open it in [Atelier](../../docs/stage2d.md). Two pilots share the
+same skill with different sockets, colors and launch times. Their impact
+triggers a separate destruction sequence. P pauses, R restarts and the
+step buttons move one tick. Switch between live simulation and a recorded
+take in the player.
+
+~~~sh
+bazel run //examples/tidelight:tidelight -- --stage --locale zh-CN
+bazel run //examples/tidelight:tidelight -- --stage --tier mobile-cpu --check
+~~~
+
+For another stage, pass an absolute path after `--stage`. Add `--take`
+with a matching external recording. In the normal game, the F panel
+lets you select an emitter and jump to its most recent event. Footsteps
+and lantern motes share regional players across the current view.
+Gameplay contacts remain on the fixed clock.
+
 ## Follow a frame
 
 * [Game rules](game.rs) integrate motion, contacts, buffered jumps,
   pickups, projectiles, timed attacks, bridge damage and respawn at 60 Hz.
   [Guided inputs](auto.rs) go through the same control structure.
-* [Host](host.rs) binds the UI signals and keeps both render registrations
+* [Host](host.rs) binds the UI signals and keeps the shared render stage
   alive. [Harbor](harbor.rs) routes game messages through spatial channels,
-  follows the actor with the effects camera, advances the rigid fragments
+  uses one camera for art and effects, advances the rigid fragments
   and applies the shallow-water reaction. Render feedback never awards points.
 * [Painting](paint.rs) composes the terrain, layered pilot, sword socket,
   spring-driven scarf, parallax, lamps, water, enemies and telegraphs.
@@ -87,7 +107,10 @@ installed-tidelight/Tidelight.exe --check
 
 Keep `tide-content` beside the executable. The [Bazel target](BUILD.bazel)
 lists content under `data` and the [release recipe](release.json) collects
-the external files. Changing a painting or sound can update the data
+the external files. The web staging script reads that same file extension
+list. Its loopback server only serves the named pages in the staged catalog
+alongside the application files. Include the map's `.xrlight` files when
+shipping a baked section. Changing a painting or sound can update the data
 without recompiling or relinking the game. A change to a content-addressed
 page requires its new name and updated references. The [art notes](ART.md)
 link to each original PNG. All nine short sound effects are external WAV files.
@@ -122,3 +145,16 @@ and the generated `snippets` directory. After changing content, rerun
 the staging step. It refuses to ship a page found verbatim inside the module.
 [Browser verification](../../tests/web/tidelight.cjs) drives touch, keyboard,
 resize, pause, takeover and all three crossings without a game-state setter.
+
+## Find a missing effect
+
+Press **F** during a crossing. Each row in the scene list names an instance,
+emitter and subscribed channel. The slot counts show assigned and requested
+capacity. Click the filter buttons to cycle through asset, instance, view,
+event and emitter names. Combine filters or clear them together. Use the
+page buttons to inspect regional listeners. Select a row to observe that
+emitter and **Last event** to pin the most recent delivery in history.
+
+The inspector distinguishes the target tick, GPU submission and readback.
+Freezing the table keeps the combat simulation running. Click **Live FX**
+to resume tracking the current frame or **F** to stop observing.

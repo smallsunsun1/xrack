@@ -7,6 +7,11 @@ ocean and a boss encounter. Run `bazel run //examples/tidelight:tidelight`.
 Choose **Watch a run** and take over with a movement or combat input.
 Press F to inspect live events or pin the most recent effect frames.
 
+Use the [stage and skill workflow](stage2d.md) to assemble actors, maps,
+gameplay cues, effects and water in one timeline. The editable
+[bridge scene](../examples/tidelight/content/bridge.xrstage) runs in
+Atelier and in Tidelight with the same external files.
+
 [Breakwater](../examples/beacon-relay/reef/) is a short playable example.
 The same authored sprite, terrain and effect files drive the native window,
 headless playthrough and GPU captures.
@@ -69,8 +74,15 @@ xrack-atelier --source examples/beacon-relay/reef/content/current.xrvfx --check
 Keep [current.xrvfx](../examples/beacon-relay/reef/content/current.xrvfx)
 alongside these exports. It describes three input channels. The game sends
 `wake` for movement, `break` for an impact and `pearl` for a pickup.
-A standalone preview of this graph has no continuous source. Launch the
-game to see the inputs. Keep the `Pearl` and `Ribbon` looks and the `Swim` motion when replacing
+To test an input without running the game, select its emitter in Atelier.
+Use the arrows to choose an external event. Enter **Event position (XYZ)**
+in the graph's coordinate space, velocity, normal, strength and any typed
+fields. Click **Trigger** to send the event on the current tick. A canvas
+click places the event at the pointer and remembers its position for the
+next trigger. Save a simulation recording to retain the inputs separately
+from the production graph.
+
+Keep the `Pearl` and `Ribbon` looks and the `Swim` motion when replacing
 the example art. The sample swimmer changes the influence of its default
 motion with speed. Its four joint tracks come from the atlas.
 
@@ -175,6 +187,16 @@ Screen, Overlay, Darken, Lighten, Subtract, Difference and Linear Dodge
 compose in draw order with clipping. Water reads the backdrop captured
 before its layer. A later object cannot appear in that reflection.
 
+The material inspector also controls smooth sampling, water blending,
+dissolve and its luminous rim. A layer can override sampling with
+`Appearance.smooth`. An atlas supplies matching auxiliary pages for the
+body, accessories, terrain, tile objects and spline decoration.
+`ShadowSource::Mesh` casts the boundary of the posed triangles.
+`Alpha` extracts the visible silhouette after the texture, cutout mask,
+dissolve and sprite clip. `Outline` uses painted polygons in normalized
+source coordinates. Their even-odd fill supports holes. The rasterized
+modes sample at most 1024 cells on either axis. Mesh casting stays exact.
+
 ### Stream the world and its lighting
 
 Use `WorldIndex.lights.apply` to restore the authored ambient color and
@@ -215,6 +237,15 @@ whose source still matches can be reused. Set both `Artwork.baked` and
 `Artwork.indirect` to mix static and live indirect light. A `live_weight`
 of 0 selects the bake, 1 selects the live field. Direct light still follows
 the current lamps.
+
+For a moving platform sample `WorldMap::landing` using the old and
+desired foot positions, the two step times in milliseconds and the
+allowed grade. Use `WorldMap::carry` for a continuing contact and
+`WorldMap::damage_at` for timed destruction. `WorldIndex::contacts`
+returns solids, one-way edges and light blockers in the same view.
+Derive `navigation` and `particles` from this frame after changing tiles.
+One-way faces are evaluated by the foot sweep. Closed solids form the
+distance field and the rigid-body walls.
 
 ### Break a spatial mesh
 
@@ -325,6 +356,23 @@ events and per-source state. Clone the retained frame to keep it while
 live playback advances. A GPU sample carries the **observed** tick, which
 can lag both the requested and committed ticks. Use `watch` to select a
 slot and `find` to filter sources by name. Clear history at a scene cut.
+
+For automatic spatial listeners use `RegionPool::step` with the complete
+observer list and unique contact sequence numbers for the current game
+tick. Each signed cell gets a shared player. A full inbox spills into
+additional listeners up to the configured limit. An invalid or oversized
+batch is rejected before advancing a clock. Use `RegionPool::clear` on a
+scene reset. The caller owns the source ID range. Attach each player
+returned by the director once to `Artwork.effects`.
+
+A captured `SceneFrame` exposes a bounded event trace, the number of
+omitted entries and exact delivery totals. `matching` filters by source,
+camera, asset, emitter and channel. `diagnose` distinguishes an absent
+input, a missing resource reported by the host, a missing subscription,
+a rejected event, culling, an allowance reduction and delayed simulation
+or readback. Use `Director::views` to replace the camera set in one call.
+Full inspection releases its own request on exit. Explicit game feedback
+remains active until its owner releases it.
 
 ### Retained views with resident world batches
 

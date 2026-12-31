@@ -13,9 +13,10 @@
   "step",
   "light"
  ],
+ "attributes": ["weapon","faceNormal","surfaceId"],
  "payloads": {
   "slash": {},
-  "impact": {},
+  "impact": {"weapon":"Point","faceNormal":"Direction","surfaceId":"Integer"},
   "splash": {},
   "trail": {},
   "pickup": {},
@@ -26,6 +27,8 @@
  "emitters": [
   {
    "name": "Blade",
+   "canvas": {"plane": 56},
+   "illumination": {"range":142,"color":[0.17,1,0.71],"gain":0.32,"seconds":0.31,"mask":1,"shadows":false,"limit":8},
    "rate": 0,
    "capacity": 160,
    "lifetime": 0.31,
@@ -183,6 +186,9 @@
   },
   {
    "name": "Cinders",
+   "collision": {"radius": 2.0, "restitution": 0.36, "friction": 0.14, "bounces": 2},
+   "canvas": {"plane": 58},
+   "illumination": {"range":186,"color":[1,0.42,0.14],"gain":1.2,"seconds":0.57,"mask":1,"shadows":false,"limit":8},
    "rate": 0,
    "capacity": 196,
    "lifetime": 0.57,
@@ -296,6 +302,7 @@
   },
   {
    "name": "Foam",
+   "canvas": {"plane": 62},
    "rate": 0,
    "capacity": 132,
    "lifetime": 0.47,
@@ -453,6 +460,7 @@
   },
   {
    "name": "Trace",
+   "canvas": {"plane": 26},
    "rate": 0,
    "capacity": 84,
    "lifetime": 0.25,
@@ -617,6 +625,8 @@
   },
   {
    "name": "Treasure",
+   "canvas": {"plane": 61},
+   "illumination": {"range":136,"color":[1,0.78,0.27],"gain":0.64,"seconds":0.49,"mask":1,"shadows":false,"limit":8},
    "rate": 0,
    "capacity": 115,
    "lifetime": 0.49,
@@ -730,6 +740,8 @@
   },
   {
    "name": "Pulse",
+   "canvas": {"plane": 44},
+   "illumination": {"range":230,"color":[0.22,0.52,1],"gain":1.3,"seconds":0.48,"mask":1,"shadows":true,"limit":8},
    "rate": 0,
    "capacity": 168,
    "lifetime": 0.48,
@@ -900,21 +912,26 @@
       ]
      },
      {
+      "id": 5,
+      "kind": {"Swizzle":[0,0,0,0]},
+      "inputs": [{"Parameter":"glow"}]
+     },
+     {
+      "id": 6,
+      "kind": "Multiply",
+      "inputs": [{"Socket":3},{"Socket":5}]
+     },
+     {
       "id": 4,
-      "kind": {
-       "Store": "Style"
-      },
-      "inputs": [
-       {
-        "Socket": 3
-       }
-      ]
+      "kind": {"Store":"Style"},
+      "inputs": [{"Socket":6}]
      }
     ]
    }
   },
   {
    "name": "Smoke",
+   "canvas": {"plane": 24},
    "rate": 0,
    "capacity": 96,
    "lifetime": 0.27,
@@ -1072,6 +1089,8 @@
   },
   {
    "name": "Firefly",
+   "canvas": {"plane": 18},
+   "illumination": {"range":88,"color":[1,0.83,0.49],"gain":0.14,"seconds":1.42,"mask":1,"shadows":false,"limit":4},
    "rate": 0,
    "capacity": 146,
    "lifetime": 1.42,
@@ -1260,7 +1279,7 @@
    "velocity": 0.25,
    "normal_speed": 0.0,
    "tint": false,
-   "inherit": []
+   "inherit": ["weapon","faceNormal","surfaceId"]
   },
   {
    "source": null,

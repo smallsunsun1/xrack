@@ -14,8 +14,13 @@ const wasm = fs.readFileSync(path.join(site, "tidelight_bg.wasm"));
 if (!fs.existsSync(path.join(site, "tidelight.js")) || site === __dirname || site === source) {
     throw Error("Choose an independent wasm-bindgen output directory");
 }
+// Keep the web and native players on the same content inventory.
+const native = JSON.parse(fs.readFileSync(path.join(__dirname, "release.json"), "utf8"));
+const contentTree = native.chunks.core.find(item => item.tree === "tide-content");
+const extensions = new Set(contentTree.extensions);
 const pages = fs.readdirSync(source).sort();
-if (!pages.length || pages.some(file => !/^[a-z0-9_-]+\.(?:xratlas|xrworld|xrchunk|xrvfx|xrvfxlib|xrwater|png|wav)$/i.test(file))) {
+if (!pages.length || pages.some(file => !/^[a-z0-9_-]+\.[a-z0-9]+$/i.test(file) ||
+    !extensions.has(path.extname(file).toLowerCase()))) {
     throw Error("Unexpected Tidelight content");
 }
 fs.mkdirSync(content, {recursive: true});

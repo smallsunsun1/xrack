@@ -217,6 +217,13 @@ impl MotionBank {
     }
     pub(crate) fn validate(&self, skin: &Skin) -> Result<()> {
         self.graph.validate(self)?;
+        require(
+            self.graph
+                .overlays
+                .iter()
+                .all(|v| usize::from(v.root) < skin.joints.len()),
+            "Joint mask root is missing",
+        )?;
         skin.validate_constraints()?;
         require(
             self.active
@@ -235,7 +242,7 @@ impl MotionBank {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum MixMode {
     /// Blend all tracks, including the bind pose for missing keys.
     CrossFade,

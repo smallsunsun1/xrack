@@ -7,11 +7,12 @@ use w::BufferUsages as Usage;
 pub mod art;
 #[cfg(not(target_arch = "wasm32"))]
 mod bake;
+pub mod stage2d;
 #[cfg(not(target_arch = "wasm32"))]
 pub use bake::{BakeSettings, Baker};
 mod director;
 mod display;
-pub use director::{Director, SceneFrame, SceneStats};
+pub use director::{Diagnosis, Director, EmitterStats, SceneFrame, SceneStats, TraceFilter};
 mod draw;
 mod flipbook;
 mod flow;
@@ -19,6 +20,8 @@ pub use flipbook::Flipbook;
 mod inputs;
 mod lower;
 mod player;
+mod regions;
+pub use regions::{RegionPool, RegionStats};
 mod probe;
 pub use probe::SlotSample;
 mod restore;

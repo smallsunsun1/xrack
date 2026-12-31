@@ -1549,7 +1549,7 @@ resource-anim = 新建动画
 resource-effect = 新建粒子
 resource-open = 打开资源
 resource-model = 选择动画预览模型
-standalone-filter = Studio 资源 (*.xrmaterial *.xranim *.xreffect *.xrmix *.xrvfx *.xrsprite *.xrworld *.xrwater *.png *.psd *.psb *.ase *.aseprite *.tmj *.tmx)
+standalone-filter = Studio 资源 (*.xrmaterial *.xranim *.xreffect *.xrmix *.xrvfx *.xrsprite *.xratlas *.xrworld *.xrwater *.xrstage *.xrskill *.png *.psd *.psb *.ase *.aseprite *.tmj *.tmx)
 cells-editor = 编辑世界分区
 cells-hint = 输入分区坐标并选择带索引的场景。与父子层级相关的分区会一起加载，保存时只追加变更的数据页。
 cell-x-label = 分区 X
@@ -2238,3 +2238,5 @@ atelier-open = 2D 与特效创作台
 atelier-new-graph = 特效图
 atelier-new-sprite = 分层精灵
 atelier-new-map = 图块地图
+
+atelier-new-stage = 场景装配

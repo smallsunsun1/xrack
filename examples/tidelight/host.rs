@@ -13,8 +13,7 @@ pub struct Host {
 }
 pub struct Session {
     pub _scope: SceneScope,
-    _art: effects::Binding,
-    _fx: effects::Binding,
+    pub _art: effects::Binding,
 }
 fn publish(ui: &mut Tidelight, game: &Harbor) -> Result<()> {
     game.draw()?;
@@ -55,7 +54,40 @@ fn publish(ui: &mut Tidelight, game: &Harbor) -> Result<()> {
     ui.set_diagnostic(game.stats);
     if game.stats {
         let capture = game.capture();
-        let data = capture.and_then(|v| v.rows.first());
+        game.inspector.publish(ui, game);
+        let data = capture.and_then(|v| v.rows.iter().find(|r| r.source == game.inspected));
+        if let (Some(row), Some(frame)) = (data, capture)
+            && let Some(emitter) = row.emitters.get(game.emitter)
+        {
+            let channel = game.inspector.channel(emitter);
+            let result = frame.diagnose(row.source, channel);
+            ui.set_fx_source(format!(
+                "{}   #{}   /   {}",
+                row.resource,
+                row.source.0,
+                row.cameras.join(", ")
+            ));
+            ui.set_fx_emitter(emitter.name.clone());
+            ui.set_fx_event(channel.to_owned());
+            ui.set_fx_reason(format!("{:?}", row.reason));
+            ui.set_fx_state(if matches!(result, effects::Diagnosis::MissingAsset(_)) {
+                "MissingAsset".into()
+            } else {
+                format!("{result:?}")
+            });
+            ui.set_fx_target(row.target as i64);
+            ui.set_fx_allowance(i64::from(emitter.slots));
+            ui.set_fx_requested(i64::from(emitter.requested));
+        } else {
+            ui.set_fx_source(String::new());
+            ui.set_fx_emitter(String::new());
+            ui.set_fx_event(String::new());
+            ui.set_fx_reason(String::new());
+            ui.set_fx_state(String::new());
+            ui.set_fx_target(0);
+            ui.set_fx_allowance(0);
+            ui.set_fx_requested(0);
+        }
         let sample = data.and_then(|v| v.observed);
         let events = capture.map(|v| v.delivery).unwrap_or_default();
         ui.set_pinned(!game.tape.is_empty());
@@ -97,15 +129,12 @@ pub fn mount(game: Harbor, locale: &str, realtime: bool) -> Result<Host> {
     static SEQ: AtomicU64 = AtomicU64::new(0);
     let id = SEQ.fetch_add(1, Ordering::Relaxed);
     let name = format!("tidelight-{id}-draw");
-    let fx_name = format!("tidelight-{id}-fx");
     let art = view::Stage::register(&name, game.stage.clone())?;
-    let fx_handle = game.player.register(&fx_name)?;
     let mut ui = Tidelight::new();
     let context = xrack_runtime::LocaleContext::default();
     context.set_locale(locale)?;
     xrack_runtime::Component::set_locale_context(&ui, context);
     ui.set_canvas(name);
-    ui.set_sparks(fx_name);
     if realtime {
         ui.set_sounds(game.shelf.sounds.clone());
     }
@@ -131,7 +160,6 @@ pub fn mount(game: Harbor, locale: &str, realtime: bool) -> Result<Host> {
         _session: Session {
             _scope: scope,
             _art: art,
-            _fx: fx_handle,
         },
     })
 }

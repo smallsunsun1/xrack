@@ -739,6 +739,10 @@ impl EffectGraph {
         }))
     }
     fn validate_layer(&self, e: &Layer) -> Result<usize, String> {
+        e.canvas.validate()?;
+        if let Some(light) = e.illumination {
+            light.validate()?;
+        }
         check(
             e.shading.len() <= 12 && e.soft_depth.is_none_or(|z| (0.0..=1.).contains(&z)),
             "Invalid stage material or depth fade",

@@ -19,6 +19,7 @@ pub(super) struct SkinDesk {
     pub tool: usize,
     pub cursor: u64,
     drag: Option<motion::Drag>,
+    contour: Vec<Point>,
     brush: f32,
     strength: f32,
     weight: f32,
@@ -181,6 +182,7 @@ impl SkinDesk {
             tool: 0,
             cursor: 0,
             drag: None,
+            contour: vec![],
             brush: 44.,
             strength: 0.28,
             weight: 1.,
@@ -203,7 +205,14 @@ impl SkinDesk {
         self.layers.len()
     }
     pub fn dirty(&self) -> bool {
-        self.history.dirty()
+        !self.contour.is_empty() || self.history.dirty()
+    }
+    fn require_closed_outline(&self) -> Result<()> {
+        if self.contour.is_empty() {
+            Ok(())
+        } else {
+            Err("Finish the shadow outline or undo its points first".into())
+        }
     }
     fn key(&self) -> &str {
         &self.layers[self.active]
@@ -241,6 +250,10 @@ impl SkinDesk {
         result
     }
     pub fn history(&mut self, back: bool) -> Result<()> {
+        if back && self.contour.pop().is_some() {
+            return Ok(());
+        }
+        self.require_closed_outline()?;
         if if back {
             self.history.undo()?
         } else {
@@ -255,6 +268,7 @@ impl SkinDesk {
         Ok(())
     }
     pub fn reimport(&mut self) -> Result<Metric> {
+        self.require_closed_outline()?;
         let data = if let Some(file) = self.source.as_ref() {
             atelier::read(file, 256 << 20)?
         } else {
@@ -285,6 +299,7 @@ impl SkinDesk {
         if index >= self.layers.len() {
             return Err("Layer not found".into());
         }
+        self.require_closed_outline()?;
         self.active = index;
         self.drag = None;
         self.work = Default::default();
@@ -296,6 +311,7 @@ impl SkinDesk {
         Ok(())
     }
     pub fn save(&mut self, target: &Path) -> Result<()> {
+        self.require_closed_outline()?;
         required(target, "xrsprite")?;
         let dir = folder(target);
         let source = if let Some(src) = self.source.as_deref() {
@@ -317,6 +333,7 @@ impl SkinDesk {
         self.history.mark_saved()
     }
     pub fn export(&self, target: &Path) -> Result<()> {
+        self.require_closed_outline()?;
         required(target, "xratlas")?;
         self.project.build()?.write(target)?;
         Ok(())
@@ -409,6 +426,8 @@ impl SkinDesk {
                 return Err("Unknown state".into());
             }
             self.work.state = id;
+            self.work.point = 0;
+            self.work.moving = None;
         } else {
             if id >= rig.joints.len() {
                 return Err("Unknown joint".into());
@@ -562,6 +581,9 @@ impl SkinDesk {
     }
 
     pub fn tool(&mut self, id: usize) -> Result<()> {
+        if !(23..=25).contains(&id) {
+            self.require_closed_outline()?;
+        }
         match id {
             0..=3 => self.tool = id,
             4 | 5 => {
@@ -594,6 +616,26 @@ impl SkinDesk {
             22 => {
                 self.tool = 22;
                 self.lighting = true;
+            }
+            23 => {
+                self.tool = 23;
+                self.guide = true;
+                self.animate = false;
+                self.lighting = true;
+            }
+            24 => {
+                let path = art::Contour {
+                    vertices: self.contour.clone(),
+                };
+                path.validate()?;
+                self.material("mat-outline", &pose::json(&vec![path]))?;
+                self.contour.clear();
+                self.tool = 22;
+            }
+            25 => {
+                self.contour.clear();
+                self.material("mat-outline", "[]")?;
+                self.tool = 22;
             }
             _ => return Err("Unknown sprite tool".into()),
         }
@@ -686,6 +728,25 @@ impl SkinDesk {
             .map(|inverse| inverse.then(Transform::trs(pivot, 0., [1.; 2]))))
     }
     pub fn stroke(&mut self, phase: &str, p: Point, d: Point) -> Result<()> {
+        if self.tool == 23 {
+            if phase == "begin" {
+                let cel = self.project.cel(self.frame, self.key())?;
+                let local = self
+                    .view_transform()
+                    .inverse()
+                    .ok_or("Invalid outline transform")?
+                    .map(p);
+                let point =
+                    std::array::from_fn(|i| (local[i] - cel.at[i] as f32) / cel.size[i] as f32);
+                if self.contour.len() >= 2048 || !point.iter().all(|v| (0.0..=1.).contains(v)) {
+                    return Err("Place the outline inside this sprite".into());
+                }
+                self.contour.push(point);
+            } else if phase == "cancel" {
+                self.contour.clear();
+            }
+            return Ok(());
+        }
         if phase == "cancel" {
             self.project.recipe = self.history.get().clone();
             self.work.reset();
@@ -786,7 +847,7 @@ impl SkinDesk {
                     && self.tool == 20
                     && !rig.motion.graph.states.is_empty()
                 {
-                    style.motion = self.work.controller(rig, ms)?;
+                    style.motion = self.work.controller(rig, tick)?;
                 }
                 if part.layer == self.key()
                     && self.tool == 18
@@ -824,7 +885,12 @@ impl SkinDesk {
                     style.shapes.insert(self.shape.clone(), self.weight);
                 }
                 if part.layer == self.key() {
-                    self.work.constrain(&mut style, rig, ms)?;
+                    self.work.constrain(
+                        &mut style,
+                        rig,
+                        tick,
+                        self.tool == 20 && !rig.motion.graph.states.is_empty(),
+                    )?;
                 }
             }
             actor.layers.insert(part.layer.clone(), style);
@@ -856,7 +922,8 @@ impl SkinDesk {
         let mut paths = String::new();
         let mut dots = vec![];
         let mut excursion = 0f32;
-        if let Some(active) = active
+        if self.tool < 22
+            && let Some(active) = active
             && let Some(r) = art.skins.get(&active)
             && let Some(body) = art.draws.iter().find(|d| d.id == active)
         {
@@ -866,7 +933,7 @@ impl SkinDesk {
                 let [x, y] = body.transform.vector(difference(pos, rest));
                 excursion = excursion.max(x.hypot(y));
             }
-            if !self.posing() {
+            if !self.posing() && self.tool != 20 {
                 for &[a, b, c] in r.rig.mesh.indices.as_chunks::<3>().0.iter().take(5000) {
                     let [a, b, c] = [a, b, c].map(|id| points[id as usize]);
                     line(&mut paths, a, b);
@@ -942,6 +1009,58 @@ impl SkinDesk {
             let tr =
                 Transform::trs(cel.at.map(|v| v as f32), 0., [1.; 2]).then(self.view_transform());
             line(&mut paths, tr.map(a), tr.map(b));
+        }
+        ui.set_legend(match self.tool {
+            20 if !self.work.active.is_empty() => metric(
+                "state-time",
+                &self.work.active,
+                self.work.elapsed,
+                if self.work.last_cue.is_empty() {
+                    "—"
+                } else {
+                    &self.work.last_cue
+                },
+            ),
+            23 => metric("contour-points", self.contour.len(), "", ""),
+            22 => {
+                if let Some(draw) = active.and_then(|id| art.draws.iter().find(|d| d.id == id)) {
+                    let m = draw.material;
+                    metric("shadow-mode", format!("{:?}", m.shadow), m.lights, m.cast)
+                } else {
+                    note("bind")
+                }
+            }
+            _ => metric(
+                "brush",
+                self.brush.round(),
+                (self.strength * 100.).round(),
+                &self.shape,
+            ),
+        });
+        if self.guide && self.tool == 22 {
+            for edge in &art.lighting_for_pose()?.edges {
+                line(&mut paths, edge.a, edge.b);
+            }
+        }
+        if self.tool == 23 {
+            let cel = self.project.cel(self.frame, self.key())?;
+            let to_world = |p: Point| {
+                self.view_transform().map(std::array::from_fn(|i| {
+                    cel.at[i] as f32 + cel.size[i] as f32 * p[i]
+                }))
+            };
+            for p in self.contour.windows(2) {
+                line(&mut paths, to_world(p[0]), to_world(p[1]));
+            }
+            for p in &self.contour {
+                let [x, y] = to_world(*p);
+                dots.push(StrokeDot {
+                    x: x.into(),
+                    y: y.into(),
+                    radius: 4.,
+                    tone: Color(panel::WARM),
+                });
+            }
         }
         ui.set_mesh_path(paths);
         ui.set_dots(dots);
@@ -1037,6 +1156,21 @@ impl SkinDesk {
         let m = paint.settings;
         vec![
             field("mat-asset", "Shared material", file),
+            field("mat-smooth", "Smooth sampling", m.smooth),
+            field("mat-source", "Caster source", format!("{:?}", m.shadow)),
+            field(
+                "mat-outline",
+                "Normalized shadow polygons",
+                pose::json(&paint.silhouette),
+            ),
+            field("mat-dissolve", "Dissolve", m.dissolve),
+            field("mat-rim", "Dissolve edge", m.rim),
+            field("mat-blend", "Blend", format!("{:?}", m.blend)),
+            field(
+                "mat-water",
+                "Reflection and transmission",
+                pose::json(&m.water),
+            ),
             field("mat-normal", "Normal", paint.normal.unwrap_or_default()),
             field("mat-orm", "Surface", paint.packed.unwrap_or_default()),
             field(
@@ -1076,6 +1210,33 @@ impl SkinDesk {
             let mut spec = edit.surface(&base)?.unwrap_or_default();
             let m = &mut spec.settings;
             match key {
+                "mat-smooth" => m.smooth = value.parse().map_err(err)?,
+                "mat-source" => {
+                    m.shadow = match value.to_ascii_lowercase().as_str() {
+                        "alpha" => art::ShadowSource::Alpha,
+                        "outline" => art::ShadowSource::Outline,
+                        "mesh" => art::ShadowSource::Mesh,
+                        _ => return Err("Choose Mesh, Alpha or Outline".into()),
+                    }
+                }
+                "mat-outline" => {
+                    spec.silhouette = serde_json::from_str(value).map_err(err)?;
+                    if spec.silhouette.is_empty() {
+                        m.shadow = art::ShadowSource::Mesh;
+                    } else {
+                        m.shadow = art::ShadowSource::Outline;
+                        if m.cast == 0 {
+                            m.cast = 1;
+                        }
+                    }
+                }
+                "mat-dissolve" => m.dissolve = fields::number(value, 0., 1.)?,
+                "mat-rim" => m.rim = fields::number(value, 0., 1.)?,
+                "mat-blend" => {
+                    m.blend = serde_json::from_value(serde_json::Value::String(value.into()))
+                        .map_err(err)?
+                }
+                "mat-water" => m.water = serde_json::from_str(value).map_err(err)?,
                 "mat-normal" => spec.normal = reference,
                 "mat-orm" => spec.packed = reference,
                 "mat-emission" => spec.emission = reference,
@@ -1100,6 +1261,7 @@ impl SkinDesk {
         Ok(())
     }
     pub fn save_material(&self, file: &Path) -> Result<()> {
+        self.require_closed_outline()?;
         required(file, "xrm2d")?;
         let spec = self
             .project
@@ -1113,11 +1275,30 @@ impl SkinDesk {
     }
     pub fn edit(&mut self, key: &str, value: &str) -> Result<()> {
         if key.starts_with("mat-") {
-            return self.material(key, value);
+            self.material(key, value)?;
+            if self.contour.is_empty() && matches!(key, "mat-source" | "mat-outline") {
+                self.tool = 22;
+            }
+            return Ok(());
+        }
+        if key == "states-clip" {
+            let (state, i) = (self.work.state, self.work.point);
+            return self.rig_edit(|rig| {
+                let point = rig
+                    .motion
+                    .graph
+                    .states
+                    .values_mut()
+                    .nth(state)
+                    .and_then(|s| s.points.get_mut(i))
+                    .ok_or("Choose a blend point")?;
+                point.clip = value.to_owned();
+                Ok(())
+            });
         }
         if key == "states-parameters" {
-            self.work.parameters = serde_json::from_str(value).map_err(err)?;
-            self.work.reset();
+            self.work
+                .record(self.cursor, serde_json::from_str(value).map_err(err)?)?;
             return Ok(());
         }
         if key == "chain-transfer" {
@@ -1219,6 +1400,125 @@ impl SkinDesk {
         }
         Ok(())
     }
+    pub fn blend(&mut self, phase: &str, at: Point) -> Result<()> {
+        if self.tool != 20 {
+            return Err("Choose the state controller".into());
+        }
+        let index = self.work.state;
+        let s = self
+            .selected()
+            .and_then(|r| r.motion.graph.states.values().nth(index))
+            .ok_or("Choose a state")?
+            .clone();
+        let x = ((at[0] - 108.) / 92.).clamp(-1., 1.);
+        let y = if s.vertical.is_empty() {
+            0.
+        } else {
+            ((108. - at[1]) / 92.).clamp(-1., 1.)
+        };
+        match phase {
+            "blend-grid" => {
+                self.work.point = 0;
+                return self.rig_edit(|rig| {
+                    let names = rig.motion.clips.keys().cloned().collect::<Vec<_>>();
+                    let state = rig
+                        .motion
+                        .graph
+                        .states
+                        .values_mut()
+                        .nth(index)
+                        .ok_or("Choose a state")?;
+                    let first = state.points[0].clip.clone();
+                    state.parameter = "x".into();
+                    state.vertical = "y".into();
+                    state.sync = Some(first.clone());
+                    let xy = [
+                        [0., 0.],
+                        [1., 0.],
+                        [0.71, 0.71],
+                        [0., 1.],
+                        [-0.71, 0.71],
+                        [-1., 0.],
+                        [-0.71, -0.71],
+                        [0., -1.],
+                        [0.71, -0.71],
+                    ];
+                    state.points = xy
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, [at, y])| art::BlendPoint {
+                            at,
+                            y,
+                            clip: if i == 0 {
+                                first.clone()
+                            } else {
+                                names[i % names.len()].clone()
+                            },
+                        })
+                        .collect();
+                    Ok(())
+                });
+            }
+            "blend-start" => {
+                self.work.moving = s
+                    .points
+                    .iter()
+                    .position(|p| (p.at - x).hypot(p.y - y) < 0.095);
+                if let Some(i) = self.work.moving {
+                    self.work.point = i;
+                    return Ok(());
+                }
+            }
+            "blend-end" => {
+                if let Some(i) = self.work.moving.take() {
+                    let p = &s.points[i];
+                    if (p.at - x).hypot(p.y - y) < 0.035 {
+                        return Ok(());
+                    }
+                    return self.rig_edit(|rig| {
+                        let state = rig
+                            .motion
+                            .graph
+                            .states
+                            .values_mut()
+                            .nth(index)
+                            .ok_or("Missing motion state")?;
+                        state.points[i].at = (100. * x).round() / 100.;
+                        state.points[i].y = (100. * y).round() / 100.;
+                        Ok(())
+                    });
+                }
+            }
+            "blend-cancel" => {
+                self.work.moving = None;
+                return Ok(());
+            }
+            "blend-move" if self.work.moving.is_some() => return Ok(()),
+            "blend-move" => {}
+            _ => return Err("Unknown blend operation".into()),
+        }
+        let mut next = self.work.replay.values().clone();
+        if !s.parameter.is_empty() {
+            next.insert(s.parameter, x);
+        }
+        if !s.vertical.is_empty() {
+            next.insert(s.vertical, y);
+        }
+        self.work.record(self.cursor, next)
+    }
+    pub fn recording(&self) -> &art::MotionInputs {
+        self.work.replay.inputs()
+    }
+    pub fn update_graph(&self, ui: &mut AtelierDesk) {
+        if self.tool == 20
+            && let Some(rig) = self.selected()
+        {
+            let mut diagram = Diagram::default();
+            self.work.diagram(&rig.motion.graph, &mut diagram);
+            self.work.plot(&rig.motion.graph, ui);
+            diagram.publish(ui);
+        }
+    }
     pub fn panels(&self, ui: &mut AtelierDesk, debug: bool) {
         let mut diagram = Diagram::default();
         let key = self.key();
@@ -1267,6 +1567,9 @@ impl SkinDesk {
                 "skin-states",
                 "skin-cues",
                 "skin-material",
+                "skin-contour",
+                "skin-finish",
+                "skin-reset-outline",
             ]
             .into_iter()
             .enumerate()
@@ -1294,9 +1597,11 @@ impl SkinDesk {
             })
             .collect(),
         );
+        ui.set_controller_view(self.tool == 20 && self.selected().is_some());
         if let Some(rig) = self.selected()
             && self.tool == 20
         {
+            self.work.plot(&rig.motion.graph, ui);
             self.work.diagram(&rig.motion.graph, &mut diagram);
         } else if let Some(rig) = self.selected() {
             for (i, bone) in rig.joints.iter().enumerate() {
@@ -1372,12 +1677,6 @@ impl SkinDesk {
         ui.set_fields(rows);
         ui.set_selection(self.joint as i64 + 1);
         ui.set_heading(self.name());
-        ui.set_legend(metric(
-            "brush",
-            self.brush.round(),
-            (self.strength * 100.).round(),
-            &self.shape,
-        ));
         ui.set_telemetry(metric(
             "warnings",
             self.project.source.warnings.len(),

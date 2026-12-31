@@ -5,6 +5,17 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct MapImage {
+    pub frame: String,
+    pub repeat: [bool; 2],
+}
+fn normal(blend: &Blend) -> bool {
+    *blend == Blend::Alpha
+}
+fn zero(p: &Point) -> bool {
+    *p == [0.; 2]
+}
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct MapLayer {
     pub key: i32,
     pub order: i32,
@@ -12,12 +23,20 @@ pub struct MapLayer {
     pub visible: bool,
     pub offset: Point,
     pub parallax: Point,
+    #[serde(default, skip_serializing_if = "zero")]
+    pub parallax_origin: Point,
+    #[serde(default, skip_serializing_if = "normal")]
+    pub blend: Blend,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<MapImage>,
     pub tint: [f32; 4],
     pub properties: BTreeMap<String, Value>,
 }
 impl MapLayer {
     pub fn translation(&self, camera: Point) -> Point {
-        std::array::from_fn(|i| self.offset[i] + camera[i] * (1. - self.parallax[i]))
+        std::array::from_fn(|i| {
+            self.offset[i] + (camera[i] - self.parallax_origin[i]) * (1. - self.parallax[i])
+        })
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -74,6 +93,11 @@ impl WorldIndex {
                 ids.insert(layer.key)
                     && valid(layer.offset)
                     && valid(layer.parallax)
+                    && valid(layer.parallax_origin)
+                    && layer
+                        .image
+                        .as_ref()
+                        .is_none_or(|im| !im.frame.is_empty() && im.frame.len() <= 512)
                     && layer.tint.iter().all(|c| (0.0..=1.).contains(c)),
                 "Invalid tile layer metadata",
             )?;
@@ -132,7 +156,9 @@ impl WorldIndex {
         let mut regions = BTreeSet::new();
         for layer in &self.layers {
             let delta = layer.translation(camera);
-            let cells = self.layout.window(bounds.map(|v| sub(v, delta)))?;
+            let cells = self
+                .layout
+                .coverage(&self.palette, bounds.map(|v| sub(v, delta)))?;
             regions.extend(WorldMap::window_regions(layer.key, cells)?);
             require(regions.len() <= 8192, "Too many visible chunks")?;
         }

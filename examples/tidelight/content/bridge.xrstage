@@ -1,0 +1,227 @@
+{
+  "duration": 210,
+  "view": [
+    1280,
+    720
+  ],
+  "camera": [
+    2112,
+    360
+  ],
+  "background": "rain.png",
+  "map": "rain.xrworld",
+  "water": {
+    "file": "ocean.xrwater",
+    "level": 613,
+    "left": 1420,
+    "width": 1410,
+    "plane": 60,
+    "reflect": 0.42
+  },
+  "ambient": [
+    0.52,
+    0.62,
+    0.84
+  ],
+  "actors": [
+    {
+      "id": "Marker",
+      "atlas": "props.xratlas",
+      "sprite": "mast",
+      "at": [
+        1705,
+        384
+      ],
+      "scale": [
+        0.29,
+        0.71
+      ],
+      "plane": -20
+    },
+    {
+      "id": "Glow",
+      "atlas": "props.xratlas",
+      "sprite": "lamp",
+      "at": [
+        1824,
+        450
+      ],
+      "scale": [
+        0.35,
+        0.54
+      ],
+      "plane": -10
+    },
+    {
+      "id": "Beacon",
+      "atlas": "props.xratlas",
+      "sprite": "lamp",
+      "at": [
+        2464,
+        450
+      ],
+      "scale": [
+        0.35,
+        0.54
+      ],
+      "plane": -10
+    },
+    {
+      "id": "Ruin",
+      "atlas": "props.xratlas",
+      "sprite": "arch",
+      "at": [
+        2250,
+        371
+      ],
+      "scale": [
+        0.79,
+        0.95
+      ],
+      "plane": 15
+    },
+    {
+      "id": "Box",
+      "atlas": "props.xratlas",
+      "sprite": "crate",
+      "at": [
+        2160,
+        504
+      ],
+      "scale": [
+        0.29,
+        0.29
+      ],
+      "plane": 24,
+      "cast": 1
+    },
+    {
+      "id": "Dawn",
+      "atlas": "pilot.xratlas",
+      "sequence": "default",
+      "outfit": "Dawn",
+      "at": [
+        1764,
+        460
+      ],
+      "scale": [
+        0.21,
+        0.21
+      ],
+      "clip": "Run",
+      "plane": 40,
+      "path": [
+        {
+          "tick": 20,
+          "at": [
+            1860,
+            460
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Jade",
+      "atlas": "pilot.xratlas",
+      "sequence": "jade",
+      "outfit": "Jade",
+      "at": [
+        2510,
+        460
+      ],
+      "scale": [
+        -0.21,
+        0.21
+      ],
+      "clip": "Run",
+      "plane": 40,
+      "path": [
+        {
+          "tick": 20,
+          "at": [
+            2414,
+            460
+          ]
+        }
+      ]
+    },
+    {
+      "id": "Arch",
+      "atlas": "props.xratlas",
+      "sprite": "mast",
+      "at": [
+        2024,
+        404
+      ],
+      "scale": [
+        0.26,
+        0.64
+      ],
+      "plane": 55
+    }
+  ],
+  "casts": [
+    {
+      "id": "Dawn flare",
+      "start": 18,
+      "skill": "flare.xrskill",
+      "actor": "Dawn",
+      "socket": "hilt",
+      "offset": [
+        38,
+        0
+      ],
+      "target": [
+        2160,
+        505
+      ],
+      "parameters": {
+        "glow": {
+          "Scalar": 1.4
+        }
+      },
+      "critical": true,
+      "tint": [
+        1,
+        0.54,
+        0.26,
+        1
+      ]
+    },
+    {
+      "id": "Jade flare",
+      "start": 32,
+      "skill": "flare.xrskill",
+      "actor": "Jade",
+      "socket": "swordArm",
+      "offset": [
+        48,
+        -8
+      ],
+      "target": [
+        2160,
+        560
+      ],
+      "tint": [
+        0.26,
+        0.94,
+        1,
+        1
+      ]
+    },
+    {
+      "id": "Bridge collapse",
+      "start": 58,
+      "skill": "fall.xrskill",
+      "offset": [
+        2160,
+        505
+      ],
+      "target": [
+        2160,
+        552
+      ],
+      "critical": true
+    }
+  ]
+}

@@ -1,7 +1,9 @@
 //! Tidelight. Simulation uses fixed ticks. Every keyboard, touch and replay
 //! input follows the same path. Neither camera refresh nor GPU events score.
 use crate::Result;
-use crate::art::{Animator, CueKind, MotionBank, Point, RigPlayback, WorldIndex, WorldMap};
+use crate::art::{
+    Animator, CueKind, Feet, MotionBank, Point, RigPlayback, Support, WorldIndex, WorldMap,
+};
 use xrack::game::fracture::{Bond, JointMaterial, Member, Structure};
 
 pub const SCREEN: Point = [1280., 720.];
@@ -153,6 +155,7 @@ pub struct Pilot {
     buffer: i32,
     coyote: i32,
     ignore: Option<f32>,
+    support: Option<Support>,
     swing: i32,
 }
 impl Pilot {
@@ -175,6 +178,7 @@ impl Pilot {
             buffer: 0,
             coyote: 5,
             ignore: None,
+            support: None,
             swing: 0,
         }
     }
@@ -268,29 +272,6 @@ pub struct Run {
     pub heavy: bool,
     bridge: Option<Bridge>,
 }
-pub fn floor(map: &WorldMap, at: Point, previous: f32, ignored: Option<f32>) -> Option<f32> {
-    let mut y = f32::INFINITY;
-    for x in [at[0] - 13., at[0] + 13.] {
-        let Some([col, row]) = map.layout.pick([x, at[1] + 0.1]) else {
-            continue;
-        };
-        for r in row - 1..=row + 1 {
-            let cell = [col, r];
-            let Some(t) = map.get(1, cell) else { continue };
-            if !map.palette.get(&t.id).is_some_and(|v| v.solid) {
-                continue;
-            }
-            let top = map.layout.center(cell)[1] - map.layout.size[1] * 0.5;
-            if ignored.is_some_and(|k| (top - k).abs() < 0.5) {
-                continue;
-            }
-            if previous <= top + 0.2 && at[1] >= top - 0.1 {
-                y = y.min(top);
-            }
-        }
-    }
-    y.is_finite().then_some(y)
-}
 impl Run {
     pub fn begin(level: usize, chapter: &Chapter) -> Result<Self> {
         let bridge = chapter
@@ -379,9 +360,18 @@ impl Run {
         self.notice = 0;
         self.sound = None;
     }
-    fn controls(&mut self, keys: Keys, width: f32) {
+    fn controls(&mut self, keys: Keys, width: f32) -> Result<()> {
+        let start = self.ticks * 1000 / 60;
+        let end = (self.ticks + 1) * 1000 / 60;
         let p = &mut self.player;
         let old = p.at;
+        if p.grounded
+            && let Some(s) = p.support.take()
+        {
+            let carry = self.map.carry(1, s, start, end);
+            p.at[0] += carry[0];
+            p.at[1] += carry[1];
+        }
         for counter in [
             &mut p.hurt,
             &mut p.attack,
@@ -463,9 +453,15 @@ impl Run {
         if p.ignore.is_some_and(|y| p.at[1] > y + 10.) {
             p.ignore = None;
         }
+        let mut feet = Feet::at(old, p.at, 13.);
+        feet.ignored_y = p.ignore;
+        feet.grounded = p.grounded;
+        feet.drop = keys.drop;
         if p.speed[1] >= 0.
-            && let Some(y) = floor(&self.map, p.at, old[1], p.ignore)
+            && let Some(s) = self.map.landing(1, feet, start, end)?
         {
+            let y = s.point[1];
+            p.support = Some(s);
             if !p.grounded && p.speed[1] > 6. {
                 self.events.push(Event::Puff("step", [p.at[0], y]));
             }
@@ -492,7 +488,9 @@ impl Run {
             p.animator.reset();
             self.scroll = (p.at[0] - 400.).max(0.);
             self.shake = 6.;
+            p.support = None;
         }
+        Ok(())
     }
     fn animation(&mut self, rig: &MotionBank) -> Result<()> {
         let p = &mut self.player;
@@ -845,7 +843,7 @@ impl Run {
         self.shake = (self.shake - 0.65).max(0.);
         self.streak = (self.streak - 1).max(0);
         self.notice = (self.notice - 1).max(0);
-        self.controls(input, chapter.width);
+        self.controls(input, chapter.width)?;
         self.animation(rig)?;
         self.population(chapter)?;
         if self.player.hp <= 0 {

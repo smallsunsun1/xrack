@@ -158,7 +158,7 @@ fx-start = Restart
 fx-focus = Focus
 fx-enter = Edit a value and press Enter.
 fx-titlegraph = Graph
-fx-fxfilter = Workshop assets (*.xrvfx *.psd *.psb *.aseprite *.ase *.png *.tmj *.tmx *.xreffect *.xrsprite *.xrworld *.xrwater)
+fx-fxfilter = Workshop assets (*.xrvfx *.psd *.psb *.aseprite *.ase *.png *.tmj *.tmx *.xreffect *.xrsprite *.xratlas *.xrworld *.xrwater *.xrstage *.xrskill)
 
 fx-reset-brush = Reset brush
 
@@ -171,6 +171,20 @@ fx-other-language = 简体中文
 fx-outfit = Outfit
 
 fx-tool-caption = { $code ->
+    [stage-motion] Copy rig inputs
+    [map-collider] Draw collider
+    [map-apply-collider] Apply collider
+    [map-reset-collider] Reset collider
+    [stage-fire] Flame
+    [stage-ripple] Breaking wave
+    [stage-entry] Water entry
+    [stage-fracture] Break sprite
+    [stage-reflect] Water surface
+    [stage-copy] Duplicate
+    [stage-delete] Remove
+    [stage-event] Add event
+    [stage-camera-key] Camera cue
+    [stage-delete-key] Remove cue
     [liquid-planar] 2D tank
     [liquid-space] 3D reservoir
     [liquid-shore] Shore
@@ -179,6 +193,9 @@ fx-tool-caption = { $code ->
     [liquid-clear] Clear pulses
     [op-lookup] Read { $name }
     [op-formula] { $name }
+    [skin-contour] Draw shadow
+    [skin-finish] Apply outline
+    [skin-reset-outline] Reset outline
     [skin-material] Material
     [map-bake-region] Bake region
     [obj-move] Object select
@@ -256,6 +273,20 @@ fx-tool-caption = { $code ->
    *[other] { $name }
     }
 fx-tool-explain = { $code ->
+    [stage-motion] Use the rig preview recording
+    [map-collider] Start on an occupied tile
+    [map-apply-collider] Update every matching tile
+    [map-reset-collider] Use the grid shape
+    [stage-fire] Torch with receiver light
+    [stage-ripple] Make a wave and a reflection
+    [stage-entry] Start a splash and a pulse
+    [stage-fracture] Fracture the selected prop
+    [stage-reflect] Add a shallow water solver
+    [stage-copy] Reuse the same skill or actor
+    [stage-delete] Remove selection and attachments
+    [stage-event] Trigger an effect on this tick
+    [stage-camera-key] Start a camera impulse
+    [stage-delete-key] Remove selected skill key
     [liquid-planar] Planar FLIP / PIC
     [liquid-space] Volumetric FLIP surface
     [liquid-shore] Variable bed and waves
@@ -264,6 +295,9 @@ fx-tool-explain = { $code ->
     [liquid-clear] Keep initial conditions
     [op-lookup] Table or matrix
     [op-formula] Validated expression
+    [skin-contour] Click to place shadow points
+    [skin-finish] Close and preview the shadow
+    [skin-reset-outline] Use the mesh boundary
     [skin-material] Surface maps and shadows
     [map-bake-region] Keep other lighting pages
     [obj-move] Drag a marker or shape
@@ -386,6 +420,89 @@ fx-property = { $code ->
     [mat-cutoff] Alpha cutoff
     [annotation] Note
     [node-group] Card group
+    [preview-event] Preview event
+    [event-names] Available events
+    [event-position] Event position (XYZ)
+    [event-velocity] Velocity (XYZ)
+    [event-normal] Contact normal
+    [event-impact] Impact strength
+    [states-axis] Vertical parameter
+    [states-sync] Timing clip
+    [states-clip] Selected clip
+    [states-layer] Action on selected joint
+    [states-overlays] Masked actions
+    [states-transition-priority] Transition priority
+    [states-transition-ms] Transition duration / ms
+    [states-transition-mode] Interrupt policy
+    [states-transition-ease] Transition curve
+    [states-condition] Transition conditions
+    [mat-smooth] Smooth sampling
+    [mat-source] Shadow source
+    [mat-outline] Shadow contours
+    [mat-dissolve] Dissolve
+    [mat-rim] Dissolve edge
+    [mat-blend] Surface blend
+    [mat-water] Water response
+    [canvas-plane] Canvas layer
+    [canvas-order] Within layer
+    [canvas-mask] Sprite mask
+    [halo-enabled] Halo
+    [lamp-enabled] Illuminate receivers
+    [lamp-setup] Scene light settings
+    [platform-one-way] One-way platform
+    [platform-travel] Travel / px
+    [platform-period] Round trip / ms
+    [platform-conveyor] Conveyor / px per second
+    [tile-contours] Tile colliders
+    [stage-file] Place external asset
+    [stage-item] Select by ID
+    [stage-filter] Resource or instance filter
+    [stage-duration] Duration / ticks
+    [stage-camera] Camera center / px
+    [stage-view] Viewport size
+    [stage-ambient] Ambient RGB
+    [stage-map] Map .xrworld
+    [stage-water] Water & reflection
+    [stage-bg] Backdrop PNG
+    [stage-gravity] Gravity / px per second²
+    [stage-scale] Pixels per meter
+    [stage-casts] All skill instances
+    [stage-actors] All actors
+    [actor-id] Actor ID
+    [actor-at] World position / px
+    [actor-scale] Local scale
+    [actor-angle] Rotation / degrees
+    [actor-layer] Layer
+    [actor-order] Order
+    [actor-atlas] Atlas
+    [actor-sequence] Sequence
+    [actor-frame] Static sprite
+    [actor-clip] Starting motion
+    [actor-outfit] Outfit
+    [actor-path] Waypoints
+    [actor-tint] Tint
+    [actor-mask] Receive light mask
+    [actor-cast] Cast shadow mask
+    [actor-clip-mask] Clipping
+    [cast-id] Instance ID
+    [cast-asset] Skill asset
+    [cast-owner] Actor attachment
+    [cast-socket] Joint or socket
+    [cast-start] Start tick
+    [cast-offset] Local offset / px
+    [cast-target] Target in world
+    [cast-tint] Instance tint
+    [cast-critical] Protect this skill
+    [cast-parameters] Instance parameters
+    [skill-cues] Shared timeline
+    [skill-action] Selected cue
+    [skill-bindings] Live data bindings
+    [skill-parameter] Shared parameters
+    [skill-class] Effect type
+    [skill-graph] Shared effect graph
+    [cast-local] Local simulation space
+    [tile-material] Import .xrm2d / empty clears
+    [actor-controller] Motion input track
     [preview-scale] Preview pixels per unit
     [imports] Shared modules
     [instantiate] Emitter  /  path=name
@@ -547,6 +664,9 @@ fx-copy-region = Copy brush
 fx-stamp-guide = Drag across the map to create a brush. The first cell becomes its pivot. Click a palette card to reuse it.
 
 fx-metric = { $kind ->
+    [stage-count] { $a } actors   ·   { $b } skill instances
+    [stage-rate] { $a } particles   ·   { $b } splashes
+    [stage-deps] { $a } assets   ·   { $b } live bindings
     [reload-art] Reloaded textures { $a }   ·   Meshes { $b }
     [pool] Live { $a } / { $b }   ·   Emitters { $c }
     [traffic] Born { $a }   ·   Hits { $b }   ·   Events { $c }
@@ -561,6 +681,9 @@ fx-metric = { $kind ->
     [skin] Morphs { $a }   ·   Triangles { $b }
     [layers] Layers { $a }   ·   Images { $b }
     [bind] Choose Bind grid to paint weights
+    [state-time] { $a }   ·   Local time { $b } ms   ·   Last cue { $c }
+    [contour-points] Outline draft   ·   { $a } vertices   ·   Undo removes the last point
+    [shadow-mode] { $a }   ·   Light mask { $b }   ·   Shadow mask { $c }
     [frame] Frame { $a }   /   { $b }
     [brush] Brush   ·   { $a } px   /   { $b }%   ·   { $c }
     [water-stats] { $a } pulses   ·   { $b } frames
@@ -573,6 +696,7 @@ fx-metric = { $kind ->
     [warnings] Import warnings { $a }
     [world] Tiles { $a }   /   Regions { $b }
     [stamp] { $a }   ·   Brush { $b }   /   { $c }×
+    [stage-pieces] Shards { $a }   ·   Contacts { $b }   ·   Entries { $c }
     [pieces] Shards { $a }   ·   Contacts { $b }
     [lamps] Lamps { $a }   ·   Edges { $b }
     [sheet] Baked view   ·   Select Sheet to simulate again
@@ -637,3 +761,48 @@ water-step = { $code ->
     [wave] Wave surface
    *[other] { $code }
 }
+
+fx-trigger-event = Trigger
+
+fx-eight-directions = 8 directions
+fx-blend-samples = Blend samples
+fx-blend-guide = { $clip }  ·  Drag a point to position it, or drag the background to preview motion.
+
+stage-title = Stage
+stage-place = Add asset
+stage-filter-files = Stage assets (*.xratlas *.xrworld *.xrwater *.xrvfx *.xrskill *.png)
+stage-drop = Drop maps, atlases, effects or skills here
+stage-guide = Drag an actor to move it. Select a skill and click its target. Drag a cue to retime every instance.
+stage-open-take = Open take
+stage-cache = Record take
+stage-unfreeze = Live
+stage-freeze = Bake
+stage-sequence = Skill timeline
+stage-actions = Actors & effects
+stage-save = Export stage
+stage-duplicate = Duplicate
+stage-use = Add event
+stage-desktop = Desktop
+stage-compute = Mobile GPU
+stage-cpu = Mobile CPU
+stage-help = Drop external assets into the view. Changes stay local until saved.
+stage-summary = Two views share one simulation
+
+stage-apply = Bind
+stage-reset-value = Default
+stage-port = Input · { $name }
+stage-prompt = Source · { $name }
+stage-take-hint = Recorded water and contacts • Return to live mode to change gameplay input.
+stage-binding-source = { $name ->
+    [Time] Stage time
+    [Velocity] Socket velocity
+    [Normal] Surface normal
+    [Socket] Joint or socket
+    [Target] Impact target
+    [Material] Surface ID
+    [SplinePoint] Spline position
+    [SplineDirection] Spline tangent
+    [WaterDepth] Water depth
+    [WaterLevel] Surface height
+   *[other] Constant
+    }

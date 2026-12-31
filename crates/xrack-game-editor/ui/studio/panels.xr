@@ -301,9 +301,10 @@ export component EditorToolWindow inherits Window {
         resource-new-animation := Tool {x:150px;y:95px;width:124px;title <- @tr("resource-anim");run=>{root.issue.emit("resource-create",2);}}
         resource-new-particles := Tool {x:282px;y:95px;width:124px;title <- @tr("resource-effect");run=>{root.issue.emit("resource-create",3);}}
         resource-new-audio := Tool {x:414px;y:95px;width:124px;title <- @tr("resource-mix");run=>{root.issue.emit("resource-create",4);}}
-        new-graph := Tool {x:18px;y:136px;width:168px;title <- @tr("atelier-new-graph");run=>{root.issue.emit("resource-create",5);}}
-        new-stack := Tool {x:194px;y:136px;width:168px;title <- @tr("atelier-new-sprite");run=>{root.issue.emit("resource-create",6);}}
-        new-terrain := Tool {x:370px;y:136px;width:172px;title <- @tr("atelier-new-map");run=>{root.issue.emit("resource-create",7);}}
+        new-graph := Tool {x:18px;y:136px;width:124px;title <- @tr("atelier-new-graph");run=>{root.issue.emit("resource-create",5);}}
+        new-stack := Tool {x:150px;y:136px;width:124px;title <- @tr("atelier-new-sprite");run=>{root.issue.emit("resource-create",6);}}
+        new-terrain := Tool {x:282px;y:136px;width:124px;title <- @tr("atelier-new-map");run=>{root.issue.emit("resource-create",7);}}
+        new-stage := Tool {x:414px;y:136px;width:124px;title <- @tr("atelier-new-stage");run=>{root.issue.emit("resource-create",8);}}
         resource-open := Tool {x:18px;y:177px;width:254px;title <- @tr("resource-open");accent:true;run=>{root.issue.emit("resource-open",0);}}
         resource-model := Tool {x:284px;y:177px;width:258px;title <- @tr("resource-model");run=>{root.issue.emit("resource-model",0);}}
         Text {x:18px;y:216px;width:520px;height:23px;overflow <- elide;font-size:12px;color:#96b2ca;text <- root.preview-model;}

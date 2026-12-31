@@ -16,6 +16,7 @@ pub mod campaign;
 pub mod collaboration;
 pub mod combat;
 pub mod command;
+pub mod stage2d;
 pub use command::GameplayCommand;
 pub mod components;
 #[cfg(not(target_arch = "wasm32"))]

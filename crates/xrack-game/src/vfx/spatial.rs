@@ -26,6 +26,21 @@ pub struct Delivery {
     pub skipped: u32,
     pub cells: u32,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeliveryStatus {
+    Delivered,
+    OutsideBounds,
+    NoListener,
+    Unavailable,
+    Capacity,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct TraceDelivery {
+    pub channel: String,
+    pub point: V3,
+    pub receiver: Option<Source>,
+    pub status: DeliveryStatus,
+}
 struct Stream {
     schema: Channel,
     pitch: f32,
@@ -85,6 +100,8 @@ pub struct Spatial {
     batches: u32,
     /// The last explicit dispatch or automatic delivery of a non-empty batch.
     pub last: Delivery,
+    pub trace: Vec<TraceDelivery>,
+    pub omitted: u32,
 }
 impl Spatial {
     pub fn pending(&self) -> usize {
@@ -180,16 +197,32 @@ impl Bus {
             messages: hub.pending as u32,
             ..Default::default()
         };
+        hub.trace.clear();
+        hub.omitted = 0;
         for (name, stream) in &mut hub.channels {
             let mut touched = BTreeSet::new();
             for row in std::mem::take(&mut stream.rows) {
                 let cell = stream.cell(row.point);
                 touched.insert(cell);
+                let mut matched = false;
+                let mut trace = |target: Option<Source>, status| {
+                    if hub.trace.len() < 2048 {
+                        hub.trace.push(TraceDelivery {
+                            channel: name.clone(),
+                            point: row.point,
+                            receiver: target,
+                            status,
+                        });
+                    } else {
+                        hub.omitted = hub.omitted.saturating_add(1);
+                    }
+                };
                 if let Some(targets) = stream.cells.get(&cell) {
                     for &target in targets {
                         if !stream.zones[&target].contains(row.point) {
                             continue;
                         }
+                        matched = true;
                         let e = self
                             .program(target)
                             .and_then(|p| Event::message(p, name, row.point, &row.values).ok());
@@ -197,10 +230,29 @@ impl Bus {
                             && e.is_some_and(|event| self.send(EffectInput { target, event }))
                         {
                             stats.delivered += 1;
+                            trace(Some(target), DeliveryStatus::Delivered);
                         } else {
                             stats.skipped = stats.skipped.saturating_add(1);
+                            trace(
+                                Some(target),
+                                if e.is_some() {
+                                    DeliveryStatus::Capacity
+                                } else {
+                                    DeliveryStatus::Unavailable
+                                },
+                            );
                         }
                     }
+                }
+                if !matched {
+                    trace(
+                        None,
+                        if stream.zones.is_empty() {
+                            DeliveryStatus::NoListener
+                        } else {
+                            DeliveryStatus::OutsideBounds
+                        },
+                    );
                 }
             }
             stats.cells += touched.len() as u32;

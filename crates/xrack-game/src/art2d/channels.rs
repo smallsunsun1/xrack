@@ -5,6 +5,7 @@ use super::*;
 #[derive(Default, Clone)]
 pub struct SurfaceMaps {
     pub material: Material,
+    pub silhouette: Vec<Contour>,
     /// Linear tangent normal, opacity, packed AO/roughness/metal/height,
     /// and display-referred emissive color, respectively.
     pub channels: [Option<Image>; 4],
@@ -24,8 +25,11 @@ impl Atlas {
         let mut pages = vec![];
         let mut slots = BTreeMap::new();
         let mut result = BTreeMap::new();
+        let mut contours = Vec::new();
         for (key, spec) in maps {
-            let f = self.frames.get(&key).ok_or("Unknown material sprite")?;
+            let f = self.frames.get_mut(&key).ok_or("Unknown material sprite")?;
+            validate_silhouette(&spec.silhouette)?;
+            contours.push((key.clone(), spec.silhouette));
             let size = self
                 .pages
                 .get(f.page as usize)
@@ -110,6 +114,11 @@ impl Atlas {
                 }
             }
             result.insert(key, material);
+        }
+        for (key, paths) in contours {
+            if let Some(frame) = self.frames.get_mut(&key) {
+                frame.silhouette = paths;
+            }
         }
         self.pages.extend(pages);
         Ok(result)

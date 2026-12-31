@@ -54,3 +54,56 @@ fx-next = Next
 fx-hold = Freeze FX
 fx-live = Live FX
 promise = A promise at sea
+
+fx-source-row = { $name }   ·   Target { $n }
+fx-earlier-layer = Previous FX
+fx-later-layer = Next FX
+fx-last-event = Last event
+fx-region-row = { $name }   { $used } / { $wanted }  ·  { $reason ->
+    [Required] Protected
+    [Visible] Visible
+    [Reduced] Reduced
+    [OutsideView] Outside view
+    [VolumeBudget] Volume limit
+    [ParticleBudget] Particle limit
+   *[other] Waiting
+    }
+fx-trace-row = { $channel }  ·  { $status ->
+    [Delivered] Delivered
+    [NoEvent] No input this frame
+    [NotSubscribed] No listener
+    [OutsideBounds] Outside the receiver
+    [NoCapacity] Event queue full
+    [MissingAsset] Missing resource
+    [Disabled] Disabled emitter
+    [Culled] Hidden
+    [Sheet] Baked flipbook
+    [Reduced] Reduced capacity
+    [AwaitingReadback] Waiting for device observation
+    [AwaitingSimulation] Waiting for simulation
+    [TraceTruncated] History truncated
+   *[other] No instance
+    }
+
+rehearsal = Rehearsal   { $tick } / { $total }
+stage-to-live = Live simulation
+stage-to-bake = Play baked take
+stage-pause = Pause
+stage-start = Restart
+
+fx-fold = Hide scene list
+fx-show = Browse scene
+fx-selection = Scene   ·   Emitters   { $n }
+fx-any = All
+fx-clear = Clear filters
+by-asset = Asset   { $v }
+by-source = Instance   { $v }
+by-camera = View   { $v }
+by-event = Event   { $v }
+by-emitter = FX   { $v }
+fx-columns = Instance    /    Emitter    /    Event    /    Assigned slots
+fx-select-row = #{ $n }      { $title }      ·      { $event }      ·      { $used } / { $wanted }
+fx-no-matches = No matching emitters in this frame
+fx-pager = { $n }   /   { $total }
+fx-previous-page = Previous page
+fx-next-page = Next page

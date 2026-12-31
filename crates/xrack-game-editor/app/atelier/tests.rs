@@ -44,6 +44,8 @@ fn window_commands_and_timeline_match_interpreted_source()
     let live = program.create("AtelierDesk")?;
     let mut compiled = AtelierDesk::new();
     compiled.set_ticks(23);
+    compiled.set_event_input("impact".into());
+    live.set("event-input", Value::String("impact".into()))?;
     live.set("ticks", Value::Int(23))?;
     let a = Rc::new(RefCell::new(Vec::new()));
     let b = Rc::new(RefCell::new(Vec::new()));
@@ -58,12 +60,17 @@ fn window_commands_and_timeline_match_interpreted_source()
         }
     })?;
     let size = Size::new(1360., 854.);
+    let stage_view = compiled.as_weak();
     let mut left = UiDriver::headless(compiled, size);
     let mut right = UiDriver::headless(live.clone(), size);
     for (button, op, n) in [
         ("rig-page", "workspace", 1),
         ("map-page", "workspace", 2),
+        ("stage-page", "workspace", 4),
         ("effects-page", "workspace", 0),
+        ("event-prev", "event-next", 1),
+        ("event-next", "event-next", 0),
+        ("event-fire", "event-fire", 0),
         ("reload-art", "reload-art", 0),
         ("debug-mode", "panel", 1),
         ("undo-edit", "undo", 0),
@@ -77,6 +84,21 @@ fn window_commands_and_timeline_match_interpreted_source()
         right.click(button);
         assert_eq!(*a.borrow(), *b.borrow(), "{button}");
         assert_eq!(a.borrow().last(), Some(&(op.to_owned(), n)), "{button}");
+    }
+    stage_view.upgrade().unwrap().set_mode(4);
+    live.set("mode", Value::Int(4))?;
+    left.resize(size);
+    right.resize(size);
+    for (button, op) in [
+        ("stage-tier", "stage-tier"),
+        ("stage-copy", "stage-copy"),
+        ("stage-event", "stage-event"),
+        ("stage-take", "stage-take"),
+    ] {
+        left.click(button);
+        right.click(button);
+        assert_eq!(*a.borrow(), *b.borrow(), "{button}");
+        assert_eq!(a.borrow().last(), Some(&(op.to_owned(), 0)));
     }
     left.click("play");
     right.click("play");
@@ -1204,7 +1226,9 @@ fn failed_tile_undo_keeps_history_and_does_not_recreate_the_asset() -> Result<()
     s.property("brush", "3")?;
     let before = s.map.source.map.palette[&3].hit_points;
     s.property("hp", "37")?;
-    s.map.bake_light()?;
+    // A transient preview is not itself an undoable document change.
+    let sample = s.map.sample_light()?;
+    s.map.stage.borrow_mut().art.baked = Some(sample);
     let edited = s.map.source.map.palette.remove(&3).unwrap();
     assert_eq!(edited.hit_points, 37);
     assert!(s.map.history(true).is_err());
@@ -1216,5 +1240,866 @@ fn failed_tile_undo_keeps_history_and_does_not_recreate_the_asset() -> Result<()
     assert!(s.map.stage.borrow().art.baked.is_none());
     s.map.history(false)?;
     assert_eq!(s.map.source.map.palette[&3].hit_points, 37);
+    Ok(())
+}
+
+#[test]
+fn rebake_imported_sections_clear_save_and_undo_share_a_document() -> Result<()> {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("island.xrworld");
+    let mut options = options(Sample::Map);
+    let mut s = Session::new(&options)?;
+    s.map.bake_section()?;
+    s.save(&file)?;
+    options.source = Some(file);
+    let mut s = Session::new(&options)?;
+    let mut ui = AtelierDesk::new();
+    s.publish(&mut ui, true)?;
+    assert!(ui.get_light_baked());
+    s.property("hp", "57")?;
+    s.publish(&mut ui, true)?;
+    assert!(!ui.get_light_baked());
+    s.map.bake_light()?;
+    let out = dir.path().join("copy/map.xrworld");
+    s.save(&out)?;
+    let cooked = tiled::Imported::reopen(&out)?;
+    assert_eq!(cooked.index.irradiance.len(), 1);
+    let bounds = s.map.stage.borrow().art.bounds;
+    let restored = cooked.preview_pages(bounds)?.ok_or("Missing bake")?;
+    let stage = s.map.stage.borrow();
+    assert_eq!(
+        restored.indirect,
+        stage.art.baked.as_ref().unwrap().indirect
+    );
+    drop(stage);
+    s.command("lightmap", 0)?;
+    s.publish(&mut ui, true)?;
+    assert!(!ui.get_light_baked() && s.map.dirty());
+    s.save(&out)?;
+    assert_eq!(tiled::Imported::reopen(&out)?.page_count(), 0);
+    s.command("undo", 0)?;
+    s.publish(&mut ui, true)?;
+    assert!(ui.get_light_baked() && s.map.dirty());
+    s.command("redo", 0)?;
+    s.publish(&mut ui, true)?;
+    assert!(!ui.get_light_baked() && !s.map.dirty());
+    Ok(())
+}
+
+#[test]
+fn preview_controller_keeps_input_changes_across_seek_and_refreshes_the_active_card() -> Result<()>
+{
+    let mut s = Session::new(&options(Sample::Skin))?;
+    s.command("tool", 20)?;
+    s.property("states-data",r#"{"entry":"Cruise","states":{"Cruise":{"parameter":"","points":[{"at":0,"clip":"Swim"}]},"Surge":{"parameter":"","points":[{"at":0,"clip":"Swim"}]}},"transitions":[{"from":"Cruise","to":"Surge","gate":{"Above":["trigger",0.5]},"fade_ms":175,"minimum_ms":50},{"from":"Surge","to":"Cruise","gate":{"After":660},"fade_ms":220,"minimum_ms":50}]}"#)?;
+    let mut ui = AtelierDesk::new();
+    for (tick, signal, expected) in [
+        (36, Some(0), "Cruise"),
+        (37, Some(1), "Surge"),
+        (43, Some(0), "Surge"),
+        (76, None, "Cruise"),
+        (43, None, "Surge"),
+        (36, None, "Cruise"),
+        (76, None, "Cruise"),
+    ] {
+        s.tick = tick;
+        if let Some(v) = signal {
+            s.property("states-parameters", &format!("{{\"trigger\":{v}}}"))?;
+        }
+        s.publish(&mut ui, signal.is_some())?;
+        let active = ui
+            .get_nodes()
+            .iter()
+            .filter(|i| i.tone == Color(panel::MINT))
+            .map(|i| i.title.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(active, [expected], "tick {tick}");
+        let legend = ui.get_legend();
+        assert_eq!(legend.kind, "state-time");
+        assert_eq!(legend.a, expected);
+        if tick == 37 {
+            assert_eq!(legend.b, "16");
+        }
+        if tick == 43 {
+            assert_eq!(legend.b, "116");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn material_resolution_reaches_ordinary_tiles() -> Result<()> {
+    let map = demos::island()?;
+    let mut pack = map.sprites(Default::default())?;
+    let mut art = view::Artwork::new([800., 308.]);
+    for key in pack.book.sprites.keys() {
+        pack.book.materials.insert(
+            key.clone(),
+            art::Material {
+                smooth: true,
+                cast: 4,
+                emission: [3., 2., 1.],
+                ..Default::default()
+            },
+        );
+        assert!(pack.book.material(key, 0, Default::default())?.smooth);
+    }
+    let library = art.mount(pack.book, pack.atlas)?;
+    assert!(library.map(&mut art, &map.index, &map.map, 0, 0)? > 0);
+    assert!(
+        art.draws.iter().all(|d| d.material.smooth
+            && d.material.cast == 4
+            && d.material.emission == [3., 2., 1.])
+    );
+    Ok(())
+}
+
+#[test]
+fn selected_emitter_uses_its_external_channel_even_when_links_move() -> Result<()> {
+    let mut graph = demos::impact();
+    let mut layer = graph.emitters[0].clone();
+    layer.name = "foam".into();
+    graph.emitters.push(layer);
+    graph.channels.push("splash".into());
+    graph.links.push(fx::Link::new(
+        None,
+        fx::Signal::Channel("splash".into()),
+        "foam",
+        12,
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("spray.xrvfx");
+    std::fs::write(&path, graph.encode()?).map_err(err)?;
+    let mut o = options(Sample::Aurora);
+    o.source = Some(path);
+    o.tick = 0;
+    let mut s = Session::new(&o)?;
+    let page = graph::pages(s.effect.doc.asset())
+        .iter()
+        .position(|s| matches!(s,Page::Layer(name,fx::Stage::Update) if name=="foam"))
+        .unwrap();
+    s.effect.select(page)?;
+    s.stroke("begin", [400., 154.], [0.; 2])?;
+    s.effect.seek(4)?;
+    let report = s.effect.timeline.report();
+    assert_eq!(report.layer_counts[0].1, 0);
+    assert_eq!(report.layer_counts[1].1, 12);
+    s.property("preview-event", "break")?;
+    s.effect.doc.edit(|g| {
+        g.links.reverse();
+        Ok(())
+    })?;
+    s.effect.synchronize()?;
+    s.effect.trigger(400., 154.)?;
+    let [Command::Trigger(e)] = s.effect.timeline.inputs(4) else {
+        return Err("No event".into());
+    };
+    assert_eq!(
+        Some(e.signals()),
+        s.effect
+            .program
+            .signal(&fx::Signal::Channel("break".into()))
+    );
+    Ok(())
+}
+
+#[test]
+fn moving_a_blend_sample_and_previewing_input_survive_reopen() -> Result<()> {
+    let mut state = Session::new(&options(Sample::Skin))?;
+    state.command("tool", 20)?;
+    let mut ui = AtelierDesk::new();
+    state.publish(&mut ui, true)?;
+    state.canvas("blend-grid", 0, 0, 0., 0.)?;
+    state.publish(&mut ui, true)?;
+    assert!(ui.get_controller_view() && !ui.get_blend_wires().is_empty());
+    assert_eq!(ui.get_blend_points().len(), 10);
+    state.canvas("blend-start", 0, 0, 200., 108.)?;
+    state.canvas("blend-end", 0, 0, 180., 120.)?;
+    state.canvas("blend-start", 0, 0, 120., 133.)?;
+    state.canvas("blend-end", 0, 0, 120., 133.)?;
+    state.publish(&mut ui, true)?;
+    let cursor = ui.get_blend_points().last().cloned().unwrap();
+    assert!((cursor.x - 120.).abs() < 0.01);
+    state.property("states-layer", "Swim")?;
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("hero.xratlas");
+    state.export(&target, 1, 1)?;
+    let asset = sprites::Bundle::open(&target)?;
+    let graph = &asset.book.rigs.values().next().unwrap().motion.graph;
+    assert_eq!(graph.overlays.len(), 1);
+    let p = &graph.states.values().next().unwrap().points[1];
+    assert_eq!([p.at, p.y], [0.78, -0.13]);
+    Ok(())
+}
+
+#[test]
+fn painted_caster_and_cutouts_are_portable_and_undoable() -> Result<()> {
+    let mut s = Session::new(&options(Sample::Skin))?;
+    let mut ui = AtelierDesk::new();
+    s.publish(&mut ui, true)?;
+    s.command("tool", 23)?;
+    for p in [[340., 125.], [445., 125.], [445., 173.], [340., 173.]] {
+        s.stroke("begin", p, [0.; 2])?;
+        s.stroke("end", p, [0.; 2])?;
+    }
+    let scratch = tempfile::tempdir().unwrap();
+    assert!(s.skin.dirty());
+    assert!(s.skin.save(&scratch.path().join("body.xrsprite")).is_err());
+    s.publish(&mut ui, true)?;
+    assert_eq!(ui.get_legend().kind, "contour-points");
+    assert_eq!(ui.get_legend().a, "4");
+    assert!(s.skin.export(&scratch.path().join("body.xratlas")).is_err());
+    assert!(s.skin.select(0).is_err());
+    assert!(scratch.path().read_dir().unwrap().next().is_none());
+    s.command("undo", 0)?;
+    s.stroke("begin", [340., 173.], [0.; 2])?;
+    s.stroke("end", [340., 173.], [0.; 2])?;
+    s.command("tool", 24)?;
+    s.publish(&mut ui, true)?;
+    assert!(
+        !s.skin
+            .stage
+            .borrow()
+            .art
+            .lighting_for_pose()?
+            .edges
+            .is_empty()
+    );
+    s.command("undo", 0)?;
+    s.publish(&mut ui, true)?;
+    assert!(
+        s.skin
+            .stage
+            .borrow()
+            .art
+            .lighting_for_pose()?
+            .edges
+            .is_empty()
+    );
+    s.command("redo", 0)?;
+    s.property("mat-smooth", "true")?;
+    s.property("mat-dissolve", "0.3")?;
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("body.xratlas");
+    s.export(&out, 1, 1)?;
+    let asset = sprites::Bundle::open(&out)?;
+    let key = asset.book.materials.keys().next().unwrap();
+    let material = asset.book.material(key, 0, Default::default())?;
+    assert_eq!(asset.book.sprites[key].silhouette.len(), 1);
+    assert!(material.shadow == art::ShadowSource::Outline && material.smooth);
+    assert_eq!(material.dissolve, 0.3);
+    s.property("mat-source", "Alpha")?;
+    s.property("mat-dissolve", "1")?;
+    s.publish(&mut ui, true)?;
+    assert!(
+        s.skin
+            .stage
+            .borrow()
+            .art
+            .lighting_for_pose()?
+            .edges
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[test]
+fn scene_light_envelopes_are_independent_of_drawing_halos_and_replay_at_the_same_tick() -> Result<()>
+{
+    let mut o = options(Sample::Aurora);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lamp.xrvfx");
+    std::fs::write(&path, demos::impact().encode()?).map_err(err)?;
+    o.source = Some(path);
+    o.tick = 0;
+    let mut s = Session::new(&o)?;
+    let mut ui = AtelierDesk::new();
+    s.property("lamp-enabled", "true")?;
+    s.property("halo-enabled", "false")?;
+    s.property("lamp-setup",r#"{"anchor":"Ballistic","range":3,"color":[1,0.15,0.08],"seconds":0.3,"shadows":true,"limit":1}"#)?;
+    s.publish(&mut ui, true)?;
+    s.command("event-fire", 0)?;
+    s.world = true;
+    s.publish(&mut ui, true)?;
+    assert_eq!(ui.get_lamps().len(), 1);
+    assert!(ui.get_lamps()[0].casts_shadow);
+    assert!(
+        s.effect.doc.asset().emitters[0]
+            .outputs
+            .iter()
+            .all(|o| !matches!(o, fx::Output::Light { .. }))
+    );
+    s.command("seek", 7)?;
+    s.publish(&mut ui, true)?;
+    let p = ui.get_lamps()[0].y;
+    assert!(p > 0.);
+    s.command("seek", 24)?;
+    s.publish(&mut ui, true)?;
+    assert!(ui.get_lamps().is_empty());
+    s.command("seek", 7)?;
+    s.publish(&mut ui, true)?;
+    assert_eq!(ui.get_lamps()[0].y, p);
+    Ok(())
+}
+
+#[test]
+fn a_platform_can_be_previewed_undone_and_reloaded_with_its_collision_shape() -> Result<()> {
+    let mut s = Session::new(&options(Sample::Map))?;
+    let mut ui = AtelierDesk::new();
+    s.property("platform-one-way", "true")?;
+    s.property("platform-travel", "[26,12]")?;
+    s.property("platform-period", "800")?;
+    assert!(s.property("platform-period", "0").is_err());
+    s.property(
+        "tile-contours",
+        r#"[{"vertices":[[-0.5,0.5],[0.5,-0.5],[0.5,0.5]]}]"#,
+    )?;
+    s.tick = 24;
+    s.publish(&mut ui, true)?;
+    let id = s.map.brush;
+    let tile = &s.map.source.map.palette[&id];
+    assert_eq!(tile.displacement(400), [26., 12.]);
+    let shapes = tile.outlines.clone();
+    s.command("undo", 0)?;
+    assert_ne!(s.map.source.map.palette[&id].outlines, shapes);
+    s.command("redo", 0)?;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("moving.xrworld");
+    s.save(&path)?;
+    let reopened = tiled::Imported::reopen(&path)?;
+    assert_eq!(reopened.map.palette[&id].outlines, shapes);
+    assert!(reopened.map.palette[&id].platform.unwrap().one_way);
+    Ok(())
+}
+
+#[test]
+fn reusable_stage_assets_keep_overrides_and_reject_a_bad_reload_without_losing_the_last_view()
+-> Result<()> {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path();
+    let atlas = root.join("hero.xratlas");
+    Session::new(&options(Sample::Skin))?.export(&atlas, 1, 1)?;
+    let mut v = demos::impact();
+    v.space = fx::Space::Canvas;
+    let effect = root.join("sparks.xrvfx");
+    let bytes = v.encode()?;
+    std::fs::write(&effect, &bytes).unwrap();
+    let mut s = Session::new(&options(Sample::Map))?;
+    let mut ui = AtelierDesk::new();
+    s.command("workspace", 4)?;
+    s.production.drop_files(
+        &[
+            atlas.to_string_lossy().into_owned(),
+            effect.to_string_lossy().into_owned(),
+        ],
+        [400., 154.],
+    )?;
+    s.publish(&mut ui, true)?;
+    assert_eq!(ui.get_mode(), 4);
+    assert_eq!(ui.get_stage_tracks().len(), 1);
+    assert_eq!(
+        s.production.player.plan.scene.casts[0].actor.as_deref(),
+        Some("hero")
+    );
+    assert_eq!(s.production.player.plan.scene.actors[0].at, [640., 360.]);
+    let initial = s.production.binding.clone();
+    assert!(s.property("cast-socket", "missing").is_err());
+    assert_eq!(s.production.binding, initial);
+    s.property("cast-socket", "joint-1")?;
+    s.command("seek", 7)?;
+    s.command("stage-event", 0)?;
+    s.command("stage-copy", 0)?;
+    s.property("cast-offset", "[14,2]")?;
+    let scene = &s.production.player.plan.scene;
+    assert_eq!(scene.casts[0].skill, scene.casts[1].skill);
+    assert_ne!(scene.casts[0].offset, scene.casts[1].offset);
+    s.canvas("stage-cue", 0, 1, 15., 0.)?;
+    assert_eq!(s.production.player.plan.skills[0].script.cues[1].tick, 10);
+    assert_eq!(s.production.player.plan.skills[1].script.cues[1].tick, 10);
+    s.command("undo", 0)?;
+    assert_eq!(s.production.player.plan.skills[1].script.cues[1].tick, 7);
+    s.command("redo", 0)?;
+    let before = s.production.binding.clone();
+    std::fs::write(&effect, b"broken graph").unwrap();
+    assert!(s.command("sample", 0).is_err());
+    assert_eq!(s.production.binding, before);
+    s.publish(&mut ui, true)?;
+    std::fs::write(&effect, bytes).unwrap();
+    s.command("sample", 0)?;
+    assert_ne!(s.production.binding, before);
+    let id = s.production.player.plan.identity()?;
+    let save = root.join("publish/test.xrstage");
+    s.save(&save)?;
+    assert!(!s.production.dirty());
+    assert_eq!(s.production.player.plan.identity()?, id);
+    let cache = root.join("test.xrtake");
+    s.cache(&cache)?;
+    s.command("stage-tier", 0)?;
+    s.production.replay(&cache)?;
+    assert!(s.production.player.baked());
+    s.command("seek", 11)?;
+    s.publish(&mut ui, true)?;
+    assert_eq!(ui.get_stage_keys().len(), 4);
+    assert_eq!(s.production.player.frame.triggers.len(), 1);
+    assert_eq!(ui.get_ticks(), 11);
+    s.command("stage-take", 0)?;
+    assert!(!s.production.player.baked());
+    Ok(())
+}
+
+#[test]
+fn typed_trigger_fields_and_contact_properties_are_checked_before_scheduling() -> Result<()> {
+    let mut graph = demos::impact();
+    graph.attributes = vec!["amount".into()];
+    graph.payloads.insert(
+        "break".into(),
+        [("amount".into(), fx::FieldType::Integer)].into(),
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("typed.xrvfx");
+    std::fs::write(&path, graph.encode()?).unwrap();
+    let mut o = options(Sample::Aurora);
+    o.source = Some(path);
+    o.tick = 0;
+    let mut s = Session::new(&o)?;
+    s.property("event-position", "[13.75,-4,2]")?;
+    assert!(s.property("event-position", "[0,0]").is_err());
+    assert!(s.property("event-position", "[0,0,2e30]").is_err());
+    s.property("event-velocity", "[4,5,0]")?;
+    s.property("event-impact", "0.7")?;
+    s.property("event-value/amount", "9")?;
+    assert!(s.property("event-value/amount", "2.75").is_err());
+    assert!(s.property("preview-event", "oops").is_err());
+    s.command("event-fire", 0)?;
+    let [Command::Trigger(event)] = s.effect.timeline.inputs(0) else {
+        return Err("Missing input".into());
+    };
+    assert_eq!(
+        event.payload(&s.effect.program, "break")?["amount"],
+        fx::Datum::Integer(9)
+    );
+    assert_eq!(event.particle.position(), [13.75, -4., 2.]);
+    assert_eq!(event.particle.data[fx::VEL][0], 4.);
+    assert_eq!(event.particle.data[fx::HIT][3], 0.7);
+    let pointer = s.effect.effect_point([510., 82.]);
+    s.effect.trigger(510., 82.)?;
+    s.command("event-fire", 0)?;
+    let [Command::Trigger(repeated)] = s.effect.timeline.inputs(2) else {
+        return Err("Expected a repeated event".into());
+    };
+    assert_eq!(repeated.particle.position(), pointer);
+    Ok(())
+}
+
+#[test]
+fn moving_actor_and_bound_light_survive_a_template_export_with_generated_water() -> Result<()> {
+    let root = tempfile::tempdir().unwrap();
+    let mut s = Session::new(&options(Sample::Skin))?;
+    let file = root.path().join("actor.xratlas");
+    s.export(&file, 1, 1)?;
+    s.command("workspace", 4)?;
+    s.property("stage-file", file.to_str().unwrap())?;
+    s.property("actor-path", r#"[{"tick":20,"at":[740,360]}]"#)?;
+    s.property("stage-template", "fire")?;
+    s.property("stage-template", "wave")?;
+    s.property("stage-template", "entry")?;
+    s.command("seek", 21)?;
+    let play = &s.production.player;
+    assert_eq!(play.frame.splashes, 2);
+    assert!(play.frame.water_volume > 0.);
+    let flash = play.players[0].planar_lights(4)?;
+    assert_eq!(flash.len(), 1);
+    assert_eq!(flash[0].position, [740., 360.]);
+    let path = root.path().join("release/session.xrstage");
+    s.export(&path, 1, 1)?;
+    let mut o = options(Sample::Map);
+    o.source = Some(path);
+    o.tick = 21;
+    let loaded = Session::new(&o)?;
+    let play = &s.production.player;
+    assert_eq!(loaded.production.player.frame.surface, play.frame.surface);
+    assert_eq!(
+        loaded.production.player.particle_count(),
+        play.particle_count()
+    );
+    assert_eq!(
+        loaded.production.player.plan.identity()?,
+        play.plan.identity()?
+    );
+    Ok(())
+}
+
+#[test]
+fn stage_binding_picker_infers_custom_fields_and_never_changes_its_external_graph() -> Result<()> {
+    let mut graph = demos::impact();
+    graph.space = fx::Space::Canvas;
+    graph.types.insert("time".into(), fx::FieldType::Scalar);
+    graph.parameters.insert("time".into(), [0.; 4]);
+    graph.attributes = vec!["emit".into()];
+    graph.payloads.insert(
+        "break".into(),
+        [("emit".into(), fx::FieldType::Point)].into(),
+    );
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("burst.xrvfx");
+    let bytes = graph.encode()?;
+    std::fs::write(&path, &bytes).unwrap();
+    let mut s = Session::new(&options(Sample::Aurora))?;
+    s.command("workspace", 4)?;
+    s.property("stage-file", path.to_str().unwrap())?;
+    s.canvas("stage-cue", 0, 0, 0., 0.)?;
+    s.command("select-source", 0)?;
+    s.command("bind-port", 0)?;
+    let stage = &s.production.player;
+    let trigger = &stage.frame.triggers[0];
+    assert_eq!(
+        trigger
+            .event
+            .payload(&stage.plan.skills[0].program, "break")?["emit"],
+        fx::Datum::Point([640., 360., 0.])
+    );
+    s.command("select-port", 0)?;
+    s.command("bind-port", 0)?;
+    s.command("seek", 61)?;
+    assert_eq!(s.production.player.frame.values[0].2[0], 1.);
+    s.command("reset-port", 0)?;
+    assert!(s.production.player.frame.values.is_empty());
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+    Ok(())
+}
+
+#[test]
+fn map_markers_and_splines_resolve_companions_after_a_second_book() -> Result<()> {
+    let mut m = demos::island()?;
+    let mut art = view::Artwork::new([800., 308.]);
+    art.textures.push(art::Image::blank([1, 1])?);
+    let layer = m.index.layers[0].key;
+    let id = 3;
+    m.index.landmarks.push(art::Landmark {
+        id: 739,
+        layer,
+        shape: art::ObjectShape::Tile(art::Tile::new(id)),
+        name: "Fixture".into(),
+        class: String::new(),
+        visible: true,
+        template: None,
+        projection: art::Transform::default(),
+        at: [75., 77.],
+        size: [32.; 2],
+        angle: 0.,
+        properties: Default::default(),
+    });
+    let key = |at| art::Control {
+        at,
+        width: 7.,
+        incoming: [0.; 2],
+        outgoing: [0.; 2],
+    };
+    m.index.strips.push(art::Strip {
+        layer,
+        path: art::Path {
+            closed: true,
+            keys: vec![
+                key([25., 32.]),
+                key([200., 32.]),
+                key([200., 152.]),
+                key([25., 152.]),
+            ],
+        },
+        border: id,
+        fill: Some(id),
+        repeat: 18.,
+        solid: false,
+        occludes: false,
+        tolerance: 0.1,
+        decorations: vec![art::Decoration::along(id, 42.)],
+    });
+    for sprite in &m.images {
+        m.surfaces.insert(
+            sprite.key.clone(),
+            art::SurfaceMaps {
+                material: art::Material {
+                    smooth: true,
+                    cast: 8,
+                    lights: 2,
+                    emission: [1., 0., 0.],
+                    ..Default::default()
+                },
+                channels: [
+                    Some(sprite.image.clone()),
+                    None,
+                    None,
+                    Some(sprite.image.clone()),
+                ],
+                ..Default::default()
+            },
+        );
+    }
+    let bundle = m.sprites(Default::default())?;
+    let lib = art.mount(bundle.book, bundle.atlas)?;
+    let before = lib.map(&mut art, &m.index, &m.map, 10, 42)?;
+    assert!(before > 196);
+    assert!(art.draws.iter().any(|d| d.key.order == 1));
+    assert!(
+        art.draws
+            .iter()
+            .all(|d| d.material.normals.is_some_and(|p| p >= 2)
+                && d.material.glow.is_some_and(|p| p >= 2)
+                && d.material.lights == 2
+                && d.material.cast == 8
+                && d.material.smooth)
+    );
+    art.view().validate()?;
+    Ok(())
+}
+
+#[test]
+fn a_scrub_uses_the_same_spring_history_as_continuous_motion() -> Result<()> {
+    let mut s = Session::new(&options(Sample::Skin))?;
+    let mut ui = AtelierDesk::new();
+    s.skin.joint = 2;
+    s.command("tool", 19)?;
+    s.command("tool", 20)?;
+    for i in 0..=45 {
+        s.tick = i;
+        s.publish(&mut ui, i == 0)?;
+    }
+    let pose = || -> Result<art::Pose> {
+        s.skin
+            .stage
+            .borrow()
+            .art
+            .skins
+            .values()
+            .next()
+            .map(|a| a.pose.clone())
+            .ok_or("No skinned draw".into())
+    };
+    let expected = pose()?;
+    for tick in [12, 45] {
+        s.command("seek", tick)?;
+        s.publish(&mut ui, true)?;
+    }
+    let stage = s.skin.stage.borrow();
+    assert_eq!(stage.art.skins.values().next().unwrap().pose, expected);
+    Ok(())
+}
+
+#[test]
+fn watched_graph_and_mesh_publish_without_linking_assets_into_the_player() -> Result<()> {
+    use xrack::game::stage2d as seq;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join("leaf.obj");
+    std::fs::write(&path, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+    let effect = fx::EffectGraph {
+        emitters: vec![fx::Layer {
+            outputs: vec![fx::Output::Mesh {
+                asset: "leaf.obj".into(),
+            }],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let graph = root.join("effect.xrvfx");
+    let original = effect.encode()?;
+    std::fs::write(&graph, &original).unwrap();
+    let mut scene = seq::Scene::default();
+    scene.casts.push(seq::Cast {
+        id: "leaves".into(),
+        skill: "effect.xrvfx".into(),
+        ..Default::default()
+    });
+    let input = root.join("hero.xrstage");
+    std::fs::write(&input, scene.encode()?).unwrap();
+    let mut desk = production::Desk::open(Some(&input), None, 3)?;
+    let initial = desk.binding.clone();
+    std::fs::write(&graph, "broken").unwrap();
+    let message = desk.poll(1.).unwrap_err();
+    assert!(message.contains("leaves") && message.contains("Kept last"));
+    assert_eq!(initial, desk.binding);
+    std::fs::write(&graph, original).unwrap();
+    assert!(desk.poll(0.75)?);
+    assert_ne!(desk.binding, initial);
+    assert_eq!(desk.tick(), 3);
+    let out = root.join("publish");
+    let dest = out.join("copy.xrstage");
+    desk.save(&dest, false)?;
+    let scene = seq::Scene::decode(&std::fs::read(&dest).unwrap())?;
+    assert!(out.join(&scene.geometry["leaf.obj"].file).is_file());
+    let mut native =
+        effects::stage2d::Production::open(scene.clone(), fx::DeviceTier::Desktop, |key| {
+            assert!(!key.ends_with(".obj"));
+            std::fs::read(out.join(key)).map_err(err)
+        })?;
+    native.seek(3)?;
+    assert_eq!(native.plan.identity()?, desk.player.plan.identity()?);
+    assert!(
+        effects::stage2d::Production::open(scene, fx::DeviceTier::Desktop, |key| {
+            if key.ends_with(".xra") {
+                return Ok(vec![7; 40]);
+            }
+            std::fs::read(out.join(key)).map_err(err)
+        })
+        .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn painted_tile_collision_and_material_reimport_round_trip_as_runtime_pages() -> Result<()> {
+    let mut s = Session::new(&options(Sample::Map))?;
+    let mut ui = AtelierDesk::new();
+    s.publish(&mut ui, true)?;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("lit.xrm2d");
+    std::fs::write(
+        &path,
+        r#"{"settings":{"smooth":true,"lights":12,"cast":8,"emission":[0.5,0.2,0.1]}}"#,
+    )
+    .unwrap();
+    let initial = s.map.source.map.layout;
+    let layer = s.map.source.index.layers[0].key;
+    let mut cell = None;
+    s.map
+        .source
+        .map
+        .visit(layer, [[-20, -20], [20, 20]], |p, _, _| {
+            let at = initial.center(p);
+            if cell.is_none() && (60.0..740.).contains(&at[0]) && (42.0..266.).contains(&at[1]) {
+                cell = Some(p);
+            }
+        })?;
+    let cell = cell.ok_or("No visible test tile")?;
+    let at = initial.center(cell);
+    let id = s.map.source.map.get(layer, cell).unwrap().id;
+    s.command("tool", 27)?;
+    for p in [[-3., -2.], [3., -2.], [3., 2.]] {
+        s.stroke("begin", translate(at, p), [0.; 2])?;
+        s.stroke("end", translate(at, p), [0.; 2])?;
+    }
+    s.command("tool", 28)?;
+    assert_eq!(s.map.brush, id);
+    assert!(s.map.source.map.palette[&id].solid);
+    assert_eq!(s.map.source.map.palette[&id].outlines[0].vertices.len(), 3);
+    s.command("lightmap", 0)?;
+    s.property("tile-material", path.to_str().unwrap())?;
+    s.publish(&mut ui, true)?;
+    assert!(!ui.get_light_baked());
+    assert!(
+        s.map
+            .stage
+            .borrow()
+            .art
+            .draws
+            .iter()
+            .any(|d| d.material.smooth && d.material.cast == 8)
+    );
+    s.command("undo", 0)?;
+    s.publish(&mut ui, true)?;
+    assert!(ui.get_light_baked());
+    s.command("redo", 0)?;
+    let destination = dir.path().join("map.xrworld");
+    s.save(&destination)?;
+    let map = tiled::Imported::reopen(&destination)?;
+    let mat = map.surfaces[&map.map.palette[&id].frame].material;
+    assert_eq!(mat.emission, [0.5, 0.2, 0.1]);
+    assert_eq!(mat.lights, 12);
+    Ok(())
+}
+
+#[test]
+fn stage_multifile_drop_preserves_coordinates_in_both_backends()
+-> std::result::Result<(), Box<dyn std::error::Error>> {
+    use std::sync::Arc;
+    use xrack_runtime::{Component, DragEvent, Length};
+    let path = "crates/xrack-game-editor/ui/assets/atelier.xr";
+    let mut compiled =
+        xrack_compiler::prepare_preview(&std::fs::read_to_string(path)?, path, Default::default())?;
+    let cat = compiled.take_translation_catalog();
+    let (program, _) =
+        xrack_interpreter::Program::from_module_with_file_resources(&compiled.module, path, cat)?;
+    let mut live = program.create("AtelierDesk")?;
+    let mut native = AtelierDesk::new();
+    native.set_mode(4);
+    live.set("mode", Value::Int(4))?;
+    let a = Rc::new(RefCell::new(Vec::new()));
+    let b = Rc::new(RefCell::new(Vec::new()));
+    let dst = a.clone();
+    let _a = native
+        .place_files()
+        .connect(move |(items, x, y)| dst.borrow_mut().push((items.clone(), [*x, *y])));
+    let dst = b.clone();
+    let _b = live.connect("place-files", move |values| {
+        if let [Value::StringList(paths), Value::Float(x), Value::Float(y)] = values {
+            dst.borrow_mut().push((paths.clone(), [*x, *y]));
+        }
+    })?;
+    let size = Size::new(1360., 854.);
+    let path = UiDriver::headless(live.clone(), size).path("asset-drop");
+    let files: Arc<[String]> = vec!["actor.xratlas".to_string(), "fire.xrvfx".to_string()].into();
+    for ui in [&mut native as &mut dyn Component, &mut live] {
+        let scene = ui.render_shared();
+        assert!(ui.drag_event_at(&scene, &path, &DragEvent::FilesEntered(files.clone())));
+        assert!(ui.drag_event_at(
+            &scene,
+            &path,
+            &DragEvent::Moved {
+                x: Length(311.5),
+                y: Length(164.)
+            }
+        ));
+        assert!(ui.drag_event_at(&scene, &path, &DragEvent::FilesDropped(files.clone())));
+    }
+    assert_eq!(*a.borrow(), [(files.to_vec(), [311.5, 164.])]);
+    assert_eq!(*a.borrow(), *b.borrow());
+    assert_eq!(live.take_error(), None);
+    Ok(())
+}
+
+#[test]
+fn a_recorded_controller_plays_on_the_attached_stage_actor_after_reopen() -> Result<()> {
+    let mut state = Session::new(&options(Sample::Skin))?;
+    let mut ui = AtelierDesk::new();
+    state.skin.joint = 2;
+    state.command("tool", 19)?;
+    state.command("tool", 20)?;
+    state.canvas("blend-grid", 0, 0, 0., 0.)?;
+    state.command("seek", 9)?;
+    state.property("states-parameters", r#"{"x":1.0,"y":0.0}"#)?;
+    state.publish(&mut ui, true)?;
+    state.command("seek", 24)?;
+    state.publish(&mut ui, true)?;
+    let before = state
+        .skin
+        .stage
+        .borrow()
+        .art
+        .skins
+        .values()
+        .next()
+        .unwrap()
+        .pose
+        .clone();
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("hero.xratlas");
+    state.export(&path, 1, 1)?;
+    state.command("workspace", 4)?;
+    state.property("stage-file", path.to_str().unwrap())?;
+    state.command("tool", 10)?;
+    state.command("seek", 24)?;
+    let input = &state.production.player.plan.scene.actors[0].controller;
+    assert_eq!(input.as_ref().unwrap().changes[&9]["x"], 1.);
+    let scene = temp.path().join("target/sample.xrstage");
+    state.save(&scene)?;
+    let mut reloaded = production::Desk::open(Some(&scene), None, 24)?;
+    reloaded.seek(8)?;
+    reloaded.seek(24)?;
+    let expected = state.production.player.stage.borrow();
+    let actual = reloaded.player.stage.borrow();
+    let (&id, rig) = expected.art.skins.iter().next().unwrap();
+    assert_eq!(rig.pose, before);
+    assert!(!reloaded.player.frame.poses.is_empty());
+    assert_eq!(rig.pose, actual.art.skins[&id].pose);
     Ok(())
 }

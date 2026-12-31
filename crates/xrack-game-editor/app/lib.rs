@@ -563,6 +563,7 @@ struct Options {
 fn art_template(file: &std::path::Path) -> Option<atelier::Sample> {
     match file.extension()?.to_str()?.to_ascii_lowercase().as_str() {
         "xrvfx" => Some(atelier::Sample::Aurora),
+        "xrstage" | "xrskill" | "xratlas" => Some(atelier::Sample::Stage),
         "xrsprite" => Some(atelier::Sample::Skin),
         "xrworld" => Some(atelier::Sample::Map),
         "xrwater" => Some(atelier::Sample::Tank),
@@ -1167,6 +1168,14 @@ fn dispatch_task(
                 return Err(
                     "Use the sprite or mesh inputs on the emitter when editing an effect".into(),
                 );
+            }
+            if *new
+                && sample == atelier::Sample::Stage
+                && !path
+                    .extension()
+                    .is_some_and(|v| v.eq_ignore_ascii_case("xrstage"))
+            {
+                return Err("Create a .xrstage here. Export an atlas or build a skill from the Stage workspace.".into());
             }
             let task = atelier::Options {
                 profile: None,

@@ -499,6 +499,7 @@ fn textured_terrain_splits_repeats_before_packed_page_rotation() -> Result<()> {
         pivot: [8., 4.],
         sockets: Default::default(),
         collision: vec![],
+        silhouette: vec![],
     };
     let mesh = path.stroke(0.3, 20.)?.packed(&frame, [64; 2])?;
     assert_eq!(mesh.points.len(), 16);
@@ -901,13 +902,17 @@ fn state_blends_and_cues_cross_loops_once_and_reject_instant_cycles() -> Result<
         "go".into(),
         MotionState {
             parameter: "speed".into(),
+            vertical: String::new(),
+            sync: None,
             points: vec![
                 BlendPoint {
                     at: 0.,
+                    y: 0.,
                     clip: "idle".into(),
                 },
                 BlendPoint {
                     at: 1.,
+                    y: 0.,
                     clip: "walk".into(),
                 },
             ],
@@ -923,6 +928,9 @@ fn state_blends_and_cues_cross_loops_once_and_reject_instant_cycles() -> Result<
             gate: Gate::After(200),
             fade_ms: 50,
             minimum_ms: 0,
+            priority: 0,
+            interrupt: Interrupt::Open,
+            curve: Ease::Linear,
         },
         Transition {
             from: "fire".into(),
@@ -930,6 +938,9 @@ fn state_blends_and_cues_cross_loops_once_and_reject_instant_cycles() -> Result<
             gate: Gate::Finished,
             fade_ms: 0,
             minimum_ms: 0,
+            priority: 0,
+            interrupt: Interrupt::Open,
+            curve: Ease::Linear,
         },
     ];
     let mut a = Animator::default();
@@ -1022,6 +1033,7 @@ fn packed_maps_follow_trim_rotation_and_physical_padding() -> Result<()> {
             pivot: [0.; 2],
             sockets: BTreeMap::new(),
             collision: vec![],
+            silhouette: vec![],
         };
         let mut atlas = Atlas {
             pages: vec![AtlasPage {
@@ -1030,6 +1042,7 @@ fn packed_maps_follow_trim_rotation_and_physical_padding() -> Result<()> {
             frames: [("hat".into(), frame.clone())].into(),
         };
         let style = SurfaceMaps {
+            silhouette: vec![],
             material: Default::default(),
             channels: std::array::from_fn(|_| Some(source.clone())),
         };
@@ -1049,5 +1062,331 @@ fn packed_maps_follow_trim_rotation_and_physical_padding() -> Result<()> {
             assert_eq!(p.pixels.get([0, 0]), p.pixels.get([1, 1]));
         }
     }
+    Ok(())
+}
+
+#[test]
+fn rig_space_preserves_phase_across_eight_directions_and_rewinds_masked_actions() -> Result<()> {
+    let mut skin = rig()?;
+    let mut state = MotionState::single("idle");
+    state.parameter = "x".into();
+    state.vertical = "y".into();
+    state.sync = Some("stride".into());
+    let mut clip = RigClip {
+        duration_ms: 200,
+        ..Default::default()
+    };
+    skin.motion.clips.insert("idle".into(), clip.clone());
+    for (i, [x, y]) in [
+        [1., 0.],
+        [0.71, 0.71],
+        [0., 1.],
+        [-0.71, 0.71],
+        [-1., 0.],
+        [-0.71, -0.71],
+        [0., -1.],
+        [0.71, -0.71],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let name = format!("run-{i}");
+        state.points.push(BlendPoint {
+            at: x,
+            y,
+            clip: name.clone(),
+        });
+        skin.motion.clips.insert(name, clip.clone());
+    }
+    for p in &state.points {
+        let clips = state.samples(&[("x".into(), p.at), ("y".into(), p.y)].into())?;
+        assert_eq!(
+            clips.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0,
+            p.clip
+        );
+        assert!((clips.iter().map(|v| v.1).sum::<f32>() - 1.).abs() < 1e-5);
+    }
+    clip.duration_ms = 100;
+    clip.cues.push(Cue {
+        kind: CueKind::Foot,
+        name: "foot".into(),
+        joint: None,
+        at_ms: 20,
+    });
+    skin.motion.clips.insert("stride".into(), clip.clone());
+    clip.cues[0].name = "hit".into();
+    clip.cues[0].kind = CueKind::Hit;
+    clip.looping = false;
+    for j in [0, 2] {
+        clip.joints.insert(
+            j,
+            vec![MotionKey {
+                at_ms: 0,
+                ease: Ease::Linear,
+                value: JointDelta {
+                    radians: 0.8,
+                    ..Default::default()
+                },
+            }],
+        );
+    }
+    skin.motion.clips.insert("slash".into(), clip);
+    let g = &mut skin.motion.graph;
+    g.entry = "move".into();
+    g.states.insert(g.entry.clone(), state);
+    g.overlays.push(MotionOverlay {
+        clip: "slash".into(),
+        parameter: "attack".into(),
+        mode: MixMode::Override,
+        root: 2,
+        synchronized: false,
+        states: vec!["move".into()],
+    });
+    skin.validate()?;
+    let mut replay = MotionReplay::default();
+    replay.record(0, [("x".into(), 1.)].into())?;
+    replay.record(3, [("y".into(), 1.), ("attack".into(), 1.)].into())?;
+    let first = replay.sample(&skin.motion, 4, 60)?;
+    assert_eq!(first.play.clip.as_deref(), Some("run-2"));
+    assert_eq!(first.play.time_ms, Some(132));
+    let pose = skin.animate(&first.play, 66)?;
+    assert!((pose.deltas[2].radians - 0.8).abs() < 1e-5);
+    assert_eq!(pose.deltas[0].radians, 0.);
+    assert_eq!(
+        first
+            .events
+            .iter()
+            .map(|e| (e.cue.name.as_str(), e.at_ms))
+            .collect::<Vec<_>>(),
+        [("foot", 20), ("hit", 53)]
+    );
+    assert!(replay.sample(&skin.motion, 4, 60)?.events.is_empty());
+    let previous = replay.sample(&skin.motion, 1, 60)?;
+    assert!(previous.events.is_empty());
+    assert_eq!(previous.play.clip.as_deref(), Some("run-0"));
+    assert_eq!(replay.sample(&skin.motion, 4, 60)?.events, first.events);
+    skin.motion
+        .graph
+        .states
+        .insert("hurt".into(), MotionState::single("idle"));
+    for (from, to, gate) in [
+        ("move", "hurt", Gate::Above("hurt".into(), 0.5)),
+        ("hurt", "move", Gate::After(40)),
+    ] {
+        skin.motion.graph.transitions.push(Transition {
+            from: from.into(),
+            to: to.into(),
+            gate,
+            fade_ms: 16,
+            minimum_ms: 0,
+            priority: 9,
+            interrupt: Interrupt::Open,
+            curve: Ease::Linear,
+        });
+    }
+    replay.record(5, [("attack".into(), 1.), ("hurt".into(), 1.)].into())?;
+    replay.record(6, [("attack".into(), 0.), ("hurt".into(), 0.)].into())?;
+    let hit = replay.sample(&skin.motion, 5, 60)?;
+    assert_eq!(hit.state, "hurt");
+    assert!(hit.play.layers.iter().all(|v| v.root.is_none()));
+    assert_eq!(replay.sample(&skin.motion, 10, 60)?.state, "move");
+    skin.motion.graph.states.get_mut("move").unwrap().points[1].at = 0.;
+    assert!(skin.validate().is_err());
+    Ok(())
+}
+
+#[test]
+fn motion_priority_and_interrupts_preserve_a_continuous_mix_and_fixed_cues() -> Result<()> {
+    let mut bank = MotionBank::default();
+    bank.graph.entry = "idle".into();
+    for name in ["idle", "walk", "jump", "hurt"] {
+        bank.clips.insert(
+            name.into(),
+            RigClip {
+                duration_ms: 500,
+                ..Default::default()
+            },
+        );
+        bank.graph
+            .states
+            .insert(name.into(), MotionState::single(name));
+    }
+    let route = |from: &str, to: &str, priority: i32, gate: Gate| Transition {
+        from: from.into(),
+        to: to.into(),
+        gate,
+        priority,
+        fade_ms: 200,
+        minimum_ms: 0,
+        interrupt: Interrupt::HigherPriority,
+        curve: Ease::Smooth,
+    };
+    bank.graph.transitions = vec![
+        route("idle", "jump", 1, Gate::Above("go".into(), 0.5)),
+        route(
+            "idle",
+            "walk",
+            3,
+            Gate::All(vec![Gate::Above("go".into(), 0.5), Gate::After(10)]),
+        ),
+        route("walk", "jump", 1, Gate::After(20)),
+        route(
+            "walk",
+            "hurt",
+            9,
+            Gate::Any(vec![Gate::Above("hit".into(), 0.5), Gate::After(150)]),
+        ),
+        route("hurt", "idle", 0, Gate::Finished),
+    ];
+    bank.graph.transitions[0].minimum_ms = 10;
+    let mut a = Animator::default();
+    a.parameters.insert("go".into(), 1.);
+    let walk = a.advance(&bank, 70)?;
+    assert_eq!(walk.state, "walk");
+    assert_eq!(walk.play.layers.len(), 1);
+    a.parameters.insert("hit".into(), 1.);
+    let interrupt = a.advance(&bank, 0)?;
+    assert_eq!(interrupt.state, "hurt");
+    assert_eq!(interrupt.play.clip, walk.play.clip);
+    assert_eq!(interrupt.play.layers[0].weight, walk.play.layers[0].weight);
+    a.parameters.clear();
+    assert_eq!(a.advance(&bank, 500)?.state, "idle");
+    bank.graph.transitions[1].interrupt = Interrupt::Locked;
+    let mut locked = Animator::default();
+    locked.parameters = [("go".into(), 1.), ("hit".into(), 1.)].into();
+    assert_eq!(locked.advance(&bank, 209)?.state, "walk");
+    assert_eq!(locked.advance(&bank, 1)?.state, "hurt");
+    Ok(())
+}
+
+#[test]
+fn caster_contours_include_holes_opacity_masks_clips_and_dissolve() -> Result<()> {
+    let mut grid = Mesh::grid([6., 6.], [1, 1])?;
+    // Center a full 6 by 6 texture in the same coordinate system as the draw.
+    grid.points = grid.uv.iter().map(|p| mul(*p, 6.)).collect();
+    let mut item = Draw::new(1, grid);
+    item.material = Material {
+        cast: 8,
+        shadow: ShadowSource::Alpha,
+        cutoff: 0.5,
+        sheet: Some(0),
+        ..Default::default()
+    };
+    let images = [image(), Image::blank([6; 2])?];
+    let edges = |items: &[Draw]| {
+        View {
+            items,
+            textures: &images,
+            sort: SortAxis::Document,
+        }
+        .shadow_edges()
+    };
+    let paths = edges(&[item.clone()])?;
+    assert_eq!(paths.len(), 8);
+    assert!(
+        paths
+            .iter()
+            .all(|e| e.mask == 8 && e.a[0] >= 1. && e.a[0] <= 5.)
+    );
+    item.material.mask = Some(1);
+    assert!(edges(&[item.clone()])?.is_empty());
+    item.material.mask = None;
+    item.material.dissolve = 1.;
+    assert!(edges(&[item.clone()])?.is_empty());
+    item.material.dissolve = 0.;
+    item.clip = Clip::Inside(3);
+    let mut mask = item.clone();
+    mask.id = 0;
+    mask.clip = Clip::Write(3);
+    mask.material.cast = 0;
+    mask.material.sheet = Some(1);
+    assert!(edges(&[mask.clone(), item.clone()])?.is_empty());
+    mask.material.sheet = Some(0);
+    assert_eq!(edges(&[mask, item.clone()])?.len(), 8);
+    item.clip = Clip::None;
+    item.material.shadow = ShadowSource::Outline;
+    item.silhouette = vec![Contour {
+        vertices: vec![[0., 0.], [0.5, 0.], [0.5, 1.], [0., 1.]],
+    }];
+    item.transform = Transform::trs([12., 0.], 0., [-1., 1.]);
+    let outline = edges(&[item.clone()])?;
+    assert_eq!(outline.len(), 4);
+    assert!(outline.iter().all(|e| e.a[0] >= 9.));
+    item.material.shadow = ShadowSource::Mesh;
+    assert_eq!(edges(&[item])?.len(), 4);
+    Ok(())
+}
+
+#[test]
+fn one_way_lifts_slopes_and_conveyors_share_signed_tile_coordinates() -> Result<()> {
+    let mut info = TileInfo::new("lift");
+    info.solid = true;
+    info.occludes = true;
+    info.hit_points = 1;
+    info.platform = Some(Platform {
+        one_way: true,
+        travel: [8., -4.],
+        period_ms: 1000,
+        conveyor: 2.,
+        ..Default::default()
+    });
+    let layout = Layout {
+        kind: GridKind::Orthogonal,
+        size: [16., 16.],
+        origin: [0.; 2],
+        hex_side: None,
+    };
+    let mut map = WorldMap::new(layout, [(1, info)].into())?;
+    map.transaction([Edit {
+        layer: 9,
+        at: [-1, 0],
+        value: Some(Tile::new(1)),
+    }])?;
+    assert!(
+        map.landing(9, Feet::at([-16., 3.], [-16., -20.], 2.), 0, 0)?
+            .is_none()
+    );
+    let feet = Feet::at([-16., -13.], [-16., 0.], 2.);
+    let hit = map.landing(9, feet, 0, 0)?.unwrap();
+    assert_eq!(hit.cell, [-1, 0]);
+    assert_eq!(hit.point[1], -8.);
+    assert_eq!(map.carry(9, hit, 0, 500), [9., -4.]);
+    assert!(map.landing(9, Feet { drop: true, ..feet }, 0, 0)?.is_none());
+    assert!(
+        map.segments_at(9, [[-3, -3], [3, 3]], false, 500)?
+            .is_empty()
+    );
+    let shadows = map.segments_at(9, [[-3, -3], [3, 3]], true, 500)?;
+    assert!(shadows.iter().any(|(a, b)| a[1] == -12. && b[1] == -12.));
+    let broken = map.damage_at(9, [-1, 0], 1, 500)?.unwrap();
+    assert_eq!(broken.position, [-8., -4.]);
+    assert_eq!(map.carry(9, hit, 0, 500), [0.; 2]);
+    assert!(map.landing(9, feet, 0, 0)?.is_none());
+    let ramp = map.palette.get_mut(&1).unwrap();
+    ramp.outlines = vec![Contour {
+        vertices: vec![[-0.5, 0.5], [0.5, -0.5], [0.5, 0.5]],
+    }];
+    ramp.platform = None;
+    map.transaction([Edit {
+        layer: 9,
+        at: [0, 0],
+        value: Some(Tile::new(1)),
+    }])?;
+    let foot = Feet::at([0., -9.], [0., 9.], 0.);
+    let surface = map.landing(9, foot, 0, 16)?.unwrap();
+    assert_eq!(surface.point, [0., 0.]);
+    assert!(surface.normal[1] < -0.7);
+    assert!(
+        map.landing(
+            9,
+            Feet {
+                max_slope: 0.5,
+                ..foot
+            },
+            0,
+            16
+        )?
+        .is_none()
+    );
     Ok(())
 }

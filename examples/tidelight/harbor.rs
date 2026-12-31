@@ -17,6 +17,11 @@ pub struct Harbor {
     pub scraps: Vec<Debris>,
     pub quiet: bool,
     pub stats: bool,
+    pub emitter: usize,
+    pub inspector: crate::inspection::Inspector,
+    pub regions: effects::RegionPool,
+    pub regional: Vec<fx::RegionMessage>,
+    pub inspected: fx::Source,
     pub tape: Vec<effects::SceneFrame>,
     frame_back: usize,
     pub gi: bool,
@@ -36,6 +41,7 @@ pub struct Harbor {
     physics: PhysicsWorld3D,
     terrain: Option<i64>,
     pub inputs: u64,
+    pub navigation: Option<xrack::game::navigation::NavGrid>,
 }
 fn physics() -> PhysicsWorld3D {
     PhysicsWorld3D::new(Vector3D::new(0., 7.2, 0.), 1. / 60.)
@@ -47,7 +53,26 @@ impl Harbor {
     }
 
     pub fn open(source: &crate::assets::Source) -> Result<Self> {
-        let (shelf, art, graph) = Shelf::load(source)?;
+        let (shelf, art, mut graph) = Shelf::load(source)?;
+        let class = fx::EffectType::decode(&source.read("skill.xrfxtype")?)?;
+        // Share one listener per active cell for footsteps and ambient motes.
+        // The combat player retains its separate, authoritative event stream.
+        let is_regional = |key: &str| matches!(key, "Smoke" | "Firefly");
+        let mut local = graph.clone();
+        local.emitters.retain(|e| is_regional(&e.name));
+        local.links.retain(|e| is_regional(&e.target));
+        graph.emitters.retain(|e| !is_regional(&e.name));
+        graph.links.retain(|e| !is_regional(&e.target));
+        let regions = effects::RegionPool::new(
+            fx::Source(16),
+            "currents.xrvfx",
+            local,
+            Default::default(),
+            class,
+            fx::DeviceTier::Desktop,
+            false,
+        )?;
+
         let run = Run::begin(0, &shelf.levels[0])?;
         let ocean = shelf.ocean.clone();
         let stage = Rc::new(RefCell::new(view::Stage::new(art, Camera::new(SCREEN))));
@@ -58,7 +83,10 @@ impl Harbor {
         }
         let names = graph.channels.clone();
         let player = effects::Player::new(graph, Default::default(), fx::Limits::desktop())?;
+        stage.borrow_mut().art.effects.push(player.clone());
         scene.attach(MAIN, "Tide and combat", player.clone(), Some(&mut bus))?;
+        scene.resource(MAIN, "currents.xrvfx")?;
+        scene.views(MAIN, 100, &[("Harbor", 1., 0., true)])?;
         for name in &names {
             bus.subscribe(
                 MAIN,
@@ -80,6 +108,11 @@ impl Harbor {
             scraps: vec![],
             quiet: false,
             stats: false,
+            emitter: 0,
+            inspector: Default::default(),
+            regions,
+            regional: vec![],
+            inspected: MAIN,
             tape: vec![],
             frame_back: 0,
             gi: false,
@@ -99,6 +132,7 @@ impl Harbor {
             physics: physics(),
             terrain: None,
             inputs: 0,
+            navigation: None,
         };
         state.rebuild()?;
         Ok(state)
@@ -108,12 +142,16 @@ impl Harbor {
     }
     fn rebuild(&mut self) -> Result<()> {
         let level = self.level();
-        let boundary = level.index.boundary(
+        let frame = level.index.contacts(
             &self.run.map,
-            &level.index.layers[0],
-            [[0., 0.], [level.width, 720.]],
-            false,
+            [[0.; 2], [level.width, 720.]],
+            self.run.ticks * 1000 / 60,
         )?;
+        let navigation = frame.navigation(12., 0.)?;
+        let field = frame.particles(8., 32.)?;
+        self.player.environment(field, Default::default())?;
+        self.navigation = Some(navigation);
+        let boundary = frame.collisions;
         if let Some(id) = self.terrain.take() {
             self.physics.remove(id);
         }
@@ -133,7 +171,13 @@ impl Harbor {
         }
         Ok(())
     }
-    fn reset_transient(&mut self) {
+    fn reset_transient(&mut self) -> Result<()> {
+        self.regions.clear(&mut self.scene, &mut self.graph);
+        self.stage.borrow_mut().art.effects.truncate(1);
+        self.regional.clear();
+        self.inspected = MAIN;
+        self.inspector = Default::default();
+        self.emitter = 0;
         self.intermission = 0;
         self.sound_index = 0;
         self.scraps.clear();
@@ -148,6 +192,7 @@ impl Harbor {
         self.spring.reset();
         self.history.clear();
         self.scene_tick = 0;
+        self.scene.watch(MAIN, self.stats.then_some(0))
     }
     pub fn enter(&mut self, level: usize, carry: bool) -> Result<()> {
         let chapter = self.shelf.levels.get(level).ok_or("Missing chapter")?;
@@ -159,7 +204,7 @@ impl Harbor {
         run.jade = self.run.jade;
         run.mode = Mode::Active;
         self.run = run;
-        self.reset_transient();
+        self.reset_transient()?;
         self.ocean = self.shelf.ocean.clone();
         self.physics = physics();
         self.terrain = None;
@@ -223,7 +268,7 @@ impl Harbor {
                 Mode::Paused => self.run.mode = Mode::Active,
                 Mode::Lost => {
                     self.run.respawn();
-                    self.reset_transient();
+                    self.reset_transient()?;
                 }
                 Mode::Clear => self.enter(self.run.level + 1, true)?,
                 _ => {}
@@ -232,7 +277,7 @@ impl Harbor {
                 self.guided = false;
                 self.reloads += 1;
                 self.run.respawn();
-                self.reset_transient();
+                self.reset_transient()?;
             }
             "chapter" => {
                 self.guided = false;
@@ -241,8 +286,56 @@ impl Harbor {
             }
             "stats" => {
                 self.stats = !self.stats;
+                self.inspector = Default::default();
                 self.examine("meter-live");
+                if self.scene.contains(self.inspected) {
+                    self.scene.watch(self.inspected, None)?;
+                }
+                self.inspected = MAIN;
+                self.emitter = 0;
                 self.scene.watch(MAIN, self.stats.then_some(0))?;
+            }
+            _ if op.starts_with("filter-") || op.starts_with("observe/") => {
+                self.inspect_command(op)?
+            }
+            "emitter-next" | "emitter-prev" => {
+                let rows = self
+                    .capture()
+                    .map(|frame| self.inspector.keys(frame))
+                    .unwrap_or_else(|| {
+                        self.graph
+                            .program(MAIN)
+                            .map(|p| (0..p.emitters.len()).map(|i| (MAIN, i)).collect())
+                            .unwrap_or_default()
+                    });
+                if !rows.is_empty() {
+                    let n = rows.len();
+                    let forward = op == "emitter-next";
+                    let i = rows
+                        .iter()
+                        .position(|key| *key == (self.inspected, self.emitter))
+                        .map_or(if forward { 0 } else { n - 1 }, |i| {
+                            (i + if forward { 1 } else { n - 1 }) % n
+                        });
+                    self.observe(rows[i].0, rows[i].1)?;
+                }
+            }
+            "emitter-event" => {
+                self.examine("meter-hold");
+                if let Some(index) = self.tape.iter().position(|f| {
+                    f.rows
+                        .iter()
+                        .find(|v| v.source == self.inspected)
+                        .and_then(|v| v.emitters.get(self.emitter))
+                        .is_some_and(|e| {
+                            f.trace.iter().any(|t| {
+                                t.receiver == Some(self.inspected)
+                                    && t.channel == self.inspector.channel(e)
+                            })
+                        })
+                }) {
+                    self.frame_back = index;
+                }
             }
             "meter-back" | "meter-forward" | "meter-hold" | "meter-live" => self.examine(op),
             "outfit" => {
@@ -263,11 +356,49 @@ impl Harbor {
         Ok(())
     }
     fn send(&mut self, channel: &str, at: Point) -> Result<()> {
+        let mut values = fx::Payload::new();
+        if channel == "impact" {
+            let p = &self.run.player;
+            let actor = Transform::trs([p.at[0], p.at[1] - 54.], 0., [0.113 * p.face, 0.113]);
+            let socket = self
+                .frozen
+                .as_ref()
+                .and_then(|pose| pose.world.get(6))
+                .map_or(p.at, |h| actor.map(h.offset));
+            let t = self.scene_tick * 1000 / 60;
+            let surface = self.run.map.landing(
+                1,
+                Feet::at([at[0], at[1] - 48.], [at[0], at[1] + 100.], 0.),
+                t,
+                t,
+            )?;
+            let normal = surface.map_or([0., -1.], |s| s.normal);
+            values.insert(
+                "weapon".into(),
+                fx::Datum::Point([socket[0], socket[1], 0.]),
+            );
+            values.insert(
+                "faceNormal".into(),
+                fx::Datum::Direction([normal[0], normal[1], 0.]),
+            );
+            values.insert(
+                "surfaceId".into(),
+                fx::Datum::Integer(surface.map_or(0, |s| s.tile as i32)),
+            );
+        }
         let p = fx::Message {
             point: [at[0], at[1], 0.],
-            values: fx::Payload::new(),
+            values,
         };
-        self.graph.spatial.publish(channel, vec![p])?;
+        if matches!(channel, "step" | "light") {
+            self.regional.push(fx::RegionMessage {
+                sequence: self.inputs,
+                channel: channel.into(),
+                message: p,
+            });
+        } else {
+            self.graph.spatial.publish(channel, vec![p])?;
+        }
         self.inputs += 1;
         Ok(())
     }
@@ -395,6 +526,7 @@ impl Harbor {
         self.run
             .step(level, &self.shelf.pilot.rigs["hull"].motion, keys)?;
         self.scene_tick += 1;
+        self.pose()?;
         self.sound_index = self.run.sound.map_or(0, |s| s as i64);
         self.history.push(self.run.player.at);
         if self.history.len() > 10 {
@@ -426,7 +558,28 @@ impl Harbor {
         }
         self.damage.retain(|v| v.1 > 0);
         self.physics_step()?;
-        self.pose()?;
+        let x = self.run.scroll;
+        let view = fx::Observer {
+            name: "Harbor".into(),
+            eye: [x + 640., 360., 0.],
+            bounds: fx::Bounds {
+                min: [x - 96., -120., -1.],
+                max: [x + 1376., 820., 1.],
+            },
+        };
+        self.regions.step(
+            self.scene_tick,
+            &self.regional,
+            &[view],
+            &mut self.scene,
+            &mut self.graph,
+        )?;
+        self.regional.clear();
+        if !self.scene.contains(self.inspected) && self.tape.is_empty() {
+            self.observe(MAIN, 0)?;
+        }
+        self.stage.borrow_mut().art.effects =
+            self.scene.players().map(|(_, p)| p.clone()).collect();
         self.scene.frame(&mut self.graph, None)?;
         self.graph.advance(0.)?;
         self.player.seek(self.scene_tick)?;

@@ -19,7 +19,15 @@ fn extension(path: &Path) -> &str {
 fn supported(path: &Path) -> bool {
     matches!(
         extension(path),
-        "xrworld" | "xratlas" | "xrsprite" | "xrsim" | "xrvfx" | "xrwater"
+        "xrworld"
+            | "xratlas"
+            | "xrsprite"
+            | "xrsim"
+            | "xrvfx"
+            | "xrwater"
+            | "xrstage"
+            | "xrskill"
+            | "xrfxtype"
     )
 }
 
@@ -106,11 +114,58 @@ impl Sources<'_> {
         }
         Ok(book)
     }
+    fn stage_input(&mut self, path: &Path) -> Result<()> {
+        match extension(path) {
+            "xrwater" | "xratlas" | "xrvfx" | "xrworld" | "xrfxtype" => self.visit(path),
+            "xrskill" if !self.seen.contains(path) => self.visit(path),
+            "xrskill" => Ok(()),
+            "xra" => {
+                let actual = self.resolve(path)?;
+                let name = path
+                    .file_name()
+                    .and_then(|v| v.to_str())
+                    .ok_or("Invalid mesh name")?;
+                if !xrack_game::asset_id::matches(name, &read(&actual, 256 << 20)?) {
+                    return Err(format!("Damaged stage geometry {name}"));
+                }
+                Ok(())
+            }
+            "xrstage" => Err("Nested stages are not supported".into()),
+            _ => self.resolve(path).map(drop),
+        }
+    }
     fn visit(&mut self, entry: &Path) -> Result<()> {
         let path = self.resolve(entry)?;
         let dir = entry.parent().ok_or("Asset needs a directory")?;
         let bytes = read(&path, 64 << 20)?;
         match extension(entry) {
+            "xrstage" => {
+                let s = xrack_game::stage2d::Scene::decode(&bytes)?;
+                for input in s.files() {
+                    self.stage_input(&dir.join(input))?;
+                }
+                let plan = xrack_game::stage2d::Plan::prepare(
+                    s,
+                    xrack_game::vfx::DeviceTier::Desktop,
+                    |name| read(&self.resolve(&dir.join(name))?, 64 << 20),
+                )?;
+                for (skill, cast) in plan.skills.iter().zip(&plan.scene.casts) {
+                    for tier in xrack_game::vfx::DeviceTier::ALL {
+                        skill
+                            .graph
+                            .compile(skill.class.limits(tier, cast.critical))?;
+                    }
+                }
+            }
+            "xrskill" => {
+                let s = xrack_game::stage2d::Skill::decode(&bytes)?;
+                for input in s.files() {
+                    self.stage_input(&dir.join(input))?;
+                }
+            }
+            "xrfxtype" => {
+                xrack_game::vfx::EffectType::decode(&bytes)?;
+            }
             "xrwater" => {
                 xrack_game::liquid::Recipe::decode(&bytes)?;
             }

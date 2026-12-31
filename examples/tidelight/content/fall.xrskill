@@ -1,0 +1,129 @@
+{
+  "graph": "currents.xrvfx",
+  "class": "skill.xrfxtype",
+  "cues": [
+    {
+      "tick": 0,
+      "action": {
+        "Fracture": {
+          "actor": "Box",
+          "pieces": 14,
+          "speed": 161
+        }
+      }
+    },
+    {
+      "tick": 0,
+      "action": {
+        "BreakTile": {
+          "layer": 1,
+          "cell": [
+            22,
+            0
+          ]
+        }
+      }
+    },
+    {
+      "tick": 2,
+      "action": {
+        "BreakTile": {
+          "layer": 1,
+          "cell": [
+            21,
+            0
+          ]
+        }
+      }
+    },
+    {
+      "tick": 4,
+      "action": {
+        "BreakTile": {
+          "layer": 1,
+          "cell": [
+            23,
+            0
+          ]
+        }
+      }
+    },
+    {
+      "tick": 4,
+      "action": {
+        "Emit": {
+          "channel": "impact",
+          "from_target": false,
+          "fields": {
+            "weapon": {
+              "source": "Socket"
+            },
+            "faceNormal": {
+              "source": "Normal",
+              "fallback": {
+                "Direction": [
+                  0,
+                  -1,
+                  0
+                ]
+              }
+            },
+            "surfaceId": {
+              "source": {
+                "Material": {
+                  "layer": 1
+                }
+              },
+              "fallback": {
+                "Integer": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "tick": 5,
+      "action": {
+        "Emit": {
+          "channel": "light",
+          "from_target": false
+        }
+      }
+    },
+    {
+      "tick": 25,
+      "action": {
+        "Splash": {
+          "strength": 0.78
+        }
+      }
+    },
+    {
+      "tick": 25,
+      "action": {
+        "Sound": {
+          "file": "splash.wav"
+        }
+      }
+    },
+    {
+      "tick": 72,
+      "action": {
+        "Emit": {
+          "channel": "light",
+          "from_target": false
+        }
+      }
+    },
+    {
+      "tick": 101,
+      "action": {
+        "Emit": {
+          "channel": "light",
+          "from_target": false
+        }
+      }
+    }
+  ]
+}

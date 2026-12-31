@@ -1,0 +1,29 @@
+{
+  "cell": 280,
+  "idle_ticks": 140,
+  "priority": 20,
+  "desktop": {
+    "listeners": 32,
+    "slots": 2048,
+    "lights": 24,
+    "max_distance": 12000
+  },
+  "mobile_compute": {
+    "listeners": 16,
+    "slots": 1250,
+    "lights": 6,
+    "max_distance": 5200
+  },
+  "mobile_cpu": {
+    "listeners": 10,
+    "slots": 768,
+    "lights": 3,
+    "max_distance": 2500
+  },
+  "critical": {
+    "listeners": 12,
+    "slots": 1500,
+    "lights": 10,
+    "max_distance": 2700
+  }
+}

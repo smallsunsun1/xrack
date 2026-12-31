@@ -24,6 +24,7 @@ pub(super) enum Mode {
     Skin,
     Map,
     Water,
+    Stage,
 }
 impl Mode {
     fn source(path: &Path) -> Result<Self> {
@@ -33,6 +34,7 @@ impl Mode {
             .unwrap_or("")
             .to_ascii_lowercase();
         match ext.as_str() {
+            "xrstage" | "xrskill" | "xratlas" => Ok(Self::Stage),
             "xrwater" => Ok(Self::Water),
             "xrvfx" | "xreffect" => Ok(Self::Effect),
             "png" | "psd" | "psb" | "aseprite" | "ase" | "xrsprite" => Ok(Self::Skin),
@@ -42,6 +44,7 @@ impl Mode {
     }
 }
 pub(super) struct Session {
+    pub production: production::Desk,
     locale: Option<String>,
     pub effect: Emitter,
     pub skin: SkinDesk,
@@ -72,13 +75,14 @@ impl Session {
             match options.sample {
                 Sample::Tank | Sample::Reservoir | Sample::Tide => Mode::Water,
                 Sample::Map => Mode::Map,
+                Sample::Stage => Mode::Stage,
                 Sample::Skin => Mode::Skin,
                 _ => Mode::Effect,
             }
         };
         let limits = if let Some(p) = options.profile {
             p.limits()
-        } else if let Some(file) = options.replay.as_ref() {
+        } else if let Some(file) = options.replay.as_ref().filter(|_| mode == Mode::Effect) {
             fx::Archive::header(&atelier::read(file, 16 << 20)?)?.profile
         } else {
             fx::Limits::desktop()
@@ -100,7 +104,19 @@ impl Session {
         )?;
         let skin = SkinDesk::load(file.filter(|_| mode == Mode::Skin))?;
         let map = Terrain::load(file.filter(|_| mode == Mode::Map), options.root.as_deref())?;
-        if let Some(file) = &options.replay {
+        let mut production = production::Desk::open(
+            file.filter(|_| mode == Mode::Stage),
+            options.profile,
+            if mode == Mode::Stage { options.tick } else { 0 },
+        )?;
+        if mode == Mode::Stage
+            && let Some(record) = &options.replay
+        {
+            production.replay(record)?;
+        }
+        if let Some(file) = &options.replay
+            && mode != Mode::Stage
+        {
             if mode != Mode::Effect {
                 return Err("Recordings require an effect graph".into());
             }
@@ -109,7 +125,9 @@ impl Session {
                 .player
                 .resume(effect.timeline.state().checkpoint()?)?;
         }
-        let mut tick = if mode == Mode::Water {
+        let mut tick = if mode == Mode::Stage {
+            production.tick()
+        } else if mode == Mode::Water {
             options.tick.min(water.duration())
         } else {
             options.tick
@@ -133,11 +151,13 @@ impl Session {
             mode,
             tick,
             water,
-            world: options.world
-                || matches!(
-                    options.sample,
-                    Sample::Fracture | Sample::Cascade | Sample::Reservoir | Sample::Tide
-                ),
+            production,
+            world: mode != Mode::Stage
+                && (options.world
+                    || matches!(
+                        options.sample,
+                        Sample::Fracture | Sample::Cascade | Sample::Reservoir | Sample::Tide
+                    )),
             inspect: false,
             looping: true,
             accumulator: 0.,
@@ -165,6 +185,9 @@ impl Session {
         }
     }
     fn duration(&self) -> u64 {
+        if self.mode == Mode::Stage {
+            return self.production.duration();
+        }
         if self.mode == Mode::Water {
             return self.water.duration();
         }
@@ -179,7 +202,11 @@ impl Session {
         u64::from(self.frequency()) * 6
     }
     fn dirty(&self) -> bool {
-        self.effect.doc.dirty() || self.skin.dirty() || self.map.dirty() || self.water.dirty()
+        self.effect.doc.dirty()
+            || self.skin.dirty()
+            || self.map.dirty()
+            || self.water.dirty()
+            || self.production.dirty()
     }
     fn document(&self) -> String {
         match self.mode {
@@ -187,11 +214,15 @@ impl Session {
             Mode::Skin => self.skin.name(),
             Mode::Map => self.map.name(),
             Mode::Water => self.water.name(),
+            Mode::Stage => self.production.name(),
         }
     }
     fn activate(&mut self, mode: Mode) {
         self.mode = mode;
-        self.tick = if mode == Mode::Effect {
+        self.tick = if mode == Mode::Stage {
+            self.world = false;
+            self.production.tick()
+        } else if mode == Mode::Effect {
             self.effect.timeline.cursor()
         } else {
             0
@@ -204,6 +235,12 @@ impl Session {
     pub fn open(&mut self, file: &Path) -> Result<()> {
         let mode = Mode::source(file)?;
         match mode {
+            Mode::Stage => {
+                if self.production.dirty() {
+                    return Err("Save the current stage first".into());
+                }
+                self.production = production::Desk::open(Some(file), None, 0)?;
+            }
             Mode::Effect => {
                 if self.effect.doc.dirty() {
                     return Err("Save the edited graph before replacing it".into());
@@ -243,6 +280,7 @@ impl Session {
             Mode::Skin => self.skin.save(file)?,
             Mode::Map => self.map.save(file)?,
             Mode::Water => self.water.save(file, true)?,
+            Mode::Stage => self.production.save(file, true)?,
         }
         self.status = metric("save", file.display(), "", "");
         Ok(())
@@ -253,11 +291,15 @@ impl Session {
             Mode::Skin => self.skin.export(file)?,
             Mode::Map => self.map.export(file)?,
             Mode::Water => self.water.save(file, false)?,
+            Mode::Stage => self.production.save(file, false)?,
         }
         self.status = metric("export", file.display(), "", "");
         Ok(())
     }
     pub fn cache(&mut self, file: &Path) -> Result<()> {
+        if self.mode == Mode::Stage {
+            return self.production.cache(file);
+        }
         required(file, "xrsim")?;
         if self.mode != Mode::Effect {
             return Err("Select an effect to bake a simulation cache".into());
@@ -288,8 +330,13 @@ impl Session {
             Mode::Skin => {}
             Mode::Map => self.map.rewind(tick)?,
             Mode::Water => self.water.seek(tick)?,
+            Mode::Stage => self.production.seek(tick)?,
         }
-        self.tick = tick;
+        self.tick = if self.mode == Mode::Stage {
+            self.production.tick()
+        } else {
+            tick
+        };
         self.accumulator = 0.;
         self.history.clear();
         Ok(())
@@ -297,6 +344,17 @@ impl Session {
     fn advance(&mut self, ui: &mut AtelierDesk, dt: f64) -> Result<()> {
         if !dt.is_finite() || dt <= 0. {
             return Ok(());
+        }
+        if self.mode == Mode::Stage {
+            match self.production.poll(dt) {
+                Ok(true) => {
+                    ui.set_failure(String::new());
+                    self.tick = self.production.tick();
+                    self.publish(ui, true)?;
+                }
+                Ok(false) => {}
+                Err(error) => ui.set_failure(error),
+            }
         }
         if !ui.get_playing() {
             if ui.get_probe_pending() {
@@ -330,6 +388,11 @@ impl Session {
                 }
                 self.tick = self.effect.timeline.cursor();
             }
+            Mode::Stage => {
+                self.production.player.advance(count)?;
+                self.tick = self.production.tick();
+                self.production.audio(ui)?;
+            }
             Mode::Skin | Mode::Water => self.tick += u64::from(count),
             Mode::Map => {
                 self.map.advance(count)?;
@@ -348,6 +411,17 @@ impl Session {
     fn pose(&mut self, ui: &mut AtelierDesk) -> Result<f32> {
         self.probe_elapsed = 0.;
         ui.set_probe_pending(false);
+        let lamps = if self.mode == Mode::Effect && self.world && self.effect.baked.is_none() {
+            self.effect
+                .timeline
+                .lights(32)
+                .into_iter()
+                .map(rupture::lamp)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        ui.set_lamps(lamps);
         match self.mode {
             Mode::Effect => {
                 if let Some(clip) = &self.effect.baked {
@@ -365,6 +439,19 @@ impl Session {
                 {
                     ui.set_scenery(rupture.scene(self.tick));
                     ui.set_legend(note("fracture"));
+                } else if self.world
+                    && self.effect.program.space == fx::Space::World
+                    && self
+                        .effect
+                        .doc
+                        .asset()
+                        .emitters
+                        .iter()
+                        .any(|e| e.illumination.is_some())
+                {
+                    ui.set_scenery(rupture::receiver());
+                } else if self.world {
+                    ui.set_scenery(Default::default());
                 }
                 if self.inspect {
                     self.effect.probe(ui)?;
@@ -374,6 +461,7 @@ impl Session {
             }
             Mode::Skin => self.skin.pose(self.tick, ui),
             Mode::Water => self.water.pose(self.tick, self.world, ui),
+            Mode::Stage => Ok(self.production.pose(ui)),
             Mode::Map => {
                 self.map.pose(self.tick, ui)?;
                 Ok((self.map.fragments.len() as f32 * 0.1).min(1.))
@@ -381,6 +469,9 @@ impl Session {
         }
     }
     pub fn publish(&mut self, ui: &mut AtelierDesk, all: bool) -> Result<()> {
+        if self.mode == Mode::Stage {
+            self.tick = self.production.tick();
+        }
         if self.mode == Mode::Skin {
             if self.skin.posing() && self.tick > self.skin.period() {
                 self.tick %= self.skin.period();
@@ -418,12 +509,13 @@ impl Session {
                 Mode::Skin => self.skin.binding.clone(),
                 Mode::Map => self.map.binding.clone(),
                 Mode::Water => self.water.binding.clone(),
+                Mode::Stage => self.production.binding.clone(),
             });
             ui.set_overlay_name(match self.mode {
                 Mode::Effect => self.effect.binding.clone(),
                 Mode::Skin => String::new(),
                 Mode::Map => self.map.glow.clone(),
-                Mode::Water => String::new(),
+                Mode::Water | Mode::Stage => String::new(),
             });
             match self.mode {
                 Mode::Effect => {
@@ -433,14 +525,23 @@ impl Session {
                     ui.set_flow_mode(self.effect.pencil.is_some());
                     self.effect.field_display(ui);
                     ui.set_heading(self.effect.name());
+                    ui.set_event_input(self.effect.input.name.clone());
                     self.effect.panels(ui, self.inspect)?;
                 }
-                Mode::Skin => self.skin.panels(ui, self.inspect),
+                Mode::Skin => (),
                 Mode::Map => self.map.panels(ui, self.inspect),
                 Mode::Water => self.water.panels(ui),
+                Mode::Stage => self.production.publish(ui, self.inspect),
             }
         }
         let meter = self.pose(ui)?;
+        if self.mode == Mode::Skin {
+            if all {
+                self.skin.panels(ui, self.inspect);
+            } else {
+                self.skin.update_graph(ui);
+            }
+        }
         self.history.push(meter);
         if self.history.len() > 96 {
             self.history.remove(0);
@@ -464,6 +565,7 @@ impl Session {
                 json!({"layers":self.skin.layers(),"selected":self.skin.active,"warnings":self.skin.warnings()})
             }
             Mode::Water => self.water.details(),
+            Mode::Stage => self.production.summary(),
             Mode::Map => {
                 json!({"layers":self.map.source.index.layers.len(),"tiles":self.map.source.map.palette.len(),
                 "regions":self.map.source.map.regions().count(),"warnings":self.map.source.warnings})
@@ -485,6 +587,7 @@ impl Session {
             Mode::Skin => self.skin.history(undo)?,
             Mode::Map => self.map.history(undo)?,
             Mode::Water => self.water.history(undo, self.tick)?,
+            Mode::Stage => self.production.history(undo)?,
         }
         Ok(())
     }
@@ -510,6 +613,7 @@ impl Session {
                 self.world = matches!(sample, Sample::Fracture | Sample::Cascade);
                 self.activate(Mode::Effect);
             }
+            Mode::Stage => self.production.reload()?,
             Mode::Skin => {
                 self.status = self.skin.reimport()?;
             }
@@ -541,8 +645,21 @@ impl Session {
                 1 => Mode::Skin,
                 2 => Mode::Map,
                 3 => Mode::Water,
+                4 => Mode::Stage,
                 _ => return Err("Unknown workspace".into()),
             }),
+            "select-port" | "select-source" | "bind-port" | "reset-port" => {
+                self.production.binding_edit(op)?
+            }
+            "stage-tier" => self.production.tier()?,
+            "stage-take" => self.production.toggle_take()?,
+            "stage-copy" => self.production.copy()?,
+            "stage-event" => self.production.cue("add-cue")?,
+            "event-next" => self.effect.cycle_input(i == 1)?,
+            "event-fire" => {
+                self.effect.fire(self.effect.input.position)?;
+                self.tick = self.effect.timeline.cursor();
+            }
             "field" => {
                 self.world = false;
                 self.inspect = false;
@@ -555,6 +672,7 @@ impl Session {
                 Mode::Effect => self.effect.select(i)?,
                 Mode::Skin => self.skin.select(i)?,
                 Mode::Map => self.map.select(i)?,
+                Mode::Stage => self.production.select(i)?,
                 Mode::Water => {
                     self.water.sample(i)?;
                     self.tick = 0;
@@ -565,6 +683,20 @@ impl Session {
                 Mode::Effect => self.effect.palette = i,
                 Mode::Skin => self.skin.tool(i)?,
                 Mode::Map => self.map.tool(i)?,
+                Mode::Stage => match i {
+                    0 => self.production.copy()?,
+                    1 => self.production.remove()?,
+                    2 => self.production.cue("add-cue")?,
+                    3 => self.production.cue("add-camera")?,
+                    4 => self.production.cue("remove-cue")?,
+                    5..=9 => self
+                        .production
+                        .template(["fire", "wave", "entry", "break", "water"][i - 5])?,
+                    10 => self
+                        .production
+                        .edit("actor-controller", &pose::json(self.skin.recording()))?,
+                    _ => return Err("Unknown stage tool".into()),
+                },
                 Mode::Water => match i {
                     0 => self.world = false,
                     1 => self.water.probes = !self.water.probes,
@@ -599,11 +731,11 @@ impl Session {
                 Mode::Effect => self.effect.toggle_stop(),
                 Mode::Skin => self.skin.tool(7)?,
                 Mode::Map => self.map.edit("center", "[400,154]")?,
-                Mode::Water => self.seek(0)?,
+                Mode::Water | Mode::Stage => self.seek(0)?,
             },
             "loop" => self.looping = !self.looping,
             "seek" => self.seek(i as u64)?,
-            "view" => self.world = i != 0,
+            "view" => self.world = i != 0 && self.mode != Mode::Stage,
             "undo" | "redo" => self.step_history(op == "undo")?,
             "links" => {
                 self.effect.links = !self.effect.links;
@@ -654,7 +786,7 @@ impl Session {
                 if self.mode == Mode::Skin {
                     self.skin.lights();
                 } else {
-                    self.map.lights();
+                    self.map.lights()?;
                 }
             }
             "gi" => {
@@ -685,7 +817,11 @@ impl Session {
                 };
                 let frozen = stage.borrow().art.baked.is_some();
                 if frozen {
-                    stage.borrow_mut().art.baked = None;
+                    if self.mode == Mode::Map {
+                        self.map.clear_lighting()?;
+                    } else {
+                        stage.borrow_mut().art.baked = None;
+                    }
                     self.status = note("dynamic");
                 } else {
                     if self.mode == Mode::Map {
@@ -702,6 +838,9 @@ impl Session {
     }
     pub fn canvas(&mut self, op: &str, key: i64, slot: i64, x: f64, y: f64) -> Result<()> {
         self.live()?;
+        if self.mode == Mode::Skin && op.starts_with("blend-") {
+            return self.skin.blend(op, [x as f32, y as f32]);
+        }
         if op == "curve" {
             return self.effect.move_key(
                 usize::try_from(key).map_err(err)?,
@@ -732,6 +871,10 @@ impl Session {
             }
             Mode::Skin => self.skin.select_card(id as usize)?,
             Mode::Map => self.map.paint_with(id)?,
+            Mode::Stage => {
+                self.production
+                    .track(id as usize, usize::try_from(slot).map_err(err)?, x)?
+            }
             Mode::Water => {}
         }
         Ok(())
@@ -756,6 +899,7 @@ impl Session {
             }
             Mode::Skin => self.skin.stroke(phase, p, delta)?,
             Mode::Map => self.map.stroke(phase, p, delta)?,
+            Mode::Stage => self.production.stroke(phase, p)?,
             Mode::Water => {
                 if phase == "begin" {
                     self.water.pulse(self.tick, p)?;
@@ -775,6 +919,7 @@ impl Session {
             }
             Mode::Map => self.map.edit(key, value),
             Mode::Water => self.water.edit(key, value, self.tick),
+            Mode::Stage => self.production.edit(key, value),
         }
     }
     fn file(&mut self, op: &str, value: &str) -> Result<()> {
@@ -791,6 +936,10 @@ impl Session {
                 self.status = metric("play", file.display(), "", "");
                 Ok(())
             }
+            "place" => self
+                .production
+                .drop_files(&[value.to_string()], [400., 154.]),
+            "open-take" => self.production.replay(file),
             "open" => self.open(file),
             "module" => self.effect.doc.export_module(&self.effect.page()?, file),
             "attach-module" => {
@@ -883,7 +1032,9 @@ pub(super) fn mount(mut initial: Session) -> Result<(AtelierDesk, SceneScope)> {
     scope.keep(
         ui.stroke()
             .connect_component(ui.as_weak(), move |ui, (phase, x, y, dx, dy)| {
-                if s.borrow().mode == Mode::Skin {
+                if matches!(s.borrow().mode, Mode::Skin | Mode::Stage)
+                    || (s.borrow().mode == Mode::Map && s.borrow().map.tool == 27)
+                {
                     ui.set_playing(false);
                 }
                 if s.borrow().mode == Mode::Map && s.borrow().map.tool == 2 {
@@ -891,6 +1042,19 @@ pub(super) fn mount(mut initial: Session) -> Result<(AtelierDesk, SceneScope)> {
                 }
                 transaction(ui, &s, |state| {
                     state.stroke(phase, [*x as f32, *y as f32], [*dx as f32, *dy as f32])
+                });
+            }),
+    );
+    let s = state.clone();
+    scope.keep(
+        ui.place_files()
+            .connect_component(ui.as_weak(), move |ui, (files, x, y)| {
+                ui.set_playing(false);
+                transaction(ui, &s, |state| {
+                    if state.mode != Mode::Stage {
+                        return Err("Open the Stage workspace".into());
+                    }
+                    state.production.drop_files(files, [*x as f32, *y as f32])
                 });
             }),
     );

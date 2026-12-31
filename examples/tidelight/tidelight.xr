@@ -1,7 +1,8 @@
 translations "i18n/catalog.toml";
 import { GameViewport2D } from "../../crates/xrack/ui/game_viewport2d.xr";
-import { ArtLayer2D, EffectLayer2D } from "../../crates/xrack/ui/effects.xr";
+import { ArtLayer2D } from "../../crates/xrack/ui/effects.xr";
 
+export struct FxLine {id:string,title:string,channel:string,used:int,wanted:int,action:string,active:bool}
 struct Binding { action:string, key:string }
 
 component ActionKey inherits Rectangle {
@@ -63,7 +64,6 @@ export component Tidelight inherits Window {
     title <- @tr("title");
     background:#071929;width:1280px;height:720px;
     in property <string> canvas;
-    in property <string> sparks;
     in property <string> sounds;
     in-out property <bool> realtime:true;
     in property <int> mode;
@@ -88,6 +88,25 @@ export component Tidelight inherits Window {
     in property <bool> gi;
     in property <bool> demo;
     in property <bool> diagnostic;
+    in property <[FxLine]> fx-instances;
+    in property <int> fx-total;
+    in property <int> fx-pages:1;
+    in property <int> fx-page:1;
+    in property <string> where-asset;
+    in property <string> where-camera;
+    in property <string> where-emitter;
+    in property <string> where-source;
+    in property <string> where-event;
+    private property <bool> fx-browser:true;
+    private property <length> fx-table-height <- Math.min(6,Math.max(1,root.fx-total))*38px;
+    in property <string> fx-source;
+    in property <string> fx-emitter;
+    in property <string> fx-event;
+    in property <string> fx-reason;
+    in property <string> fx-state;
+    in property <int> fx-target;
+    in property <int> fx-allowance;
+    in property <int> fx-requested;
     in property <bool> pinned;
     in property <int> serial;
     in property <string> backend;
@@ -107,6 +126,13 @@ export component Tidelight inherits Window {
     in property <string> error-text;
     in property <int> event-no;
     in property <int> generation;
+    in property <int> stage-tick;
+    in property <int> total-ticks;
+    in property <bool> stage-paused;
+    in property <bool> baked-stage;
+    private property <string> stage-path;
+    stage-clip := SoundEffect {source <- root.stage-path;volume:0.38;muted <- root.sound-off;}
+    public function stage-audio(path:string){root.stage-path=path;stage-clip.play();}
     private property <bool> play <- root.mode==1;
     private property <bool> intro <- root.mode==0;
     private property <string> heading <- root.chapter==0?@tr("quay"):root.chapter==1?@tr("bay"):@tr("tower");
@@ -191,7 +217,10 @@ export component Tidelight inherits Window {
             root.play-sound();
         }
     }
-    clock := GameClock {running <- root.realtime;steps-per-second:60;step(dt,time,index)=>{root.update();}}
+    clock := GameClock {running <- root.realtime;steps-per-second:60;step(dt,time,index)=>{
+        root.update();
+        if root.mode==6{root.intent.emit("advance");}
+    }}
     fit := GameViewport2D {
         viewport-width <- root.content-width;viewport-height <- root.content-height;
         design-width:1280px;design-height:720px;
@@ -213,7 +242,6 @@ export component Tidelight inherits Window {
             Binding{action:"light",key:"g"}
         ];
         ArtLayer2D {source <- root.canvas;frame <- root.generation;view-width:1280px;view-height:720px;}
-        EffectLayer2D {source <- root.sparks;frame <- root.generation;width:1280px;height:720px;}
         Rectangle {visible <- root.play;x:26px;y:24px;width:273px;height:76px;border-radius:13px;
             background:#071829eb;border-width:1px;border-color:#e5c88399;
             Compass {x:14px;y:13px;}
@@ -272,7 +300,7 @@ export component Tidelight inherits Window {
         leap := ActionKey {x:1158px;y:638px;span:96px;depth:57px;visible <- root.play&&!root.stacked;hotkey:"W";immediate:true;
             label <- @tr("jump");use=>{root.command("jump");}}
         Rectangle {visible <- root.play&&!root.stacked;x:978px;y:693px;width <- root.dash*78px;height:3px;background:#95ffde;}
-        if root.play && root.diagnostic:Rectangle {x:27px;y:116px;width:427px;height:189px;background:#06101af0;border-radius:10px;
+        if root.play && root.diagnostic:Rectangle {x:27px;y:116px;width:427px;height:361px;background:#06101af0;border-radius:10px;
             Text {x:15px;y:11px;width:395px;height:24px;font-size:15px;font-weight:700;color:#ffe3a2;
                 text <- @tr("fx-clock",n:root.serial,backend:root.backend,t:root.committed);}
             Text {x:15px;y:37px;width:395px;height:22px;font-size:14px;font-weight:500;color:#81ffe1;
@@ -288,6 +316,51 @@ export component Tidelight inherits Window {
                 label <- root.pinned?@tr("fx-live"):@tr("fx-hold");
                 use=>{root.command(root.pinned?"meter-live":"meter-hold");}}
             fx-next := ActionKey{x:292px;y:137px;span:119px;depth:40px;label <- @tr("fx-next");use=>{root.command("meter-forward");}}
+            Rectangle{x:15px;y:187px;width:397px;height:1px;background:#497070;}
+            Text{x:15px;y:192px;width:398px;height:22px;font-size:13px;font-weight:500;color:#bbded8;max-lines:1;overflow <- elide;
+                text <- @tr("fx-source-row",name:root.fx-source,n:root.fx-target);}
+            Text{x:15px;y:214px;width:398px;height:22px;font-size:14px;font-weight:600;color:#ffe3a2;max-lines:1;overflow <- elide;
+                text <- @tr("fx-region-row",name:root.fx-emitter,used:root.fx-allowance,wanted:root.fx-requested,reason:root.fx-reason);}
+            Text{x:15px;y:236px;width:398px;height:22px;font-size:13px;font-weight:500;color:#81ffe1;max-lines:1;overflow <- elide;
+                text <- @tr("fx-trace-row",channel:root.fx-event,status:root.fx-state);}
+            layer-prev := ActionKey{x:15px;y:264px;span:118px;depth:40px;label <- @tr("fx-earlier-layer");use=>{root.command("emitter-prev");}}
+            last-hit := ActionKey{x:141px;y:264px;span:143px;depth:40px;label <- @tr("fx-last-event");use=>{root.command("emitter-event");}}
+            layer-next := ActionKey{x:292px;y:264px;span:119px;depth:40px;label <- @tr("fx-later-layer");use=>{root.command("emitter-next");}}
+            fx-toggle := ActionKey{x:15px;y:312px;span:396px;depth:36px;selected <- root.fx-browser;
+                label <- root.fx-browser?@tr("fx-fold"):@tr("fx-show");
+                use=>{root.fx-browser=!root.fx-browser;}}
+        }
+        if root.play && root.diagnostic && root.fx-browser:Rectangle {
+            x:467px;y:116px;width:464px;height <- 214px+root.fx-table-height;background:#06101af5;border-radius:10px;
+            Text{x:16px;y:12px;width:317px;height:28px;font-size:16px;font-weight:700;color:#ffe3a2;vertical-alignment:center;
+                text <- @tr("fx-selection",n:root.fx-total);}
+            filter-clear := ActionKey{x:342px;y:10px;span:107px;depth:32px;label <- @tr("fx-clear");use=>{root.command("filter-clear");}}
+            filter-asset := ActionKey{x:15px;y:51px;span:244px;depth:36px;selected <- root.where-asset!="";
+                label <- @tr("by-asset",v:root.where-asset==""?@tr("fx-any"):root.where-asset);use=>{root.command("filter-asset");}}
+            filter-source := ActionKey{x:267px;y:51px;span:182px;depth:36px;selected <- root.where-source!="";
+                label <- @tr("by-source",v:root.where-source==""?@tr("fx-any"):root.where-source);use=>{root.command("filter-source");}}
+            filter-camera := ActionKey{x:15px;y:94px;span:138px;depth:36px;selected <- root.where-camera!="";
+                label <- @tr("by-camera",v:root.where-camera==""?@tr("fx-any"):root.where-camera);use=>{root.command("filter-camera");}}
+            filter-event := ActionKey{x:160px;y:94px;span:136px;depth:36px;selected <- root.where-event!="";
+                label <- @tr("by-event",v:root.where-event==""?@tr("fx-any"):root.where-event);use=>{root.command("filter-event");}}
+            filter-emitter := ActionKey{x:303px;y:94px;span:146px;depth:36px;selected <- root.where-emitter!="";
+                label <- @tr("by-emitter",v:root.where-emitter==""?@tr("fx-any"):root.where-emitter);use=>{root.command("filter-emitter");}}
+            Text{x:15px;y:135px;width:434px;height:24px;font-size:13px;font-weight:500;color:#98c7cc;vertical-alignment:center;
+                text <- @tr("fx-columns");}
+            for entry[i] in root.fx-instances:ActionKey {
+                x:15px;y <- 162px + i*38px;span:434px;depth:34px;
+                label <- @tr("fx-select-row",n:entry.id,title:entry.title,event:entry.channel,used:entry.used,wanted:entry.wanted);
+                selected <- entry.active;
+                use=>{root.command(entry.action);}
+            }
+            if root.fx-total==0:Text{x:15px;y:166px;width:434px;height:36px;font-size:15px;font-weight:500;color:#afcbd6;
+                horizontal-alignment:center;vertical-alignment:center;text <- @tr("fx-no-matches");}
+            filter-prev := ActionKey{x:15px;y <- 167px+root.fx-table-height;span:128px;depth:34px;usable <- root.fx-pages>1;
+                label <- @tr("fx-previous-page");use=>{root.command("filter-prev");}}
+            Text{x:147px;y <- 167px+root.fx-table-height;width:168px;height:34px;font-size:14px;font-weight:500;color:#81ffe1;horizontal-alignment:center;vertical-alignment:center;
+                text <- @tr("fx-pager",n:root.fx-page,total:root.fx-pages);}
+            filter-next := ActionKey{x:321px;y <- 167px+root.fx-table-height;span:128px;depth:34px;usable <- root.fx-pages>1;
+                label <- @tr("fx-next-page");use=>{root.command("filter-next");}}
         }
         Rectangle {visible <- root.intro&&!root.stacked;width:875px;height:720px;background:@linear-gradient(90deg,#041728f4 0%,#092338d0 40%,#0b233500 100%);}
         if root.intro&&!root.stacked:Rectangle {width:1280px;height:720px;background:#00000000;
@@ -305,7 +378,7 @@ export component Tidelight inherits Window {
             Text {x:73px;y:543px;width:478px;height:65px;font-size:15px;font-weight:500;wrap:word-wrap;color:#c1dee6;text <- @tr("bindings");}
             Text {x:73px;y:648px;width:538px;height:23px;color:#87c5c2;font-size:13px;font-weight:700;text:"X R A C K     /     2 D    +    V F X";}
         }
-        if !root.intro && !root.play:Rectangle {width:1280px;height:720px;background:#051423ba;
+        if !root.intro && !root.play && root.mode!=6:Rectangle {width:1280px;height:720px;background:#051423ba;
             Rectangle {x:338px;y:110px;width:604px;height:489px;border-radius:20px;background:#081e30f4;
                 border-width:1px;border-color:#d2ac6b;
                 Compass{x:277px;y:33px;}
@@ -323,9 +396,18 @@ export component Tidelight inherits Window {
                     text <- @tr("bindings");font-size:13px;color:#a6c3d8;max-lines:1;overflow <- elide;}
             }
         }
-        mute := ActionKey {visible <- !root.play&&!root.stacked;x:991px;y:25px;span:116px;hotkey:"M";selected <- !root.sound-off;
+        if root.mode==6 && root.realtime:Rectangle{x:24px;y:22px;width:828px;height:66px;border-radius:10px;background:#091621e9;
+            Text {x:19px;y:9px;width:222px;height:46px;vertical-alignment:center;color:#d6faf5;font-size:16px;font-weight:600;
+                text <- @tr("rehearsal",tick:root.stage-tick,total:root.total-ticks);}
+            stage-back := ActionKey{x:245px;y:10px;span:62px;label:"−1";use=>{root.intent.emit("back");}}
+            stage-play := ActionKey{x:315px;y:10px;span:117px;hotkey:"P";label <- root.stage-paused?@tr("resume"):@tr("stage-pause");use=>{root.intent.emit("pause");}}
+            stage-forward := ActionKey{x:440px;y:10px;span:62px;label:"+1";use=>{root.intent.emit("forward");}}
+            stage-take := ActionKey{x:510px;y:10px;span:164px;selected <- root.baked-stage;label <- root.baked-stage?@tr("stage-to-live"):@tr("stage-to-bake");use=>{root.intent.emit("take");}}
+            stage-reset := ActionKey{x:682px;y:10px;span:134px;hotkey:"R";label <- @tr("stage-start");use=>{root.intent.emit("reset");}}
+        }
+        mute := ActionKey {visible <- !root.play&&!root.stacked&&(root.mode!=6||root.realtime);x:991px;y:25px;span:116px;hotkey:"M";selected <- !root.sound-off;
             label <- root.sound-off?@tr("muted"):@tr("audio");use=>{root.command("quiet");}}
-        bounce-light := ActionKey{visible <- !root.play&&!root.stacked;x:1117px;y:25px;span:137px;hotkey:"G";selected <- root.gi;
+        bounce-light := ActionKey{visible <- root.mode!=6&&!root.play&&!root.stacked;x:1117px;y:25px;span:137px;hotkey:"G";selected <- root.gi;
             label <- @tr("indirect");use=>{root.command("gi");}}
         if root.error-text!="":Rectangle {x:12px;y:610px;width:1256px;height:90px;border-radius:10px;background:#4e1627;
             Text{x:14px;y:9px;width:1220px;height:68px;wrap:word-wrap;color:#ffdf99;text <- root.error-text;}}
