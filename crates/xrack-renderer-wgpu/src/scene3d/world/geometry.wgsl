@@ -21,9 +21,12 @@ fn skin_matrix(id:u32,v:Vertex)->mat4x4f{
     }
     var skin=mat4x4f();
     for(var k=0u;k<8u;k++){
-        let weight=v.weights[k/4u][k%4u];
+        // Index vectors directly so private temporaries do not inherit
+        // the storage buffer's array layout.
+        let weight=select(v.weights[0],v.weights[1],k>=4u)[k%4u];
         if weight>0.{
-            skin+=joint_matrix(owner*frame.counts.y+v.bones[k/4u][k%4u])*weight;
+            let joint=select(v.bones[0],v.bones[1],k>=4u)[k%4u];
+            skin+=joint_matrix(owner*frame.counts.y+joint)*weight;
         }
     }
     return skin;

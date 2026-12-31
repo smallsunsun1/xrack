@@ -42,6 +42,7 @@ impl Resources {
         let plan_ns = plan_start.elapsed().as_nanos();
         self.plan = Some(work);
         crate::rdg::observe("world resources", &plan.region);
+        let base = ctx.world_regions.iter().map(|r| r.prepared).sum::<usize>();
         ctx.world_regions.push(crate::rdg::RecordedRegion {
             plan: plan.region.clone(),
             prepared: plan.commands.len(),
@@ -78,6 +79,7 @@ impl Resources {
         let mut probe_marker = None;
         let mut joined_until = 0;
         for (index, &command) in plan.commands.iter().enumerate() {
+            let _stage = crate::viewport_gpu_timing::deferred::resident(base + index, 1);
             if matches!(command, ProbeGrid(_)) && probe_marker.is_none() {
                 probe_marker = crate::feature_profile::begin("voxel-gi");
             }
@@ -94,6 +96,7 @@ impl Resources {
                     xrg::encode(
                         schedule,
                         enc,
+                        (base, &plan.commands),
                         &select_grid,
                         (
                             [&self.inject, &self.bounce, &self.accumulate],
@@ -280,6 +283,8 @@ impl Resources {
                             [1, n, 0],
                         );
                         if choice.as_ref().is_none_or(|v| v.value) {
+                            let _region =
+                                crate::viewport_gpu_timing::deferred::resident(base + index, n);
                             crate::rdg::dispatches(
                                 enc,
                                 "World radiance",
@@ -299,8 +304,16 @@ impl Resources {
                         } else {
                             self.inject.dispatch(enc, 0, grid);
                             for i in 0..work.bounces {
+                                let _step = crate::viewport_gpu_timing::deferred::resident(
+                                    base + index + 1 + i as usize,
+                                    1,
+                                );
                                 self.bounce.dispatch(enc, (i % 2) as usize, grid);
                             }
+                            let _end = crate::viewport_gpu_timing::deferred::resident(
+                                base + index + n - 1,
+                                1,
+                            );
                             self.accumulate.dispatch(enc, 0, grid);
                         }
                         if let Some(probe) = choice.and_then(|c| c.probe) {
@@ -408,7 +421,7 @@ impl Resources {
                     t.result = Some(rx);
                     t.needed = false;
                 }
-                ClearDemand => enc.clear_buffer(&self.demand, 0, None),
+                ClearDemand => crate::viewport_gpu_timing::deferred::clear(enc, &self.demand),
                 Opaque | ParticleDraw | MergeVoxels | ShareProbes => {
                     return Err("unexpected raster pass in compute graph".into());
                 }

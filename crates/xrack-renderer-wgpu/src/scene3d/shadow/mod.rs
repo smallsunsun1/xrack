@@ -2299,8 +2299,8 @@ fn clear_pipeline(device: &wgpu::Device, precision: Precision) -> wgpu::RenderPi
             r#"
 @vertex
 fn clear(@builtin(vertex_index) vertex: u32) -> @builtin(position) vec4<f32> {
-    let corners = array<vec2<f32>, 3>(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
-    return vec4(corners[vertex], 1.0, 1.0);
+    let uv = vec2f(f32((vertex << 1u) & 2u), f32(vertex & 2u));
+    return vec4(uv * 2.0 - 1.0, 1.0, 1.0);
 }
 "#
             .into(),

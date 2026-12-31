@@ -2,7 +2,6 @@
 //! uniform directly. History belongs only to consecutive submitted views.
 use std::time::Duration;
 
-use xrack_painter::renderer::programs::DevicePrograms as _;
 use xrack_runtime::Node;
 
 use super::{
@@ -57,18 +56,14 @@ struct Kernel {
 
 impl Kernel {
     fn new(device: &wgpu::Device) -> Self {
-        let module = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("XRack scene exposure"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("exposure.wgsl").into()),
-        });
-        let pipeline = device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("XRack exposure histogram"),
-            layout: None,
-            module: &module,
-            entry_point: Some("meter"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let module = crate::rdg::ComputeModule::new(
+            device,
+            wgpu::ShaderModuleDescriptor {
+                label: Some("XRack scene exposure"),
+                source: wgpu::ShaderSource::Wgsl(include_str!("exposure.wgsl").into()),
+            },
+        );
+        let pipeline = module.pipeline(device, "meter");
         Self {
             pipeline,
             empty: buffer(

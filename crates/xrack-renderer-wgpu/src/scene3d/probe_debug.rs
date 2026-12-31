@@ -103,8 +103,9 @@ impl ProbeDebug {
                     ctx.device
                         .cached_shader_module(wgpu::ShaderModuleDescriptor {
                             label: Some("XRack reflection probe guides"),
-                            source: wgpu::ShaderSource::Wgsl(
-                                include_str!("probe_debug.wgsl").into(),
+                            source: crate::rdg::shader_values::source(
+                                ctx.device,
+                                wgpu::ShaderSource::Wgsl(include_str!("probe_debug.wgsl").into()),
                             ),
                         })
                 });

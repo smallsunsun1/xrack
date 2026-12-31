@@ -19,6 +19,7 @@ enum Scenario {
     Fusion,
     Heap,
     Queues,
+    QueueImages,
 }
 
 #[derive(Parser)]
@@ -249,6 +250,83 @@ fn queues(r: &Renderer, lane: &ComputeLane, size: [u32; 2]) -> Result<[Arm; 2]> 
     ])
 }
 
+/// Keep the kernel set, graphics cover, input and return path fixed.
+/// The dedicated first image prevents only the final slot reassignment.
+fn queue_images(r: &Renderer, lane: &ComputeLane, size: [u32; 2]) -> Result<[Arm; 2]> {
+    use xrack_renderer_wgpu::rdg::{Grid, ShaderInput};
+    if !lane.independent() {
+        return Err("requires a second compute queue".into());
+    }
+    let build = |dedicated: bool| -> Result<Arm> {
+        let mut g = FrameGraph::default();
+        let kind = image(size, wgpu::TextureFormat::Rgba8Unorm);
+        let a = g.resource("source", kind, false);
+        let b = g.resource("filtered", kind, false);
+        let c = g.resource("final", kind, false);
+        if dedicated {
+            g.dedicate(a)?;
+        }
+        let grid = Grid::Direct([size[0].div_ceil(8), size[1].div_ceil(8), 1]);
+        let seed = r#"
+            @group(0) @binding(0) var dst:texture_storage_2d<rgba8unorm,write>;
+            @compute @workgroup_size(8,8) fn seed(@builtin(global_invocation_id) p:vec3u){
+                if any(p.xy>=textureDimensions(dst)){return;}
+                textureStore(dst,vec2i(p.xy),vec4f(vec2f(p.xy%vec2u(191u))/191.,0.2,1.));
+            }"#;
+        let rotate = r#"
+            @group(0) @binding(0) var src:texture_2d<f32>;
+            @group(0) @binding(1) var dst:texture_storage_2d<rgba8unorm,write>;
+            @compute @workgroup_size(8,8) fn rotate(@builtin(global_invocation_id) p:vec3u){
+                if any(p.xy>=textureDimensions(dst)){return;}
+                textureStore(dst,vec2i(p.xy),textureLoad(src,vec2i(p.xy),0).gbra);
+            }"#;
+        let mut expected = vec![g.dispatch_shader(
+            "seed",
+            seed,
+            "seed",
+            &[(0, 0, ShaderInput::Resource(a))],
+            grid,
+        )?];
+        for (input, output) in [(a, b), (b, c)] {
+            expected.push(g.dispatch_shader(
+                "rotate",
+                rotate,
+                "rotate",
+                &[
+                    (0, 0, ShaderInput::Resource(input)),
+                    (0, 1, ShaderInput::Resource(output)),
+                ],
+                grid,
+            )?);
+        }
+        for _ in 0..3 {
+            let color = g.resource("graphics cover", kind, false);
+            draw(&mut g, color)?;
+            g.export(color)?;
+        }
+        g.read_image("last result", c.plane(0, 0))?;
+        let exec = r.prepare_graph(&g, GraphBudget::default())?;
+        let required = u64::from(size[0]) * u64::from(size[1]) * 4 * if dedicated { 3 } else { 2 };
+        if !exec.independent()
+            || exec.compute_candidates().collect::<Vec<_>>() != expected
+            || exec.private_bytes() != required
+        {
+            return Err(format!(
+                "unexpected queue image placement, {} bytes, tasks {:?}",
+                exec.private_bytes(),
+                exec.compute_candidates().collect::<Vec<_>>()
+            )
+            .into());
+        }
+        Ok(Arm {
+            exec,
+            policy: QueuePolicy::Overlap,
+            evict: false,
+        })
+    };
+    Ok([build(true)?, build(false)?])
+}
+
 #[derive(Clone, Copy)]
 struct Timing {
     cpu: u64,
@@ -322,6 +400,7 @@ fn main() -> Result<()> {
         Scenario::Fusion => filters(&r, &lane, size)?,
         Scenario::Heap => heaps(&r, size)?,
         Scenario::Queues => queues(&r, &lane, size)?,
+        Scenario::QueueImages => queue_images(&r, &lane, size)?,
     };
     verify(&lane, &mut arms)?;
     for _ in 0..options.warmup {
@@ -359,7 +438,7 @@ fn main() -> Result<()> {
         json!({"cpu_ns":quantiles(|t|t.cpu),"gpu_ns":quantiles(|t|t.gpu),
             "passes":exec.arena().plan().passes.len(),"primary":exec.primary_kernels().collect::<Vec<_>>(),
             "compute_set":exec.compute_candidates().collect::<Vec<_>>(),"independent":exec.used_independent(),
-            "allocation":exec.allocation().total(),"heap":exec.heap_report().heap_bytes,
+            "allocation":exec.allocation().total(),"private_bytes":exec.private_bytes(),"heap":exec.heap_report().heap_bytes,
             "recycled":exec.heap_report().recycled_bytes})
     });
     println!(

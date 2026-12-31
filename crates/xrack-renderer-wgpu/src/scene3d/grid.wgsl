@@ -17,7 +17,8 @@ struct Vertex {
 
 @vertex
 fn grid_vertex(@builtin(vertex_index) index: u32) -> Vertex {
-    let clip = array(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0))[index];
+    let uv = vec2f(f32((index << 1u) & 2u), f32(index & 2u));
+    let clip = uv * 2.0 - 1.0;
     return Vertex(vec4(clip, 0.0, 1.0), clip);
 }
 

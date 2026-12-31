@@ -3,12 +3,6 @@ struct FogRay {
     direction: vec3<f32>,
 }
 
-struct FogEvent {
-    distance: f32,
-    density: f32,
-    source: vec3<f32>,
-}
-
 struct FogMedium {
     radiance: vec3<f32>,
     transmission: f32,
@@ -60,14 +54,16 @@ fn sphere_fog_interval(volume: FogVolume, ray: FogRay, interval: vec2<f32>) -> v
 }
 
 fn fog_interval(volume: FogVolume, ray: FogRay, interval: vec2<f32>) -> vec2<f32> {
-    var local = FogRay(ray.origin - volume.center_density.xyz, ray.direction);
+    var origin = ray.origin - volume.center_density.xyz;
+    var direction = ray.direction;
     if volume.local_x.w > 0.5 {
         let x = volume.local_x.xyz;
         let y = volume.local_y.xyz;
         let z = volume.local_z.xyz;
-        local.origin = vec3<f32>(dot(x, local.origin), dot(y, local.origin), dot(z, local.origin));
-        local.direction = vec3<f32>(dot(x, local.direction), dot(y, local.direction), dot(z, local.direction));
+        origin = vec3<f32>(dot(x, origin), dot(y, origin), dot(z, origin));
+        direction = vec3<f32>(dot(x, direction), dot(y, direction), dot(z, direction));
     }
+    let local = FogRay(origin, direction);
     if volume.half_size_shape.w > 0.5 {
         return sphere_fog_interval(volume, local, interval);
     }
@@ -98,11 +94,6 @@ fn fog_incident_light(ray: FogRay, distance: f32) -> vec3<f32> {
     return radiance;
 }
 
-struct FogIntegration {
-    medium: FogMedium,
-    sample_index: u32,
-}
-
 fn fog_sample_mass(optical_depth: f32) -> f32 {
     if FOG_SCATTERING {
         return (1.0 - exp(-optical_depth)) / globals.volume_lighting.z;
@@ -117,30 +108,32 @@ fn integrate_fog_segment(
     density: f32,
     color: vec3<f32>,
     sample_mass: f32,
-    state: ptr<function, FogIntegration>,
-) {
+    state: vec4f,
+    light_index: ptr<function, u32>,
+) -> vec4f {
+    var radiance = state.rgb;
     let span_transmission = exp(-density * length);
-    let incoming = (*state).medium.transmission;
+    let incoming = state.a;
     let outgoing = incoming * span_transmission;
-    (*state).medium.radiance += incoming * (1.0 - span_transmission) * color;
+    radiance += incoming * (1.0 - span_transmission) * color;
     if FOG_SCATTERING && sample_mass > 0.0 {
         // Stratify samples in cumulative removed transmission. Each one has
         // equal weight even if its region is much denser or shorter than another.
         let max_samples = u32(globals.volume_lighting.z);
         let energy = sample_mass * globals.volume_lighting.x;
         let removed = 1.0 - outgoing;
-        while (*state).sample_index < max_samples {
-            let sample_loss = (f32((*state).sample_index) + 0.5) * sample_mass;
+        while (*light_index) < max_samples {
+            let sample_loss = (f32((*light_index)) + 0.5) * sample_mass;
             if sample_loss >= removed {
                 break;
             }
             let local_transmission = max((1.0 - sample_loss) / incoming, 1e-7);
             let distance = start + clamp(-log(local_transmission) / density, 0.0, length);
-            (*state).medium.radiance += fog_incident_light(ray, distance) * color * energy;
-            (*state).sample_index += 1u;
+            radiance += fog_incident_light(ray, distance) * color * energy;
+            (*light_index) += 1u;
         }
     }
-    (*state).medium.transmission = outgoing;
+    return vec4f(radiance, outgoing);
 }
 
 fn clip_fog_interval(plane: vec4<f32>, ray: FogRay, interval: vec2<f32>) -> vec2<f32> {
@@ -187,15 +180,22 @@ fn fog_to_distance(ray: FogRay, limit: f32) -> FogMedium {
             if span == 0.0 {
                 return FogMedium(vec3<f32>(0.0), 1.0);
             }
-            var state = FogIntegration(FogMedium(vec3<f32>(0.0), 1.0), 0u);
-            integrate_fog_segment(ray, hit.x, span, density, volume.color.rgb,
-                                  fog_sample_mass(density * span), &state);
-            return state.medium;
+            var light_index = 0u;
+            let state = integrate_fog_segment(ray, hit.x, span, density, volume.color.rgb,
+                fog_sample_mass(density * span), vec4f(0.0, 0.0, 0.0, 1.0), &light_index);
+            return FogMedium(state.rgb, state.a);
         }
         let transmission = exp(-density * span);
         return FogMedium(volume.color.rgb * (1.0 - transmission), transmission);
     }
-    var events: array<FogEvent, 16>;
+    // Each of the eight volumes contributes at most two events. Keep
+    // the distance and signed one-based volume number together during
+    // sorting. A local matrix has no Vulkan buffer stride.
+    var distances: mat4x4f;
+    var owners: mat4x4f;
+    // Compute the premultiplied source once for both event signs.
+    var first: mat4x4f;
+    var second: mat4x4f;
     var used = 0u;
     var optical_depth = 0.0;
     for (var index = 0u; index < count; index += 1u) {
@@ -206,48 +206,64 @@ fn fog_to_distance(ray: FogRay, limit: f32) -> FogMedium {
             if FOG_SCATTERING {
                 optical_depth += density * (hit.y - hit.x);
             }
-            let source = volume.color.rgb * density;
-            events[used] = FogEvent(hit.x, density, source);
-            events[used + 1u] = FogEvent(hit.y, -density, -source);
+            let payload = vec4f(volume.color.rgb * density, density);
+            if index < 4u { first[index] = payload; } else { second[index - 4u] = payload; }
+            let owner = f32(index + 1u);
+            let column = used / 4u;
+            let row = used % 4u;
+            distances[column][row] = hit.x;
+            distances[column][row + 1u] = hit.y;
+            owners[column][row] = owner;
+            owners[column][row + 1u] = -owner;
             used += 2u;
         }
     }
     // Sort the entry and exit points, then integrate each constant-density interval.
     for (var i = 1u; i < used; i += 1u) {
-        let event = events[i];
+        let distance = distances[i / 4u][i % 4u];
+        let owner = owners[i / 4u][i % 4u];
         var slot = i;
         while slot > 0u {
-            if events[slot - 1u].distance <= event.distance {
+            let prior = slot - 1u;
+            let before = distances[prior / 4u][prior % 4u];
+            if before <= distance {
                 break;
             }
-            events[slot] = events[slot - 1u];
-            slot -= 1u;
+            distances[slot / 4u][slot % 4u] = before;
+            owners[slot / 4u][slot % 4u] = owners[prior / 4u][prior % 4u];
+            slot = prior;
         }
-        events[slot] = event;
+        distances[slot / 4u][slot % 4u] = distance;
+        owners[slot / 4u][slot % 4u] = owner;
     }
-    var state = FogIntegration(FogMedium(vec3<f32>(0.0), 1.0), 0u);
+    var light_index = 0u;
+    var state = vec4f(0.0, 0.0, 0.0, 1.0);
     let sample_mass = fog_sample_mass(optical_depth);
     var source = vec3<f32>(0.0);
     var density = 0.0;
     var overlaps = 0i;
     var previous = interval.x;
     for (var i = 0u; i < used; i += 1u) {
-        let event = events[i];
-        let segment_length = event.distance - previous;
+        let distance = distances[i / 4u][i % 4u];
+        let owner = owners[i / 4u][i % 4u];
+        let index = u32(abs(owner)) - 1u;
+        let payload = select(first[index % 4u], second[index % 4u], index >= 4u);
+        let delta = select(-payload, payload, owner > 0.0);
+        let segment_length = distance - previous;
         if overlaps > 0 && density > 0.0 && segment_length > 0.0 {
-            integrate_fog_segment(ray, previous, segment_length, density,
-                                  max(source / density, vec3<f32>(0.0)), sample_mass, &state);
+            state = integrate_fog_segment(ray, previous, segment_length, density,
+                max(source / density, vec3<f32>(0.0)), sample_mass, state, &light_index);
         }
-        overlaps += select(-1, 1, event.density > 0.0);
-        density += event.density;
-        source += event.source;
+        overlaps += select(-1, 1, delta.a > 0.0);
+        density += delta.a;
+        source += delta.rgb;
         if overlaps == 0 {
             density = 0.0;
             source = vec3<f32>(0.0);
         }
-        previous = event.distance;
+        previous = distance;
     }
-    return state.medium;
+    return FogMedium(state.rgb, state.a);
 }
 
 fn fog_to_surface(world: vec3<f32>) -> FogMedium {

@@ -307,7 +307,10 @@ impl PanelGpu {
     fn new(device: &wgpu::Device) -> Self {
         let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("XRack spatial 2D capture"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("spatial_capture.wgsl").into()),
+            source: crate::rdg::shader_values::source(
+                device,
+                wgpu::ShaderSource::Wgsl(include_str!("spatial_capture.wgsl").into()),
+            ),
         });
         let layout = device.cached_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("XRack spatial 2D capture inputs"),

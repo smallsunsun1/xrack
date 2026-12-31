@@ -311,6 +311,7 @@ fn vulkan_refit_tracks_motion_and_never_updates_an_aliased_batch()
     {
         return Ok(());
     }
+    descriptor.required_features |= crate::rdg::ComputeModule::features(&adapter);
     let (device, queue) = pollster::block_on(adapter.request_device(&descriptor))?;
     let triangle =
         |x: f32| [x - 1., -1., 0., 0., x + 1., -1., 0., 0., x, 1., 0., 0.].map(f32::to_le_bytes);

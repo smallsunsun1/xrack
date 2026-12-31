@@ -6,7 +6,6 @@ use super::{
     Upload, VertexTransfers, buffer,
 };
 use std::sync::{Arc, OnceLock};
-use xrack_painter::renderer::programs::DevicePrograms as _;
 
 #[derive(Default)]
 pub(super) struct Parents {
@@ -455,18 +454,16 @@ impl VertexTransfers {
         }
         let (_, local) = state.resident.as_ref()?;
         let pipeline = state.pipeline.get_or_insert_with(|| {
-            let module = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("Rigid instance parent transforms"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("../instance_compact.wgsl").into()),
-            });
-            device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("Compose instance transforms"),
-                layout: None,
-                module: &module,
-                entry_point: Some("compose_parents"),
-                compilation_options: Default::default(),
-                cache: None,
-            })
+            let module = crate::rdg::ComputeModule::new(
+                device,
+                wgpu::ShaderModuleDescriptor {
+                    label: Some("Rigid instance parent transforms"),
+                    source: wgpu::ShaderSource::Wgsl(
+                        include_str!("../instance_compact.wgsl").into(),
+                    ),
+                },
+            );
+            module.pipeline(device, "compose_parents")
         });
         let mut transient = None;
         let entry = state.bindings.get_mut(state.used).unwrap_or(&mut transient);

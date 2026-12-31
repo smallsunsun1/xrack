@@ -12,7 +12,7 @@ pub(super) struct Compaction {
 impl Compaction {
     pub fn new(
         device: &Device,
-        module: &wgpu::ShaderModule,
+        module: &crate::rdg::ComputeModule,
         count: u32,
         [uniforms, state, alive, args, summary]: [&Buffer; 5],
     ) -> Self {

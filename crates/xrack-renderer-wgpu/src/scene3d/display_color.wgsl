@@ -10,10 +10,11 @@ fn decode_srgb(encoded: vec3<f32>) -> vec3<f32> {
 
 fn ordered_dither(position: vec2<f32>) -> f32 {
     let tile = vec2<u32>(position) % vec2<u32>(4u);
-    let bayer = array<f32, 16>(
-        0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0,
-        3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
-    return ((bayer[tile.y * 4u + tile.x] + 0.5) / 16.0 - 0.5) / 255.0;
+    // Interleave the two bits of each axis in the 4 x 4 Bayer pattern.
+    let diagonal = tile.x ^ tile.y;
+    let threshold = ((diagonal & 1u) << 3u) | ((tile.y & 1u) << 2u)
+        | (diagonal & 2u) | (tile.y >> 1u);
+    return ((f32(threshold) + 0.5) / 16.0 - 0.5) / 255.0;
 }
 
 fn dither_display_rgb(

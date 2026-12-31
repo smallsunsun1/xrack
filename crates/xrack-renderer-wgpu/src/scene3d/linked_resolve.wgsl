@@ -25,6 +25,43 @@ fn unpack_layer(layer: LinkedFragment) -> vec4<f32> {
     return vec4<f32>(unpack2x16float(layer.red_green), unpack2x16float(layer.blue_alpha));
 }
 
+// The capture buffer is immutable for the entire resolve. Keep only its
+// indices locally, four per vector, with no host-layout array on the stack.
+struct LayerOrder {
+    row0: vec4u, row1: vec4u, row2: vec4u, row3: vec4u,
+    row4: vec4u, row5: vec4u, row6: vec4u, row7: vec4u,
+}
+
+fn layer_at(order: LayerOrder, slot: u32) -> u32 {
+    let column = slot % 4u;
+    switch slot / 4u {
+        case 0u: { return order.row0[column]; }
+        case 1u: { return order.row1[column]; }
+        case 2u: { return order.row2[column]; }
+        case 3u: { return order.row3[column]; }
+        case 4u: { return order.row4[column]; }
+        case 5u: { return order.row5[column]; }
+        case 6u: { return order.row6[column]; }
+        default: { return order.row7[column]; }
+    }
+}
+
+fn set_layer(order: LayerOrder, slot: u32, index: u32) -> LayerOrder {
+    var result = order;
+    let column = slot % 4u;
+    switch slot / 4u {
+        case 0u: { result.row0[column] = index; }
+        case 1u: { result.row1[column] = index; }
+        case 2u: { result.row2[column] = index; }
+        case 3u: { result.row3[column] = index; }
+        case 4u: { result.row4[column] = index; }
+        case 5u: { result.row5[column] = index; }
+        case 6u: { result.row6[column] = index; }
+        default: { result.row7[column] = index; }
+    }
+    return result;
+}
+
 // Negative alpha signals a list that exceeded the local sorting budget.
 fn resolve_list(head: u32) -> vec4<f32> {
     var index = xr_linked_heads[head];
@@ -45,19 +82,20 @@ fn resolve_list(head: u32) -> vec4<f32> {
         return second_color + first_color * (1.0 - second_color.a);
     }
     const MAX_FRAGMENTS = 32u;
-    var sorted: array<LinkedFragment, MAX_FRAGMENTS>;
+    var sorted: LayerOrder;
     var count = 0u;
     while index != 0u && count < MAX_FRAGMENTS {
         let fragment = xr_linked_fragments[index];
         var insert = count;
         while insert > 0u {
-            if !nearer(fragment, sorted[insert - 1u]) {
+            let previous = layer_at(sorted, insert - 1u);
+            if !nearer(fragment, xr_linked_fragments[previous]) {
                 break;
             }
-            sorted[insert] = sorted[insert - 1u];
+            sorted = set_layer(sorted, insert, previous);
             insert -= 1u;
         }
-        sorted[insert] = fragment;
+        sorted = set_layer(sorted, insert, index);
         count += 1u;
         index = fragment.next;
     }
@@ -66,7 +104,7 @@ fn resolve_list(head: u32) -> vec4<f32> {
     }
     var color = vec4<f32>(0.0);
     for (var slot = 0u; slot < count; slot += 1u) {
-        color += unpack_layer(sorted[slot]) * (1.0 - color.a);
+        color += unpack_layer(xr_linked_fragments[layer_at(sorted, slot)]) * (1.0 - color.a);
     }
     return color;
 }

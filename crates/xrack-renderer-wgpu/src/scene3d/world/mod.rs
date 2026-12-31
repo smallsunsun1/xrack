@@ -1,10 +1,10 @@
 //! Hardware-only opaque world batches for SceneView3D. The host submits
 //! transforms, packed animation samples, light bounds and requested file
 //! bytes. Visibility, skinning, page selection and radiance stay on the GPU.
+use super::extensions::WorldColor;
 pub use super::render_world::triangles::TrianglePath;
 use crate::{
-    SceneExtensionPreColor, SceneExtensionPrepare, SceneExtensionRegistration, SceneExtensionStage,
-    SceneRenderExtension,
+    SceneExtensionPrepare, SceneExtensionRegistration, SceneExtensionStage, SceneRenderExtension,
 };
 use std::{cell::RefCell, rc::Rc};
 mod animation;
@@ -480,7 +480,7 @@ impl State {
         }
     }
 }
-struct Extension(Rc<RefCell<State>>, String);
+pub(super) struct Extension(Rc<RefCell<State>>, String);
 /// Logical reservation at the declared capacity. Excludes driver padding,
 /// render targets shared with the host, and temporary per-view attachments.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1569,7 +1569,10 @@ impl SceneRenderExtension for Extension {
         }
         result
     }
-    fn render_pre_color(&self, ctx: SceneExtensionPreColor<'_, '_>) -> Result<(), String> {
+}
+
+impl Extension {
+    pub(super) fn record_color(&self, ctx: WorldColor<'_, '_>) -> Result<(), String> {
         let mut state = self
             .0
             .try_borrow_mut()

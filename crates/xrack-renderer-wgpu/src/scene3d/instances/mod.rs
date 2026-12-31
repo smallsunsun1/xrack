@@ -150,7 +150,6 @@ impl VertexTransfers {
         old: &InstanceSet,
         rows: &[InstanceVertex],
     ) -> Option<(wgpu::Buffer, Upload)> {
-        use xrack_painter::renderer::programs::DevicePrograms as _;
         if !old.buffer.usage().contains(wgpu::BufferUsages::STORAGE)
             || !super::instance_compact::eligible(device, rows.len() as u64 * INSTANCE_STRIDE)
             || old.buffer.size() > device.limits().max_storage_buffer_binding_size
@@ -159,18 +158,16 @@ impl VertexTransfers {
         }
         let bytes = translation_patch(&old.vertices, rows)?;
         let pipeline = self.translate.get_or_insert_with(|| {
-            let module = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("Instance translations"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("../instance_compact.wgsl").into()),
-            });
-            device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("Instance translations"),
-                layout: None,
-                module: &module,
-                entry_point: Some("translate_rows"),
-                compilation_options: Default::default(),
-                cache: None,
-            })
+            let module = crate::rdg::ComputeModule::new(
+                device,
+                wgpu::ShaderModuleDescriptor {
+                    label: Some("Instance translations"),
+                    source: wgpu::ShaderSource::Wgsl(
+                        include_str!("../instance_compact.wgsl").into(),
+                    ),
+                },
+            );
+            module.pipeline(device, "translate_rows")
         });
         let patch = buffer(
             device,

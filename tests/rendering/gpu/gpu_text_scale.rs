@@ -1,4 +1,4 @@
-use super::{assert_same_pixels, interpret_example};
+use super::{assert_same_pixels, interpret_example, test_renderer};
 use bundled_ui::BundledFontsDemo;
 use menu_ui::MenuDemo;
 use xrack_layout::{Interaction, Rect, Size, TextPosition};
@@ -8,11 +8,7 @@ use xrack_testing::UiDriver;
 
 #[test]
 fn system_button_shapes_outline_transparent_buttons_without_relayout() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut window = Node::new("Window", None);
     window
         .properties
@@ -136,11 +132,7 @@ fn platform_text_scaling_remeasures_and_paints_both_execution_backends() {
 
 #[test]
 fn modal_titles_wrap_and_keep_their_ink_inside_the_reserved_header() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut window = Node::new("Window", None);
     let mut dialog = Node::new("Dialog", Some("details"));
     dialog.properties.insert("open", true.into());
@@ -181,11 +173,7 @@ fn modal_titles_wrap_and_keep_their_ink_inside_the_reserved_header() {
 
 #[test]
 fn group_titles_paint_two_lines_in_their_header() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     assert!(renderer.set_text_scale(2.6));
     for (kind, direction) in [
         ("Expander", xrack_runtime::LayoutDirection::LeftToRight),
@@ -273,11 +261,7 @@ fn platform_bold_text_remeasures_and_paints_both_execution_backends() {
 
 #[test]
 fn large_text_data_rows_paint_complete_glyphs_and_elide_overflow() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let input = Interaction::default();
     let full = "Pressure calibration gauge";
     let draft = "Bay 7";
@@ -326,11 +310,7 @@ fn large_text_data_rows_paint_complete_glyphs_and_elide_overflow() {
 
 #[test]
 fn large_text_toggles_fit_the_label_around_the_indicator() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let input = Interaction::default();
     let font = 40.0_f32 / 1.4;
     for kind in ["CheckBox", "RadioButton", "Switch"] {
@@ -376,11 +356,7 @@ fn large_text_toggles_fit_the_label_around_the_indicator() {
 
 #[test]
 fn fixed_height_buttons_paint_complete_scaled_lines_with_an_ellipsis() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let input = Interaction::default();
     for kind in ["Button", "ToolButton", "DialogButton"] {
         let mut window = Node::new("Window", None);
@@ -411,11 +387,7 @@ fn fixed_height_buttons_paint_complete_scaled_lines_with_an_ellipsis() {
 
 #[test]
 fn platform_text_scale_grows_tab_header_ink_and_leaves_room_for_close() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut window = Node::new("Window", None);
     let mut tabs = Node::new("TabWidget", None);
     tabs.properties.insert("width", Length(248.0).into());
@@ -454,11 +426,7 @@ fn platform_text_scale_grows_tab_header_ink_and_leaves_room_for_close() {
 
 #[test]
 fn platform_text_scale_grows_menu_rows_and_the_painted_label() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let interpreted = interpret_example("examples/menu/menu.xr")
         .create("MenuDemo")
         .unwrap();
@@ -507,11 +475,7 @@ fn platform_text_scale_grows_menu_rows_and_the_painted_label() {
 #[test]
 fn exact_capture_preserves_the_logical_frame_in_both_backends() -> Result<(), String> {
     use xrack_renderer_wgpu::preview::PreviewScene;
-    let mut gpu = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .map_err(|e| e.to_string())?;
+    let mut gpu = test_renderer().map_err(|e| e.to_string())?;
     let live = interpret_example("examples/list/list.xr")
         .create("RefreshDemo")
         .unwrap();

@@ -188,6 +188,7 @@ impl Submissions {
                     plan,
                     markers,
                     jobs,
+                    links,
                 } = expand(stages, mask, attachments, key.window.as_ref())?;
                 let order = SubmissionOrder::checked(
                     plan.passes
@@ -196,8 +197,14 @@ impl Submissions {
                         .collect(),
                 )?;
                 #[cfg(not(target_family = "wasm"))]
-                let window = window::WindowOrder::new(&plan, &jobs)?;
-                let _ = jobs;
+                let window = window::WindowOrder::new(
+                    &plan,
+                    &jobs,
+                    key.window.as_ref().map_or(0, |w| w.scene_count),
+                    links,
+                )?;
+                #[cfg(target_family = "wasm")]
+                let _ = (jobs, links);
                 #[cfg(not(target_family = "wasm"))]
                 let recording = if attachments.coverage.is_some() {
                     let coverage = plan
@@ -287,6 +294,7 @@ struct Expanded {
     plan: Plan,
     markers: BTreeMap<usize, Stage>,
     jobs: Vec<window::WindowJob>,
+    links: Vec<(usize, usize)>,
 }
 fn expand(
     order: &[Stage],
@@ -296,6 +304,7 @@ fn expand(
 ) -> Result<Expanded, String> {
     let mut markers = BTreeMap::new();
     let mut jobs = Vec::new();
+    let mut links = Vec::new();
     let mut graph = FrameGraph::default();
     let mut physical = resources.declare(&mut graph, mask);
     let mut ids = if let Some(scope) = scene {
@@ -323,7 +332,7 @@ fn expand(
         let mut packet = Vec::new();
         if occupied && let Some(scope) = scene {
             if stage == Stage::Scene {
-                jobs = scope.append(&mut graph, &mut uses, &mut ids)?;
+                jobs = scope.append(&mut graph, &mut uses, &mut ids, &mut links)?;
             } else {
                 packet = scope.paint(&mut graph, stage, &ids, &mut uses)?;
             }
@@ -363,6 +372,7 @@ fn expand(
         plan,
         markers,
         jobs,
+        links,
     })
 }
 fn schedule(mask: u16) -> Option<&'static SubmissionOrder> {

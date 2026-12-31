@@ -522,46 +522,42 @@ impl Programs {
             tissue,
         } = key;
         let [main, resolve] = native::shaders(multi, query, settings().wave, settings().indirect);
-        let shader = |source: String| {
-            d.cached_shader_module(w::ShaderModuleDescriptor {
-                label: Some("XRack scene ray tracing"),
-                source: w::ShaderSource::Wgsl(source.into()),
-            })
-        };
+        let source = w::ShaderSource::Wgsl(main.as_str().into());
         #[cfg(xrg_live)]
-        let module = if crate::optimization::world_live() {
+        let source = if crate::optimization::world_live() {
             match optimize_response(&main) {
-                Ok(module) => d.cached_shader_module(w::ShaderModuleDescriptor {
-                    label: Some("XRack XRS ray response"),
-                    source: w::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
-                }),
+                Ok(module) => w::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
                 Err(e) => {
                     eprintln!("XRack XRS ray response unavailable: {e}");
-                    shader(main)
+                    source
                 }
             }
         } else {
-            shader(main)
+            source
         };
-        #[cfg(not(xrg_live))]
-        let module = shader(main);
+        let module = crate::rdg::ComputeModule::new(
+            d,
+            w::ShaderModuleDescriptor {
+                label: Some("XRack scene ray tracing"),
+                source,
+            },
+        );
         let queued = mode.queued;
         let columns = mode.columns;
         let build = |phase: u32| {
-            d.cached_compute_pipeline(&w::ComputePipelineDescriptor {
-                label: Some("XRack ray lighting"),
-                module: &module,
-                layout: None,
-                entry_point: Some(if phase != 0 {
-                    "trace_continuations"
-                } else if queued {
-                    "trace_queued"
-                } else if columns.is_some() {
-                    "trace_column"
-                } else {
-                    "trace"
-                }),
-                compilation_options: w::PipelineCompilationOptions {
+            let entry = if phase != 0 {
+                "trace_continuations"
+            } else if queued {
+                "trace_queued"
+            } else if columns.is_some() {
+                "trace_column"
+            } else {
+                "trace"
+            };
+            module.specialize(
+                d,
+                entry,
+                w::PipelineCompilationOptions {
                     constants: &[
                         (
                             "PT_ONLY",
@@ -586,8 +582,7 @@ impl Programs {
                     ],
                     ..Default::default()
                 },
-                cache: None,
-            })
+            )
         };
         let trace = build(u32::from(compact));
         let secondary = columns.filter(|_| compact).map(|n| {
@@ -595,7 +590,10 @@ impl Programs {
             let table = dispatch::Columns::new(d, &next, n);
             (next, table)
         });
-        let fs = shader(resolve);
+        let fs = d.cached_shader_module(w::ShaderModuleDescriptor {
+            label: Some("XRack scene ray resolve"),
+            source: w::ShaderSource::Wgsl(resolve.into()),
+        });
         let filter = d.cached_render_pipeline(&w::RenderPipelineDescriptor {
             label: Some("XRack ray bilateral resolve"),
             layout: None,
@@ -642,18 +640,7 @@ impl Programs {
             && cfg.flags & 8 != 0
             && cfg.flags & 32 == 0
             && d.limits().max_storage_buffers_per_shader_stage >= 7)
-            .then(|| {
-                ["age_radiance", "trace_gi"].map(|entry| {
-                    d.cached_compute_pipeline(&w::ComputePipelineDescriptor {
-                        label: Some(entry),
-                        module: &module,
-                        layout: None,
-                        entry_point: Some(entry),
-                        compilation_options: Default::default(),
-                        cache: None,
-                    })
-                })
-            });
+            .then(|| ["age_radiance", "trace_gi"].map(|entry| module.pipeline(d, entry)));
         let wave = (cfg.wave
             && indirect.is_none()
             && cfg.flags & !15 == 0

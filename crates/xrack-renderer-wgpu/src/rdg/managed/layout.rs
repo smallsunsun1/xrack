@@ -24,23 +24,10 @@ impl std::hash::Hash for Sampler {
             .hash(h)
     }
 }
-impl Sampler {
-    #[cfg(all(
-        target_arch = "x86_64",
-        any(target_os = "windows", target_os = "linux")
-    ))]
-    pub fn portable(&self) -> bool {
-        let s = &self.0;
-        s.border_color.is_none()
-            && s.anisotropy_clamp == 1
-            && ![s.address_mode_u, s.address_mode_v, s.address_mode_w]
-                .contains(&wgpu::AddressMode::ClampToBorder)
-    }
-}
 #[derive(Clone, Debug, Hash)]
 pub(super) enum Location {
     Buffer(usize),
-    Texture(usize, wgpu::TextureViewDimension),
+    Texture(usize, wgpu::TextureViewDimension, u32),
     Sampler(Sampler),
 }
 #[derive(Clone, Debug, Hash)]
@@ -120,11 +107,42 @@ pub(super) fn plane(g: &FrameGraph, p: ImagePlane, access: Access) -> Result<Use
     Ok(p.image.at(start..start + 1, access))
 }
 
-fn resource(g: &FrameGraph, value: &ShaderInput, access: Access) -> Result<Use, String> {
+// Linear full-layer views remain a single use. A subset of the mips
+// spans one disjoint interval per layer, but still has one descriptor.
+fn resource(g: &FrameGraph, value: &ShaderInput, access: Access) -> Result<(Use, u32), String> {
     let mut u = match value {
         ShaderInput::Resource(id) => id.all(access),
         ShaderInput::Range(id, span) => id.at(span.clone(), access),
         ShaderInput::Plane(p) => plane(g, *p, access)?,
+        ShaderInput::ImageView {
+            image,
+            mips,
+            layers,
+        } => {
+            let Kind::Image {
+                mips: levels,
+                layers: depth,
+                ..
+            } = g.binding_kind(*image)?
+            else {
+                return Err("image view requires a texture".into());
+            };
+            if mips.is_empty()
+                || mips.end > levels
+                || layers.is_empty()
+                || layers.end > depth
+                || mips.end > 32
+            {
+                return Err("image view outside resource".into());
+            }
+            let first = u64::from(layers.start) * u64::from(levels);
+            if mips.start == 0 && mips.end == levels {
+                image.at(first..u64::from(layers.end) * u64::from(levels), access)
+            } else {
+                let span = first + u64::from(mips.start)..first + u64::from(mips.end);
+                return Ok((image.at(span, access), layers.end - layers.start));
+            }
+        }
         ShaderInput::Sampler(_) => return Err("sampler in a resource binding".into()),
     };
     let limit = g.binding_kind(u.resource)?.units();
@@ -134,7 +152,23 @@ fn resource(g: &FrameGraph, value: &ShaderInput, access: Access) -> Result<Use, 
     if u.range.is_empty() || u.range.end > limit {
         return Err("binding outside resource".into());
     }
-    Ok(u)
+    Ok((u, 1))
+}
+
+impl Task {
+    pub(in crate::rdg) fn binding_rows(&self, index: usize) -> usize {
+        let Some(Program::Shader(program)) = &self.program else {
+            return 1;
+        };
+        program
+            .bindings
+            .iter()
+            .find_map(|b| match b.location {
+                Location::Texture(start, _, rows) if start == index => Some(rows as usize),
+                _ => None,
+            })
+            .unwrap_or(1)
+    }
 }
 
 pub(super) fn reflect(
@@ -180,7 +214,7 @@ pub(super) fn reflect(
             .remove(&(group, binding))
             .ok_or_else(|| format!("missing binding {group}:{binding}"))?;
         let location = if let Some(access) = desc.access {
-            let u = resource(g, value, access)?;
+            let (u, rows) = resource(g, value, access)?;
             let at = uses.len();
             let kind = g.binding_kind(u.resource)?;
             let pos = match (desc.kind, kind) {
@@ -214,12 +248,36 @@ pub(super) fn reflect(
                         return Err("texture binding sample or depth mismatch".into());
                     }
                     let dim = dimension(module, group, binding, format)?;
-                    view_limits(&u.range, mips, dim, access)?;
-                    Location::Texture(at, dim)
+                    let (mip, _, _, _) = view_limits(&u.range, mips, dim, access, rows)?;
+                    if matches!(
+                        dim,
+                        wgpu::TextureViewDimension::Cube | wgpu::TextureViewDimension::CubeArray
+                    ) && !matches!(kind,Kind::Image{size,layers,..} if layers.is_multiple_of(6) && size[0]==size[1] && mip<32)
+                    {
+                        return Err("cube views require square, cube-compatible images".into());
+                    }
+                    Location::Texture(at, dim, rows)
                 }
                 _ => return Err("shader binding and resource class disagree".into()),
             };
-            uses.push(u);
+            if rows > 1
+                && let Kind::Image { mips, .. } = kind
+            {
+                // There is one declaration per selected layer. The native
+                // descriptor still addresses the requested 2D/cube array.
+                if rows > u32::from(u16::MAX) {
+                    return Err("image view exceeds layer limits".into());
+                }
+                for layer in 0..rows {
+                    let delta = u64::from(layer) * u64::from(mips);
+                    uses.push(
+                        u.resource
+                            .at(u.range.start + delta..u.range.end + delta, access),
+                    );
+                }
+            } else {
+                uses.push(u);
+            }
             pos
         } else if let ShaderInput::Sampler(sampler) = value {
             let var = variable(module, group, binding)?;
@@ -260,6 +318,7 @@ fn view_limits(
     levels: u32,
     dimension: wgpu::TextureViewDimension,
     access: Access,
+    rows: u32,
 ) -> Result<(u32, u32, u32, u32), String> {
     use wgpu::TextureViewDimension as V;
     let n = u64::from(levels);
@@ -273,7 +332,7 @@ fn view_limits(
     if a != b && (mip != 0 || end != n) {
         return Err("non-rectangular texture range".into());
     }
-    let layers = b - a + 1;
+    let layers = b - a + u64::from(rows);
     if (dimension == V::D2 && layers != 1)
         || (dimension == V::Cube && layers != 6)
         || (dimension == V::CubeArray && !layers.is_multiple_of(6))
@@ -289,15 +348,17 @@ pub(super) fn view(
     u: &Use,
     dim: wgpu::TextureViewDimension,
 ) -> Result<wgpu::TextureView, String> {
-    subview(arena.texture(u.resource)?, u, dim)
+    subview(arena.texture(u.resource)?, 1, u, dim)
 }
 
 fn subview(
     t: &wgpu::Texture,
+    rows: u32,
     u: &Use,
     dim: wgpu::TextureViewDimension,
 ) -> Result<wgpu::TextureView, String> {
-    let (mip, mips, layer, layers) = view_limits(&u.range, t.mip_level_count(), dim, u.access)?;
+    let (mip, mips, layer, layers) =
+        view_limits(&u.range, t.mip_level_count(), dim, u.access, rows)?;
     let v = t.create_view(&wgpu::TextureViewDescriptor {
         dimension: Some(dim),
         base_mip_level: mip,
@@ -312,7 +373,7 @@ fn subview(
         },
         ..Default::default()
     });
-    inspect::frame::view_range(&v, u.range.clone());
+    inspect::frame::view_rows(&v, u.range.clone(), rows);
     Ok(v)
 }
 
@@ -341,23 +402,25 @@ pub(super) fn bind(
             if let Location::Sampler(s) = &b.location {
                 samplers.insert(b.binding, d.create_sampler(&s.0));
             }
-            if let Location::Texture(i, dim) = b.location {
+            if let Location::Texture(i, dim, rows) = b.location {
                 let u = &uses[i];
                 let image = match source(i) {
                     Some((Physical::Texture(t), 0))
                         if u.access == Access::Sample
+                            && rows == 1
                             && u.range.end - u.range.start
                                 == u64::from(t.mip_level_count())
                                     * u64::from(t.depth_or_array_layers()) =>
                     {
                         subview(
                             t,
+                            1,
                             &u.resource.at(0..u.range.end - u.range.start, u.access),
                             dim,
                         )?
                     }
                     Some(_) => return Err("invalid forwarded texture binding".into()),
-                    None => view(arena, u, dim)?,
+                    None => subview(arena.texture(u.resource)?, rows, u, dim)?,
                 };
                 textures.insert(i, image);
             }
@@ -400,7 +463,7 @@ pub(super) fn bind(
                         size: wgpu::BufferSize::new(count),
                     })
                 }
-                Location::Texture(i, _) => wgpu::BindingResource::TextureView(&textures[i]),
+                Location::Texture(i, _, _) => wgpu::BindingResource::TextureView(&textures[i]),
                 Location::Sampler(_) => wgpu::BindingResource::Sampler(&samplers[&b.binding]),
             };
             entries.push(wgpu::BindGroupEntry {

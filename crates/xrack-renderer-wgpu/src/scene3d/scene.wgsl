@@ -1256,21 +1256,13 @@ fn reflection_response(f0: vec3<f32>, f90: vec3<f32>, nv: f32, roughness: f32,
     return max(vec3<f32>(0.0), response);
 }
 
-struct ReflectionData {
-    normal_roughness: vec4<f32>,
-    response: vec3<f32>,
-    probe: vec3<f32>,
-}
-
-var<private> screen_reflection: ReflectionData;
-
-struct DiffuseScreenData {
-    normal: vec3<f32>,
-    response: vec3<f32>,
-    ambient: vec3<f32>,
-}
-
-var<private> screen_diffuse: DiffuseScreenData;
+// These fragment-local values never use a host buffer layout.
+var<private> reflection_normal_roughness: vec4f;
+var<private> reflection_response_rgb: vec3f;
+var<private> reflection_probe: vec3f;
+var<private> diffuse_normal: vec3f;
+var<private> diffuse_response_rgb: vec3f;
+var<private> diffuse_ambient: vec3f;
 
 fn view_normal(normal: vec3<f32>) -> vec3<f32> {
     let forward = globals.view_depth.xyz;
@@ -1280,11 +1272,15 @@ fn view_normal(normal: vec3<f32>) -> vec3<f32> {
 }
 
 fn record_reflection(normal: vec3<f32>, roughness: f32, response: vec3<f32>, probe_color: vec3<f32>) {
-    screen_reflection = ReflectionData(vec4<f32>(view_normal(normal), roughness), response, probe_color);
+    reflection_normal_roughness = vec4f(view_normal(normal), roughness);
+    reflection_response_rgb = response;
+    reflection_probe = probe_color;
 }
 
 fn record_diffuse(normal: vec3<f32>, response: vec3<f32>, ambient: vec3<f32>) {
-    screen_diffuse = DiffuseScreenData(view_normal(normal), response, ambient);
+    diffuse_normal = view_normal(normal);
+    diffuse_response_rgb = response;
+    diffuse_ambient = ambient;
 }
 
 struct SkyVertex {
@@ -1738,7 +1734,9 @@ fn valid_program_light(authored: vec3<f32>, fallback: vec3<f32>) -> vec3<f32> {
 var<private> captured_effect_surface: vec4<f32>;
 var<private> captured_base_color_metalness: vec4<f32>;
 var<private> captured_emissive_occlusion: vec4<f32>;
-var<private> captured_material_data: array<vec4<f32>, 3>;
+var<private> captured_material_data0: vec4f;
+var<private> captured_material_data1: vec4f;
+var<private> captured_material_data2: vec4f;
 var<private> captured_primary_color: vec4<f32>;
 
 fn effect_surface_sample(normal: vec3<f32>, roughness: f32) -> vec4<f32> {
@@ -1780,13 +1778,13 @@ fn capture_surface(vertex: VertexOut, uv: UvDerivatives, front_facing: bool, sur
             captured_primary_color = capture_data_value(input, surface, 3u);
         }
         if (CAPTURE_MATERIAL_DATA & 1u) != 0u {
-            captured_material_data[0] = capture_data_value(input, surface, 0u);
+            captured_material_data0 = capture_data_value(input, surface, 0u);
         }
         if (CAPTURE_MATERIAL_DATA & 2u) != 0u {
-            captured_material_data[1] = capture_data_value(input, surface, 1u);
+            captured_material_data1 = capture_data_value(input, surface, 1u);
         }
         if (CAPTURE_MATERIAL_DATA & 4u) != 0u {
-            captured_material_data[2] = capture_data_value(input, surface, 2u);
+            captured_material_data2 = capture_data_value(input, surface, 2u);
         }
     }
     return captured_effect_surface;
@@ -2360,15 +2358,15 @@ fn fragment_weighted_coated(vertex: VertexOut, @builtin(front_facing) front_faci
 }
 
 fn with_surfaces(color: vec4<f32>) -> ReflectedColor {
-    var normal = screen_reflection.normal_roughness;
-    var response = screen_reflection.response;
+    var normal = reflection_normal_roughness;
+    var response = reflection_response_rgb;
     if PACK_REFLECTION_ATTRIBUTES && dot(normal.xyz, normal.xyz) >= 0.5 {
         normal = vec4<f32>(normal.xyz * 0.5 + 0.5, normal.w);
         // Preserve precision around the Fresnel response of dielectrics.
         response = sqrt(response);
     }
     return ReflectedColor(color, normal, vec4<f32>(response, 0.0),
-        vec4<f32>(screen_reflection.probe, 0.0));
+        vec4<f32>(reflection_probe, 0.0));
 }
 
 @fragment
@@ -2400,7 +2398,7 @@ fn pack_response(response: vec3<f32>) -> vec3<u32> {
 }
 
 fn with_indirect(color: vec4<f32>) -> IndirectColor {
-    let specular = screen_reflection.normal_roughness;
+    let specular = reflection_normal_roughness;
     var spec_code = 0u;
     var diff_code = 0u;
     var flags = 0u;
@@ -2408,14 +2406,14 @@ fn with_indirect(color: vec4<f32>) -> IndirectColor {
         spec_code = pack_screen_normal(specular.xyz);
         flags = 16384u | u32(round(clamp(specular.w, 0.0, 1.0) * 16383.0));
     }
-    if dot(screen_diffuse.normal, screen_diffuse.normal) > 0.5 {
-        diff_code = pack_screen_normal(screen_diffuse.normal);
+    if dot(diffuse_normal, diffuse_normal) > 0.5 {
+        diff_code = pack_screen_normal(diffuse_normal);
         flags |= 32768u;
     }
-    let ambient = pack_ambient(screen_diffuse.ambient);
+    let ambient = pack_ambient(diffuse_ambient);
     if COMPACT_INDIRECT {
         // Preserve the diffuse validity bit and normal in their usual lanes.
-        let rgb = pack_response(screen_diffuse.response);
+        let rgb = pack_response(diffuse_response_rgb);
         return IndirectColor(
             color,
             vec4<u32>(rgb.r | (rgb.g << 8u), diff_code, (flags & 32768u) | rgb.b, ambient & 65535u),
@@ -2423,12 +2421,12 @@ fn with_indirect(color: vec4<f32>) -> IndirectColor {
             vec4<f32>(max(color.r, max(color.g, color.b)), 0.0, 0.0, 0.0),
         );
     }
-    let factors = pack_response(screen_reflection.response) | (pack_response(screen_diffuse.response) << vec3<u32>(8u));
+    let factors = pack_response(reflection_response_rgb) | (pack_response(diffuse_response_rgb) << vec3<u32>(8u));
     return IndirectColor(
         color,
         vec4<u32>(spec_code, diff_code, flags, ambient & 65535u),
         vec4<u32>(factors, ambient >> 16u),
-        vec4<f32>(screen_reflection.probe, max(color.r, max(color.g, color.b))),
+        vec4<f32>(reflection_probe, max(color.r, max(color.g, color.b))),
     );
 }
 
@@ -2641,8 +2639,8 @@ struct LitSampleCapture {
 fn lit_sample_capture(vertex: VertexOut, color: vec4<f32>, sample: u32) -> LitSampleCapture {
     let lit = lit_capture(vertex, color);
     return LitSampleCapture(lit.normal_roughness, lit.base_color_metalness, lit.emissive_occlusion,
-        lit.depth, lit.color, captured_material_data[0], captured_material_data[1],
-        captured_material_data[2], 1u << sample);
+        lit.depth, lit.color, captured_material_data0, captured_material_data1,
+        captured_material_data2, 1u << sample);
 }
 
 @fragment
@@ -2687,7 +2685,7 @@ struct LitDataCapture {
 fn lit_data_capture(vertex: VertexOut, color: vec4<f32>) -> LitDataCapture {
     let lit = lit_capture(vertex, color);
     return LitDataCapture(lit.normal_roughness, lit.base_color_metalness, lit.emissive_occlusion,
-        lit.depth, lit.color, captured_material_data[0], captured_material_data[1], captured_material_data[2]);
+        lit.depth, lit.color, captured_material_data0, captured_material_data1, captured_material_data2);
 }
 
 @fragment
@@ -2729,7 +2727,7 @@ fn fragment_capture_data(vertex: VertexOut, @builtin(front_facing) front_facing:
     if color.a < 0.0 {
         discard;
     }
-    return DataCapture(captured_material_data[0], captured_material_data[1], captured_material_data[2]);
+    return DataCapture(captured_material_data0, captured_material_data1, captured_material_data2);
 }
 
 fn captured_surface_depth(vertex: VertexOut, front_facing: bool) -> f32 {
@@ -2955,11 +2953,11 @@ fn fragment_surface(vertex: VertexOut, coverage_uvs: vec4<f32>, front_facing: bo
     }
     if (vertex.instance_metadata.x & 1u) != 0u {
         if SCREEN_REFLECTIONS {
-            screen_reflection.normal_roughness = vec4<f32>(0.0);
+            reflection_normal_roughness = vec4<f32>(0.0);
         }
         if SCREEN_INDIRECT_LIGHT {
-            screen_diffuse.response = vec3<f32>(0.0);
-            screen_diffuse.ambient = vec3<f32>(0.0);
+            diffuse_response_rgb = vec3<f32>(0.0);
+            diffuse_ambient = vec3<f32>(0.0);
         }
         let highlighted = min(linear_to_srgb(base) * 0.75 + vec3<f32>(0.24), vec3<f32>(1.0));
         base = srgb_to_linear(highlighted);
@@ -2992,12 +2990,12 @@ fn fragment_surface(vertex: VertexOut, coverage_uvs: vec4<f32>, front_facing: bo
         background_weight *= surface_weight;
         uncovered *= 1.0 - fog;
         if SCREEN_REFLECTIONS {
-            screen_reflection.response *= surface_weight;
-            screen_reflection.probe *= surface_weight;
+            reflection_response_rgb *= surface_weight;
+            reflection_probe *= surface_weight;
         }
         if SCREEN_INDIRECT_LIGHT {
-            screen_diffuse.response *= surface_weight;
-            screen_diffuse.ambient *= surface_weight;
+            diffuse_response_rgb *= surface_weight;
+            diffuse_ambient *= surface_weight;
         }
     }
     if VOLUMETRIC_FOG {
@@ -3007,20 +3005,24 @@ fn fragment_surface(vertex: VertexOut, coverage_uvs: vec4<f32>, front_facing: bo
             + transmitted * (1.0 - fog.transmission)
             + fog.radiance * (vec3<f32>(1.0) - background_weight);
         if SCREEN_REFLECTIONS {
-            screen_reflection.response *= fog.transmission;
-            screen_reflection.probe *= fog.transmission;
+            reflection_response_rgb *= fog.transmission;
+            reflection_probe *= fog.transmission;
         }
         if SCREEN_INDIRECT_LIGHT {
-            screen_diffuse.response *= fog.transmission;
-            screen_diffuse.ambient *= fog.transmission;
+            diffuse_response_rgb *= fog.transmission;
+            diffuse_ambient *= fog.transmission;
         }
     }
     if NO_DEPTH_EFFECTS {
         if SCREEN_REFLECTIONS {
-            screen_reflection = ReflectionData(vec4<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
+            reflection_normal_roughness = vec4f(0.0);
+            reflection_response_rgb = vec3f(0.0);
+            reflection_probe = vec3f(0.0);
         }
         if SCREEN_INDIRECT_LIGHT {
-            screen_diffuse = DiffuseScreenData(vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0));
+            diffuse_normal = vec3f(0.0);
+            diffuse_response_rgb = vec3f(0.0);
+            diffuse_ambient = vec3f(0.0);
         }
     }
     if LIMIT_BLEND_TINT {

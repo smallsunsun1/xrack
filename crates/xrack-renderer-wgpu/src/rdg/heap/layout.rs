@@ -1,5 +1,5 @@
 //! Native heap candidates. Memory ranges may overlap only across disjoint lifetimes.
-//! Only one-queue, discard-initialized, non-exported attachments qualify.
+//! Place only images with a primary activation and retirement point.
 use super::*;
 
 #[derive(Clone, Copy, Debug)]
@@ -77,6 +77,11 @@ impl Image {
                 payload: kind.bytes(),
             });
         }
+        let raster = plan
+            .passes
+            .iter()
+            .any(|p| !p.resolves.is_empty())
+            .then(|| batch::raster_starts(plan));
         // Visit each binding once. Any ineligible logical image excludes
         // its entire physical slot, including other logical occupants.
         for (i, p) in plan.passes.iter().enumerate() {
@@ -88,26 +93,60 @@ impl Image {
                     continue;
                 };
                 let desc = &graph.resources[u.resource.0];
+                let task = &graph.tasks[p.index];
                 let first = image.first == usize::MAX;
-                let replaces = u.access == Access::CopyDst
-                    && desc.kind.units() == 1
+                // A compute snapshot reads an already active primary image.
+                // Its lifetime must extend through a later primary use. Native
+                // outputs have their own join-time ownership, never this cut.
+                let queue_read = p.on_compute
+                    && !first
+                    && matches!(u.access, Access::Sample | Access::StorageRead)
+                    && plan.lifetime(u.resource).is_some_and(|l| {
+                        l.last > i && plan.passes.get(l.last).is_some_and(|p| !p.on_compute)
+                    });
+                let copy = u.access == Access::CopyDst
                     && !image.format.is_depth_stencil_format()
                     && matches!(
-                        graph.tasks[p.index].program,
+                        task.program,
                         Some(Program::Transfer(_) | Program::WriteImage(_))
                     );
-                if p.on_compute || desc.exported || desc.dedicated
-                    || !matches!(u.access,Access::Color|Access::DepthWrite|Access::DepthLoad|Access::DepthRead
-                    |Access::ColorLoad|Access::Sample|Access::CopySrc|Access::CopyDst|Access::StorageRead|Access::StorageWrite|Access::StorageReadWrite)
-                    // Establish all mips and layers before any other access.
-                    || first && ((!replaces&&!matches!(u.access, Access::Color|Access::DepthWrite))
-                    || u.range.start!=0 || u.range.end<desc.kind.units()
-                    || p.resolves.iter().any(|&(_,dst)|dst==u.resource))
+                if (p.on_compute && !queue_read)
+                    || desc.exported
+                    || desc.dedicated
+                    || !matches!(
+                        u.access,
+                        Access::Color
+                            | Access::DepthWrite
+                            | Access::DepthLoad
+                            | Access::DepthRead
+                            | Access::ColorLoad
+                            | Access::Sample
+                            | Access::CopySrc
+                            | Access::CopyDst
+                            | Access::StorageRead
+                            | Access::StorageWrite
+                            | Access::StorageReadWrite
+                    )
+                    || first
+                        && !copy
+                        && !matches!(
+                            u.access,
+                            Access::Color | Access::DepthWrite | Access::StorageWrite
+                        )
                 {
                     candidates[slot] = None;
                     continue;
                 }
-                image.first = image.first.min(i);
+                if task.kernel().is_some() {
+                    // A later retained schedule can snapshot this image.
+                    image.usage |= wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST;
+                }
+                let start = if first && p.resolves.iter().any(|&(_, dst)| dst == u.resource) {
+                    raster.as_ref().map_or(i, |v| v[i])
+                } else {
+                    i
+                };
+                image.first = image.first.min(start);
                 image.last = i;
                 image.last_access = u.access;
                 image.usage |= execute::texture_use(u.access).0;
@@ -160,6 +199,38 @@ impl Placement {
         budget: Option<u64>,
     ) -> Result<Self, String> {
         let mut placement = Self::new(items, plan.allocated_bytes, budget)?;
+        // A new owner starts with no readable contents. Include every
+        // subresource not already defined by an initial clear or full copy.
+        // A resolve or shader store alone cannot initialize a DX12 RT alias.
+        for slot in &mut placement.report.slots {
+            let first = &plan.passes[slot.first];
+            let count = u64::from(slot.mips) * u64::from(slot.layers);
+            let mut covered = first
+                .uses
+                .iter()
+                .filter(|u| {
+                    plan.lifetime(u.resource)
+                        .is_some_and(|l| l.slot == Some(slot.slot))
+                        && matches!(
+                            u.access,
+                            Access::Color | Access::DepthWrite | Access::CopyDst
+                        )
+                        && !first.resolves.iter().any(|&(_, dst)| dst == u.resource)
+                })
+                .map(|u| u.range.start..u.range.end.min(count))
+                .collect::<Vec<_>>();
+            covered.sort_unstable_by_key(|r| r.start);
+            let mut cursor = 0;
+            for r in covered {
+                if cursor < r.start {
+                    slot.initialize.push(cursor..r.start);
+                }
+                cursor = cursor.max(r.end);
+            }
+            if cursor < count {
+                slot.initialize.push(cursor..count);
+            }
+        }
         let edges = &mut placement.report.switches;
         if edges.iter().any(HeapSwitch::split) {
             let boundaries = edges.iter().map(|e| e.acquire).collect();
@@ -278,6 +349,7 @@ impl Placement {
                     samples: r.image.samples,
                     mips: r.image.mips,
                     layers: r.image.size.depth_or_array_layers,
+                    initialize: Vec::new(),
                 });
             }
             offsets::owners(block, &mut report.switches)?;

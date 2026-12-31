@@ -515,11 +515,9 @@ impl MeshBuffer {
             self.index.as_ref().map(|i| &i.0),
         );
         let count = self.parts.len() as u32;
-        pass.indirect_group(|native| {
-            DrawTable::PARTS
-                .starting_at(offset)
-                .draw(native, &commands.args, count, true)
-        });
+        DrawTable::PARTS
+            .starting_at(offset)
+            .draw(pass, &commands.args, count, true);
         stats.material_palette_binds += 1;
         stats.multi_draw_calls += 1;
         stats.multi_draw_commands += u64::from(count);

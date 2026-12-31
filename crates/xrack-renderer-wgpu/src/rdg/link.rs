@@ -18,6 +18,21 @@ impl PartialEq for RecordedRegion {
 impl Eq for RecordedRegion {}
 
 impl FrameGraph {
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn preserve_aliases(&mut self, plan: &Plan) -> Result<(), String> {
+        for pass in &plan.passes {
+            // Freeze all physical slot reuses before linking the logical
+            // layout into the window. Every old reader must retire first.
+            for previous in pass.barriers.iter().filter_map(|b| b.alias) {
+                for reader in plan.passes.iter().take_while(|r| r.index != pass.index) {
+                    if reader.uses.iter().any(|u| u.resource == previous) {
+                        self.depends_on(pass.index, reader.index)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
     pub(crate) fn recorded(&mut self, index: usize) {
         let t = &mut self.tasks[index];
         t.recorded = true;

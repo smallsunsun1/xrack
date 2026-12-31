@@ -98,15 +98,12 @@ impl Rig {
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                required_features: if timed {
-                    wgpu::Features::TIMESTAMP_QUERY
-                } else {
-                    wgpu::Features::empty()
-                },
-                ..Default::default()
-            }))?;
+        let features = if timed {
+            wgpu::Features::TIMESTAMP_QUERY
+        } else {
+            wgpu::Features::empty()
+        };
+        let (device, queue) = crate::rdg::ComputeModule::test_device(&adapter, features)?;
         println!(
             "device={} backend={:?}",
             device.adapter_info().name,

@@ -786,21 +786,21 @@ struct HighlightPass {
 
 impl HighlightPass {
     fn new(device: &wgpu::Device) -> Self {
-        let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("RR highlight neighborhoods"),
-            source: wgpu::ShaderSource::Wgsl([SOURCE, HIGHLIGHTS].concat().into()),
-        });
-        let pipeline = device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("RR moving highlights"),
-            layout: None,
-            module: &shader,
-            entry_point: Some("highlight_difference"),
-            compilation_options: wgpu::PipelineCompilationOptions {
+        let shader = crate::rdg::ComputeModule::new(
+            device,
+            wgpu::ShaderModuleDescriptor {
+                label: Some("RR highlight neighborhoods"),
+                source: wgpu::ShaderSource::Wgsl([SOURCE, HIGHLIGHTS].concat().into()),
+            },
+        );
+        let pipeline = shader.specialize(
+            device,
+            "highlight_difference",
+            wgpu::PipelineCompilationOptions {
                 zero_initialize_workgroup_memory: false,
                 ..Default::default()
             },
-            cache: None,
-        });
+        );
         let layout = pipeline.get_bind_group_layout(0);
         Self { pipeline, layout }
     }
@@ -997,8 +997,8 @@ struct Params {
 @group(0) @binding(2) var linear_sampler: sampler;
 @group(0) @binding(3) var<uniform> params: Params;
 @vertex fn vertex(@builtin(vertex_index) id: u32)->@builtin(position) vec4f {
-    let p = array<vec2f, 3>(vec2f(-1., -1.),vec2f(3., -1.),vec2f(-1.,3.));
-    return vec4f(p[id], 0., 1.);
+    let uv = vec2f(f32((id << 1u) & 2u), f32(id & 2u));
+    return vec4f(uv * 2.0 - 1.0, 0., 1.);
 }
 fn current(uv:vec2f)->vec3f { return textureSampleLevel(image,linear_sampler,uv,0.).rgb; }
 // Separable Catmull-Rom. The two nonnegative middle coefficients use

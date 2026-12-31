@@ -4,11 +4,7 @@ use super::*;
 fn groups_keep_exclusive_selection_and_lazy_pages() {
     use std::{cell::Cell, rc::Rc};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = NavigationDemo::new();
     let visits = Rc::new(Cell::new([0, 0]));
     let observed = visits.clone();
@@ -135,11 +131,7 @@ fn groups_keep_exclusive_selection_and_lazy_pages() {
 
 #[test]
 fn tab_bar_clips_overflow_and_paints_selection_after_a_bound_index_change() {
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = TabBarDemo::new();
     let input = Interaction::default();
     let before = renderer
@@ -175,11 +167,7 @@ fn swipe_view_switches_lazily_and_restores_page_component_state() {
     };
     use xrack_layout::ScrollGestureKind;
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = NavigationDemo::new();
     let calls = Rc::new([Cell::new(0), Cell::new(0), Cell::new(0)]);
     let capture = calls.clone();
@@ -315,11 +303,7 @@ fn page_indicator_and_swipe_view_share_the_current_page() {
     use std::time::{Duration, Instant};
     use xrack_layout::{PageIndicatorGeometry, ScrollGestureKind};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
     let mut ui = NavigationDemo::new();
     let viewport = Size::new(632.0, 598.0);
     let mut input = Interaction::default();
@@ -417,11 +401,7 @@ fn swipe_page_slides_follow_the_axis_and_right_to_left_direction() {
     use xrack_layout::{ScrollGestureKind, StackTransitions};
     use xrack_runtime::{Color, LayoutDirection, Length, Node, Orientation, SwipePreviewHandle};
 
-    let mut renderer = pollster::block_on(Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))
-    .unwrap();
+    let mut renderer = test_renderer().unwrap();
 
     let viewport = Size::new(160.0, 124.0);
     let outgoing = [0xff, 0x00, 0x00, 0xff];

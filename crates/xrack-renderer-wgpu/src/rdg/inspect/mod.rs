@@ -94,6 +94,9 @@ pub struct Insights {
     pub timings: crate::FeatureReport,
 }
 pub fn capture<T>(work: impl FnOnce() -> T) -> (T, Insights) {
+    capture_at(std::time::Instant::now(), work)
+}
+fn capture_at<T>(origin: std::time::Instant, work: impl FnOnce() -> T) -> (T, Insights) {
     struct Guard(Option<Vec<(String, Plan)>>, Option<ImageTrace>);
     impl Drop for Guard {
         fn drop(&mut self) {
@@ -105,7 +108,7 @@ pub fn capture<T>(work: impl FnOnce() -> T) -> (T, Insights) {
         ACTIVE.replace(Some(Vec::new())),
         IMAGES.replace(Some(ImageTrace::default())),
     );
-    let _trace = frame::enter();
+    let _trace = frame::enter(origin);
     let before = crate::PipelineActivity::current();
     let (value, timings) = crate::measure_render_features(work);
     let pipelines = crate::PipelineActivity::current().since(before);
@@ -138,6 +141,30 @@ pub fn capture<T>(work: impl FnOnce() -> T) -> (T, Insights) {
     )
 }
 impl Plan {
+    /// Logical identities survive copies made for receipts. Identically
+    /// shaped submissions share labels, never a GPU timestamp domain.
+    pub(in crate::rdg) fn trace_key(&self) -> String {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut h = DefaultHasher::new();
+        for t in &self.passes {
+            (
+                t.index,
+                &t.name,
+                t.pipe as u8,
+                t.on_compute,
+                &t.dependencies,
+            )
+                .hash(&mut h);
+            for u in &t.uses {
+                (u.resource.0, &u.range, u.access as u8).hash(&mut h);
+            }
+        }
+        for r in self.resources.iter().flatten() {
+            (r.id.0, r.kind, &r.name, r.slot).hash(&mut h);
+        }
+        format!("{:016x}", h.finish())
+    }
+
     pub fn json(&self) -> serde_json::Value {
         self.describe(&[], &[])
     }
@@ -184,7 +211,7 @@ impl Plan {
         stats["read_bytes"] = json!(traffic.read);
         stats["write_bytes"] = json!(traffic.written);
         stats["recorded"] = json!(self.passes.iter().filter(|p| p.recorded).count());
-        json!({"timing_id":self.timing_id,"tasks":tasks,"metrics":stats,"culled":culled,"resources":resources,"logical_bytes":self.logical_bytes,
+        json!({"plan_key":self.trace_key(),"timing_id":self.timing_id,"tasks":tasks,"metrics":stats,"culled":culled,"resources":resources,"logical_bytes":self.logical_bytes,
             "allocated_bytes":self.allocated_bytes, "baseline_bytes":self.baseline_bytes,
             "schedules_tested":self.schedules_tested,"lower_bound_bytes":self.lower_bound_bytes,
             "minimum_storage_proven":self.minimum_storage_proven()})

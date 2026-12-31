@@ -76,16 +76,17 @@ fn softened(position: vec2<f32>) -> vec4<f32> {
     let origin = position + 0.5 * direction;
 
     // Search in both directions on the edge, using wider strides farther away.
-    let strides = array<f32, 8>(1.0, 1.5, 2.0, 2.0, 4.0, 8.0, 8.0, 8.0);
     var distances = vec2<f32>(0.0);
     var difference = vec2<f32>(0.0);
     for (var step = 0u; step < u32(settings.viewport.z); step += 1u) {
+        let strides = select(vec4f(1.0, 1.5, 2.0, 2.0), vec4f(4.0, 8.0, 8.0, 8.0), step >= 4u);
+        let stride = strides[step % 4u];
         if abs(difference.x) < stop {
-            distances.x += strides[step];
+            distances.x += stride;
             difference.x = signal(filtered(origin - tangent * distances.x))[edge] - midpoint;
         }
         if abs(difference.y) < stop {
-            distances.y += strides[step];
+            distances.y += stride;
             difference.y = signal(filtered(origin + tangent * distances.y))[edge] - midpoint;
         }
         if all(abs(difference) >= vec2<f32>(stop)) {

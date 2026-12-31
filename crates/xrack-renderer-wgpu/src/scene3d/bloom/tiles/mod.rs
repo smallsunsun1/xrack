@@ -6,7 +6,6 @@ use crate::viewport_gpu_timing::profile::{Meter, Probe};
 #[cfg(xrg_live)]
 use std::sync::OnceLock;
 use std::{collections::BTreeMap, sync::Arc};
-use xrack_painter::renderer::programs::DevicePrograms as _;
 use xrg_plans::graph::{
     bloom::{Estimate, Path, Pyramid as Plan},
     tiles::{Chain, Program},
@@ -271,27 +270,27 @@ impl Tiles {
         group: [u32; 2],
         entries: &[(&str, u32)],
     ) -> Kernel {
-        let module = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("XRS bloom"),
-            source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(shader.clone())),
-        });
+        let module = crate::rdg::ComputeModule::new(
+            device,
+            wgpu::ShaderModuleDescriptor {
+                label: Some("XRS bloom"),
+                source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(shader.clone())),
+            },
+        );
         let info = device.adapter_info();
         let constants =
             xrg_plans::graph::tiles::half_constants(info.backend.to_str(), &info.driver);
         let mut stages = Vec::new();
         for &(entry, mask) in entries {
-            let pipeline = device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry),
-                layout: None,
-                module: &module,
-                entry_point: Some(entry),
-                compilation_options: wgpu::PipelineCompilationOptions {
+            let pipeline = module.specialize(
+                device,
+                entry,
+                wgpu::PipelineCompilationOptions {
                     constants: &constants,
                     zero_initialize_workgroup_memory: false,
                     ..Default::default()
                 },
-                cache: None,
-            });
+            );
             stages.push((pipeline, mask));
         }
         Kernel { group, stages }
@@ -789,6 +788,22 @@ impl Tiles {
         let bindings = binding.as_ref()?;
         for (i, (pipeline, _)) in kernel.stages.iter().enumerate() {
             let [x, y] = groups(&levels[if fused { prefix.depth - 1 } else { i }]);
+            // A fused dispatch owns the extract and all reductions it
+            // replaces. Reserve the original timestamps before deferral.
+            const REDUCTIONS: [&str; super::MAX_LEVELS - 1] =
+                ["Bloom reduce"; super::MAX_LEVELS - 1];
+            let _stage = crate::viewport_gpu_timing::deferred::group(
+                if i == 0 {
+                    "Bloom extract"
+                } else {
+                    "Bloom reduce"
+                },
+                if fused {
+                    &REDUCTIONS[..prefix.depth - 1]
+                } else {
+                    &[]
+                },
+            );
             let mut pass = crate::viewport_gpu_timing::compute_pass(
                 encoder,
                 &wgpu::ComputePassDescriptor {
@@ -809,6 +824,7 @@ impl Tiles {
 mod tests {
     use super::super::{Bloom, DisplayLeases, HDR_FORMAT, attachment_view};
     use super::*;
+
     #[test]
     fn bloom_pyramid_uses_eligible_prefix_only() -> Result<(), Box<dyn std::error::Error>> {
         if !xrg_plans::graph::live_available() {
@@ -817,7 +833,8 @@ mod tests {
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+        let (device, queue) =
+            crate::rdg::ComputeModule::test_device(&adapter, wgpu::Features::empty())?;
         let leases = DisplayLeases::default();
         for mode in [Mode::Fused, Mode::Split, Mode::Auto, Mode::Profile] {
             let mut bloom = Bloom::new(&device, &queue);
@@ -933,7 +950,8 @@ mod tests {
         let instance =
             wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+        let (device, queue) =
+            crate::rdg::ComputeModule::test_device(&adapter, wgpu::Features::empty())?;
         let size = [256, 128];
         let src = attachment_view(
             &device,
@@ -1039,10 +1057,7 @@ mod tests {
             return Ok(());
         }
         let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                required_features: wgpu::Features::TIMESTAMP_QUERY,
-                ..Default::default()
-            }))?;
+            crate::rdg::ComputeModule::test_device(&adapter, wgpu::Features::TIMESTAMP_QUERY)?;
         let leases = DisplayLeases::default();
         let mut timer = ViewportGpuTimer::default();
         let commands = ViewportCommands::new(false);
@@ -1260,10 +1275,7 @@ mod tests {
             return Ok(());
         }
         let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                required_features: wgpu::Features::TIMESTAMP_QUERY,
-                ..Default::default()
-            }))?;
+            crate::rdg::ComputeModule::test_device(&adapter, wgpu::Features::TIMESTAMP_QUERY)?;
         let tmp = tempfile::tempdir()?;
         let dir = std::env::var_os("XRACK_TEST_PROFILE_DIR")
             .map(std::path::PathBuf::from)

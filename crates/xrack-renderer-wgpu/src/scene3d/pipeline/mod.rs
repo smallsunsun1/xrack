@@ -1137,11 +1137,97 @@ fn naga_mesh_links_both_real_shader_variants() -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
+#[cfg(all(
+    target_arch = "x86_64",
+    any(target_os = "windows", target_os = "linux")
+))]
+#[test]
+fn rdg_vulkan_mesh_specializations_preserve_sample_shading() -> Result<(), String> {
+    use spirv::{BuiltIn, Decoration, Op};
+    use wgpu::naga::{self as n, back::spv};
+    let custom = MaterialHooks {
+        surface: true,
+        ..Default::default()
+    }
+    .prepare(
+        "fn scene_material(input: XrMaterialInput, surface: XrMaterialSurface) -> XrMaterialSurface {
+            var result = surface;
+            result.base_color *= 0.75;
+            return result;
+        }",
+    );
+    let wgpu::ShaderSource::Wgsl(text) = mesh_source(
+        wgpu::Backend::Vulkan,
+        &custom,
+        (0, ShaderTextureKinds::PLANAR),
+        (false, None, false, false, None),
+        (None, 0),
+    ) else {
+        return Err("missing mesh source".into());
+    };
+    let mut module = n::front::wgsl::parse_str(&text).map_err(|e| e.emit_to_string(&text))?;
+    assert!(crate::rdg::shader_values::lower(&mut module)?);
+    let info = n::valid::Validator::new(
+        n::valid::ValidationFlags::all(),
+        n::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .map_err(|e| e.to_string())?;
+    for name in [
+        "fragment_solid",
+        "fragment_capture_lit_msaa",
+        "fragment_capture_lit_msaa_coat",
+        "fragment_capture_depth_msaa",
+    ] {
+        let stage = n::ShaderStage::Fragment;
+        let (specialized, info) = n::back::pipeline_constants::process_overrides(
+            &module,
+            &info,
+            Some((stage, name)),
+            &Default::default(),
+        )
+        .map_err(|e| format!("{name}: {e}"))?;
+        let words = spv::write_vec(
+            &specialized,
+            &info,
+            &spv::Options {
+                lang_version: (1, 6),
+                ..Default::default()
+            },
+            Some(&spv::PipelineOptions {
+                shader_stage: stage,
+                entry_point: name.into(),
+            }),
+        )
+        .map_err(|e| format!("{name}: {e}"))?;
+        let mut id = None;
+        let mut read = false;
+        let mut code = &words[5..];
+        while !code.is_empty() {
+            let (op, rest) = code.split_at((code[0] >> 16) as usize);
+            match Op::from_u32(op[0] & 0xffff) {
+                Some(Op::Decorate) if op[2] == Decoration::BuiltIn as u32 => {
+                    assert_ne!(op[3], BuiltIn::SampleMask as u32);
+                    if op[3] == BuiltIn::SampleId as u32 {
+                        id = Some(op[1]);
+                    }
+                }
+                Some(Op::Load) if Some(op[3]) == id => read = true,
+                _ => {}
+            }
+            code = rest;
+        }
+        assert_eq!(read, name.contains("msaa"), "{name}");
+    }
+    Ok(())
+}
+
 #[test]
 fn clustered_receiver_visits_light_masks_in_order_on_gpu() -> Result<(), Box<dyn std::error::Error>>
 {
     use super::render_world::receiver as naga_ir;
     let wgpu::ShaderSource::Wgsl(text) = mesh_source(
+        wgpu::Backend::Vulkan,
         &MaterialHooks::default().prepare(""),
         (0, ShaderTextureKinds::PLANAR),
         (false, None, false, false, None),
@@ -1236,6 +1322,7 @@ fn clustered_receiver_visits_light_masks_in_order_on_gpu() -> Result<(), Box<dyn
 fn receiver_reuses_the_real_shadow_helper() -> Result<(), String> {
     use super::render_world::receiver as naga_ir;
     let source = mesh_source(
+        wgpu::Backend::Vulkan,
         &MaterialHooks::default().prepare(""),
         (0, ShaderTextureKinds::PLANAR),
         (false, None, false, false, None),
@@ -1313,11 +1400,21 @@ fn mesh_shader(
 ) -> wgpu::ShaderModule {
     device.cached_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("XRack 3D mesh shader"),
-        source: mesh_input(mesh_source(custom, textures, features, augment)),
+        source: crate::rdg::shader_values::source(
+            device,
+            mesh_input(mesh_source(
+                device.adapter_info().backend,
+                custom,
+                textures,
+                features,
+                augment,
+            )),
+        ),
     })
 }
 
 fn mesh_source(
+    backend: wgpu::Backend,
     custom: &str,
     (slots, kinds): (usize, ShaderTextureKinds),
     (wireframe, linked, binormals, panorama, line_mode): (
@@ -1340,10 +1437,22 @@ fn mesh_source(
     );
     let sky_radiance = include_str!("../sky_radiance.wgsl");
     let sky_ray = xrack_runtime::scene3d::SKY_RAY_WGSL;
-    let scene = if wireframe {
-        std::borrow::Cow::Owned(wireframe::mesh(standard))
+    // SampleId already selects the current sample on Vulkan. Emitting a
+    // second, scalar SampleMask output violates VUID-SampleMask-SampleMask-04359.
+    // Specialize only the engine template, before appending authored WGSL.
+    let scene = if backend == wgpu::Backend::Vulkan {
+        std::borrow::Cow::Owned(
+            standard
+                .replace("@builtin(sample_mask) coverage: u32,", "")
+                .replace(", 1u << sample)", ")"),
+        )
     } else {
         std::borrow::Cow::Borrowed(standard)
+    };
+    let scene = if wireframe {
+        std::borrow::Cow::Owned(wireframe::mesh(&scene))
+    } else {
+        scene
     };
     let scene = if let Some(samples) = linked {
         std::borrow::Cow::Owned(linked_transparency::capture_shader(&scene, samples))
@@ -1458,7 +1567,7 @@ fn mesh_source(
         include_str!("../screen_packing.wgsl"),
         include_str!("../volumetric_fog.wgsl"),
         include_str!("../volumetric_fog_profile.wgsl"),
-        include_str!("../volumetric_fog_noise.wgsl"),
+        super::volumetric_fog::noise_source(backend),
         scene
     ))
 }
@@ -1532,6 +1641,7 @@ fn build_receiver_for(
     } = receiver;
     use super::render_world::receiver as naga_ir;
     let source = mesh_input(mesh_source(
+        device.adapter_info().backend,
         source_text,
         (0, ShaderTextureKinds::PLANAR),
         (false, None, false, false, None),
@@ -1552,7 +1662,10 @@ fn build_receiver_for(
     }
     device.cached_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("XRG view receiver"),
-        source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
+        source: crate::rdg::shader_values::source(
+            device,
+            wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
+        ),
     })
 }
 
@@ -1625,7 +1738,10 @@ fn build_compact(device: &wgpu::Device) -> wgpu::ShaderModule {
     };
     device.cached_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("XRack compact mesh shader"),
-        source: mesh_input(wgpu::ShaderSource::Wgsl(source)),
+        source: crate::rdg::shader_values::source(
+            device,
+            mesh_input(wgpu::ShaderSource::Wgsl(source)),
+        ),
     })
 }
 

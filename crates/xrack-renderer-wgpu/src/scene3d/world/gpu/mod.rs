@@ -1,5 +1,6 @@
 use super::graph::{Plan, Work};
 use super::*;
+use crate::rdg::ComputeModule;
 use crate::scene3d::render_world::draws::DrawTable;
 use crate::scene3d::render_world::triangles;
 use xrack_painter::renderer::programs::DevicePrograms as _;
@@ -49,7 +50,7 @@ struct ParticleBuffers {
     indirect: Buffer,
     step: Compute,
     pack: particles::Compaction,
-    module: wgpu::ShaderModule,
+    module: ComputeModule,
     draw: Option<Draw>,
     tick: u64,
     last_tick: u64,
@@ -74,11 +75,14 @@ pub(super) fn xyz(out: &mut Vec<u8>, [x, y, z]: Float3, w: f32) {
 fn shader_source(body: &str) -> String {
     format!("{}\n{}", include_str!("../shared.wgsl"), body)
 }
-fn shader(device: &Device, label: &str, body: &str) -> wgpu::ShaderModule {
-    device.cached_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(label),
-        source: wgpu::ShaderSource::Wgsl(shader_source(body).into()),
-    })
+fn shader(device: &Device, label: &str, body: &str) -> ComputeModule {
+    ComputeModule::new(
+        device,
+        wgpu::ShaderModuleDescriptor {
+            label: Some(label),
+            source: wgpu::ShaderSource::Wgsl(shader_source(body).into()),
+        },
+    )
 }
 #[cfg(not(target_arch = "wasm32"))]
 pub(in crate::scene3d) fn precompile(device: &Device, particles: bool) {
@@ -119,21 +123,14 @@ struct Compute {
 impl Compute {
     fn pipeline(
         device: &Device,
-        module: &wgpu::ShaderModule,
+        module: &ComputeModule,
         label: &'static str,
     ) -> wgpu::ComputePipeline {
-        device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some(label),
-            layout: None,
-            module,
-            entry_point: Some(label),
-            compilation_options: Default::default(),
-            cache: None,
-        })
+        module.pipeline(device, label)
     }
     fn new(
         device: &Device,
-        module: &wgpu::ShaderModule,
+        module: &ComputeModule,
         label: &'static str,
         sets: &[&[(u32, &Buffer)]],
     ) -> Self {
@@ -1160,7 +1157,13 @@ impl Resources {
                     include_str!("../geometry.wgsl"),
                     include_str!("../draw.wgsl")
                 );
-                shader(d, "World draw", &program)
+                d.cached_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: Some("World draw"),
+                    source: crate::rdg::shader_values::source(
+                        d,
+                        wgpu::ShaderSource::Wgsl(shader_source(&program).into()),
+                    ),
+                })
             },
             draw: None,
             initialized: false,
@@ -1443,7 +1446,7 @@ impl Resources {
     }
     pub fn draw(
         &mut self,
-        ctx: SceneExtensionPreColor<'_, '_>,
+        ctx: WorldColor<'_, '_>,
         weighted: bool,
         single_sided: bool,
     ) -> Result<()> {
@@ -1571,7 +1574,7 @@ impl Resources {
                     {
                         ctx.pass
                             .set_index_buffer(packet.elements.slice(..), wgpu::IndexFormat::Uint32);
-                        ctx.pass.draw_indexed_indirect(&packet.args, 0);
+                        ctx.pass.indirect(&packet.args, 0, true);
                     } else if let Some(meshlets) = &self.meshlets {
                         DrawTable::MESHLETS.draw(ctx.pass, &meshlets.args, self.groups, false);
                     } else {
@@ -1595,7 +1598,7 @@ impl Resources {
                     if p.draw.as_ref().is_none_or(|d| d.key != key) {
                         let pipeline = opaque_pipeline(
                             ctx.device,
-                            &p.module,
+                            p.module.graphics(ctx.device),
                             &key,
                             "particle_vertex",
                             "particle_fragment",
@@ -1619,7 +1622,7 @@ impl Resources {
                     let draw = p.draw.as_ref().ok_or("particle draw not ready")?;
                     ctx.pass.set_pipeline(&draw.pipeline);
                     ctx.pass.set_bind_group(0, &draw.group, &[]);
-                    ctx.pass.draw_indirect(&p.indirect, 0);
+                    ctx.pass.indirect(&p.indirect, 0, false);
                 }
                 _ => return Err("unexpected compute command in scene color pass".into()),
             }

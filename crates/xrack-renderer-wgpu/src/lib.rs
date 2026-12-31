@@ -733,8 +733,12 @@ impl RenderDevice {
         #[cfg(not(target_arch = "wasm32"))]
         if info.backend == wgpu::Backend::Vulkan {
             required_features |= features & wgpu::Features::PIPELINE_CACHE;
+            required_features |= rdg::ComputeModule::features(&adapter);
         }
-        required_features |= features & wgpu::Features::BGRA8UNORM_STORAGE;
+        required_features |= features
+            & (wgpu::Features::BGRA8UNORM_STORAGE
+                | wgpu::Features::ADDRESS_MODE_CLAMP_TO_BORDER
+                | wgpu::Features::ADDRESS_MODE_CLAMP_TO_ZERO);
         let normalized_targets = wgpu::Features::TEXTURE_FORMAT_16BIT_NORM
             | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
         if features.contains(normalized_targets) {
@@ -878,7 +882,8 @@ impl Renderer {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            Self::with_text(instance, surface, TextSystem::system()?).await
+            let gpu = RenderDevice::request(instance, surface).await?;
+            Self::with_device(gpu)
         }
     }
 
@@ -916,7 +921,9 @@ impl Renderer {
             Ok((renderer, gpu))
         }
         #[cfg(not(target_os = "macos"))]
-        Ok((Self::with_device(gpu.clone())?, gpu))
+        // Keep only one renderer result live while constructing the device
+        // pair. Extra temporaries exhaust the Windows debug main stack.
+        Self::with_device(gpu.clone()).map(|renderer| (renderer, gpu))
     }
 
     pub async fn with_text(
@@ -2648,10 +2655,28 @@ impl Renderer {
         self.submit_canvas_with_transfer(target, None, None);
     }
 
-    fn finish_scene_encoder(&mut self) -> Option<wgpu::CommandBuffer> {
-        let encoder = self.custom_encoder.take()?;
+    fn finish_scene_encoder(
+        &mut self,
+        _plan: Option<&rdg::PreparedSubmission>,
+    ) -> Option<(wgpu::CommandBuffer, Vec<wgpu::CommandBuffer>)> {
+        let (packets, encoder) = self.custom_encoder.take()?;
         self.scene3d.finish_uploads(&encoder);
-        Some(encoder.finish())
+        if packets.is_empty() {
+            return Some((encoder.finish(), Vec::new()));
+        }
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(plan) = _plan {
+            let mut commands = plan
+                .record_scene(packets)
+                .into_iter()
+                .chain(std::iter::once_with(|| encoder.finish()));
+            return Some((commands.next()?, commands.collect()));
+        }
+        let mut commands = packets
+            .into_iter()
+            .map(|p| p.finish())
+            .chain(std::iter::once_with(|| encoder.finish()));
+        Some((commands.next()?, commands.collect()))
     }
 
     fn submit_canvas_with_transfer(
@@ -2670,7 +2695,6 @@ impl Renderer {
         let opacity = self.take_opacity_atlas_commands();
         #[cfg(not(target_family = "wasm"))]
         let recorded = self.custom_encoder.drain_recorded();
-        let commands = self.finish_scene_encoder();
         let coverage = self.images.prepare_coverage();
         let target = target.into();
         // Immediate submissions share the packet's identity map. Only
@@ -2699,6 +2723,7 @@ impl Renderer {
                     [None, coverage.as_ref().map(|d| d.target())],
                     pixels,
                 )
+                .map(|shape| shape.with_packets(self.custom_encoder.packet_count()))
             } else {
                 None
             }
@@ -2710,7 +2735,7 @@ impl Renderer {
                 (Stage::Rounded, rounded.is_some()),
                 (Stage::OpacitySource, opacity[0].is_some()),
                 (Stage::Opacity, opacity[1].is_some()),
-                (Stage::Scene, commands.is_some()),
+                (Stage::Scene, !self.custom_encoder.is_none()),
                 (Stage::Coverage, coverage.is_some()),
                 (Stage::Canvas, true),
                 (Stage::Transfer, transfer.is_some()),
@@ -2731,6 +2756,9 @@ impl Renderer {
         #[cfg(not(target_family = "wasm"))]
         let recording =
             coverage.map(|p| rdg::start_coverage(p, &self.device, &self.queue, true, &prepared));
+        let (commands, chunks) = self
+            .finish_scene_encoder(Some(&prepared))
+            .map_or((None, Vec::new()), |(first, rest)| (Some(first), rest));
         #[cfg(target_family = "wasm")]
         let image_coverage = coverage.map(|p| p.encode(&self.device, &self.queue));
         // Rounded tiles feed the opacity atlas, and both feed the canvas.
@@ -2769,6 +2797,7 @@ impl Renderer {
             .set(Stage::Opacity, mask)
             .set(Stage::Scene, commands)
             .with_prefix(Stage::Scene, self.scene3d.reconstruction.take_prefix())
+            .append(Stage::Scene, chunks)
             .set(Stage::Coverage, image_coverage)
             .set(Stage::Canvas, canvas)
             .set(Stage::Transfer, transfer)

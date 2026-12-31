@@ -11,7 +11,7 @@ mod target;
 use target::{Destination, DrawTarget};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn precompile(device: &wgpu::Device, group: crate::compilation::GameProgram) {
-    use crate::compilation::{DevicePrograms as _, GameProgram::*};
+    use crate::compilation::GameProgram::*;
     match group {
         Mesh => {
             let _ = pipeline::standard_mesh_shader(device);
@@ -42,24 +42,20 @@ pub(crate) fn precompile(device: &wgpu::Device, group: crate::compilation::GameP
             let _ = grid::GridPass::new(device);
         }
         InstanceCompaction => {
-            let module = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("XRack instance compaction"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("instance_compact.wgsl").into()),
-            });
+            let module = crate::rdg::ComputeModule::new(
+                device,
+                wgpu::ShaderModuleDescriptor {
+                    label: Some("XRack instance compaction"),
+                    source: wgpu::ShaderSource::Wgsl(include_str!("instance_compact.wgsl").into()),
+                },
+            );
             for entry in [
                 "compact_instances",
                 "classify_rows",
                 "prefix_rows",
                 "gather_rows",
             ] {
-                let _ = device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some(entry),
-                    layout: None,
-                    module: &module,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    cache: None,
-                });
+                let _ = module.pipeline(device, entry);
             }
         }
         Bloom => bloom::precompile(device),
@@ -850,7 +846,9 @@ pub(super) struct SceneRenderer {
     item_textures: Arc<ItemTextureViews>,
     viewport_texture_names: ViewportTextureNames,
     preloads: preload::Preloads,
-    scene: Option<SceneGpu>,
+    // Keep the pipeline tables out of the initial renderer construction
+    // stack. A window without a 3D view never needs this allocation.
+    scene: Option<Box<SceneGpu>>,
     #[cfg(target_os = "macos")]
     pub(super) initial_indices_prepared: bool,
     native_anisotropy: bool,
@@ -1989,7 +1987,7 @@ impl SceneGpu {
         item_textures: &Arc<ItemTextureViews>,
         textures: (material::SharedImages, SharedProjectionBuffers, bool),
         (compute_instances, storage_geometry): (bool, bool),
-    ) -> Self {
+    ) -> Box<Self> {
         let pipelines = Pipelines::new(device);
         let environment = EnvironmentGpu::new(
             device,
@@ -2010,7 +2008,7 @@ impl SceneGpu {
         let mut transfers = MeshTransfers::default();
         transfers.upload(&box_mesh);
         let line_layout = pipelines.deformations.wide(Deformation::Rigid).clone();
-        Self {
+        Box::new(Self {
             depth_pyramid: None,
             depth_visibility: Default::default(),
             opaque_bundles: VecDeque::new(),
@@ -2077,7 +2075,7 @@ impl SceneGpu {
                 geometry: HashMap::new(),
                 uploads: 0,
             },
-        }
+        })
     }
 }
 

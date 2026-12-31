@@ -158,7 +158,7 @@ fn contact_arcs_rebound_slide_release_and_land_on_lower_support()
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = pollster::block_on(crate::GpuSelection::from_env()?.select(&instance, None))?;
     let (device, queue) =
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))?;
+        crate::rdg::ComputeModule::test_device(&adapter, wgpu::Features::empty())?;
     let edge = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("End of particle platform"),
         contents: &1.5f32.to_le_bytes(),
@@ -1942,7 +1942,7 @@ fn particle_irradiance(world: vec3<f32>,phase:f32) -> vec3<f32> {
                 };
                 device.cached_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("XRack 3D sprites"),
-                    source: wgpu::ShaderSource::Wgsl(source),
+                    source: crate::rdg::shader_values::source(device, wgpu::ShaderSource::Wgsl(source)),
                 })
             });
             let textured = batch.material.sprite.is_some();

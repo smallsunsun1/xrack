@@ -237,7 +237,10 @@ impl Pipeline {
         let pipeline = self.0.get_or_insert_with(|| {
             let module = d.cached_shader_module(w::ShaderModuleDescriptor {
                 label: Some("Ray GPU skinning"),
-                source: w::ShaderSource::Wgsl(include_str!("skin.wgsl").into()),
+                source: crate::rdg::shader_values::source(
+                    d,
+                    w::ShaderSource::Wgsl(include_str!("skin.wgsl").into()),
+                ),
             });
             d.cached_compute_pipeline(&w::ComputePipelineDescriptor {
                 label: Some("Ray GPU skinning"),

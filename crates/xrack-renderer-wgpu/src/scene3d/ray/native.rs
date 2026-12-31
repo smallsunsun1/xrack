@@ -245,7 +245,7 @@ pub(crate) mod tests {
             w::Instance::new(w::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = pollster::block_on(crate::GpuSelection::from_env()?.select(&instance, None))?;
         let (device, queue) =
-            pollster::block_on(adapter.request_device(&w::DeviceDescriptor::default()))?;
+            crate::rdg::ComputeModule::test_device(&adapter, w::Features::empty())?;
         let count = device.create_buffer_init(&w::util::BufferInitDescriptor {
             label: Some("Skin illumination quadrature"),
             contents: &2048u32.to_le_bytes(),
@@ -297,7 +297,7 @@ fn main() {
             w::Instance::new(w::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = pollster::block_on(crate::GpuSelection::from_env()?.select(&instance, None))?;
         let (device, queue) =
-            pollster::block_on(adapter.request_device(&w::DeviceDescriptor::default()))?;
+            crate::rdg::ComputeModule::test_device(&adapter, w::Features::empty())?;
         let input = device.create_buffer_init(&w::util::BufferInitDescriptor {
             label: Some("Path signal radiance"),
             contents: &[100f32, 0.003].map(f32::to_le_bytes).as_flattened(),
@@ -347,7 +347,7 @@ fn main(){
             w::Instance::new(w::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = pollster::block_on(crate::GpuSelection::from_env()?.select(&instance, None))?;
         let (device, queue) =
-            pollster::block_on(adapter.request_device(&w::DeviceDescriptor::default()))?;
+            crate::rdg::ComputeModule::test_device(&adapter, w::Features::empty())?;
         let sample = device.create_buffer_init(&w::util::BufferInitDescriptor {
             label: Some("Path continuation filter and guide sample"),
             contents: &[65535u32, 2741].map(u32::to_le_bytes).as_flattened(),
@@ -419,7 +419,7 @@ fn main(){
             w::Instance::new(w::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = pollster::block_on(crate::GpuSelection::from_env()?.select(&instance, None))?;
         let (device, queue) =
-            pollster::block_on(adapter.request_device(&w::DeviceDescriptor::default()))?;
+            crate::rdg::ComputeModule::test_device(&adapter, w::Features::empty())?;
         let sample = device.create_buffer_init(&w::util::BufferInitDescriptor {
             label: Some("Opaque wall depth and distance"),
             contents: &[0.9997f32, 32.].map(f32::to_le_bytes).as_flattened(),
@@ -476,7 +476,7 @@ fn main(){
             w::Instance::new(w::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = pollster::block_on(crate::GpuSelection::from_env()?.select(&instance, None))?;
         let (device, queue) =
-            pollster::block_on(adapter.request_device(&w::DeviceDescriptor::default()))?;
+            crate::rdg::ComputeModule::test_device(&adapter, w::Features::empty())?;
         let media = device.create_buffer_init(&w::util::BufferInitDescriptor {
             label: Some("Glass and water indices"),
             contents: &[21u32, 14].map(u32::to_le_bytes).as_flattened(),
@@ -550,7 +550,7 @@ fn main(){
             w::Instance::new(w::InstanceDescriptor::new_without_display_handle_from_env());
         let adapter = pollster::block_on(crate::GpuSelection::from_env()?.select(&instance, None))?;
         let (device, queue) =
-            pollster::block_on(adapter.request_device(&w::DeviceDescriptor::default()))?;
+            crate::rdg::ComputeModule::test_device(&adapter, w::Features::empty())?;
         // One instance with two triangles, in a two-node hierarchy.
         let nodes = [1u32, 2]
             .into_iter()
@@ -615,6 +615,7 @@ fn main(){
             assert!(!d.features().contains(w::Features::EXPERIMENTAL_RAY_QUERY));
             return Ok(());
         }
+        desc.required_features |= crate::rdg::ComputeModule::features(&a);
         let (d, q) = pollster::block_on(a.request_device(&desc))?;
         // Exercise the same acceleration structures across submissions,
         // including on software adapters using portable path traversal.
@@ -702,18 +703,14 @@ pub(in crate::scene3d) fn probe_pair(
     groups: u32,
 ) -> Result<[u32; 2], Box<dyn std::error::Error>> {
     let mut enc = d.create_command_encoder(&Default::default());
-    let shader = d.create_shader_module(w::ShaderModuleDescriptor {
-        label: Some("Ray smoke test"),
-        source: w::ShaderSource::Wgsl(source.into()),
-    });
-    let pipe = d.create_compute_pipeline(&w::ComputePipelineDescriptor {
-        label: None,
-        layout: None,
-        module: &shader,
-        entry_point: Some("main"),
-        compilation_options: Default::default(),
-        cache: None,
-    });
+    let shader = crate::rdg::ComputeModule::new(
+        d,
+        w::ShaderModuleDescriptor {
+            label: Some("Ray smoke test"),
+            source: w::ShaderSource::Wgsl(source.into()),
+        },
+    );
+    let pipe = shader.pipeline(d, "main");
     let buffer = |usage| {
         d.create_buffer(&w::BufferDescriptor {
             label: None,

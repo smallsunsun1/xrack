@@ -98,17 +98,20 @@ impl View {
             cache.dirty = cache.rebuild || cache.resident != cache.faces;
             return Ok(());
         }
-        let shader = d.cached_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Mesh field and hybrid directional shadows"),
-            source: wgpu::ShaderSource::Wgsl(
-                concat!(
-                    include_str!("../../surface.wgsl"),
-                    "\n",
-                    include_str!("../../resolve.wgsl")
-                )
-                .into(),
-            ),
-        });
+        let shader = crate::rdg::ComputeModule::new(
+            d,
+            wgpu::ShaderModuleDescriptor {
+                label: Some("Mesh field and hybrid directional shadows"),
+                source: wgpu::ShaderSource::Wgsl(
+                    concat!(
+                        include_str!("../../surface.wgsl"),
+                        "\n",
+                        include_str!("../../resolve.wgsl")
+                    )
+                    .into(),
+                ),
+            },
+        );
         let mut header = vec![];
         floats(&mut header, origin);
         floats(&mut header, [cfg.span]);
@@ -170,7 +173,7 @@ impl View {
             label: Some("Large sun triangles"),
             layout: None,
             vertex: wgpu::VertexState {
-                module: &shader,
+                module: shader.graphics(d),
                 entry_point: Some("large_vertex"),
                 buffers: &[],
                 compilation_options: Default::default(),

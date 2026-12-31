@@ -1,6 +1,22 @@
 use super::*;
 use managed::native::{Native, NativeGrid, View};
 
+impl ComputeLane {
+    pub(in crate::rdg) fn image_features(
+        &self,
+        format: wgpu::TextureFormat,
+    ) -> wgpu::TextureFormatFeatures {
+        let features = self.device.features();
+        if features.contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
+            && let Some(adapter) = &self.adapter
+        {
+            adapter.get_texture_format_features(format)
+        } else {
+            format.guaranteed_format_features(features)
+        }
+    }
+}
+
 fn private_image(
     lane: &ComputeLane,
     size: [u32; 2],
@@ -19,10 +35,7 @@ fn private_image(
         || layers > d.limits().max_texture_array_layers
         || mips == 0
         || (write && (mips != 1 || format.is_depth_stencil_format()))
-        || !format
-            .guaranteed_format_features(d.features())
-            .allowed_usages
-            .contains(usage)
+        || !lane.image_features(format).allowed_usages.contains(usage)
         || size
             .iter()
             .any(|&v| v == 0 || v > d.limits().max_texture_dimension_2d)
@@ -78,7 +91,7 @@ pub(super) fn storage(
                 size,
                 format,
                 samples: 1,
-            } => private_image(lane, size, format, 1, 1, layout.image_writes.contains(&i)),
+            } => private_image(lane, size, format, 1, 1, layout.storage_images.contains(&i)),
             Kind::Image {
                 size,
                 format,
@@ -90,7 +103,7 @@ pub(super) fn storage(
                 format,
                 mips,
                 layers,
-                layout.image_writes.contains(&i),
+                layout.storage_images.contains(&i),
             ),
             _ => Err("invalid private compute kind".into()),
         })
@@ -196,7 +209,7 @@ pub(super) fn upload(
     // Both ends of each native group use COPY_DST. Internal dispatches
     // may share a layout. The primary tracker always sees its own state.
     for (&id, store) in buffers {
-        if fork.uploads.contains_key(&id) {
+        if fork.uploads.contains_key(&id) || fork.reused_images.contains(&id) {
             continue;
         }
         let Physical::Texture(dst) = store else {
@@ -429,20 +442,27 @@ impl Interval {
         let buffers = &self.private;
         let states = self.images.jobs.get(self.slots.len());
         let slots = &mut self.slots;
+        let operands = fork
+            .operands
+            .get(slots.len())
+            .filter(|ids| ids.len() == task.uses.len())
+            .ok_or("missing native operand map")?;
+        let bindings = || task.uses.iter().zip(operands);
         let d = &lane.device;
         let grid = match kernel.grid {
             Grid::Direct(n) => NativeGrid::Direct(n),
             Grid::Indirect { buffer, offset } => {
-                let buffer = schedule::ViewKey {
-                    resource: buffer,
-                    start: offset,
-                };
-                if !fork.indirect.contains(&buffer) || fork.slices[&buffer].span.start != offset {
-                    return Err("missing native grid validation".into());
-                }
+                let (_, key) = bindings()
+                    .find(|(u, key)| {
+                        u.access == Access::Indirect
+                            && u.resource == buffer
+                            && u.range.start == offset
+                            && fork.indirect.contains(key)
+                    })
+                    .ok_or("missing native grid validation")?;
                 NativeGrid::Indirect(
                     buffers
-                        .get(&buffer)
+                        .get(key)
                         .ok_or("missing native grid")?
                         .buffer()?
                         .clone(),
@@ -451,14 +471,17 @@ impl Interval {
         };
         let mut shader = None;
         let views = if kernel.pipeline.is_none() {
-            let mut program = Native::bind(task, buffers, states, lane)?;
+            let mut program = Native::bind(task, buffers, states, fork, operands, lane)?;
             let views = std::mem::take(&mut program.views);
             shader = Some(program);
             views
         } else {
             let mut views = Vec::with_capacity(1 + kernel.inputs.len());
+            let (_, output) = bindings()
+                .find(|(u, _)| u.access.writes() && u.resource == kernel.output)
+                .ok_or("missing native writer")?;
             let b = buffers
-                .get(&schedule::ViewKey::base(kernel.output))
+                .get(output)
                 .ok_or("missing private output")?
                 .buffer()?;
             views.push(View::Buffer(
@@ -469,11 +492,8 @@ impl Interval {
                     Access::StorageWrite
                 },
             ));
-            for input in &kernel.inputs {
-                let b = buffers
-                    .get(&schedule::ViewKey::base(*input))
-                    .ok_or("missing private input")?
-                    .buffer()?;
+            for (_, key) in bindings().filter(|(u, _)| u.access == Access::StorageRead) {
+                let b = buffers.get(key).ok_or("missing private input")?.buffer()?;
                 views.push(View::Buffer(b.clone(), Access::StorageRead))
             }
             views

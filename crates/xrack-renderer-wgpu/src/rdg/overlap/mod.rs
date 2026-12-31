@@ -664,6 +664,7 @@ impl OverlapArena {
             &arena,
             &cuts,
             crate::RenderOptimizer::configured() != crate::RenderOptimizer::Native,
+            &heap_report,
         )?;
         let replay =
             (placement.is_none() && timeline.is_some()).then(|| heap::Replay::new(graph, &arena));
@@ -902,7 +903,26 @@ impl OverlapArena {
         self.intervals
             .iter()
             .flat_map(|r| &r.region.joins)
-            .map(|(pos, slots)| (self.arena.plan().passes[*pos].index, slots.len()))
+            .filter_map(|(pos, slots)| {
+                self.arena
+                    .plan()
+                    .passes
+                    .get(*pos)
+                    .map(|p| (p.index, slots.len()))
+            })
+    }
+    /// Producers whose first external consumer is outside the graph.
+    pub fn terminal_producers(&self) -> impl Iterator<Item = usize> + '_ {
+        let passes = &self.arena.plan().passes;
+        self.intervals.iter().flat_map(move |r| {
+            r.region
+                .joins
+                .iter()
+                .filter(move |(at, _)| *at == passes.len())
+                .flat_map(move |(_, jobs)| {
+                    jobs.iter().map(move |&i| passes[r.region.start + i].index)
+                })
+        })
     }
     pub fn compute_candidates(&self) -> impl Iterator<Item = usize> + '_ {
         self.intervals
@@ -1054,6 +1074,19 @@ impl OverlapArena {
         {
             self.independent()
                 && self.intervals.iter().all(|r| r.slots.available())
+                && self
+                    .intervals
+                    .iter()
+                    .flat_map(|r| &r.region.preserve)
+                    .all(|v| {
+                        self.arena
+                            .buffer(v.resource)
+                            .is_ok_and(|b| b.usage().contains(wgpu::BufferUsages::COPY_DST))
+                            || self
+                                .arena
+                                .texture(v.resource)
+                                .is_ok_and(|t| t.usage().contains(wgpu::TextureUsages::COPY_DST))
+                    })
                 && self
                     .intervals
                     .iter()
@@ -1239,7 +1272,7 @@ impl OverlapArena {
         let registered = |stage: &Scheduled, b: Bindings<'_>, e: &mut wgpu::CommandEncoder| {
             stamps.record(stage.index, e, |e| {
                 if programs.has(stage.index) {
-                    programs.record(arena, stage, direct, individual, e)
+                    programs.record(arena, stage, direct, individual, io, e)
                 } else if io.has(stage.index) {
                     io.record(stage, b, e, output.as_ref(), split, direct)
                 } else if let Some(job) = primary.get(&stage.index) {
@@ -1408,7 +1441,7 @@ impl OverlapArena {
                     let joins = if split {
                         fork.joins
                             .iter()
-                            .map(|(pos, _)| passes[*pos].index)
+                            .filter_map(|(pos, _)| passes.get(*pos).map(|p| p.index))
                             .collect::<Vec<_>>()
                     } else {
                         Vec::new()
@@ -1422,9 +1455,18 @@ impl OverlapArena {
                     })
                 })
                 .collect::<Vec<_>>();
+            let views=self.intervals.iter().enumerate().flat_map(|(i,r)| r.region.slices.iter().map(move |(id,s)|{
+                let users=r.region.operands.iter().enumerate().filter_map(|(j,ops)|
+                    ops.contains(id).then_some(passes[r.region.start+j].index)).collect::<Vec<_>>();
+                serde_json::json!({"interval":i,"resource":id.resource.0,"start":s.span.start,"end":s.span.end,
+                    "ranges":s.ranges().map(|r|[r.start,r.end]).collect::<Vec<_>>(),"bytes":s.kind.bytes(),
+                    "slot":r.mapping[r.region.slots[id]],"tasks":users,"snapshot":r.region.snapshots.contains(id),
+                    "recycled":r.region.reused_images.contains(id),"writeback":r.region.preserve.contains(id),
+                    "full_overwrite":r.region.full_store.contains(id)})
+            })).collect::<Vec<_>>();
             let returns = sum(|r| r.return_bytes);
             let bypass = if direct { sum(|r| r.direct_bytes) } else { 0 };
-            serde_json::json!({"type":"queue_plan","timing_id":self.submitted_timing.as_ref().map(QueueTiming::id),"policy":format!("{selected:?}"),"independent":split,
+            serde_json::json!({"type":"queue_plan","plan_key":self.arena.plan().trace_key(),"timing_id":self.submitted_timing.as_ref().map(QueueTiming::id),"policy":format!("{selected:?}"),"independent":split,
             "vulkan_families":self.lane.vulkan_families(),"segments":segments,
             "compute_candidates":self.compute_candidates().collect::<Vec<_>>(),"primary":self.primary_kernels().collect::<Vec<_>>(),
             "staging_bytes":self.private_bytes,"uses_direct":direct,"skipped_setup":self.skipped_setup,"individual_profile":individual,
@@ -1433,7 +1475,8 @@ impl OverlapArena {
             "restored":self.policy_info(|t|t.restored()),"settled":self.settled(),
             "medians_ns":self.medians_ns(),"preferred":format!("{:?}",self.preferred()),
             "logical_staging_bytes":sum(|r|r.logical_bytes),
-            "private_views":self.intervals.iter().enumerate().flat_map(|(i,r)|r.region.slices.iter().map(move |(id,s)|serde_json::json!({"interval":i,"resource":id.resource.0,"start":s.span.start,"end":s.span.end,"bytes":s.kind.bytes()}))).collect::<Vec<_>>(),
+            "private_image_reuses":self.intervals.iter().enumerate().flat_map(|(i,r)|r.region.reused_images.iter().map(move |id|[i,id.resource.0,r.mapping[r.region.slots[id]]])).collect::<Vec<_>>(),
+            "private_views":views,"terminal_producers":if split{self.terminal_producers().collect::<Vec<_>>()}else{Vec::new()},
             "private_slots":self.intervals.iter().flat_map(|r|r.region.slots.iter().map(|(id,slot)|[id.resource.0,r.mapping[*slot]])).collect::<Vec<_>>(),
             "input_bytes":if split{sum(|r|r.upload_bytes)}else{0},
             "return_bytes":if split{returns-bypass}else{0},
@@ -1465,7 +1508,7 @@ impl OverlapArena {
             inspect::observe_submission(submitted);
         }
         if timeline.is_some() || !self.heap_report.buffers.is_empty() {
-            self.heap_report.emit(&self.lane.device);
+            self.heap_report.emit(&self.lane.device, self.arena.plan());
         }
         self.readback = self.io.finish(&self.lane.device, &index, output);
         self.retire_frames();

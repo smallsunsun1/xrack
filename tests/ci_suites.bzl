@@ -415,6 +415,7 @@ def xrack_test_suites():
         name = "ci_gpu_compiler",
         tags = ["manual"],
         tests = [
+            "//crates/xrack-renderer-wgpu:rdg_explorer_test",
             "//crates/xrack-renderer-wgpu:render_feature_test",
             "//crates/xrack-renderer-wgpu:xrs_pixels_test",
             "//mlir/bindings/rust:builder_types_test",

@@ -32,11 +32,13 @@ fn skin_filter(at:vec2i,color:vec3f)->vec3f {
     let local=color/base;
     var sum=local;
     var weight=vec3f(1.);
-    let dirs=array<vec2f,8>(vec2f(1.,0.),vec2f(-1.,0.),vec2f(0.,1.),vec2f(0.,-1.),
-        vec2f(.88,.88),vec2f(-.88,-.88),vec2f(.88,-.88),vec2f(-.88,.88));
+    let axis=vec4f(1.,-1.,0.,0.);
+    let diagonal=vec4f(.88,-.88,.88,-.88);
     let extent=vec2i(textureDimensions(signal));
     for(var j=0u;j<8u;j++) {
-        let tap=dirs[j]*min(7.,pixels)*select(.55,1.,j>=4u);
+        let k=j%4u;
+        let dir=select(vec2f(axis[k],axis.zwxy[k]),vec2f(diagonal[k],diagonal.xyyx[k]),j>=4u);
+        let tap=dir*min(7.,pixels)*select(.55,1.,j>=4u);
         let q=at+vec2i(round(tap));
         if all(q==at) || any(q<vec2i(0)) || any(q>=extent) {continue;}
         let qp=min(q*stride+stride/2,last);

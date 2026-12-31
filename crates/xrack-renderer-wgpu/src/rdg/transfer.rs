@@ -437,8 +437,16 @@ pub(super) struct Transfers {
 }
 impl Transfers {
     pub fn new(device: &wgpu::Device, graph: &FrameGraph, plan: &Plan) -> Result<Self, String> {
-        let mut t = Self::default();
+        let prefix = managed::clear_prefix(device, graph, plan)?;
+        let mut t = Self {
+            upload_size: prefix,
+            dirty: prefix != 0,
+            ..Self::default()
+        };
         let limit = device.limits().max_buffer_size;
+        if prefix > limit {
+            return Err("storage clear exceeds device limits".into());
+        }
         for p in &plan.passes {
             if let Some(Program::Transfer(Transfer(op))) = &graph.tasks[p.index].program {
                 match op {
@@ -462,6 +470,38 @@ impl Transfers {
     }
     pub fn sizes(&self) -> (u64, u64) {
         (self.upload_size, self.download_size)
+    }
+    // Upload chunks start after the zero-initialized prefix. Use one row
+    // per copy so an odd texture width needs no extra pitch alignment.
+    pub(super) fn clear_plane(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        image: &wgpu::Texture,
+        plane: u64,
+    ) -> Result<(), String> {
+        let buffer = self.staging.as_ref().ok_or("missing storage clear row")?;
+        let mips = u64::from(image.mip_level_count());
+        let mip = (plane % mips) as u32;
+        let mut dst = image.as_image_copy();
+        dst.mip_level = mip;
+        dst.origin.z = (plane / mips) as u32;
+        let row = wgpu::Extent3d {
+            width: (image.width() >> mip).max(1),
+            height: 1,
+            depth_or_array_layers: 1,
+        };
+        for y in 0..(image.height() >> mip).max(1) {
+            dst.origin.y = y;
+            encoder.copy_buffer_to_texture(
+                wgpu::TexelCopyBufferInfo {
+                    buffer,
+                    layout: Default::default(),
+                },
+                dst,
+                row,
+            );
+        }
+        Ok(())
     }
     pub fn capture_uploads(&self, graph: &mut FrameGraph) -> Result<(), String> {
         for (&id, op) in &self.ops {

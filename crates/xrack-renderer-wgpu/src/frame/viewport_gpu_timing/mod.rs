@@ -13,6 +13,7 @@ use super::viewport_commands::{PassCommands, ViewportCommands};
 
 use crate::scene3d::RenderSampleTarget;
 
+pub(crate) mod deferred;
 pub(crate) mod profile;
 mod queries;
 pub(crate) use queries::QueryPages;
@@ -993,7 +994,7 @@ impl BundleCommand {
 
 pub(crate) struct RecordedRenderPass<'a> {
     trace: Option<crate::rdg::Recorded>,
-    pass: wgpu::RenderPass<'a>,
+    pass: deferred::Render<'a>,
     counts: Option<PassCommands>,
     bundle_commands: Option<Vec<BundleCommand>>,
 }
@@ -1042,17 +1043,17 @@ impl<'a> RecordedRenderPass<'a> {
     }
 
     pub fn execute_bundle(&mut self, bundle: &wgpu::RenderBundle) {
-        self.pass.execute_bundles([bundle]);
+        self.pass.execute(bundle);
     }
 
     pub fn untracked(mut self) -> wgpu::RenderPass<'a> {
         self.mark_incomplete();
-        self.pass
+        self.pass.raw()
     }
 
     pub fn untracked_mut(&mut self) -> &mut wgpu::RenderPass<'a> {
         self.mark_incomplete();
-        &mut self.pass
+        self.pass.raw_mut()
     }
 
     fn mark_incomplete(&mut self) {
@@ -1077,8 +1078,7 @@ impl<'a> RecordedRenderPass<'a> {
                 self.bundle_commands = None;
             }
         }
-        self.pass
-            .set_bind_group::<Option<&wgpu::BindGroup>>(index, group, offsets);
+        self.pass.set_bind_group(index, group, offsets);
     }
 
     pub fn observe_mesh(
@@ -1153,8 +1153,7 @@ impl<'a> RecordedRenderPass<'a> {
                 self.bundle_commands = None;
             }
         }
-        self.pass
-            .set_vertex_buffer::<Option<wgpu::BufferSlice<'_>>>(slot, buffer);
+        self.pass.set_vertex_buffer(slot, buffer);
     }
 
     pub fn set_scissor_rect(&mut self, x: u32, y: u32, width: u32, height: u32) {
@@ -1198,12 +1197,27 @@ impl<'a> RecordedRenderPass<'a> {
         self.bundle_commands.is_none()
     }
 
-    pub(crate) fn indirect_group(&mut self, submit: impl FnOnce(&mut wgpu::RenderPass<'_>)) {
+    pub(crate) fn indirect_group(
+        &mut self,
+        args: &wgpu::Buffer,
+        offset: u64,
+        count: u32,
+        indexed: bool,
+    ) {
         debug_assert!(self.allows_multi_draw());
+        if let Some(trace) = self.trace {
+            let stride = if indexed { 20 } else { 16 };
+            trace.buffer(
+                args,
+                offset,
+                u64::from(count) * stride,
+                crate::rdg::Access::Indirect,
+            );
+        }
         if let Some(counts) = &mut self.counts {
             counts.mark_incomplete();
         }
-        submit(&mut self.pass);
+        self.pass.indirect_group(args, offset, count, indexed);
     }
 
     pub(crate) fn indirect(&mut self, args: &wgpu::Buffer, offset: u64, indexed: bool) {
@@ -1222,11 +1236,7 @@ impl<'a> RecordedRenderPass<'a> {
         if let Some(commands) = &mut self.bundle_commands {
             commands.push(BundleCommand::Indirect(args.clone(), offset, indexed));
         }
-        if indexed {
-            self.pass.draw_indexed_indirect(args, offset);
-        } else {
-            self.pass.draw_indirect(args, offset);
-        }
+        self.pass.indirect(args, offset, indexed);
     }
 
     fn record_draw(&mut self, elements: &Range<u32>, instances: &Range<u32>) {
@@ -1241,7 +1251,7 @@ impl<'a> RecordedRenderPass<'a> {
 
 pub(crate) struct RecordedComputePass<'a> {
     trace: Option<crate::rdg::Recorded>,
-    pass: wgpu::ComputePass<'a>,
+    pass: deferred::Compute<'a>,
     counts: Option<PassCommands>,
 }
 
@@ -1250,7 +1260,8 @@ impl RecordedComputePass<'_> {
     where
         Option<&'b wgpu::BindGroup>: From<BG>,
     {
-        self.pass.set_bind_group(index, group, offsets);
+        self.pass
+            .set_bind_group(index, Option::<&'b wgpu::BindGroup>::from(group), offsets);
     }
 
     pub fn set_pipeline(&mut self, pipeline: &wgpu::ComputePipeline) {
@@ -1297,9 +1308,9 @@ pub(crate) fn render_pass<'a>(
             beginning_of_pass_write_index: Some(begin),
             end_of_pass_write_index: Some(begin + 1),
         });
-        encoder.begin_render_pass(&descriptor)
+        deferred::Render::new(encoder, &descriptor)
     } else {
-        encoder.begin_render_pass(descriptor)
+        deferred::Render::new(encoder, descriptor)
     };
     RecordedRenderPass {
         trace: crate::rdg::record_raster(descriptor),
@@ -1332,9 +1343,9 @@ pub(crate) fn compute_pass<'a>(
             beginning_of_pass_write_index: Some(begin),
             end_of_pass_write_index: Some(begin + 1),
         });
-        encoder.begin_compute_pass(&descriptor)
+        deferred::Compute::new(encoder, &descriptor)
     } else {
-        encoder.begin_compute_pass(descriptor)
+        deferred::Compute::new(encoder, descriptor)
     };
     RecordedComputePass {
         trace: crate::rdg::record_compute(descriptor.label),

@@ -169,18 +169,17 @@ impl ParticleSorter {
             })
         };
         let tile = self.tiles.entry(source).or_insert_with(|| {
-            let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("XRack particle sort tiles"),
-                source: wgpu::ShaderSource::Wgsl(source.shader().into()),
-            });
-            device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("XRack particle sort tiles"),
-                layout: None,
-                module: &shader,
-                entry_point: Some("sort_tile"),
-                compilation_options: Default::default(),
-                cache: None,
-            })
+            let shader = crate::rdg::ComputeModule::new(
+                device,
+                wgpu::ShaderModuleDescriptor {
+                    label: Some("XRack particle sort tiles"),
+                    source: crate::rdg::shader_values::source(
+                        device,
+                        wgpu::ShaderSource::Wgsl(source.shader().into()),
+                    ),
+                },
+            );
+            shader.pipeline(device, "sort_tile")
         });
         let mut entries = vec![
             wgpu::BindGroupEntry {

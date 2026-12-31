@@ -376,6 +376,15 @@ impl Bloom {
         let timed = prefix.as_ref().is_some_and(|p| p.probe.is_some());
         #[cfg(not(xrg_bindings))]
         let timed = false;
+        // No native commands occur between these draws. Start a new
+        // encoder after a timed tile prefix or a shared branch.
+        let active_levels = pyramid.levels.len().min(requested_levels);
+        let separate = timed || branch.is_some();
+        let count = if separate {
+            active_levels
+        } else {
+            active_levels.saturating_mul(2).saturating_sub(1)
+        };
         if compute_passes == 0 {
             let uniforms = settings.uniforms();
             if pyramid
@@ -399,6 +408,8 @@ impl Bloom {
                 pyramid.source_binding = Some((source.clone(), uniforms, inputs));
             }
             let (_, _, inputs) = pyramid.source_binding.as_ref()?;
+            let _stage =
+                crate::viewport_gpu_timing::deferred::series("Bloom extract", 0, count, false);
             self.extract.record(
                 encoder,
                 source,
@@ -407,7 +418,6 @@ impl Bloom {
                 deferred.as_deref_mut().filter(|_| !timed),
             );
         }
-        let active_levels = pyramid.levels.len().min(requested_levels);
         let active = &mut pyramid.levels[..active_levels];
         let high = (settings.quality && start < active.len()).then(|| {
             self.reduce_high.get_or_insert_with(|| {
@@ -431,6 +441,8 @@ impl Bloom {
             } else {
                 (&self.reduce, &previous.reduce_input)
             };
+            let _stage =
+                crate::viewport_gpu_timing::deferred::series("Bloom reduce", index, count, false);
             filter.record(
                 encoder,
                 &previous.view,
@@ -477,6 +489,13 @@ impl Bloom {
                     .get_or_insert_with(|| filter.bind(device, &next.view, &self.sampler, None));
                 (&*filter, &*input)
             };
+            let (pos, total) = if separate {
+                (active_levels - index - 1, active_levels - 1)
+            } else {
+                (count - index, count)
+            };
+            let _stage =
+                crate::viewport_gpu_timing::deferred::series("Bloom expand", pos, total, false);
             filter.record(
                 encoder,
                 &next.view,

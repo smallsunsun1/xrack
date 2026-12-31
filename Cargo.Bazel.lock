@@ -1,5 +1,5 @@
 {
-  "checksum": "8a874d10a6baba2dbf612bb861b193e6e1c5f850d1af7df4058b98d0d3f6d517",
+  "checksum": "f78b7dc3710a90d0c01f32ec4a8434fdfd77c47fdde8e38af36293307271b32e",
   "conditions": {
     "aarch64-apple-darwin": [
       "aarch64-apple-darwin"
@@ -33293,6 +33293,10 @@
               {
                 "id": "libloading 0.8.9",
                 "target": "libloading"
+              },
+              {
+                "id": "spirv 0.4.0+sdk-1.4.341.0",
+                "target": "spirv"
               }
             ],
             "cfg(all(target_os = \"windows\", target_arch = \"x86_64\"))": [
@@ -35472,6 +35476,7 @@
     "serde_json 1.0.154",
     "sha2 0.11.1",
     "slotmap 1.1.1",
+    "spirv 0.4.0+sdk-1.4.341.0",
     "subtle 2.6.1",
     "svgtypes 0.16.2",
     "swash 0.2.10",

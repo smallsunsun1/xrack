@@ -184,11 +184,8 @@ fn vs_main(
     // Ordinary draws start at zero. Retained runs encode a signed vertical
     // pixel offset without a per-line dynamic uniform or a new pipeline.
     let vertex = local + vec2<f32>(0.0, f32(i32(instance << 16u) >> 16u));
-    var result: VertexOutput;
-    result.ftcoord = tcoord;
-    result.fpos = vertex;
-    result.position = vec4<f32>(2.0 * vertex.x / viewSize.x - 1.0, 1.0 - 2.0 * vertex.y / viewSize.y, 0, 1);
-    return result;
+    let position = vec4<f32>(2.0 * vertex.x / viewSize.x - 1.0, 1.0 - 2.0 * vertex.y / viewSize.y, 0, 1);
+    return VertexOutput(position, tcoord, vertex);
 }
 
 // Axis-aligned atlas runs share the ordinary painter fragment and clipping.
@@ -225,11 +222,8 @@ fn vs_main_texture(
     // Ordinary draws start at zero. Retained runs encode a signed vertical
     // pixel offset without a per-line dynamic uniform or a new pipeline.
     let vertex = local + vec2<f32>(0.0, f32(i32(instance << 16u) >> 16u));
-    var result: VertexOutput;
-    result.ftcoord = tcoord;
-    result.fpos = vertex;
-    result.position = vec4<f32>(2.0 * vertex.x / viewSize.x - 1.0, 2.0 * vertex.y / viewSize.y - 1.0, 0, 1);
-    return result;
+    let position = vec4<f32>(2.0 * vertex.x / viewSize.x - 1.0, 2.0 * vertex.y / viewSize.y - 1.0, 0, 1);
+    return VertexOutput(position, tcoord, vertex);
 }
 
 @group(1)
@@ -527,9 +521,8 @@ fn radialTwoPointT(vertex: VertexOutput, params: Params) -> RadialT {
     let a: f32 = dot(cd, cd) - dr * dr;
     let b: f32 = dot(pt, cd) + r0 * dr;
     let c: f32 = dot(pt, pt) - r0 * r0;
-    var result: RadialT;
-    result.covered = false;
-    result.t = 0.0;
+    var covered = false;
+    var t = 0.0;
     // `a` is a squared length, so how close to zero it counts as depends on the
     // size of the shape: the same geometry scaled up scales `a` with the square
     // of the scale factor. Comparing it against a fixed constant would treat a
@@ -542,15 +535,15 @@ fn radialTwoPointT(vertex: VertexOutput, params: Params) -> RadialT {
         // the whole plane takes the far end of the ramp. The Canvas algorithm
         // says to paint nothing here, but SVG resolved the opposite and its
         // test suite asserts the gradient is drawn, so follow SVG.
-        result.t = 1.0;
-        result.covered = true;
+        t = 1.0;
+        covered = true;
     } else if (abs(a) <= 1e-4 * a_scale) {
         // Degenerate cone (|cd| == |dr|): the quadratic collapses to the linear
         // equation -2b*t + c = 0. This is exactly the case where the end center
         // sits on the start circle, common in focal-style gradients.
         if (abs(b) > 1e-6) {
-            result.t = c / (2.0 * b);
-            result.covered = (r0 + result.t * dr >= 0.0);
+            t = c / (2.0 * b);
+            covered = (r0 + t * dr >= 0.0);
         }
     } else {
         let disc: f32 = b * b - a * c;
@@ -571,16 +564,15 @@ fn radialTwoPointT(vertex: VertexOutput, params: Params) -> RadialT {
             // does not overpaint, so the largest offset whose interpolated circle
             // has a non-negative radius is the one that claims the fragment.
             if (r0 + t_hi * dr >= 0.0) {
-                result.t = t_hi;
-                result.covered = true;
+                t = t_hi;
+                covered = true;
             } else if (r0 + t_lo * dr >= 0.0) {
-                result.t = t_lo;
-                result.covered = true;
+                t = t_lo;
+                covered = true;
             }
         }
     }
-    result.t = clamp(result.t, 0.0, 1.0);
-    return result;
+    return RadialT(clamp(t, 0.0, 1.0), covered);
 }
 
 fn renderGradientTwoPointRadial(vertex: VertexOutput, params: Params) -> vec4<f32> {

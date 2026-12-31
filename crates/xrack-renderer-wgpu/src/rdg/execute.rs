@@ -201,6 +201,18 @@ impl Arena {
                     usage[slot].1 |= texture_use(u.access).0;
                 }
             }
+            if let Some(Program::Shader(shader)) = &graph.tasks[p.index].program {
+                for (_, life) in managed::initial_writes(&plan, p, shader) {
+                    let Some(slot) = life.slot else { continue };
+                    match life.kind {
+                        Kind::Buffer { .. } => usage[slot].0 |= B::COPY_DST,
+                        Kind::Image { format, .. } => {
+                            usage[slot].1 |= managed::clear_usage(device, format);
+                        }
+                        Kind::Attachment { .. } | Kind::Token => {}
+                    }
+                }
+            }
         }
         let mut packed = heap::allocate_buffers(device, slices, &usage)?;
         let mut offsets = if slices.is_empty() {
@@ -748,12 +760,19 @@ impl Arena {
         let elapsed_ns = start.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
         self.costs.finish(&schedule, elapsed_ns);
         if let Some(trace) = trace {
-            trace.report(
-                "recording",
-                "command encoders",
-                |i| [ranges[i].start, ranges[i].end],
-                &[],
-            );
+            trace
+                .bind(self.plan(), |i| {
+                    self.plan().passes[ranges[i].clone()]
+                        .iter()
+                        .map(|p| p.index)
+                        .collect()
+                })
+                .report(
+                    "recording",
+                    "command encoders",
+                    |i| [ranges[i].start, ranges[i].end],
+                    &[],
+                );
         }
         Ok(buffers)
     }

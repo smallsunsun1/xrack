@@ -30,15 +30,10 @@ impl Shader {
         if !uses.iter().any(|u| u.access.writes()) {
             return false;
         }
-        let mut seen = BTreeSet::new();
-        if let Grid::Indirect { buffer, offset } = grid {
-            if graph.resources[buffer.0].sized_binding {
-                return false;
-            }
-            seen.insert(ViewKey {
-                resource: buffer,
-                start: offset,
-            });
+        if let Grid::Indirect { buffer, .. } = grid
+            && graph.resources[buffer.0].sized_binding
+        {
+            return false;
         }
         for binding in &self.bindings {
             let Some((_, var)) = module.global_variables.iter().find(|(_, v)| {
@@ -54,14 +49,17 @@ impl Shader {
                 Location::Buffer(i)
                 | Location::Texture(
                     i,
-                    wgpu::TextureViewDimension::D2 | wgpu::TextureViewDimension::D2Array,
+                    wgpu::TextureViewDimension::D2
+                    | wgpu::TextureViewDimension::D2Array
+                    | wgpu::TextureViewDimension::Cube
+                    | wgpu::TextureViewDimension::CubeArray,
+                    _,
                 ) => *i,
                 Location::Sampler(s)
-                    if s.portable()
-                        && matches!(
-                            module.types[var.ty].inner,
-                            n::TypeInner::Sampler { comparison } if comparison==s.0.compare.is_some()
-                        ) =>
+                    if matches!(
+                        module.types[var.ty].inner,
+                        n::TypeInner::Sampler { comparison } if comparison==s.0.compare.is_some()
+                    ) =>
                 {
                     continue;
                 }
@@ -69,11 +67,7 @@ impl Shader {
             };
             let u = &uses[i];
             let r = &graph.resources[u.resource.0];
-            if r.sized_binding
-                || !seen.insert(ViewKey::of(u))
-                || (r.imported && u.access.writes())
-                || overlap::schedule::Slice::new(r.kind, u).is_none()
-            {
+            if overlap::schedule::Slice::new(r.kind, u).is_none() {
                 return false;
             }
             let ok = match r.kind {
@@ -95,8 +89,14 @@ impl Shader {
                         ..
                     } => {
                         !format.is_depth_stencil_format()
-                            && access == n::StorageAccess::STORE
-                            && u.access == Access::StorageWrite
+                            && !access.contains(n::StorageAccess::ATOMIC)
+                            && match u.access {
+                                Access::StorageRead => access.contains(n::StorageAccess::LOAD),
+                                Access::StorageWrite => access.contains(n::StorageAccess::STORE),
+                                Access::StorageReadWrite => access
+                                    .contains(n::StorageAccess::LOAD | n::StorageAccess::STORE),
+                                _ => false,
+                            }
                     }
                     n::TypeInner::Image {
                         class: n::ImageClass::Depth { multi: false },
@@ -119,7 +119,8 @@ impl Shader {
                 return false;
             }
         }
-        seen.len() == uses.len()
+        // The fork validates aliasing across all bindings and dispatches.
+        true
     }
 }
 
@@ -156,6 +157,8 @@ impl Native {
         task: &Task,
         storage: &BTreeMap<ViewKey, Physical>,
         states: Option<&BTreeMap<ViewKey, overlap::image::States>>,
+        fork: &overlap::schedule::Fork,
+        operands: &[ViewKey],
         lane: &ComputeLane,
     ) -> Result<Self, String> {
         let Some(Program::Shader(s)) = &task.program else {
@@ -172,7 +175,8 @@ impl Native {
         // uniforms and samplers in their original, stable slot order.
         bindings.sort_by_key(|b| match &b.location {
             Location::Sampler(_) => 3,
-            Location::Buffer(i) | Location::Texture(i, _) => match task.uses[*i].access {
+            Location::Texture(i, _, _) if task.uses[*i].access != Access::Sample => 0,
+            Location::Buffer(i) | Location::Texture(i, _, _) => match task.uses[*i].access {
                 a if a.writes() => 0,
                 Access::Uniform => 2,
                 _ => 1,
@@ -180,10 +184,10 @@ impl Native {
         });
         for b in bindings {
             let view = match &b.location {
-                Location::Buffer(i) | Location::Texture(i, _) => {
+                Location::Buffer(i) | Location::Texture(i, _, _) => {
                     let u = &task.uses[*i];
                     match storage
-                        .get(&ViewKey::of(u))
+                        .get(&operands[*i])
                         .ok_or("missing private resource")?
                     {
                         Physical::Buffer(buf) => {
@@ -195,12 +199,33 @@ impl Native {
                             if buf.size() > cap {
                                 return Err("oversized native binding".into());
                             }
-                            View::Buffer(buf.clone(), u.access)
+                            // A writable import is seeded from the parent. An
+                            // unconditionally cleared UAV would destroy untouched bytes.
+                            let access = if u.access == Access::StorageWrite
+                                && fork.preserve.contains(&operands[*i])
+                            {
+                                Access::StorageReadWrite
+                            } else {
+                                u.access
+                            };
+                            View::Buffer(buf.clone(), access)
                         }
                         Physical::Texture(img) => {
-                            let Location::Texture(_, dimension) = b.location else {
+                            let Location::Texture(_, dimension, _) = b.location else {
                                 return Err("expected texture binding".into());
                             };
+                            if u.access != Access::Sample {
+                                use wgpu::TextureFormatFeatureFlags as F;
+                                let required = match u.access {
+                                    Access::StorageRead => F::STORAGE_READ_ONLY,
+                                    Access::StorageReadWrite => F::STORAGE_READ_WRITE,
+                                    Access::StorageWrite => F::STORAGE_WRITE_ONLY,
+                                    _ => return Err("invalid storage texture access".into()),
+                                };
+                                if !lane.image_features(img.format()).flags.contains(required) {
+                                    return Err("unsupported native storage image access".into());
+                                }
+                            }
                             let desc = wgpu::TextureViewDescriptor {
                                 dimension: Some(dimension),
                                 aspect: if img.format().is_depth_stencil_format() {
@@ -216,7 +241,7 @@ impl Native {
                                 img.create_view(&desc),
                                 u.access,
                                 states
-                                    .and_then(|m| m.get(&ViewKey::of(u)))
+                                    .and_then(|m| m.get(&operands[*i]))
                                     .ok_or("missing private texture state")?
                                     .clone(),
                                 dimension,
@@ -224,7 +249,22 @@ impl Native {
                         }
                     }
                 }
-                Location::Sampler(sampler) => View::Sampler(sampler.0.clone()),
+                Location::Sampler(sampler) => {
+                    let mut s = sampler.0.clone();
+                    if s.anisotropy_clamp > 1 {
+                        let supported = lane.adapter.as_ref().is_some_and(|a| {
+                            a.get_downlevel_capabilities()
+                                .flags
+                                .contains(wgpu::DownlevelFlags::ANISOTROPIC_FILTERING)
+                        });
+                        s.anisotropy_clamp = if supported {
+                            s.anisotropy_clamp.min(16)
+                        } else {
+                            1
+                        };
+                    }
+                    View::Sampler(s)
+                }
             };
             remap.insert((b.group, b.binding), views.len() as u32);
             views.push(view);

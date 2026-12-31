@@ -20,12 +20,13 @@ enum Image {
 #[derive(Default)]
 pub(super) struct Trace {
     id: usize,
+    clock: Option<std::time::Instant>,
     graph: FrameGraph,
     batches: Vec<Batch>,
     images: HashMap<Image, Resource>,
     buffers: HashMap<wgpu::Buffer, Resource>,
     inputs: Vec<Use>,
-    ranges: HashMap<wgpu::TextureView, Use>,
+    ranges: HashMap<wgpu::TextureView, (Use, u32)>,
     pending_buffers: Vec<Use>,
     groups: HashMap<wgpu::BindGroup, Vec<Use>>,
     pub events: Vec<serde_json::Value>,
@@ -36,8 +37,11 @@ pub(super) struct Trace {
 
 /// One receipt belongs to one window handoff. The UI never waits for it
 /// and the result owns only diagnostics, never GPU resources.
-#[derive(Default, Clone)]
-pub(crate) struct WindowReceipt(std::sync::Arc<std::sync::OnceLock<WorkerReport>>);
+#[derive(Clone)]
+pub(crate) struct WindowReceipt(
+    std::sync::Arc<std::sync::OnceLock<WorkerReport>>,
+    std::time::Instant,
+);
 pub(super) struct WorkerReport {
     pub events: Vec<serde_json::Value>,
     pub receipts: Vec<QueueTiming>,
@@ -48,7 +52,7 @@ pub(super) struct WorkerReport {
 pub(crate) fn window_receipt() -> Option<WindowReceipt> {
     TRACE.with_borrow_mut(|v| {
         let t = v.as_mut()?;
-        let receipt = WindowReceipt::default();
+        let receipt = WindowReceipt(Default::default(), t.clock?);
         t.workers.push(receipt.clone());
         Some(receipt)
     })
@@ -59,7 +63,7 @@ impl WindowReceipt {
     }
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn record<T>(self, work: impl FnOnce() -> T) -> T {
-        let (value, mut report) = capture(work);
+        let (value, mut report) = super::capture_at(self.1, work);
         for event in &mut report.events {
             event["thread"] = serde_json::json!("window");
         }
@@ -85,10 +89,18 @@ impl Drop for Guard {
         TRACE.set(self.0.take());
     }
 }
-pub(super) fn enter() -> Guard {
+#[cfg(not(target_family = "wasm"))]
+pub(in crate::rdg) fn offset(start: std::time::Instant) -> Option<u64> {
+    TRACE.with_borrow(|t| {
+        let duration = start.checked_duration_since(t.as_ref()?.clock?)?;
+        u64::try_from(duration.as_nanos()).ok()
+    })
+}
+pub(super) fn enter(origin: std::time::Instant) -> Guard {
     static NEXT: AtomicUsize = AtomicUsize::new(1);
     Guard(TRACE.replace(Some(Trace {
         id: NEXT.fetch_add(1, Ordering::Relaxed),
+        clock: Some(origin),
         ..Default::default()
     })))
 }
@@ -302,11 +314,26 @@ impl Trace {
         std::mem::take(&mut self.inputs)
     }
     fn view_use(&mut self, v: &wgpu::TextureView, access: Access) -> Use {
-        if let Some(u) = self.ranges.get(v) {
+        if let Some((u, _)) = self.ranges.get(v) {
             u.resource.at(u.range.clone(), access)
         } else {
             self.image(v).all(access)
         }
+    }
+    fn view_uses(
+        &mut self,
+        v: &wgpu::TextureView,
+        access: Access,
+    ) -> impl Iterator<Item = Use> + use<> {
+        let first = self.view_use(v, access);
+        let rows = self.ranges.get(v).map_or(1, |(_, n)| *n);
+        let step = u64::from(v.texture().mip_level_count());
+        (0..rows).map(move |i| {
+            let delta = u64::from(i) * step;
+            first
+                .resource
+                .at(first.range.start + delta..first.range.end + delta, access)
+        })
     }
     fn image(&mut self, view: &wgpu::TextureView) -> Resource {
         let t = view.texture();
@@ -369,11 +396,18 @@ pub(crate) fn array_view(view: &wgpu::TextureView, layers: Range<u32>) {
 
 /// Register a known view in layer-major order, with mips varying fastest.
 pub(crate) fn view_range(view: &wgpu::TextureView, range: Range<u64>) {
+    view_rows(view, range, 1)
+}
+pub(in crate::rdg) fn view_rows(view: &wgpu::TextureView, range: Range<u64>, rows: u32) {
     TRACE.with_borrow_mut(|trace| {
         let Some(trace) = trace else { return };
         let t = view.texture();
         let units = u64::from(t.mip_level_count()) * u64::from(t.depth_or_array_layers());
-        if range.start >= range.end || range.end > units {
+        if rows == 0
+            || range.start >= range.end
+            || range.end > units
+            || u64::from(rows - 1) * u64::from(t.mip_level_count()) > units - range.end
+        {
             trace.issues.push("invalid registered image range".into());
             return;
         }
@@ -405,7 +439,7 @@ pub(crate) fn view_range(view: &wgpu::TextureView, range: Range<u64>) {
             });
         trace
             .ranges
-            .insert(view.clone(), id.at(range, Access::Sample));
+            .insert(view.clone(), (id.at(range, Access::Sample), rows));
     })
 }
 
@@ -441,7 +475,7 @@ pub(crate) fn sampled_group<'a>(
         if let Some(t) = t {
             let mut uses: Vec<_> = images
                 .into_iter()
-                .map(|v| t.view_use(v, Access::Sample))
+                .flat_map(|v| t.view_uses(v, Access::Sample))
                 .collect();
             uses.extend(buffers.into_iter().map(|(b, a)| t.buffer_id(b).all(a)));
             t.groups.insert(group.clone(), uses);
@@ -476,9 +510,10 @@ pub(crate) fn sample_images<'a>(inputs: impl IntoIterator<Item = &'a wgpu::Textu
     TRACE.with_borrow_mut(|t| {
         if let Some(t) = t {
             for view in inputs {
-                let u = t.view_use(view, Access::Sample);
-                if !t.inputs.contains(&u) {
-                    t.inputs.push(u);
+                for u in t.view_uses(view, Access::Sample) {
+                    if !t.inputs.contains(&u) {
+                        t.inputs.push(u);
+                    }
                 }
             }
         }
@@ -488,9 +523,10 @@ pub(crate) fn sample_images<'a>(inputs: impl IntoIterator<Item = &'a wgpu::Textu
 pub(super) fn storage_result(view: &wgpu::TextureView) {
     TRACE.with_borrow_mut(|t| {
         if let Some(t) = t {
-            let u = t.view_use(view, Access::StorageWrite);
-            if !t.inputs.contains(&u) {
-                t.inputs.push(u);
+            for u in t.view_uses(view, Access::StorageWrite) {
+                if !t.inputs.contains(&u) {
+                    t.inputs.push(u);
+                }
             }
         }
     });

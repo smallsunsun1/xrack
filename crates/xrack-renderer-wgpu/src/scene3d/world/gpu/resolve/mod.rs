@@ -148,17 +148,20 @@ impl View {
         let atlas = alloc("Directional shadow pages", atlas_bytes, storage);
         let color = alloc("Shaded samples", src * 16, storage);
         let output = std::array::from_fn(|_| alloc("Temporal output", dst * 16, storage));
-        let module = d.cached_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("XRack world lighting"),
-            source: wgpu::ShaderSource::Wgsl(
-                concat!(
-                    "fn mesh_surface(p:vec3f)->vec4f{return vec4f(0.,0.,0.,1.e30);}\n",
-                    "fn mesh_height(p:vec2f)->f32{return -1.e20;}\n",
-                    include_str!("../../resolve.wgsl")
-                )
-                .into(),
-            ),
-        });
+        let module = crate::rdg::ComputeModule::new(
+            d,
+            wgpu::ShaderModuleDescriptor {
+                label: Some("XRack world lighting"),
+                source: wgpu::ShaderSource::Wgsl(
+                    concat!(
+                        "fn mesh_surface(p:vec3f)->vec4f{return vec4f(0.,0.,0.,1.e30);}\n",
+                        "fn mesh_height(p:vec2f)->f32{return -1.e20;}\n",
+                        include_str!("../../resolve.wgsl")
+                    )
+                    .into(),
+                ),
+            },
+        );
         let request = Compute::new(
             d,
             &module,

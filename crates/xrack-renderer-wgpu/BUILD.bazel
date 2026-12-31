@@ -1,3 +1,4 @@
+load("@aspect_rules_js//js:defs.bzl", "js_test")
 load("@crates//:defs.bzl", "aliases", "all_crate_deps")
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 load("//bazel:vscode.bzl", "preview_sdk_sources")
@@ -10,7 +11,11 @@ exports_files(["src/items/LICENSE-X11-RGB"])
 # Bazel sandboxes and add the desktop-only XRG input through _XRG_DATA.
 filegroup(
     name = "renderer_data",
-    srcs = ["src/items/canvas_x11_colors.txt"] + glob(
+    srcs = [
+        "src/items/canvas_x11_colors.txt",
+        "src/rdg/inspect/explorer.css",
+        "src/rdg/inspect/explorer.js",
+    ] + glob(
         ["src/**/*.wgsl"],
         exclude = ["src/scene3d/world/gpu/xrg.wgsl"],
     ),
@@ -27,7 +32,7 @@ config_setting(
     constraint_values = ["@platforms//os:linux", "@platforms//cpu:x86_64"],
 )
 
-_VULKAN_DEPS = ["@crates//:ash", "@crates//:libloading"]
+_VULKAN_DEPS = ["@crates//:ash", "@crates//:libloading", "@crates//:spirv"]
 
 _RENDERER_DEPS = [
     "//crates/xrack-painter:xrack_painter",
@@ -57,6 +62,13 @@ _XRG_DATA = [
     "//mlir:examples/effects/gain.wgsl",
     "//mlir:examples/effects/tint.wgsl",
 ]
+
+js_test(
+    name = "rdg_explorer_test",
+    data = ["src/rdg/inspect/explorer.js"],
+    entry_point = "src/rdg/inspect/explorer.test.js",
+    patch_node_fs = False,
+)
 
 rust_library(
     name = "xrack_renderer_wgpu",

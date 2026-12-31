@@ -365,6 +365,16 @@ impl Passes<'_, '_> {
             composites: input.composite_inputs,
             grid: input.grid,
         };
+        // A direct screen resolve contains only the opaque draw and the
+        // lighting passes. Depth snapshots, transmission and panels are cuts.
+        let screen_only = sequence
+            .steps
+            .iter()
+            .flatten()
+            .all(|s| matches!(s, blending::Step::Screen(_)));
+        let block =
+            screen_only.then(|| crate::viewport_gpu_timing::deferred::consecutive(ctx.encoder));
+        let forward_phase = crate::viewport_gpu_timing::deferred::phase("Forward");
         let (mut pass, opaque_output) = opaque_stage.begin(
             ctx.encoder,
             ctx.size,
@@ -397,6 +407,7 @@ impl Passes<'_, '_> {
             replay,
         );
         drop(pass);
+        drop(forward_phase);
         if let Err(error) = color.resolve(
             &mut gpu,
             ctx,
@@ -418,6 +429,7 @@ impl Passes<'_, '_> {
             tracing::error!(%error, "Could not resolve screen lighting");
             return None;
         }
+        drop(block);
 
         if let Some(extensions) = self.frame.extensions.take() {
             extensions.render(ctx, queue, (target, output.format()), depth);

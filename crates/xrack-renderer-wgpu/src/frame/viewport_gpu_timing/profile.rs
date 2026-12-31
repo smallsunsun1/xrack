@@ -345,6 +345,7 @@ impl Probe {
         });
     }
     pub fn finish(self, encoder: &mut wgpu::CommandEncoder) {
+        super::deferred::cut(encoder);
         let reply = self.reply.clone();
         match &self.source {
             Source::Viewport(passes, start) => {

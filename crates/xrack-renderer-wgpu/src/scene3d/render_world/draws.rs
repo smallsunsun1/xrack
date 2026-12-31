@@ -1,7 +1,8 @@
 //! Byte addressing shared by authored model draws, GPU world LOD bins,
 //! shadow casters and meshlets. The streams have different WGSL alignments.
 use super::super::GpuPart;
-use wgpu::{Buffer, RenderPass};
+use crate::viewport_gpu_timing::RecordedRenderPass;
+use wgpu::Buffer;
 
 /// Shared by world material overrides and the ordinary mesh palette.
 /// Zero is reserved for an unassigned triangle.
@@ -182,35 +183,20 @@ impl DrawTable {
             }
         }
     }
-    pub fn draw(self, pass: &mut RenderPass<'_>, args: &Buffer, count: u32, indexed: bool) {
+    pub fn draw(self, pass: &mut RecordedRenderPass<'_>, args: &Buffer, count: u32, indexed: bool) {
         // Only tightly packed streams can be submitted as a single range.
         // Indexed world LODs and shadow records have explicit padding.
-        if count > 1 && self.stride == if indexed { 20 } else { 16 } {
-            if indexed {
-                pass.multi_draw_indexed_indirect(args, self.first, count);
-            } else {
-                pass.multi_draw_indirect(args, self.first, count);
-            }
+        if count > 1 && pass.allows_multi_draw() && self.stride == if indexed { 20 } else { 16 } {
+            pass.indirect_group(args, self.first, count, indexed);
             return;
         }
         for i in 0..count {
-            submit(pass, args, self.offset(i.into()), indexed);
+            let offset = self.offset(i.into());
+            debug_assert!(
+                offset.is_multiple_of(4) && offset + if indexed { 20 } else { 16 } <= args.size()
+            );
+            pass.indirect(args, offset, indexed);
         }
-    }
-}
-pub(in crate::scene3d) fn submit(
-    pass: &mut RenderPass<'_>,
-    args: &Buffer,
-    offset: u64,
-    indexed: bool,
-) {
-    debug_assert!(
-        offset.is_multiple_of(4) && offset + if indexed { 20 } else { 16 } <= args.size()
-    );
-    if indexed {
-        pass.draw_indexed_indirect(args, offset);
-    } else {
-        pass.draw_indirect(args, offset);
     }
 }
 #[cfg(test)]

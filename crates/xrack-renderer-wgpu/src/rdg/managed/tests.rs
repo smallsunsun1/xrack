@@ -39,8 +39,78 @@ fn image() -> Kind {
         format: wgpu::TextureFormat::Rgba8Unorm,
     }
 }
-fn words(v: &[u32]) -> Vec<u8> {
+pub(super) fn words(v: &[u32]) -> Vec<u8> {
     v.iter().flat_map(|v| v.to_ne_bytes()).collect()
+}
+
+#[test]
+#[ignore = "requires a GPU"]
+fn rdg_primary_sparse_replay_clears_only_the_new_storage_plane() -> Result<(), String> {
+    let r = renderer()?;
+    for (format, name, red) in [
+        (wgpu::TextureFormat::Rgba8Unorm, "rgba8unorm", 255),
+        (wgpu::TextureFormat::Rgba8Snorm, "rgba8snorm", 127),
+    ] {
+        let mut g = FrameGraph::default();
+        let params = g.resource("coordinate", Kind::Buffer { bytes: 4 }, false);
+        let texture = g.resource(
+            "two layers",
+            Kind::Image {
+                size: [26, 14],
+                mips: 2,
+                layers: 2,
+                format,
+            },
+            false,
+        );
+        let neighbor = texture.plane(1, 0);
+        let output = texture.plane(1, 1);
+        let texels = 13 * 7;
+        let sentinel = [3, 5, 7, 11].repeat(texels);
+        g.upload_image("preserved layer", neighbor, sentinel.clone())?;
+        let upload = g.upload_buffer("update", params, 0, words(&[1]))?;
+        let source = format!(
+            r#"
+            @group(0) @binding(0) var<storage,read> src: array<u32>;
+            @group(0) @binding(1) var dst: texture_storage_2d<{name},write>;
+            @compute @workgroup_size(1) fn sparse() {{
+                if src[0] < 13u {{ textureStore(dst, vec2u(src[0], 3), vec4f(1., 0., 0., 0.)); }}
+            }}"#
+        );
+        g.dispatch_shader(
+            "write one pixel",
+            &source,
+            "sparse",
+            &[
+                (0, 0, ShaderInput::Resource(params)),
+                (0, 1, ShaderInput::Plane(output)),
+            ],
+            Grid::Direct([1; 3]),
+        )?;
+        let result = g.read_image("changed", output)?;
+        let keep = g.read_image("neighbor", neighbor)?;
+        let mut budget = GraphBudget::with_compute(0);
+        let mut exec = r.prepare_graph(&g, budget)?;
+        let (up, down) = exec.transfer_storage();
+        budget.transfer = Some(up + down - 1);
+        assert!(r.prepare_graph(&g, budget).is_err());
+        for x in [1, 5, 13, 12] {
+            exec.update_upload(upload, words(&[x]))?;
+            exec.submit_managed(QueuePolicy::Serial)?;
+            let pixels = exec
+                .take_readback()
+                .ok_or("missing sparse replay")?
+                .wait()?;
+            let mut expected = vec![0; texels * 4];
+            if x < 13 {
+                expected[(3 * 13 + x as usize) * 4] = red;
+            }
+            assert_eq!(pixels[&result], expected, "{format:?} x={x}");
+            assert_eq!(pixels[&keep], sentinel);
+            exec.poll();
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -1475,7 +1545,8 @@ fn rdg_sampled_compute_snapshots_follow_the_original_sampler_and_uniforms() -> R
         );
         t
     };
-    let cap = 3 * bytes + 16;
+    // The returned image reuses the input snapshot after its last read.
+    let cap = 2 * bytes + 16;
     if r.compute.independent() {
         assert_eq!(
             g.kernels().map(|k| k.pass).collect::<Vec<_>>(),
@@ -1557,9 +1628,20 @@ fn rdg_sampled_compute_snapshots_follow_the_original_sampler_and_uniforms() -> R
         exec.poll();
 
         if exec.used_independent() {
-            assert!(trace.events.iter().any(|v| v["type"] == "queue_plan"
-                && v["native_images"] == 3
-                && v["internal_reads"] == 1));
+            assert!(trace.events.iter().any(|v| {
+                v["type"] == "queue_plan"
+                    && v["native_images"] == 2
+                    && v["private_views"].as_array().is_some_and(|views| {
+                        views
+                            .iter()
+                            .any(|u| u["recycled"] == true && u["full_overwrite"] == true)
+                    })
+                    && v["logical_staging_bytes"] == 3 * bytes + 16
+                    && v["private_image_reuses"]
+                        .as_array()
+                        .is_some_and(|a| a.len() == 1)
+                    && v["internal_reads"] == 1
+            }));
             trace.save_test("sampled-dispatch")?;
         }
     }
@@ -2059,7 +2141,7 @@ fn rdg_native_disjoint_bindings_and_mip_arrays() -> Result<(), String> {
     Ok(())
 }
 
-fn independent_color(g: &mut FrameGraph) -> Result<(), String> {
+pub(super) fn independent_color(g: &mut FrameGraph) -> Result<(), String> {
     let target = g.resource("cover", image(), false);
     let colors = [ColorOutput {
         plane: target.plane(0, 0),

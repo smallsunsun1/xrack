@@ -152,6 +152,7 @@ impl Dispatch {
             ),
             (&self.output, 0..BYTES, crate::rdg::Access::StorageReadWrite),
         ]);
+        let _stage = crate::viewport_gpu_timing::deferred::phase("Clusters");
         let mut pass = crate::viewport_gpu_timing::compute_pass(
             e,
             &wgpu::ComputePassDescriptor {

@@ -85,32 +85,45 @@ pub(crate) fn open(
         let physical = hal.raw_physical_device();
         let available = instance.get_physical_device_queue_family_properties(physical);
         let props = instance.get_physical_device_properties(physical);
-        let shared = props.api_version >= vk::API_VERSION_1_1
-            && hal.shared_instance().instance_api_version() >= vk::API_VERSION_1_1;
+        let api = props
+            .api_version
+            .min(hal.shared_instance().instance_api_version());
         if extensions.is_empty() && !independent {
             return None;
         }
         // A timestamp period alone does not guarantee one time domain
         // across submissions. Request calibrated timestamps on this device
         // before using two native queues for automatic measurements.
-        let calibration = if independent && shared {
-            let supported = instance
+        let supported = if independent && api >= vk::API_VERSION_1_1 {
+            instance
                 .enumerate_device_extension_properties(physical)
                 .ok()
-                .unwrap_or_default();
-            [
-                ash::khr::calibrated_timestamps::NAME,
-                ash::ext::calibrated_timestamps::NAME,
-            ]
-            .into_iter()
-            .find(|name| {
-                supported
-                    .iter()
-                    .any(|p| p.extension_name_as_c_str().ok() == Some(*name))
-            })
+                .unwrap_or_default()
         } else {
-            None
+            Vec::new()
         };
+        let supports = |name| {
+            supported
+                .iter()
+                .any(|p| p.extension_name_as_c_str().ok() == Some(name))
+        };
+        let calibration = [
+            ash::khr::calibrated_timestamps::NAME,
+            ash::ext::calibrated_timestamps::NAME,
+        ]
+        .into_iter()
+        .find(|&name| supports(name));
+        // wgpu-hal 30 emits primary barriers with family indices 0/0.
+        // Concurrent snapshots permit those indices only with synchronization2.
+        // A second queue in the graphics family needs no concurrent resources.
+        let sync_ext = ash::khr::synchronization2::NAME;
+        let core_sync = api >= vk::API_VERSION_1_3;
+        let mut sync = vk::PhysicalDeviceSynchronization2Features::default();
+        if independent && (core_sync || supports(sync_ext)) {
+            let mut features = vk::PhysicalDeviceFeatures2::default().push_next(&mut sync);
+            instance.get_physical_device_features2(physical, &mut features);
+        }
+        let shared = sync.synchronization2 == vk::TRUE;
         let mut selection = None;
         let opened = hal
             .open_with_callback(
@@ -138,6 +151,10 @@ pub(crate) fn open(
                         if index == 1 {
                             *q = q.queue_priorities(&[1., 1.]);
                         } else {
+                            if !core_sync && !args.extensions.contains(&sync_ext) {
+                                args.extensions.push(sync_ext);
+                            }
+                            *args.create_info = args.create_info.push_next(&mut sync);
                             args.queue_create_infos.push(
                                 vk::DeviceQueueCreateInfo::default()
                                     .queue_family_index(family)
@@ -318,10 +335,10 @@ impl Drop for Sampler {
 }
 fn sampler(raw: &ash::Device, desc: &wgpu::SamplerDescriptor<'_>) -> Result<vk::Sampler, String> {
     let address = |mode| match mode {
-        wgpu::AddressMode::ClampToEdge => Ok(vk::SamplerAddressMode::CLAMP_TO_EDGE),
-        wgpu::AddressMode::MirrorRepeat => Ok(vk::SamplerAddressMode::MIRRORED_REPEAT),
-        wgpu::AddressMode::Repeat => Ok(vk::SamplerAddressMode::REPEAT),
-        _ => Err("unsupported independent sampler"),
+        wgpu::AddressMode::ClampToEdge => vk::SamplerAddressMode::CLAMP_TO_EDGE,
+        wgpu::AddressMode::MirrorRepeat => vk::SamplerAddressMode::MIRRORED_REPEAT,
+        wgpu::AddressMode::Repeat => vk::SamplerAddressMode::REPEAT,
+        wgpu::AddressMode::ClampToBorder => vk::SamplerAddressMode::CLAMP_TO_BORDER,
     };
     let filter = |mode| {
         if mode == wgpu::FilterMode::Linear {
@@ -331,15 +348,22 @@ fn sampler(raw: &ash::Device, desc: &wgpu::SamplerDescriptor<'_>) -> Result<vk::
         }
     };
     let info = vk::SamplerCreateInfo::default()
-        .address_mode_u(address(desc.address_mode_u)?)
-        .address_mode_v(address(desc.address_mode_v)?)
-        .address_mode_w(address(desc.address_mode_w)?)
+        .address_mode_u(address(desc.address_mode_u))
+        .address_mode_v(address(desc.address_mode_v))
+        .address_mode_w(address(desc.address_mode_w))
         .mag_filter(filter(desc.mag_filter))
         .min_filter(filter(desc.min_filter))
         .mipmap_mode(if desc.mipmap_filter == wgpu::MipmapFilterMode::Linear {
             vk::SamplerMipmapMode::LINEAR
         } else {
             vk::SamplerMipmapMode::NEAREST
+        })
+        .anisotropy_enable(desc.anisotropy_clamp > 1)
+        .max_anisotropy(f32::from(desc.anisotropy_clamp))
+        .border_color(match desc.border_color {
+            Some(wgpu::SamplerBorderColor::OpaqueWhite) => vk::BorderColor::FLOAT_OPAQUE_WHITE,
+            Some(wgpu::SamplerBorderColor::OpaqueBlack) => vk::BorderColor::FLOAT_OPAQUE_BLACK,
+            _ => vk::BorderColor::FLOAT_TRANSPARENT_BLACK,
         })
         .compare_enable(desc.compare.is_some())
         .compare_op(
@@ -386,11 +410,22 @@ impl Drop for Signal {
 }
 #[derive(Default)]
 struct Images {
+    bound: Vec<vk::Image>,
+    initialize: Vec<(vk::Image, vk::ImageSubresourceRange)>,
     before: Vec<vk::ImageMemoryBarrier<'static>>,
     after: Vec<vk::ImageMemoryBarrier<'static>>,
     acquire: Vec<(vk::Event, vk::ImageMemoryBarrier<'static>)>,
-    release: Vec<vk::Event>,
+    release: Vec<(vk::Event, vk::PipelineStageFlags)>,
 }
+
+fn image_stages(cleared: bool) -> vk::PipelineStageFlags {
+    let mut stages = vk::PipelineStageFlags::COMPUTE_SHADER;
+    if cleared {
+        stages |= vk::PipelineStageFlags::TRANSFER;
+    }
+    stages
+}
+
 impl Images {
     fn bind(
         &mut self,
@@ -408,9 +443,19 @@ impl Images {
                 vk::ImageLayout::TRANSFER_DST_OPTIMAL,
                 vk::AccessFlags::MEMORY_READ | vk::AccessFlags::MEMORY_WRITE,
             ),
+            Access::StorageRead => (vk::ImageLayout::GENERAL, vk::AccessFlags::SHADER_READ),
+            Access::StorageReadWrite => (
+                vk::ImageLayout::GENERAL,
+                vk::AccessFlags::SHADER_WRITE | vk::AccessFlags::SHADER_READ,
+            ),
             _ => (vk::ImageLayout::GENERAL, vk::AccessFlags::SHADER_WRITE),
         };
         let (layout, mask) = state(access);
+        // Aliased read descriptors have one transition per image per dispatch.
+        if self.bound.contains(&image) {
+            return layout;
+        }
+        self.bound.push(image);
         let range = vk::ImageSubresourceRange::default()
             .aspect_mask(if texture.format().has_depth_aspect() {
                 vk::ImageAspectFlags::DEPTH
@@ -419,13 +464,22 @@ impl Images {
             })
             .level_count(texture.mip_level_count())
             .layer_count(texture.depth_or_array_layers());
+        let mask = if moves.initialize {
+            self.initialize.push((image, range));
+            mask | vk::AccessFlags::TRANSFER_WRITE
+        } else {
+            mask
+        };
         let barrier = vk::ImageMemoryBarrier::default()
             .image(image)
             .subresource_range(range)
             .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
             .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED);
         if let Some(enter) = &moves.enter {
-            let (old, prior) = state(enter.peer);
+            let (old, mut prior) = state(enter.peer);
+            if enter.source_clear {
+                prior |= vk::AccessFlags::TRANSFER_WRITE;
+            }
             let edge = barrier
                 .old_layout(old)
                 .new_layout(layout)
@@ -440,7 +494,8 @@ impl Images {
         if let Some(exit) = &moves.exit {
             let (new, after) = state(exit.peer);
             if let Some(signal) = &exit.signal {
-                self.release.push(signal.event);
+                self.release
+                    .push((signal.event, image_stages(moves.initialize)));
             } else {
                 self.after.push(
                     barrier
@@ -718,12 +773,19 @@ impl Flight {
                     &[],
                 );
             }
+            // The sparse writer only touches part of the new image. The
+            // clear must remain visible for every other texel at handoff.
+            let image_scope = image_stages(!images.initialize.is_empty());
             for &(event, barrier) in &images.acquire {
                 raw.cmd_wait_events(
                     command,
                     &[event],
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    image_stages(
+                        barrier
+                            .src_access_mask
+                            .contains(vk::AccessFlags::TRANSFER_WRITE),
+                    ),
+                    image_scope,
                     &[],
                     &[],
                     &[barrier],
@@ -733,14 +795,23 @@ impl Flight {
                 raw.cmd_pipeline_barrier(
                     command,
                     vk::PipelineStageFlags::ALL_COMMANDS,
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    image_scope,
                     vk::DependencyFlags::empty(),
                     &[],
                     &[],
                     &images.before,
                 );
             }
-            if !clear.is_empty() {
+            if !clear.is_empty() || !images.initialize.is_empty() {
+                for (image, range) in &images.initialize {
+                    raw.cmd_clear_color_image(
+                        command,
+                        *image,
+                        vk::ImageLayout::GENERAL,
+                        &vk::ClearColorValue { uint32: [0; 4] },
+                        std::slice::from_ref(range),
+                    );
+                }
                 for (handle, size) in clear {
                     raw.cmd_fill_buffer(command, handle, 0, size, 0);
                 }
@@ -793,13 +864,13 @@ impl Flight {
                     raw.cmd_dispatch_indirect(command, handle, 0);
                 }
             }
-            for event in images.release {
-                raw.cmd_set_event(command, event, vk::PipelineStageFlags::COMPUTE_SHADER);
+            for (event, stages) in images.release {
+                raw.cmd_set_event(command, event, stages);
             }
             if !images.after.is_empty() {
                 raw.cmd_pipeline_barrier(
                     command,
-                    vk::PipelineStageFlags::COMPUTE_SHADER,
+                    image_scope,
                     vk::PipelineStageFlags::ALL_COMMANDS,
                     vk::DependencyFlags::empty(),
                     &[],

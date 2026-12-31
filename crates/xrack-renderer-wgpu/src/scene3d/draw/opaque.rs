@@ -144,6 +144,10 @@ impl<'a> OpaqueStage<'a> {
         ));
         if !early {
             pass.set_bind_group(0, sky.sky_group.unwrap_or(color.globals), &[]);
+            // Meshes use a material at group 1. The sky leaves that slot
+            // empty, so the same environment is no longer compatible with
+            // the bound layout prefix. Force a fresh bind for group 2.
+            pass.set_bind_group(2, None, &[]);
             pass.set_bind_group(2, sky.skybox_bindings.unwrap_or(color.environment), &[]);
         }
         pass.draw(0..3, 0..1);

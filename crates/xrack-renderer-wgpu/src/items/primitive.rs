@@ -1070,14 +1070,14 @@ impl Renderer {
                 [output.texture.width(), output.texture.height()],
                 false,
             );
-            if submit_early && let Some(encoder) = self.custom_encoder.take() {
+            if submit_early && let Some((commands, chunks)) = self.finish_scene_encoder(None) {
                 let _queue = crate::encoding::span(crate::encoding::Phase::SceneSubmit);
-                self.scene3d.finish_uploads(&encoder);
                 xrack_runtime::update_profile::submit_gpu();
                 let stage = crate::render_graph::Stage::Scene;
                 crate::render_graph::Submission::default()
-                    .set(stage, Some(encoder.finish()))
+                    .set(stage, Some(commands))
                     .with_prefix(stage, self.scene3d.reconstruction.take_prefix())
+                    .append(stage, chunks)
                     .submit(&self.queue);
                 self.viewport_submitted_early = true;
                 self.viewport_gpu_timing.submitted_scene();
@@ -1412,21 +1412,31 @@ impl Renderer {
                 .deferred_display(node.strings("render-extensions"))
             && !node.boolean("collision-debug", false)
             && !node.properties.contains_key("__xr-physics-debug-lines");
-        let defer = detachable
+        // A cache hit returned above. A redraw owns fresh bindings even
+        // when the output texture and its display lease survive this frame.
+        let late_scene = track && crate::viewport_gpu_timing::deferred::available();
+        let defer = (detachable || late_scene)
             && track
             && _gpu_scope.is_none()
             && recording.is_none()
             && output.revision == 0;
         crate::rdg::event(|| {
             serde_json::json!({
-                "type":"display_handoff","deferred":defer,"tracked":track,
+                "type":"display_handoff","deferred":defer,"late_scene":late_scene,"tracked":track,
                 "timing":_gpu_scope.is_some()||recording.is_some(),"revision":output.revision
             })
         });
         if track {
             self.scene3d.arm_window_display(view, defer);
         }
+        let prior_commands = self.custom_encoder.has_packets();
         let encoder = native_encoder(&mut self.custom_encoder, &self.device);
+        let scope = crate::viewport_gpu_timing::deferred::Scope::start(
+            &self.device,
+            encoder,
+            late_scene,
+            prior_commands,
+        );
         let (frame, extension_redraw) = self.scene3d.draw(
             node,
             GpuPaintContext {
@@ -1447,8 +1457,14 @@ impl Renderer {
                 &panels,
             ),
         );
-        if track && let Some(draw) = self.scene3d.take_window_display() {
-            self.custom_encoder.window_display(draw);
+        if track || scope.is_some() {
+            let draw = if track {
+                self.scene3d.take_window_display()
+            } else {
+                None
+            };
+            self.custom_encoder
+                .window_display(&self.device, scope, draw);
         }
         if extension_redraw {
             self.scene3d

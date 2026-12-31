@@ -723,16 +723,14 @@ fn rdg_forward_direct_color_and_tone_map_without_screen_lighting() -> Result<()>
     check_linked_views(false, true, true)
 }
 #[cfg(all(xrg_live, not(target_family = "wasm")))]
-fn check_linked_views(pair: bool, plain: bool, hdr: bool) -> Result<()> {
-    use std::rc::Rc;
-    use xrack_layout::{Size, StackTransitions};
-    let (w, h) = (640, 360);
-    let mut r = setup()?;
-    let mut direct = setup()?;
-    r.set_render_thread(true)?;
-    if !r.canvas.renderer().has_render_thread() || !r.supports_window_handoff() {
-        return Ok(());
-    }
+fn linked_scene(
+    r: &Renderer,
+    w: u32,
+    h: u32,
+    pair: bool,
+    plain: bool,
+    hdr: bool,
+) -> Result<(Node, wgpu::Texture)> {
     let target = r.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("RDG deferred view"),
         size: wgpu::Extent3d {
@@ -785,10 +783,178 @@ fn check_linked_views(pair: bool, plain: bool, hdr: bool) -> Result<()> {
     overlay.set_property("color", Value::Color(Color(0x4070d0ff)));
     root.children.push(overlay);
     camera(&mut root, 2., true);
+
+    Ok((root, target))
+}
+
+/// Compare the same two animated viewports with and without scene packet
+/// recording. Each arm owns its history. Alternate order every pair and
+/// drain the device after each submission so work cannot leak into a peer.
+#[cfg(all(xrg_live, not(target_family = "wasm")))]
+#[test]
+#[ignore = "manual paired window benchmark"]
+fn rdg_benchmark_scene_recording() -> Result<()> {
+    use crate::viewport_gpu_timing::deferred;
+    use std::{rc::Rc, time::Duration};
+    use xrack_layout::{Size, StackTransitions};
+    if !deferred::available() {
+        return Err("scene recording is disabled".into());
+    }
+    let gpu = pollster::block_on(crate::RenderDevice::request(
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
+        None,
+    ))?;
+    let mut arms = [
+        Renderer::with_device(gpu.clone())?,
+        Renderer::with_device(gpu)?,
+    ];
+    for r in &mut arms {
+        r.set_render_quality(crate::RenderQuality::Native);
+        r.set_render_thread(true)?;
+        if !r.canvas.renderer().has_render_thread() || !r.supports_window_handoff() {
+            return Err("window handoff unavailable".into());
+        }
+        r.set_lod_timing_enabled(false);
+        r.scene3d.screen_lighting.force_shared_trace = Some(true);
+    }
+    let samples = [
+        crate::GpuPassCapture::default(),
+        crate::GpuPassCapture::default(),
+    ];
+    let (w, h) = (1280, 720);
+    let (mut root, target) = linked_scene(&arms[0], w, h, true, false, true)?;
+    let pairs = std::env::var("XRACK_RDG_SCENE_PAIRS")
+        .ok()
+        .and_then(|n| n.parse::<usize>().ok())
+        .unwrap_or(48)
+        .clamp(8, 1024);
+    let input = Interaction::default();
+    let stack = StackTransitions::default();
+    let warmup = 12;
+    for timed in [false, true] {
+        let mut rows = Vec::with_capacity(pairs);
+        let mut misses = 0;
+        let mut verified = 0;
+        for i in 0..warmup + pairs {
+            let id = (i + 1) as u64;
+            camera(&mut root, (i % 12) as f64 * 0.4 + 1.0, true);
+            root.children[1].set_property("camera-yaw", Value::Float(-8. - (i % 12) as f64 * 0.35));
+            let layout =
+                Rc::new(arms[0].layout_with_input(&root, Size::new(w as f32, h as f32), &input));
+            let mut pair = [[0u64; 5]; 2];
+            let mut pixels = None;
+            for arm in [i % 2, 1 - i % 2] {
+                let r = &mut arms[arm];
+                let (tx, rx) = std::sync::mpsc::sync_channel(1);
+                samples[arm].sample(r, id, u64::from(timed));
+                let mut draw = || {
+                    r.arm_window_handoff();
+                    r.arm_window_underlay(&target);
+                    r.draw_window_prepared(&root, &layout, &target, 1., &input, &stack)
+                };
+                let start = Instant::now();
+                if arm == 0 {
+                    deferred::inline(draw)?;
+                } else {
+                    draw()?;
+                }
+                let ready = Instant::now();
+                if i == warmup - 1 {
+                    let plan = r
+                        .pending_window_graph()
+                        .ok_or("scene benchmark has no compiled graph")?;
+                    let stages = plan
+                        .passes
+                        .iter()
+                        .filter(|p| p.name.ends_with("/Forward"))
+                        .collect::<Vec<_>>();
+                    if stages.len() != 2 || stages.iter().any(|p| p.recorded != (arm == 0)) {
+                        return Err(
+                            "scene benchmark did not apply the requested recording path".into()
+                        );
+                    }
+                }
+                r.dispatch_window(move |a, b| {
+                    let _ = tx.send((a, b));
+                });
+                let (a, b) = rx.recv_timeout(Duration::from_secs(30))?;
+                r.device.poll(wgpu::PollType::wait_indefinitely())?;
+                let done = Instant::now();
+                r.poll_viewport_gpu_timing();
+                let intervals = samples[arm].intervals(id);
+                let first = intervals.iter().map(|p| p.2).min().unwrap_or(0);
+                let last = intervals.iter().map(|p| p.3).max().unwrap_or(0);
+                let ns = |dt: Duration| dt.as_nanos() as u64;
+                pair[arm] = [
+                    ns(ready - start),
+                    ns(b - a),
+                    ns(b - start),
+                    ns(done - start),
+                    last - first,
+                ];
+                if i == warmup - 1 || i == warmup || i == warmup + pairs - 1 {
+                    let rgba = crate::PixelReadback::begin(&r.device, &r.queue, &target)
+                        .wait(&r.device)?;
+                    if let Some(previous) = &pixels {
+                        assert!(previous == &rgba, "scene recording changed frame {i}");
+                        verified += 1;
+                    } else {
+                        pixels = Some(rgba);
+                    }
+                }
+            }
+            if i >= warmup {
+                if timed && pair.iter().any(|row| row[4] == 0) {
+                    misses += 1;
+                } else {
+                    rows.push(pair);
+                }
+            }
+        }
+        if rows.len() < pairs / 2 {
+            return Err(format!("incomplete window timestamps {misses}/{pairs}").into());
+        }
+        let summaries = [0, 1].map(|arm| {
+            (0..5)
+                .map(|column| {
+                    let mut values = rows.iter().map(|r| r[arm][column]).collect::<Vec<_>>();
+                    values.sort_unstable();
+                    [50usize, 95].map(|p| values[(p * values.len()).div_ceil(100) - 1])
+                })
+                .collect::<Vec<_>>()
+        });
+        println!(
+            "SCENE_BENCH {}",
+            serde_json::json!({
+                "backend":format!("{:?}",arms[0].device.adapter_info().backend),"size":[w,h],
+                "device":arms[0].device.adapter_info().name,
+                "timed":timed,"pairs":rows.len(),"missing":misses,"verified":verified,"warmup":warmup,
+                "fields":["ui","worker","submit","retire","gpu"],"quantiles":[50,95],
+                "arms":["inline","scene"],"ns":summaries,"raw_ns":rows
+            })
+        );
+    }
+    Ok(())
+}
+
+#[cfg(all(xrg_live, not(target_family = "wasm")))]
+fn check_linked_views(pair: bool, plain: bool, hdr: bool) -> Result<()> {
+    use std::rc::Rc;
+    use xrack_layout::{Size, StackTransitions};
+    let (w, h) = (640, 360);
+    let mut r = setup()?;
+    let mut direct = setup()?;
+    r.set_render_thread(true)?;
+    if !r.canvas.renderer().has_render_thread() || !r.supports_window_handoff() {
+        return Ok(());
+    }
+    let (root, target) = linked_scene(&r, w, h, pair, plain, hdr)?;
     let input = Interaction::default();
     let layout = Rc::new(r.layout_with_input(&root, Size::new(w as f32, h as f32), &input));
-    let (expected, snapshot) = crate::rdg::capture(|| {
-        direct.snapshot_prepared(&root, layout.as_ref().clone(), w, h, 1., &input)
+    let (expected, snapshot) = crate::viewport_gpu_timing::deferred::inline(|| {
+        crate::rdg::capture(|| {
+            direct.snapshot_prepared(&root, layout.as_ref().clone(), w, h, 1., &input)
+        })
     });
     let expected = expected?;
     if pair {
@@ -844,6 +1010,78 @@ fn check_linked_views(pair: bool, plain: bool, hdr: bool) -> Result<()> {
                 .any(|l| l.name == "snapshot pixels" && l.bytes == u64::from(w * h * 4))
         );
         snapshot.save_test("offscreen-views")?;
+        if crate::viewport_gpu_timing::deferred::available() {
+            let mut deferred_renderer = setup()?;
+            let (other, trace) = crate::rdg::capture(|| {
+                deferred_renderer.snapshot_prepared(
+                    &root,
+                    layout.as_ref().clone(),
+                    w,
+                    h,
+                    1.,
+                    &input,
+                )
+            });
+            let other = other?;
+            assert!(
+                other.rgba == expected.rgba,
+                "late offscreen recording changed pixels"
+            );
+            let compiled = trace
+                .graphs
+                .iter()
+                .rev()
+                .find(|(k, _)| k == "planned submission")
+                .ok_or("missing deferred snapshot")?;
+            assert_eq!(
+                compiled
+                    .1
+                    .passes
+                    .iter()
+                    .filter(|p| p.name.ends_with("/Forward") && !p.recorded)
+                    .count(),
+                2
+            );
+            assert_eq!(
+                compiled
+                    .1
+                    .passes
+                    .iter()
+                    .filter(|p| p.name.ends_with("/display transform") && !p.recorded)
+                    .count(),
+                2
+            );
+            let recording = trace
+                .events
+                .iter()
+                .find(|e| e["mode"] == "window scene")
+                .ok_or("missing packet trace")?;
+            assert!(recording["offset_ns"].is_u64());
+            let observed = recording["spans"]
+                .as_array()
+                .ok_or("missing packet spans")?;
+            for p in compiled.1.passes.iter().filter(|p| {
+                p.name.ends_with("/Forward")
+                    || p.name.ends_with("/display transform")
+                    || p.name.contains("/Bloom ")
+            }) {
+                assert!(!p.recorded, "unexpected early recording for {}", p.name);
+                assert_eq!(
+                    observed
+                        .iter()
+                        .filter(|s| {
+                            s["tasks"]
+                                .as_array()
+                                .is_some_and(|ids| ids.iter().any(|id| id == p.index))
+                        })
+                        .count(),
+                    1,
+                    "each logical pass must belong to one packet: {}",
+                    p.name
+                );
+            }
+            trace.save_test("offscreen-deferred")?;
+        }
     }
     r.arm_window_handoff();
     r.arm_window_underlay(&target);
@@ -879,12 +1117,14 @@ fn check_linked_views(pair: bool, plain: bool, hdr: bool) -> Result<()> {
             .position(|&n| n == label)
             .ok_or_else(|| format!("missing {label}"))
     };
+    let deferred = crate::rdg::adaptive() && std::env::var("XRACK_RDG_SCENE").as_deref() != Ok("0");
     if plain {
         let forward = graph
             .passes
             .iter()
             .find(|p| p.name.ends_with("/Forward"))
             .ok_or("no direct forward producer")?;
+        assert_eq!(forward.recorded, !deferred);
         let canvas = &graph.passes[index("Canvas")?];
         if hdr {
             let transform = &graph.passes[index("display transform")?];
@@ -907,7 +1147,13 @@ fn check_linked_views(pair: bool, plain: bool, hdr: bool) -> Result<()> {
                 .dependencies
                 .contains(&last_filter.index)
         );
-        assert!(graph.passes[index("view/composite")?].recorded);
+        assert_eq!(graph.passes[index("view/composite")?].recorded, !deferred);
+        assert_eq!(graph.passes[index("view/Forward")?].recorded, !deferred);
+        let previous = if deferred {
+            "view 1/display transform"
+        } else {
+            "view 1/recorded display"
+        };
         assert!(first_filter < display);
         assert!(
             graph.passes[first_filter..display]
@@ -915,13 +1161,13 @@ fn check_linked_views(pair: bool, plain: bool, hdr: bool) -> Result<()> {
                 .all(|p| p.name.starts_with("view/Bloom ") && p.recorded != crate::rdg::adaptive())
         );
         if pair {
-            let earlier = index("view 1/recorded display")?;
+            let earlier = index(previous)?;
             let earlier_filter = index("view 1/Bloom extract")?;
             assert!(earlier_filter < earlier);
             assert!(
                 graph.passes[earlier_filter..=earlier]
                     .iter()
-                    .all(|p| p.recorded)
+                    .all(|p| p.recorded != deferred)
             );
             assert!(index("view 1/Forward")? < earlier && earlier < index("view/Forward")?);
             assert!(graph.passes[earlier].dependencies.iter().any(|&dep| {
@@ -933,7 +1179,7 @@ fn check_linked_views(pair: bool, plain: bool, hdr: bool) -> Result<()> {
         }
         let canvas = index("Canvas")?;
         if pair {
-            let first = graph.passes[index("view 1/recorded display")?].index;
+            let first = graph.passes[index(previous)?].index;
             assert!(
                 graph.passes[canvas].dependencies.contains(&first),
                 "the first display is missing from Canvas reads"

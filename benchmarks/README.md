@@ -107,10 +107,12 @@ Use a release build with the desktop compiler and an idle adapter. Select the ba
 bazel run --config=fast-ui //benchmarks:rdg_bench -- fusion --warmup 12 --pairs 64
 bazel run --config=fast-ui //benchmarks:rdg_bench -- heap --warmup 12 --pairs 64
 bazel run --config=fast-ui //benchmarks:rdg_bench -- queues --warmup 12 --pairs 64
+bazel run --config=fast-ui //benchmarks:rdg_bench -- queue-images --warmup 12 --pairs 64
 ```
 
 - `fusion` compares interleaved private filters with explicit dispatch boundaries and with XRG-selected fusion. Both arms forward eligible image rows.
 - `heap` compares two retained aliasing graphs. One evicts retired blocks before submission, the other reuses an idle block. Eviction itself is outside the timed interval.
+- `queue-images` runs a three-stage image chain on the independent queue. Dedicating the first image keeps three private images alive. The second arm permits reuse after the last read and requires two private images. Both arms check the selected kernels and read back the final texture. `private_bytes` is the queue scratch allocation in bytes.
 - `queues` allows private storage for one of two producers. The reference runs the original set. The other arm uses GPU-selected membership. Both execute the policy selected after calibration. The report distinguishes the winning offload candidate from the active compute set. A serial choice restores the original set and records no independent work.
 
 Each pair alternates its first arm. The program checks all requested readbacks before and after the series. A missing or invalid timing drops its pair. The last JSON line contains CPU submission and GPU submission P50 and P95 in nanoseconds, including GPU transfer work. CPU polling, mapping and comparison are outside those intervals. The arrays in `raw_ns` contain reference CPU, candidate CPU, reference GPU and candidate GPU times. This test does not measure frame presentation. See [render graph verification](../mlir/docs/FrameGraphValidation.md).
@@ -118,6 +120,23 @@ Each pair alternates its first arm. The program checks all requested readbacks b
 Save each process's standard output separately and pass the files to `python3 tools/profiling/rdg_compare.py run-*.log -o results.json`. The comparison checks sample counts, output equality, actual queue assignments and the supplied quantiles. The [measurement record](../mlir/docs/FrameGraphValidation.md#paired-submission-results) distinguishes the median of process timings from the median of individual gains.
 
 Use `bazel run --config=fast-ui //crates/xrack-renderer-wgpu:rdg_plan_cases -- --timings` for CPU planning at 64 to 4,096 passes. Run `bazel test //tools:rdg_plan_test` to check the same storage bounds and replay 2,048 generated plans without a GPU.
+
+### Paired viewport recording
+
+The following command compares inline and deferred scene recording on one device. Set both backend selectors to `dx12` for DirectX 12. Leave `XRACK_RDG_PARALLEL` unset for adaptive worker scheduling.
+
+```sh
+bazel test --config=fast-ui //crates/xrack-renderer-wgpu:texture_budget_test \
+  --nocache_test_results --test_output=all \
+  --test_env=WGPU_BACKEND=vulkan --test_env=XRACK_GPU_BACKEND=vulkan \
+  --test_env=XRACK_RDG_SCENE_PAIRS=96 \
+  --test_arg=--ignored --test_arg=--test-threads=1 --test_arg=--nocapture \
+  --test_arg=rdg_benchmark_scene_recording
+```
+
+Two renderers follow the same animated camera path with separate caches. After twelve warmup pairs, the first arm alternates. A complete run checks the two forward recording paths and compares three pairs of images in each mode. The ordinary and timestamp-enabled runs are separate. Save the log from each process and use `python3 tools/profiling/rdg_compare.py scene-*.log -o scene.json`. The comparison verifies the raw nearest ranks, matching process metadata and completed pairs.
+
+`ui` measures window preparation. `worker` measures work from the start of the callback through queue submission. `submit` spans both stages and the intervening handoff. `retire` additionally includes the device wait. `gpu` measures the span between the earliest and latest recorded GPU timestamps in the instrumented run. The four CPU measurements overlap, and presentation is excluded.
 
 ## Incremental scene projection
 

@@ -1,5 +1,4 @@
 use std::ops::Range;
-use xrack_painter::renderer::programs::DevicePrograms as _;
 
 use xrack_runtime::scene3d::{SkyProgram, SkySettings};
 
@@ -113,7 +112,7 @@ impl SkyPrefilter {
 }
 
 pub(super) struct SkyGenerator {
-    shader: wgpu::ShaderModule,
+    shader: crate::rdg::ComputeModule,
     sky: Option<wgpu::ComputePipeline>,
     masked: Option<wgpu::ComputePipeline>,
     accumulate: Option<wgpu::ComputePipeline>,
@@ -123,19 +122,22 @@ pub(super) struct SkyGenerator {
 
 impl SkyGenerator {
     pub fn new(device: &wgpu::Device) -> Self {
-        let shader = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("XRack procedural sky"),
-            source: wgpu::ShaderSource::Wgsl(
-                concat!(
-                    include_str!("sky_radiance.wgsl"),
-                    "\n",
-                    include_str!("cube_direction.wgsl"),
-                    "\n",
-                    include_str!("sky_cube.wgsl")
-                )
-                .into(),
-            ),
-        });
+        let shader = crate::rdg::ComputeModule::new(
+            device,
+            wgpu::ShaderModuleDescriptor {
+                label: Some("XRack procedural sky"),
+                source: wgpu::ShaderSource::Wgsl(
+                    concat!(
+                        include_str!("sky_radiance.wgsl"),
+                        "\n",
+                        include_str!("cube_direction.wgsl"),
+                        "\n",
+                        include_str!("sky_cube.wgsl")
+                    )
+                    .into(),
+                ),
+            },
+        );
         Self {
             shader,
             sky: None,
@@ -155,7 +157,7 @@ impl SkyGenerator {
     ) -> wgpu::TextureView {
         let pipeline = self
             .sky
-            .get_or_insert_with(|| pipeline(device, &self.shader, "generate"));
+            .get_or_insert_with(|| self.shader.pipeline(device, "generate"));
         let mut settings = sky.uniforms();
         settings[6][2] = horizon;
         write_cube(
@@ -177,7 +179,7 @@ impl SkyGenerator {
     ) -> wgpu::Buffer {
         let pipeline = self
             .sh
-            .get_or_insert_with(|| pipeline(device, &self.shader, "irradiance"));
+            .get_or_insert_with(|| self.shader.pipeline(device, "irradiance"));
         let coefficients = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("XRack sky irradiance coefficients"),
             size: 9 * 16,
@@ -232,7 +234,7 @@ impl SkyGenerator {
     ) {
         let pipeline = self
             .accumulate
-            .get_or_insert_with(|| pipeline(device, &self.shader, "accumulate_panorama"));
+            .get_or_insert_with(|| self.shader.pipeline(device, "accumulate_panorama"));
         work.encode(device, encoder, sampler, pipeline, range, None);
     }
 
@@ -245,7 +247,7 @@ impl SkyGenerator {
     ) -> (wgpu::TextureView, wgpu::Buffer) {
         let pipeline = self
             .resolve
-            .get_or_insert_with(|| pipeline(device, &self.shader, "resolve_panorama"));
+            .get_or_insert_with(|| self.shader.pipeline(device, "resolve_panorama"));
         let size = work.source.texture().width();
         let texture = sky_texture(device, size, size.ilog2() + 1);
         work.encode(device, encoder, sampler, pipeline, 0..0, Some(&texture));
@@ -263,7 +265,7 @@ impl SkyGenerator {
     ) -> wgpu::TextureView {
         let pipeline = self
             .masked
-            .get_or_insert_with(|| pipeline(device, &self.shader, "attenuate_panorama"));
+            .get_or_insert_with(|| self.shader.pipeline(device, "attenuate_panorama"));
         let mut settings = [[0.0; 4]; 7];
         settings[6][2] = horizon;
         write_cube(
@@ -311,21 +313,6 @@ pub(super) fn program_cube(
     }
 
     as_cube(&texture)
-}
-
-fn pipeline(
-    device: &wgpu::Device,
-    shader: &wgpu::ShaderModule,
-    entry: &str,
-) -> wgpu::ComputePipeline {
-    device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-        label: Some("XRack environment filtering"),
-        layout: None,
-        module: shader,
-        entry_point: Some(entry),
-        compilation_options: Default::default(),
-        cache: None,
-    })
 }
 
 fn write_cube(

@@ -34584,15 +34584,18 @@ fn mesh_catalog_drives_variants_and_animation_in_both_backends() -> TestResult {
                     preview_gpu.scene_mesh_uploads(),
                 ));
             }
-            aot.render(&mut gpu)?;
-            interpreted.render(&mut preview_gpu)?;
+            // Either draw can publish a completed import. Observe that
+            // result before deciding whether to issue another polling frame.
             if Instant::now() > deadline {
                 return Err(format!(
-                    "expected asset state {expected}, got {}",
-                    probe.get_status()
+                    "expected asset state {expected}, got AOT {} and interpreter {:?}",
+                    probe.get_status(),
+                    dynamic.get("status")?
                 )
                 .into());
             }
+            aot.render(&mut gpu)?;
+            interpreted.render(&mut preview_gpu)?;
             std::thread::sleep(Duration::from_millis(15));
         }
     };
@@ -47824,9 +47827,11 @@ fn first_mounted_pair(
     local_placeholder: Option<[u8; 4]>,
 ) -> TestResult<Vec<u8>> {
     use std::time::{Duration, Instant};
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let budget = Duration::from_secs(5);
+    let mut deadline = Instant::now() + budget;
     let (mut left, mut right) = (None, None);
     loop {
+        let waiting_for_both = left.is_none() && right.is_none();
         if left.is_none() {
             let image = native.render_animated(gpu)?;
             let loaded = if local_placeholder.is_some() {
@@ -47861,7 +47866,18 @@ fn first_mounted_pair(
             assert!(&a == b, "first mounted frames differ");
             return Ok(a);
         }
-        assert!(Instant::now() < deadline, "subscene never mounted");
+        // Compiling the first mounted scene's PSOs can take longer than
+        // the other loader's entire budget. Give that loader its own
+        // interval after the first image arrives. This can happen once.
+        if waiting_for_both && (left.is_some() || right.is_some()) {
+            deadline = Instant::now() + budget;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "subscene never mounted (AOT ready {}, interpreter ready {})",
+            left.is_some(),
+            right.is_some()
+        );
         if local_placeholder.is_none() {
             std::thread::sleep(Duration::from_millis(5));
         }

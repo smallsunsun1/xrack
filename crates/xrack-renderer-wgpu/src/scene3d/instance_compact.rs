@@ -2,7 +2,6 @@
 //! bit and a block prefix instead of uploading a second full vertex stream.
 use super::{INSTANCE_STRIDE, buffer};
 use crate::scene3d::render_world::draws::{DrawTable, PartCommands, Table, bounds, table};
-use xrack_painter::renderer::programs::DevicePrograms as _;
 
 const MIN_SOURCE: u64 = 1024;
 const MIN_VISIBLE: usize = 256;
@@ -59,18 +58,14 @@ impl Compactor {
             prefix += mask.count_ones();
         }
         let pipeline = self.pipeline.get_or_insert_with(|| {
-            let module = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("XRack instance compaction"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("instance_compact.wgsl").into()),
-            });
-            device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("XRack ordered instance compaction"),
-                layout: None,
-                module: &module,
-                entry_point: Some("compact_instances"),
-                compilation_options: Default::default(),
-                cache: None,
-            })
+            let module = crate::rdg::ComputeModule::new(
+                device,
+                wgpu::ShaderModuleDescriptor {
+                    label: Some("XRack instance compaction"),
+                    source: wgpu::ShaderSource::Wgsl(include_str!("instance_compact.wgsl").into()),
+                },
+            );
+            module.pipeline(device, "compact_instances")
         });
         let input = buffer(
             device,
@@ -539,29 +534,25 @@ impl Frustum {
             let (entry, label, bindings, n) = passes[index];
             let cached = &mut slot.bindings[index];
             let kernel = self.kernels[index].get_or_insert_with(|| {
-                let module = device.cached_shader_module(wgpu::ShaderModuleDescriptor {
-                    label: Some("XRack native instance visibility"),
-                    source: wgpu::ShaderSource::Wgsl(if index == 5 {
-                        concat!(
-                            include_str!("instance_compact.wgsl"),
-                            "\n",
-                            include_str!("render_world/depth.wgsl"),
-                            "\n",
-                            include_str!("instance_hiz.wgsl")
-                        )
-                        .into()
-                    } else {
-                        include_str!("instance_compact.wgsl").into()
-                    }),
-                });
-                device.cached_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                    label: Some(entry),
-                    layout: None,
-                    module: &module,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    cache: None,
-                })
+                let module = crate::rdg::ComputeModule::new(
+                    device,
+                    wgpu::ShaderModuleDescriptor {
+                        label: Some("XRack native instance visibility"),
+                        source: wgpu::ShaderSource::Wgsl(if index == 5 {
+                            concat!(
+                                include_str!("instance_compact.wgsl"),
+                                "\n",
+                                include_str!("render_world/depth.wgsl"),
+                                "\n",
+                                include_str!("instance_hiz.wgsl")
+                            )
+                            .into()
+                        } else {
+                            include_str!("instance_compact.wgsl").into()
+                        }),
+                    },
+                );
+                module.pipeline(device, entry)
             });
             let matches = cached
                 .as_ref()

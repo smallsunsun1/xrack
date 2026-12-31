@@ -126,7 +126,7 @@ impl Draw {
         }
         let shader = d.cached_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("RDG storage reader"),
-            source: wgpu::ShaderSource::Wgsl(module.into()),
+            source: crate::rdg::shader_values::source(d, wgpu::ShaderSource::Wgsl(module.into())),
         });
         let pipeline = d.cached_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("RDG storage reader"),

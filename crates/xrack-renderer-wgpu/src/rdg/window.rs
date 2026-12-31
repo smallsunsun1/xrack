@@ -1,7 +1,7 @@
 //! Window composition is scheduled while the display and layer packets
 //! still have their inputs and before the window worker opens any pass.
-//! Recorded scene commands form a fixed prefix. A verified Bloom suffix
-//! and the display transform remain executable work in the window plan.
+//! A view carries a list of sealed pass bodies. Verified contiguous
+//! regions can move. Raw encoder boundaries remain fixed.
 use super::*;
 #[cfg(not(target_family = "wasm"))]
 use crate::frame::composition::{Op, Pass, RecordedDisplay};
@@ -12,6 +12,8 @@ pub(crate) struct FrozenScene {
     graph: Arc<FrameGraph>,
     output: Resource,
     lighting_end: usize,
+    late: Vec<(usize, Option<SceneSlot>)>,
+    packet_passes: Vec<(usize, usize)>,
     pending: usize,
     bloom: Option<Resource>,
 }
@@ -21,6 +23,8 @@ impl PartialEq for FrozenScene {
             && self.output == rhs.output
             && self.bloom == rhs.bloom
             && self.pending == rhs.pending
+            && self.late == rhs.late
+            && self.packet_passes == rhs.packet_passes
     }
 }
 impl Eq for FrozenScene {}
@@ -53,6 +57,8 @@ impl FrozenScene {
             graph: Arc::new(graph),
             output,
             lighting_end: count,
+            late: Vec::new(),
+            packet_passes: Vec::new(),
             pending: 0,
             bloom: bloom.map(|v| v.1),
         }
@@ -110,6 +116,103 @@ impl FrozenScene {
             pending: 0,
             ..self.clone()
         }
+    }
+    #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn bind_packets(
+        &mut self,
+        offset: usize,
+        packets: &[crate::viewport_gpu_timing::deferred::Packet],
+    ) {
+        let tasks = &self.graph.tasks[..self.lighting_end];
+        let mut late = BTreeMap::new();
+        let mut links = BTreeSet::new();
+        for (index, packet) in packets.iter().enumerate() {
+            let stage = packet.phase;
+            if let Some([start, n]) = stage.resident {
+                if let Some(group) = tasks.get(start..start + n)
+                    && group.iter().all(|t| t.name.starts_with("world "))
+                {
+                    for local in start..start + n {
+                        late.insert(local, None);
+                        links.insert((offset + index, local));
+                    }
+                }
+                continue;
+            }
+            for name in std::iter::once(stage.name).chain(stage.rest.iter().copied()) {
+                let mut matches = tasks.iter().enumerate().filter(|(_, t)| t.name == name);
+                if let Some((i, _)) = matches.next()
+                    && matches.next().is_none()
+                {
+                    late.insert(i, None);
+                    links.insert((offset + index, i));
+                }
+            }
+            if !stage.movable {
+                continue;
+            }
+            let Some([0, n]) = stage.region else { continue };
+            // A partially observed block may contain a probe, foreign
+            // encoder commands or a raw pass escape. Pin the whole block.
+            let Some(first) = tasks.len().checked_sub(n) else {
+                continue;
+            };
+            let Some(group) = packets.get(index..index + n) else {
+                continue;
+            };
+            if n > 1
+                && group.iter().enumerate().all(|(j, p)| {
+                    p.phase.movable
+                        && (j == 0 || p.follows())
+                        && p.phase.region == Some([j, n])
+                        && p.phase.name == tasks[first + j].name
+                })
+            {
+                for j in 0..n {
+                    links.insert((offset + index + j, first + j));
+                    late.insert(
+                        first + j,
+                        Some(SceneSlot {
+                            region: offset + index,
+                            index: offset + index + j,
+                        }),
+                    );
+                }
+                break;
+            }
+        }
+        if self.bloom.is_some() {
+            // The display command already owns the verified raster suffix.
+            // Match only the preceding logical filters, including multiple
+            // reductions covered by one tile dispatch. A query resolve can
+            // split the encoders, so none of these packets is movable.
+            let end = self.graph.tasks.len() - self.pending;
+            let filters = packets
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| {
+                    matches!(
+                        p.phase.name,
+                        "Bloom extract" | "Bloom expand" | "Bloom reduce"
+                    )
+                })
+                .flat_map(|(i, p)| {
+                    std::iter::once(p.phase.name)
+                        .chain(p.phase.rest.iter().copied())
+                        .map(move |name| (offset + i, name))
+                });
+            let expected = self.graph.tasks[self.lighting_end..end]
+                .iter()
+                .map(|t| t.name.as_str());
+            if filters.clone().map(|(_, name)| name).eq(expected) {
+                for (local, (packet, _)) in (self.lighting_end..end).zip(filters) {
+                    late.insert(local, None);
+                    links.insert((packet, local));
+                }
+            }
+        }
+        self.late = late.into_iter().collect();
+        self.packet_passes = links.into_iter().collect();
     }
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn pending_filters(&self) -> usize {
@@ -190,7 +293,13 @@ struct Job {
     table: Option<[u32; 2]>,
     operands: Vec<Operand>,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct SceneSlot {
+    pub region: usize,
+    pub index: usize,
+}
 pub(super) struct WindowJob {
+    pub scene: Option<SceneSlot>,
     pub pass: usize,
     pub movable: bool,
     table: Option<Resource>,
@@ -210,12 +319,13 @@ struct Packet {
 }
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct WindowShape {
+    pub(super) scene_count: usize,
     resources: Vec<(&'static str, Kind)>,
     jobs: Vec<Job>,
     canvas: usize,
     display: Option<usize>,
     producer: Producer,
-    recorded: Vec<(Option<Job>, Producer)>,
+    recorded: Vec<(Option<Job>, Producer, Option<usize>)>,
     packets: Vec<Packet>,
     atlases: [Option<usize>; 2],
     readback: Option<(usize, u64)>,
@@ -366,6 +476,11 @@ impl<'a> Catalog<'a> {
 
 impl WindowShape {
     #[cfg(not(target_family = "wasm"))]
+    pub(crate) fn with_packets(mut self, count: usize) -> Self {
+        self.scene_count = count;
+        self
+    }
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn describe<'a>(
         target: &'a wgpu::Texture,
         display: Option<&'a crate::scene3d::DisplayDraw>,
@@ -394,12 +509,18 @@ impl WindowShape {
             .map(|d| {
                 if d.direct {
                     let slot = catalog.texture(&d.output, "forward output");
-                    return (None, d.producer.clone().map(|prefix| (prefix, slot, None)));
+                    return (
+                        None,
+                        d.producer.clone().map(|prefix| (prefix, slot, None)),
+                        None,
+                    );
                 }
                 let (_, mut job, producer) =
                     catalog.display(&d.output, &d.inputs, d.producer.as_ref());
-                job.label = "recorded display";
-                (Some(job), producer)
+                if d.packet.is_none() {
+                    job.label = "recorded display";
+                }
+                (Some(job), producer, d.packet)
             })
             .collect();
         let mut producer = None;
@@ -490,6 +611,7 @@ impl WindowShape {
             (catalog.texture(t, "readback source"), bytes)
         });
         Some(Self {
+            scene_count: 0,
             readback,
             resources: catalog.desc,
             atlases,
@@ -517,6 +639,8 @@ impl WindowShape {
         producer: &Producer,
         scope: &str,
         mut fence: Vec<usize>,
+        jobs: &mut Vec<WindowJob>,
+        links: &mut Vec<(usize, usize)>,
     ) -> Result<Vec<usize>, String> {
         if let Some((prefix, source, glow)) = producer {
             let mut abbreviated;
@@ -528,7 +652,30 @@ impl WindowShape {
                 prefix.graph.as_ref()
             };
             let linked = graph.link(scope, child, &[(prefix.output, ids[*source])])?;
+            for &(packet, local) in &prefix.packet_passes {
+                if local < child.tasks.len() {
+                    links.push((packet, linked.pass(local)?));
+                }
+            }
+            for &(local, scene) in &prefix.late {
+                if local >= child.tasks.len() {
+                    continue;
+                }
+                let pass = linked.pass(local)?;
+                graph.tasks[pass].recorded = false;
+                if scene.is_some() {
+                    jobs.push(WindowJob {
+                        pass,
+                        scene,
+                        movable: true,
+                        table: None,
+                    });
+                }
+            }
             if let (Some(id), Some(index)) = (prefix.bloom, glow) {
+                for local in child.tasks.len() - prefix.pending..child.tasks.len() {
+                    graph.tasks[linked.pass(local)?].recorded = false;
+                }
                 ids[*index] = linked.resource(id)?;
             }
             let versions = child.versions()?;
@@ -727,6 +874,7 @@ impl WindowShape {
         graph: &mut FrameGraph,
         stage: &mut Vec<Use>,
         ids: &mut [Resource],
+        links: &mut Vec<(usize, usize)>,
     ) -> Result<Vec<WindowJob>, String> {
         if let Some(slot) = self.display {
             let index = stage
@@ -736,23 +884,33 @@ impl WindowShape {
             stage.remove(index);
         }
         let anchor = graph.pass("scene inputs", Pipe::Graphics, stage.clone(), true);
+        let mut jobs = Vec::with_capacity(self.len());
         let mut fence = vec![anchor];
-        for (index, (job, prefix)) in self.recorded.iter().enumerate() {
+        for (index, (job, prefix, packet)) in self.recorded.iter().enumerate() {
             let scope = format!("view {}", index + 1);
-            fence = Self::link_producer(graph, ids, prefix, &scope, fence)?;
+            fence = Self::link_producer(graph, ids, prefix, &scope, fence, &mut jobs, links)?;
             let Some(job) = job else { continue };
             let uses = job
                 .operands
                 .iter()
                 .map(|u| ids[u.slot].at(u.range.clone(), u.access));
             let pass = graph.pass(format!("{scope}/{}", job.label), Pipe::Graphics, uses, true);
-            graph.recorded(pass);
+            if let Some(packet) = *packet {
+                // Earlier view transforms own their full pending Bloom suffix.
+                let count = prefix
+                    .as_ref()
+                    .filter(|(_, _, glow)| glow.is_some())
+                    .map_or(0, |(prefix, _, _)| prefix.pending);
+                links.extend((pass - count..=pass).map(|id| (packet, id)));
+            } else {
+                graph.recorded(pass);
+            }
             for &prior in &fence {
                 graph.depends_on(pass, prior)?;
             }
             fence = vec![pass];
         }
-        fence = Self::link_producer(graph, ids, &self.producer, "view", fence)?;
+        fence = Self::link_producer(graph, ids, &self.producer, "view", fence, &mut jobs, links)?;
         if !self.recorded.is_empty() && self.jobs.is_empty() {
             for &last in &fence {
                 let edge = graph.resource("recorded scene", Kind::Token, false);
@@ -764,7 +922,6 @@ impl WindowShape {
         let retained = self.retained_draws()?;
         #[cfg(not(xrg_live))]
         let retained: Option<Vec<bool>> = None;
-        let mut jobs = Vec::with_capacity(self.len());
         let start = graph
             .tasks
             .len()
@@ -775,6 +932,7 @@ impl WindowShape {
             // opened a render pass yet. Preserve the reduction/expand order.
             graph.tasks[pass].recorded = false;
             jobs.push(WindowJob {
+                scene: None,
                 pass,
                 table: None,
                 movable: false,
@@ -785,6 +943,7 @@ impl WindowShape {
                 // Preserve declaration IDs for worker payloads and the inspector.
                 // An erased draw has no physical uses or external side effects.
                 jobs.push(WindowJob {
+                    scene: None,
                     pass: graph.pass(job.label, Pipe::Graphics, [], false),
                     table: None,
                     movable: false,
@@ -846,6 +1005,7 @@ impl WindowShape {
                         })
                 });
             jobs.push(WindowJob {
+                scene: None,
                 pass,
                 table,
                 movable,
@@ -857,7 +1017,9 @@ impl WindowShape {
 
 #[cfg(not(target_family = "wasm"))]
 pub(super) struct WindowOrder {
+    pub(super) scene: Option<super::scene::Order>,
     declared: usize,
+    passes: Vec<usize>,
     order: Vec<usize>,
     costs: workers::Costs,
     table_indices: Vec<Option<usize>>,
@@ -866,8 +1028,16 @@ pub(super) struct WindowOrder {
 
 #[cfg(not(target_family = "wasm"))]
 impl WindowOrder {
-    pub fn new(plan: &Plan, jobs: &[WindowJob]) -> Result<Option<Self>, String> {
-        if jobs.is_empty() {
+    pub fn new(
+        plan: &Plan,
+        jobs: &[WindowJob],
+        count: usize,
+        links: Vec<(usize, usize)>,
+    ) -> Result<Option<Self>, String> {
+        let n = jobs.partition_point(|j| j.scene.is_some());
+        let (scene, jobs) = jobs.split_at(n);
+        let scene = super::scene::Order::new(plan, scene, count, links)?;
+        if jobs.is_empty() && scene.is_none() {
             return Ok(None);
         }
         let order = plan
@@ -882,7 +1052,7 @@ impl WindowOrder {
                 .filter_map(|(i, _)| jobs.binary_search_by_key(i, |job| job.pass).ok()),
         );
         check.sort_unstable();
-        if order.is_empty() || check.into_iter().ne(0..jobs.len()) {
+        if (!jobs.is_empty() && order.is_empty()) || check.into_iter().ne(0..jobs.len()) {
             return Err("incomplete scene schedule".into());
         }
         // All uses are ordered inside the primary submission. Only the
@@ -912,9 +1082,11 @@ impl WindowOrder {
             }
         }
         Ok(Some(Self {
+            scene,
             table_indices,
             resident,
             declared: jobs.len(),
+            passes: order.iter().map(|&i| jobs[i].pass).collect(),
             costs: workers::Costs::new(order.len()),
             order,
         }))
@@ -1051,13 +1223,17 @@ impl PreparedSubmission {
         }
         let elapsed = start.elapsed().as_nanos() as u64;
         plan.costs.finish(&schedule, elapsed);
-        if let Some(trace) = trace {
-            trace.report(
-                "recording",
-                "window composition",
-                |i| [schedule.ranges[i].start, schedule.ranges[i].end],
-                &[],
-            );
+        if let Some(trace) = trace
+            && let Some(graph) = self.planned()
+        {
+            trace
+                .bind(graph, |i| plan.passes[schedule.ranges[i].clone()].to_vec())
+                .report(
+                    "recording",
+                    "window composition",
+                    |i| [schedule.ranges[i].start, schedule.ranges[i].end],
+                    &[],
+                );
         }
         let mut commands = chunks.into_iter().filter_map(|v| v.3);
         (commands.next(), commands.collect())
@@ -1217,6 +1393,7 @@ fn rdg_window_culling_preserves_intermediate_readers_and_partial_views() -> Resu
             .collect(),
     };
     let mut shape = WindowShape {
+        scene_count: 0,
         resources: vec![("a", kind), ("b", kind), ("c", kind)],
         jobs: vec![
             draw(None, 0),
@@ -1292,6 +1469,8 @@ fn rdg_linked_prefix_keeps_real_branches_and_frontier() -> Result<(), String> {
         &Some((prefix, 0, None)),
         "view",
         vec![anchor],
+        &mut Vec::new(),
+        &mut Vec::new(),
     )?;
     assert_eq!(tails, [1, 3]);
     let display = g.pass(
@@ -1338,6 +1517,7 @@ fn rdg_window_light_table_lifetimes_follow_actual_draws() -> Result<(), String> 
         })
         .collect();
     let shape = WindowShape {
+        scene_count: 0,
         resources: vec![("color", kind); 4],
         canvas: 0,
         display: None,
@@ -1350,9 +1530,9 @@ fn rdg_window_light_table_lifetimes_follow_actual_draws() -> Result<(), String> 
     };
     let mut g = FrameGraph::default();
     let mut ids = shape.resources(&mut g, &BTreeMap::new())?;
-    let jobs = shape.append(&mut g, &mut Vec::new(), &mut ids)?;
+    let jobs = shape.append(&mut g, &mut Vec::new(), &mut ids, &mut Vec::new())?;
     let plan = g.compile(false)?;
-    let order = WindowOrder::new(&plan, &jobs)?.ok_or("missing shader work")?;
+    let order = WindowOrder::new(&plan, &jobs, 0, Vec::new())?.ok_or("missing shader work")?;
     assert_eq!(order.table_indices, [Some(0), Some(0), Some(1), Some(2)]);
     assert!(order.resident[0].is_some() && order.resident[2].is_none());
     assert_eq!(plan.logical_bytes - plan.allocated_bytes, 4096);

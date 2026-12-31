@@ -2,13 +2,22 @@
 //! use the same reflected WGSL entry points. Resource IDs live only in
 //! Task::uses so linked subgraphs preserve exactly the same program.
 use super::*;
+mod coverage;
 mod encode;
+mod initialize;
+pub(super) use initialize::{clear_prefix, clear_usage, initial_writes};
 mod layout;
 #[cfg(all(
     target_arch = "x86_64",
     any(target_os = "windows", target_os = "linux")
 ))]
 pub(in crate::rdg) mod native;
+#[cfg(all(
+    test,
+    target_arch = "x86_64",
+    any(target_os = "windows", target_os = "linux")
+))]
+mod native_tests;
 mod raster;
 #[cfg(all(test, not(target_family = "wasm")))]
 mod tests;
@@ -25,6 +34,13 @@ pub enum ShaderInput {
     Resource(Resource),
     Range(Resource, Range<u64>),
     Plane(ImagePlane),
+    /// A rectangular subview. Both ranges are half-open. Only the selected
+    /// mip intervals participate in hazards and private queue copies.
+    ImageView {
+        image: Resource,
+        mips: Range<u32>,
+        layers: Range<u32>,
+    },
     /// Store the sampler state so the same filtering can be bound on either queue.
     Sampler(wgpu::SamplerDescriptor<'static>),
 }
@@ -52,6 +68,7 @@ enum KindOfProgram {
 }
 #[derive(Clone, Debug, Hash)]
 pub(super) struct Shader {
+    pub(in crate::rdg) full_store: Option<usize>,
     source: Arc<str>,
     bindings: Vec<Binding>,
     op: KindOfProgram,
@@ -140,6 +157,7 @@ impl FrameGraph {
             }
         };
         let shader = Shader {
+            full_store: coverage::full_store(self, &module, entry, grid, &bindings, &uses),
             source: source.into(),
             bindings,
             op: KindOfProgram::Dispatch {

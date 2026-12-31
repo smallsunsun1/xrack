@@ -20,6 +20,7 @@ pub(crate) struct WindowJob {
     rounded: Option<CanvasPacket>,
     source: Option<CoverageDraw>,
     opacity: Option<CanvasPacket>,
+    packets: Vec<crate::viewport_gpu_timing::deferred::Packet>,
     scene: Option<wgpu::CommandEncoder>,
     prefix: Option<Box<[wgpu::CommandBuffer; 2]>>,
     display: Option<crate::scene3d::DisplayDraw>,
@@ -50,7 +51,7 @@ impl Renderer {
             .rectangle_batches
             .take_rounded_packet(self.canvas.renderer());
         let (source, opacity) = self.take_opacity_packet();
-        let (scene, display, recorded) = self.custom_encoder.handoff();
+        let (scene, display, recorded, packets) = self.custom_encoder.handoff();
         if let Some(encoder) = scene.as_ref() {
             self.scene3d.finish_uploads(encoder);
         }
@@ -72,7 +73,8 @@ impl Renderer {
                 coverage.as_ref().map(CoverageDraw::target),
             ],
             None,
-        );
+        )
+        .map(|shape| shape.with_packets(packets.len()));
         let plan = self.submissions.prepare(
             &[
                 (Stage::Rounded, rounded.is_some()),
@@ -125,6 +127,7 @@ impl Renderer {
             source,
             opacity,
             scene,
+            packets,
             prefix: self.scene3d.reconstruction.take_prefix(),
             display,
             passes: std::mem::take(&mut self.window_passes),
@@ -183,8 +186,16 @@ impl WindowJob {
                 let _time =
                     (self.scene.is_some() || self.display.is_some() || !self.passes.is_empty())
                         .then(|| measure(4));
-                self.plan
-                    .record_window(device, self.scene, self.display, self.passes)
+                let before = self.plan.record_scene(self.packets);
+                let (scene, chunks) =
+                    self.plan
+                        .record_window(device, self.scene, self.display, self.passes);
+                if before.is_empty() {
+                    (scene, chunks)
+                } else {
+                    let mut commands = before.into_iter().chain(scene).chain(chunks);
+                    (commands.next(), commands.collect())
+                }
             };
             let canvas = self.canvas.and_then(|p| {
                 let _time = measure(5);

@@ -232,7 +232,10 @@ impl Upscaler {
                     });
                 let before = std::mem::replace(_ctx.encoder, tail).finish();
                 debug_assert!(self.prefix.is_none());
-                self.prefix = Some(Box::new([before, native]));
+                self.prefix = crate::viewport_gpu_timing::deferred::native_prefix(
+                    _ctx.encoder,
+                    [before, native],
+                );
                 self.used = true;
                 self.used_rr = rr;
                 if !self.logged {

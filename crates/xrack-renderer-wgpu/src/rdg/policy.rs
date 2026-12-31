@@ -371,13 +371,27 @@ pub fn prefer_queue_plan(v0: u64, v1: u64, v2: u64, v3: u64, v4: u64, v5: u64, v
 
 #[rustfmt::skip]
 #[inline]
-pub fn queue_image_barrier(v0: bool, v1: bool, v2: u64) -> (bool, bool) {
-    let v3: u64 = 0;
-    let v4: bool = v0 | v1;
-    let v5: bool = v0 != v1;
-    let v6: bool = v2 > v3;
+pub fn queue_covers_image(v0: u64, v1: u64, v2: u64, v3: u64, v4: bool) -> bool {
+    let v5: bool = v0 >= v2;
+    let v6: bool = v1 >= v3;
     let v7: bool = v5 & v6;
-    (v4, v7)
+    let v8: bool = v0 == v2;
+    let v9: bool = v1 == v3;
+    let v10: bool = v8 & v9;
+    let v11: bool = if v4 { v7 } else { v10 };
+    v11
+}
+
+#[rustfmt::skip]
+#[inline]
+pub fn queue_image_barrier(v0: bool, v1: bool, v2: bool, v3: bool, v4: u64) -> (bool, bool) {
+    let v5: u64 = 0;
+    let v6: bool = v0 | v1;
+    let v7: bool = v2 != v3;
+    let v8: bool = v6 | v7;
+    let v9: bool = v4 > v5;
+    let v10: bool = v7 & v9;
+    (v8, v10)
 }
 
 #[rustfmt::skip]

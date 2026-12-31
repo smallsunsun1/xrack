@@ -379,13 +379,27 @@ module {
     return %accept : i1
   }
 
+  // The reflected store is unconditional for every active 2D coordinate.
+  // A rounded-up launch must also have a bounds guard on this destination.
+  func.func @queue_covers_image(%x: i64, %y: i64, %width: i64, %height: i64, %guarded: i1) -> i1 {
+    %full_x = arith.cmpi uge, %x, %width : i64
+    %full_y = arith.cmpi uge, %y, %height : i64
+    %full = arith.andi %full_x, %full_y : i1
+    %exact_x = arith.cmpi eq, %x, %width : i64
+    %exact_y = arith.cmpi eq, %y, %height : i64
+    %exact = arith.andi %exact_x, %exact_y : i1
+    %covered = arith.select %guarded, %full, %exact : i1
+    return %covered : i1
+  }
+
   // Each private image starts and ends in the primary handoff state.
-  // Within one compute submission, read-after-read stays in its existing
-  // layout. Split a real state change only across independent work.
-  func.func @queue_image_barrier(%producer_writes: i1, %consumer_writes: i1, %gap: i64) -> (i1, i1) {
+  // Sampled and storage reads require distinct native layouts. A write
+  // needs ordering even if both descriptors use the storage layout.
+  func.func @queue_image_barrier(%producer_writes: i1, %consumer_writes: i1, %source_storage: i1, %target_storage: i1, %gap: i64) -> (i1, i1) {
     %zero = arith.constant 0 : i64
-    %hazard = arith.ori %producer_writes, %consumer_writes : i1
-    %change = arith.cmpi ne, %producer_writes, %consumer_writes : i1
+    %write = arith.ori %producer_writes, %consumer_writes : i1
+    %change = arith.cmpi ne, %source_storage, %target_storage : i1
+    %hazard = arith.ori %write, %change : i1
     %independent = arith.cmpi ugt, %gap, %zero : i64
     %split = arith.andi %change, %independent : i1
     return %hazard, %split : i1, i1

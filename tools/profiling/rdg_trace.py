@@ -217,12 +217,32 @@ class Trace:
             for event in frame["events"]
             if event["type"] in ("recording", "preparation")
         ]
+        # Worker handoffs share a frame clock. Identical plan keys may
+        # occur in both the planned and submitted copies of one graph.
+        task_maps = {
+            plan["plan_key"]: {t["id"]: t["label"] for t in plan["tasks"]}
+            for graph in frame["graphs"]
+            if (plan := graph["plan"]).get("plan_key")
+        }
+        common = []
         for index, group in enumerate(groups, 1):
-            self.process(f"Frame {number} · CPU {index} · {group['mode']}")
-            self.recording(group)
+            if group.get("offset_ns") is not None:
+                interval(0, group["offset_ns"])
+                common.append(group)
+            else:
+                self.process(f"Frame {number} · CPU {index} · {group['mode']}")
+                self.recording(group)
+        if common:
+            self.process(f"Frame {number} · CPU")
+            for group in sorted(common, key=lambda g: g["offset_ns"]):
+                key = group.get("plan_key")
+                if key is not None and not isinstance(key, str):
+                    raise ValueError("invalid recording plan key")
+                self.recording(group, task_maps.get(key))
 
-    def recording(self, group: dict) -> None:
-        """Record observed CPU activity only, on each group's own clock."""
+    def recording(self, group: dict, tasks: dict | None = None) -> None:
+        """Project one clock only when the capture supplies its offset."""
+        offset = group.get("offset_ns") or 0
         _, limit = interval(0, group["elapsed_ns"])
         spans = group["spans"]
         threads = group["threads"]
@@ -250,16 +270,35 @@ class Trace:
             if start < previous.get(worker, 0):
                 raise ValueError("overlapping work on one CPU thread")
             previous[worker] = end
+            values = spans[index]
+            linked = values.get("tasks", [])
+            if (
+                not isinstance(linked, list)
+                or any(type(task) is not int or task < 0 for task in linked)
+                or len(set(linked)) != len(linked)
+                or tasks is not None
+                and any(task not in tasks for task in linked)
+            ):
+                raise ValueError("invalid CPU pass link")
+            thread = values.get("thread_id", f"Thread {worker + 1}")
+            if not isinstance(thread, str) or not thread:
+                raise ValueError("invalid CPU thread identity")
             self.span(
-                f"Thread {worker + 1}",
-                spans[index].get("name") or f"Chunk {index + 1}",
+                thread,
+                values.get("name") or f"Chunk {index + 1}",
                 "xrack.cpu",
-                start,
-                end,
+                offset + start,
+                offset + end,
                 {
                     "start": lo,
                     "end_exclusive": hi,
                     "group_ns": limit,
+                    "offset_ns": group.get("offset_ns"),
+                    "plan_key": group.get("plan_key"),
+                    "pass_ids": linked,
+                    "labels": [tasks[task] for task in linked]
+                    if tasks is not None
+                    else [],
                     "mode": group["mode"],
                     "origin": group.get("thread", "caller"),
                 },

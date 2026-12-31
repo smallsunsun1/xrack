@@ -109,6 +109,10 @@ impl OcclusionPass<'_> {
             return;
         };
         let camera = self.view.raster_camera;
+        // Incremental AO can upload history between passes. The complete
+        // depth/evaluate/filter path has no intervening native copies.
+        let _block = (frame.depth_dirty && frame.softening_dirty)
+            .then(|| crate::viewport_gpu_timing::deferred::consecutive(ctx.encoder));
         if frame.depth_dirty
             && let Some(draws) = self.draws
         {
@@ -132,6 +136,7 @@ impl OcclusionPass<'_> {
                 reverse_depth: self.view.reverse_depth,
                 lod_fade: self.lod_fade,
             };
+            let _stage = crate::viewport_gpu_timing::deferred::phase("Depth");
             let (commands, shared) = depth_draws.depth_prepass(
                 (gpu.meshes, depth),
                 (gpu.device, gpu.queue),

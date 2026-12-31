@@ -6,7 +6,9 @@ pub(super) fn render(data: &serde_json::Value) -> String {
         .replace('<', "\\u003c")
         .replace('>', "\\u003e")
         .replace('&', "\\u0026");
-    VIEW.replace("__FRAMES__", &data)
+    VIEW.replace("__STYLE__", include_str!("explorer.css"))
+        .replace("__EXPLORER__", include_str!("explorer.js"))
+        .replace("__FRAMES__", &data)
 }
 
 const VIEW: &str = r###"<!doctype html>
@@ -26,18 +28,62 @@ table{border-spacing:0;width:100%;text-align:left;min-width:620px;font-size:13px
 [hidden]{display:none!important}#map{max-height:338px;overflow:auto;background:#101922}#path{margin:10px 0}#path button{border-color:#365e57;color:var(--green)}.field{position:relative;min-width:100%}.field svg{position:absolute;inset:0;pointer-events:none}.field .wave{position:absolute;top:1px;transform:translateX(-50%);font:11px ui-monospace,monospace}.field button{position:absolute;transform:translate(-50%,-50%);width:37px;height:31px;padding:0;font-size:12px;color:#d7e3f5;border-radius:7px;border-color:#446787;background:#1e344b}.field button.compute{border-color:#9070b4;background:#322743}.field button.copy{border-color:#687685;background:#28313d}.field button.route{border-color:var(--green)}.field button.chosen{background:var(--orange);border-color:var(--orange);color:#111b26;opacity:1!important;font-weight:700}.field button:hover{border-color:#fff}.pass:focus-visible{outline:2px solid var(--orange)}nav input[type=search]{width:244px}#graph,#memory,#timeline,#changes{max-height:510px}th{top:-14px;position:sticky;background:var(--card);z-index:1}#focus{max-height:360px;overflow:auto}#focus h3{margin-top:0}.legend{display:flex;gap:14px;flex-wrap:wrap}.legend b{font-weight:500;color:var(--green)}#cards{margin-bottom:15px}#regionInfo{font-size:13px}.one nav{justify-content:space-between}.one #prev,.one #next,.one #scrub,.one #base-label,.one #slow,.one #plot,.one #comparison{display:none}
 .words{max-height:315px;overflow:auto}.words td{font-family:ui-monospace,Consolas,monospace}.words th{top:0}.pixels{display:flex;gap:24px;align-items:flex-start;flex-wrap:wrap}.surface{position:relative;max-width:100%;flex:1 1 360px;min-width:0;overflow:hidden;background:#101823}.surface canvas{display:block;width:100%;max-height:384px;image-rendering:pixelated;cursor:crosshair}.surface canvas:focus-visible{outline:3px solid var(--orange);outline-offset:-3px}.cursor{position:absolute;border-radius:50%;transform:translate(-50%,-50%);width:13px;height:13px;pointer-events:none;border:2px solid #fff;box-shadow:0 0 0 1px #000,inset 0 0 0 1px #000}.sample{display:grid;gap:8px;flex:1 1 200px;max-width:360px;min-width:0}.sample pre{font-size:13px;line-height:1.5}.sample input{width:100%;padding:0}.sample output{color:var(--green)}#previews p{margin:8px 0 14px}#lanes>div{overflow:auto}
 @media(max-width:750px){main{padding:15px}nav{position:static}section{padding:6px}table{font-size:12px}#cards{grid-template-columns:1fr 1fr}article{padding:10px}article strong{font-size:17px}}
+__STYLE__
 </style></head><body><main id="page">
-<header><h1><span>XRack</span> · Render Graph Insights</h1><small id="summary"></small></header>
+<header><h1><span>XRack</span> · Render Graph Insights</h1><small id="summary"></small>
+<div id="capture-tools" class="row">
+ <button id="load-json" title="Append an XRack capture or history for comparison">Open JSON</button>
+ <input id="file-json" type="file" multiple accept=".json,application/json" hidden>
+ <button id="save-range">Export selection</button>
+ <button id="save-svg">Save chart</button>
+ <span id="file-status" role="status"></span>
+</div></header>
 <nav><button id="prev" aria-label="Previous frame">←</button><input type="range" id="scrub" min="0" aria-label="Select a frame"><button id="next" aria-label="Next frame">→</button>
 <span id="counter"></span><label id="base-label">Baseline <select id="base"></select></label><button id="slow">Slowest frame</button><input id="search" type="search" placeholder="Find a pass, resource or variant" aria-label="Search"></nav>
 <section id="plot"><div id="strip"></div></section><div id="badges"></div>
 <div id="cards"></div><div id="issues"></div>
+<div class="row section-head"><h2>Trace explorer</h2><select id="region" aria-label="Select a graph"></select><small id="source-name"></small></div>
+<div id="regionInfo" class="muted"></div>
+<section id="explore" aria-label="Interactive trace">
+ <div class="row explore-tools">
+   <div class="row domain-tabs" role="group" aria-label="Timeline">
+     <button data-axis="gpu">GPU time</button><button data-axis="cpu">CPU time</button>
+     <button data-axis="order">Pass order</button><button data-axis="memory">Memory</button>
+   </div>
+   <div class="row track-actions">
+     <button id="zoom-out" title="Zoom out (−)" aria-label="Zoom out">−</button>
+     <button id="zoom-in" title="Zoom in (+)" aria-label="Zoom in">+</button>
+     <button id="zoom-selection" disabled>Zoom to range</button>
+     <button id="fit" title="Show all (Home)">Fit</button>
+     <button id="isolate" aria-pressed="false" title="Follow inputs and downstream consumers">Isolate chain</button>
+     <button id="mark">Bookmark</button>
+   </div>
+ </div>
+ <div class="explore-grid">
+  <div id="track-area">
+    <div id="track-head" class="row"></div>
+    <div id="ruler"></div>
+    <div id="viewport"><svg id="tracks" role="group" aria-label="Selectable timing and resource lanes" tabindex="0"></svg></div>
+    <div class="row overview"><span id="zoom-level"></span><input type="range" id="pan" min="0" max="10000" aria-label="Pan timeline"><button id="clear-range" disabled>Clear range</button></div>
+    <div id="range-info" aria-live="polite"></div>
+    <div id="explore-legend" class="row"></div>
+    <div id="guidance" class="muted">Drag to measure · Shift-drag to pan · Ctrl-scroll to zoom · Select a bar to inspect its inputs</div>
+  </div>
+  <aside id="trace-focus" aria-label="Current selection"></aside>
+ </div>
+ <div id="bookmarks" class="row" hidden></div>
+</section>
+<div id="tooltip" role="tooltip" hidden></div>
+<details id="diff-panel" hidden>
+ <summary>Graph changes <span id="diff-summary"></span></summary>
+ <div id="diff-body"></div>
+</details>
 <div id="timed"><h2>GPU timeline</h2><small>All times are in microseconds. Overlapping intervals count once. Gaps may include synchronization, timestamp overhead or uninstrumented work.</small>
 <section id="timeline"></section></div>
 <div id="comparison"><h2>Frame comparison</h2><small>Passes match by domain, name and occurrence. Missing timings are shown as dashes.</small><section id="changes"></section></div>
 <div id="previews" hidden></div>
 <div id="lanes"></div>
-<h2>Resource dependencies</h2><div class="row"><select id="region" aria-label="Select a graph"></select><span id="regionInfo" class="muted"></span></div>
+<h2>Resource dependencies</h2>
 <small>Graphs can share commands, so their memory totals overlap. The frame attachments graph includes observed attachments and registered reads and writes.</small>
 <div id="path" class="row"></div><small class="legend"><b>Highlighted chain</b><span>W = dependency level</span><span>Dashed lines mark waits</span><span>Select a pass ID to inspect it</span></small>
 <section id="map"></section><div id="focus"></div><section id="graph"></section>
@@ -56,15 +102,10 @@ const table=(id,headers,append=false)=>{const parent=typeof id==="string"?$(id):
 const bar=(cell,a,b,n,c="var(--green)")=>{const tr=el(cell,"span",null,"track"),v=el(tr,"i");v.style.left=(100*a/(n||1))+"%";v.style.width=(100*Math.max(0,b-a)/(n||1))+"%";v.style.background=c};
 function details(parent,name,value){const box=el(parent,"details");el(box,"summary",name);el(box,"pre",JSON.stringify(value,null,2))}
 const counter=$("counter"),scrub=$("scrub"),baseline=$("base"),pick=$("region");
-$("page").classList.toggle("one",frames.length===1);
-const queueCount=frames.reduce((n,f)=>n+f.events.filter(v=>v.type==="queues").length,0);
-const valid=frames.filter(f=>f.gpu?.elapsed_ns>0).map(f=>f.gpu.elapsed_ns).sort((a,b)=>a-b);
-const quantile=q=>valid[Math.max(0,Math.ceil(valid.length*q)-1)];
-$("summary").textContent=(frames.length===1?"Single frame":frames.length+" frames")+(valid.length?" · "+valid.length+" timed · P50 "+us(quantile(.5))+" µs · P95 "+us(quantile(.95))+" µs":queueCount?" · "+queueCount+(queueCount===1?" queue sample":" queue samples"):" · GPU timings unavailable");
-scrub.max=Math.max(0,frames.length-1);scrub.value=scrub.max;
-el(baseline,"option","Previous frame").value="-1";
-const maximum=quantile(1);
-const strips=frames.map((f,i)=>{el(baseline,"option","Frame "+f.id).value=i;const v=el($("strip"),"button");v.style.height=(maximum&&f.gpu?Math.max(5,100*f.gpu.elapsed_ns/maximum):4)+"%";v.title="Frame "+f.id+" · "+us(f.gpu?.elapsed_ns)+" µs";v.setAttribute("aria-label",v.title);v.onclick=()=>{scrub.value=i;show()};return v});
+let strips=[],maximum,graphInspect,displayedFrame;
+__EXPLORER__
+const explorer=createTraceExplorer();
+installTraceFiles();
 function diffRows(f){
  const times=new Map(),seen=new Map();
  for(const item of f?.timeline||[]){const k=JSON.stringify([item.domain,item.name]),i=(seen.get(k)||0)+1;seen.set(k,i);
@@ -81,6 +122,8 @@ function compare(f,b,match){
 function defaultGraph(f){
  const hasView=f.graphs.findIndex(g=>g.scope==="planned submission"&&g.plan.tasks.some(p=>/^view( [0-9]+)?\//.test(p.label)));
  if(hasView>=0)return hasView;
+ const measured=f.graphs.findIndex(g=>g.scope==="frame attachments"&&g.plan.tasks.some(t=>t.gpu_ns!=null));
+ if(measured>=0 && !f.graphs.some(g=>g.scope==="queue submission"))return measured;
  for(const scope of ["queue submission","native heap",f.events.find(v=>v.type==="display_plan")?.name,"frame attachments","planned submission"]){
     const i=f.graphs.findIndex(g=>g.scope===scope);if(i>=0)return i
  }
@@ -166,6 +209,7 @@ function dependencyMap(p,choose,match){
 }
 
 function graph(f,match){
+ graphInspect=null;
  const index=+pick.value||0,g=f.graphs[index],p=g?.plan;
  for(const id of ["graph","memory","slots","focus","regionInfo","map","path"])$(id).replaceChildren();
  if(!p){$("regionInfo").textContent="No graph recorded for this frame";return}
@@ -178,10 +222,11 @@ function graph(f,match){
  };
  const phase={planned:"Before recording",observed:"Reconstructed from capture",submitted:"Submitted",region:"Region"}[g.phase];
  const groups=stats.recording_groups==null?"":" · "+stats.recording_groups+" possible recording groups";
- $("regionInfo").textContent=phase+" · "+n+" passes"+groups+" · "+p.culled.length+" culled · "+stats.transitions+" transitions · "+stats.waits+" waits · "+stats.aliases+" alias changes · "+stats.recorded+" pre-recorded · Logical read "+bytes(stats.read_bytes)+" · write "+bytes(stats.write_bytes);
+ $("regionInfo").textContent=phase+" · "+n+" passes"+groups+" · "+p.culled.length+" culled · "+stats.transitions+" transitions · "+stats.waits+" waits · "+stats.aliases+" logical alias changes · "+stats.recorded+" pre-recorded · Logical read "+bytes(stats.read_bytes)+" · write "+bytes(stats.write_bytes);
  const resources=new Map(p.resources.map(v=>[v.id,v])),names=new Map(p.tasks.map(t=>[t.id,t.label]));
  const visible=t=>match(t.label)||t.uses.some(u=>match(resources.get(u.resource)?.label||""));
  const mark=dependencyMap(p,inspect,visible);
+ graphInspect=inspect;
  const link=(element,id)=>{const b=el(element,"button",id+" · "+(names.get(id)||""));b.onclick=()=>inspect(id,true)};
  function inspect(id,scroll){
     const item=p.tasks.find(t=>t.id===id);if(!item)return;
@@ -206,6 +251,7 @@ function graph(f,match){
     const use=table(panel,["Resource","Access","Start","End","Slot","Discard"],true);
     item.uses.forEach(v=>{const r=resources.get(v.resource);use([r?.label,v.access,v.start,v.end,r?.slot??"External",item.discard.includes(v.resource)?"Yes":""])});
     details(panel,"Transitions",item.transitions);
+    if(scroll)explorer.pass(id);
  }
  const pass=table("graph",["Pass","Pipeline","Queue","Wave","GPU µs","Dependencies","Waits","Uses","Transitions"]);
  p.tasks.filter(visible).forEach(t=>{
@@ -214,7 +260,8 @@ function graph(f,match){
  if(p.culled.length)details($("graph"),"Culled "+p.culled.length+" passes",p.culled);
  const mem=table("memory",["Resource","Slot","Payload","Lifetime"]);
  p.resources.filter(r=>match(r.label)||match(r.kind)).forEach(r=>{
-    const row=mem([r.label,r.slot??(r.imported?"External":"Control"),bytes(r.bytes),""]);row[0].title=r.kind;
+    const row=mem(["",r.slot??(r.imported?"External":"Control"),bytes(r.bytes),""]);row[0].title=r.kind;
+    el(row[0],"button",r.label).onclick=()=>{explorer.resource(r.id,true);$("explore").scrollIntoView({block:"center"})};
     bar(row[3],r.first,Math.min(r.last+1,n),n,r.imported?"var(--blue)":r.exported?"var(--orange)":"var(--green)")
  });
  el($("slots"),"span","Allocated "+bytes(p.allocated_bytes)+" · Logical "+bytes(p.logical_bytes)+" · Peak live "+bytes(stats.peak_live_bytes)+" · Baseline "+bytes(p.baseline_bytes),"chip");
@@ -373,6 +420,7 @@ function events(f,match){
           for(const edge of v.switches)change([edge.from,edge.to,edge.last_use,edge.release,edge.acquire,edge.split?"Split":"Immediate"]);
        }
     }
+    if(v.type==="scene_recording")title="Scene · "+v.commands+" packets · "+v.buffers+" buffers · "+v.batches+" batches · "+v.swaps.length+" swaps";
     if(v.type==="schedule_trial"){
        title="Compute set "+(v.variant+1)+" · "+v.probe+" · tasks "+v.compute.join(", ");
     }
@@ -438,7 +486,7 @@ function events(f,match){
     details(panel,title,v);
  }
 }
-function show(){
+function show(graphIndex){
  const i=+scrub.value,f=frames[i];if(!f){counter.textContent="No frames";return}
  const b=frames[+baseline.value<0?i-1:+baseline.value],needle=$("search").value.toLowerCase(),match=x=>String(x).toLowerCase().includes(needle);
  strips.forEach((el,k)=>el.classList.toggle("active",i===k));counter.textContent="Frame "+f.id+" · "+(i+1)+"/"+frames.length;
@@ -464,12 +512,15 @@ function show(){
  const end=Math.max(1,...f.timeline.map(t=>t.end_ns));
  f.timeline.filter(t=>match(t.name)||match(t.domain)).forEach(t=>bar(row([t.domain,t.name,us(t.end_ns-t.start_ns),""])[3],t.start_ns,t.end_ns,end));
  compare(f,b,match);events(f,match);previews(f);
- const prior=pick.selectedOptions[0]?.textContent;pick.replaceChildren();
+ const selected=Number.isInteger(graphIndex)?graphIndex:displayedFrame?relatedGraph(displayedFrame,f,pick.selectedIndex):-1;
+ displayedFrame=f;
+ pick.replaceChildren();
  const labels=graphNames(f.graphs);
  labels.forEach((label,k)=>el(pick,"option",label).value=k);
- const selected=labels.indexOf(prior);
- pick.selectedIndex=selected>=0?selected:defaultGraph(f);
+ pick.selectedIndex=f.graphs[selected]?selected:defaultGraph(f);
  graph(f,match);
+ $("source-name").textContent=sources.get(f)||"";
+ explorer.refresh(f,b,match);
  const fb=table("feedback",["Family","Variant","State","Kernel / frame µs","Accepted / rejected / vetoed / retested"]);
  f.feedback.filter(v=>match(v.family)||match(v.program)).forEach(v=>{const cells=fb([v.family,v.program,v.warming?"Warming up":v.restored?"Restored":v.settled?"Settled":"Measuring",us(v.kernel_ns)+" / "+us(v.frame_ns),[v.samples,v.rejected,v.frame_vetoes,v.retests].join(" / ")]);cells[0].title=v.workload});
  const samples=table("samples",["View","Feature","Path","CPU µs","GPU µs","Pass","Allocation"]);
@@ -477,6 +528,6 @@ function show(){
 }
 $("prev").onclick=()=>{scrub.stepDown();show()};$("next").onclick=()=>{scrub.stepUp();show()};
 $("slow").onclick=()=>{const i=frames.findIndex(v=>v.gpu?.elapsed_ns===maximum);if(i>=0){scrub.value=i;show()}};
-document.onkeydown=e=>{if(["INPUT","SELECT","TEXTAREA"].includes(e.target?.tagName)||e.ctrlKey||e.altKey||e.metaKey)return;if(e.key==="ArrowLeft"||e.key==="ArrowRight"){e.preventDefault();$(e.key==="ArrowLeft"?"prev":"next").onclick()}};
-scrub.oninput=show;baseline.onchange=show;pick.onchange=show;$("search").oninput=show;show();
+document.onkeydown=e=>{if(e.defaultPrevented||["INPUT","SELECT","TEXTAREA"].includes(e.target?.tagName)||e.ctrlKey||e.altKey||e.metaKey)return;if(e.key==="ArrowLeft"||e.key==="ArrowRight"){e.preventDefault();$(e.key==="ArrowLeft"?"prev":"next").onclick()}};
+scrub.oninput=show;baseline.onchange=show;pick.onchange=show;$("search").oninput=show;setupFrames();show();
 </script></main></body></html>"###;
