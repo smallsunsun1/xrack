@@ -717,6 +717,13 @@ fn xr_effect_decode_buffer(index: u32, rgba: vec4<f32>) -> vec4<f32> {
 }
 
 fn scene_color(uv: vec2<f32>) -> vec4<f32> {
+    // Filtering a pixel center at odd resolutions can mix in a neighbor.
+    // Repeated half-float stores then drift from the fused point effects.
+    let dimensions = textureDimensions(xr_effect_color);
+    let pixel = xr_effect_pixel(uv, dimensions);
+    if all(uv == (vec2<f32>(pixel) + 0.5) / vec2<f32>(dimensions)) {
+        return xr_effect_straight_color(textureLoad(xr_effect_color, pixel, 0));
+    }
     return xr_effect_straight_color(textureSampleLevel(xr_effect_color, xr_effect_sampler, uv, 0.0));
 }
 
