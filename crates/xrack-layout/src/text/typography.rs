@@ -98,10 +98,8 @@ impl InlineLineMetrics {
             box_min = box_min.max(item.image.height());
         }
         line.above = line.above.max(baseline_min);
-        let runs = document.runs();
-        let first = runs.partition_point(|run| run.end <= range.start);
-        for run in runs[first..].iter().take_while(|run| run.start < range.end) {
-            let required = measure(&run.style);
+        for style in document.styles_in(range.clone()) {
+            let required = measure(style);
             line.above = line.above.max(required.above);
             line.below = line.below.max(required.below);
         }

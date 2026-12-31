@@ -485,8 +485,8 @@ fn typing_attributes(
     let replaced = end.filter(|end| *end > at);
     let paragraph_start = at == 0 || text.text()[..at].ends_with(['\r', '\n', '\u{2029}']);
     let right = paragraph_start || replaced.is_some();
-    let runs = text.runs();
-    let index = runs.partition_point(|run| if right { run.end <= at } else { run.end < at });
+    let runs = text.run_view();
+    let index = runs.partition_end(|end| if right { end <= at } else { end < at });
     let style = runs
         .get(index)
         .filter(|run| {

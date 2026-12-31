@@ -10,7 +10,7 @@ pub fn editor_styles<'a>(node: &'a Node, text: &str) -> Option<&'a StyledText> {
     let style = node.styled_text("styled-content")?;
     (!node.is_password()
         && style.text() == text
-        && (!style.runs().is_empty()
+        && (style.run_count() > 0
             || !style.anchors().is_empty()
             || !style.links().is_empty()
             || !style.paragraphs().is_empty()

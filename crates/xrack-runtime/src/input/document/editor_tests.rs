@@ -2,9 +2,18 @@ use super::*;
 
 #[test]
 fn plain_gap_edits_match_rebuilding_marks_links_paragraphs_and_boundary_cases() {
-    let source=StyledText::from_html("<p><a href='#one'>Here</a> plain words <b>next</b></p><p align='right'>tail <i>end</i></p>").unwrap();
+    let source = StyledText::from_html(concat!(
+        "<p><a href='#one'>Here</a> plain words <b>next</b></p>",
+        "<p align='right'>tail <i>end</i></p>"
+    ))
+    .unwrap();
     let at = source.text().find("words").unwrap();
-    for (range, updated) in [(at..at, "more "), (at..at + 2, ""), (at..at + 3, "WOW")] {
+    for (range, updated) in [
+        (at..at, "more "),
+        (at..at + 2, ""),
+        (at..at + 3, "WOW"),
+        (at..at, "🏆"),
+    ] {
         let fast = source.splice_plain_gap(&range, updated).unwrap();
         let expected = source
             .with_fragment(range.clone(), &StyledText::from_plain_text(updated))
@@ -22,11 +31,58 @@ fn plain_gap_edits_match_rebuilding_marks_links_paragraphs_and_boundary_cases() 
         (4..4, "plain"),
         (at..at, "\u{301}"),
         (at..at, "\n"),
-        (at..at, "🏆"),
     ] {
         assert!(source.splice_plain_gap(&range, insert).is_none());
     }
     assert_eq!(source.text(), "Here plain words next\ntail end");
+}
+
+#[test]
+fn plain_gap_shifts_follow_unicode_graphemes_and_refuse_crossing_clusters() {
+    let source = StyledText::from_html(
+        "<p><b>AB</b> 河畔 👩‍💻 العربية e\u{301}  <a href='#tail'>后</a> <i>记</i></p>",
+    )
+    .unwrap();
+    let pairs = [
+        ("畔", "岸边"),
+        ("👩‍💻", "🏞️"),
+        ("العربية", "الماء"),
+        ("e\u{301}", "é"),
+    ];
+    let mut current = source;
+    for (word, replacement) in pairs {
+        let i = current.text().find(word).unwrap();
+        let range = i..i + word.len();
+        let shifted = current.splice_plain_gap(&range, replacement).unwrap();
+        let rebuilt = current
+            .with_fragment(range.clone(), &StyledText::from_plain_text(replacement))
+            .unwrap();
+        assert_eq!(shifted.shifted_runs_from(&current), Some(1));
+        assert!(
+            shifted
+                .spans(0..shifted.text().len())
+                .eq(rebuilt.spans(0..rebuilt.text().len()))
+        );
+        assert_eq!(shifted, rebuilt);
+        assert_eq!(
+            current.with_typed_text(range, replacement, None).unwrap(),
+            rebuilt
+        );
+        current = shifted;
+    }
+    for (left, insert, right) in [
+        ("e", "\u{301}", "z"),
+        ("👩", "\u{200d}", "💻"),
+        ("a", "🇨", "🇳"),
+        ("ᄒ", "ᅡ", "ᆫ"),
+    ] {
+        let note = StyledText::from_html(&format!("<b>L</b> {left}{right} <i>R</i>")).unwrap();
+        let at = "L ".len() + left.len();
+        assert!(note.splice_plain_gap(&(at..at), insert).is_none());
+        let general = note.with_typed_text(at..at, insert, None).unwrap();
+        assert_eq!(general.text(), format!("L {left}{insert}{right} R"));
+        assert_eq!(general.runs().last().unwrap().end, general.text().len());
+    }
 }
 
 #[test]

@@ -1,3 +1,4 @@
+use super::style_runs::{RunView, StyleRuns};
 use crate::{Color, StyledImage, StyledParagraph};
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 use std::{
@@ -184,7 +185,7 @@ impl CompiledStyledText {
 #[derive(Debug)]
 struct OwnedText {
     text: Arc<str>,
-    runs: Arc<[StyledRun]>,
+    runs: StyleRuns,
     links: Arc<[StyledLink]>,
     paragraphs: Arc<[StyledParagraph]>,
     images: Arc<[StyledImage]>,
@@ -245,7 +246,7 @@ impl StyledText {
         }
     }
 
-    fn from_owned(text: Arc<str>, runs: Arc<[StyledRun]>, links: Arc<[StyledLink]>) -> Self {
+    fn from_owned(text: Arc<str>, runs: StyleRuns, links: Arc<[StyledLink]>) -> Self {
         Self::from_owned_document(
             text,
             runs,
@@ -257,7 +258,7 @@ impl StyledText {
     }
     fn from_owned_document(
         text: Arc<str>,
-        runs: Arc<[StyledRun]>,
+        runs: StyleRuns,
         links: Arc<[StyledLink]>,
         paragraphs: Arc<[StyledParagraph]>,
         images: Arc<[StyledImage]>,
@@ -276,7 +277,7 @@ impl StyledText {
     }
 
     pub fn from_plain_text(text: impl Into<String>) -> Self {
-        Self::from_owned(text.into().into(), Arc::default(), Arc::default())
+        Self::from_owned(text.into().into(), StyleRuns::default(), Arc::default())
     }
 
     /// Restyling leaves all characters and link identities in place.
@@ -330,8 +331,42 @@ impl StyledText {
     pub fn runs(&self) -> &[StyledRun] {
         match &self.0 {
             Storage::Compiled(doc) => doc.runs,
-            Storage::Owned(document) => &document.runs,
+            Storage::Owned(document) => document.runs.slice(),
         }
+    }
+
+    pub(super) fn run_view(&self) -> RunView<'_> {
+        match &self.0 {
+            Storage::Compiled(doc) => RunView::compiled(doc.runs),
+            Storage::Owned(doc) => doc.runs.view(),
+        }
+    }
+
+    /// Access style metadata without expanding deferred byte offsets.
+    #[doc(hidden)]
+    pub fn run_count(&self) -> usize {
+        self.run_view().len()
+    }
+
+    #[doc(hidden)]
+    pub fn styles_in(&self, range: std::ops::Range<usize>) -> impl Iterator<Item = &TextStyle> {
+        let runs = self.run_view();
+        let first = runs.partition_end(|end| end <= range.start);
+        (first..runs.len())
+            .filter_map(move |i| runs.get(i))
+            .take_while(move |r| range.start <= range.end && r.start < range.end)
+            .map(|r| r.style)
+    }
+
+    /// Verify that every style before the returned index is unchanged
+    /// and all later ones moved by the document's byte length delta.
+    #[doc(hidden)]
+    pub fn shifted_runs_from(&self, previous: &Self) -> Option<usize> {
+        let (Storage::Owned(new), Storage::Owned(old)) = (&self.0, &previous.0) else {
+            return None;
+        };
+        new.runs
+            .suffix_from(&old.runs, new.text.len() as isize - old.text.len() as isize)
     }
 
     #[doc(hidden)]
@@ -339,14 +374,20 @@ impl StyledText {
         if !self.paragraphs().is_empty() || !self.inline_images().is_empty() {
             return true;
         }
-        let check = || self.runs().iter().any(|run| run.style.has_typography());
+        let check = || {
+            self.styles_in(0..self.text().len())
+                .any(TextStyle::has_typography)
+        };
         *self.cache().typography.get_or_init(check)
     }
 
     /// Keep the common unhighlighted paint path to a single traversal.
     #[doc(hidden)]
     pub fn has_highlights(&self) -> bool {
-        let check = || self.runs().iter().any(|run| run.style.background.is_some());
+        let check = || {
+            self.styles_in(0..self.text().len())
+                .any(|style| style.background.is_some())
+        };
         *self.cache().highlighted.get_or_init(check)
     }
 
@@ -463,11 +504,11 @@ impl StyledText {
         ))
     }
 
-    fn shared_parts(&self) -> (Arc<str>, Arc<[StyledRun]>, Arc<[StyledLink]>) {
+    fn shared_parts(&self) -> (Arc<str>, StyleRuns, Arc<[StyledLink]>) {
         match &self.0 {
             Storage::Compiled(doc) => (
                 Arc::from(doc.text),
-                Arc::from(doc.runs),
+                StyleRuns::from(doc.runs),
                 Arc::from(doc.links),
             ),
             Storage::Owned(doc) => (doc.text.clone(), doc.runs.clone(), doc.links.clone()),
@@ -482,15 +523,15 @@ impl StyledText {
     }
 
     /// Replace ordinary text in an unformatted gap. No style or image can
-    /// change sides and ASCII neighbors isolate any grapheme context. Keep
-    /// the existing arcs whenever the suffix does not need new offsets.
+    /// change sides. Both new joins must be grapheme boundaries. Keep
+    /// the styles shared and translate the affected suffix on demand.
     pub(super) fn splice_plain_gap(
         &self,
         range: &std::ops::Range<usize>,
         replacement: &str,
     ) -> Option<Self> {
         let text = self.text();
-        if self.runs().is_empty() && self.links().is_empty()
+        if self.run_count() == 0 && self.links().is_empty()
             || !self.anchors().is_empty()
             || !self.inline_images().is_empty()
             || self.paragraphs().iter().any(|p| p.style.cell.is_some())
@@ -498,18 +539,10 @@ impl StyledText {
         {
             return None;
         }
-        let plain = |b: u8| matches!(b, b' '..=b'~');
-        if !replacement.bytes().all(plain)
-            || !text.as_bytes()[range.clone()].iter().copied().all(plain)
-            || (range.start > 0 && !plain(text.as_bytes()[range.start - 1]))
-            || (range.end < text.len() && !plain(text.as_bytes()[range.end]))
-        {
-            return None;
-        }
 
-        let runs = self.runs();
+        let runs = self.run_view();
         let links = self.links();
-        let run = runs.partition_point(|r| r.end < range.start);
+        let run = runs.partition_end(|end| end < range.start);
         let link = links.partition_point(|r| r.end < range.start);
         // Let the general builder handle mark inheritance, touching ranges
         // and any coalescing of previously adjacent annotations.
@@ -518,7 +551,7 @@ impl StyledText {
             // Only the splice builders set inline_edit, after merging or
             // checking adjacent annotations. Imported values need one check.
             || (self.cache().inline_edit.is_none() && (
-                runs.windows(2).any(|r| r[0].end == r[1].start && r[0].style == r[1].style)
+                self.runs().windows(2).any(|r| r[0].end == r[1].start && r[0].style == r[1].style)
                 || links.windows(2).any(|r| r[0].end == r[1].start && r[0].href == r[1].href)))
         {
             return None;
@@ -527,15 +560,18 @@ impl StyledText {
         updated.push_str(&text[..range.start]);
         updated.push_str(replacement);
         updated.push_str(&text[range.end..]);
+        // The caller has checked the original range. A combining mark,
+        // emoji join or ambiguous regional-indicator context at either new
+        // edge requires the full builder to recheck the surrounding marks.
+        if !local_boundary(&updated, range.start)
+            || !local_boundary(&updated, range.start + replacement.len())
+        {
+            return None;
+        }
         let (_, mut runs, mut links) = self.shared_parts();
         if range.len() != replacement.len() {
             let shift = |byte| range.start + replacement.len() + (byte - range.end);
-            if run < runs.len() {
-                for item in &mut Arc::make_mut(&mut runs)[run..] {
-                    item.start = shift(item.start);
-                    item.end = shift(item.end);
-                }
-            }
+            runs.shift_suffix(run, replacement.len() as isize - range.len() as isize);
             if link < links.len() {
                 for item in &mut Arc::make_mut(&mut links)[link..] {
                     item.start = shift(item.start);
@@ -762,9 +798,9 @@ impl StyledText {
     ) -> impl Iterator<Item = (std::ops::Range<usize>, TextStyle, Option<&StyledLink>)> + '_ {
         let mut at = range.start;
         let end = self.text().get(range.clone()).map_or(at, |_| range.end);
-        let runs = self.runs();
+        let runs = self.run_view();
         let links = self.links();
-        let mut r = runs.partition_point(|run| run.end <= at);
+        let mut r = runs.partition_end(|end| end <= at);
         let mut l = links.partition_point(|link| link.end <= at);
         let images = self.images_in(range);
         let mut i = 0;
@@ -883,7 +919,7 @@ impl StyledText {
             return self.clone();
         }
         let (text, runs) = match &self.0 {
-            Storage::Compiled(doc) => (Arc::from(doc.text), Arc::from(doc.runs)),
+            Storage::Compiled(doc) => (Arc::from(doc.text), StyleRuns::from(doc.runs)),
             Storage::Owned(document) => (document.text.clone(), document.runs.clone()),
         };
         Self(Storage::Owned(Arc::new(OwnedText {
@@ -1073,14 +1109,10 @@ impl Default for StyledText {
 impl PartialEq for StyledText {
     fn eq(&self, other: &Self) -> bool {
         // Scene snapshots and link targets often clone the immutable storage.
-        if std::ptr::eq(self.text(), other.text())
-            && std::ptr::eq(self.runs(), other.runs())
-            && std::ptr::eq(self.links(), other.links())
-            && std::ptr::eq(self.anchors(), other.anchors())
-            && std::ptr::eq(self.paragraphs(), other.paragraphs())
-            && std::ptr::eq(self.inline_images(), other.inline_images())
-        {
-            return true;
+        match (&self.0, &other.0) {
+            (Storage::Owned(a), Storage::Owned(b)) if Arc::ptr_eq(a, b) => return true,
+            (Storage::Compiled(a), Storage::Compiled(b)) if std::ptr::eq(*a, *b) => return true,
+            _ => {}
         }
         self.text() == other.text()
             && self.runs() == other.runs()
@@ -1979,6 +2011,100 @@ mod tests {
         assert!(runs[2].style.monospace);
         assert_eq!(value(&runs[3]), "old");
         assert!(runs[3].style.strikethrough);
+    }
+
+    #[test]
+    fn typing_in_gaps_defers_run_offsets_without_changing_retained_snapshots() {
+        let initial = StyledText::from_html(
+            "<p>01234<b>North</b>56789<i>East</i>abcde<a href='#x'>link</a></p>",
+        )
+        .unwrap();
+        let mut saved = Vec::new();
+        let mut current = initial.clone();
+        for (marker, change) in [
+            ("6", "abc"),
+            ("6", "def"),
+            ("1", "Q"),
+            ("1", "xx"),
+            ("6", "Y"),
+        ] {
+            let at = current.text().find(marker).unwrap() + 1;
+            let next = current.with_typed_text(at..at, change, None).unwrap();
+            let mut expected_runs = current.runs().to_vec();
+            let first = expected_runs.partition_point(|run| run.end < at);
+            for run in &mut expected_runs[first..] {
+                run.start += change.len();
+                run.end += change.len();
+            }
+            let mut expected_links = current.links().to_vec();
+            for link in &mut expected_links {
+                link.start += change.len();
+                link.end += change.len();
+            }
+            let mut text = current.text().to_owned();
+            text.insert_str(at, change);
+            let expected = StyledText::from_parts(text, expected_runs, expected_links)
+                .unwrap()
+                .with_paragraphs(next.paragraphs().to_vec())
+                .unwrap();
+            assert_eq!(next.run_count(), expected.runs().len());
+            for begin in 0..=next.text().len() {
+                let end = (begin + 6).min(next.text().len());
+                assert!(
+                    next.styles_in(begin..end)
+                        .eq(expected.styles_in(begin..end))
+                );
+                assert!(next.spans(begin..end).eq(expected.spans(begin..end)));
+            }
+            assert_eq!(next, next.clone());
+            let Storage::Owned(owned) = &next.0 else {
+                unreachable!()
+            };
+            assert!(owned.runs.deferred());
+            saved.push((next.clone(), expected));
+            current = next;
+        }
+        for (actual, expected) in saved.into_iter().rev() {
+            assert_eq!(actual.to_html(), expected.to_html());
+            assert_eq!(actual, expected);
+            assert!(std::ptr::eq(actual.runs(), actual.clone().runs()));
+        }
+        assert_eq!(initial.text(), "01234North56789Eastabcdelink");
+    }
+
+    #[test]
+    fn repeated_gap_shifts_compose_cancel_and_expire_before_a_different_edit() {
+        let start = StyledText::from_html("ab cd<b>é</b>ef gh<i>好</i>").unwrap();
+        let one = start.with_typed_text(2..2, "x", None).unwrap();
+        let two = one.with_typed_text(3..3, "yz", None).unwrap();
+        assert_eq!(two.shifted_runs_from(&one), Some(0));
+        assert_eq!(two.shifted_runs_from(&start), Some(0));
+        assert_eq!(start.shifted_runs_from(&two), Some(0));
+        let shorter = two.with_typed_text(1..5, "", None).unwrap();
+        assert_eq!(shorter.shifted_runs_from(&start), Some(0));
+        assert_eq!(shorter.runs()[0].start, start.runs()[0].start - 1);
+        let restored = two.with_typed_text(2..5, "", None).unwrap();
+        assert!(std::ptr::eq(restored.runs(), start.runs()));
+        assert_eq!(restored, start);
+        let at = two.text().find("ef").unwrap() + 1;
+        let different = two.with_typed_text(at..at, "q", None).unwrap();
+        assert_eq!(different.shifted_runs_from(&two), None);
+        assert_eq!(different.runs()[0], two.runs()[0]);
+        assert_eq!(different.runs()[1].start, two.runs()[1].start + 1);
+        let inside = different.text().find('é').unwrap();
+        let formatted = different
+            .with_typed_text(inside..inside + "é".len(), "Z", None)
+            .unwrap();
+        assert_eq!(formatted.shifted_runs_from(&different), None);
+        assert!(formatted.runs()[0].style.bold);
+        assert_eq!(
+            &formatted.text()[formatted.runs()[0].start..formatted.runs()[0].end],
+            "Z"
+        );
+        assert_eq!(
+            StyledText::from_html(&formatted.to_html()).unwrap(),
+            formatted
+        );
     }
 
     #[test]

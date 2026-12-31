@@ -32,7 +32,7 @@ fn page_for(node: &Node, value: &str, doc: Option<&StyledText>, focused: bool) -
         ..Default::default()
     };
     if let Some(doc) = doc {
-        page.runs = doc.runs().len();
+        page.runs = doc.run_count();
         page.links = doc.links().len();
         page.anchors = doc.anchors().len();
         page.paragraphs = doc.paragraphs().len();

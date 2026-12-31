@@ -195,11 +195,14 @@ impl TextView {
                 self.committed.set_if_changed(StyledText::default());
             } else if let Some(value) = styles.filter(|value| value.text() == source) {
                 self.committed.set_if_changed(value.clone());
-            } else if self
-                .committed
-                .explicit_value()
-                .is_none_or(|v| v.text() != source || !v.runs().is_empty() || !v.links().is_empty())
-            {
+            } else if self.committed.explicit_value().is_none_or(|v| {
+                v.text() != source
+                    || v.run_count() > 0
+                    || !v.links().is_empty()
+                    || !v.anchors().is_empty()
+                    || !v.paragraphs().is_empty()
+                    || !v.inline_images().is_empty()
+            }) {
                 self.committed.set(StyledText::from_plain_text(source));
             }
         }

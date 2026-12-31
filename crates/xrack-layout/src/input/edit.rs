@@ -655,8 +655,10 @@ impl TextEdit {
             return None;
         }
         let next = range.start + replacement.len();
-        let mut result = text.to_owned();
-        result.replace_range(range.clone(), &replacement);
+        let mut result = String::with_capacity(text.len() - range.len() + replacement.len());
+        result.push_str(&text[..range.start]);
+        result.push_str(&replacement);
+        result.push_str(&text[range.end..]);
         self.caret = boundary_after(&result, next);
         self.anchor = self.caret;
         self.trailing = !replacement.is_empty();

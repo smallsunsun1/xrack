@@ -855,6 +855,46 @@ mod tests {
     }
 
     #[test]
+    fn grouped_history_rebases_style_runs_after_switching_gaps_and_overwriting() {
+        let original = StyledText::from_html("<p>01234<b>abc</b>56789<i>def</i>  end</p>").unwrap();
+        let mut ui = Note(original.clone());
+        let (mut input, _) = focus(&ui);
+        let mut snapshots = vec![original];
+        for (marker, key) in [('1', "xy"), ('7', "pq"), ('1', "z"), ('8', "ghi")] {
+            let at = ui.0.text().find(marker).unwrap() + 1;
+            input.editor.as_mut().unwrap().place_caret(
+                ui.0.text(),
+                TextPosition {
+                    offset: at,
+                    trailing: false,
+                },
+                false,
+            );
+            type_word(&mut input, &mut ui, key);
+            snapshots.push(ui.0.clone());
+        }
+        let scene = ui.render();
+        let mut overwrite = scene.clone();
+        overwrite.set_property("overwrite-mode", true.into());
+        assert!(input.edit_text(
+            &mut ui,
+            &overwrite,
+            EditAction::Insert("P"),
+            EditSource::Keyboard,
+            Instant::now()
+        ));
+        snapshots.push(ui.0.clone());
+        for value in snapshots[..snapshots.len() - 1].iter().rev() {
+            replay(&mut input, &mut ui, false);
+            assert_eq!(&ui.0, value);
+        }
+        for value in &snapshots[1..] {
+            replay(&mut input, &mut ui, true);
+            assert_eq!(&ui.0, value);
+        }
+    }
+
+    #[test]
     fn editor_history_restores_named_targets_on_typing_and_same_text_paste() {
         let original = StyledText::from_html(
             "<p><a name='top'></a>A<a name='place'></a>BC<a name='end'></a></p>",

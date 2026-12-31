@@ -173,9 +173,17 @@ impl AnnotationChange {
     fn between(before: &StyledText, after: &StyledText) -> Self {
         let delta = after.text().len() as isize - before.text().len() as isize;
         let aligned = |a: usize, b: usize| a.checked_add_signed(delta) == Some(b);
-        let runs = RangeChange::between(before.runs(), after.runs(), |a, b| {
-            aligned(a.start, b.start) && aligned(a.end, b.end) && a.style == b.style
-        });
+        let runs = if let Some(first) = after.shifted_runs_from(before) {
+            RangeChange {
+                first,
+                before: Box::default(),
+                after: Box::default(),
+            }
+        } else {
+            RangeChange::between(before.runs(), after.runs(), |a, b| {
+                aligned(a.start, b.start) && aligned(a.end, b.end) && a.style == b.style
+            })
+        };
         let links = RangeChange::between(before.links(), after.links(), |a, b| {
             aligned(a.start, b.start) && aligned(a.end, b.end) && a.href == b.href
         });
