@@ -301,10 +301,11 @@ impl ViewportRenderStats {
 /// UI-thread state shared by a live-reload component and its native host.
 #[doc(hidden)]
 #[derive(Clone, Default)]
-pub struct WindowInspector(Rc<RefCell<State>>);
+pub struct WindowInspector(pub(super) Rc<RefCell<State>>);
 
 #[derive(Default)]
-struct State {
+pub(super) struct State {
+    pub(super) text_reads: super::text_inspection::TextInspections,
     attached: bool,
     picking: bool,
     selected: Option<String>,
@@ -327,7 +328,7 @@ struct State {
     next_frame: u64,
     diagnostics: Option<ui_trace::Buffer>,
     updated_requests: Vec<u64>,
-    generation: u64,
+    pub(super) generation: u64,
     next_sample: u64,
 }
 
@@ -348,7 +349,7 @@ impl WindowInspector {
 
     pub fn observing(&self) -> bool {
         let state = self.0.borrow();
-        state.record || state.profile || state.control
+        state.record || state.profile || state.control || state.text_reads.pending()
     }
 
     pub fn profiling(&self) -> bool {

@@ -351,6 +351,10 @@ fn text_view_properties_queries_and_events_agree_in_cli_mcp_and_resources() {
     assert_eq!(props["preedit-text"]["type"], "string");
     assert_eq!(props["cursor-color"]["type"], "color");
     assert_eq!(props["cursor-visible"]["type"], "bool");
+    assert_eq!(props["cursor-width"]["type"], "length");
+    assert_eq!(props["selection-handle-color"]["type"], "color");
+    assert_eq!(props["selection-handle-radius"]["type"], "length");
+    assert_eq!(props["selection-magnification"]["type"], "float");
     assert!(
         expected[1]["events"]
             .as_array()
@@ -706,6 +710,80 @@ fn a_late_positive_observation_cannot_satisfy_an_expired_wait() {
 }
 
 #[test]
+fn cli_and_mcp_share_bounded_read_only_editor_pages() {
+    use xrack_devtools_bridge::{Server, inspect};
+    let workspace = tempfile::tempdir().unwrap();
+    let root = workspace.path().canonicalize().unwrap();
+    let project = root.clone();
+    let host=Server::start(&root,"live.ui","Editor probe",&["ui.text@1"],move|call|{
+        let request=inspect::query(&call.op,&call.args)?;
+        let reply=if request["textNode"]=="root/#secret"{
+            json!({"textFault":"DENIED"})
+        }else{
+            json!({"generation":3,"snapshotId":"3-41","nodeKey":request["textNode"],"kind":"TextArea",
+                "documentRevision":"18","input":{"composing":true,"preeditRange":[12,15]},
+                "layout":{"space":"logical-window","caret":[28,42,2,21]},
+                "format":{"images":1,"links":2},"selection":{"anchor":12,"caret":4,"reversed":true},
+                "items":[{"index":request["offset"],"marks":["bold"],"displayRange":[0,16]}],
+                "count":9,"offset":request["offset"],"nextOffset":1,"unit":"line",
+                "properties":[{"value":"not part of this projection"}],"sourceVersions":{"private":3}})
+        };
+        inspect::project(&project,&call.op,&call.args,reply)
+    }).unwrap();
+    let id = &host.info.session_id;
+    let cli = Command::new(binary(
+        "XRACK_DEV_CLI",
+        option_env!("CARGO_BIN_EXE_xrack-dev"),
+    ))
+    .arg("--workspace")
+    .arg(&root)
+    .args([
+        "ui",
+        "text",
+        "--session",
+        id,
+        "--node",
+        "root/#body",
+        "--generation",
+        "3",
+        "--limit",
+        "1",
+        "--json",
+    ])
+    .output()
+    .unwrap();
+    assert!(cli.status.success(), "{cli:?}");
+    let expected: Value = serde_json::from_slice(&cli.stdout).unwrap();
+    let ask = |num, mut args: Value| {
+        args["sessionId"] = json!(id);
+        request(
+            num,
+            "tools/call",
+            json!({"name":"xrack_ui_text","arguments":args}),
+        )
+    };
+    let stream = start()
+        + &ask(2, json!({"nodeKey":"root/#body","generation":3,"limit":1}))
+        + &ask(
+            3,
+            json!({"nodeKey":"root/#body","snapshotId":"3-40","offset":1}),
+        )
+        + &ask(4, json!({"nodeKey":"root/#body","generation":2}))
+        + &ask(5, json!({"nodeKey":"root/#secret"}));
+    let replies = exchange(&root, &stream);
+    let report = |i: usize| &replies[i]["result"]["structuredContent"];
+    let page = &report(1)["data"];
+    assert_eq!(page, &expected["data"]);
+    assert_eq!(page["selection"]["reversed"], true);
+    assert_eq!(page["input"]["preeditRange"], json!([12, 15]));
+    assert_eq!(page["layout"]["caret"], json!([28, 42, 2, 21]));
+    assert!(page.get("properties").is_none() && page.get("sourceVersions").is_none());
+    assert_eq!(report(2)["error"]["code"], "CURSOR_STALE");
+    assert_eq!(report(3)["error"]["code"], "REVISION_CONFLICT");
+    assert_eq!(report(4)["error"]["code"], "DENIED");
+}
+
+#[test]
 fn separate_mcp_process_cannot_control_an_unapproved_session() {
     use xrack_devtools_bridge::{Server, inspect};
     let tmp = tempfile::tempdir().unwrap();
@@ -1053,6 +1131,7 @@ ui_node generation nodeKey! sessionId!
 ui_recording sessionId!
 ui_spatial generation limit offset sessionId! snapshotId viewport
 ui_stack frame! generation sessionId!
+ui_text generation limit nodeKey! offset sessionId! snapshotId
 ui_tree generation limit offset sessionId! snapshotId
 ui_wait equals! field generation nodeKey property! sessionId! timeoutMs"#;
 

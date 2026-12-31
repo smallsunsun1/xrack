@@ -19,6 +19,9 @@ pub(super) use lists::list_numbers;
 pub use lists::{ListItem, ListKind, ListMarker, ListStyle};
 mod markdown_export;
 mod markup;
+pub use markup::{
+    DocumentImageRequest, DocumentImages, DocumentImport, DocumentMarkup, DocumentResources,
+};
 mod model;
 mod paragraphs;
 mod preview_blocks;

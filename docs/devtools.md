@@ -188,6 +188,7 @@ previous generation remains active.
 | `ui tree` | `xrack_ui_tree` | Page through stable node keys and source sites |
 | `ui spatial` | `xrack_ui_spatial` | List visible SceneView3D views. Pass a `viewport` key to read its object hierarchy and available world positions without enabling picking |
 | `ui node` | `xrack_ui_node` | Inspect one exact `nodeKey` |
+| `ui text` | `xrack_ui_text` | Inspect the focused or retained selection, composing range, formatting counts and a bounded page of text geometry |
 | `ui diagnostics` | `xrack_ui_diagnostics` | Observe reload issues and applied source versions |
 | `ui model-read` | `xrack_ui_model_read` | Read one public model by `nodeKey` and `property`. Reuse `generation` and `modelRevision` for later pages when present |
 | `ui wait` | `xrack_ui_wait` | Wait for a scalar property or count. The time budget covers session lookup and polling. A late match is discarded and returns `matched=false`, `timedOut=true` |
@@ -195,6 +196,16 @@ previous generation remains active.
 | `ui recording` | `xrack_ui_recording` | Read an enabled action recording |
 | `profile read` | `xrack_profile_read` | Inspect retained plan entries, updates, render samples and presentation records |
 | `profile summary` | `xrack_profile_summary` | Summarize CPU samples and matched presentation timing in the active generation |
+
+Use the exact `nodeKey` from `ui tree` to query an editor or `StyledText`. With a Live host, this read does not require input permission and does not focus a field, scroll, or activate inspector picking.
+
+```powershell
+& $dev --workspace $project ui text --session $id --node 'root/#notes' --limit 12 --json
+```
+
+The equivalent MCP arguments are `sessionId`, `nodeKey` and optional `offset`, `limit`, `generation` and `snapshotId`. Pass `nextOffset` as the next offset, retaining both tokens. Restart if the host reports `CURSOR_STALE` or `REVISION_CONFLICT`. Each page contains up to 48 entries. The unit is an editable line, a table cell line, or a display fragment for `StyledText`. `layout.lines` counts visual rows separately. Coordinates are logical window pixels. Rectangles are x, y, width and height. Handle entries are x, y and radius. Cell indices and table depth are zero-based.
+
+`selection` uses committed UTF-8 byte offsets and includes the anchor and caret as UTF-16 indices in `utf16`. `preeditRange` and `displayRange` use UTF-8 byte offsets into the display projection. Counts, marks, coordinates and lengths are available without returning strings, URLs or picture bytes. Password fields return `DENIED`. Unmounted or hidden controls may report `NOT_CAPTURED`.
 
 Pin both `snapshotId` and `generation` while paging a UI or spatial tree.
 Changing a dynamic list may invalidate the projection without reloading

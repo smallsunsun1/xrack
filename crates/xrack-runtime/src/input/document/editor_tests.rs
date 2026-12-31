@@ -1,5 +1,219 @@
 use super::*;
 
+#[test]
+fn planned_images_validate_every_occurrence_before_loading_by_asset_identity() {
+    for (format, source) in [
+        (
+            DocumentMarkup::Html,
+            r#"<p>Text<img src="maps/north.png" alt="First"><img src="maps/../maps/north.png#pin" alt="Second"><img src="a.png" alt="Third"></p>"#,
+        ),
+        (
+            DocumentMarkup::Markdown,
+            "Text ![First](maps/north.png) ![Second](maps/../maps/north.png#pin) ![Third](a.png)",
+        ),
+    ] {
+        for mode in [DocumentImages::Inline, DocumentImages::Blocks] {
+            let input = DocumentImport::parse(source, format, mode).unwrap();
+            assert_eq!(
+                input.images().map(|r| r.alt).collect::<Vec<_>>(),
+                ["First", "Second", "Third"]
+            );
+            let plan = input
+                .plan(|r| {
+                    assert_eq!(r.placement, mode);
+                    r.same_origin_https("https://assets.example/docs/item.html")
+                })
+                .unwrap();
+            assert_eq!(
+                plan.keys(),
+                [
+                    "https://assets.example/docs/maps/north.png",
+                    "https://assets.example/docs/a.png"
+                ]
+            );
+            let mut calls = Vec::new();
+            let doc = plan
+                .document(|key| {
+                    calls.push(key.clone());
+                    Ok(pixel())
+                })
+                .unwrap();
+            assert_eq!(calls.len(), 2);
+            let mut alts = Vec::new();
+            for block in doc.blocks() {
+                match &block.kind {
+                    DocumentBlockKind::Paragraph(text) => {
+                        alts.extend(text.inline_images().iter().map(|x| x.image.alt()))
+                    }
+                    DocumentBlockKind::Image { alt, .. } => alts.push(alt.as_str()),
+                }
+            }
+            assert_eq!(alts, ["First", "Second", "Third"]);
+        }
+    }
+}
+
+#[test]
+fn image_preflight_rejects_cross_origin_or_denied_sources_and_preserves_each_size() {
+    for name in [
+        "//other.example/icon",
+        "https://other.example/icon",
+        "https://user@assets.example/icon",
+        "file:///icon",
+        "data:text/plain,hi",
+        "http://assets.example/a",
+    ] {
+        let html = format!("<img src='ok'><img src='{name}'>");
+        let result = DocumentImport::parse(&html, DocumentMarkup::Html, DocumentImages::Inline)
+            .and_then(|import| {
+                import.plan(|image| image.same_origin_https("https://assets.example/items/"))
+            })
+            .and_then(|plan| {
+                plan.styled_text(|_| panic!("load before all resources were accepted"))
+            });
+        assert!(matches!(result, Err(DocumentError::Image(_))), "{name}");
+    }
+    let input = DocumentImport::parse(
+        "<img src='asset:pin' alt='small' width='16'><img src='asset:pin' alt='large' width='32'>",
+        DocumentMarkup::Html,
+        DocumentImages::Inline,
+    )
+    .unwrap();
+    let mut sizes = Vec::new();
+    let plan = input
+        .plan(|r| {
+            sizes.push(r.size);
+            Ok(7u32)
+        })
+        .unwrap();
+    assert_eq!(sizes, [[Some(16.), None], [Some(32.), None]]);
+    let loaded = plan
+        .keys()
+        .iter()
+        .map(|id| (*id, pixel()))
+        .collect::<std::collections::HashMap<_, _>>();
+    let text = plan
+        .styled_text(|key| {
+            loaded
+                .get(key)
+                .cloned()
+                .ok_or_else(|| "not available".into())
+        })
+        .unwrap();
+    assert_eq!(
+        text.inline_images()
+            .iter()
+            .map(|x| x.image.width())
+            .collect::<Vec<_>>(),
+        [16., 32.]
+    );
+    let plan = DocumentImport::parse(
+        "![x](asset)",
+        DocumentMarkup::Markdown,
+        DocumentImages::Blocks,
+    )
+    .unwrap()
+    .source_keys()
+    .unwrap();
+    assert!(plan.styled_text(|_| panic!("wrong placement")).is_err());
+    assert!(
+        DocumentImport::parse(
+            "<img src='good'><script>oops</script>",
+            DocumentMarkup::Html,
+            DocumentImages::Blocks
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn image_export_recovers_native_markdown_when_verified_and_escapes_html_keys() {
+    let image = pixel();
+    let doc = StyledText::from_markdown_with_inline_images(
+        "**Day** ![a \\[b\\]](original.png) end",
+        |_| Ok(image.clone()),
+    )
+    .unwrap();
+    let native = doc
+        .to_markup_with_images(DocumentMarkup::Markdown, |_| Ok("images/map.png".into()))
+        .unwrap();
+    assert!(
+        native.contains("![a \\[b\\]](<images/map.png>)"),
+        "{native}"
+    );
+    assert!(!native.contains("original"));
+    assert_eq!(
+        StyledText::from_markdown_with_inline_images(&native, |_| Ok(image.clone())).unwrap(),
+        doc
+    );
+    let key = "images/Foo \"Bar\" & <Snow>.png";
+    let html = doc
+        .to_markup_with_images(DocumentMarkup::Html, |_| Ok(key.into()))
+        .unwrap();
+    assert!(
+        html.contains("&quot;Bar&quot; &amp; &lt;Snow&gt;"),
+        "{html}"
+    );
+    assert_eq!(
+        StyledText::from_html_with_inline_images(&html, |k| {
+            assert_eq!(k, key);
+            Ok(image.clone())
+        })
+        .unwrap(),
+        doc
+    );
+    for dangerous in [
+        "file:///secret",
+        "javascript:run()",
+        "//other.example/1",
+        "../escape",
+        "C:\\assets\\x",
+        "data:text/html;base64,Cg==",
+    ] {
+        assert!(
+            doc.to_markup_with_images(DocumentMarkup::Html, |_| Ok(dangerous.to_string()))
+                .is_err(),
+            "{dangerous}"
+        );
+    }
+    assert!(!doc.to_html().contains("src="));
+}
+
+#[test]
+fn position_and_dimension_overrides_fall_back_to_generated_html_in_markdown() {
+    let image = pixel();
+    let source = "<p>First <img alt='north' src='m' style='vertical-align:top;width:21px;height:22px'> last</p>";
+    let doc = StyledText::from_html_with_inline_images(source, |_| Ok(image.clone())).unwrap();
+    let markup = doc
+        .to_markup_with_images(DocumentMarkup::Markdown, |_| Ok("asset:map".into()))
+        .unwrap();
+    assert!(
+        markup.contains("<img") && markup.contains("width=\"21\""),
+        "{markup}"
+    );
+    let read =
+        StyledText::from_markdown_with_inline_images(&markup, |_| Ok(image.clone())).unwrap();
+    assert_eq!(read, doc);
+}
+
+#[test]
+fn nested_semantic_marks_accept_the_same_declarations_as_spans() {
+    for tag in [
+        "i", "cite", "del", "sub", "sup", "nobr", "em", "var", "kbd", "tt", "samp", "ins",
+        "strike", "dfn",
+    ] {
+        let markup = format!("<p>north <{tag} style='color:#258b80'>field</{tag}> west</p>");
+        let text = StyledText::from_html(&markup).unwrap();
+        assert_eq!(text.text(), "north field west");
+        assert_eq!(text.runs()[0].style.color, Some(crate::Color(0x258b80ff)));
+        assert_eq!(
+            StyledText::from_html(&text.to_html()).unwrap(),
+            text,
+            "{tag}"
+        );
+    }
+}
+
 fn pixel() -> ImageAsset {
     ImageAsset::Loaded(crate::LoadedImage::from_rgba8([1, 1], vec![255, 40, 60, 255]).unwrap())
 }

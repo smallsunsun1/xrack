@@ -219,6 +219,14 @@ impl Descriptor {
             Operation::Live if self.tool == "xrack_ui_wait" => {
                 json!({"generation":{"type":["integer","null"]},"matched":{"type":"boolean"},"timedOut":{"type":"boolean"}})
             }
+            Operation::Live if self.tool == "xrack_ui_text" => json!({
+                "generation":{"type":"integer"}, "snapshotId":{"type":"string"}, "nodeKey":{"type":"string"},
+                "kind":{"type":"string"}, "documentRevision":{"type":"string"},
+                "selection":{"type":["object","null"]}, "layout":{"type":"object"},
+                "format":{"type":"object"}, "input":{"type":"object"},
+                "unit":{"enum":["line","fragment"]}, "items":{"type":"array","maxItems":48},
+                "offset":{"type":"integer"}, "count":{"type":"integer"}, "nextOffset":{"type":["integer","null"]}
+            }),
             Operation::Live => json!({"generation":{"type":["integer","null"]}}),
             Operation::Studio => {
                 json!({"documentId":{"type":"string"},"revision":{"type":"string"},"objects":{"type":"array"},
@@ -602,6 +610,15 @@ pub const OPERATIONS: &[Descriptor] = &[
         "ui_node",
         "Read node properties and component state.",
         [SESSION, NODE, GENERATION]
+    ),
+    operation!(
+        Live,
+        Read,
+        "ui",
+        "text",
+        "ui_text",
+        "Inspect editor selection, IME, styles and logical window coordinates without returning text. Page lines or StyledText fragments with generation and snapshotId.",
+        [SESSION, NODE, GENERATION, TREE_SNAPSHOT, OFFSET, LIMIT]
     ),
     operation!(
         Live,

@@ -99,6 +99,43 @@ fn hiding_the_default_cursor_preserves_the_ime_and_custom_caret_bounds() {
 }
 
 #[test]
+fn touch_appearance_and_cursor_width_follow_the_same_live_bindings() {
+    let mut p = make();
+    select(&mut p, 3, 3);
+    let original = p.aot.component().get_caret_box();
+    assert_eq!(original.width(), Length(1.));
+    p.set("caret-stroke", Length(3.), |ui| {
+        ui.set_caret_stroke(Length(3.))
+    });
+    p.set("knob-radius", Length(8.), |ui| {
+        ui.set_knob_radius(Length(8.))
+    });
+    p.set("lens-zoom", 2.25_f64, |ui| ui.set_lens_zoom(2.25));
+    let ink = xrack_runtime::Color(0x1dbea1ff);
+    p.set("caret-ink", ink, |ui| ui.set_caret_ink(ink));
+    for id in ["field", "secret"] {
+        for node in [p.aot.node(id), p.interpreter.node(id)] {
+            assert_eq!(node.text_cursor_width(), 3.);
+            assert_eq!(node.length("selection-handle-radius"), Some(8.));
+            assert_eq!(node.color("selection-handle-color"), Some(ink));
+            assert_eq!(node.float("selection-magnification"), Some(2.25));
+        }
+    }
+    let current = p.aot.component().get_caret_box();
+    assert_eq!(original.min(), current.min());
+    assert_eq!(current.width(), Length(3.));
+    p.assert_property("caret-box", Demo::get_caret_box, current);
+    let at = p.aot.component().get_located();
+    assert_eq!(at.width(), Length(3.));
+    p.assert_property("located", Demo::get_located, at);
+    p.set("caret-stroke", Length(99.), |ui| {
+        ui.set_caret_stroke(Length(99.))
+    });
+    assert_eq!(p.aot.component().get_caret_box().width(), Length(16.));
+    p.assert_property("edits", Demo::get_edits, 0);
+}
+
+#[test]
 fn local_geometry_roundtrips_across_wrapping_and_grapheme_boundaries() {
     let mut p = make();
     p.assert_property("lines", Demo::get_lines, 2);

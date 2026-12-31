@@ -990,6 +990,7 @@ impl Interaction {
     }
 
     pub fn begin_text_composition(&mut self, scene: &Node, id: u64) -> bool {
+        self.set_touch_selection_handles(false);
         let cancelled = self.cancel_text_composition_in(scene, None);
         if let Some(context) = CustomEditContext::capture(self, scene) {
             self.cancel_shortcut_sequence();

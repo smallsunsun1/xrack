@@ -16,6 +16,7 @@ impl Interaction {
             self.last_editor_click = None;
             self.text_selection_scroll = None;
             self.touch_selection_handles = None;
+            self.touch_drag_selecting = None;
             self.text_offsets.remove(&target.path);
             self.history.break_group();
         }
@@ -128,6 +129,9 @@ impl Interaction {
     #[doc(hidden)]
     pub fn set_editor_window_active(&mut self, active: bool) {
         self.editor_window_inactive = !active;
+        if !active {
+            self.set_touch_selection_handles(false);
+        }
         if !active && let Some(editor) = &mut self.editor {
             editor.password_echo = None;
         }
@@ -360,6 +364,9 @@ impl Interaction {
         }
 
         let active = self.focused.as_ref() == Some(target);
+        if active && action.changes_text() {
+            self.set_touch_selection_handles(false);
+        }
         let explicit = matches!(action, EditAction::ReplaceRange { .. });
         let mut inactive = (!active).then(|| {
             self.displayed_editor(node, &target.path)

@@ -477,6 +477,9 @@ export component TextSurfaceDemo inherits Window {
     in property <bool> decorative: false;
     in property <bool> draw-caret: true;
     in property <color> caret-ink: #e92352;
+    in property <length> caret-stroke: 1px;
+    in property <length> knob-radius: 5.5px;
+    in property <float> lens-zoom: 1.6;
     in property <string> spoken: "";
     out property <string> marked <- field.preedit-text;
     out property <string> display <- field.display-text;
@@ -504,6 +507,10 @@ export component TextSurfaceDemo inherits Window {
         accessible-labelled-by: caption;
         cursor-visible <- root.draw-caret;
         cursor-color <- root.caret-ink;
+        cursor-width <- root.caret-stroke;
+        selection-handle-color <- root.caret-ink;
+        selection-handle-radius <- root.knob-radius;
+        selection-magnification <- root.lens-zoom;
         accessible-name <- root.spoken;
         document-revision <- root.revision;
         enabled <- !root.blocked; read-only <- root.locked;
@@ -517,6 +524,10 @@ export component TextSurfaceDemo inherits Window {
     secret := LineEdit {
         cursor-visible <- root.draw-caret;
         cursor-color <- root.caret-ink;
+        cursor-width <- root.caret-stroke;
+        selection-handle-color <- root.caret-ink;
+        selection-handle-radius <- root.knob-radius;
+        selection-magnification <- root.lens-zoom;
         x: 36px; y: 130px; width: 220px; height: 40px;
         input-type: password; password-character: "*";
         text: "a👩‍💻b";

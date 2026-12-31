@@ -5,7 +5,8 @@ use std::{fmt::Write, ops::Range};
 
 #[derive(Clone, Copy, Default)]
 struct HtmlImages<'a> {
-    png: &'a [(usize, String)],
+    sources: &'a [(usize, String)],
+    png: bool,
     missing_alt: &'static str,
 }
 
@@ -14,6 +15,71 @@ impl StyledText {
     /// File paths and application actions remain ordinary, inert labels.
     pub fn to_html(&self) -> String {
         self.serialize_html(0..self.text().len(), HtmlImages::default())
+    }
+
+    /// Export only application-approved references. Original import locations
+    /// never become clipboard or export URLs implicitly. File hosts can return
+    /// a relative asset name. Self-contained documents can supply PNG data.
+    pub fn to_markup_with_images(
+        &self,
+        format: super::DocumentMarkup,
+        mut name: impl FnMut(&crate::InlineImage) -> Result<String, String>,
+    ) -> Result<String, super::DocumentError> {
+        use super::{DocumentError, DocumentMarkup};
+        if self.inline_images().is_empty() {
+            return Ok(match format {
+                DocumentMarkup::Html => self.to_html(),
+                DocumentMarkup::Markdown => self.to_markdown(),
+            });
+        }
+        let mut sources = Vec::with_capacity(self.inline_images().len());
+        for item in self.inline_images() {
+            let value = name(&item.image).map_err(DocumentError::Image)?;
+            if !image_reference(&value) {
+                return Err(DocumentError::Markup("unsupported exported image source"));
+            }
+            sources.push((item.start, value));
+        }
+        let references = sources
+            .iter()
+            .zip(self.inline_images())
+            .map(|((_, name), item)| (name.as_str(), item.image.source()))
+            .collect::<std::collections::HashMap<_, _>>();
+        if sources
+            .iter()
+            .zip(self.inline_images())
+            .any(|((_, name), item)| {
+                references.get(&name[..]).copied() != Some(item.image.source())
+            })
+        {
+            return Err(DocumentError::Markup(
+                "one image source refers to different assets",
+            ));
+        }
+        if format == DocumentMarkup::Markdown
+            && let Some(text) = self.native_markdown(&sources)
+            && Self::from_markdown_with_inline_images(&text, |name| {
+                references
+                    .get(name)
+                    .map(|img| crate::ImageAsset::from((**img).clone()))
+                    .ok_or_else(|| "unmapped Markdown image".into())
+            })
+            .is_ok_and(|doc| doc == *self)
+        {
+            return Ok(text);
+        }
+        let html = self.serialize_html(
+            0..self.text().len(),
+            HtmlImages {
+                sources: &sources,
+                ..Default::default()
+            },
+        );
+        Ok(if format == DocumentMarkup::Markdown {
+            format!("<div>{html}</div>")
+        } else {
+            html
+        })
     }
 
     /// Both endpoints must be committed UTF-8 grapheme boundaries.
@@ -32,7 +98,8 @@ impl StyledText {
         self.checked_fragment(
             range,
             HtmlImages {
-                png: images,
+                sources: images,
+                png: true,
                 missing_alt: crate::INLINE_OBJECT,
             },
         )
@@ -40,15 +107,10 @@ impl StyledText {
 
     fn checked_fragment(&self, range: Range<usize>, pictures: HtmlImages<'_>) -> Option<String> {
         self.text().get(range.clone())?;
-        let images = pictures.png;
+        let images = pictures.sources;
         if images.windows(2).any(|pair| pair[0].0 >= pair[1].0)
             || images.iter().any(|(at, data)| {
-                !range.contains(at)
-                    || self.inline_image_at(*at).is_none()
-                    || data.is_empty()
-                    || !data
-                        .bytes()
-                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='))
+                !range.contains(at) || self.inline_image_at(*at).is_none() || !png_payload(data)
             })
         {
             return None;
@@ -374,14 +436,15 @@ impl StyledText {
             write_span(out, style, |out| {
                 if let Some(image) = self.inline_image_at(part.start) {
                     if let Ok(i) = images
-                        .png
+                        .sources
                         .binary_search_by_key(&part.start, |entry| entry.0)
                     {
-                        let _ = write!(
-                            out,
-                            "<img src=\"data:image/png;base64,{}\"",
-                            images.png[i].1
-                        );
+                        out.push_str("<img src=\"");
+                        if images.png {
+                            out.push_str("data:image/png;base64,");
+                        }
+                        escape(out, &images.sources[i].1);
+                        out.push('"');
                         let natural = crate::ImageAsset::from(image.source().clone()).size();
                         if [image.width(), image.height()] != natural.map(|v| v as f32) {
                             let _ = write!(
@@ -482,6 +545,32 @@ pub(super) fn portable_href(value: &str) -> bool {
             && url.username().is_empty()
             && url.password().is_none()
     })
+}
+
+fn png_payload(data: &str) -> bool {
+    !data.is_empty()
+        && data
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'='))
+}
+fn image_reference(source: &str) -> bool {
+    if let Some(payload) = source.strip_prefix("data:image/png;base64,") {
+        return png_payload(payload);
+    }
+    if source.is_empty()
+        || source.trim() != source
+        || source.contains(char::is_control)
+        || source.starts_with('/')
+        || source.contains('\\')
+    {
+        return false;
+    }
+    if let Ok(parsed) = url::Url::parse(source) {
+        return matches!(parsed.scheme(), "https" | "asset")
+            && parsed.username().is_empty()
+            && parsed.password().is_none();
+    }
+    !source.contains(':') && !source.split('/').any(|part| part == "..")
 }
 
 fn escape(out: &mut String, value: &str) {

@@ -19,6 +19,27 @@ The macOS C++ sample places a native label and an XRack subview in one AppKit wi
 
 ## Edit rich documents
 
+### Resolve images with the host's asset policy
+
+Use `DocumentImport` to separate markup validation, resource authorization and decoding. HTML and Markdown use the same API. An inline image belongs to a paragraph. A block image gets a document ID. The pending import does not open files or contact a server.
+
+```rust
+use std::collections::HashMap;
+use xrack::{DocumentError, DocumentImages, DocumentImport, DocumentMarkup, ImageAsset, StyledText};
+
+fn read_note(source: &str, loaded: &HashMap<String, ImageAsset>) -> Result<StyledText, DocumentError> {
+    let note = DocumentImport::parse(source, DocumentMarkup::Html, DocumentImages::Inline)?;
+    let resources = note.plan(|request| {
+        request.same_origin_https("https://assets.example/manual/page.html")
+    })?;
+    resources.styled_text(|key| loaded.get(key).cloned().ok_or_else(|| "Missing note image".into()))
+}
+```
+
+Inspect `images()` for occurrences in reading order, including alternate text and dimensions. The policy supplied to `plan` can instead return a typed asset ID, a validated local path or an embedded image key. It runs for each occurrence before any loader is invoked. `keys()` returns the unique keys in first-use order. For asynchronous hosts, prefetch those keys and finish with `document` or `styled_text` once all assets are available. A rejected load leaves the current document untouched. `same_origin_https` only resolves keys. The host owns redirect policy, path restrictions and byte limits.
+
+`StyledText::to_markup_with_images` uses export names chosen by the application. It supports relative names, asset identifiers, HTTPS references and embedded PNGs. Markdown can use ordinary image syntax when re-import preserves the document. Resized, floating and other rich pictures can use a generated HTML block instead. The clipboard has a separate, local-only import path.
+
 Use `RichDocument::selection_mark` and `selection_color` to inspect the current selection. Both return a `SelectionAttribute` inside a `Result`. `Empty` means the range contains no text, `Mixed` means the attribute varies, and `Uniform(value)` means all selected text shares the value. `Uniform(None)` for color indicates inherited text color.
 
 ```rust

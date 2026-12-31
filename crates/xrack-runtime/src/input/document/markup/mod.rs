@@ -1,11 +1,15 @@
 //! Import a deliberately small set of document semantics. HTML is tokenized
 //! into text and style annotations. No browser, scripts or automatic resource
 //! loading are involved. The application owns the image resolver.
+mod resources;
 use super::super::styled_text::Markdown;
 use super::css;
 use super::{DocumentBlockKind, DocumentError, ImageAsset, RichDocument, StyledText, TextStyle};
 use html5gum::{StartTag, Token, Tokenizer};
 use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+pub use resources::{
+    DocumentImageRequest, DocumentImages, DocumentImport, DocumentMarkup, DocumentResources,
+};
 use std::collections::HashMap;
 
 const DEPTH: usize = 128;
@@ -15,23 +19,25 @@ use DocumentError::Markup;
 
 impl RichDocument {
     /// Import Markdown, including safe HTML fragments and referenced images.
-    /// Pictures are standalone blocks. The resolver is called in reading order
+    /// Pictures are standalone blocks. Resolve distinct sources in first-use order
     /// only after all markup has been validated.
     pub fn from_markdown_with_images(
         source: &str,
-        resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
+        mut resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
     ) -> Result<Self> {
-        Import::parse_markdown(source, false, false)?.finish(resolve)
+        DocumentImport::parse(source, DocumentMarkup::Markdown, DocumentImages::Blocks)?
+            .source_keys()?
+            .document(|key| resolve(key))
     }
     /// Import an HTML document or fragment using the same block model and
     /// resource policy as Markdown. Unsupported markup fails explicitly.
     pub fn from_html_with_images(
         source: &str,
-        resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
+        mut resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
     ) -> Result<Self> {
-        let mut importer = Import::default();
-        importer.html(source)?;
-        importer.finish(resolve)
+        DocumentImport::parse(source, DocumentMarkup::Html, DocumentImages::Blocks)?
+            .source_keys()?
+            .document(|key| resolve(key))
     }
 }
 
@@ -102,21 +108,20 @@ impl StyledText {
     /// validation. The host applies its own resource policy in the resolver.
     pub fn from_html_with_inline_images(
         source: &str,
-        resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
+        mut resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
     ) -> Result<Self> {
-        let mut importer = Import {
-            inline: true,
-            ..Default::default()
-        };
-        importer.html(source)?;
-        importer.finish_inline(resolve)
+        DocumentImport::parse(source, DocumentMarkup::Html, DocumentImages::Inline)?
+            .source_keys()?
+            .styled_text(|key| resolve(key))
     }
     /// Markdown with editable lists and application-resolved, in-flow images.
     pub fn from_markdown_with_inline_images(
         source: &str,
-        resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
+        mut resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
     ) -> Result<Self> {
-        Import::parse_markdown(source, true, false)?.finish_inline(resolve)
+        DocumentImport::parse(source, DocumentMarkup::Markdown, DocumentImages::Inline)?
+            .source_keys()?
+            .styled_text(|key| resolve(key))
     }
     /// A binding may be evaluated while the user is still typing markup.
     /// Ignore unsupported decorations locally. Never open external resources.
@@ -522,7 +527,11 @@ struct Frame {
 
 enum Pending {
     Text(StyledText),
-    Image { source: String, alt: String },
+    Image {
+        source: String,
+        alt: String,
+        size: [Option<f64>; 2],
+    },
 }
 
 fn string(bytes: &[u8]) -> Result<&str> {
@@ -631,15 +640,8 @@ impl Import {
             return Err(Markup("linked images are not supported"));
         }
         self.flush();
-        self.blocks.push(Pending::Image { source, alt });
+        self.blocks.push(Pending::Image { source, alt, size });
         Ok(())
-    }
-
-    fn finish_inline(
-        self,
-        resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
-    ) -> Result<StyledText> {
-        self.pending_text()?.resolve(resolve)
     }
 
     fn pending_text(mut self) -> Result<PendingText> {
@@ -664,30 +666,6 @@ impl Import {
             text,
             images: self.inline_images,
         })
-    }
-
-    fn finish(
-        mut self,
-        mut resolve: impl FnMut(&str) -> std::result::Result<ImageAsset, String>,
-    ) -> Result<RichDocument> {
-        if !self.tags.is_empty() || !self.text.stack.is_empty() || self.text.active_link.is_some() {
-            return Err(Markup("unclosed element"));
-        }
-        self.flush();
-        let mut blocks = Vec::new();
-        for block in self.blocks {
-            match block {
-                Pending::Text(text) => {
-                    let doc = RichDocument::from_styled_text(text)?;
-                    blocks.extend(doc.state.blocks.into_iter().map(|b| b.kind));
-                }
-                Pending::Image { source, alt } => {
-                    let source = resolve(&source).map_err(DocumentError::Image)?;
-                    blocks.push(DocumentBlockKind::Image { source, alt });
-                }
-            }
-        }
-        RichDocument::from_blocks(blocks)
     }
 
     fn html(&mut self, markup: &str) -> Result<()> {
@@ -932,6 +910,19 @@ impl Import {
                             | "big"
                             | "s"
                             | "q"
+                            | "cite"
+                            | "dfn"
+                            | "var"
+                            | "samp"
+                            | "tt"
+                            | "kbd"
+                            | "sup"
+                            | "sub"
+                            | "nobr"
+                            | "del"
+                            | "strike"
+                            | "ins"
+                            | "abbr"
                             | "dl"
                     ) || name == "pre"
                         || name == "blockquote"

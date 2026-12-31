@@ -160,7 +160,7 @@ fn rectangle(x: f32, y: f32, w: f32, h: f32) -> Bounds2D {
     Bounds2D::new(p(x, y), p(x + w, y + h))
 }
 
-fn caret_rect(layout: &TextAreaLayout, scroll: Point, pos: TextPosition) -> Bounds2D {
+fn caret_rect(layout: &TextAreaLayout, scroll: Point, pos: TextPosition, width: f32) -> Bounds2D {
     let line = layout.line_index(pos);
     let Some(visual) = layout.visual_line(line) else {
         return Bounds2D::default();
@@ -178,7 +178,7 @@ fn caret_rect(layout: &TextAreaLayout, scroll: Point, pos: TextPosition) -> Boun
     rectangle(
         layout.area.x + layout.line_offset(line) + x - scroll.x,
         layout.area.y + layout.line_top(line) - scroll.y,
-        1.,
+        width,
         layout.line_height_at(line),
     )
 }
@@ -193,6 +193,7 @@ fn grapheme_start(line: &VisualTextLine, within: usize) -> usize {
 /// unmasked copy of a password or any composition string.
 #[derive(PartialEq)]
 struct EditorMap {
+    cursor_width: f32,
     layout: TextAreaLayout,
     scroll: Point,
     // Empty for ordinary text. Its shaped lines already contain every stop.
@@ -233,6 +234,7 @@ impl TextPositionMap for EditorMap {
                 offset,
                 trailing: false,
             },
+            self.cursor_width,
         )
     }
 }
@@ -333,11 +335,17 @@ fn editor(
             }
             pos
         });
-        view.publish_cursor(caret_rect(&layout, scroll, position));
+        view.publish_cursor(caret_rect(
+            &layout,
+            scroll,
+            position,
+            node.text_cursor_width(),
+        ));
     }
     if view.observes(text_query::POSITIONS) {
         if mark.is_empty() && !node.password_masked() {
             view.publish_map(EditorMap {
+                cursor_width: node.text_cursor_width(),
                 layout,
                 scroll,
                 edges: Vec::new(),
@@ -373,6 +381,7 @@ fn editor(
             })
             .collect();
         view.publish_map(EditorMap {
+            cursor_width: node.text_cursor_width(),
             layout,
             scroll,
             edges,

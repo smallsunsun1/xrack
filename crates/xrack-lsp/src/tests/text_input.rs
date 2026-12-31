@@ -569,7 +569,11 @@ fn text_view_accessible_labels_complete_only_stable_static_text_targets() {
         let items = complete_at(&format!(
             "component Demo inherits Window {{ {kind} {{ cursor-|"
         ));
-        for (name, ty) in [("cursor-visible", "bool"), ("cursor-color", "color")] {
+        for (name, ty) in [
+            ("cursor-visible", "bool"),
+            ("cursor-color", "color"),
+            ("cursor-width", "length"),
+        ] {
             assert!(
                 items
                     .iter()
@@ -578,6 +582,21 @@ fn text_view_accessible_labels_complete_only_stable_static_text_targets() {
             );
         }
         assert!(!items.iter().any(|item| item["label"] == "cursor-rectangle"));
+        let items = complete_at(&format!(
+            "component Demo inherits Window {{ {kind} {{ selection-|"
+        ));
+        for (name, ty) in [
+            ("selection-handle-radius", "length"),
+            ("selection-handle-color", "color"),
+            ("selection-magnification", "float"),
+        ] {
+            assert!(
+                items
+                    .iter()
+                    .any(|item| item["label"] == name && item["detail"] == ty),
+                "{kind}.{name}"
+            );
+        }
     }
     let source = "component Demo inherits Window { title := Label {} note := StyledText {} other := Button {} input := TextInput { accessible-labelled-by: | } }";
     let items = complete_at(source);

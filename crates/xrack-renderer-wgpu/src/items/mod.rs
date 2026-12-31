@@ -12,6 +12,7 @@ pub(crate) mod canvas_tiles;
 pub(crate) mod canvas_worker;
 pub(crate) mod controls;
 pub(crate) mod custom_item;
+mod editor_lens;
 pub(crate) mod entry;
 mod light_table;
 pub(crate) mod primitive;

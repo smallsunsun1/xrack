@@ -16,6 +16,7 @@ const TIMEOUT: Duration = Duration::from_secs(2);
 #[serde(untagged)]
 pub(crate) enum Query {
     ReadModel(ModelQuery),
+    ReadText(TextQuery),
     Input(InputQuery),
 }
 
@@ -33,12 +34,111 @@ enum InputAction {
     Fill { id: String, text: String },
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct TextQuery {
+    text_node: String,
+    offset: usize,
+    limit: usize,
+    generation: Option<u64>,
+}
+
+fn text_reply(key: &str, generation: u64, page: xrack_runtime::InspectedText) -> Json {
+    let selection = page.selection.map(|[anchor, caret]| {
+        json!({
+            "anchor":anchor,"caret":caret,"start":anchor.min(caret),"end":anchor.max(caret),
+            "reversed":caret<anchor,"utf16":page.selection_utf16
+        })
+    });
+    let next = page.offset.saturating_add(page.items.len());
+    let items: Vec<_> = page
+        .items
+        .into_iter()
+        .enumerate()
+        .map(|(i, r)| {
+            let cell = r.cell.map(|[row, column, rows, columns, depth]| {
+                json!({
+                    "row":row,"column":column,"rowSpan":rows,"columnSpan":columns,"depth":depth
+                })
+            });
+            json!({"index":page.offset+i,"displayRange":r.range,"bounds":r.rect,"visible":r.visible,
+            "rtl":r.rtl,"cell":cell,"marks":r.marks})
+        })
+        .collect();
+    json!({
+        "nodeKey":key,"kind":page.kind,"generation":generation,"snapshotId":format!("{}-{}",generation,page.snapshot),
+        "documentRevision":page.revision.to_string(),"selection":selection,
+        "input":{"focused":page.focused,"readOnly":page.read_only,"placeholder":page.placeholder,
+            "composing":page.composing,"preeditRange":page.preedit,
+            "committed":{"bytes":page.committed[0],"utf16":page.committed[1]},
+            "displayed":{"bytes":page.displayed[0],"utf16":page.displayed[1]}},
+        "format":{"runs":page.runs,"links":page.links,"images":page.images,
+            "paragraphs":page.paragraphs,"tables":page.tables},
+        "layout":{"space":"logical-window","viewport":page.viewport,"caret":page.caret,
+            "scroll":page.scroll,"maxScroll":page.max_scroll,"lines":page.line_count,
+            "handles":page.handles,"magnifier":page.magnifier},
+        "unit":page.unit,"offset":page.offset,"count":page.count,
+        "items":items,"nextOffset":(next<page.count).then_some(next)
+    })
+}
+
+fn read_text(
+    ui: &WeakComponent<ReloadableInstance>,
+    query: TextQuery,
+) -> Result<Json, &'static str> {
+    use xrack_runtime::{Component, TextInspectionRequest};
+    if !(1..=48).contains(&query.limit) || query.text_node.is_empty() {
+        return Err("INVALID_ARGUMENT");
+    }
+    let deadline = Instant::now() + TIMEOUT;
+    let (tx, rx) = mpsc::channel();
+    ui.upgrade_in_event_loop(move |live| {
+        let result = (|| {
+            let generation = live.source_generation();
+            if query.generation.is_some_and(|n| n != generation) {
+                return Err("REVISION_CONFLICT");
+            }
+            if Instant::now() >= deadline {
+                return Err("DEADLINE_EXCEEDED");
+            }
+            let (scene, path) = crate::live_inspect::text_target(&live, &query.text_node)?;
+            let (reply, result) = mpsc::channel();
+            live.inspector().request_text(
+                &scene,
+                TextInspectionRequest {
+                    generation,
+                    deadline,
+                    path,
+                    offset: query.offset,
+                    limit: query.limit,
+                    reply,
+                },
+            );
+            Ok((query.text_node, generation, result))
+        })();
+        let _ = tx.send(result);
+    })
+    .map_err(|_| "BUSY")?;
+    let left = || deadline.saturating_duration_since(Instant::now());
+    let (key, generation, reply) = rx.recv_timeout(left()).map_err(|_| "DEADLINE_EXCEEDED")??;
+    let page = reply
+        .recv_timeout(left())
+        .map_err(|_| "DEADLINE_EXCEEDED")??;
+    Ok(text_reply(&key, generation, page))
+}
+
 pub(crate) fn run_query(
     query: Query,
     ui: &WeakComponent<ReloadableInstance>,
     editor: &EditorSources,
 ) -> Json {
     match query {
+        Query::ReadText(query) => {
+            let mut response =
+                read_text(ui, query).unwrap_or_else(|code| json!({"textFault":code}));
+            response["sourceVersions"] = json!(editor.source_versions());
+            response
+        }
         Query::ReadModel(query) => {
             let (reply, received) = mpsc::channel();
             let sources = editor.clone();

@@ -689,6 +689,62 @@ fn selection_knob(view: &EmbeddedView, trailing: bool) -> Option<EmbeddedPoint> 
 }
 
 #[test]
+fn embedded_tap_drag_and_hold_share_caret_affinity_and_menu_lifetime()
+-> Result<(), Box<dyn std::error::Error>> {
+    use EmbeddedTouchPhase::{Begin, Cancel, End, Move};
+    let interpreted =
+        load_mlir_file("tests/mobile/assets/consumer.mlir")?.create("TextMenuConsumer")?;
+    for mut view in [
+        offscreen_view(TextMenuConsumer::new(), [360, 300], 1.)?,
+        offscreen_view(interpreted, [360, 300], 1.)?,
+    ] {
+        let start = EmbeddedPoint { x: 36., y: 44. };
+        view.touch(61, Begin, start);
+        view.touch(61, End, start);
+        view.snapshot()?;
+        let knob = {
+            let (frame, input, renderer) = view.frame_context().ok_or("missing text frame")?;
+            let handles =
+                renderer
+                    .text
+                    .touch_selection_handles(frame.scene(), frame.layout(), input);
+            assert_eq!(handles.len(), 1);
+            handles[0].center
+        };
+        let at = EmbeddedPoint { x: 170., y: knob.y };
+        assert!(view.touch(62, Begin, knob));
+        assert!(view.touch(62, Move, at));
+        view.snapshot()?;
+        let selection = view.editor().ok_or("missing caret during drag")?.selection;
+        assert_eq!(selection, [10, 10]);
+        assert!(view.touch(62, Cancel, at));
+        assert!(view.take_text_menu().is_none());
+        let word = view.begin_text_menu(start).ok_or("missing menu")?;
+        view.snapshot()?;
+        assert!(view.text_menu_is_current(word.session));
+        assert_eq!(view.editor().ok_or("missing selection")?.selection, [0, 5]);
+        let right = selection_knob(&view, true).ok_or("missing right handle")?;
+        let moved = EmbeddedPoint {
+            x: 170.,
+            y: right.y,
+        };
+        assert!(view.touch(63, Begin, right));
+        assert!(view.touch(63, End, moved));
+        view.snapshot()?;
+        let all = view.take_text_menu().ok_or("missing expanded menu")?;
+        assert!(view.text_menu_is_current(all.session));
+        let repeated = view.begin_text_menu(start).ok_or("hold inside selection")?;
+        assert!(view.text_menu_is_current(repeated.session));
+        assert!(!view.text_menu_is_current(all.session));
+        assert_eq!(
+            view.editor().ok_or("missing expanded selection")?.selection,
+            [0, 10]
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn embedded_selection_handles_keep_the_opposite_endpoint_and_reopen_the_menu()
 -> Result<(), Box<dyn std::error::Error>> {
     use EmbeddedTouchPhase::{Begin, End, Move};

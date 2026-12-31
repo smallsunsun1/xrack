@@ -7,14 +7,32 @@ impl Interaction {
 
     #[doc(hidden)]
     pub fn set_touch_selection_handles(&mut self, visible: bool) {
-        self.touch_selection_handles = self.focused.clone().filter(|_| visible);
+        self.finish_touch_selection_scroll();
+        self.touch_selection_handles = self
+            .focused
+            .clone()
+            .filter(|_| visible && !self.editor_window_inactive && !self.text_composition_active());
     }
 
     #[doc(hidden)]
     pub fn touch_selection_target(&self) -> Option<&Target> {
-        self.touch_selection_handles
-            .as_ref()
-            .filter(|target| self.focused.as_ref() == Some(*target))
+        self.touch_selection_handles.as_ref().filter(|target| {
+            self.focused.as_ref() == Some(*target)
+                && !self.editor_window_inactive
+                && !self.text_composition_active()
+        })
+    }
+
+    /// Publish the handle gesture for hosts that drive the renderer directly.
+    #[doc(hidden)]
+    pub fn begin_touch_editor_drag(&mut self, selecting: bool) {
+        self.touch_drag_selecting = self.touch_selection_target().map(|_| selecting);
+    }
+
+    #[doc(hidden)]
+    pub fn touch_editor_drag_selecting(&self) -> Option<bool> {
+        self.touch_selection_target()?;
+        self.touch_drag_selecting
     }
 
     pub fn dismiss_menu(&mut self) {
@@ -543,6 +561,7 @@ impl Interaction {
             return true;
         };
         self.focused.as_ref() == Some(&menu.trigger)
+            && menu.trigger.text_node_in(scene).is_some()
             && self
                 .context_editor(scene, layout, &menu.trigger)
                 .is_some_and(|node| {

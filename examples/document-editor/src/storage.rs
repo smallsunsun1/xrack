@@ -951,11 +951,13 @@ pub fn picture(path: &Path, current: &RichDocument) -> io::Result<ImageAsset> {
     budget.decode(&bounded_file(path, PICTURE_BYTES)?, false)
 }
 
-fn imported_picture(
-    directory: &Path,
-    name: &str,
-    budget: &mut ImageBudget,
-) -> io::Result<ImageAsset> {
+#[derive(Hash, Eq, PartialEq)]
+enum PictureKey {
+    Embedded(String),
+    Local(std::path::PathBuf),
+}
+
+fn picture_path(directory: &Path, name: &str) -> io::Result<std::path::PathBuf> {
     let bad = || io::Error::other("Use a relative image path inside the document folder");
     let relative = Path::new(name);
     if relative.has_root() || name.contains(['\\', ':', '\0', '?', '#']) {
@@ -981,7 +983,7 @@ fn imported_picture(
     if !file.is_file() || !file.starts_with(directory) {
         return Err(bad());
     }
-    budget.decode(&bounded_file(&file, PICTURE_BYTES)?, false)
+    Ok(file)
 }
 
 fn decode_document(data: &str) -> io::Result<RichDocument> {
@@ -1051,45 +1053,47 @@ pub fn read_with_options(path: &Path, inline: bool) -> io::Result<RichDocument> 
         .parent()
         .ok_or_else(|| io::Error::other("Missing document folder"))?
         .to_owned();
-    let mut budget = ImageBudget::default();
-    let mut images = std::collections::HashMap::new();
-    let resolve = |name: &str| {
-        if let Some(asset) = images.get(name) {
-            return Ok(ImageAsset::clone(asset));
-        }
-        let asset = if let Some(data) = name.strip_prefix("data:image/png;base64,") {
-            let bytes = STANDARD
-                .decode(data)
-                .map_err(|_| "Invalid embedded PNG data".to_owned())?;
-            budget.decode(&bytes, true).map_err(|err| err.to_string())?
-        } else {
-            imported_picture(&directory, name, &mut budget)
-                .map_err(|e| format!("Picture import failed ({e})"))?
-        };
-        images.insert(name.to_owned(), asset.clone());
-        Ok(asset)
-    };
-    let markdown = matches!(ext.as_str(), "md" | "markdown");
-    let doc = if inline || content.contains("data:image/png;base64,") {
-        let content = if markdown {
-            StyledText::from_markdown_with_inline_images(content, resolve)
-        } else {
-            StyledText::from_html_with_inline_images(content, resolve)
-        }
-        .map_err(io::Error::other)?;
-        RichDocument::from_styled_text(content)
-    } else if markdown {
-        RichDocument::from_markdown_with_images(content, resolve)
+    let format = if matches!(ext.as_str(), "md" | "markdown") {
+        xrack::DocumentMarkup::Markdown
     } else {
-        RichDocument::from_html_with_images(content, resolve)
+        xrack::DocumentMarkup::Html
+    };
+    let images = if inline || content.contains("data:image/png;base64,") {
+        xrack::DocumentImages::Inline
+    } else {
+        xrack::DocumentImages::Blocks
+    };
+    let import = xrack::DocumentImport::parse(content, format, images).map_err(io::Error::other)?;
+    let plan = import
+        .plan(|request| {
+            check_alt(request.alt).map_err(|e| e.to_string())?;
+            if let Some(payload) = request.source.strip_prefix("data:image/png;base64,") {
+                return Ok(PictureKey::Embedded(payload.to_owned()));
+            }
+            picture_path(&directory, request.source)
+                .map(PictureKey::Local)
+                .map_err(|e| format!("Picture import failed ({e})"))
+        })
+        .map_err(io::Error::other)?;
+    if plan.keys().len() > MAX_IMAGES {
+        return Err(io::Error::other("Too many document images"));
     }
-    .map_err(io::Error::other)?;
-    for block in doc.blocks() {
-        if let DocumentBlockKind::Image { alt, .. } = &block.kind {
-            check_alt(alt)?;
+    let mut budget = ImageBudget::default();
+    plan.document(|key| {
+        match key {
+            PictureKey::Embedded(payload) => {
+                let bytes = STANDARD
+                    .decode(payload)
+                    .map_err(|_| "Invalid embedded PNG data".to_owned())?;
+                budget.decode(&bytes, true)
+            }
+            PictureKey::Local(path) => {
+                bounded_file(path, PICTURE_BYTES).and_then(|bytes| budget.decode(&bytes, false))
+            }
         }
-    }
-    Ok(doc)
+        .map_err(|e| format!("Picture import failed ({e})"))
+    })
+    .map_err(io::Error::other)
 }
 
 pub fn save(path: &Path, doc: &RichDocument) -> io::Result<()> {
@@ -1130,21 +1134,26 @@ fn portable_markup(doc: &RichDocument, markdown: bool) -> io::Result<String> {
         if index != 0 && markdown {
             output.push_str("\n\n");
         }
-        if markdown && content.inline_images().is_empty() {
-            output.push_str(&content.to_markdown());
+        let format = if markdown {
+            xrack::DocumentMarkup::Markdown
         } else {
-            let mut payloads = Vec::new();
-            for item in content.inline_images() {
-                let n = assets.index(&item.image.source().clone().into())?;
+            xrack::DocumentMarkup::Html
+        };
+        let fragment = content
+            .to_markup_with_images(format, |image| {
+                let n = assets
+                    .index(&image.source().clone().into())
+                    .map_err(|e| e.to_string())?;
                 let data = &assets.png[n];
-                remaining = remaining.checked_sub(data.len()).ok_or_else(|| {
-                    io::Error::other("Markup exceeds 8 MiB after embedding pictures")
-                })?;
-                payloads.push((item.start, data.clone()));
-            }
-            let fragment = content
-                .html_fragment_with_png(0..content.text().len(), &payloads)
-                .ok_or_else(|| io::Error::other("Invalid rich text selection"))?;
+                remaining = remaining
+                    .checked_sub(data.len())
+                    .ok_or_else(|| "Markup exceeds 8 MiB after embedding pictures".to_string())?;
+                Ok(format!("data:image/png;base64,{data}"))
+            })
+            .map_err(io::Error::other)?;
+        if markdown {
+            output.push_str(&fragment);
+        } else {
             output.push_str("<div>");
             output.push_str(&fragment);
             output.push_str("</div>");

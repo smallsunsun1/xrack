@@ -283,6 +283,14 @@ impl Target {
         self.node_at(scene, &self.path)
     }
 
+    /// A pointer or IME event captured on an earlier document must not
+    /// reach an editor that now displays the same text under a new revision.
+    #[doc(hidden)]
+    pub fn text_node_in<'a>(&self, scene: &'a Node) -> Option<&'a Node> {
+        self.node_in(scene)
+            .filter(|node| self.document_revision == node.text_document_revision())
+    }
+
     pub(crate) fn node_at<'a>(&self, scene: &'a Node, path: &[usize]) -> Option<&'a Node> {
         let node = scene.at_path(path)?;
         (self.matches_node(node) && self.row_key == scene.row_key_at(path)).then_some(node)
@@ -1343,6 +1351,9 @@ pub struct Interaction {
     dismissed_combo_draft: Option<String>,
     menu: Option<MenuPopup>,
     touch_selection_handles: Option<Target>,
+    // None when idle. A collapsed handle moves the caret without extending
+    // the selection, including when the drag continues during autoscroll.
+    touch_drag_selecting: Option<bool>,
     pending_shortcut: Option<PendingShortcut>,
     pointer: Option<Point>,
     press_origin: Option<Point>,

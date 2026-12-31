@@ -48,6 +48,34 @@ impl<C: Component> HostedWindow for Application<C> {
         {
             state.window.request_redraw();
         }
+        if let Some(inspector) = self.component.window_inspector(&self.base_scene) {
+            inspector.answer_text(&self.base_scene, |query| {
+                let state = self.state.as_ref().ok_or("NOT_CAPTURED")?;
+                let layout = self.frame.layout().ok_or("NOT_CAPTURED")?;
+                let source = self.base_scene.at_path(&query.path).ok_or("NOT_FOUND")?;
+                let current = self
+                    .frame
+                    .scene()
+                    .at_path(&query.path)
+                    .ok_or("NOT_CAPTURED")?;
+                if source.kind != current.kind
+                    || source.element_id() != current.element_id()
+                    || source.text_document_revision() != current.text_document_revision()
+                    || self.base_scene.row_key_at(&query.path)
+                        != self.frame.scene().row_key_at(&query.path)
+                {
+                    return Err("REVISION_CONFLICT");
+                }
+                state.renderer.text.inspect_text(
+                    self.frame.scene(),
+                    layout,
+                    &self.input,
+                    &query.path,
+                    query.offset,
+                    query.limit,
+                )
+            });
+        }
         if let Some(inspector) = self.component.window_inspector(&self.base_scene)
             && let Some(input) = inspector.take_input()
         {

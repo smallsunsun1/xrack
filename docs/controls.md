@@ -268,6 +268,19 @@ Password queries never return raw text, styled ranges or marked text. `display-t
 
 Editors draw the insertion caret in `cursor-color` when supplied, falling back to the focus color. Set `cursor-visible: false` to draw your own caret using `cursor-rectangle`. The binding controls painting only. Focus, selection, the marked underline, native candidate anchor and text commands continue to work.
 
+Set `cursor-width` to the logical stroke width (default 1 px, clamped to 1–16 px). Cursor and position rectangles use the same width even when the default cursor is hidden. A touch tap can show a single insertion handle. Dragging this handle moves the caret. A long press selects a word or keeps a selection that was pressed inside its highlight. Drag either endpoint to move it while the other stays anchored.
+
+Use `selection-handle-color` and `selection-handle-radius` for the knobs. The defaults are the focus color and 5.5 px. The radius is clamped to 0–18 px. Zero hides the handles. `selection-magnification` sets the loupe scale during a handle drag (default 1.6, maximum 3). Values up to 1 disable it. The loupe draws only the current editor and tries every side of the handle before giving up if a floating keyboard covers it. Passwords, inactive windows and active composition never show the loupe.
+
+```xr
+TextArea {
+    cursor-width: 2px;
+    selection-handle-color: #137c84;
+    selection-handle-radius: 7px;
+    selection-magnification: 1.8;
+}
+```
+
 ### Links and selection
 Use `[label](target)` in Markdown to create a link. Set `link-color` to style it. A run's explicit foreground color takes priority. The application decides how to handle `link-activated(target)`. A short click activates a link in a rich multiline editor or in `StyledText`. Enter also activates a keyboard-focused link in `StyledText`. In an editor the insertion caret keeps keyboard focus.
 

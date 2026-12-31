@@ -44,7 +44,7 @@ impl Interaction {
             self.focus_reason = reason;
         }
         if self.focused != focus {
-            self.touch_selection_handles = None;
+            self.set_touch_selection_handles(false);
             self.calendar_page_focus = None;
             self.text_selection_scroll = None;
             self.retain_editor_selection();

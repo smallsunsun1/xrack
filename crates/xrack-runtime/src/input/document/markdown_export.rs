@@ -12,16 +12,8 @@ impl StyledText {
         if self.text().is_empty() && self.paragraphs().is_empty() {
             return String::new();
         }
-        let candidate = if self.inline_images().is_empty() {
-            if self.paragraphs().iter().any(|p| p.style.cell.is_some()) {
-                self.pipe_table()
-            } else {
-                self.markdown_blocks()
-            }
-        } else {
-            None
-        };
-        if let Some(text) = candidate
+        if self.inline_images().is_empty()
+            && let Some(text) = self.native_markdown(&[])
             && Self::from_markdown(&text).is_ok_and(|doc| doc == *self)
         {
             return text;
@@ -31,7 +23,16 @@ impl StyledText {
         format!("<div>{}</div>", self.to_html())
     }
 
-    fn markdown_blocks(&self) -> Option<String> {
+    /// Use a native representation only when the importer can reproduce
+    /// the whole document. The caller validates the resulting markup.
+    pub(super) fn native_markdown(&self, pictures: &[(usize, String)]) -> Option<String> {
+        if self.paragraphs().iter().any(|p| p.style.cell.is_some()) {
+            self.pipe_table(pictures)
+        } else {
+            self.markdown_blocks(pictures)
+        }
+    }
+    fn markdown_blocks(&self, pictures: &[(usize, String)]) -> Option<String> {
         let mut result = String::with_capacity(self.text().len());
         let mut previous = None;
         let mut widths = [0usize; super::ListItem::MAX_DEPTH as usize];
@@ -93,12 +94,12 @@ impl StyledText {
                     result.len() - start
                 };
             }
-            self.markdown_inline(line, &mut result)?;
+            self.markdown_inline(line, &mut result, pictures)?;
         }
         Some(result)
     }
 
-    fn pipe_table(&self) -> Option<String> {
+    fn pipe_table(&self, pictures: &[(usize, String)]) -> Option<String> {
         let table = self.table_at(1)?;
         if table.first()?.start != 1 || table.last()?.end + 1 != self.text().len() {
             return None;
@@ -117,7 +118,7 @@ impl StyledText {
                     return None;
                 }
                 result.push(' ');
-                self.markdown_inline(p.start..p.end, &mut result)?;
+                self.markdown_inline(p.start..p.end, &mut result, pictures)?;
                 result.push_str(" |");
             }
             result.push('\n');
@@ -139,7 +140,12 @@ impl StyledText {
         Some(result)
     }
 
-    fn markdown_inline(&self, range: Range<usize>, out: &mut String) -> Option<()> {
+    fn markdown_inline(
+        &self,
+        range: Range<usize>,
+        out: &mut String,
+        pictures: &[(usize, String)],
+    ) -> Option<()> {
         for (span, s, link) in self.spans(range) {
             let mut native = TextStyle {
                 bold: s.bold,
@@ -153,6 +159,8 @@ impl StyledText {
             if s != native {
                 return None;
             }
+            let picture = self.inline_image_at(span.start);
+            let at = span.start;
             let content = &self.text()[span];
             if let Some(link) = link {
                 // A cross-run link is emitted just once by the HTML writer.
@@ -170,7 +178,21 @@ impl StyledText {
                     out.push_str(mark);
                 }
             }
-            if s.monospace {
+            if let Some(image) = picture {
+                let i = pictures.binary_search_by_key(&at, |pair| pair.0).ok()?;
+                let key = &pictures[i].1;
+                if key.contains(['<', '>', '|', '"']) || s.monospace {
+                    return None;
+                }
+                out.push_str("![");
+                for ch in image.alt().chars() {
+                    if ch.is_ascii_punctuation() {
+                        out.push('\\');
+                    }
+                    out.push(ch);
+                }
+                write!(out, "](<{key}>)").ok()?;
+            } else if s.monospace {
                 let ticks = 1 + content
                     .split(|c| c != '\x60')
                     .map(str::len)

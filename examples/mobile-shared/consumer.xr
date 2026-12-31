@@ -781,6 +781,10 @@ export component TextMenuConsumer inherits Window {
         anchor-left: parent.left; anchor-right: parent.right; anchor-margin: 16px;
         y <- 238px; height <- 46px;
         accessible-name <- "Rich paste destination";
+        cursor-width: 2px;
+        selection-handle-radius: 7px;
+        selection-handle-color: #126d98;
+        selection-magnification: 1.8;
         styled-content <-> root.rich-value;
         paste-with-formatting: true;
         copy-with-formatting: true;

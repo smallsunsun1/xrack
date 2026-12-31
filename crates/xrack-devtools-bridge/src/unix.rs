@@ -82,7 +82,7 @@ async fn connect_owned(dir: PathBuf, name: &str, pid: u32) -> io::Result<UnixStr
 }
 
 /// Compatibility reader for Live v1. The descriptor never chooses an arbitrary
-/// address. Only the snapshot socket and a typed model read are supported.
+/// address. Only snapshots and typed read-only queries are supported.
 /// The editor and input protocol are deliberately unreachable here.
 pub fn read_legacy(root: &Path, source: &Path, id: &str, op: &str, args: &Value) -> Reply {
     read_legacy_until(root, source, id, op, args, None)
@@ -117,7 +117,7 @@ pub fn read_legacy_until(
     {
         return Err(deny());
     }
-    let model = op == "ui.model.read@1";
+    let query_needed = matches!(op, "ui.model.read@1" | "ui.text@1");
     if !inspect::QUERIES.contains(&op)
         && !matches!(
             op,
@@ -132,14 +132,13 @@ pub fn read_legacy_until(
     let source = source.to_str().ok_or_else(deny)?;
     let path = std::env::temp_dir().join(format!("xra-{id}"));
     let read = async {
-        let mut stream = connect_owned(path, if model { "q" } else { "s" }, pid)
+        let mut stream = connect_owned(path, if query_needed { "q" } else { "s" }, pid)
             .await
             .map_err(Fault::unavailable)?;
-        if model {
+        if query_needed {
             let query = inspect::query(op, args)?;
-            let mut bytes = super::encode(&query, 4095).map_err(|_| {
-                Fault::new("LIMIT_EXCEEDED", "Model request exceeds the Live v1 limit")
-            })?;
+            let mut bytes = super::encode(&query, 4095)
+                .map_err(|_| Fault::new("LIMIT_EXCEEDED", "Query exceeds the Live v1 limit"))?;
             bytes.push(b'\n');
             stream.write_all(&bytes).await.map_err(Fault::unavailable)?;
         }
@@ -164,14 +163,14 @@ pub fn read_legacy_until(
                 {
                     Fault::new(
                         "REVISION_CONFLICT",
-                        "Refresh the Live tree before reading this model",
+                        "Refresh the Live tree before reading this target",
                     )
                 } else {
                     Fault::new("NOT_CAPTURED", "The requested Live data is unavailable")
                 },
             );
         }
-        if !model && value["version"] != 1 {
+        if !query_needed && value["version"] != 1 {
             return Err(bad());
         }
         if value["sourceVersions"]

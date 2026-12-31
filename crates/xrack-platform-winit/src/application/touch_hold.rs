@@ -164,32 +164,16 @@ impl<C: Component> Application<C> {
         {
             return;
         }
-        let Some(caret) = PointerCaret::new(
-            &self.input,
+        if state.renderer.text.hold_editor_at(
+            &mut self.input,
             self.frame.scene(),
             layout,
             &target,
             selection.origin,
-            selection.origin,
-            false,
-        ) else {
-            return;
-        };
-        if self
-            .input
-            .focus_text_from_touch(self.frame.scene(), layout, target.clone())
-            && caret.place(
-                &state.renderer.text,
-                &mut self.input,
-                self.frame.scene(),
-                layout,
-            )
-            && let Some(node) = target.node_in(self.frame.scene())
+        ) && let Some(node) = target.text_node_in(self.frame.scene())
         {
             self.pending_clipboard = None;
-            self.input
-                .apply_text_selection(self.frame.scene(), TextCommand::SelectWord);
-            self.input.set_touch_selection_handles(true);
+            self.input.begin_touch_editor_drag(true);
             self.touch_hold = Some(TouchHold {
                 deadline: None,
                 kind: TouchHoldKind::SelectingText {
@@ -336,7 +320,7 @@ impl<C: Component> Application<C> {
         self.input.touch_selection_target() == Some(target)
             && self.input.editor_active(&target.path)
             && target
-                .node_in(self.frame.scene())
+                .text_node_in(self.frame.scene())
                 .is_some_and(|node| self.input.editor_value(node) == value)
     }
 

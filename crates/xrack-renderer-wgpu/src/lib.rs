@@ -2470,9 +2470,21 @@ impl Renderer {
                 scale,
             )?;
         }
-        for handle in self.text.touch_selection_handles(scene, layout, input) {
-            self.start_frame_canvas(target, scale, &mut canvas_started);
-            handle.paint(&mut self.canvas, color(theme.focus));
+        if input.touch_selection_target().is_some() {
+            let handles = self.text.touch_selection_handles(scene, layout, input);
+            if !handles.is_empty() {
+                self.start_frame_canvas(target, scale, &mut canvas_started);
+                for handle in &handles {
+                    handle.paint(&mut self.canvas, color(theme.focus));
+                }
+                let window = Rect::new(
+                    0.,
+                    0.,
+                    size.width as f32 / scale,
+                    size.height as f32 / scale,
+                );
+                self.paint_editor_lens(input, scene, layout, &handles, window, theme, scale)?;
+            }
         }
         if let Some(popup) = input
             .table_validation_popup(scene, layout)

@@ -7,6 +7,7 @@ pub const QUERIES: &[&str] = &[
     "ui.tree@1",
     "ui.spatial@1",
     "ui.node@1",
+    "ui.text@1",
     "ui.calls@1",
     "ui.stack@1",
     "ui.diagnostics@1",
@@ -16,7 +17,12 @@ pub const QUERIES: &[&str] = &[
 pub const INPUTS: &[&str] = &["ui.click@1", "ui.fill@1"];
 
 pub fn query(op: &str, args: &Value) -> Result<Value, Fault> {
-    if op == "ui.model.read@1" {
+    if op == "ui.text@1" {
+        Ok(
+            json!({"textNode":args["nodeKey"],"offset":args["offset"].as_u64().unwrap_or(0),
+            "limit":args["limit"].as_u64().unwrap_or(12),"generation":args["generation"]}),
+        )
+    } else if op == "ui.model.read@1" {
         Ok(
             json!({"nodeKey":args["nodeKey"],"property":args["property"],
             "offset":args["offset"].as_u64().unwrap_or(0),"limit":args["limit"].as_u64().unwrap_or(12),
@@ -196,6 +202,22 @@ fn frame_rows(snapshot: &Value, field: &str, args: &Value) -> Vec<Value> {
 }
 
 pub fn project(root: &Path, op: &str, args: &Value, mut snapshot: Value) -> Reply {
+    if op == "ui.text@1"
+        && let Some(code) = snapshot["textFault"].as_str()
+    {
+        let message = match code {
+            "DENIED" => "Protected fields cannot be inspected",
+            "INVALID_ARGUMENT" => "Choose a text editor or StyledText with a valid page",
+            "AMBIGUOUS_TARGET" => "More than one item has this key",
+            "NOT_FOUND" => "No matching text element",
+            "BUSY" => "Another text request is pending",
+            "REVISION_CONFLICT" => "Refresh the tree after a source or scene change",
+            "DEADLINE_EXCEEDED" => "Text inspection timed out",
+            "NOT_CAPTURED" => "The editor is not in the prepared frame",
+            _ => return Err(Fault::new("HOST_FAILED", "Unable to inspect text")),
+        };
+        return Err(Fault::new(code, message));
+    }
     if let Some(error) = snapshot["error"].as_str() {
         return Err(Fault::new(
             if error.contains("generation") {
@@ -222,6 +244,44 @@ pub fn project(root: &Path, op: &str, args: &Value, mut snapshot: Value) -> Repl
     let mut result = json!({"generation":generation});
     match op {
         "ui.click@1" | "ui.fill@1" => result = snapshot,
+        "ui.text@1" => {
+            if args
+                .get("snapshotId")
+                .is_some_and(|id| id != &snapshot["snapshotId"])
+            {
+                return Err(Fault::new(
+                    "CURSOR_STALE",
+                    "Text, selection or geometry changed. Read the first page again.",
+                ));
+            }
+            if snapshot["nodeKey"] != args["nodeKey"]
+                || snapshot["items"].as_array().is_none_or(|r| r.len() > 48)
+            {
+                return Err(Fault::new(
+                    "PROTOCOL_MISMATCH",
+                    "Invalid text inspection reply",
+                ));
+            }
+            result = select(
+                &snapshot,
+                &[
+                    "generation",
+                    "snapshotId",
+                    "nodeKey",
+                    "kind",
+                    "documentRevision",
+                    "selection",
+                    "layout",
+                    "format",
+                    "input",
+                    "unit",
+                    "count",
+                    "items",
+                    "offset",
+                    "nextOffset",
+                ],
+            );
+        }
         "ui.model.read@1" => {
             if args
                 .get("modelRevision")

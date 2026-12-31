@@ -17,7 +17,9 @@ fn request(
     ui: &WeakComponent<ReloadableInstance>,
     editor: &EditorSources,
 ) -> Reply {
-    let state = if call.op == "ui.model.read@1" || inspect::INPUTS.contains(&call.op.as_str()) {
+    let state = if matches!(call.op.as_str(), "ui.model.read@1" | "ui.text@1")
+        || inspect::INPUTS.contains(&call.op.as_str())
+    {
         let args = inspect::query(&call.op, &call.args)?;
         let query = serde_json::from_value(args)
             .map_err(|_| Fault::new("INVALID_ARGUMENT", "Invalid Live query"))?;

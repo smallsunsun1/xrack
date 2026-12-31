@@ -1961,6 +1961,9 @@ impl PreviewScene {
                 .input
                 .touch_text_target(scene, layout, point)
                 .is_some_and(|target| self.input.focused.as_ref() == Some(&target));
+            if self.tapped_text_editor {
+                self.input.set_touch_selection_handles(true);
+            }
         }
     }
 
@@ -3574,34 +3577,15 @@ impl PreviewScene {
             return None;
         }
         let target = self.input.touch_text_target(&scene, &layout, point)?;
-        let caret = PointerCaret::new(&self.input, &scene, &layout, &target, point, point, false)?;
-        let node = target.node_in(&scene)?;
-        let item = layout.at_path(&target.path)?;
-        let inside_selection = self.input.focused.as_ref() == Some(&target)
-            && renderer
-                .text
-                .editor_selection_rects(node, item, &self.input, &target)
-                .into_iter()
-                .any(|rect| item.visible_window_bounds(rect).contains(point));
-
         self.cancel_touch_stream();
         let _scroll = self.scroll.enter();
         let _focus = self.focus.enter();
-        if !self
-            .input
-            .focus_text_from_touch(&scene, &layout, target.clone())
+        if !renderer
+            .text
+            .hold_editor_at(&mut self.input, &scene, &layout, &target, point)
         {
             return None;
         }
-        self.input.sync_editor(&scene);
-        if !inside_selection {
-            if !caret.place(&renderer.text, &mut self.input, &scene, &layout) {
-                return None;
-            }
-            self.input
-                .apply_text_selection(&scene, TextCommand::SelectWord);
-        }
-        self.input.set_touch_selection_handles(true);
         self.clipboard_request = None;
         self.clipboard_edit = None;
         self.prepare_embedded_text_menu(renderer, &scene, &layout, target, point)

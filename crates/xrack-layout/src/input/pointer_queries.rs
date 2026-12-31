@@ -422,6 +422,7 @@ impl Interaction {
 
     #[doc(hidden)]
     pub fn finish_touch_selection_scroll(&mut self) {
+        self.touch_drag_selecting = None;
         if self
             .text_selection_scroll
             .as_ref()

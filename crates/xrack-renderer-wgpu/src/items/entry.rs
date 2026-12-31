@@ -26,7 +26,7 @@ fn editor_text<'a>(input: &Interaction, node: &'a Node) -> Cow<'a, str> {
     }
 }
 
-fn editor_part(node: &Node, layout: &LayoutNode) -> Option<Rect> {
+pub(crate) fn editor_part(node: &Node, layout: &LayoutNode) -> Option<Rect> {
     if is_spin_box(node.kind) {
         Some(SpinGeometry::for_layout(layout, node).text)
     } else if combo_editable(node) {
@@ -64,6 +64,9 @@ pub struct TouchSelectionHandle {
     pub center: Point,
     pub caret: Point,
     pub position: TextPosition,
+    pub radius: f32,
+    ink: Option<UiColor>,
+    insertion: bool,
 }
 
 impl TouchSelectionHandle {
@@ -72,12 +75,13 @@ impl TouchSelectionHandle {
     }
 
     pub(crate) fn paint(&self, canvas: &mut Canvas<WGPURenderer>, tint: Color) {
+        let tint = self.ink.map(color).unwrap_or(tint);
         let mut stem = Path::new();
         stem.move_to(self.caret.x, self.caret.y);
         stem.line_to(self.center.x, self.center.y);
         canvas.stroke_path(&stem, &Paint::color(tint).with_line_width(2.0));
         let mut knob = Path::new();
-        knob.circle(self.center.x, self.center.y, 5.5);
+        knob.circle(self.center.x, self.center.y, self.radius);
         canvas.fill_path(&knob, &Paint::color(tint));
     }
 }
@@ -101,7 +105,7 @@ impl TouchSelectionDrag {
     ) -> Option<Self> {
         let target = input.touch_selection_target()?.clone();
         let handle = text.touch_selection_handle_at(scene, layout, input, point)?;
-        let value = input.editor_value(target.node_in(scene)?).into_owned();
+        let value = input.editor_value(target.text_node_in(scene)?).into_owned();
         let editor = input.editor.as_mut()?;
         let selection = editor.selection(&value);
         let anchor = if handle.position.trailing {
@@ -110,6 +114,7 @@ impl TouchSelectionDrag {
             selection.end
         };
         editor.set_selection(&value, anchor, handle.position);
+        input.begin_touch_editor_drag(!selection.is_empty());
         Some(Self {
             target,
             value,
@@ -130,8 +135,8 @@ impl TouchSelectionDrag {
                 .is_some_and(|editor| !editor.is_composing())
             && self
                 .target
-                .node_in(scene)
-                .is_some_and(|node| input.editor_value(node) == self.value)
+                .text_node_in(scene)
+                .is_some_and(|node| !node.is_password() && input.editor_value(node) == self.value)
     }
 
     pub fn update(
@@ -142,13 +147,23 @@ impl TouchSelectionDrag {
         layout: &LayoutNode,
         point: Point,
     ) -> bool {
+        if !self.is_current(input, scene) {
+            input.finish_touch_selection_scroll();
+            return false;
+        }
         let caret = Point {
             x: point.x - self.finger_offset.x,
             y: point.y - self.finger_offset.y,
         };
-        if let Some(hit) =
-            PointerCaret::new(input, scene, layout, &self.target, self.origin, caret, true)
-        {
+        if let Some(hit) = PointerCaret::new(
+            input,
+            scene,
+            layout,
+            &self.target,
+            self.origin,
+            caret,
+            input.touch_editor_drag_selecting().unwrap_or(true),
+        ) {
             hit.during_touch_drag().place(text, input, scene, layout)
         } else {
             input.finish_touch_selection_scroll();
@@ -158,6 +173,46 @@ impl TouchSelectionDrag {
 }
 
 impl TextSystem {
+    /// Long press resolves against the prepared scene on both native and embedded hosts.
+    /// Holding an existing selection preserves its direction and range.
+    #[doc(hidden)]
+    pub fn hold_editor_at(
+        &self,
+        input: &mut Interaction,
+        scene: &Node,
+        layout: &LayoutNode,
+        target: &Target,
+        point: Point,
+    ) -> bool {
+        let Some((node, item)) = target.text_node_in(scene).zip(layout.at_path(&target.path))
+        else {
+            return false;
+        };
+        if input.touch_text_target(scene, layout, point).as_ref() != Some(target) {
+            return false;
+        }
+        let Some(caret) = PointerCaret::new(input, scene, layout, target, point, point, false)
+        else {
+            return false;
+        };
+        let inside = input.focused.as_ref() == Some(target)
+            && self
+                .editor_selection_rects(node, item, input, target)
+                .into_iter()
+                .any(|rect| item.visible_window_bounds(rect).contains(point));
+        if !input.focus_text_from_touch(scene, layout, target.clone()) {
+            return false;
+        }
+        input.sync_editor(scene);
+        if !inside {
+            if !caret.place(self, input, scene, layout) {
+                return false;
+            }
+            input.apply_text_selection(scene, xrack_runtime::TextCommand::SelectWord);
+        }
+        input.set_touch_selection_handles(true);
+        true
+    }
     fn touch_selection_handle_at(
         &self,
         scene: &Node,
@@ -167,7 +222,14 @@ impl TextSystem {
     ) -> Option<TouchSelectionHandle> {
         self.touch_selection_handles(scene, layout, input)
             .into_iter()
-            .filter(|handle| handle.distance(point) <= 17.0)
+            .filter(|handle| {
+                let d = handle.distance(point);
+                // A tap on the insertion line must still be able to start a
+                // new long press even when a caret handle is already visible.
+                d <= (handle.radius + 10.).max(18.)
+                    && (!handle.insertion
+                        || d < (handle.caret.x - point.x).hypot(handle.caret.y - point.y))
+            })
             .min_by(|a, b| a.distance(point).total_cmp(&b.distance(point)))
     }
 
@@ -295,7 +357,7 @@ impl TextSystem {
         floating_keyboard: Option<Rect>,
     ) -> Option<Rect> {
         let target = input.focused.as_ref()?;
-        let node = target.node_in(scene)?;
+        let node = target.text_node_in(scene)?;
         let item = layout
             .at_path(&target.path)
             .filter(|item| item.enabled && item.visible)?;
@@ -339,13 +401,13 @@ impl TextSystem {
         let Some(target) = input.touch_selection_target() else {
             return Vec::new();
         };
-        let Some((node, item)) = target.node_in(scene).zip(root.at_path(&target.path)) else {
+        let Some((node, item)) = target.text_node_in(scene).zip(root.at_path(&target.path)) else {
             return Vec::new();
         };
         let Some(editor) = input
             .editor
             .as_ref()
-            .filter(|editor| editor.preedit.is_empty())
+            .filter(|editor| !editor.is_composing())
         else {
             return Vec::new();
         };
@@ -360,12 +422,23 @@ impl TextSystem {
         }
         let value = input.editor_value(node);
         let selection = editor.selection(&value);
-        if selection.is_empty() {
+        let collapsed = selection.is_empty();
+        if collapsed && (node.text_read_only() || value.is_empty()) {
+            return Vec::new();
+        }
+        let radius = node
+            .length("selection-handle-radius")
+            .filter(|v| v.is_finite())
+            .unwrap_or(5.5)
+            .clamp(0., 18.);
+        if radius == 0. {
             return Vec::new();
         }
         let bounds = editor_part(node, item).unwrap_or(item.bounds);
         let direction = item.layout_direction_override();
-        let visible = item.visible_window_bounds(item.bounds);
+        let visible = item
+            .visible_window_bounds(item.bounds)
+            .intersect(root.bounds);
         let make_handle = |position: TextPosition, area: Rect, x: f32, y: f32, height: f32| {
             let caret = Point {
                 x,
@@ -376,20 +449,39 @@ impl TextSystem {
             }
             let center = Point {
                 x,
-                y: y + if position.trailing {
-                    height + 4.0
+                y: y + if collapsed || position.trailing {
+                    height + radius * 0.75
                 } else {
-                    -4.0
+                    -radius * 0.75
                 },
             };
-            let center = item.map_to_window(center);
-            visible.contains(center).then(|| TouchSelectionHandle {
+            let mut center = item.map_to_window(center);
+            let caret = item.map_to_window(caret);
+            if !visible.contains(caret) {
+                return None;
+            }
+            let clamp = |v: f32, low: f32, size: f32| {
+                let pad = radius.min(size * 0.5);
+                (v - low).clamp(pad, (size - pad).max(pad)) + low
+            };
+            center.x = clamp(center.x, visible.x, visible.width);
+            center.y = clamp(center.y, visible.y, visible.height);
+            if input
+                .floating_keyboard()
+                .is_some_and(|kb| kb.contains(center))
+            {
+                return None;
+            }
+            Some(TouchSelectionHandle {
                 center,
-                caret: item.map_to_window(caret),
+                caret,
                 position,
+                radius,
+                ink: node.color("selection-handle-color"),
+                insertion: collapsed,
             })
         };
-        let positions = [
+        let endpoints = [
             TextPosition {
                 offset: selection.start,
                 trailing: false,
@@ -399,11 +491,16 @@ impl TextSystem {
                 trailing: true,
             },
         ];
+        let positions = if collapsed {
+            [Some(editor.position(&value)), None]
+        } else {
+            endpoints.map(Some)
+        };
+        let positions = positions.into_iter().flatten();
         if is_multiline_text_input(node.kind) {
             let geometry = self.text_area_layout_in_direction(node, bounds, &value, direction);
             let scroll = geometry.clamp_scroll(input.text_scroll(&target.path));
             positions
-                .into_iter()
                 .filter_map(|position| {
                     let caret = geometry
                         .caret_point(&value, position, |value| self.advance_node(node, value));
@@ -431,7 +528,6 @@ impl TextSystem {
                 editor.horizontal_drag_scroll(),
             );
             positions
-                .into_iter()
                 .filter_map(|position| {
                     make_handle(
                         position,
@@ -538,8 +634,7 @@ impl PointerCaret {
     ) -> Option<(&'a Node, Rect, Point, Option<LayoutDirection>)> {
         let path = &self.target.path;
         let node = scene.interactive_at_path(path)?;
-        if node.element_id() != self.target.element_id()
-            || scene.row_key_at(path) != self.target.row_key
+        if self.target.text_node_in(scene).is_none()
             || !(input.is_text_editor(node, &self.target) || spin_editable(node))
         {
             return None;
@@ -598,7 +693,17 @@ impl PointerCaret {
         let pointer = if let Some(origin) = touch_origin {
             input
                 .touch_selection_target()
-                .and_then(|target| Self::new(input, scene, layout, target, origin, point, true))
+                .and_then(|target| {
+                    Self::new(
+                        input,
+                        scene,
+                        layout,
+                        target,
+                        origin,
+                        point,
+                        input.touch_editor_drag_selecting().unwrap_or(true),
+                    )
+                })
                 .map(Self::during_touch_drag)
         } else {
             Self::from_pressed(input, scene, layout, point, true).map(Self::during_drag)
@@ -617,7 +722,11 @@ impl PointerCaret {
         now: Instant,
         scroll_elapsed: Duration,
     ) -> bool {
-        if input.focused.as_ref() != Some(&self.target) {
+        if input.focused.as_ref() != Some(&self.target)
+            || (matches!(self.mode, EditorPointerMode::TouchDrag)
+                && (input.touch_selection_target() != Some(&self.target)
+                    || input.text_composition_active()))
+        {
             return false;
         }
         let Some((node, bounds, point, direction)) = self.hit(input, scene, layout) else {
@@ -751,7 +860,9 @@ impl PointerCaret {
                     editor.place_caret(&value, position, true);
                 }
             }
-            (EditorPointerMode::TouchDrag, _) => editor.place_caret(&value, position, true),
+            (EditorPointerMode::TouchDrag, _) => {
+                editor.place_caret(&value, position, self.selecting)
+            }
             (pointer, mode) => editor.place_caret(
                 &value,
                 position,
@@ -1291,7 +1402,7 @@ impl TextSystem {
                 Rect::new(
                     area.x + (caret.x - scroll.x).clamp(0.0, area.width),
                     area.y + (caret.y - scroll.y).clamp(0.0, (area.height - height).max(0.0)),
-                    1.0,
+                    node.text_cursor_width(),
                     height,
                 )
             });
@@ -1314,7 +1425,12 @@ impl TextSystem {
                 text_editor_viewport(node, bounds),
                 self.entry_font_size(node, bounds) * 1.4,
             );
-            Some(Rect::new(x, line.y, 1.0, line.height.max(1.0)))
+            Some(Rect::new(
+                x,
+                line.y,
+                node.text_cursor_width(),
+                line.height.max(1.0),
+            ))
         }
     }
 }
@@ -1456,7 +1572,7 @@ pub(crate) fn draw(
         rect(
             caret_x,
             y + 1.0,
-            1.0,
+            node.text_cursor_width(),
             (height - 2.0).max(0.0),
             color(node.color("cursor-color").unwrap_or(theme.focus)),
         );
@@ -1688,7 +1804,7 @@ pub(crate) fn draw_area(
             Rect::new(
                 origin + caret.x,
                 area.y + caret.y - scroll.y + 1.0,
-                1.0,
+                node.text_cursor_width(),
                 (height - 2.0).max(1.),
             ),
             color(node.color("cursor-color").unwrap_or(theme.focus)),

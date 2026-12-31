@@ -301,6 +301,17 @@ impl<C: Component> Application<C> {
             let touch = click
                 .as_ref()
                 .is_some_and(|click| click.touch_device.is_some());
+            if touch
+                && let Some(point) = click.as_ref().map(|tap| tap.point)
+                && let Some(layout) = self.frame.layout()
+                && self
+                    .input
+                    .touch_text_target(self.frame.scene(), layout, point)
+                    .as_ref()
+                    .is_some_and(|target| self.input.focused.as_ref() == Some(target))
+            {
+                self.input.set_touch_selection_handles(true);
+            }
             let double_click = click.zip(target.as_ref()).and_then(|(click, target)| {
                 let handle = self
                     .frame

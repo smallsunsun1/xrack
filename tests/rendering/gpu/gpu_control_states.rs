@@ -700,6 +700,258 @@ fn text_view_matches_the_painted_caret_and_hover_across_scroll_and_ime() {
 }
 
 #[test]
+fn text_inspection_tracks_styled_caret_selection_ime_and_unseen_rows() {
+    use xrack_layout::{Point, TextPosition, layout};
+    use xrack_runtime::{InputType, Length, Node, StyledText};
+    let (mut renderer, _) = renderers();
+    let mut scene = Node::new("Window", None);
+    let mut input = Interaction::default();
+    let mut field = Node::new("TextArea", Some("notes"));
+    let doc = StyledText::from_html(
+        "<p><b>A👩‍💻</b> B</p><table><tr><td>列</td><td>١</td></tr></table><p>Tail</p>",
+    )
+    .unwrap();
+    for (k, v) in [
+        ("width", 260.),
+        ("height", 30.),
+        ("font-size", 18.),
+        ("cursor-width", 2.),
+    ] {
+        field.set_property(k, Length(v).into());
+    }
+    field.set_editable_styled_text(doc.clone());
+    field.set_property("document-revision", 8_i64.into());
+    scene.children.push(field);
+    let mut secret = Node::new("LineEdit", Some("password"));
+    secret.set_property("input-type", InputType::Password.into());
+    secret.set_property("text", "private value".to_owned().into());
+    scene.children.push(secret);
+    let frame = layout(&scene, Size::new(320., 180.), &mut renderer.text);
+    let owner = input.accessibility_target(&scene, &frame, &[0]).unwrap();
+    input.focus_target(&scene, &frame, owner.clone());
+    input.sync_editor(&scene);
+    let at = "A👩‍💻".len();
+    input.editor.as_mut().unwrap().set_selection(
+        doc.text(),
+        at,
+        TextPosition {
+            offset: 1,
+            trailing: false,
+        },
+    );
+    let read = |input: &Interaction, skip, n| {
+        renderer
+            .text
+            .inspect_text(&scene, &frame, input, &[0], skip, n)
+            .unwrap()
+    };
+    let (page, key) = read(&input, 0, 1);
+    assert_eq!(page.revision, 8);
+    assert_eq!(page.selection, Some([at, 1]));
+    assert_eq!(page.selection_utf16, Some([6, 1]));
+    assert_eq!(page.caret.unwrap()[2], 2.);
+    assert_eq!(page.tables, 1);
+    assert!(page.items[0].marks.contains(&"bold"));
+    let (next, k) = read(&input, 1, 3);
+    assert_eq!(k, key);
+    assert!(next.items.iter().any(|r| r.cell.is_some()));
+    assert!(next.items.iter().any(|r| !r.visible));
+    assert_eq!(
+        renderer
+            .text
+            .inspect_text(&scene, &frame, &input, &[1], 0, 1)
+            .unwrap_err(),
+        "DENIED"
+    );
+    assert_eq!(
+        renderer
+            .text
+            .inspect_text(&scene, &frame, &input, &[0], 0, 49)
+            .unwrap_err(),
+        "INVALID_ARGUMENT"
+    );
+    assert_eq!(input.text_scroll(&[0]), Point::default());
+    assert!(input.begin_text_composition(&scene, 1));
+    assert!(input.update_text_composition(&scene, 1, "中".into()));
+    let (ime, new) = read(&input, 0, 1);
+    assert_ne!(key, new);
+    assert!(ime.composing);
+    assert_eq!(ime.committed, page.committed);
+    assert_eq!(ime.preedit, Some([1, 4]));
+    assert_eq!(ime.displayed[0], doc.text().len() - "👩‍💻".len() + 3);
+    assert_eq!(input.focused, Some(owner));
+}
+
+#[test]
+fn touch_caret_handles_zoom_only_the_owning_editor_and_retire_with_it() {
+    use xrack_layout::{Point, Rect, TextPosition, layout};
+    use xrack_renderer_wgpu::TouchSelectionDrag;
+    use xrack_runtime::{Color, InputType, Length, Node, StyledText};
+    let (mut renderer, _) = renderers();
+    let window = Rect::new(0., 0., 360., 260.);
+    for kind in ["LineEdit", "TextArea"] {
+        let mut scene = Node::new("Window", None);
+        let mut field = Node::new(kind, Some("field"));
+        for (k, v) in [
+            ("x", 20.),
+            ("y", 110.),
+            ("width", 310.),
+            ("height", 70.),
+            ("padding", 8.),
+            ("font-size", 20.),
+            ("cursor-width", 3.),
+            ("selection-handle-radius", 8.),
+        ] {
+            field.set_property(k, Length(v).into());
+        }
+        field.set_property("background", Color(0xffffffff).into());
+        field.set_property("color", Color(0x111111ff).into());
+        field.set_property("selection-handle-color", Color(0xe42951ff).into());
+        field.set_property("selection-magnification", 2.0_f64.into());
+        let doc = StyledText::from_html("<b>North</b> 中文 e\u{301} 👩‍💻 العربية").unwrap();
+        let value = doc.text();
+        field.set_property("text", value.to_owned().into());
+        if kind == "TextArea" {
+            field.set_property("styled-content", doc.clone().into());
+        }
+        scene.children.push(field);
+        let plan = layout(&scene, Size::new(360., 260.), &mut renderer.text);
+        let mut input = Interaction::default();
+        let target = input.accessibility_target(&scene, &plan, &[0]).unwrap();
+        input.focus_target(&scene, &plan, target.clone());
+        input.sync_editor(&scene);
+        input.editor.as_mut().unwrap().place_caret(
+            value,
+            TextPosition {
+                offset: 4,
+                trailing: false,
+            },
+            false,
+        );
+        input.set_touch_selection_handles(true);
+        let handles = renderer.text.touch_selection_handles(&scene, &plan, &input);
+        assert_eq!(handles.len(), 1);
+        let knob = &handles[0];
+        assert_eq!(knob.radius, 8.);
+        assert!(knob.center.y > knob.caret.y);
+        assert_eq!(
+            renderer
+                .text
+                .editor_caret_rect(&mut input, &scene, &plan, false)
+                .unwrap()
+                .width,
+            3.
+        );
+        let before = renderer.snapshot(&scene, 360, 260, 1., &input).unwrap();
+        assert_eq!(
+            before.pixel(knob.center.x.round() as u32, knob.center.y.round() as u32),
+            Some([0xe4, 0x29, 0x51, 0xff])
+        );
+        assert!(
+            TouchSelectionDrag::begin(&renderer.text, &mut input, &scene, &plan, knob.caret)
+                .is_none()
+        );
+        let drag =
+            TouchSelectionDrag::begin(&renderer.text, &mut input, &scene, &plan, knob.center)
+                .unwrap();
+        let lens = renderer
+            .text
+            .touch_magnifier_rect(&scene, &plan, &input, window)
+            .unwrap();
+        assert!(lens.y + lens.height < knob.center.y);
+        let zoom = renderer.snapshot(&scene, 360, 260, 1., &input).unwrap();
+        let mut ink = 0;
+        let mut changed = 0;
+        for y in lens.y.ceil() as u32 + 4..(lens.y + lens.height) as u32 - 4 {
+            for x in lens.x.ceil() as u32 + 4..(lens.x + lens.width) as u32 - 4 {
+                let c = zoom.pixel(x, y).unwrap();
+                if c[0] < 100 && c[1] < 100 && c[2] < 100 {
+                    ink += 1;
+                }
+                if before.pixel(x, y) != Some(c) {
+                    changed += 1;
+                }
+            }
+        }
+        assert!(
+            ink > 30 && changed > 30,
+            "missing magnified text for {kind}: {ink}, {changed}"
+        );
+        input.set_floating_keyboard(Some(lens));
+        let below = renderer
+            .text
+            .touch_magnifier_rect(&scene, &plan, &input, window)
+            .unwrap();
+        assert!(below.y > knob.center.y);
+        input.set_floating_keyboard(Some(window));
+        assert!(
+            renderer
+                .text
+                .touch_magnifier_rect(&scene, &plan, &input, window)
+                .is_none()
+        );
+        input.set_floating_keyboard(None);
+        let moved = Point {
+            x: knob.center.x - 28.,
+            y: knob.center.y,
+        };
+        assert!(drag.update(&renderer.text, &mut input, &scene, &plan, moved));
+        let edit = input.editor.as_ref().unwrap();
+        assert!(edit.selection(value).is_empty());
+        assert!(edit.caret(value) < 4);
+        scene.children[0].set_property("selection-magnification", 1.0_f64.into());
+        assert!(
+            renderer
+                .text
+                .touch_magnifier_rect(&scene, &plan, &input, window)
+                .is_none()
+        );
+        scene.children[0].set_property("selection-magnification", 1.8_f64.into());
+        scene.children[0].set_property("document-revision", 1_i64.into());
+        assert!(!drag.is_current(&input, &scene));
+        assert!(!drag.update(&renderer.text, &mut input, &scene, &plan, knob.center));
+        assert!(
+            renderer
+                .text
+                .touch_selection_handles(&scene, &plan, &input)
+                .is_empty()
+        );
+        input.sync_editor(&scene);
+        input.set_touch_selection_handles(true);
+        input.set_editor_window_active(false);
+        input.set_editor_window_active(true);
+        assert!(input.touch_selection_target().is_none());
+        input.set_touch_selection_handles(true);
+        assert!(input.begin_text_composition(&scene, 38));
+        assert!(
+            renderer
+                .text
+                .touch_selection_handles(&scene, &plan, &input)
+                .is_empty()
+        );
+        input.cancel_text_composition_in(&scene, Some(38));
+        scene.children[0].set_property("selection-handle-radius", Length(0.).into());
+        input.set_touch_selection_handles(true);
+        assert!(
+            renderer
+                .text
+                .touch_selection_handles(&scene, &plan, &input)
+                .is_empty()
+        );
+        if kind == "LineEdit" {
+            scene.children[0].set_property("selection-handle-radius", Length(9.).into());
+            scene.children[0].set_property("input-type", InputType::Password.into());
+            assert!(
+                renderer
+                    .text
+                    .touch_selection_handles(&scene, &plan, &input)
+                    .is_empty()
+            );
+        }
+    }
+}
+
+#[test]
 fn text_view_custom_cursor_tint_and_visibility_leave_the_ime_anchor_in_place() {
     use xrack_layout::layout;
     use xrack_runtime::{Color, Length, Node};

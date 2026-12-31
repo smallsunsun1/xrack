@@ -186,6 +186,8 @@ pub use diagnostics::frame_timing::{
     WindowFrameTiming,
 };
 #[doc(hidden)]
+pub use diagnostics::text_inspection::{InspectedText, InspectedTextLine, TextInspectionRequest};
+#[doc(hidden)]
 pub use diagnostics::ui_trace;
 #[doc(hidden)]
 pub use diagnostics::update_profile;
@@ -232,14 +234,15 @@ pub use image_animation::{ImagePlaybackQueue, ImagePlaybackRegistration, ImagePl
 pub use image_asset::WeakLoadedImage;
 pub use image_asset::{ImageAsset, ImageIdentity, ImagePixels, LoadedAnimation, LoadedImage};
 pub use input::document::{
-    DocumentBlock, DocumentBlockId, DocumentBlockKind, DocumentChange, DocumentError, DocumentMark,
-    DocumentModel, DocumentPosition, DocumentSection, DocumentSelection, FloatSide, FontFamilyName,
-    FontVariations, HeadingLevel, INLINE_OBJECT, InlineFontSize, InlineFontWeight, InlineImage,
-    LineScale, ListItem, ListKind, ListMarker, ListStyle, OpenTypeFeatures, PageBreaks,
-    ParagraphFormat, ParagraphLineHeight, ParagraphSpace, ParagraphStyle, RichDocument,
-    RichTextFormat, SelectionAttribute, StyledImage, StyledParagraph, TableBorder,
-    TableBorderStyle, TableCell, TableCellFormat, TableFormat, TableOperation, TableUpdate,
-    TableWidth, TextBaseline, TextDistance, TextDocument, TextTransform,
+    DocumentBlock, DocumentBlockId, DocumentBlockKind, DocumentChange, DocumentError,
+    DocumentImageRequest, DocumentImages, DocumentImport, DocumentMark, DocumentMarkup,
+    DocumentModel, DocumentPosition, DocumentResources, DocumentSection, DocumentSelection,
+    FloatSide, FontFamilyName, FontVariations, HeadingLevel, INLINE_OBJECT, InlineFontSize,
+    InlineFontWeight, InlineImage, LineScale, ListItem, ListKind, ListMarker, ListStyle,
+    OpenTypeFeatures, PageBreaks, ParagraphFormat, ParagraphLineHeight, ParagraphSpace,
+    ParagraphStyle, RichDocument, RichTextFormat, SelectionAttribute, StyledImage, StyledParagraph,
+    TableBorder, TableBorderStyle, TableCell, TableCellFormat, TableFormat, TableOperation,
+    TableUpdate, TableWidth, TextBaseline, TextDistance, TextDocument, TextTransform,
 };
 pub use input::gamepad::GamepadEvent;
 pub use input_mask::{InputMask, MaskDelete, MaskEdit};
@@ -4068,6 +4071,14 @@ impl Node {
 
     pub fn is_password(&self) -> bool {
         self.input_type() == InputType::Password
+    }
+
+    /// Logical stroke shared by painting, input methods and caret queries.
+    pub fn text_cursor_width(&self) -> f32 {
+        self.length("cursor-width")
+            .filter(|n| n.is_finite())
+            .unwrap_or(1.)
+            .clamp(1., 16.)
     }
 
     /// Application-assigned document generation. Change it when reusing an

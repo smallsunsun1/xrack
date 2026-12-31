@@ -418,6 +418,26 @@ pub(crate) fn snapshot(ui: &ReloadableInstance, versions: SourceVersions) -> Jso
     payload
 }
 
+pub(crate) fn text_target(
+    ui: &ReloadableInstance,
+    key: &str,
+) -> Result<(Rc<Node>, Vec<usize>), &'static str> {
+    let instance = ui.current();
+    let scene = instance.try_render().map_err(|_| "NOT_CAPTURED")?;
+    let mut tree = Tree::default();
+    tree.collect(&instance, &scene, &scene, None, "root", &mut Vec::new());
+    let mut matches = tree.nodes.into_iter().filter(|n| n.key == key);
+    let entry = matches.next().ok_or("NOT_FOUND")?;
+    if matches.next().is_some() {
+        return Err("AMBIGUOUS_TARGET");
+    }
+    let node = scene.at_path(&entry.path).ok_or("NOT_FOUND")?;
+    if node.is_password() {
+        return Err("DENIED");
+    }
+    Ok((scene, entry.path))
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub(crate) struct ModelQuery {
@@ -564,7 +584,17 @@ fn element_properties(node: &Node) -> Vec<Json> {
                 if matches!(name, "visible" | "enabled") || name.starts_with("__") {
                     return None;
                 }
-                if node.is_password() && matches!(name, "text" | "selected-text" | "display-text") {
+                if node.is_password()
+                    && matches!(
+                        name,
+                        "text"
+                            | "selected-text"
+                            | "display-text"
+                            | "preedit-text"
+                            | "styled-content"
+                            | "edit-text"
+                    )
+                {
                     return Some(json!({"name": name, "kind": "String", "value": "••••"}));
                 }
                 let mut property = json!({"name": name});
