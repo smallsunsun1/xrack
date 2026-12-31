@@ -163,11 +163,14 @@ pub fn export_player_kit(
             "Use the AOT Studio distribution to produce a desktop player",
         ));
     }
-    let kit = PlayerKit::host(profile, libraries)?;
-    let declared = kit.files()?;
+    let mut kit = PlayerKit::host(profile, libraries)?;
     let temp = tempfile::tempdir()?;
     let stage = temp.path();
-    link_or_copy(&std::env::current_exe()?, &stage.join(kit.executable()?))?;
+    let host = std::env::current_exe()?;
+    kit.libraries
+        .extend(crate::player_runtime::stage_support(&host, stage)?);
+    let declared = kit.files()?;
+    link_or_copy(&host, &stage.join(kit.executable()?))?;
     for (from, name) in libraries.iter().zip(&kit.libraries) {
         link_or_copy(&from.canonicalize()?, &stage.join(name))?;
     }

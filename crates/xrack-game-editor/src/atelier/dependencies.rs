@@ -149,13 +149,7 @@ impl Sources<'_> {
                     xrack_game::vfx::DeviceTier::Desktop,
                     |name| read(&self.resolve(&dir.join(name))?, 64 << 20),
                 )?;
-                for (skill, cast) in plan.skills.iter().zip(&plan.scene.casts) {
-                    for tier in xrack_game::vfx::DeviceTier::ALL {
-                        skill
-                            .graph
-                            .compile(skill.class.limits(tier, cast.critical))?;
-                    }
-                }
+                plan.preflight()?;
             }
             "xrskill" => {
                 let s = xrack_game::stage2d::Skill::decode(&bytes)?;

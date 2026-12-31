@@ -95,7 +95,9 @@ fn recorded_events_retain_typed_inputs_and_reject_stale_graphs() -> Result<()> {
         ..Default::default()
     };
     let prepare = |graph: &vfx::EffectGraph, skill: &Skill, tier| {
-        Plan::prepare(scene.clone(), tier, |key| match key {
+        let graph = graph.clone();
+        let skill = skill.clone();
+        Plan::prepare(scene.clone(), tier, move |key| match key {
             "wave.xrvfx" => graph.encode(),
             "launch.xrskill" => skill.encode(),
             _ => Err(format!("Unexpected file {key}")),

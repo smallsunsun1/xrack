@@ -201,7 +201,7 @@
    ],
    "velocity": [
     0,
-    -123,
+    -12,
     0
    ],
    "spread": [
@@ -221,82 +221,26 @@
       "additive": true
      }
     },
+    {"Ribbon":{"samples":5,"width":1.4,"taper":0.96}},
     {
      "Light": {
-      "range": 24.0,
-      "intensity": 0.32
+      "range": 12.0,
+      "intensity": 0.22
      }
     }
    ],
    "shading": [],
-   "update": {
-    "arguments": [],
-    "result": null,
+   "spawn": {
+    "arguments": [],"result": null,
     "nodes": [
-     {
-      "id": 1,
-      "kind": {
-       "Include": "glints"
-      },
-      "inputs": []
-     },
-     {
-      "id": 2,
-      "kind": {
-       "Curve": [
-        {
-         "time": 0,
-         "value": [
-          6.4,
-          0.0,
-          0.0,
-          0.0
-         ],
-         "incoming": null,
-         "outgoing": null,
-         "hold": false
-        },
-        {
-         "time": 0.4,
-         "value": [
-          4.608,
-          0.3,
-          0.0,
-          0.0
-         ],
-         "incoming": null,
-         "outgoing": null,
-         "hold": false
-        },
-        {
-         "time": 1,
-         "value": [
-          0.512,
-          0.61,
-          0.0,
-          0.0
-         ],
-         "incoming": null,
-         "outgoing": null,
-         "hold": false
-        }
-       ]
-      },
-      "inputs": [
-       "Time"
-      ]
-     },
-     {
-      "id": 3,
-      "kind": {
-       "Store": "Style"
-      },
-      "inputs": [
-       {
-        "Socket": 2
-       }
-      ]
-     }
+     {"id":1,"kind":{"Include":"impact-direction"},"inputs":[]}
+    ]
+   },
+   "update": {
+    "arguments": [],"result": null,
+    "nodes": [
+     {"id":1,"kind":{"Include":"glints"},"inputs":[]},
+     {"id":2,"kind":{"Include":"impact-surface"},"inputs":[]}
     ]
    }
   },
@@ -1254,7 +1198,9 @@
   }
  ],
  "imports": {
-  "glints": "ember.xrvfxlib"
+  "glints": "ember.xrvfxlib",
+  "impact-direction": "impact/direction/sparks.xrvfxlib",
+  "impact-surface": "impact/surface/sparks.xrvfxlib"
  },
  "links": [
   {

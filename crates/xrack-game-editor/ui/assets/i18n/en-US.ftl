@@ -172,6 +172,11 @@ fx-outfit = Outfit
 
 fx-tool-caption = { $code ->
     [stage-motion] Copy rig inputs
+    [stage-channel] Next event
+    [stage-fork] Make unique
+    [stage-resume] Release pose
+    [stage-owners] Skill references
+    [stage-animate] Play motion
     [map-collider] Draw collider
     [map-apply-collider] Apply collider
     [map-reset-collider] Reset collider
@@ -274,6 +279,11 @@ fx-tool-caption = { $code ->
     }
 fx-tool-explain = { $code ->
     [stage-motion] Use the rig preview recording
+    [stage-channel] Cycle the declared graph events
+    [stage-fork] Copy this skill for the selected instance
+    [stage-resume] Blend back to the underlying motion
+    [stage-owners] Choose an owning scene and actor
+    [stage-animate] Add an animation override
     [map-collider] Start on an occupied tile
     [map-apply-collider] Update every matching tile
     [map-reset-collider] Use the grid shape
@@ -456,7 +466,12 @@ fx-property = { $code ->
     [tile-contours] Tile colliders
     [stage-file] Place external asset
     [stage-item] Select by ID
-    [stage-filter] Resource or instance filter
+    [stage-filter] Filter assets, instances, cues or bindings
+    [marker-foot] Footstep · { $label }
+    [marker-effect] Effect · { $label }
+    [marker-sound] Sound · { $label }
+    [marker-hit] Hit · { $label }
+    [marker-signal] Signal · { $label }
     [stage-duration] Duration / ticks
     [stage-camera] Camera center / px
     [stage-view] Viewport size
@@ -503,6 +518,18 @@ fx-property = { $code ->
     [cast-local] Local simulation space
     [tile-material] Import .xrm2d / empty clears
     [actor-controller] Motion input track
+    [cast-event] Event name
+    [cast-layer] Collision layer · null for automatic
+    [cast-options] Available events
+    [skill-motion] Motion clip
+    [skill-end] Exit · Auto, Return, Hold, Loop
+    [skill-fade-in] Fade in (ms)
+    [skill-fade-out] Fade out (ms)
+    [skill-priority] Interruption priority
+    [skill-mask] Branch root joint
+    [stage-path] Camera track
+    [stage-streaming] Additional views and prefetch
+    [event-unused] Unused event fields
     [preview-scale] Preview pixels per unit
     [imports] Shared modules
     [instantiate] Emitter  /  path=name
@@ -664,6 +691,7 @@ fx-copy-region = Copy brush
 fx-stamp-guide = Drag across the map to create a brush. The first cell becomes its pivot. Click a palette card to reuse it.
 
 fx-metric = { $kind ->
+    [stage-markers] Frame { $a }   ·   { $b }   ·   { $c }
     [stage-count] { $a } actors   ·   { $b } skill instances
     [stage-rate] { $a } particles   ·   { $b } splashes
     [stage-deps] { $a } assets   ·   { $b } live bindings
@@ -796,6 +824,9 @@ stage-take-hint = Recorded water and contacts • Return to live mode to change 
 stage-binding-source = { $name ->
     [Time] Stage time
     [Velocity] Socket velocity
+    [RelativeVelocity] Relative velocity
+    [ContactPoint] Contact point
+    [SurfaceId] Surface ID
     [Normal] Surface normal
     [Socket] Joint or socket
     [Target] Impact target
@@ -806,3 +837,8 @@ stage-binding-source = { $name ->
     [WaterLevel] Surface height
    *[other] Constant
     }
+
+stage-owner-heading = Choose a preview for this shared skill
+stage-owner-description = Choose a scene and instance. Use Make unique before changing just one actor.
+stage-owner-pick = Open
+stage-event-add = Add · { $name }

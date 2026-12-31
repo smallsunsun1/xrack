@@ -17,7 +17,8 @@ pub struct Cue {
     pub at_ms: u32,
     pub joint: Option<u16>,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FiredCue {
     pub at_ms: u64,
     pub clip: String,
@@ -26,6 +27,14 @@ pub struct FiredCue {
 impl RigClip {
     /// The interval is (after, until]. Pass None to include frame zero.
     pub fn events(&self, after: Option<u64>, until: u64) -> Result<Vec<(u64, &Cue)>> {
+        self.events_with_repeat(after, until, self.looping)
+    }
+    pub(crate) fn events_with_repeat(
+        &self,
+        after: Option<u64>,
+        until: u64,
+        repeat: bool,
+    ) -> Result<Vec<(u64, &Cue)>> {
         let mut out = vec![];
         require(self.duration_ms > 0, "Invalid motion duration")?;
         if self.cues.is_empty() || after.is_some_and(|a| a >= until) {
@@ -33,11 +42,7 @@ impl RigClip {
         }
         let period = u64::from(self.duration_ms);
         let first = after.map_or(0, |a| a + 1);
-        let last = if self.looping {
-            until
-        } else {
-            until.min(period - 1)
-        };
+        let last = if repeat { until } else { until.min(period - 1) };
         if first > last {
             return Ok(out);
         }
@@ -672,6 +677,33 @@ impl MotionReplay {
     }
     pub fn values(&self) -> &BTreeMap<String, f32> {
         &self.player.parameters
+    }
+    /// Return only the notifications in one simulation interval. A rig
+    /// reappearing after an exposure gap still needs its earlier poses.
+    pub(crate) fn step_sample(
+        &mut self,
+        bank: &MotionBank,
+        tick: u64,
+        hz: u32,
+    ) -> Result<AnimationFrame> {
+        if tick == 0 {
+            let mut initial = self.clone().sample(bank, 0, hz)?;
+            initial.events.clear();
+            return Ok(initial);
+        }
+        let mut first = Vec::new();
+        if self.cursor != Some(tick - 1) {
+            let previous = self.sample(bank, tick - 1, hz)?;
+            if tick == 1 {
+                first = previous.events;
+            }
+        }
+        let mut frame = self.sample(bank, tick, hz)?;
+        if !first.is_empty() {
+            first.append(&mut frame.events);
+            frame.events = first;
+        }
+        Ok(frame)
     }
     pub fn sample(&mut self, bank: &MotionBank, tick: u64, hz: u32) -> Result<AnimationFrame> {
         require(

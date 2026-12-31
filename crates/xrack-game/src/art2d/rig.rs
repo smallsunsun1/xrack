@@ -427,15 +427,16 @@ impl ChainSpring {
                 "Invalid spring",
             )?;
             let target = world[i].vector(rig.joints[i].tip);
-            let goal = target[1].atan2(target[0]);
+            let goal = crate::math2d::heading(target);
             let [mut angle, mut speed] =
                 self.state.get(&spring.joint).copied().unwrap_or([goal, 0.]);
             let steps = (dt * 240.).ceil().max(1.) as usize;
             let h = dt / steps as f32;
             let k = std::f32::consts::TAU * spring.frequency;
             for _ in 0..steps {
-                let diff = (angle - goal).sin().atan2((angle - goal).cos());
-                let torque = cross([angle.cos(), angle.sin()], spring.gravity);
+                let diff = crate::math2d::angle_delta(angle - goal);
+                let (s, c) = crate::math2d::sin_cos(angle);
+                let torque = cross([c, s], spring.gravity);
                 speed = (speed + h * (torque - k * k * diff)) / (1. + 2. * k * h * spring.damping);
                 let d = diff + h * speed;
                 let clamped = d.clamp(-spring.limit, spring.limit);

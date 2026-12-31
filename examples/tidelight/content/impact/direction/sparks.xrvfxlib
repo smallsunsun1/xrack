@@ -1,0 +1,27 @@
+{
+  "group": {
+    "arguments": [],
+    "result": null,
+    "nodes": [
+      {"id":1,"kind":"Normalize","inputs":[{"Attribute":{"Custom":"faceNormal"}}]},
+      {"id":2,"kind":"Multiply","inputs":[{"Socket":1},{"Value":[129,129,0,0]}]},
+      {"id":3,"kind":"Subtract","inputs":[{"Attribute":"Position"},{"Attribute":{"Custom":"weapon"}}]},
+      {"id":4,"kind":"Normalize","inputs":[{"Socket":3}]},
+      {"id":5,"kind":"Multiply","inputs":[{"Socket":4},{"Value":[74,74,0,0]}]},
+      {"id":6,"kind":"Add","inputs":[{"Socket":2},{"Socket":5}]},
+      {"id":7,"kind":"Add","inputs":[{"Attribute":"Velocity"},{"Socket":6}]},
+      {"id":12,"kind":{"Swizzle":[0,0,0,0]},"inputs":[{"Attribute":{"Custom":"surfaceId"}}]},
+      {"id":13,"kind":"Greater","inputs":[{"Socket":12},{"Value":[6,6,6,6]}]},
+      {"id":14,"kind":"Greater","inputs":[{"Socket":12},{"Value":[12,12,12,12]}]},
+      {"id":15,"kind":"Greater","inputs":[{"Socket":12},{"Value":[0,0,0,0]}]},
+      {"id":16,"kind":"Select","inputs":[{"Socket":14},{"Value":[1.94,1.72,1,0.76]},{"Value":[0.78,1.1,1,0.68]}]},
+      {"id":17,"kind":"Select","inputs":[{"Socket":13},{"Socket":16},{"Value":[1.21,1.4,1,0.97]}]},
+      {"id":18,"kind":"Select","inputs":[{"Socket":15},{"Socket":17},{"Value":[0.81,1.84,1,1.22]}]},
+      {"id":19,"kind":"Multiply","inputs":[{"Socket":7},{"Socket":18}]},
+      {"id":20,"kind":{"Store":"Velocity"},"inputs":[{"Socket":19}]},
+      {"id":9,"kind":"Multiply","inputs":[{"Socket":4},{"Value":[13,13,0,0]}]},
+      {"id":10,"kind":"Subtract","inputs":[{"Attribute":"Position"},{"Socket":9}]},
+      {"id":11,"kind":{"Store":"Position"},"inputs":[{"Socket":10}]}
+    ]
+  }
+}

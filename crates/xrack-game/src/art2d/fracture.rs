@@ -117,7 +117,7 @@ impl Group {
         } else {
             norm([x - 0.5, y - 0.5])
         };
-        let velocity = add(b.inherited, mul(direction, b.speed * (0.65 + 0.7 * z)));
+        let velocity = add(b.inherited, mul(direction, Burst::radial_speed(b.speed, z)));
         Ok(Shard {
             mesh: self.mesh,
             area: self.area as f32,
@@ -130,6 +130,9 @@ impl Group {
 }
 
 impl Burst {
+    pub(crate) fn radial_speed(speed: f32, sample: f32) -> f32 {
+        speed * (0.65 + 0.7 * sample)
+    }
     /// Sample triangles by area. Empty space between disconnected islands
     /// never receives a random site.
     pub fn split(&self, mesh: &Mesh, world: Transform) -> Result<Vec<Shard>> {
@@ -215,6 +218,29 @@ impl Burst {
     }
 }
 impl Shard {
+    /// Integrate the second moments about the shard centroid. Only rotation
+    /// about Z is free. Decomposing a thin 3D hull into principal axes can
+    /// round that polar moment differently on native and WebAssembly.
+    fn planar_inertia(&self, scale: f32, depth: f32, mass: f32) -> Result<Vector3D> {
+        let mut total = 0.0;
+        let mut moment = [0.0; 2];
+        for indices in self.mesh.indices.as_chunks::<3>().0 {
+            let vertex = |i: usize| self.mesh.points[indices[i] as usize].map(f64::from);
+            let (a, b, c) = (vertex(0), vertex(1), vertex(2));
+            let twice_area = ((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])).abs();
+            total += twice_area;
+            for i in 0..2 {
+                let (u, v, w) = (a[i], b[i], c[i]);
+                // Mean squared coordinate on a triangle, weighted by area.
+                moment[i] += twice_area * (u * u + v * v + w * w + u * v + v * w + w * u);
+            }
+        }
+        require(total > 0.0 && total.is_finite(), "Invalid fragment area")?;
+        let factor = f64::from(mass) * f64::from(scale).powi(2);
+        let [x, y] = moment.map(|n| n * factor / (6.0 * total));
+        let z = factor * f64::from(depth).powi(2) / 12.;
+        Ok(Vector3D::new(y + z, x + z, x + y))
+    }
     /// Convex triangle slices remain independent parts of a single compound
     /// collider. Thin decorative slivers have no collision mass.
     pub fn collider(&self, scale: f32, depth: f32) -> Result<PhysicsCollider3D> {
@@ -376,6 +402,7 @@ impl Debris {
             let p = mul(part.center, scale).map(f64::from);
             let v = mul(part.velocity, scale).map(f64::from);
             let mass = (part.area * scale.powi(2) * s.mass_per_square_meter).clamp(0.001, 1e5);
+            let inertia = part.planar_inertia(scale, s.depth, mass)?;
             let id = world.add_body(
                 Point3D::new(p[0], p[1], 0.),
                 Vector3D::default(),
@@ -388,7 +415,13 @@ impl Debris {
             batch.handles.push(id);
             let drag = f64::from(s.damping);
             require(
-                world.set_axis_locks(id, 4, 3)
+                world.set_mass_properties(
+                    id,
+                    f64::from(mass),
+                    Point3D::default(),
+                    inertia,
+                    Vector3D::default(),
+                ) && world.set_axis_locks(id, 4, 3)
                     && world.set_collision_layers(id, s.layer, s.mask)
                     && world.set_body_ccd(id, true)
                     && world.set_damping(id, drag, drag)

@@ -349,8 +349,7 @@ pub fn install_game(
     let root = if let Some(exe) = player {
         fs::create_dir(&payload)?;
         let target = payload.join(format!("xrack-player{}", std::env::consts::EXE_SUFFIX));
-        fs::copy(exe, &target)?;
-        xrack_assets::native::stage_player_assets(exe, &target)?;
+        crate::player_runtime::stage_player(exe, &target)?;
         payload.join("content.xrgame")
     } else {
         payload.clone()

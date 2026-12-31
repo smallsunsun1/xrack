@@ -148,6 +148,49 @@ impl Compiled {
     pub fn signal(&self, signal: &Signal) -> Option<u32> {
         mask(&self.channels, signal)
     }
+    /// Report payload fields with no compiled consumer on any receiving
+    /// emitter. Follow inherited fields through child emitters as well.
+    pub fn unread_fields(&self, channel: &str) -> Vec<String> {
+        let Some(schema) = self.payloads.get(channel) else {
+            return Vec::new();
+        };
+        let Some(mask) = self.signal(&Signal::Channel(channel.into())) else {
+            return schema.keys().cloned().collect();
+        };
+        let unused = |key: &str| {
+            let Some(lane) = self.attribute(key) else {
+                return true;
+            };
+            let bit = 1u32 << (lane - EXTRA);
+            let mut visited = BTreeSet::new();
+            let mut sources = vec![None];
+            while let Some(source) = sources.pop() {
+                for (i, emitter) in self.emitters.iter().enumerate() {
+                    if visited.contains(&i)
+                        || !emitter.links.iter().any(|link| {
+                            link.from == source
+                                && link.inherit & bit != 0
+                                && (source.is_some() || link.mask & mask != 0)
+                        })
+                    {
+                        continue;
+                    }
+                    if emitter
+                        .stages
+                        .iter()
+                        .flat_map(|s| &s.operations)
+                        .any(|op| op.input.contains(&Operand::Lane(lane)))
+                    {
+                        return false;
+                    }
+                    visited.insert(i);
+                    sources.push(Some(i as u32));
+                }
+            }
+            true
+        };
+        schema.keys().filter(|k| unused(k)).cloned().collect()
+    }
     pub fn attribute(&self, name: &str) -> Option<usize> {
         self.attributes
             .iter()

@@ -9,6 +9,9 @@ mod harbor;
 mod host;
 mod inspection;
 mod paint;
+mod rehearsal;
+use host::Host;
+use xrack::game::stage2d::{Plan, Scene, Take, asset};
 
 use art::Result;
 use std::collections::BTreeMap;
@@ -35,7 +38,8 @@ impl Pages {
     pub fn insert(&mut self, key: String, bytes: Vec<u8>) -> std::result::Result<(), JsValue> {
         if self.pages.contains_key(&key)
             || bytes.is_empty()
-            || !xrack::game::asset_id::matches(&key, &bytes)
+            || asset("", &key).is_err()
+            || !xrack::game::asset_id::matches(key.rsplit('/').next().unwrap_or_default(), &bytes)
         {
             return Err(JsValue::from_str(&format!(
                 "Duplicate, empty or damaged page {key}"
@@ -45,18 +49,69 @@ impl Pages {
         Ok(())
     }
 
+    /// The loader requests this list before giving the stage to the live
+    /// player. A windowed map does not force every region into the browser.
+    pub fn spatial(&self, stage: &str, tier: &str) -> std::result::Result<js_sys::Array, JsValue> {
+        let scene = Scene::decode(self.pages.get(stage).ok_or("Missing scene manifest")?)?;
+        let plan = Plan::catalog(scene, fx::DeviceTier::parse(tier)?, |key| {
+            let name = asset(stage, key)?;
+            self.pages
+                .get(&name)
+                .cloned()
+                .ok_or_else(|| format!("Missing stage dependency {name}"))
+        })?;
+        let list = js_sys::Array::new();
+        for file in plan.playback_pages()? {
+            list.push(&JsValue::from_str(&asset(stage, &file)?));
+        }
+        Ok(list)
+    }
+
     pub async fn play(
         self,
         canvas: web_sys::HtmlCanvasElement,
         language: String,
+        tier: String,
+        stage: String,
+        take: String,
         font: Vec<u8>,
         sound: js_sys::Function,
     ) -> std::result::Result<Voyage, JsValue> {
         if font.is_empty() {
             return Err("Supply a font for the current language".into());
         }
-        let harbor = harbor::Harbor::open(&assets::Source { pages: self.pages })?;
-        let mut main = host::mount(harbor, &language, true)?;
+        let requested = fx::DeviceTier::parse(&tier)?;
+        let mut main = if stage.is_empty() {
+            if !take.is_empty() {
+                return Err("Choose a stage for this recording".into());
+            }
+            let harbor = harbor::Harbor::open(&assets::Source { pages: self.pages }, requested)?;
+            host::mount(harbor, &language, true)?
+        } else {
+            asset("", &stage)?;
+            let scene = Scene::decode(self.pages.get(&stage).ok_or("Missing stage")?)?;
+            let files = std::rc::Rc::new(self.pages);
+            let input = files.clone();
+            let root = stage.clone();
+            let mut player = effects::stage2d::Production::open(scene, requested, move |key| {
+                let name = asset(&root, key)?;
+                input
+                    .get(&name)
+                    .cloned()
+                    .ok_or_else(|| format!("Missing stage asset '{name}'"))
+            })?;
+            if !take.is_empty() {
+                let data = files.get(&take).ok_or("Missing take")?;
+                let recording = Take::decode(&player.plan, data)?;
+                player.use_take(Some(std::sync::Arc::new(recording)))?;
+            }
+            let cue = sound.clone();
+            rehearsal::bind_stage(player, &language, true, false, move |_, key| {
+                if let Ok(name) = asset(&stage, key) {
+                    let _ = cue.call1(&JsValue::UNDEFINED, &JsValue::from_str(&name));
+                }
+            })?
+        };
         let view = main.ui.as_weak();
         main._session
             ._scope
@@ -73,6 +128,7 @@ impl Pages {
         )
         .await?;
         Ok(Voyage {
+            tier: requested,
             app,
             view,
             _session: main._session,
@@ -82,6 +138,7 @@ impl Pages {
 
 #[wasm_bindgen]
 pub struct Voyage {
+    tier: fx::DeviceTier,
     app: WebApp,
     view: xrack::WeakComponent<Tidelight>,
     _session: host::Session,
@@ -89,6 +146,18 @@ pub struct Voyage {
 
 #[wasm_bindgen]
 impl Voyage {
+    pub fn tier(&self) -> String {
+        self.tier.label().into()
+    }
+    pub fn stage_tick(&self) -> Option<i64> {
+        self.view.upgrade().map(|v| v.get_stage_tick())
+    }
+    pub fn recorded(&self) -> bool {
+        self.view.upgrade().is_some_and(|v| v.get_baked_stage())
+    }
+    pub fn effect_backend(&self) -> Option<String> {
+        self.view.upgrade().map(|v| v.get_backend())
+    }
     pub fn backend(&self) -> String {
         self.app.backend()
     }

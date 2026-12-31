@@ -167,6 +167,10 @@ fn scrolling_negative_coordinates_destruction_and_transactional_reload() -> Resu
         let patch = map.fill(0, [-1, 0], Some(Tile::new(3)), [[-1, 0], [1, 1]])?;
         assert_eq!(patch.chunks.len(), 2);
         let walls = map.segments(0, [[-1, 0], [1, 1]], false)?;
+        // Adjacent and overlapping physics windows share a seam. A second
+        // observer must not add duplicate faces or cancel a boundary.
+        let windows = [[[-1, 0], [0, 1]], [[0, 0], [1, 1]], [[-1, 0], [1, 1]]];
+        assert_eq!(map.segments_over(0, &windows, false, 0)?, walls);
         assert_eq!(
             walls.len(),
             if matches!(kind, GridKind::HexFlat | GridKind::HexPointy) {
@@ -355,6 +359,34 @@ fn casts_slide_along_shared_boundaries_and_bake_hollow_shapes() -> Result<()> {
     assert!(f.sample([1.5, 1.5, 3.]) > 0.);
     Ok(())
 }
+#[test]
+fn planar_fragment_inertia_matches_the_plate_across_triangulations() -> Result<()> {
+    use xrack_runtime::{PhysicsWorld3D, Vector3D};
+    let world = PhysicsWorld3D::new(Vector3D::default(), 1. / 60.);
+    let burst = Burst {
+        pieces: 1,
+        ..Default::default()
+    };
+    for subdivisions in [[1, 1], [4, 3]] {
+        let plate = Mesh::grid([80., 60.], subdivisions)?;
+        let shards = burst.split(&plate, Transform::trs([200., -400.], 0., [1.; 2]))?;
+        let batch = Debris::attach(
+            &world,
+            shards,
+            DebrisSettings::default(),
+            1,
+            Material::default(),
+        )?;
+        let id = batch.handles()[0];
+        let center = world.local_center_of_mass(id);
+        assert_eq!([center.x, center.y, center.z], [0.; 3]);
+        let expected = world.mass(id) * (0.8 * 0.8 + 0.6 * 0.6) / 12.;
+        assert!((world.principal_inertia(id).z - expected).abs() < 1e-6);
+        assert!((world.inertia_column(id, 2).z - expected).abs() < 1e-6);
+    }
+    Ok(())
+}
+
 #[test]
 fn fracture_retains_area_uv_and_contact_feedback_until_expiration() -> Result<()> {
     use crate::vfx;
@@ -1389,4 +1421,43 @@ fn one_way_lifts_slopes_and_conveyors_share_signed_tile_coordinates() -> Result<
         .is_none()
     );
     Ok(())
+}
+
+#[test]
+fn a_removed_caster_discards_only_its_local_baked_texels() {
+    let light = LightDamage {
+        layer: 1,
+        bounds: [[42., 42.], [54., 54.]],
+        cast: 1,
+    };
+    let info:WorldIndex=serde_json::from_value(serde_json::json!({
+   "layout":{"kind":"Orthogonal","size":[8,8],"origin":[0,0],"hex_side":null},
+   "palette":{},"layers":[{"key":1,"order":0,"name":"Caster","visible":true,"offset":[0,0],"parallax":[1,1],"tint":[1,1,1,1],"properties":{}}],
+   "strips":[],"landmarks":[],"properties":{},"chunks":[]
+ })).unwrap();
+    let mut baked = LightMap {
+        size: [16, 16],
+        bounds: [[0., 0.], [128., 128.]],
+        indirect: vec![[1.; 3]; 256],
+        direct: vec![[1.; 3]; 256],
+        ao: vec![0.4; 256],
+        distance: vec![1.; 256],
+    };
+    let bounds = baked.bounds;
+    info.repair_bake(&mut baked, [64.; 2], bounds, &[light], |area, size| {
+        let n = (size[0] * size[1]) as usize;
+        Ok(LightMap {
+            bounds: area,
+            size,
+            indirect: vec![[0.; 3]; n],
+            direct: vec![[0.; 3]; n],
+            distance: vec![0.; n],
+            ao: vec![1.; n],
+        })
+    })
+    .unwrap();
+    assert_eq!(baked.indirect[6 * 16 + 6], [0.; 3]);
+    assert_eq!(baked.ao[6 * 16 + 6], 1.);
+    assert_eq!(baked.indirect[0], [1.; 3]);
+    assert_eq!(baked.ao[255], 0.4);
 }

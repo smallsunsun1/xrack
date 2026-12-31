@@ -1,0 +1,126 @@
+{
+  "graph": "currents.xrvfx",
+  "class": "skill.xrfxtype",
+  "cues": [
+    {
+      "tick": 6,
+      "action": {
+        "Emit": {
+          "channel": "impact",
+          "from_target": true,
+          "fields": {
+            "weapon": {
+              "source": "Socket"
+            },
+            "faceNormal": {
+              "source": "Normal",
+              "fallback": {
+                "Direction": [
+                  0,
+                  -1,
+                  0
+                ]
+              }
+            },
+            "surfaceId": {
+              "source": "SurfaceId",
+              "fallback": {
+                "Integer": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "tick": 48,
+      "action": {
+        "Emit": {
+          "channel": "impact",
+          "from_target": true,
+          "fields": {
+            "weapon": {
+              "source": "Socket"
+            },
+            "faceNormal": {
+              "source": "Normal",
+              "fallback": {
+                "Direction": [
+                  0,
+                  -1,
+                  0
+                ]
+              }
+            },
+            "surfaceId": {
+              "source": "SurfaceId",
+              "fallback": {
+                "Integer": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "tick": 90,
+      "action": {
+        "Emit": {
+          "channel": "impact",
+          "from_target": true,
+          "fields": {
+            "weapon": {
+              "source": "Socket"
+            },
+            "faceNormal": {
+              "source": "Normal",
+              "fallback": {
+                "Direction": [
+                  0,
+                  -1,
+                  0
+                ]
+              }
+            },
+            "surfaceId": {
+              "source": "SurfaceId",
+              "fallback": {
+                "Integer": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "tick": 132,
+      "action": {
+        "Emit": {
+          "channel": "impact",
+          "from_target": true,
+          "fields": {
+            "weapon": {
+              "source": "Socket"
+            },
+            "faceNormal": {
+              "source": "Normal",
+              "fallback": {
+                "Direction": [
+                  0,
+                  -1,
+                  0
+                ]
+              }
+            },
+            "surfaceId": {
+              "source": "SurfaceId",
+              "fallback": {
+                "Integer": 0
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

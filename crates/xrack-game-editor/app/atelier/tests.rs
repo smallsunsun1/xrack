@@ -85,11 +85,17 @@ fn window_commands_and_timeline_match_interpreted_source()
         assert_eq!(*a.borrow(), *b.borrow(), "{button}");
         assert_eq!(a.borrow().last(), Some(&(op.to_owned(), n)), "{button}");
     }
+    stage_view
+        .upgrade()
+        .unwrap()
+        .set_stage_entry("impact".into());
+    live.set("stage-entry", Value::String("impact".into()))?;
     stage_view.upgrade().unwrap().set_mode(4);
     live.set("mode", Value::Int(4))?;
     left.resize(size);
     right.resize(size);
     for (button, op) in [
+        ("stage-channel", "stage-channel"),
         ("stage-tier", "stage-tier"),
         ("stage-copy", "stage-copy"),
         ("stage-event", "stage-event"),
@@ -100,6 +106,87 @@ fn window_commands_and_timeline_match_interpreted_source()
         assert_eq!(*a.borrow(), *b.borrow(), "{button}");
         assert_eq!(a.borrow().last(), Some(&(op.to_owned(), 0)));
     }
+    use xrack_runtime::{RecordList, RecordValue};
+    let row = PanelItem {
+        id: 2,
+        title: "Level#Dash".into(),
+        detail: "Hero".into(),
+        active: false,
+        tone: Color(0x42ceceff),
+        sockets: 0,
+        topic: String::new(),
+    };
+    let fields = [
+        ("id".into(), Value::Int(row.id)),
+        ("title".into(), Value::String(row.title.clone())),
+        ("detail".into(), Value::String(row.detail.clone())),
+        ("active".into(), Value::Bool(false)),
+        ("tone".into(), Value::Color(row.tone)),
+        ("topic".into(), Value::String(String::new())),
+        ("sockets".into(), Value::Int(0)),
+    ]
+    .into();
+    let mut screen = stage_view.upgrade().unwrap();
+    screen.set_owner_rows(vec![row]);
+    screen.set_choose_owner(true);
+    live.set(
+        "owner-rows",
+        Value::RecordList(RecordList::new(
+            "PanelItem",
+            vec![RecordValue::new("PanelItem", fields)],
+        )),
+    )?;
+    live.set("choose-owner", Value::Bool(true))?;
+    left.resize(size);
+    right.resize(size);
+    // OwnerRow contains a native Button. Exercise its hit target and
+    // activation in both drivers instead of dispatching to a TouchArea.
+    left.try_click("launch")?;
+    right.try_click("launch")?;
+    assert_eq!(*a.borrow(), *b.borrow());
+    assert_eq!(a.borrow().last(), Some(&("stage-owner".to_owned(), 2)));
+    screen.set_choose_owner(false);
+    live.set("choose-owner", Value::Bool(false))?;
+    let row = FormValue {
+        key: String::new(),
+        title: "Dawn · Run".into(),
+        content: "land  ·  20 ms".into(),
+        editable: false,
+        topic: "marker-foot".into(),
+        ordinal: 0,
+    };
+    let parts = [
+        ("key".into(), Value::String(String::new())),
+        ("title".into(), Value::String(row.title.clone())),
+        ("content".into(), Value::String(row.content.clone())),
+        ("editable".into(), Value::Bool(false)),
+        ("topic".into(), Value::String(row.topic.clone())),
+        ("ordinal".into(), Value::Int(0)),
+    ]
+    .into();
+    screen.set_fields(vec![row]);
+    live.set(
+        "fields",
+        Value::RecordList(RecordList::new(
+            "FormValue",
+            vec![RecordValue::new("FormValue", parts)],
+        )),
+    )?;
+    let context = xrack_runtime::LocaleContext::default();
+    xrack_runtime::Component::set_locale_context(left.component(), context.clone());
+    xrack_runtime::Component::set_locale_context(&live, context.clone());
+    for (language, label) in [("en-US", "Footstep"), ("zh-CN", "脚步")] {
+        context.set_locale(language)?;
+        left.resize(size);
+        right.resize(size);
+        assert!(visible(left.scene(), label), "{language} compiled marker");
+        assert!(
+            visible(right.scene(), label),
+            "{language} interpreted marker"
+        );
+    }
+    left.resize(size);
+    right.resize(size);
     left.click("play");
     right.click("play");
     assert!(left.component().get_playing());
@@ -446,12 +533,13 @@ fn changing_accessories_keeps_the_body_and_uses_the_same_animated_socket() -> Re
     Ok(())
 }
 
+fn visible(n: &xrack_runtime::Node, label: &str) -> bool {
+    n.text("text").is_some_and(|v| v.contains(label))
+        || n.children.iter().any(|child| visible(child, label))
+}
+
 #[test]
 fn translating_the_tools_preserves_the_active_edit_and_property_values() -> Result<()> {
-    fn visible(n: &xrack_runtime::Node, label: &str) -> bool {
-        n.text("text").is_some_and(|v| v.contains(label))
-            || n.children.iter().any(|child| visible(child, label))
-    }
     let mut config = options(Sample::Skin);
     config.locale = Some("en-US".into());
     let mut state = Session::new(&config)?;
@@ -1756,8 +1844,22 @@ fn stage_binding_picker_infers_custom_fields_and_never_changes_its_external_grap
         trigger
             .event
             .payload(&stage.plan.skills[0].program, "break")?["emit"],
-        fx::Datum::Point([640., 360., 0.])
+        fx::Datum::Point([0., 0., 0.])
     );
+    let raw = stage
+        .frame
+        .bindings
+        .iter()
+        .find(|v| v.field == "break.emit")
+        .unwrap();
+    assert_eq!(raw.value, fx::Datum::Point([640., 360., 0.]));
+    let local = trigger.event.particle.position();
+    let world = stage
+        .plan
+        .placement(0, stage.frame.anchors[0])
+        .map([local[0], local[1]]);
+    assert_eq!(world, [640., 360.]);
+    assert!(stage.plan.scene.casts[0].local);
     s.command("select-port", 0)?;
     s.command("bind-port", 0)?;
     s.command("seek", 61)?;
@@ -2101,5 +2203,424 @@ fn a_recorded_controller_plays_on_the_attached_stage_actor_after_reopen() -> Res
     assert_eq!(rig.pose, before);
     assert!(!reloaded.player.frame.poses.is_empty());
     assert_eq!(rig.pose, actual.art.skins[&id].pose);
+    Ok(())
+}
+
+#[test]
+fn paused_stage_shows_rig_markers_and_filters_without_editing() -> Result<()> {
+    use xrack::game::stage2d::MotionCue;
+    let mut state = Session::new(&options(Sample::Stage))?;
+    let tick = state.production.player.frame.tick;
+    let mut ui = AtelierDesk::new();
+    ui.set_playing(false);
+    let marker = |actor: &str, name: &str| MotionCue {
+        actor: actor.into(),
+        part: "Hull".into(),
+        tick,
+        cast: None,
+        marker: art::FiredCue {
+            at_ms: 100,
+            clip: "Run".into(),
+            cue: art::Cue {
+                kind: art::CueKind::Foot,
+                name: name.into(),
+                at_ms: 20,
+                joint: Some(0),
+            },
+        },
+    };
+    state.production.player.frame.motion_cues =
+        vec![marker("Dawn", "Stone"), marker("Jade", "Wood")];
+    state.property("stage-filter", "stoNE")?;
+    assert!(!state.needs_probe());
+    assert!(state.inspect);
+    state.production.publish(&mut ui, true);
+    state.production.pose(&mut ui);
+    assert_eq!(ui.get_legend().kind, "stage-markers");
+    assert_eq!(ui.get_legend().c, "Stone");
+    let fields = ui.get_fields();
+    assert_eq!(fields.len(), 2);
+    assert_eq!(fields[1].topic, "marker-foot");
+    assert!(!fields[1].editable);
+    assert!(fields[1].content.contains("20 ms"));
+    assert!(!state.production.dirty());
+    Ok(())
+}
+
+#[test]
+fn opening_a_draft_cannot_adopt_a_newer_disk_revision() -> Result<()> {
+    use atelier::production::Document;
+    use xrack::game::{stage2d as seq, vfx::DeviceTier};
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let stage = root.join("loaded.xrstage");
+    let file = root.join("burst.xrskill");
+    std::fs::write(root.join("impact.xrvfx"), demos::impact().encode()?).unwrap();
+    let mut skill = seq::Skill {
+        graph: "impact.xrvfx".into(),
+        ..Default::default()
+    };
+    let mut scene = seq::Scene::default();
+    scene.casts.push(seq::Cast {
+        id: "Burst".into(),
+        skill: "burst.xrskill".into(),
+        ..Default::default()
+    });
+    std::fs::write(&file, skill.encode()?).unwrap();
+    std::fs::write(&stage, scene.encode()?).unwrap();
+    let doc = Document::open(&stage)?;
+    let linked = doc.launch(root, DeviceTier::Desktop, 0)?;
+    doc.revisions(root, Some(&stage), &linked.plan)?;
+    // A second process writes after decoding but before the version snapshot.
+    scene.duration += 1;
+    std::fs::write(&stage, scene.encode()?).unwrap();
+    assert!(doc.revisions(root, Some(&stage), &linked.plan).is_err());
+    std::fs::write(&stage, doc.scene.encode()?).unwrap();
+    skill.cues.push(seq::Marker {
+        tick: 3,
+        action: seq::Action::Camera {
+            offset: [1., 1.],
+            duration: 5,
+        },
+    });
+    std::fs::write(&file, skill.encode()?).unwrap();
+    assert!(doc.revisions(root, Some(&stage), &linked.plan).is_err());
+    let fresh = doc.launch(root, DeviceTier::Desktop, 0)?;
+    doc.revisions(root, Some(&stage), &fresh.plan)?;
+    Ok(())
+}
+
+#[test]
+fn concurrent_skill_writers_cannot_discard_a_newer_timeline() -> Result<()> {
+    use xrack::game::stage2d as seq;
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let main = dir.join("scene.xrstage");
+    let shared = dir.join("burst.xrskill");
+    std::fs::write(dir.join("impact.xrvfx"), demos::impact().encode()?).unwrap();
+    let script = seq::Skill {
+        graph: "impact.xrvfx".into(),
+        ..Default::default()
+    };
+    std::fs::write(&shared, script.encode()?).unwrap();
+    let mut scene = seq::Scene::default();
+    scene.casts.push(seq::Cast {
+        id: "Burst".into(),
+        skill: "burst.xrskill".into(),
+        ..Default::default()
+    });
+    std::fs::write(&main, scene.encode()?).unwrap();
+    let mut a = production::Desk::open(Some(&main), None, 27)?;
+    let mut b = production::Desk::open(Some(&main), None, 51)?;
+    a.cue("add-camera")?;
+    b.cue("add-camera")?;
+    b.save(&main, true)?;
+    let saved = std::fs::read(&shared).unwrap();
+    assert_eq!(seq::Skill::decode(&saved)?.cues[0].tick, 51);
+    assert!(a.save(&main, true).is_err());
+    assert!(a.poll(1.).is_err());
+    a.edit("stage-duration", "239")?;
+    let sibling = dir.join("variant.xrstage");
+    assert!(a.save(&sibling, true).is_err());
+    assert!(!sibling.exists());
+    assert!(a.dirty());
+    assert_eq!(std::fs::read(&shared).unwrap(), saved);
+    let independent = dir.join("copy/variant.xrstage");
+    a.save(&independent, true)?;
+    assert!(!a.dirty());
+    assert_eq!(
+        seq::Skill::decode(&std::fs::read(dir.join("copy/burst.xrskill")).unwrap())?.cues[0].tick,
+        27
+    );
+    assert_eq!(std::fs::read(&shared).unwrap(), saved);
+    b.seek(65)?;
+    b.cue("add-camera")?;
+    b.save(&main, true)?;
+    assert_eq!(
+        seq::Skill::decode(&std::fs::read(&shared).unwrap())?
+            .cues
+            .len(),
+        2
+    );
+    Ok(())
+}
+
+#[test]
+fn shared_skill_requires_an_explicit_owner_and_forks_one_instance() -> Result<()> {
+    use xrack::game::stage2d as seq;
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let skill = dir.join("common.xrskill");
+    let effect = dir.join("impact.xrvfx");
+    std::fs::write(&effect, demos::impact().encode()?).unwrap();
+    let original = seq::Skill {
+        graph: "impact.xrvfx".into(),
+        ..Default::default()
+    }
+    .encode()?;
+    std::fs::write(&skill, &original).unwrap();
+    let level = seq::Scene {
+        casts: vec![
+            seq::Cast {
+                id: "Alpha".into(),
+                skill: "common.xrskill".into(),
+                ..Default::default()
+            },
+            seq::Cast {
+                id: "Beta".into(),
+                skill: "common.xrskill".into(),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    for name in ["A.xrstage", "B.xrstage"] {
+        std::fs::write(dir.join(name), level.encode()?).unwrap();
+    }
+    let mut ui = AtelierDesk::new();
+    let mut owner = production::Desk::open(Some(&skill), None, 14)?;
+    owner.publish(&mut ui, false);
+    assert!(ui.get_choose_owner());
+    assert_eq!(ui.get_owner_rows().len(), 4);
+    let mut preview = options(Sample::Stage);
+    preview.source = Some(skill.clone());
+    preview.tick = 32;
+    preview.edits.push("stage-context=A.xrstage#Beta".into());
+    let mut chosen = Session::new(&preview)?;
+    assert_eq!(chosen.summary()["tick"], 32);
+    assert_eq!(chosen.summary()["content"]["context"], "A.xrstage#Beta");
+    assert_eq!(chosen.production.name(), "A.xrstage");
+    let tape = dir.join("checked.xrtake");
+    chosen.production.cache(&tape)?;
+    // Exercise the actual argument conflicts as well as the session API.
+    #[derive(clap::Parser)]
+    struct Flags {
+        #[command(flatten)]
+        options: Options,
+    }
+    let mut args = <Flags as clap::Parser>::try_parse_from([
+        "xrack-atelier",
+        "--set",
+        "stage-context=A.xrstage#Beta",
+        "--replay",
+        "checked.xrtake",
+        "--tick",
+        "32",
+        "--check",
+    ])
+    .map_err(err)?
+    .options;
+    args.source = Some(skill.clone());
+    args.replay = Some(tape);
+    args.edits.push("stage-filter=Beta".into());
+    let mut replay = Session::new(&args)?;
+    replay.property("stage-filter", "Beta")?;
+    assert!(replay.inspect);
+    assert!(!replay.needs_probe());
+    assert_eq!(replay.summary()["tick"], 32);
+    assert_eq!(replay.summary()["content"]["context"], "A.xrstage#Beta");
+    assert!(replay.production.player.baked());
+    args.edits.push("stage-duration=40".into());
+    assert!(Session::new(&args).is_err());
+    assert!(owner.save(&dir.join("empty.xrstage"), true).is_err());
+    owner.choose_owner(3, true)?;
+    assert_eq!(owner.name(), "B.xrstage");
+    let again = production::Desk::open(Some(&skill), None, 14)?;
+    assert_eq!(again.name(), "B.xrstage");
+    owner.fork_skill()?;
+    owner.cue("add-camera")?;
+    owner.save(&dir.join("B.xrstage"), true)?;
+    let level = seq::Scene::decode(&std::fs::read(dir.join("B.xrstage")).unwrap())?;
+    assert_eq!(level.casts[0].skill, "common.xrskill");
+    assert_ne!(level.casts[1].skill, "common.xrskill");
+    assert_eq!(std::fs::read(&skill).unwrap(), original);
+    assert_eq!(
+        seq::Skill::decode(&std::fs::read(dir.join(&level.casts[1].skill)).unwrap())?.cues[0].tick,
+        14
+    );
+    Ok(())
+}
+
+#[test]
+fn explicit_graph_entry_survives_reordering_and_missing_entry_is_diagnosed() -> Result<()> {
+    use xrack::game::stage2d as seq;
+    let dir = tempfile::tempdir().unwrap();
+    let effect = dir.path().join("burst.xrvfx");
+    let mut graph = demos::impact();
+    graph.channels.push("dawn".into());
+    graph.links.push(fx::Link::new(
+        None,
+        fx::Signal::Channel("dawn".into()),
+        "shower",
+        7,
+    ));
+    std::fs::write(&effect, graph.encode()?).unwrap();
+    let mut desk = production::Desk::open(None, None, 0)?;
+    desk.drop_files(&[effect.to_string_lossy().into_owned()], [400., 154.])?;
+    assert_eq!(
+        desk.player.plan.scene.casts[0].event.as_deref(),
+        Some("break")
+    );
+    desk.edit("cast-event", "dawn")?;
+    let out = dir.path().join("export/target.xrstage");
+    desk.save(&out, true)?;
+    let scene = seq::Scene::decode(&std::fs::read(&out).unwrap())?;
+    assert_eq!(scene.casts[0].event.as_deref(), Some("dawn"));
+    let path = out.parent().unwrap().join(&scene.casts[0].skill);
+    graph.links.reverse();
+    std::fs::write(&path, graph.encode()?).unwrap();
+    let mut reloaded = production::Desk::open(Some(&out), None, 1)?;
+    assert_eq!(reloaded.player.frame.triggers[0].channel, "dawn");
+    reloaded.seek(8)?;
+    reloaded.cue("add-cue")?;
+    let seq::Action::Emit(event) = &reloaded.player.plan.skills[0].script.cues[1].action else {
+        panic!("missing cue")
+    };
+    assert_eq!(event.channel, "dawn");
+    graph.links.remove(0);
+    std::fs::write(&path, graph.encode()?).unwrap();
+    assert!(
+        production::Desk::open(Some(&out), None, 1)
+            .err()
+            .unwrap()
+            .contains("dawn")
+    );
+    Ok(())
+}
+
+#[test]
+fn export_rejects_a_required_input_that_is_missing_after_the_preview_tick() -> Result<()> {
+    use xrack::game::stage2d as seq;
+    let temp = tempfile::tempdir().unwrap();
+    let mut graph = demos::impact();
+    graph.attributes = vec!["face".into()];
+    graph.payloads.insert(
+        "break".into(),
+        [("face".into(), fx::FieldType::Direction)].into(),
+    );
+    let path = temp.path().join("burst.xrvfx");
+    std::fs::write(&path, graph.encode()?).unwrap();
+    let mut d = production::Desk::open(None, None, 0)?;
+    d.drop_files(&[path.to_string_lossy().into_owned()], [400., 154.])?;
+    let cues = vec![seq::Marker {
+        tick: 58,
+        action: seq::Action::Emit(seq::Emission {
+            channel: "break".into(),
+            fields: [(
+                "face".into(),
+                seq::Binding {
+                    source: seq::Source::Normal,
+                    fallback: None,
+                },
+            )]
+            .into(),
+            ..Default::default()
+        }),
+    }];
+    d.edit("skill-cues", &pose::json(&cues))?;
+    let out = temp.path().join("export/preview.xrstage");
+    let problem = d.save(&out, false).unwrap_err();
+    assert!(
+        problem.contains("frame 59") && problem.contains("break.face"),
+        "{problem}"
+    );
+    assert!(!out.exists());
+    assert_eq!(d.tick(), 0);
+    Ok(())
+}
+
+#[test]
+fn streamed_stage_keeps_remote_damage_and_untouched_irradiance_across_camera_cuts() -> Result<()> {
+    use effects::stage2d::Production;
+    use xrack::game::stage2d::{Action, Cast, Marker, Scene, Skill, StageView, Waypoint};
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path();
+    let mut s = Session::new(&options(Sample::Map))?;
+    s.map.source.map.transaction((0..256).map(|i| art::Edit {
+        layer: 1,
+        at: [(6 + i) * 32, 0],
+        value: Some(art::Tile::new(2)),
+    }))?;
+    s.map.bake_section()?;
+    s.save(&base.join("island.xrworld"))?;
+    let skill = Skill {
+        graph: "impact.xrvfx".into(),
+        cues: vec![Marker {
+            tick: 3,
+            action: Action::BreakTile {
+                layer: 1,
+                cell: [192, 0],
+            },
+        }],
+        ..Default::default()
+    };
+    std::fs::write(base.join("impact.xrvfx"), demos::impact().encode()?).unwrap();
+    std::fs::write(base.join("break.xrskill"), skill.encode()?).unwrap();
+    let near = [400., 154.];
+    let far = s.map.source.map.layout.center([192, 0]);
+    let mut scene = Scene {
+        view: [800., 308.],
+        camera: near,
+        map: Some("island.xrworld".into()),
+        duration: 14,
+        casts: vec![Cast {
+            id: "break".into(),
+            skill: "break.xrskill".into(),
+            ..Default::default()
+        }],
+        camera_path: vec![
+            Waypoint { tick: 6, at: near },
+            Waypoint { tick: 7, at: far },
+            Waypoint { tick: 10, at: far },
+            Waypoint { tick: 11, at: near },
+        ],
+        ..Default::default()
+    };
+    scene.streaming.lookahead = 0;
+    let count = std::cell::Cell::new(0);
+    let fetch = |key: &str| {
+        if key.ends_with(".xrchunk") {
+            count.set(count.get() + 1);
+        }
+        std::fs::read(base.join(key)).map_err(err)
+    };
+    let mut view = Production::open(scene.clone(), fx::DeviceTier::Desktop, fetch)?;
+    assert_eq!(view.plan.index.as_ref().unwrap().chunks.len(), 260);
+    assert_eq!((count.get(), view.resident_regions()), (4, 4));
+    let original = view.stage.borrow().art.baked.clone().unwrap();
+    view.advance(4)?;
+    assert_eq!(view.frame.destroyed.len(), 1);
+    assert_eq!(
+        view.stage.borrow().art.baked.as_ref().unwrap().indirect,
+        original.indirect
+    );
+    view.advance(3)?;
+    let region = art::Region::locate(1, [192, 0]).0;
+    assert!(view.resident_map().unwrap().resident(region));
+    assert!(view.resident_map().unwrap().get(1, [192, 0]).is_none());
+    assert_eq!(view.resident_light_pages(), 0);
+    view.advance(4)?;
+    assert_eq!(view.resident_regions(), 4);
+    assert_eq!(
+        view.stage.borrow().art.baked.as_ref().unwrap().indirect,
+        original.indirect
+    );
+    let take = view.plan.record()?;
+    take.validate(&view.plan)?;
+    view.use_take(Some(std::sync::Arc::new(take)))?;
+    view.seek(2)?;
+    assert!(view.frame.destroyed.is_empty());
+    view.seek(8)?;
+    assert!(view.resident_map().unwrap().resident(region));
+    assert!(view.resident_map().unwrap().get(1, [192, 0]).is_none());
+    scene.streaming.views.push(StageView {
+        name: "Scout".into(),
+        center: far,
+        size: [48., 48.],
+        path: vec![],
+    });
+    let split = Production::open(scene, fx::DeviceTier::Desktop, fetch)?;
+    assert!(split.resident_map().unwrap().resident(region));
+    assert!(split.resident_regions() < 8);
     Ok(())
 }

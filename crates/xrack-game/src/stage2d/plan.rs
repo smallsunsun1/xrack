@@ -2,9 +2,13 @@ use super::*;
 use crate::{art2d as art, liquid};
 use std::sync::Arc;
 
+type StageReader<'a> = dyn FnMut(&str) -> Result<Vec<u8>> + 'a;
 /// Prepared against the actual asset catalog before the host replaces a
 /// live scene. Image data and audio remain in separate package entries.
-pub struct Plan {
+pub struct Plan<'a> {
+    pub(super) reader: std::cell::RefCell<Box<StageReader<'a>>>,
+    pub(super) regions: BTreeSet<art::Region>,
+    pub(super) debris: Vec<streaming::DebrisArea>,
     pub scene: Scene,
     pub books: BTreeMap<String, art::Book>,
     pub rigs: BTreeMap<(String, String), art::Skin>,
@@ -17,6 +21,21 @@ pub struct Plan {
     pub tier: vfx::DeviceTier,
 }
 
+/// Entry choices follow the declared channel list. Reordering graph links
+/// does not change a persisted event or the initial suggestion.
+pub fn external_events(graph: &vfx::EffectGraph) -> Vec<String> {
+    graph
+        .channels
+        .iter()
+        .filter(|key| {
+            graph.links.iter().any(|link| {
+                link.source.is_none() && matches!(&link.signal,vfx::Signal::Channel(k) if k==*key)
+            })
+        })
+        .cloned()
+        .collect()
+}
+
 pub struct BoundSkill {
     pub script: Skill,
     pub graph: vfx::EffectGraph,
@@ -24,11 +43,30 @@ pub struct BoundSkill {
     pub class: vfx::EffectType,
     pub program: Arc<vfx::Compiled>,
 }
-impl Plan {
+impl<'a> Plan<'a> {
     pub fn prepare(
         scene: Scene,
         tier: vfx::DeviceTier,
-        mut read: impl FnMut(&str) -> Result<Vec<u8>>,
+        read: impl FnMut(&str) -> Result<Vec<u8>> + 'a,
+    ) -> Result<Self> {
+        let mut plan = Self::catalog(scene, tier, read)?;
+        if let Some(mut world) = plan.map.take() {
+            plan.page(
+                &mut world,
+                &Sample {
+                    camera: plan.scene.camera_at(0),
+                    ..Default::default()
+                },
+            )?;
+            plan.map = Some(world);
+        }
+        Ok(plan)
+    }
+    /// Link the manifest without fetching its spatial pages.
+    pub fn catalog(
+        mut scene: Scene,
+        tier: vfx::DeviceTier,
+        mut read: impl FnMut(&str) -> Result<Vec<u8>> + 'a,
     ) -> Result<Self> {
         scene.validate()?;
         let mut books = BTreeMap::new();
@@ -45,13 +83,10 @@ impl Plan {
         if let Some(path) = &scene.map {
             uses(path, "map");
             let catalog = art::WorldIndex::decode(&read(path)?)?;
-            let mut world = catalog.world()?;
-            let mut chunks = catalog.mount(|k| {
-                let key = asset(path, k)?;
-                uses(&key, "map");
-                read(&key)
-            })?;
-            world.stream(catalog.chunks.iter().map(|p| p.0), &mut chunks)?;
+            let world = catalog.world()?;
+            for (_, chunk) in &catalog.chunks {
+                uses(&asset(path, chunk)?, "map");
+            }
             let atlas = asset(path, catalog.atlas.as_ref().ok_or("Map has no atlas")?)?;
             let book = art::Book::decode(&catalog.atlas_bytes(|_| read(&atlas))?)?;
             uses(&atlas, "map");
@@ -160,7 +195,7 @@ impl Plan {
             }
         }
         let mut skills = vec![];
-        for c in &scene.casts {
+        for c in &mut scene.casts {
             let owner = &c.id;
             uses(&c.skill, owner);
             let mut script = if c.skill.ends_with(".xrskill") {
@@ -183,18 +218,31 @@ impl Plan {
                 read(&module)
             })
             .map_err(|e| format!("{owner} / {key}: {e}"))?;
-            if c.skill.ends_with(".xrvfx")
-                && let Some(signal) = graph
-                    .links
-                    .iter()
-                    .find(|l| l.source.is_none())
-                    .map(|v| &v.signal)
-                && let vfx::Signal::Channel(channel) = signal
-            {
-                script.cues.push(Marker {
-                    tick: 0,
-                    action: Action::Emit(Emission::channel(&graph, channel)?),
-                });
+            let entries = external_events(&graph);
+            if let Some(event) = &c.event {
+                yes(
+                    entries.contains(event),
+                    &format!("{owner} / {}: missing external event '{event}'", c.skill),
+                )?;
+            }
+            if c.skill.ends_with(".xrvfx") {
+                if c.event.is_none() {
+                    c.event = entries.first().cloned();
+                }
+                if let Some(channel) = &c.event {
+                    script.cues.push(Marker {
+                        tick: 0,
+                        action: Action::Emit(Emission::channel(&graph, channel)?),
+                    });
+                }
+            }
+            if let Some(key) = c.collision_layer {
+                yes(
+                    index
+                        .as_ref()
+                        .is_some_and(|idx| idx.layers.iter().any(|l| l.key == key)),
+                    &format!("{owner}: unknown collision layer {key}"),
+                )?;
             }
             for layer in &mut graph.emitters {
                 if let Some(tint) = c.tint {
@@ -238,7 +286,8 @@ impl Plan {
                     .set_preset(&values)
                     .map_err(|e| format!("{owner}: {e}"))?;
             }
-            let program = graph
+            let program = class
+                .variant(&graph, tier, c.critical)
                 .compile(class.limits(tier, c.critical))
                 .map_err(|e| format!("{owner} / {tier:?}: {e}"))?;
             for (name, b) in &script.bindings {
@@ -278,20 +327,18 @@ impl Plan {
                     Action::Sound { file } => {
                         uses(&asset(&c.skill, file)?, owner);
                     }
-                    Action::Animate { clip } => {
+                    Action::Animate(motion) => {
                         let actor = scene
                             .actors
                             .iter()
                             .find(|a| Some(&a.id) == c.actor.as_ref())
                             .ok_or("Animation cue needs an attached actor")?;
-                        yes(
-                            books[&actor.atlas]
-                                .rigs
-                                .values()
-                                .any(|r| r.motion.clips.contains_key(clip)),
-                            &format!("{owner}: no clip '{clip}' on {}", actor.id),
-                        )?;
+                        motion.resolve(actor, &books, &rigs, skills.len(), c.start + cue.tick)?;
                     }
+                    Action::Resume { .. } => yes(
+                        c.actor.is_some(),
+                        "A motion release needs an attached actor",
+                    )?,
                     Action::Fracture { actor, .. } => yes(
                         scene
                             .actors
@@ -300,9 +347,10 @@ impl Plan {
                         "Fracture target needs a standalone sprite",
                     )?,
                     Action::BreakTile { layer, cell } => yes(
-                        map.as_ref().is_some_and(|m| {
-                            m.get(*layer, *cell)
-                                .is_some_and(|t| m.palette[&t.id].hit_points > 0)
+                        index.as_ref().is_some_and(|idx| {
+                            idx.chunks
+                                .iter()
+                                .any(|(r, _)| *r == art::Region::locate(*layer, *cell).0)
                         }),
                         "Choose a destructible tile",
                     )?,
@@ -320,7 +368,14 @@ impl Plan {
                 program,
             });
         }
-        let plan = Self {
+        let regions = index
+            .as_ref()
+            .map(|v| v.chunks.iter().map(|c| c.0).collect())
+            .unwrap_or_default();
+        let mut plan = Self {
+            regions,
+            debris: vec![],
+            reader: std::cell::RefCell::new(Box::new(read)),
             scene,
             books,
             rigs,
@@ -332,6 +387,7 @@ impl Plan {
             users,
             tier,
         };
+        plan.debris = streaming::DebrisArea::schedule(&plan)?;
         for c in &plan.scene.casts {
             plan.anchor(
                 c,
@@ -363,7 +419,6 @@ impl Plan {
     /// Use the same bind-pose adjustment and local clip time as the drawn part.
     pub fn anchor(&self, c: &Cast, sample: &Sample) -> Result<Point> {
         let tick = sample.tick;
-        let actions = &sample.clips;
         let Some(id) = &c.actor else {
             return Ok(c.offset);
         };
@@ -401,7 +456,7 @@ impl Plan {
                     {
                         return Ok(joint.then(tr).map(c.offset));
                     }
-                    let play = actor.motion(rig, tick, actions)?;
+                    let play = actor.motion(rig, &part.sprite, sample)?;
                     let animation = rig.animate(&play, millis(tick))?;
                     let mut rest = rig.rest();
                     for (bone, d) in rest.iter_mut().zip(animation.deltas) {
@@ -415,38 +470,6 @@ impl Plan {
         Err(format!("{}: missing attachment '{socket}' on '{id}'", c.id))
     }
 }
-impl Actor {
-    pub fn motion(
-        &self,
-        rig: &art::Skin,
-        tick: u32,
-        actions: &BTreeMap<String, (String, u32)>,
-    ) -> Result<art::RigPlayback> {
-        if !actions.contains_key(&self.id)
-            && let Some(inputs) = &self.controller
-            && !rig.motion.graph.states.is_empty()
-        {
-            let mut replay = art::MotionReplay::default();
-            replay.replace(inputs.clone())?;
-            return Ok(replay.sample(&rig.motion, u64::from(tick), HZ)?.play);
-        }
-        let track = actions
-            .get(&self.id)
-            .map(|(clip, k)| (clip, tick.saturating_sub(*k)))
-            .or_else(|| self.clip.as_ref().map(|n| (n, tick)));
-        if let Some((clip, elapsed)) = track
-            && rig.motion.clips.contains_key(clip)
-        {
-            return Ok(art::RigPlayback {
-                clip: Some(clip.clone()),
-                time_ms: Some(millis(elapsed)),
-                ..Default::default()
-            });
-        }
-        Ok(Default::default())
-    }
-}
-
 fn check_channel(p: &vfx::Compiled, name: &str, fields: &BTreeMap<String, Binding>) -> Result<()> {
     let mask = p
         .signal(&vfx::Signal::Channel(name.to_owned()))

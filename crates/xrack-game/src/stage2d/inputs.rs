@@ -9,6 +9,9 @@ pub enum Source {
     Target,
     Velocity,
     Normal,
+    ContactPoint,
+    RelativeVelocity,
+    SurfaceId,
     Material { layer: i32 },
     WaterDepth,
     WaterLevel,
@@ -33,12 +36,15 @@ impl Binding {
                 )?;
                 d.kind()
             }
-            Source::Socket | Source::Target | Source::SplinePoint { .. } => FieldType::Point,
-            Source::Normal | Source::Velocity | Source::SplineDirection { .. } => {
-                FieldType::Direction
+            Source::Socket | Source::Target | Source::ContactPoint | Source::SplinePoint { .. } => {
+                FieldType::Point
             }
+            Source::Normal
+            | Source::Velocity
+            | Source::RelativeVelocity
+            | Source::SplineDirection { .. } => FieldType::Direction,
             Source::Time | Source::WaterDepth | Source::WaterLevel => FieldType::Scalar,
-            Source::Material { .. } => FieldType::Integer,
+            Source::Material { .. } | Source::SurfaceId => FieldType::Integer,
         };
         yes(
             actual == kind,
@@ -60,34 +66,15 @@ impl Binding {
             Source::Socket => Some(Datum::Point(p(ctx.socket))),
             Source::Target => ctx.target.map(|v| Datum::Point(p(v))),
             Source::Velocity => Some(Datum::Direction(ctx.velocity)),
-            Source::Normal => ctx.normal.map(Datum::Direction),
+            Source::Normal => ctx.surface.map(|s| Datum::Direction(s.normal)),
+            Source::ContactPoint => ctx.surface.map(|s| Datum::Point(s.point)),
+            Source::RelativeVelocity => ctx.surface.map(|s| Datum::Direction(s.relative_velocity)),
+            Source::SurfaceId => ctx.surface.map(|s| Datum::Integer(s.material)),
             Source::Time => Some(Datum::Scalar(ctx.tick as f32 / HZ as f32)),
-            Source::Material { layer } => ctx.map.and_then(|world| {
-                let translated = ctx
-                    .index
-                    .and_then(|v| v.layers.iter().find(|l| l.key == layer))
-                    .map_or([0.; 2], |l| l.translation(ctx.camera));
-                let cell = world
-                    .layout
-                    .pick([at[0] - translated[0], at[1] - translated[1]])?;
-                let id = world.get(layer, cell).map(|tile| tile.id).or_else(|| {
-                    let [x, y] = [at[0] - translated[0], at[1] - translated[1]];
-                    let h = world.layout.size[1];
-                    let ms = millis(ctx.tick);
-                    world
-                        .landing(layer, art::Feet::at([x, y - h], [x, y + h], 0.), ms, ms)
-                        .ok()
-                        .flatten()
-                        .map(|v| v.tile)
-                })?;
-                let info = world.palette.get(&id)?;
-                let tag = info
-                    .properties
-                    .get("xr_surface_id")
-                    .and_then(|v| v.as_i64())
-                    .unwrap_or(i64::from(id));
-                i32::try_from(tag).ok().map(Datum::Integer)
-            }),
+            Source::Material { layer } => ctx
+                .surface
+                .filter(|s| s.layer == layer)
+                .map(|s| Datum::Integer(s.material)),
             Source::WaterDepth | Source::WaterLevel => ctx.water.and_then(|(w, b)| {
                 let [x, z] = w.basin_position(b, at[0])?;
                 let surface = b.cells.get(b.cell([x, z])?)?;
@@ -132,8 +119,7 @@ pub struct Inputs<'a> {
     pub socket: Point,
     pub target: Option<Point>,
     pub velocity: vfx::V3,
-    pub normal: Option<vfx::V3>,
-    pub map: Option<&'a art::WorldMap>,
+    pub surface: Option<Surface>,
     pub index: Option<&'a art::WorldIndex>,
     pub camera: Point,
     pub water: Option<(&'a Water, &'a liquid::Basin)>,
@@ -223,10 +209,86 @@ impl Emission {
             vfx::Event::external(program, &vfx::Signal::Channel(self.channel.clone()), at)?
         };
         let normal = if self.normal == [0.; 3] {
-            ctx.normal.unwrap_or([0., -1., 0.])
+            ctx.surface.map_or([0., -1., 0.], |s| s.normal)
         } else {
             self.normal
         };
         Ok(event.with_motion(self.velocity, normal, self.impact))
+    }
+}
+/// Exact support used by every contact-bound value for one emission.
+/// Positions and velocities are in canvas pixels and pixels per second.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Surface {
+    pub layer: i32,
+    pub cell: art::Cell,
+    pub tile: u32,
+    pub material: i32,
+    pub point: vfx::V3,
+    pub normal: vfx::V3,
+    pub relative_velocity: vfx::V3,
+}
+
+impl Surface {
+    pub fn find(
+        map: &art::WorldMap,
+        index: &art::WorldIndex,
+        camera: Point,
+        target: Point,
+        preferred: Option<i32>,
+        tick: u32,
+        velocity: vfx::V3,
+    ) -> Result<Option<Self>> {
+        let now = millis(tick);
+        let before = millis(tick.saturating_sub(1));
+        let mut nearest: Option<(f32, Self)> = None;
+        for layer in index
+            .layers
+            .iter()
+            .filter(|l| l.visible && preferred.is_none_or(|key| key == l.key))
+        {
+            let shift = layer.translation(camera);
+            let [x, y] = [target[0] - shift[0], target[1] - shift[1]];
+            let h = map.layout.size[1];
+            let Some(hit) = map.landing(
+                layer.key,
+                art::Feet::at([x, y - h], [x, y + h], 0.),
+                now,
+                now,
+            )?
+            else {
+                continue;
+            };
+            let distance = (hit.point[1] - y).abs();
+            if nearest.is_some_and(|(d, s)| d < distance || (d == distance && s.layer <= layer.key))
+            {
+                continue;
+            }
+            let info = &map.palette[&hit.tile];
+            let tag = info
+                .properties
+                .get("xr_surface_id")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(i64::from(hit.tile));
+            let carry = map.carry(layer.key, hit, before, now);
+            let scale = 1000. / (now - before).max(1) as f32;
+            nearest = Some((
+                distance,
+                Self {
+                    layer: layer.key,
+                    cell: hit.cell,
+                    tile: hit.tile,
+                    material: i32::try_from(tag).map_err(|_| "Surface ID outside i32")?,
+                    point: [hit.point[0] + shift[0], hit.point[1] + shift[1], 0.],
+                    normal: [hit.normal[0], hit.normal[1], 0.],
+                    relative_velocity: [
+                        velocity[0] - carry[0] * scale,
+                        velocity[1] - carry[1] * scale,
+                        velocity[2],
+                    ],
+                },
+            ));
+        }
+        Ok(nearest.map(|v| v.1))
     }
 }

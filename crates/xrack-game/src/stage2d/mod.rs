@@ -4,7 +4,11 @@ use crate::art2d::{Point, Result, Transform};
 use crate::vfx;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+mod animation;
+pub use animation::*;
 mod inputs;
+mod streaming;
+pub use streaming::{StageView, Streaming};
 mod plan;
 mod playback;
 mod take;
@@ -25,7 +29,7 @@ pub fn asset(parent: &str, name: &str) -> Result<String> {
         || name.contains([':', '\\', '\0'])
         || name
             .split('/')
-            .any(|part| part == "" || part == "." || part == "..")
+            .any(|part| part.is_empty() || part == "." || part == "..")
     {
         return Err(format!("Expected a relative asset path, got '{name}'"));
     }
@@ -110,16 +114,7 @@ pub struct Waypoint {
 }
 impl Actor {
     pub fn world(&self, tick: u32) -> Transform {
-        let i = self.path.partition_point(|p| p.tick <= tick);
-        let (time, at) = i
-            .checked_sub(1)
-            .map_or((0, self.at), |j| (self.path[j].tick, self.path[j].at));
-        let position = if let Some(end) = self.path.get(i) {
-            let t = (tick - time) as f32 / (end.tick - time) as f32;
-            std::array::from_fn(|j| at[j] + (end.at[j] - at[j]) * t)
-        } else {
-            at
-        };
+        let position = streaming::position(&self.path, self.at, tick);
         Transform::trs(position, self.angle, self.scale)
     }
 }
@@ -130,6 +125,10 @@ pub struct Cast {
     pub id: String,
     /// A reusable .xrskill or a single .xrvfx for direct placement.
     pub skill: String,
+    /// Entry point for a direct graph or the next marker added to a shared skill.
+    pub event: Option<String>,
+    /// Explicit gameplay layer, independent of the draw stack.
+    pub collision_layer: Option<i32>,
     pub start: u32,
     pub actor: Option<String>,
     pub socket: Option<String>,
@@ -182,6 +181,8 @@ pub struct Scene {
     pub duration: u32,
     pub view: Point,
     pub camera: Point,
+    pub camera_path: Vec<Waypoint>,
+    pub streaming: Streaming,
     pub background: Option<String>,
     pub map: Option<String>,
     pub water: Option<Water>,
@@ -200,6 +201,8 @@ impl Default for Scene {
             duration: 240,
             view: [1280., 720.],
             camera: [640., 360.],
+            camera_path: vec![],
+            streaming: Streaming::default(),
             map: None,
             water: None,
             actors: vec![],
@@ -245,6 +248,7 @@ impl Scene {
                 && self.casts.len() <= 1024,
             "Invalid stage dimensions, duration or scale",
         )?;
+        self.check_views()?;
         for (source, m) in &self.geometry {
             asset("", source)?;
             yes(
@@ -301,6 +305,7 @@ impl Scene {
                 name(&c.id)
                     && ids.insert(c.id.as_str())
                     && c.start < self.duration
+                    && c.event.as_ref().is_none_or(|s| name(s))
                     && point(c.offset)
                     && c.target.is_none_or(point)
                     && (c.skill.ends_with(".xrskill") || c.skill.ends_with(".xrvfx"))
@@ -335,8 +340,9 @@ pub struct Marker {
 }
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Action {
-    Animate {
-        clip: String,
+    Animate(Animation),
+    Resume {
+        fade_ms: u32,
     },
     Sound {
         file: String,
@@ -409,7 +415,8 @@ impl Skill {
         }
         for cue in &self.cues {
             let valid = match &cue.action {
-                Action::Animate { clip } => name(clip),
+                Action::Animate(clip) => clip.valid(),
+                Action::Resume { fade_ms } => *fade_ms <= 60000,
                 Action::Sound { file } => name(file),
                 Action::Emit(e) => {
                     name(&e.channel)

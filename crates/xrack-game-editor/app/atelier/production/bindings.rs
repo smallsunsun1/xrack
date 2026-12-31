@@ -24,14 +24,16 @@ impl Port {
             FieldType::Point => vec![
                 Source::Socket,
                 Source::Target,
+                Source::ContactPoint,
                 Source::SplinePoint { strip: 0, u: 0.5 },
             ],
             FieldType::Direction => vec![
                 Source::Velocity,
                 Source::Normal,
+                Source::RelativeVelocity,
                 Source::SplineDirection { strip: 0, u: 0.5 },
             ],
-            FieldType::Integer => vec![Source::Material { layer }],
+            FieldType::Integer => vec![Source::SurfaceId, Source::Material { layer }],
             _ => vec![],
         };
         choices.push(Source::Value(value));
@@ -59,6 +61,9 @@ impl Port {
             Source::Socket => "Socket",
             Source::Target => "Target",
             Source::Normal => "Normal",
+            Source::ContactPoint => "ContactPoint",
+            Source::RelativeVelocity => "RelativeVelocity",
+            Source::SurfaceId => "SurfaceId",
             Source::Velocity => "Velocity",
             Source::SplineDirection { .. } => "SplineDirection",
             Source::SplinePoint { .. } => "SplinePoint",
@@ -82,22 +87,21 @@ impl Desk {
         if let Some(n) = self.marker
             && let Some(m) = skill.script.cues.get(n)
             && let Action::Emit(e) = &m.action
+            && let Some(schema) = skill.program.payloads.get(&e.channel)
         {
-            if let Some(schema) = skill.program.payloads.get(&e.channel) {
-                for (key, kind) in schema {
-                    if let Ok(value) = kind.read(if *kind == FieldType::Color {
-                        [1.; 4]
-                    } else {
-                        [0.; 4]
-                    }) {
-                        ports.push(Port::new(
-                            key.clone(),
-                            Some(n),
-                            value,
-                            e.fields.get(key),
-                            layer,
-                        ));
-                    }
+            for (key, kind) in schema {
+                if let Ok(value) = kind.read(if *kind == FieldType::Color {
+                    [1.; 4]
+                } else {
+                    [0.; 4]
+                }) {
+                    ports.push(Port::new(
+                        key.clone(),
+                        Some(n),
+                        value,
+                        e.fields.get(key),
+                        layer,
+                    ));
                 }
             }
         }

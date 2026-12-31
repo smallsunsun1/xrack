@@ -172,6 +172,11 @@ fx-outfit = 换装
 
 fx-tool-caption = { $code ->
     [stage-motion] 复制动作输入
+    [stage-channel] 切换入口
+    [stage-fork] 独立副本
+    [stage-resume] 恢复控制
+    [stage-owners] 技能引用者
+    [stage-animate] 播放动作
     [map-collider] 绘制碰撞
     [map-apply-collider] 应用轮廓
     [map-reset-collider] 重置轮廓
@@ -274,6 +279,11 @@ fx-tool-caption = { $code ->
     }
 fx-tool-explain = { $code ->
     [stage-motion] 从骨骼与形变复制按帧记录
+    [stage-channel] 按声明切换触发通道
+    [stage-fork] 仅为当前实例复制技能
+    [stage-resume] 淡出后恢复原动作控制器
+    [stage-owners] 切换场景与角色预览
+    [stage-animate] 在此处加入动作覆盖
     [map-collider] 从任一图块开始点击
     [map-apply-collider] 闭合并更新所有同类图块
     [map-reset-collider] 使用默认网格形状
@@ -453,7 +463,12 @@ fx-property = { $code ->
     [tile-contours] 图块碰撞轮廓
     [stage-file] 放置外部资源
     [stage-item] 按名称选择
-    [stage-filter] 资源或实例筛选
+    [stage-filter] 筛选资源、实例、标记或绑定
+    [marker-foot] 脚步 · { $label }
+    [marker-effect] 特效 · { $label }
+    [marker-sound] 音效 · { $label }
+    [marker-hit] 命中 · { $label }
+    [marker-signal] 信号 · { $label }
     [stage-duration] 时长 / 帧
     [stage-camera] 相机中心 / 像素
     [stage-view] 视口尺寸
@@ -500,6 +515,18 @@ fx-property = { $code ->
     [cast-local] 跟随挂点移动
     [tile-material] 导入 .xrm2d，留空清除
     [actor-controller] 动作输入轨道
+    [cast-event] 事件入口
+    [cast-layer] 碰撞层 · null 自动选择
+    [cast-options] 可选事件
+    [skill-motion] 动作片段
+    [skill-end] 结束 · Auto / Return / Hold / Loop
+    [skill-fade-in] 淡入毫秒
+    [skill-fade-out] 淡出毫秒
+    [skill-priority] 打断优先级
+    [skill-mask] 关节分支根节点
+    [stage-path] 镜头路径
+    [stage-streaming] 额外镜头和预取
+    [event-unused] 尚未读取的事件字段
     [preview-scale] 每单位像素数
     [imports] 共享模块
     [instantiate] 发射器  /  路径=名称
@@ -661,6 +688,7 @@ fx-copy-region = 截取笔刷
 fx-stamp-guide = 拖选地图区域创建笔刷，起点即为锚点。点击下方笔刷卡片即可复用。
 
 fx-metric = { $kind ->
+    [stage-markers] 第 { $a } 帧   ·   { $b }   ·   { $c }
     [stage-count] { $a } 个角色   ·   { $b } 个技能实例
     [stage-rate] 粒子 { $a }   ·   水面扰动 { $b }
     [stage-deps] 外部资源 { $a }   ·   场景绑定 { $b }
@@ -793,6 +821,9 @@ stage-take-hint = 已录制水体与碰撞。需要改变游戏输入时，请�
 stage-binding-source = { $name ->
     [Time] 相对时间
     [Velocity] 挂点速度
+    [RelativeVelocity] 相对速度
+    [ContactPoint] 接触位置
+    [SurfaceId] 表面编号
     [Normal] 表面法线
     [Socket] 骨骼或挂点
     [Target] 撞击目标
@@ -803,3 +834,8 @@ stage-binding-source = { $name ->
     [WaterLevel] 水面高度
    *[other] 常量
     }
+
+stage-owner-heading = 选择共享技能的预览场景
+stage-owner-description = 选择场景和技能实例。若只修改当前角色，可在工具中选择「独立副本」。
+stage-owner-pick = 打开实例
+stage-event-add = 新增 · { $name }

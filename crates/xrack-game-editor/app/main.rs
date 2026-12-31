@@ -1,8 +1,11 @@
 //! Standalone Studio uses the embedded catalog without linking a game executable.
-#[cfg(xrack_windows_allocator)]
-use xrack_windows_allocator as _;
 
 fn main() -> Result<(), String> {
+    #[cfg(xrack_windows_allocator)]
+    xrack_game_editor::register_player_runtime(
+        xrack_windows_allocator::PLAYER_LIBRARIES,
+        &[xrack_windows_allocator::PLAYER_NOTICE],
+    )?;
     #[cfg(feature = "aot_values")]
     studio_ui_mounts::install()?;
     #[cfg(feature = "aot_values")]

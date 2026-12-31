@@ -118,7 +118,10 @@ fn run(opts: Options) -> Result<()> {
     if let Some(input) = &opts.stage {
         return rehearsal::run(input, &opts);
     }
-    let mut game = Harbor::load()?;
+    let mut game = Harbor::open(
+        &assets::Source::locate()?,
+        fx::DeviceTier::parse(&opts.tier)?,
+    )?;
     game.gi = opts.indirect;
     game.quiet = opts.quiet || opts.snapshot.is_some();
     game.run.jade = opts.jade;
@@ -138,6 +141,14 @@ fn run(opts: Options) -> Result<()> {
             g.broken,
             game.inputs,
             game.splash_count
+        );
+        println!(
+            "FX profile {}   budget {} slots, {} lights, {} listeners, density {:.2}",
+            game.tier.label(),
+            game.policy.slots,
+            game.policy.lights,
+            game.policy.listeners,
+            game.policy.density
         );
         if opts.snapshot.is_none() {
             return Ok(());

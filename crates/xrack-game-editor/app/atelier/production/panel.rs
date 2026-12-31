@@ -21,39 +21,58 @@ impl Desk {
         let mut list = Vec::new();
         if inspect {
             list.push(field("stage-filter", "Filter", &self.filter));
-            for (asset, owners) in &self.player.plan.users {
-                let users = owners.iter().cloned().collect::<Vec<_>>().join(" · ");
-                if self.filter.is_empty()
-                    || format!("{asset} {users}")
-                        .to_lowercase()
-                        .contains(&self.filter.to_lowercase())
-                {
-                    list.push(field("", asset, &users));
+            let query = self.filter.to_lowercase();
+            let matches = |s: &str| query.is_empty() || s.to_lowercase().contains(&query);
+            for event in &self.player.frame.motion_cues {
+                let cue = &event.marker.cue;
+                let title = format!("{} · {}", event.actor, event.marker.clip);
+                let name = event
+                    .cast
+                    .and_then(|i| s.casts.get(i))
+                    .map_or("", |c| c.id.as_str());
+                if !matches(&format!("{title} {} {} {name}", cue.name, event.part)) {
+                    continue;
+                }
+                let code = match cue.kind {
+                    art::CueKind::Foot => "marker-foot",
+                    art::CueKind::Effect => "marker-effect",
+                    art::CueKind::Sound => "marker-sound",
+                    art::CueKind::Hit => "marker-hit",
+                    art::CueKind::Signal => "marker-signal",
+                };
+                let mut row = field("", title, format!("{}   ·   {} ms", cue.name, cue.at_ms));
+                row.topic = code.into();
+                list.push(row);
+            }
+            for contact in &self.player.frame.contact_events {
+                let owner = &s.casts[contact.cast].id;
+                let title = format!("{} {:?} #{}", owner, contact.kind, contact.piece);
+                if matches(&title) {
+                    list.push(field(
+                        "",
+                        &title,
+                        format!(
+                            "[{:.1}, {:.1}]  ·  {:.3} N·s",
+                            contact.at[0], contact.at[1], contact.impulse
+                        ),
+                    ));
                 }
             }
             for read in &self.player.frame.bindings {
+                if !matches(&read.field) {
+                    continue;
+                }
                 let value = if read.fallback {
                     format!("↪ {:?}", read.value)
                 } else {
                     format!("{:?}", read.value)
                 };
-                list.insert(1, field("", &read.field, value));
+                list.push(field("", &read.field, value));
             }
-            for contact in self.player.frame.contact_events.iter().rev() {
-                let owner = &s.casts[contact.cast].id;
-                let query = format!("{} {:?} #{}", owner, contact.kind, contact.piece);
-                if query.to_lowercase().contains(&self.filter.to_lowercase()) {
-                    list.insert(
-                        1,
-                        field(
-                            "",
-                            &query,
-                            format!(
-                                "[{:.1}, {:.1}]  ·  {:.3} N·s",
-                                contact.at[0], contact.at[1], contact.impulse
-                            ),
-                        ),
-                    );
+            for (asset, owners) in &self.player.plan.users {
+                let users = owners.iter().cloned().collect::<Vec<_>>().join(" · ");
+                if matches(&format!("{asset} {users}")) {
+                    list.push(field("", asset, &users));
                 }
             }
             return list;
@@ -88,10 +107,35 @@ impl Desk {
             let skill = &self.player.plan.skills[i].script;
             if let Some(m) = self.marker.and_then(|n| skill.cues.get(n)) {
                 list.push(field("skill-action", "Cue", pose::json(&m.action)));
+                if let seq::Action::Animate(a) = &m.action {
+                    list.extend([
+                        field("skill-motion", "Clip", &a.clip),
+                        field("skill-end", "End", format!("{:?}", a.end)),
+                        field("skill-fade-in", "Fade in", a.fade_in_ms),
+                        field("skill-fade-out", "Fade out", a.fade_out_ms),
+                        field("skill-mask", "Joint mask", a.root.as_deref().unwrap_or("")),
+                        field("skill-priority", "Priority", a.priority),
+                    ]);
+                }
             }
             list.extend([
                 field("cast-id", "ID", &cast.id),
                 field("cast-asset", "Asset", &cast.skill),
+                {
+                    let mut names = field(
+                        "cast-options",
+                        "Events",
+                        seq::external_events(&self.player.plan.skills[i].graph).join(" · "),
+                    );
+                    names.editable = false;
+                    names
+                },
+                field("cast-event", "Entry", self.entry(i).unwrap_or_default()),
+                field(
+                    "cast-layer",
+                    "Collision layer",
+                    pose::json(&cast.collision_layer),
+                ),
                 field("cast-owner", "Actor", cast.actor.as_deref().unwrap_or("")),
                 field(
                     "cast-socket",
@@ -119,6 +163,8 @@ impl Desk {
             list.extend([
                 field("stage-duration", "Ticks", s.duration),
                 field("stage-camera", "Camera", pose::json(&s.camera)),
+                field("stage-path", "Camera track", pose::json(&s.camera_path)),
+                field("stage-streaming", "Streaming", pose::json(&s.streaming)),
                 field("stage-view", "View", pose::json(&s.view)),
                 field("stage-ambient", "Ambient", pose::json(&s.ambient)),
                 field("stage-map", "Terrain", s.map.as_deref().unwrap_or("")),
@@ -138,6 +184,24 @@ impl Desk {
         list
     }
     pub fn publish(&self, ui: &mut AtelierDesk, inspect: bool) {
+        ui.set_choose_owner(self.context.pending);
+        ui.set_owner_rows(
+            self.context
+                .choices
+                .iter()
+                .enumerate()
+                .map(|(i, o)| {
+                    item(
+                        i,
+                        &o.key,
+                        &o.actor,
+                        self.context.selected.as_ref() == Some(&o.key),
+                        MINT,
+                    )
+                })
+                .collect::<Vec<_>>(),
+        );
+        ui.set_stage_entry(self.cast().and_then(|i| self.entry(i)).unwrap_or_default());
         let s = self.scene();
         let [w, h] = self.viewport();
         self.publish_binding(ui);
@@ -197,6 +261,11 @@ impl Desk {
                 "stage-fracture",
                 "stage-reflect",
                 "stage-motion",
+                "stage-channel",
+                "stage-fork",
+                "stage-resume",
+                "stage-owners",
+                "stage-animate",
             ]
             .into_iter()
             .enumerate()
@@ -222,7 +291,8 @@ impl Desk {
                 use seq::Action::*;
                 let (name, color) = match &m.action {
                     Emit(e) => (e.channel.clone(), MINT),
-                    Animate { clip } => (clip.clone(), PLUM),
+                    Animate(a) => (a.clip.clone(), PLUM),
+                    Resume { .. } => ("↩".into(), PLUM),
                     Sound { file } => (file.clone(), WARM),
                     Projectile { channel, .. } => (format!("→ {channel}"), BLUE),
                     Camera { .. } => ("▣".into(), BLUE),
@@ -262,12 +332,29 @@ impl Desk {
     }
     pub fn pose(&self, ui: &mut AtelierDesk) -> f32 {
         let s = &self.player.frame;
-        ui.set_legend(metric(
-            "stage-count",
-            self.scene().actors.len(),
-            self.scene().casts.len(),
-            "",
-        ));
+        if !ui.get_playing()
+            && let Some(cue) = s.motion_cues.first()
+        {
+            ui.set_legend(metric(
+                "stage-markers",
+                s.tick,
+                &cue.actor,
+                s.motion_cues
+                    .iter()
+                    .filter(|e| e.actor == cue.actor)
+                    .take(3)
+                    .map(|e| e.marker.cue.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" · "),
+            ));
+        } else {
+            ui.set_legend(metric(
+                "stage-count",
+                self.scene().actors.len(),
+                self.scene().casts.len(),
+                "",
+            ));
+        }
         ui.set_rate_info(metric(
             "stage-rate",
             self.player.particle_count(),

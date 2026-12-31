@@ -53,6 +53,7 @@ pub mod graph;
 pub mod groups;
 pub mod inventory;
 pub mod map;
+mod math2d;
 pub mod melee;
 pub mod modules;
 pub mod motion;

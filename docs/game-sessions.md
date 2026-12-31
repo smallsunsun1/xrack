@@ -149,7 +149,13 @@ Asset moves and imports use the same manifest lock. If another writer is publish
 
 ## Reuse a native desktop player
 
-Generate a kit with an AOT distribution built on each supported desktop. Include any required adjacent shared libraries with repeated `--library` arguments. Keep those kits in a trusted artifact store. The receiving workstation can validate its Studio content and assemble a Windows, Linux or macOS directory from the corresponding kit.
+Build an AOT player kit on each supported desktop. Keep these kits in a trusted artifact store. A content workstation can validate Studio projects and assemble a Windows, Linux or macOS directory from the corresponding kit.
+
+On Windows the Bazel Studio launcher declares its linked allocator runtime. Direct desktop exports, installed builds and player kits include `mimalloc-override.dll`, the matching redirection DLL and `mimalloc.txt`. Move the whole output directory, including `content.xrgame`. A different Cargo player keeps its own dependency set. The exporter does not copy arbitrary DLLs from the host or project directory.
+
+The quick Studio launcher also publishes the exact AOT literal table it loaded, under `studio-values.json`. A relocated player opens that adjacent file without Bazel runfiles. Rebuild the kit after changing the host or its UI table.
+
+Pass `--library` for each additional file required by a custom player kit. Do not list a runtime file already declared by the launcher. The kit reports its packaged libraries and notices.
 
 ```sh
 "$editor" player-kit --output "$work/mac-runtime"

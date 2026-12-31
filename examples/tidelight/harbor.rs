@@ -7,6 +7,8 @@ use xrack_runtime::{PhysicsWorld3D, Point3D, Vector3D};
 
 const MAIN: fx::Source = fx::Source(1);
 pub struct Harbor {
+    pub tier: fx::DeviceTier,
+    pub policy: fx::RegionPolicy,
     pub shelf: Shelf,
     pub run: Run,
     pub stage: Rc<RefCell<view::Stage>>,
@@ -47,13 +49,12 @@ fn physics() -> PhysicsWorld3D {
     PhysicsWorld3D::new(Vector3D::new(0., 7.2, 0.), 1. / 60.)
 }
 impl Harbor {
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(test)]
     pub fn load() -> Result<Self> {
-        Self::open(&crate::assets::Source::locate()?)
+        Self::open(&crate::assets::Source::locate()?, fx::DeviceTier::Desktop)
     }
-
-    pub fn open(source: &crate::assets::Source) -> Result<Self> {
-        let (shelf, art, mut graph) = Shelf::load(source)?;
+    pub fn open(source: &crate::assets::Source, tier: fx::DeviceTier) -> Result<Self> {
+        let (shelf, mut art, mut graph) = Shelf::load(source)?;
         let class = fx::EffectType::decode(&source.read("skill.xrfxtype")?)?;
         // Share one listener per active cell for footsteps and ambient motes.
         // The combat player retains its separate, authoritative event stream.
@@ -63,13 +64,17 @@ impl Harbor {
         local.links.retain(|e| is_regional(&e.target));
         graph.emitters.retain(|e| !is_regional(&e.name));
         graph.links.retain(|e| !is_regional(&e.target));
+        let policy = class.policy(tier, false);
+        let limits = class.limits(tier, false);
+        graph = class.variant(&graph, tier, false);
+        art.effect_light_limit = usize::from(policy.lights);
         let regions = effects::RegionPool::new(
             fx::Source(16),
             "currents.xrvfx",
             local,
             Default::default(),
             class,
-            fx::DeviceTier::Desktop,
+            tier,
             false,
         )?;
 
@@ -77,12 +82,14 @@ impl Harbor {
         let ocean = shelf.ocean.clone();
         let stage = Rc::new(RefCell::new(view::Stage::new(art, Camera::new(SCREEN))));
         let mut bus = fx::Bus::default();
-        let mut scene = effects::Director::new(fx::Governor::new(4096, 8192, 12.)?);
+        let mut scene =
+            effects::Director::new(fx::Governor::new(policy.slots, limits.volume_cells, 12.)?);
         for (key, schema) in &graph.payloads {
             bus.spatial.declare(key, schema.clone(), 320.)?;
         }
         let names = graph.channels.clone();
-        let player = effects::Player::new(graph, Default::default(), fx::Limits::desktop())?;
+        let player = effects::Player::new(graph, Default::default(), limits)?;
+        player.light_limit(usize::from(policy.lights));
         stage.borrow_mut().art.effects.push(player.clone());
         scene.attach(MAIN, "Tide and combat", player.clone(), Some(&mut bus))?;
         scene.resource(MAIN, "currents.xrvfx")?;
@@ -98,6 +105,8 @@ impl Harbor {
             )?;
         }
         let mut state = Self {
+            tier,
+            policy,
             shelf,
             run,
             stage,
@@ -383,7 +392,16 @@ impl Harbor {
             );
             values.insert(
                 "surfaceId".into(),
-                fx::Datum::Integer(surface.map_or(0, |s| s.tile as i32)),
+                fx::Datum::Integer(surface.map_or(0, |s| {
+                    self.run
+                        .map
+                        .palette
+                        .get(&s.tile)
+                        .and_then(|t| t.properties.get("xr_surface_id"))
+                        .and_then(|v| v.as_i64())
+                        .and_then(|v| i32::try_from(v).ok())
+                        .unwrap_or(s.tile as i32)
+                })),
             );
         }
         let p = fx::Message {

@@ -64,6 +64,92 @@ device. Running a profile locally does not verify a phone or its driver.
    empty destination for a new package. Conflicting files are reported.
    Studio also follows these references when it cooks a selected stage.
 
+## Work with shared skills
+
+Opening a skill searches the scene manifests alongside it. Pass `--root`
+to include owning stages in ancestor folders of the skill within that
+project. When multiple instances refer to the file, pick the scene and
+instance in the preview list. The interactive picker remembers an explicit
+selection in the editor preferences. **Skill references** reopens the list.
+If a remembered instance no longer exists, select again.
+
+`--check` lists candidate scene and instance names under `content.owners`.
+If `needs_context` is true the command is reporting options only. No
+owning stage has been selected. Select one explicitly for build scripts.
+
+~~~sh
+xrack-atelier --source flare.xrskill --set "stage-context=bridge.xrstage#Dawn flare" --check
+xrack-atelier --source flare.xrskill --set "stage-context=bridge.xrstage#Jade flare" --replay bridge.xrtake --tick 94 --check
+xrack-atelier --source bridge.xrstage --set "stage-item=Dawn flare" --set stage-private=true --save-as shots/fork.xrstage --check
+~~~
+
+The `stage-context`, `stage-item` and `stage-filter` selections are read-only
+and can accompany `--replay`. Other inspector edits require live playback.
+Use `--set stage-filter=Dawn` to open the inspection panel and search the
+current frame's markers, contacts, bindings and asset users. Search by
+actor, clip, marker, field or asset name. An empty filter shows all rows.
+
+Edits to a shared skill intentionally apply to every reference. Choose
+**Make unique** *before* editing to fork a single instance. Its new skill
+file stays alongside the original so relative references remain valid.
+Referenced graphs, modules and art are still shared. Changing the stage
+file name alone keeps the linked paths. Export to a new directory for an
+independent dependency set.
+
+The editor records the stage and skill versions separately from undo.
+Opening or reloading checks the source bytes against the linked stage
+and skills before accepting their versions. Saving checks the versions
+again under writer locks, prepares assets and publishes the stage last.
+The verified revisions are captured before unlocking. If verification
+fails, the editor restores the changed files. A conflict or a deleted input leaves the draft open.
+Resolve the external change or save to a fresh directory.
+
+## Author events and animation
+
+A direct graph instance stores `event` on the cast. The suggested entry
+follows the declared channel list. The connection order does not select
+the trigger. Click the channel button to cycle through the graph's external
+events, or type the exact name in **Event name**. **Add** writes a typed
+event marker with that name. Changing the selection does not retarget
+existing markers. Removing an entry used by a cast reports the instance
+and missing name.
+
+**Play motion** adds an animation marker. Choose a clip and an optional
+root joint for a branch mask. `priority` determines which action can
+interrupt a playing clip. Durations below are milliseconds.
+
+~~~json
+{"tick":10,"action":{"Animate":{"clip":"Strike","end":"Return","fade_in_ms":40,"fade_out_ms":90,"priority":5}}}
+~~~
+
+| End mode | Playback |
+| --- | --- |
+| Auto | Follow the clip's looping flag. Non-looping actions return to the controller. |
+| Return | Play once, then return even for a looped clip. |
+| Hold | Keep the final pose until release or interruption. |
+| Loop | Repeat until release or interruption. |
+
+**Release pose** adds `{"Resume":{"fade_ms":100}}` to the timeline.
+The underlying controller keeps advancing with its input history throughout
+the action. The host reads two ordered lists after each forward advance.
+
+- `Production.motion_events` contains starts, interruptions, blend-outs
+  and completions.
+- `Production.motion_cues` carries rig notifications such as footsteps,
+  hits, sounds and effect markers. Each entry names the actor, rig part,
+  optional cast, visible tick and authored clip cue. The host decides
+  how to handle a notification. A sound marker alone does not play a
+  second copy of a sound scheduled by the skill.
+
+A full-body clip takes ownership of its markers. A masked action only
+replaces markers for its joint branch, so an arm attack can retain the
+running controller's footsteps. A clip held on its last pose stops
+emitting. An explicit loop repeats even a normally non-looping clip.
+Frame-zero cues arrive on the first advance. Both lists are recorded.
+Seeking and redrawing restore the sample without re-firing callbacks.
+Pause on a marker to see its name on the stage. In **Inspect**, the
+current frame lists each actor, clip, cue kind and clip-local time.
+
 ## Bind game data
 
 The strip under the timeline cycles through the selected event fields and
@@ -85,6 +171,60 @@ is `{"source":"WaterDepth","fallback":{"Scalar":0.5}}`. A missing source
 without a fallback reports the affected field. Bindings are sampled before
 the event for that fixed step. The impact cues of both pilots send
 `weapon`, `faceNormal` and `surfaceId` to the same spark emitter.
+
+Use **Collision layer** on a cast to bind a particular support layer.
+With automatic selection, the material binding can identify the layer.
+Otherwise XRack queries visible solid supports and picks the closest
+surface, breaking ties by layer ID. An empty decoration cannot displace a
+surface. `Normal`, `SurfaceId`, `ContactPoint` and `RelativeVelocity` use the
+same contact. Platform travel uses the global simulation clock. Velocity
+is relative to the moving support, including conveyor motion. Point and
+direction payloads are transformed into the emitter's simulation space.
+An unused-field warning identifies inherited data with no compiled reader.
+
+Checking a selected scene, cooking it for Studio or exporting it validates
+the target graph profiles and executes the entire shared fixed-step
+timeline in memory. No audio or gameplay callback is dispatched. This
+detects missing inputs on late cues before publishing. The error includes
+the visible frame, simulation step and binding context.
+
+## Stream a large map
+
+The world index includes every chunk for export. A live player reads only
+the union of the primary window, additional views, actor activity and
+upcoming spatial interactions. Keep the byte reader available for the
+life of the production. The following scene properties describe a camera
+cut and a second view. Local positions and view sizes use world pixels.
+
+~~~json
+{
+  "camera_path": [
+    {"tick": 29, "at": [400,154]},
+    {"tick": 30, "at": [9600,154]}
+  ],
+  "streaming": {
+    "lookahead": 8, "padding": 64, "follow_actors": true,
+    "views": [{"name":"Scout","center":[5400,154],"size":[640,308]}]
+  }
+}
+~~~
+
+Inspect `residents` and `light_pages` in the stage summary. Returning to a
+chunk reapplies the recorded destruction set. Fracture cues keep a
+collision area active for the shards' lifetime. The area uses the
+transformed sprite, launch velocity, gravity and remaining stage time.
+Multiple overlapping areas share tile boundaries. Cutting away from
+a standing pier leaves the floor in place under falling debris. A
+destroyed tile still removes its support. Shard launch vectors, rig
+angles and shallow-water impulses use widened intermediate arithmetic.
+The axial moment of inertia is integrated from the visible triangles in
+the shard's local frame. This avoids a target-specific 3D eigensolve for
+the only free rotation of a planar shard. Camera movement fetches
+overlapping light pages. Breaking a non-casting tile leaves the bake
+intact. Removing a caster resamples nearby occlusion and affected shadow paths
+at the original light page resolution. The patch includes a six-cell halo
+for indirect transport and blends at the edges. Only map receivers
+participate. Live direct lighting uses the updated silhouette.
 
 ## Runtime and external files
 

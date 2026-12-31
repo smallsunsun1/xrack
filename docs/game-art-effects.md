@@ -11,6 +11,9 @@ Use the [stage and skill workflow](stage2d.md) to assemble actors, maps,
 gameplay cues, effects and water in one timeline. The editable
 [bridge scene](../examples/tidelight/content/bridge.xrstage) runs in
 Atelier and in Tidelight with the same external files.
+Follow the [stage notification rules](stage2d.md#author-events-and-animation)
+when connecting footsteps or attack markers to gameplay. The stage clock
+delivers the same markers when advancing through a recorded take.
 
 [Breakwater](../examples/beacon-relay/reef/) is a short playable example.
 The same authored sprite, terrain and effect files drive the native window,
@@ -81,6 +84,10 @@ fields. Click **Trigger** to send the event on the current tick. A canvas
 click places the event at the pointer and remembers its position for the
 next trigger. Save a simulation recording to retain the inputs separately
 from the production graph.
+A graph's typed attributes appear as unused when neither the receiving
+emitter nor a downstream inheriting emitter reads them. The
+[stage guide](stage2d.md) covers named channels, contact sampling,
+recorded actions, sharing and independent skill copies.
 
 Keep the `Pearl` and `Ribbon` looks and the `Swim` motion when replacing
 the example art. The sample swimmer changes the influence of its default

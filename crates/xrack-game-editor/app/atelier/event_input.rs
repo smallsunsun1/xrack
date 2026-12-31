@@ -115,6 +115,12 @@ impl Emitter {
         );
         options.editable = false;
         rows.push(options);
+        let unused = self.program.unread_fields(&self.input.name);
+        if !unused.is_empty() {
+            let mut item = field("event-unused", "No reader", unused.join(" · "));
+            item.editable = false;
+            rows.push(item);
+        }
         rows.push(field(
             "event-position",
             "Event position (XYZ)",
@@ -144,7 +150,7 @@ impl Emitter {
             };
             let mut item = field(
                 format!("event-value/{k}"),
-                &format!("{}  ·  {:?}", k, v.kind()),
+                format!("{}  ·  {:?}", k, v.kind()),
                 value,
             );
             item.topic.clear();

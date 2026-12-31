@@ -9,12 +9,14 @@
     "max_distance": 12000
   },
   "mobile_compute": {
+    "density": 0.8,
     "listeners": 16,
     "slots": 1250,
     "lights": 6,
     "max_distance": 5200
   },
   "mobile_cpu": {
+    "density": 0.5,
     "listeners": 10,
     "slots": 768,
     "lights": 3,

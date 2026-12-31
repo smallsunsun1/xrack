@@ -107,3 +107,8 @@ fx-no-matches = 本帧没有匹配的发射器
 fx-pager = 第 { $n } 页   /   共 { $total } 页
 fx-previous-page = 上一页
 fx-next-page = 下一页
+
+fx-budget-row = { $tier }   ·   槽位上限 { $slots }   ·   灯光上限 { $lamps }   { $source ->
+    [cpu] 设备回退到 CPU
+   *[requested] { "" }
+    }

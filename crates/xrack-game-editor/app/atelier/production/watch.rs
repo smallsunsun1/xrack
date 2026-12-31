@@ -55,7 +55,7 @@ impl Desk {
             })
         {
             return Err(
-                "An edited stage or skill also changed on disk. Save a copy before reloading."
+                "An edited stage or skill also changed on disk. Save to a new directory before reloading."
                     .into(),
             );
         }

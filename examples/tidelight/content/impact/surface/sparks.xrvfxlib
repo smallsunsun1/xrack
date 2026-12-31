@@ -1,0 +1,22 @@
+{
+  "group": {
+    "arguments": [],
+    "result": null,
+    "nodes": [
+      {"id":2,"kind":{"Curve":[{"time":0,"value":[6.4,0.0,0.0,0.0],"incoming":null,"outgoing":null,"hold":false},{"time":0.4,"value":[4.608,0.3,0.0,0.0],"incoming":null,"outgoing":null,"hold":false},{"time":1,"value":[0.512,0.61,0.0,0.0],"incoming":null,"outgoing":null,"hold":false}]},"inputs":["Time"]},
+      {"id":10,"kind":{"Swizzle":[0,0,0,0]},"inputs":[{"Attribute":{"Custom":"surfaceId"}}]},
+      {"id":11,"kind":"Greater","inputs":[{"Socket":10},{"Value":[6,6,6,6]}]},
+      {"id":12,"kind":"Greater","inputs":[{"Socket":10},{"Value":[12,12,12,12]}]},
+      {"id":13,"kind":"Greater","inputs":[{"Socket":10},{"Value":[0,0,0,0]}]},
+      {"id":14,"kind":"Select","inputs":[{"Socket":12},{"Value":[1.7,1.65,2.6,1]},{"Value":[0.32,0.95,5,0.89]}]},
+      {"id":15,"kind":"Select","inputs":[{"Socket":11},{"Socket":14},{"Value":[0.95,0.64,0.5,1]}]},
+      {"id":16,"kind":"Select","inputs":[{"Socket":13},{"Socket":15},{"Value":[0.1,1.55,4.2,0.83]}]},
+      {"id":17,"kind":"Multiply","inputs":[{"Attribute":"Color"},{"Socket":16}]},
+      {"id":18,"kind":{"Store":"Color"},"inputs":[{"Socket":17}]},
+      {"id":19,"kind":"Select","inputs":[{"Socket":11},{"Value":[0.78,1,1,1]},{"Value":[1.18,1,1,1]}]},
+      {"id":20,"kind":"Select","inputs":[{"Socket":13},{"Socket":19},{"Value":[1.47,1,1,1]}]},
+      {"id":21,"kind":"Multiply","inputs":[{"Socket":2},{"Socket":20}]},
+      {"id":22,"kind":{"Store":"Style"},"inputs":[{"Socket":21}]}
+    ]
+  }
+}

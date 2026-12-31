@@ -141,10 +141,21 @@ impl WorldIndex {
         bounds: [Point; 2],
         size: [u32; 2],
         base: Option<LightMap>,
-        mut get: impl FnMut(&str) -> Result<Vec<u8>>,
+        get: impl FnMut(&str) -> Result<Vec<u8>>,
     ) -> Result<Option<LightMap>> {
-        if let Some(page) = &base {
+        self.compose_repaired(bounds, size, base, get, |_| Ok(()))
+    }
+    pub fn compose_repaired(
+        &self,
+        bounds: [Point; 2],
+        size: [u32; 2],
+        mut base: Option<LightMap>,
+        mut get: impl FnMut(&str) -> Result<Vec<u8>>,
+        mut patch: impl FnMut(&mut LightMap) -> Result<()>,
+    ) -> Result<Option<LightMap>> {
+        if let Some(page) = &mut base {
             page.validate()?;
+            patch(page)?;
         }
         if self.irradiance.is_empty() {
             return Ok(base);
@@ -187,7 +198,9 @@ impl WorldIndex {
             overlay(&base);
         }
         for page in self.irradiance.iter().filter(|s| overlap(bounds, s.bounds)) {
-            overlay(&self.validate_page(page, &get(&page.file)?)?);
+            let mut restored = self.validate_page(page, &get(&page.file)?)?;
+            patch(&mut restored)?;
+            overlay(&restored);
         }
         Ok(used.then_some(out))
     }
@@ -228,5 +241,143 @@ impl LightMap {
         }
         result[3] = result[3].clamp(0., 1.);
         Some(result)
+    }
+}
+
+/// Irradiance can be invalidated in just the affected texels. Direct
+/// lighting and the new silhouette continue to use the live shadow edges.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+pub struct LightDamage {
+    pub layer: i32,
+    pub bounds: [Point; 2],
+    pub cast: u32,
+}
+impl WorldIndex {
+    /// Rebuild the affected part at the original page's sampling pitch.
+    /// Keep a transport halo around the changed samples for light bounces.
+    pub fn repair_bake(
+        &self,
+        map: &mut LightMap,
+        camera: Point,
+        visible: [Point; 2],
+        changes: &[LightDamage],
+        mut sample: impl FnMut([Point; 2], [u32; 2]) -> Result<LightMap>,
+    ) -> Result<()> {
+        if changes.is_empty() || !overlap(map.bounds, visible) {
+            return Ok(());
+        }
+        map.validate()?;
+        let [w, h] = map.size;
+        let step = [
+            (map.bounds[1][0] - map.bounds[0][0]) / w as f32,
+            (map.bounds[1][1] - map.bounds[0][1]) / h as f32,
+        ];
+        let pixel = step[0].max(step[1]);
+        let corner = |x: u32, y: u32| add(map.bounds[0], [x as f32 * step[0], y as f32 * step[1]]);
+        let mut start = [w, h];
+        let mut end = [0u32; 2];
+        let mut mask = vec![0f32; (w * h) as usize];
+        for change in changes {
+            let Some(layer) = self
+                .layers
+                .iter()
+                .find(|l| l.key == change.layer && l.visible)
+            else {
+                continue;
+            };
+            let offset = layer.translation(camera);
+            let [a, b] = change.bounds.map(|p| add(offset, p));
+            let center = mul(add(a, b), 0.5);
+            let radius = 0.5 * len(sub(b, a));
+            let lamps = self
+                .lights
+                .lamps
+                .iter()
+                .filter(|l| {
+                    l.shadows
+                        && l.mask & change.cast != 0
+                        && (matches!(l.shape, LampShape::Sun { .. })
+                            || len(sub(l.position, center)) <= l.radius + l.softness + radius)
+                })
+                .collect::<Vec<_>>();
+            let reach = radius
+                + lamps
+                    .iter()
+                    .map(|l| l.radius + l.softness)
+                    .fold(0f32, f32::max)
+                + pixel * 7.;
+            let bound = [sub(center, [reach; 2]), add(center, [reach; 2])];
+            if !overlap(bound, map.bounds) || !overlap(bound, visible) {
+                continue;
+            }
+            let uv = bound.map(|p| map.coordinate(p));
+            for y in (uv[0][1].floor().max(0.) as u32)..(uv[1][1].ceil() as u32).min(h) {
+                for x in (uv[0][0].floor().max(0.) as u32)..(uv[1][0].ceil() as u32).min(w) {
+                    let p = add(corner(x, y), mul(step, 0.5));
+                    if (0..2).any(|i| p[i] < visible[0][i] - pixel || p[i] > visible[1][i] + pixel)
+                    {
+                        continue;
+                    }
+                    let mut distance = len(sub(center, p)) - radius;
+                    // Trace the same receiver-to-light segments as the live
+                    // shadow pass. A lamp on the other side of the room does
+                    // not invalidate its entire bounding rectangle.
+                    for light in &lamps {
+                        let ray = match light.shape {
+                            LampShape::Sun { direction } => {
+                                mul(norm([direction[0], direction[1]]), light.radius)
+                            }
+                            _ => sub(light.position, p),
+                        };
+                        let length = len(ray);
+                        if length > light.radius + pixel * 2. {
+                            continue;
+                        }
+                        let t = (dot(sub(center, p), ray) / dot(ray, ray).max(1e-8)).clamp(0., 1.);
+                        let penumbra =
+                            len(sub(center, add(p, mul(ray, t)))) - radius - light.softness * t;
+                        distance = distance.min(penumbra.max(length - light.radius));
+                    }
+                    let weight = (1. - distance.max(0.) / (pixel * 5.)).clamp(0., 1.);
+                    if weight <= 0. {
+                        continue;
+                    }
+                    let i = (y * w + x) as usize;
+                    mask[i] = mask[i].max(weight * weight * (3. - 2. * weight));
+                    start = [start[0].min(x), start[1].min(y)];
+                    end = [end[0].max(x + 1), end[1].max(y + 1)];
+                }
+            }
+        }
+        if start[0] >= end[0] {
+            return Ok(());
+        }
+        let lo = start.map(|v| v.saturating_sub(6));
+        let hi = [(end[0] + 6).min(w), (end[1] + 6).min(h)];
+        let size = [hi[0] - lo[0], hi[1] - lo[1]];
+        let bounds = [corner(lo[0], lo[1]), corner(hi[0], hi[1])];
+        let next = sample(bounds, size)?;
+        next.validate()?;
+        require(
+            next.size == size && next.bounds == bounds,
+            "Incorrect replacement light patch",
+        )?;
+        for y in start[1]..end[1] {
+            for x in start[0]..end[0] {
+                let i = (y * w + x) as usize;
+                if mask[i] == 0. {
+                    continue;
+                }
+                let j = ((y - lo[1]) * size[0] + x - lo[0]) as usize;
+                let mix = |a: f32, b: f32| a + (b - a) * mask[i];
+                for k in 0..3 {
+                    map.direct[i][k] = mix(map.direct[i][k], next.direct[j][k]);
+                    map.indirect[i][k] = mix(map.indirect[i][k], next.indirect[j][k]);
+                }
+                map.ao[i] = mix(map.ao[i], next.ao[j]);
+                map.distance[i] = mix(map.distance[i], next.distance[j]);
+            }
+        }
+        Ok(())
     }
 }

@@ -768,33 +768,51 @@ impl WorldMap {
         shadows: bool,
         ms: u64,
     ) -> Result<Vec<(Point, Point)>> {
+        self.segments_over(layer, &[window], shadows, ms)
+    }
+    /// Visit each occupied cell once, even when two active bodies request
+    /// overlapping areas. Opposing edges still cancel across area seams.
+    pub(super) fn segments_over(
+        &self,
+        layer: i32,
+        windows: &[[Cell; 2]],
+        shadows: bool,
+        ms: u64,
+    ) -> Result<Vec<(Point, Point)>> {
+        let mut seen = BTreeSet::new();
         let mut edges = BTreeSet::new();
         let mut outline = Vec::new();
-        self.visit(layer, window, |cell, tile, info| {
-            if !(if shadows { info.occludes } else { info.solid }) {
-                return;
-            }
-            if !shadows && info.platform.is_some_and(|p| p.one_way) {
-                return;
-            }
-            if !info.outlines.is_empty() || info.platform.is_some_and(|p| p.travel != [0.; 2]) {
-                let movement = info.displacement(ms);
-                for c in self.shapes(cell, tile, info) {
-                    outline.extend(c.edges().map(|(a, b)| (add(a, movement), add(b, movement))));
+        for &window in windows {
+            self.visit(layer, window, |cell, tile, info| {
+                if windows.len() > 1 && !seen.insert(cell) {
+                    return;
                 }
-                return;
-            }
-            let vertices = self.layout.offsets();
-            let [x, y] = self.layout.lattice(cell);
-            for i in 0..vertices.len() {
-                let a = vertices[i];
-                let b = vertices[(i + 1) % vertices.len()];
-                let edge = ([x + a[0], y + a[1]], [x + b[0], y + b[1]]);
-                if !edges.remove(&(edge.1, edge.0)) {
-                    edges.insert(edge);
+                if !(if shadows { info.occludes } else { info.solid }) {
+                    return;
                 }
-            }
-        })?;
+                if !shadows && info.platform.is_some_and(|p| p.one_way) {
+                    return;
+                }
+                if !info.outlines.is_empty() || info.platform.is_some_and(|p| p.travel != [0.; 2]) {
+                    let movement = info.displacement(ms);
+                    for c in self.shapes(cell, tile, info) {
+                        outline
+                            .extend(c.edges().map(|(a, b)| (add(a, movement), add(b, movement))));
+                    }
+                    return;
+                }
+                let vertices = self.layout.offsets();
+                let [x, y] = self.layout.lattice(cell);
+                for i in 0..vertices.len() {
+                    let a = vertices[i];
+                    let b = vertices[(i + 1) % vertices.len()];
+                    let edge = ([x + a[0], y + a[1]], [x + b[0], y + b[1]]);
+                    if !edges.remove(&(edge.1, edge.0)) {
+                        edges.insert(edge);
+                    }
+                }
+            })?;
+        }
         let mut from = HashMap::new();
         for &(a, b) in &edges {
             from.insert((a, [b[0] - a[0], b[1] - a[1]]), b);

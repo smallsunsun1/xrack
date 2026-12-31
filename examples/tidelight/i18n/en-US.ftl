@@ -107,3 +107,8 @@ fx-no-matches = No matching emitters in this frame
 fx-pager = { $n }   /   { $total }
 fx-previous-page = Previous page
 fx-next-page = Next page
+
+fx-budget-row = { $tier }   ·   { $slots } slots   ·   { $lamps } lights   { $source ->
+    [cpu] CPU fallback
+   *[requested] { "" }
+    }

@@ -11,12 +11,14 @@ use std::{
 };
 mod paint;
 
-pub struct Production {
-    pub plan: data::Plan,
+pub struct Production<'a> {
+    pub plan: data::Plan<'a>,
     pub stage: Rc<RefCell<view::Stage>>,
     pub players: Vec<Player>,
     pub frame: data::Sample,
     pub sounds: Vec<String>,
+    pub motion_events: Vec<data::AnimationEvent>,
+    pub motion_cues: Vec<data::MotionCue>,
     pub quality: vfx::DeviceTier,
     pub navigation: Option<crate::game::navigation::NavGrid>,
     pub terrain: Option<ContactFrame>,
@@ -25,23 +27,24 @@ pub struct Production {
     map: Option<WorldMap>,
     loaded: BTreeMap<String, view::Mounted>,
     background: Option<u32>,
-    bake: Option<LightMap>,
+    light_pages: BTreeMap<String, Vec<u8>>,
     removed: BTreeSet<(i32, Cell)>,
     effect_clocks: Vec<vfx::Instance>,
     light_history: Vec<vfx::LightTrack>,
 }
-impl Production {
+impl<'a> Production<'a> {
     pub fn open(
         scene: data::Scene,
         tier: vfx::DeviceTier,
-        read: impl FnMut(&str) -> Result<Vec<u8>>,
+        read: impl FnMut(&str) -> Result<Vec<u8>> + 'a,
     ) -> Result<Self> {
         let pages = scene.geometry.clone();
-        let input = RefCell::new(read);
+        let input = Rc::new(RefCell::new(read));
+        let source = input.clone();
         Self::load(
             scene,
             tier,
-            |key| input.borrow_mut()(key),
+            move |key| source.borrow_mut()(key),
             |key| {
                 let page = pages.get(key).ok_or_else(|| {
                     format!("Export '{key}' from Atelier before opening the stage in the player")
@@ -86,10 +89,11 @@ impl Production {
     pub fn load(
         scene: data::Scene,
         tier: vfx::DeviceTier,
-        mut read: impl FnMut(&str) -> Result<Vec<u8>>,
+        read: impl FnMut(&str) -> Result<Vec<u8>> + 'a,
         mut mesh: impl FnMut(&str) -> Result<Vec<Vertex>>,
     ) -> Result<Self> {
-        let plan = data::Plan::prepare(scene, tier, &mut read)?;
+        let plan = data::Plan::prepare(scene, tier, read)?;
+        let read = |key: &str| plan.read(key);
         let mut art = view::Artwork::new(plan.scene.view);
         let mut loaded = BTreeMap::new();
         for (key, book) in &plan.books {
@@ -108,13 +112,6 @@ impl Production {
             let first = art.textures.len() as u32;
             art.textures.push(Image::new(raster.size, raster.rgba)?);
             Some(first)
-        } else {
-            None
-        };
-        let bake = if let (Some(index), Some(path)) = (&plan.index, &plan.scene.map) {
-            index.visible_light(plan.bounds(plan.scene.camera), [160, 90], |name| {
-                read(&data::asset(path, name)?)
-            })?
         } else {
             None
         };
@@ -148,12 +145,22 @@ impl Production {
                     _ => {}
                 }
             }
-            let player = Player::new(skill.graph.clone(), assets, skill.program.capacities)?;
+            let player = Player::new(
+                skill.class.variant(&skill.graph, tier, cast.critical),
+                assets,
+                skill.program.capacities,
+            )?;
             player.light_limit(usize::from(skill.class.policy(tier, cast.critical).lights));
             players.push(player);
             effect_clocks.push(skill.program.instance());
             light_history.push(vfx::LightTrack::new(&skill.program));
         }
+        art.effect_light_limit = plan
+            .skills
+            .iter()
+            .map(|s| usize::from(s.class.policy(tier, false).lights))
+            .max()
+            .unwrap_or(0);
         let camera = Camera::new(plan.scene.view);
         let stage = Rc::new(RefCell::new(view::Stage::new(art, camera)));
         let simulation = plan.start()?;
@@ -170,13 +177,16 @@ impl Production {
             quality: tier,
             recording: None,
             simulation: Some(simulation),
-            bake,
+            light_pages: BTreeMap::new(),
             removed: BTreeSet::new(),
             effect_clocks,
             light_history,
             sounds: vec![],
+            motion_events: vec![],
+            motion_cues: vec![],
         };
         out.rebuild_contacts()?;
+        out.refresh_bake()?;
         out.draw()?;
         Ok(out)
     }
@@ -194,6 +204,8 @@ impl Production {
         self.seek(tick)
     }
     pub fn restart(&mut self) -> Result<()> {
+        self.motion_cues.clear();
+        self.motion_events.clear();
         self.sounds.clear();
         for (p, clock) in self.players.iter().zip(&mut self.effect_clocks) {
             p.reset();
@@ -213,13 +225,79 @@ impl Production {
             self.simulation = Some(simulation);
         }
         self.rebuild_contacts()?;
+        self.refresh_bake()?;
         self.draw()
+    }
+    /// Current gameplay window, including removals reconstructed from a take.
+    pub fn resident_map(&self) -> Option<&WorldMap> {
+        self.map.as_ref()
+    }
+    pub fn resident_regions(&self) -> usize {
+        self.map.as_ref().map_or(0, |m| m.regions().count())
+    }
+    pub fn resident_light_pages(&self) -> usize {
+        self.light_pages.len()
+    }
+    fn refresh_bake(&mut self) -> Result<()> {
+        let (Some(index), Some(path)) = (&self.plan.index, &self.plan.scene.map) else {
+            return Ok(());
+        };
+        if index.light_map.is_none() && index.irradiance.is_empty() {
+            return Ok(());
+        }
+        let mut used = BTreeSet::new();
+        let mut fetch = |key: &str| {
+            used.insert(key.to_owned());
+            if let Some(bytes) = self.light_pages.get(key) {
+                return Ok(bytes.clone());
+            }
+            let bytes = self.plan.read(&data::asset(path, key)?)?;
+            self.light_pages.insert(key.to_owned(), bytes.clone());
+            Ok(bytes)
+        };
+        let base = index.load_light_map(&mut fetch)?;
+        let camera = self.frame.camera;
+        let visible = self.plan.bounds(camera);
+        let mut stage = self
+            .stage
+            .try_borrow_mut()
+            .map_err(|_| "Stage is rendering")?;
+        let art = &mut stage.art;
+        let page = index.compose_repaired(visible, [160, 90], base, fetch, |page| {
+            index.repair_bake(
+                page,
+                camera,
+                visible,
+                &self.frame.lighting_damage,
+                |area, size| {
+                    // Sample map receivers only. Characters, flashes and debris
+                    // must not become part of persistent indirect illumination.
+                    let map = self.map.as_ref().ok_or("Missing terrain for relighting")?;
+                    let key = self.plan.ground.as_ref().ok_or("Missing terrain atlas")?;
+                    let lib = &self.loaded[key];
+                    let time = data::millis(self.frame.tick);
+                    art.clear_draws();
+                    art.effects.clear();
+                    art.bounds = visible;
+                    lib.map(art, index, map, 1, time)?;
+                    index
+                        .lights
+                        .apply(&mut art.lighting, lib.first, lib.atlas.pages.len())?;
+                    art.lighting.edges = index.contacts(map, visible, time)?.occlusion;
+                    let draws = art.view();
+                    draws.bake_from(art.lighting_for_pose()?.as_ref(), area, size, 6, &art.draws)
+                },
+            )
+        })?;
+        self.light_pages.retain(|k, _| used.contains(k));
+        art.baked = page;
+        Ok(())
     }
     fn rebuild_contacts(&mut self) -> Result<()> {
         let (Some(map), Some(index)) = (&self.map, &self.plan.index) else {
             return Ok(());
         };
-        let bounds = self.plan.bounds(self.plan.scene.camera);
+        let bounds = self.plan.bounds(self.frame.camera);
         let frame = index.contacts(map, bounds, data::millis(self.frame.tick))?;
         let spacing = (map.layout.size[0].min(map.layout.size[1]) * 0.25)
             .clamp(4., 64.)
@@ -254,6 +332,8 @@ impl Production {
     /// Advancing forwards is the only path that delivers audio. A scrub or
     /// device rebind reconstructs pose and simulation without firing sounds.
     pub fn advance(&mut self, steps: u32) -> Result<()> {
+        self.motion_cues.clear();
+        self.motion_events.clear();
         self.sounds.clear();
         let end = self
             .frame
@@ -263,10 +343,16 @@ impl Production {
         while self.frame.tick < end {
             self.step()?;
             self.sounds.extend(self.frame.sounds.iter().cloned());
+            self.motion_events
+                .extend(self.frame.motion_events.iter().cloned());
+            self.motion_cues
+                .extend(self.frame.motion_cues.iter().cloned());
         }
         self.draw()
     }
     pub fn seek(&mut self, tick: u32) -> Result<()> {
+        self.motion_cues.clear();
+        self.motion_events.clear();
         if tick > self.plan.scene.duration {
             return Err("Seek beyond the end of this stage".into());
         }
@@ -281,6 +367,7 @@ impl Production {
     }
     fn step(&mut self) -> Result<()> {
         let at = self.frame.tick;
+        let (before, blocked) = (self.frame.camera, self.frame.lighting_damage.len());
         if let Some(take) = &self.recording {
             self.frame = take.frames[at as usize + 1].clone();
         } else if let Some(sim) = &mut self.simulation {
@@ -289,24 +376,31 @@ impl Production {
         } else {
             return Err("Select a live or recorded stage".into());
         }
-        let changed = self.frame.destroyed != self.removed
-            || self.map.as_ref().is_some_and(|m| {
-                m.palette
-                    .values()
-                    .any(|v| v.platform.is_some_and(|p| p.travel != [0.; 2]))
-            });
+        let mut changed = self.frame.destroyed != self.removed || before != self.frame.camera;
         if let Some(map) = &mut self.map {
-            for &(layer, cell) in self.frame.destroyed.difference(&self.removed) {
-                map.transaction([Edit {
-                    layer,
-                    at: cell,
-                    value: None,
-                }])?;
+            if let Some(sim) = self.simulation.as_ref().and_then(|v| v.map.as_ref()) {
+                if changed || map.regions().ne(sim.regions()) {
+                    if self.frame.destroyed != self.removed || map.regions().ne(sim.regions()) {
+                        map.clone_from(sim);
+                    }
+                    changed = true;
+                }
+            } else {
+                changed |= self.plan.page(map, &self.frame)?;
+                self.plan
+                    .apply_removals(map, self.frame.destroyed.difference(&self.removed))?;
             }
             self.removed.clone_from(&self.frame.destroyed);
+            changed |= map
+                .palette
+                .values()
+                .any(|m| m.platform.is_some_and(|p| p.travel != [0.; 2]));
         }
         if changed {
             self.rebuild_contacts()?;
+        }
+        if blocked != self.frame.lighting_damage.len() || before != self.frame.camera {
+            self.refresh_bake()?;
         }
         for (i, p) in self.players.iter().enumerate() {
             let Some(age) = at.checked_sub(self.plan.scene.casts[i].start) else {

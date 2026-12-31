@@ -9,6 +9,10 @@ pub mod game_content;
 #[cfg(not(target_arch = "wasm32"))]
 mod game_project;
 #[cfg(not(target_arch = "wasm32"))]
+mod player_runtime;
+#[cfg(not(target_arch = "wasm32"))]
+pub use player_runtime::register_player_runtime;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod ipc;
 #[cfg(not(target_arch = "wasm32"))]
 pub use game_project::{GameProject, ProjectDocument, cook_game, install_game};

@@ -80,6 +80,14 @@ impl Session {
                 _ => Mode::Effect,
             }
         };
+        if options.replay.is_some()
+            && options
+                .edits
+                .iter()
+                .any(|v| mode != Mode::Stage || !stage_selection(v))
+        {
+            return Err("Choose live playback before editing. You can select a stage context, item or inspection filter for a recording.".into());
+        }
         let limits = if let Some(p) = options.profile {
             p.limits()
         } else if let Some(file) = options.replay.as_ref().filter(|_| mode == Mode::Effect) {
@@ -104,11 +112,24 @@ impl Session {
         )?;
         let skin = SkinDesk::load(file.filter(|_| mode == Mode::Skin))?;
         let map = Terrain::load(file.filter(|_| mode == Mode::Map), options.root.as_deref())?;
-        let mut production = production::Desk::open(
+        let mut production = production::Desk::open_in(
             file.filter(|_| mode == Mode::Stage),
             options.profile,
             if mode == Mode::Stage { options.tick } else { 0 },
+            options.root.as_deref(),
         )?;
+        if mode == Mode::Stage {
+            let mut contexts = options
+                .edits
+                .iter()
+                .filter_map(|v| v.strip_prefix("stage-context="));
+            if let Some(key) = contexts.next() {
+                if contexts.next().is_some() {
+                    return Err("Choose only one skill preview".into());
+                }
+                production.choose_by_name(key)?;
+            }
+        }
         if mode == Mode::Stage
             && let Some(record) = &options.replay
         {
@@ -341,6 +362,10 @@ impl Session {
         self.history.clear();
         Ok(())
     }
+    // Stage, rig and map inspection reads the committed CPU sample directly.
+    pub(super) fn needs_probe(&self) -> bool {
+        self.mode == Mode::Effect && self.inspect && self.effect.baked.is_none()
+    }
     fn advance(&mut self, ui: &mut AtelierDesk, dt: f64) -> Result<()> {
         if !dt.is_finite() || dt <= 0. {
             return Ok(());
@@ -357,7 +382,7 @@ impl Session {
             }
         }
         if !ui.get_playing() {
-            if ui.get_probe_pending() {
+            if self.needs_probe() && ui.get_probe_pending() {
                 self.effect.probe(ui)?;
                 self.probe_elapsed += dt;
                 if self.probe_elapsed >= 2. {
@@ -559,6 +584,7 @@ impl Session {
                 let report = self.effect.timeline.report();
                 json!({"emitters":self.effect.program.emitters.len(),"slots":self.effect.program.count,
                     "alive":report.stats.alive,"events":report.stats.events,"layers":report.layer_counts,
+                    "unread":self.effect.program.unread_fields(&self.effect.input.name),
                     "volume":self.effect.program.flow.as_ref().map(|m|m.medium.grid.size)})
             }
             Mode::Skin => {
@@ -651,6 +677,12 @@ impl Session {
             "select-port" | "select-source" | "bind-port" | "reset-port" => {
                 self.production.binding_edit(op)?
             }
+            "stage-owner" => {
+                self.production.choose_owner(i, true)?;
+                self.tick = self.production.tick();
+            }
+            "stage-list" => self.production.show_owners()?,
+            "stage-channel" => self.production.cycle_event()?,
             "stage-tier" => self.production.tier()?,
             "stage-take" => self.production.toggle_take()?,
             "stage-copy" => self.production.copy()?,
@@ -695,6 +727,11 @@ impl Session {
                     10 => self
                         .production
                         .edit("actor-controller", &pose::json(self.skin.recording()))?,
+                    11 => self.production.cycle_event()?,
+                    12 => self.production.fork_skill()?,
+                    13 => self.production.cue("resume")?,
+                    14 => self.production.show_owners()?,
+                    15 => self.production.cue("animate")?,
                     _ => return Err("Unknown stage tool".into()),
                 },
                 Mode::Water => match i {
@@ -919,7 +956,14 @@ impl Session {
             }
             Mode::Map => self.map.edit(key, value),
             Mode::Water => self.water.edit(key, value, self.tick),
-            Mode::Stage => self.production.edit(key, value),
+            Mode::Stage => {
+                self.production.edit(key, value)?;
+                if key == "stage-filter" {
+                    self.inspect = true;
+                }
+                self.tick = self.production.tick();
+                Ok(())
+            }
         }
     }
     fn file(&mut self, op: &str, value: &str) -> Result<()> {

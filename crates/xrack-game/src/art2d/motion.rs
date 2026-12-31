@@ -54,7 +54,7 @@ impl JointDelta {
         Self {
             offset: mix(self.offset, other.offset),
             scale: mix(self.scale, other.scale),
-            radians: self.radians + a.sin().atan2(a.cos()) * t,
+            radians: self.radians + crate::math2d::angle_delta(a) * t,
         }
     }
     fn additive(self, other: Self, t: f32) -> Self {
@@ -251,7 +251,8 @@ pub enum MixMode {
     Additive,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MotionLayer {
     pub clip: String,
     pub time_ms: u64,
@@ -260,7 +261,8 @@ pub struct MotionLayer {
     pub root: Option<u16>,
     pub mode: MixMode,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RigPlayback {
     pub enabled: bool,
     /// The authored active clip is used if this is unset.

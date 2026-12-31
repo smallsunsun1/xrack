@@ -1128,10 +1128,12 @@ impl Renderer {
 
     /// Start a new presentation timeline between frames, for example after
     /// restoring a simulation checkpoint. Discard adaptive opacity decisions
-    /// and previously composited pixels. Keep meshes, images and fonts warm.
+    /// and previously composited pixels, including per-view ray history.
+    /// Keep meshes, acceleration structures, images and fonts warm.
     pub fn reset_frame_history(&mut self) {
         self.submit_opacity_atlas();
         self.retained_layers.clear_images(&mut self.canvas);
+        self.scene3d.reset_ray_history();
         self.window_damage.trim();
     }
 

@@ -88,6 +88,10 @@ export component Tidelight inherits Window {
     in property <bool> gi;
     in property <bool> demo;
     in property <bool> diagnostic;
+    in property <string> fx-tier;
+    in property <bool> fx-fallback;
+    in property <int> fx-slots-limit;
+    in property <int> fx-light-limit;
     in property <[FxLine]> fx-instances;
     in property <int> fx-total;
     in property <int> fx-pages:1;
@@ -300,7 +304,7 @@ export component Tidelight inherits Window {
         leap := ActionKey {x:1158px;y:638px;span:96px;depth:57px;visible <- root.play&&!root.stacked;hotkey:"W";immediate:true;
             label <- @tr("jump");use=>{root.command("jump");}}
         Rectangle {visible <- root.play&&!root.stacked;x:978px;y:693px;width <- root.dash*78px;height:3px;background:#95ffde;}
-        if root.play && root.diagnostic:Rectangle {x:27px;y:116px;width:427px;height:361px;background:#06101af0;border-radius:10px;
+        if root.play && root.diagnostic:Rectangle {x:27px;y:116px;width:427px;height:390px;background:#06101af0;border-radius:10px;
             Text {x:15px;y:11px;width:395px;height:24px;font-size:15px;font-weight:700;color:#ffe3a2;
                 text <- @tr("fx-clock",n:root.serial,backend:root.backend,t:root.committed);}
             Text {x:15px;y:37px;width:395px;height:22px;font-size:14px;font-weight:500;color:#81ffe1;
@@ -326,6 +330,9 @@ export component Tidelight inherits Window {
             layer-prev := ActionKey{x:15px;y:264px;span:118px;depth:40px;label <- @tr("fx-earlier-layer");use=>{root.command("emitter-prev");}}
             last-hit := ActionKey{x:141px;y:264px;span:143px;depth:40px;label <- @tr("fx-last-event");use=>{root.command("emitter-event");}}
             layer-next := ActionKey{x:292px;y:264px;span:119px;depth:40px;label <- @tr("fx-later-layer");use=>{root.command("emitter-next");}}
+            Text{x:15px;y:354px;width:397px;height:26px;font-size:13px;font-weight:500;color <- root.fx-fallback?#ffd08a:#c8dcf6;
+                max-lines:1;overflow <- elide;vertical-alignment:center;
+                text <- @tr("fx-budget-row",tier:root.fx-tier,slots:root.fx-slots-limit,lamps:root.fx-light-limit,source:root.fx-fallback?"cpu":"requested");}
             fx-toggle := ActionKey{x:15px;y:312px;span:396px;depth:36px;selected <- root.fx-browser;
                 label <- root.fx-browser?@tr("fx-fold"):@tr("fx-show");
                 use=>{root.fx-browser=!root.fx-browser;}}
