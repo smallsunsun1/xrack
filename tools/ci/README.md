@@ -25,6 +25,7 @@ The inventory queries actual Bazel rules including generated and manual targets.
 
 - For local feedback run `python3 tools/ci/quick.py` and `cargo test --locked --lib -p xrack-core -p xrack-syntax`.
 - To reproduce Windows ARM64 ray query failures, run `gh workflow run ci.yml --ref main -f focus=windows-arm64-ray`. This only builds the renderer regression on that host. It saves the dependency cache before the test, checks the exact test name and requires a fourth frame.
+- For the clearcoat, nested glass and MSAA material tests on Windows x64 and ARM64, run `gh workflow run ci.yml --ref main -f focus=windows-materials`. This uses the pinned software drivers and the same release configuration as the full runtime matrix.
 - To run all desktop tests use `gh workflow run ci.yml --ref main -f focus=full`. On each platform, the compiler produces its archive before the independent Clippy and consumer jobs start. The Web build follows the Linux x64 compiler.
 - For a stable release use [Release candidate checks](../../docs/release.md#check-a-candidate-before-tagging). This includes full desktop CI, Python wheels, both mobile SDKs and release verification. Each manual run keeps its original commit even when main advances.
 

@@ -2,6 +2,18 @@
 use std::error::Error;
 use xrack_runtime::{Color, Length, Node, RecordList, RecordValue, Value, scene3d::record_objects};
 
+// Each material test starts its own child process. Load the verified CI
+// driver there before DXGI can select the runner's inbox WARP instead.
+fn material_instance() -> Result<wgpu::Instance, Box<dyn Error>> {
+    #[cfg(windows)]
+    if let Some(path) = option_env!("XRACK_TEST_WARP_DLL") {
+        crate::scene3d::windows_test::load_warp(path)?;
+    }
+    Ok(wgpu::Instance::new(
+        wgpu::InstanceDescriptor::new_without_display_handle_from_env(),
+    ))
+}
+
 fn sphere(coat: f64, roughness: f64, yaw: f64, transmission: f64, map: &str) -> Node {
     use xrack_runtime::scene3d::{MeshImage, TextureAsset3D};
     let flat = map.starts_with("plane-");
@@ -272,11 +284,9 @@ fn clearcoat_changes_highlights_and_respects_material_edits() -> Result<(), Box<
         assert!(result.success());
         return Ok(());
     }
-    let mut gpu = pollster::block_on(crate::Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let mut gpu = pollster::block_on(crate::Renderer::new(material_instance()?, None))?;
     let mut snap = |name: &str, amount, rough, yaw, glass| -> Result<Vec<u8>, Box<dyn Error>> {
+        eprintln!("Material frame {name}");
         let before = gpu.scene_draw_stats().path_frames;
         let map = match name {
             "red" | "blue" | "tilt" | "polish" | "plane-front" | "plane-back" | "plane-blocked" => {
@@ -589,11 +599,9 @@ fn path_material_depth_tracks_centers_between_msaa_samples() -> Result<(), Box<d
         assert!(result.success());
         return Ok(());
     }
-    let device = pollster::block_on(crate::RenderDevice::request(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let device = pollster::block_on(crate::RenderDevice::request(material_instance()?, None))?;
     let capture = |count| -> Result<_, Box<dyn Error>> {
+        eprintln!("Material depth requested samples={count}");
         let mut renderer = crate::Renderer::with_device(device.clone())?;
         let frame =
             renderer.snapshot(&sampled_ribbons(count), 192, 128, 1., &Default::default())?;
@@ -709,11 +717,9 @@ fn glass_path_uses_closed_distance_and_restores_the_outer_volume() -> Result<(),
         assert!(result.success());
         return Ok(());
     }
-    let mut gpu = pollster::block_on(crate::Renderer::new(
-        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env()),
-        None,
-    ))?;
+    let mut gpu = pollster::block_on(crate::Renderer::new(material_instance()?, None))?;
     let mut sample = |width, core, tint| -> Result<f64, Box<dyn Error>> {
+        eprintln!("Glass frame width={width} core={core} tint={tint:#x}");
         let before = gpu.scene_draw_stats().path_frames;
         let image = gpu.snapshot(
             &glass_slabs(width, core, tint),

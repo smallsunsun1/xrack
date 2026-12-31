@@ -148,7 +148,7 @@ Full [CI](../.github/workflows/ci.yml) tests Cargo desktop dependencies and the 
 
 Windows Cargo jobs verify a pinned [DirectX Shader Compiler archive](https://github.com/microsoft/DirectXShaderCompiler/releases/tag/v1.10.2611) and select the runner's native DLLs for wgpu. The test harness runs one case at a time to avoid contention between WARP devices. The depth and shadow comparison logs each camera angle and rendering path before readback. These settings apply only to the CI job.
 
-Both x64 and ARM64 Windows runners use [Microsoft WARP 1.0.23](https://www.nuget.org/packages/Microsoft.Direct3D.WARP/1.0.23) for the depth comparison, live mesh eviction and stationary path tracing tests. The workflow verifies the archive checksum and stages the native driver for the runner architecture in a temporary directory. Each GPU test loads it in a separate process. The system driver and published packages stay unchanged.
+Both x64 and ARM64 Windows runners use [Microsoft WARP 1.0.23](https://www.nuget.org/packages/Microsoft.Direct3D.WARP/1.0.23) for depth comparison, live mesh eviction, stationary path tracing and the clearcoat, glass and MSAA material tests. The workflow verifies the archive checksum and stages the native driver for the runner architecture in a temporary directory. Each test loads it in a separate process before creating its first graphics instance. The system driver and published packages stay unchanged.
 
 The stationary scene runs at 64 × 36 on software D3D12 adapters and 320 × 180 on hardware. Each of four ray-traced frames must differ from the raster image in more than 100 color channels. A separate native triangle test checks a hit and a miss across four submissions using the same acceleration structures.
 

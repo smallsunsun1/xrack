@@ -9,9 +9,9 @@ on:
   workflow_dispatch:
     inputs:
       focus:
-        description: Run all desktop checks or isolate the Windows ARM64 ray test
+        description: Run all desktop checks or isolate a Windows ray regression
         type: choice
-        options: [full, windows-arm64-ray]
+        options: [full, windows-arm64-ray, windows-materials]
         default: full
       package-vsix:
         description: Build and smoke-test the five VSIX packages
@@ -84,7 +84,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.focus == 'windows-arm64-ray' && '["windows-11-arm"]' || '["macos-26","ubuntu-24.04","ubuntu-24.04-arm","windows-2025","windows-11-arm"]') }}
+        os: >-
+          ${{ fromJSON(inputs.focus == 'windows-arm64-ray' && '["windows-11-arm"]' ||
+             inputs.focus == 'windows-materials' && '["windows-2025","windows-11-arm"]' ||
+             '["macos-26","ubuntu-24.04","ubuntu-24.04-arm","windows-2025","windows-11-arm"]') }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -124,7 +127,7 @@ jobs:
           # Avoid competing WARP devices during readback and retain the current frame on crashes.
           'RUST_TEST_THREADS=1' >> $env:GITHUB_ENV
           'RUST_TEST_NOCAPTURE=1' >> $env:GITHUB_ENV
-      - name: Stage native Microsoft WARP for depth, occlusion and texture budget tests
+      - name: Stage native Microsoft WARP for isolated rendering tests
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -140,7 +143,7 @@ jobs:
           $dll = Get-Item (Join-Path $root "build/native/bin/$arch/d3d10warp.dll")
           "XRACK_TEST_WARP_DLL=$($dll.FullName)" >> $env:GITHUB_ENV
       - name: Restore isolated renderer dependencies
-        if: inputs.focus == 'windows-arm64-ray'
+        if: inputs.focus == 'windows-arm64-ray' || inputs.focus == 'windows-materials'
         id: renderer-cache
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
@@ -149,11 +152,11 @@ jobs:
             ~/.cargo/registry/index
             .tools/cargo-build/release
           key: ray-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', '.cargo/config.toml', 'Cargo.toml', 'crates/*/Cargo.toml') }}
-      - name: Compile the isolated ARM64 regression
-        if: inputs.focus == 'windows-arm64-ray'
+      - name: Compile the isolated renderer regressions
+        if: inputs.focus == 'windows-arm64-ray' || inputs.focus == 'windows-materials'
         run: cargo test --locked --release -p xrack-renderer-wgpu --lib --no-run
       - name: Save the compiled dependencies even if the GPU later fails
-        if: inputs.focus == 'windows-arm64-ray' && steps.renderer-cache.outputs.cache-hit != 'true'
+        if: steps.renderer-cache.outcome == 'success' && steps.renderer-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: *renderer_cache
@@ -167,8 +170,18 @@ jobs:
             --exact scene3d::ray::native_path_keeps_stationary_objects_visible --nocapture 2>&1 | tee ray.log
           grep -F 'test result: ok. 1 passed' ray.log
           grep -F 'Frame 3 changed' ray.log
+      - name: Verify clearcoat, glass and MSAA depth on WARP
+        if: inputs.focus == 'windows-materials'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked --release -p xrack-renderer-wgpu --lib -- \
+            scene3d::ray::coat_test:: --nocapture 2>&1 | tee materials.log
+          grep -F 'Coat pixels matte/sharp' materials.log
+          grep -F 'volume ratios clear=' materials.log
+          grep -F 'Material depth samples=' materials.log
       - name: Test Cargo runtime and desktop host
-        if: inputs.focus != 'windows-arm64-ray'
+        if: inputs.focus != 'windows-arm64-ray' && inputs.focus != 'windows-materials'
         shell: bash
         run: |
           renderer=(-p xrack-painter -p xrack-renderer-wgpu)
@@ -201,7 +214,7 @@ jobs:
           if-no-files-found: error
 
   compiler:
-    if: github.event_name != 'schedule' && (github.event_name != 'push' || github.ref != 'refs/heads/main') && inputs.focus != 'windows-arm64-ray'
+    if: github.event_name != 'schedule' && (github.event_name != 'push' || github.ref != 'refs/heads/main') && inputs.focus != 'windows-arm64-ray' && inputs.focus != 'windows-materials'
     strategy:
       fail-fast: false
       matrix:
