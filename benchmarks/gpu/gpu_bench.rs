@@ -120,6 +120,9 @@ fn benchmark<C: Component>(
     let mut times = Vec::new();
     let mut cold = 0;
     let mut peaks = serde_json::Map::new();
+    let adapter = gpu.device.adapter_info();
+    let software_vulkan =
+        adapter.backend == wgpu::Backend::Vulkan && adapter.device_type == wgpu::DeviceType::Cpu;
     for tick in 0..args.warmup + args.frames {
         let before = gpu.scene_draw_stats();
         let start = Instant::now();
@@ -132,10 +135,24 @@ fn benchmark<C: Component>(
             args.scale as f32,
             ui.input(),
         )?;
-        gpu.device.poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: Some(Duration::from_secs(20)),
-        })?;
+        // Software Vulkan can compile a new shadow or ray pipeline on its
+        // first submission. Keep the usual deadline for every measured frame.
+        let seconds = if software_vulkan && tick < args.warmup {
+            90
+        } else {
+            20
+        };
+        gpu.device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(Duration::from_secs(seconds)),
+            })
+            .map_err(|error| {
+                format!(
+                    "{} frame {tick} (warmup {}, {seconds}s limit): {error}",
+                    adapter.name, args.warmup
+                )
+            })?;
         let elapsed = start.elapsed().as_nanos() as u64;
         let after = gpu.scene_draw_stats();
         if matches!(args.scene, Some(Scene::Layers)) && after.color_draws == before.color_draws {
