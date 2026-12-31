@@ -102,6 +102,19 @@ foreach ($locale in 'en-US','zh-CN') {
 }
 ```
 
+## macOS provider, Pinyin and VoiceOver
+
+Run the [macOS probe](../../examples/document-editor/check-macos.swift) in a dedicated interactive test login with Accessibility permission. It inspects the application process it launches, places an accessibility selection over the heading and checks UTF-16 text and screen bounds. Use `--zh` for Chinese UI. For `--pinyin`, select Simplified Chinese Pinyin with the default spelling and candidate order before launch. The probe sends key events only to the new process, requires the committed value to remain intact until Space and checks a single insertion of 你好. Synthetic events can fail to reach a system IME. Repeat the interactive test with a physical keyboard.
+
+For `--voiceover`, start VoiceOver with cursor tracking, selection announcements and AppleScript control enabled in the test account. The probe checks a new spoken phrase for the selected heading while Draft is frontmost. It never activates VoiceOver, changes keyboard settings or saves phrase history. This checks a speech event. Listen separately for pronunciation.
+
+```sh
+bazel build --config=fast-ui //examples/document-editor:document-editor
+app="$(bazel info --config=fast-ui bazel-bin)/examples/document-editor/document-editor"
+swift examples/document-editor/check-macos.swift "$app"
+swift examples/document-editor/check-macos.swift "$app" --zh --pinyin --voiceover
+```
+
 ## Linux provider checks
 
 Build with Bazel. The [AT-SPI probe](../../examples/document-editor/check-linux.py) needs a working display and Vulkan adapter, D-Bus, PyGObject, Python D-Bus bindings and the AT-SPI 2.0 introspection data. Use an Xvfb display with a software Vulkan adapter on a machine without a graphical session. The probe creates a separate session bus, enables the accessibility provider there and inspects only the editor process it launched.
