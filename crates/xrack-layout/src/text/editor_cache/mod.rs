@@ -115,6 +115,23 @@ impl EditorShapeCache {
         }
     }
 
+    // A column can change width while the unwrapped text inside it stays
+    // identical. Reuse only a full hard line previously measured by the
+    // same painter. Column constraints, padding and span allocation are
+    // still recomputed in the new viewport. No second cache is necessary.
+    fn cell_advance(&self, range: &Range<usize>, lists: &ListLayout) -> Option<f32> {
+        let i = self
+            .parts
+            .partition_point(|part| part.bytes.start < range.start);
+        let part = self.parts.get(i)?;
+        if part.bytes != *range || part.gutter != lists.gutter(range.start) {
+            return None;
+        }
+        let key = (0, u32::try_from(range.len()).ok()?);
+        let at = part.measures.binary_search_by_key(&key, |&(k, _)| k).ok()?;
+        Some(part.measures[at].1)
+    }
+
     /// Advances exclude the marker gutter, which can change even when a
     /// list item's own text and formatting are unchanged.
     #[allow(clippy::too_many_arguments)]
@@ -152,9 +169,21 @@ impl EditorShapeCache {
             );
         }
         self.floats = None;
-        let grid = TableGrid::measure(document, area.width, line_height / 1.4, wrap, &measure);
         let compatible = self.geometry == Some((line_height, wrap));
         let same = compatible && self.document == *document;
+        let column_advance = |range: Range<usize>| {
+            if same && let Some(width) = self.cell_advance(&range, lists) {
+                return width;
+            }
+            measure(range)
+        };
+        let grid = TableGrid::measure(
+            document,
+            area.width,
+            line_height / 1.4,
+            wrap,
+            &column_advance,
+        );
         // A resize cannot add or remove a hard separator. Reuse the previous
         // partition without scanning the UTF-8 buffer or copying its ranges.
         // Tables can have inner widths and cell-specific line separators.
@@ -795,6 +824,61 @@ mod tests {
         assert_eq!(checked(&mut cache, &doc, 50., TextWrap::WordWrap), 0);
         let changed = doc.with_typed_text(2..2, "x", None).unwrap();
         assert_eq!(checked(&mut cache, &changed, 180., TextWrap::WordWrap), 1);
+    }
+
+    #[test]
+    fn resizing_tables_reuses_only_exact_cell_advances_with_current_column_constraints() {
+        let source = format!(
+            "<table width='100%' cellpadding='3' border='1'>{}</table>",
+            "<tr><td width='30%'>ii</td><td><b>é</b><br>W</td><td>北</td></tr>".repeat(96)
+        );
+        let doc = StyledText::from_html(&source).unwrap();
+        let measure = |cache: &mut EditorShapeCache, doc: &StyledText, width, height| {
+            let calls = Cell::new(0usize);
+            let glyphs = |r: Range<usize>| {
+                doc.text()[r]
+                    .char_indices()
+                    .map(|(at, c)| (at, if c == 'W' { 19. } else { 6. }))
+                    .collect::<Vec<_>>()
+            };
+            let plan = cache.layout(
+                doc,
+                Rect::new(0., 0., width, 160.),
+                height,
+                TextWrap::WordWrap,
+                &ListLayout::default(),
+                |r| {
+                    calls.set(calls.get() + 1);
+                    glyphs(r).iter().map(|x| x.1).sum()
+                },
+                |r| VisualTextLine::deferred(&doc.text()[r.clone()], glyphs(r)),
+                |_| InlineLineMetrics {
+                    above: 10.,
+                    below: 4.,
+                },
+            );
+            (plan, calls.get())
+        };
+        let mut cache = EditorShapeCache::word_shaped();
+        let (initial, first) = measure(&mut cache, &doc, 520., 14.);
+        assert!(first >= 384);
+        let (wide, count) = measure(&mut cache, &doc, 763., 14.);
+        assert_eq!(count, 0, "remeasured {count} unchanged cell lines");
+        assert!(wide == measure(&mut EditorShapeCache::default(), &doc, 763., 14.).0);
+        assert!(initial == measure(&mut EditorShapeCache::default(), &doc, 520., 14.).0);
+        let changed = StyledText::from_html(&source.replacen("ii", "WW", 1)).unwrap();
+        let (different, rechecked) = measure(&mut cache, &changed, 119., 14.);
+        assert!(rechecked > 0);
+        assert!(different == measure(&mut EditorShapeCache::default(), &changed, 119., 14.).0);
+        let (taller, rechecked) = measure(&mut cache, &changed, 763., 21.);
+        assert!(rechecked > 0);
+        assert!(taller == measure(&mut EditorShapeCache::default(), &changed, 763., 21.).0);
+        for part in &mut cache.parts {
+            part.measures.clear();
+        }
+        let (evicted, rechecked) = measure(&mut cache, &changed, 901., 21.);
+        assert!(rechecked >= 384);
+        assert!(evicted == measure(&mut EditorShapeCache::default(), &changed, 901., 21.).0);
     }
 
     #[test]
