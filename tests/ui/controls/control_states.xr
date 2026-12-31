@@ -174,6 +174,7 @@ export component RichLinkDemo inherits Window {
     in property <length> sample-x: 12px;
     in property <length> sample-y: 12px;
     out property <styled-text> rich <- Strings.from-markdown(root.markup);
+    out property <styled-text> named-target: @markdown("[Jump](#dock) · <a name='dock'></a>码头");
     out property <int> activated: 0;
     out property <int> changes: 0;
     out property <int> edits: 0;

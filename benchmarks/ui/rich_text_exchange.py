@@ -131,6 +131,7 @@ def inspect_format(document: Any) -> dict[str, Any]:
     visit(document.rootFrame(), 0)
     blocks = []
     links = []
+    anchors = []
     pictures = []
     formats = []
     fonts = []
@@ -170,6 +171,7 @@ def inspect_format(document: Any) -> dict[str, Any]:
             for char in normalized(span.text()).replace("\n", ""):
                 # Compare each character independent of adjacent run splits.
                 links.append(style.anchorHref())
+                anchors.append(style.anchorNames())
                 blocks.append([fmt.headingLevel(), fmt.alignment().value & 15, marker])
                 font = style.font()
                 fonts.append(
@@ -218,10 +220,28 @@ def inspect_format(document: Any) -> dict[str, Any]:
         "spacing": spacing,
         "margins": margins,
         "links": links,
+        "anchors": anchors,
         "pictures": pictures,
         "blocks": blocks,
         "formats": formats,
     }
+
+
+def delta(expected: Any, actual: Any, path: tuple[int, ...] = ()) -> list[list[Any]]:
+    """Name the exact character, cell or property, including the old and new values."""
+    if expected == actual:
+        return []
+    if (
+        isinstance(expected, list)
+        and isinstance(actual, list)
+        and len(expected) == len(actual)
+    ):
+        return [
+            item
+            for i, pair in enumerate(zip(expected, actual, strict=True))
+            for item in delta(*pair, (*path, i))
+        ]
+    return [[list(path), expected, actual]]
 
 
 def main() -> None:
@@ -231,12 +251,12 @@ def main() -> None:
     parser.add_argument(
         "--check",
         action="store_true",
-        help="Require all five content and clipboard checks.",
+        help="Require all content and clipboard checks, including HTML and Markdown round trips.",
     )
     parser.add_argument(
         "--check-properties",
         action="store_true",
-        help="Additionally reject new Qt readback differences outside the annotated fields.",
+        help="Additionally reject new Qt readback differences outside the annotated values.",
     )
     args = parser.parse_args()
     binary = args.xrack.resolve(strict=True)
@@ -321,10 +341,18 @@ def main() -> None:
         if source and source["html"]:
             returned, attributes = receive(source["text"], source["html"])
         own_text, own_attributes = receive(case["plain"], case["clipboard"])
+        incoming_text, incoming = (
+            receive(pasted["text"], pasted["html"])
+            if pasted and pasted["html"]
+            else (None, {})
+        )
         compare = case["attributes"]
         differences = [
             name for name, value in compare.items() if attributes.get(name) != value
         ]
+        changes = {
+            field: delta(compare[field], attributes.get(field)) for field in differences
+        }
         self_differences = [
             name for name, value in compare.items() if own_attributes.get(name) != value
         ]
@@ -339,6 +367,25 @@ def main() -> None:
                 "to_qt": returned is not None
                 and normalized(returned) == normalized(source["text"]),
                 "roundtrip": record["exact"] is True,
+                "markdown_roundtrip": record["markdown_exact"] is True,
+                "incoming_text": incoming_text,
+                "incoming_attributes": incoming,
+                "incoming_vs_source": [
+                    k for k, v in compare.items() if incoming.get(k) != v
+                ],
+                "incoming_unmatched": [
+                    k
+                    for k, v in compare.items()
+                    if incoming.get(k) != v and incoming.get(k) != own_attributes.get(k)
+                ],
+                "incoming_content": incoming_text is not None
+                and normalized(incoming_text) == normalized(case["qt"]),
+                "incoming_different": [
+                    key
+                    for key, value in own_attributes.items()
+                    if incoming.get(key) != value
+                ],
+                "changes": changes,
                 "returned": returned,
                 "attributes": attributes,
                 "different": differences,
@@ -346,6 +393,7 @@ def main() -> None:
                     name
                     for name in differences
                     if name not in case.get("qt_differences", {})
+                    or changes[name] != case.get("qt_changes", {}).get(name)
                 ],
                 "qt_self_text": own_text,
                 "qt_self_attributes": own_attributes,
@@ -354,7 +402,15 @@ def main() -> None:
         )
     clipboard.clear()
     summary = {}
-    for check in ("read", "same_text", "from_qt", "to_qt", "roundtrip"):
+    for check in (
+        "read",
+        "same_text",
+        "from_qt",
+        "to_qt",
+        "roundtrip",
+        "markdown_roundtrip",
+        "incoming_content",
+    ):
         failures = [row["id"] for row in rows if not row[check]]
         summary[check] = {"passed": len(rows) - len(failures), "failed": failures}
         print(check, len(rows) - len(failures), "/", len(rows), ", ".join(failures))
@@ -370,13 +426,30 @@ def main() -> None:
     unexpected = {row["id"]: row["unexpected"] for row in rows if row["unexpected"]}
     exact = sum(not row["different"] for row in rows)
     print(f"All observed properties match in {exact} / {len(rows)} samples")
+    inbound = sum(
+        not row["incoming_different"] and row["incoming_text"] == row["qt_self_text"]
+        for row in rows
+    )
+    print(
+        f"Qt clipboard re-import matches Qt self-paste in {inbound} / {len(rows)} samples"
+    )
+    unmatched = {
+        row["id"]: row["incoming_unmatched"]
+        for row in rows
+        if row["incoming_unmatched"]
+    }
+    print("Incoming properties outside both source and self-paste", unmatched)
+    original = sum(not row["incoming_vs_source"] for row in rows)
+    print(
+        f"Qt clipboard re-import matches source properties in {original} / {len(rows)} samples"
+    )
     if unexpected:
         print("New differences", json.dumps(unexpected, ensure_ascii=False))
     if (args.check or args.check_properties) and any(
         v["failed"] for v in summary.values()
     ):
         raise SystemExit(1)
-    if args.check_properties and unexpected:
+    if args.check_properties and (unexpected or unmatched):
         raise SystemExit(1)
 
 

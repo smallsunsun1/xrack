@@ -402,8 +402,8 @@ use std::{cell::OnceCell, collections::BTreeMap, rc::Rc, sync::Arc};
 #[doc(hidden)]
 pub use styled_text::{CompiledStyledText, floor_grapheme_boundary};
 pub use styled_text::{
-    MarkdownStream, StyledLink, StyledLinkRewriter, StyledRun, StyledText, StyledTextError,
-    TextStyle,
+    MarkdownStream, StyledAnchor, StyledLink, StyledLinkRewriter, StyledRun, StyledText,
+    StyledTextError, TextStyle,
 };
 pub use swipe_gesture::{SwipeHandle, SwipeSample};
 #[doc(hidden)]

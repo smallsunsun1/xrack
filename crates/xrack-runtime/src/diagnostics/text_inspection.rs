@@ -31,6 +31,7 @@ pub struct InspectedText {
     pub magnifier: Option<[f32; 4]>,
     pub runs: usize,
     pub links: usize,
+    pub anchors: usize,
     pub images: usize,
     pub tables: usize,
     pub paragraphs: usize,
@@ -143,7 +144,10 @@ impl WindowInspector {
             || !Weak::ptr_eq(&expected, &Rc::downgrade(scene))
         {
             Err("REVISION_CONFLICT")
-        } else if scene.at_path(&request.path).is_some_and(Node::is_password) {
+        } else if scene
+            .at_path(&request.path)
+            .is_some_and(Node::has_sensitive_input)
+        {
             Err("DENIED")
         } else {
             read(&request).map(|(mut info, fingerprint)| {
@@ -215,6 +219,19 @@ mod tests {
     #[test]
     fn invalid_text_reads_fail_before_building_a_page() {
         let inspector = WindowInspector::default();
+        for purpose in [
+            crate::InputPurpose::CurrentPassword,
+            crate::InputPurpose::NewPassword,
+            crate::InputPurpose::OneTimeCode,
+        ] {
+            let mut editor = Node::new("LineEdit", None);
+            editor.set_property("input-purpose", purpose.into());
+            let editor = Rc::new(editor);
+            let (q, rx) = query();
+            inspector.request_text(&editor, q);
+            inspector.answer_text(&editor, |_| panic!("sensitive input inspected"));
+            assert_eq!(rx.try_recv().unwrap(), Err("DENIED"));
+        }
         let mut secret = Node::new("LineEdit", None);
         secret.set_property("input-type", crate::InputType::Password.into());
         let secret = Rc::new(secret);

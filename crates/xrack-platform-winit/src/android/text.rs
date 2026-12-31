@@ -19,7 +19,7 @@ use xrack_layout::{
 };
 use xrack_runtime::ItemKind;
 use xrack_runtime::{
-    ColorScheme, InputPurpose, InputType, LayoutDirection, Node, ReturnKey, is_multiline_text_input,
+    ColorScheme, InputType, LayoutDirection, Node, ReturnKey, is_multiline_text_input,
 };
 
 static NEXT_TOKEN: AtomicI64 = AtomicI64::new(1);
@@ -236,13 +236,7 @@ impl TextInput {
         } else {
             input_mode(node, keyboard)
         };
-        let sensitive = node.is_password()
-            || matches!(
-                node.input_purpose(),
-                InputPurpose::CurrentPassword
-                    | InputPurpose::NewPassword
-                    | InputPurpose::OneTimeCode
-            );
+        let sensitive = node.has_sensitive_input();
         let reopen_keyboard = different_field || self.keyboard_requested;
         let assistance = if !defer_traits {
             node.keyboard_assistance().native_code()

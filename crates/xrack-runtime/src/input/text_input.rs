@@ -295,6 +295,18 @@ impl Node {
         }
     }
 
+    /// Exclude both masked text and unmasked credential fields from
+    /// inspection, surrounding-text hints and the touch magnifier.
+    pub fn has_sensitive_input(&self) -> bool {
+        self.is_password()
+            || matches!(
+                self.input_purpose(),
+                InputPurpose::CurrentPassword
+                    | InputPurpose::NewPassword
+                    | InputPurpose::OneTimeCode
+            )
+    }
+
     pub fn keyboard_capitalization(&self) -> KeyboardCapitalization {
         match self.properties.get("keyboard-capitalization") {
             Some(Value::KeyboardCapitalization(mode)) => *mode,

@@ -545,7 +545,9 @@ fn rich_barrier(dir: &std::path::Path, phase: &str) -> Result<(), Box<dyn std::e
 /// benchmark binary so the peer SDK stays out of framework tests.
 #[test]
 fn rich_editor_exchange() -> Result<(), Box<dyn std::error::Error>> {
-    use xrack_runtime::{ImageAsset, LoadedImage, StyledText};
+    use xrack_runtime::{
+        DocumentImages, DocumentImport, DocumentMarkup, ImageAsset, LoadedImage, StyledText,
+    };
     let Some(path) = env::var_os("XRACK_RICH_EXCHANGE") else {
         return Ok(());
     };
@@ -578,6 +580,7 @@ fn rich_editor_exchange() -> Result<(), Box<dyn std::error::Error>> {
             "text":doc.text(),"html":export(doc),"paragraphs":doc.paragraphs().len(),
             "tables":doc.tables().map(<[_]>::len).collect::<Vec<_>>(),
             "images":doc.inline_images().len(),
+            "targets":doc.anchors().iter().map(|a|(a.start,a.name.as_ref())).collect::<Vec<_>>(),
             "links":doc.links().iter().map(|l|l.href.as_ref()).collect::<Vec<_>>(),
             "marks":doc.runs().iter().map(|r|serde_json::json!({"s":r.start,"e":r.end,"bold":r.style.bold,"italic":r.style.italic,"underline":r.style.underline})).collect::<Vec<_>>(),
         })
@@ -601,8 +604,43 @@ fn rich_editor_exchange() -> Result<(), Box<dyn std::error::Error>> {
                 .ok()
                 .map(|doc| *value == doc)
         });
+        let markdown = source.as_ref().ok().and_then(|doc| {
+            doc.to_markup_with_images(DocumentMarkup::Markdown, |_| Ok("landscape.png".into()))
+                .ok()
+        });
+        let markdown_exact =
+            markdown
+                .as_ref()
+                .zip(source.as_ref().ok())
+                .is_some_and(|(encoded, doc)| {
+                    let Ok(plan) = DocumentImport::parse(
+                        encoded,
+                        DocumentMarkup::Markdown,
+                        DocumentImages::Inline,
+                    )
+                    .and_then(|input| {
+                        input.plan(|request| {
+                            if request.source == "landscape.png" {
+                                Ok(())
+                            } else {
+                                Err("unexpected asset".into())
+                            }
+                        })
+                    }) else {
+                        return false;
+                    };
+                    let mut loads = 0;
+                    let parsed = plan.styled_text(|_| {
+                        loads += 1;
+                        resolve("landscape.png")
+                    });
+                    loads == usize::from(!doc.inline_images().is_empty())
+                        && parsed.as_ref().is_ok_and(|restored| restored == doc)
+                });
         results.push(serde_json::json!({
             "id": get("id")?,
+            "markdown":markdown,
+            "markdown_exact":markdown_exact,
             "source": source.as_ref().ok().map(describe),
             "error": source.err().map(|e| e.to_string()),
             "paste": pasted.as_ref().map(describe),

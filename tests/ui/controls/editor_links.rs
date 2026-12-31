@@ -18,6 +18,16 @@ fn make() -> Pair {
     )
 }
 
+#[test]
+fn compiled_markdown_keeps_named_destinations_in_both_runtimes() {
+    let mut p = make();
+    let doc = p.aot.component().get_named_target();
+    assert_eq!(doc.text(), "Jump · 码头");
+    assert_eq!(doc.links()[0].href, "#dock");
+    assert_eq!(doc.anchor_position("dock"), doc.text().find("码头"));
+    p.assert_property("named-target", Demo::get_named_target, doc);
+}
+
 fn hover(p: &mut Pair, point: Option<Point>) {
     p.aot.hover_at(point);
     p.interpreter.hover_at(point);

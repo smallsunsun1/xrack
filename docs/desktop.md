@@ -19,6 +19,8 @@ The macOS C++ sample places a native label and an XRack subview in one AppKit wi
 
 ## Edit rich documents
 
+Named HTML targets are stored separately from clickable ranges. Call `styled.anchor_position("dock")` to resolve the link `#dock` to a UTF-8 byte offset. The first matching name wins. Read all occurrences with `anchors()` or replace them with `with_anchors`. Use ordered grapheme boundaries and nonempty names without whitespace or control characters. Inserting text at a target moves the target with the original text. Removing its text removes the target. HTML export escapes names and preserves a target inside a link without nesting another link.
+
 ### Resolve images with the host's asset policy
 
 Use `DocumentImport` to separate markup validation, resource authorization and decoding. HTML and Markdown use the same API. An inline image belongs to a paragraph. A block image gets a document ID. The pending import does not open files or contact a server.

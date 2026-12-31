@@ -65,7 +65,7 @@ impl RichDocument {
                 continue;
             }
             let mut fragment = ParagraphBuilder::default();
-            fragment.append(&source, start..end);
+            fragment.append_through(&source, start..end);
             blocks.push(fragment.build_block(take_id(&mut next_id)?)?);
             start = end + separator.len();
             if separator == "\r" && text[start..].starts_with('\n') {
@@ -127,7 +127,7 @@ impl RichDocument {
             }
             let text = paragraph(block)?;
             let start = out.text.len();
-            out.append(text, 0..text.text().len());
+            out.append_through(text, 0..text.text().len());
             paragraphs.extend(text.paragraphs().iter().map(|p| StyledParagraph {
                 start: start + p.start,
                 end: start + p.end,
@@ -136,7 +136,8 @@ impl RichDocument {
         }
         Ok(StyledText::from_parts(out.text, out.runs, out.links)?
             .with_paragraphs(paragraphs)?
-            .with_inline_images(out.images)?)
+            .with_inline_images(out.images)?
+            .with_anchors(out.anchors)?)
     }
 
     /// Convert an LF-normalized editor byte offset to a grapheme-safe position.
@@ -298,7 +299,7 @@ impl RichDocument {
                     skip = at;
                 }
                 if at <= end {
-                    pending.append(old, at - base..end - base);
+                    pending.append_through(old, at - base..end - base);
                     blocks.push(std::mem::take(&mut pending).build_block(id)?);
                 }
             }

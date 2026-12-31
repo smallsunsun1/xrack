@@ -1,6 +1,153 @@
 use super::*;
 
 #[test]
+fn named_anchors_are_positions_independent_of_link_and_style_ranges() {
+    use crate::StyledAnchor;
+    let source =
+        r##"<p><a href="#dock">Jump</a></p><p><a name="dock"></a>海岸 🚀<a name="end"></a></p>"##;
+    let value = StyledText::from_html(source).unwrap();
+    assert_eq!(value.text(), "Jump\n海岸 🚀");
+    assert_eq!(value.anchor_position("dock"), Some(5));
+    assert_eq!(value.anchor_position("end"), Some(value.text().len()));
+    assert_eq!(value.links().len(), 1);
+    assert_eq!(value.links()[0].href, "#dock");
+    let clipped = value.clipped(5..value.text().len());
+    assert_eq!(clipped.anchor_position("dock"), Some(0));
+    assert_eq!(clipped.anchor_position("end"), Some(clipped.text().len()));
+    assert_eq!(StyledText::from_html(&value.to_html()).unwrap(), value);
+    assert_eq!(
+        StyledText::from_markdown(&value.to_markdown()).unwrap(),
+        value
+    );
+    let mut model = RichDocument::from_styled_text(value.clone()).unwrap();
+    assert_eq!(model.styled_text().unwrap(), value);
+    model.select_offsets(5, 5).unwrap();
+    model.replace_selection("向").unwrap();
+    assert_eq!(
+        model.styled_text().unwrap().anchor_position("dock"),
+        Some(8)
+    );
+    assert!(model.undo());
+    assert_eq!(model.styled_text().unwrap(), value);
+    assert!(model.redo());
+    assert_eq!(model.replace_all("Jump", "See").unwrap(), 1);
+    let current = model.styled_text().unwrap();
+    assert_eq!(current.anchor_position("dock"), Some(7));
+    let removed = current.with_typed_text(7..10, "", None).unwrap();
+    assert_eq!(removed.anchor_position("dock"), None);
+    let pasted = removed.with_fragment(0..0, &clipped).unwrap();
+    assert_eq!(pasted.anchor_position("dock"), Some(0));
+    assert!(
+        value
+            .with_anchors(vec![StyledAnchor {
+                start: 6,
+                name: "inside-scalar".into()
+            }])
+            .is_err()
+    );
+    assert!(
+        value
+            .with_anchors(vec![
+                StyledAnchor {
+                    start: 5,
+                    name: "late".into()
+                },
+                StyledAnchor {
+                    start: 0,
+                    name: "early".into()
+                }
+            ])
+            .is_err()
+    );
+    for html in [
+        "<a name='bad target'></a>",
+        "<a name=''></a>",
+        "<a name='x'><a href='#x'>nested</a></a>",
+    ] {
+        assert!(StyledText::from_html(html).is_err(), "{html}");
+    }
+}
+
+#[test]
+fn typed_anchors_survive_adjacent_and_intersecting_formatting() {
+    let text = StyledText::from_html(
+        "<p><b>e<a name='first'></a>\u{301}二</b><a name='ab&amp;&quot;cd'></a>X</p>",
+    )
+    .unwrap();
+    assert_eq!(text.anchor_position("first"), Some("e\u{301}".len()));
+    let linked = text
+        .with_link(0..text.text().len(), Some("#first"))
+        .unwrap();
+    assert_eq!(linked.anchors(), text.anchors());
+    assert_eq!(linked.links().len(), 1);
+    let exported = linked.to_html();
+    assert!(!exported.contains("ab&\"cd"));
+    assert_eq!(StyledText::from_html(&exported).unwrap(), linked);
+    let empty = StyledText::from_html("<a name='empty'></a>").unwrap();
+    assert_eq!(empty.anchor_position("empty"), Some(0));
+    assert_eq!(StyledText::from_html(&empty.to_html()).unwrap(), empty);
+    assert_eq!(
+        empty
+            .with_typed_text(0..0, "foo", None)
+            .unwrap()
+            .anchor_position("empty"),
+        Some(3)
+    );
+    let lines =
+        StyledText::from_html("<p>A<a name='a'></a></p><p><a name='b'></a></p><p>C</p>").unwrap();
+    assert_eq!(
+        RichDocument::from_styled_text(lines.clone())
+            .unwrap()
+            .styled_text()
+            .unwrap(),
+        lines
+    );
+}
+
+#[test]
+fn qt_clipboard_pre_preserves_wrapping_without_inventing_a_font() {
+    let from_qt = |inner: &str| {
+        let html = format!(
+            r#"<html><head><meta name="qrichtext" content="1" /></head><body><pre style="margin-top:12px"><!--StartFragment-->{inner}<!--EndFragment--></pre></body></html>"#
+        );
+        StyledText::from_clipboard_html("left  right", &html).unwrap()
+    };
+    let text = from_qt("left  right");
+    assert!(text.paragraph_style_at(0).no_wrap);
+    assert!(text.runs().iter().all(|r| !r.style.monospace));
+    let fixed = from_qt("<span style=\"font-family:'monospace'\">left  right</span>");
+    assert!(fixed.runs()[0].style.monospace || fixed.runs()[0].style.font_family.is_some());
+    assert!(
+        StyledText::from_html("<pre>code</pre>").unwrap().runs()[0]
+            .style
+            .monospace
+    );
+}
+
+#[test]
+fn leading_local_style_and_email_autolinks_survive_safe_html_export() {
+    let doc = StyledText::from_html(
+        "<style>p.ok strong {color:#ba4411}</style><p class='ok'>Read <strong>now</strong></p>",
+    )
+    .unwrap();
+    assert_eq!(doc.runs()[0].style.color, Some(crate::Color(0xba4411ff)));
+    assert!(StyledText::from_html("<style>@import 'http://example.org';</style><p>X</p>").is_err());
+    assert!(StyledText::from_html("<p>First</p><style>p{color:red}</style>").is_err());
+    let note = StyledText::from_markdown("Ask <notes@example.org>").unwrap();
+    assert_eq!(note.links()[0].href, "mailto:notes@example.org");
+    assert_eq!(StyledText::from_html(&note.to_html()).unwrap(), note);
+    assert_eq!(
+        StyledText::from_markdown(&note.to_markdown()).unwrap(),
+        note
+    );
+    let raw = StyledText::from_markdown_with_inline_images("Ask <notes@example.org>", |_| {
+        Err("no images".into())
+    })
+    .unwrap();
+    assert_eq!(note, raw);
+}
+
+#[test]
 fn qt_selections_may_use_a_table_in_place_of_either_or_both_fragment_markers() {
     let table = "<table style='float:left'><tr><td><p>A</p></td></tr></table>";
     let paste = |body: &str, plain: &str| {

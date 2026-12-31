@@ -9,7 +9,7 @@ impl StyledText {
     /// Portable Markdown, preserving visible descriptions for images.
     /// Asset-bearing exports can use html_fragment_with_png instead.
     pub fn to_markdown(&self) -> String {
-        if self.text().is_empty() && self.paragraphs().is_empty() {
+        if self.text().is_empty() && self.paragraphs().is_empty() && self.anchors().is_empty() {
             return String::new();
         }
         if self.inline_images().is_empty()

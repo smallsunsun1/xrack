@@ -57,7 +57,11 @@ fn lens<'a>(
     let target = input.touch_selection_target()?;
     let field = target.text_node_in(scene)?;
     let item = root.at_path(&target.path)?;
-    if field.is_password() || !item.enabled || !item.visible || !input.editor_active(&target.path) {
+    if field.has_sensitive_input()
+        || !item.enabled
+        || !item.visible
+        || !input.editor_active(&target.path)
+    {
         return None;
     }
     let zoom = field

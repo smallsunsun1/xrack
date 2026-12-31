@@ -106,6 +106,20 @@ pub struct StyledRun {
     pub style: TextStyle,
 }
 
+/// A named HTML target at a UTF-8 grapheme boundary. Targets do not insert
+/// characters or turn the surrounding text into a clickable link.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StyledAnchor {
+    pub start: usize,
+    pub name: Cow<'static, str>,
+}
+
+impl StyledAnchor {
+    pub(super) fn valid_name(name: &str) -> bool {
+        !name.is_empty() && !name.chars().any(|c| c.is_whitespace() || c.is_control())
+    }
+}
+
 /// A link's visible text range and its application-defined destination.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StyledLink {
@@ -138,6 +152,7 @@ pub struct CompiledStyledText {
     runs: &'static [StyledRun],
     links: &'static [StyledLink],
     paragraphs: &'static [StyledParagraph],
+    anchors: &'static [StyledAnchor],
     cache: TextCache,
 }
 
@@ -147,12 +162,14 @@ impl CompiledStyledText {
         runs: &'static [StyledRun],
         links: &'static [StyledLink],
         paragraphs: &'static [StyledParagraph],
+        anchors: &'static [StyledAnchor],
     ) -> Self {
         Self {
             text,
             runs,
             links,
             paragraphs,
+            anchors,
             cache: TextCache {
                 inline_edit: None,
                 tables: std::sync::OnceLock::new(),
@@ -171,6 +188,7 @@ struct OwnedText {
     links: Arc<[StyledLink]>,
     paragraphs: Arc<[StyledParagraph]>,
     images: Arc<[StyledImage]>,
+    anchors: Arc<[StyledAnchor]>,
     prefix: Option<VerifiedPrefix>,
     cache: TextCache,
 }
@@ -193,6 +211,10 @@ pub enum StyledTextError {
     InvalidRange,
     #[error("link ranges must be ordered, nonempty and aligned to grapheme boundaries")]
     InvalidLinkRange,
+    #[error(
+        "named targets need a nonempty name without whitespace and an ordered grapheme boundary"
+    )]
+    InvalidAnchor,
     #[error("paragraph ranges must be ordered, unique and cover complete paragraphs")]
     InvalidParagraphRange,
     #[error(
@@ -224,7 +246,14 @@ impl StyledText {
     }
 
     fn from_owned(text: Arc<str>, runs: Arc<[StyledRun]>, links: Arc<[StyledLink]>) -> Self {
-        Self::from_owned_document(text, runs, links, Arc::default(), Arc::default())
+        Self::from_owned_document(
+            text,
+            runs,
+            links,
+            Arc::default(),
+            Arc::default(),
+            Arc::default(),
+        )
     }
     fn from_owned_document(
         text: Arc<str>,
@@ -232,6 +261,7 @@ impl StyledText {
         links: Arc<[StyledLink]>,
         paragraphs: Arc<[StyledParagraph]>,
         images: Arc<[StyledImage]>,
+        anchors: Arc<[StyledAnchor]>,
     ) -> Self {
         Self(Storage::Owned(Arc::new(OwnedText {
             text,
@@ -239,6 +269,7 @@ impl StyledText {
             links,
             paragraphs,
             images,
+            anchors,
             prefix: None,
             cache: TextCache::default(),
         })))
@@ -263,6 +294,7 @@ impl StyledText {
             links,
             self.shared_paragraphs(),
             self.shared_images(),
+            self.shared_anchors(),
         ))
     }
 
@@ -346,6 +378,58 @@ impl StyledText {
         }
     }
 
+    /// Targets are in document order. A duplicate name resolves to its first occurrence.
+    pub fn anchors(&self) -> &[StyledAnchor] {
+        match &self.0 {
+            Storage::Compiled(doc) => doc.anchors,
+            Storage::Owned(doc) => &doc.anchors,
+        }
+    }
+
+    pub fn anchor_position(&self, name: &str) -> Option<usize> {
+        self.anchors()
+            .iter()
+            .find(|a| a.name.as_ref() == name)
+            .map(|a| a.start)
+    }
+
+    fn shared_anchors(&self) -> Arc<[StyledAnchor]> {
+        match &self.0 {
+            Storage::Compiled(doc) => Arc::from(doc.anchors),
+            Storage::Owned(doc) => doc.anchors.clone(),
+        }
+    }
+
+    /// Names are literal, without a leading URL fragment separator.
+    pub fn with_anchors(&self, anchors: Vec<StyledAnchor>) -> Result<Self, StyledTextError> {
+        if anchors == self.anchors() {
+            return Ok(self.clone());
+        }
+        let mut boundaries = self
+            .text()
+            .grapheme_indices(true)
+            .map(|(at, _)| at)
+            .chain(std::iter::once(self.text().len()))
+            .peekable();
+        for anchor in &anchors {
+            while boundaries.peek().is_some_and(|at| *at < anchor.start) {
+                boundaries.next();
+            }
+            if boundaries.peek() != Some(&anchor.start) || !StyledAnchor::valid_name(&anchor.name) {
+                return Err(StyledTextError::InvalidAnchor);
+            }
+        }
+        let (text, runs, links) = self.shared_parts();
+        Ok(Self::from_owned_document(
+            text,
+            runs,
+            links,
+            self.shared_paragraphs(),
+            self.shared_images(),
+            anchors.into(),
+        ))
+    }
+
     fn shared_images(&self) -> Arc<[StyledImage]> {
         match &self.0 {
             Storage::Compiled(..) => Arc::default(),
@@ -375,6 +459,7 @@ impl StyledText {
             links,
             self.shared_paragraphs(),
             images.into(),
+            self.shared_anchors(),
         ))
     }
 
@@ -564,6 +649,7 @@ impl StyledText {
             links,
             paragraphs.into(),
             self.shared_images(),
+            self.shared_anchors(),
         ))
     }
 
@@ -584,6 +670,7 @@ impl StyledText {
             links.into(),
             self.shared_paragraphs(),
             self.shared_images(),
+            self.shared_anchors(),
         ))
     }
 
@@ -726,6 +813,7 @@ impl StyledText {
             links: links.into(),
             paragraphs: self.shared_paragraphs(),
             images: self.shared_images(),
+            anchors: self.shared_anchors(),
             prefix,
             cache: TextCache::default(),
         })))
@@ -898,7 +986,7 @@ fn sealed_paragraph_end(source: &str, paragraph_end: usize) -> Option<usize> {
 
 impl Default for StyledText {
     fn default() -> Self {
-        static EMPTY: CompiledStyledText = CompiledStyledText::new("", &[], &[], &[]);
+        static EMPTY: CompiledStyledText = CompiledStyledText::new("", &[], &[], &[], &[]);
         Self::from_compiled(&EMPTY)
     }
 }
@@ -909,6 +997,7 @@ impl PartialEq for StyledText {
         if std::ptr::eq(self.text(), other.text())
             && std::ptr::eq(self.runs(), other.runs())
             && std::ptr::eq(self.links(), other.links())
+            && std::ptr::eq(self.anchors(), other.anchors())
             && std::ptr::eq(self.paragraphs(), other.paragraphs())
             && std::ptr::eq(self.inline_images(), other.inline_images())
         {
@@ -917,6 +1006,7 @@ impl PartialEq for StyledText {
         self.text() == other.text()
             && self.runs() == other.runs()
             && self.links() == other.links()
+            && self.anchors() == other.anchors()
             && self.paragraphs() == other.paragraphs()
             && self.inline_images() == other.inline_images()
     }
@@ -977,6 +1067,7 @@ pub(super) struct Markdown {
     text: String,
     runs: Vec<StyledRun>,
     links: Vec<StyledLink>,
+    pub(super) anchors: Vec<StyledAnchor>,
     pub(super) paragraph: crate::ParagraphStyle,
     paragraphs: Vec<StyledParagraph>,
     pub(super) active_link: Option<StyledLink>,
@@ -1152,7 +1243,15 @@ impl Markdown {
                     Tag::List(start) => self.begin_list(start),
                     Tag::Item => self.begin_item()?,
                     Tag::HtmlBlock => return Err(StyledTextError::Unsupported("HTML")),
-                    Tag::Link { dest_url, .. } => self.begin_link(dest_url.into_string()),
+                    Tag::Link {
+                        link_type,
+                        dest_url,
+                        ..
+                    } => self.begin_link(if link_type == pulldown_cmark::LinkType::Email {
+                        format!("mailto:{dest_url}")
+                    } else {
+                        dest_url.into_string()
+                    }),
                     Tag::Image { .. } => return Err(StyledTextError::Unsupported("images")),
                     _ => return Err(StyledTextError::Unsupported("block or inline element")),
                 }
@@ -1505,7 +1604,7 @@ impl Markdown {
     /// list state. This is used only by the non-streaming document importer.
     pub(super) fn take_text(&mut self) -> Option<StyledText> {
         self.paragraph_break = false;
-        if self.text.is_empty() && self.paragraphs.is_empty() {
+        if self.text.is_empty() && self.paragraphs.is_empty() && self.anchors.is_empty() {
             return None;
         }
         Some(
@@ -1513,6 +1612,7 @@ impl Markdown {
                 text: std::mem::take(&mut self.text),
                 runs: std::mem::take(&mut self.runs),
                 links: std::mem::take(&mut self.links),
+                anchors: std::mem::take(&mut self.anchors),
                 paragraphs: std::mem::take(&mut self.paragraphs),
                 ..Self::default()
             }
@@ -1545,7 +1645,24 @@ impl Markdown {
         } else {
             self.normalize_ranges()
         };
+        let mut anchors = self.anchors;
+        if !anchors.is_empty() {
+            // A raw tag can separate a combining sequence. Snap markers
+            // forward as a group, with one linear pass over grapheme stops.
+            let mut boundaries = self
+                .text
+                .grapheme_indices(true)
+                .map(|(at, _)| at)
+                .peekable();
+            for anchor in &mut anchors {
+                while boundaries.peek().is_some_and(|at| *at < anchor.start) {
+                    boundaries.next();
+                }
+                anchor.start = boundaries.peek().copied().unwrap_or(self.text.len());
+            }
+        }
         StyledText(Storage::Owned(Arc::new(OwnedText {
+            anchors: anchors.into(),
             text: self.text.into(),
             runs: runs.into(),
             links: links.into(),
@@ -1720,6 +1837,10 @@ mod tests {
             &[],
             &[],
             &[item(0, 5, Some(8)), item(6, 10, None), item(11, 16, None)],
+            &[StyledAnchor {
+                start: 6,
+                name: Cow::Borrowed("east"),
+            }],
         );
         let a = StyledText::from_compiled(&DATA);
         let b = a.clone();
@@ -1732,6 +1853,7 @@ mod tests {
             Some(crate::ListMarker::Numbered(11))
         );
         assert_eq!(a.list_marker_at(11), Some(crate::ListMarker::Numbered(10)));
+        assert_eq!(edited.anchor_position("east"), Some(10));
         assert_ne!(edited, b);
         assert_eq!(a, b);
     }

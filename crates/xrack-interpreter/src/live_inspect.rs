@@ -432,7 +432,7 @@ pub(crate) fn text_target(
         return Err("AMBIGUOUS_TARGET");
     }
     let node = scene.at_path(&entry.path).ok_or("NOT_FOUND")?;
-    if node.is_password() {
+    if node.has_sensitive_input() {
         return Err("DENIED");
     }
     Ok((scene, entry.path))
@@ -584,7 +584,7 @@ fn element_properties(node: &Node) -> Vec<Json> {
                 if matches!(name, "visible" | "enabled") || name.starts_with("__") {
                     return None;
                 }
-                if node.is_password()
+                if node.has_sensitive_input()
                     && matches!(
                         name,
                         "text"

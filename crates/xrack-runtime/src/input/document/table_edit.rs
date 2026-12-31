@@ -297,7 +297,7 @@ impl StyledText {
                 next.cell = Some(meta);
             }
             styles.push((builder.text.len(), next));
-            builder.append(&source, part);
+            builder.append_through(&source, part);
         }
         if source
             .paragraph_style_at(source.text().len())
@@ -308,7 +308,7 @@ impl StyledText {
             styles.push((builder.text.len(), parent.continuation()));
         }
         let inserted = range.start..builder.text.len();
-        builder.append(self, range.end..self.text().len());
+        builder.append_through(self, range.end..self.text().len());
         let mut styles = styles.into_iter().peekable();
         let paragraphs = super::paragraph_ranges(&builder.text)
             .filter_map(|p| {
@@ -472,7 +472,7 @@ impl StyledText {
                         .push(if join { '\u{2028}' } else { '\u{2029}' });
                 }
                 let base = builder.text.len();
-                builder.append(self, source.clone());
+                builder.append_through(self, source.clone());
                 for p in self.paragraphs()[first..]
                     .iter()
                     .take_while(|p| p.end <= source.end)
@@ -502,7 +502,7 @@ impl StyledText {
             }
         }
         let inserted = replaced.start..builder.text.len();
-        builder.append(self, replaced.end..self.text().len());
+        builder.append_through(self, replaced.end..self.text().len());
         let after = self
             .paragraphs()
             .partition_point(|p| p.end <= cells[cells.len() - 1].end);

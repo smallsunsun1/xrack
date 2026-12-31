@@ -252,14 +252,22 @@ pub(crate) fn declaration(name: &Ident, text: &StyledText, shared: &TokenStream)
             }
         }
     });
+    let anchors = text.anchors().iter().map(|a| {
+        let start = a.start;
+        let name = a.name.as_ref();
+        quote! { ::xrack_runtime::StyledAnchor {
+            start: #start, name: ::std::borrow::Cow::Borrowed(#name),
+        } }
+    });
     let paragraphs = text.paragraphs().iter().map(paragraph_data);
     quote! {
         #shared static #name: ::xrack_runtime::StyledText = {
             static RUNS: &[::xrack_runtime::StyledRun] = &[#(#runs),*];
             static LINKS: &[::xrack_runtime::StyledLink] = &[#(#links),*];
             static PARAGRAPHS: &[::xrack_runtime::StyledParagraph] = &[#(#paragraphs),*];
+            static ANCHORS: &[::xrack_runtime::StyledAnchor] = &[#(#anchors),*];
             static DOCUMENT: ::xrack_runtime::CompiledStyledText =
-                ::xrack_runtime::CompiledStyledText::new(#plain, RUNS, LINKS, PARAGRAPHS);
+                ::xrack_runtime::CompiledStyledText::new(#plain, RUNS, LINKS, PARAGRAPHS, ANCHORS);
             ::xrack_runtime::StyledText::from_compiled(&DOCUMENT)
         };
     }

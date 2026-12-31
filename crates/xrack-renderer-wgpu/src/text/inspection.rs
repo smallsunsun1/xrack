@@ -34,6 +34,7 @@ fn page_for(node: &Node, value: &str, doc: Option<&StyledText>, focused: bool) -
     if let Some(doc) = doc {
         page.runs = doc.runs().len();
         page.links = doc.links().len();
+        page.anchors = doc.anchors().len();
         page.paragraphs = doc.paragraphs().len();
         page.images = doc.inline_images().len();
         page.tables = doc.tables().count();
@@ -103,6 +104,15 @@ fn stamp(page: &InspectedText, display: &str, item: &LayoutNode) -> u64 {
     page.selection.hash(&mut h);
     page.preedit.hash(&mut h);
     page.count.hash(&mut h);
+    (
+        page.runs,
+        page.links,
+        page.anchors,
+        page.images,
+        page.tables,
+        page.paragraphs,
+    )
+        .hash(&mut h);
     page.line_count.hash(&mut h);
     for p in page
         .viewport
@@ -136,7 +146,7 @@ impl TextSystem {
             return Err("INVALID_ARGUMENT");
         }
         let node = scene.at_path(path).ok_or("NOT_FOUND")?;
-        if node.is_password() {
+        if node.has_sensitive_input() {
             return Err("DENIED");
         }
         let item = root

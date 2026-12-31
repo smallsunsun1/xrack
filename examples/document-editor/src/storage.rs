@@ -22,7 +22,7 @@ const MAX_PIXELS: u64 = 16 << 20;
 const MAX_IMAGES: usize = 128;
 const MAX_ALT: usize = 4096;
 
-const DOCUMENT_VERSION: u32 = 5;
+const DOCUMENT_VERSION: u32 = 6;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -45,6 +45,8 @@ struct Formatted {
     text: String,
     runs: Vec<Run>,
     links: Vec<(usize, usize, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    anchors: Vec<(usize, String)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     paragraphs: Vec<ParagraphRange>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -725,7 +727,16 @@ impl Formatted {
                 })
             })
             .collect::<io::Result<_>>()?;
+        let anchors = self
+            .anchors
+            .into_iter()
+            .map(|(start, name)| xrack::StyledAnchor {
+                start,
+                name: name.into(),
+            })
+            .collect();
         StyledText::from_parts(self.text, runs, links)
+            .and_then(|value| value.with_anchors(anchors))
             .and_then(|value| value.with_block_paragraphs(paragraphs))
             .and_then(|value| value.with_inline_images(images))
             .map_err(io::Error::other)
@@ -781,6 +792,11 @@ impl Formatted {
                         xrack::TextBaseline::Subscript => Some("subscript".into()),
                     },
                 })
+                .collect(),
+            anchors: styled
+                .anchors()
+                .iter()
+                .map(|a| (a.start, a.name.to_string()))
                 .collect(),
             links: styled
                 .links()
@@ -1234,6 +1250,23 @@ mod tests {
     fn sample_picture(path: &Path) {
         let image = image::RgbImage::from_raw(2, 1, vec![255, 0, 0, 0, 80, 255]).unwrap();
         image.save(path).unwrap();
+    }
+
+    #[test]
+    fn named_destinations_survive_every_editable_format() {
+        let source = StyledText::from_html(
+            "<p><a href='#next'>More</a></p><p><a name='next'></a>中文 🚀</p>",
+        )
+        .unwrap();
+        let doc = RichDocument::from_styled_text(source.clone()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        for ext in ["xrdoc", "md", "html"] {
+            let path = dir.path().join(format!("targets.{ext}"));
+            save(&path, &doc).unwrap();
+            let restored = read(&path).unwrap().styled_text().unwrap();
+            assert_eq!(restored.anchor_position("next"), Some("More\n".len()));
+            assert_eq!(restored, source, "{ext}");
+        }
     }
 
     #[test]
@@ -1718,7 +1751,7 @@ mod tests {
         );
         fs::write(
             &path,
-            r#"{"version":5,"assets":[],"blocks":[{"kind":"paragraph","text":"北","runs":[],"links":[[0,1,"a"]]}]}"#,
+            r#"{"version":6,"assets":[],"blocks":[{"kind":"paragraph","text":"北","runs":[],"links":[[0,1,"a"]]}]}"#,
         )
         .unwrap();
         assert!(read(&path).is_err());

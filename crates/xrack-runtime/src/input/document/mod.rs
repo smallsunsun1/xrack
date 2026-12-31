@@ -322,14 +322,14 @@ impl RichDocument {
                 before.continuation()
             });
             if let Some(fragment) = fragment {
-                builder.append(fragment, offset..offset + line.len());
+                builder.append_through(fragment, offset..offset + line.len());
                 offset += line.len() + 1;
             } else {
                 builder.insert(line, style.clone(), link);
             }
         }
         let inserted_end = builder.text.len();
-        builder.append(last_text, end..last_text.text().len());
+        builder.append_through(last_text, end..last_text.text().len());
         let caret = DocumentPosition {
             block: id,
             byte: grapheme_ceiling(&builder.text, inserted_end),
@@ -536,16 +536,23 @@ impl StyledText {
     /// Extract a committed range without merging adjacent, distinct links.
     /// The caller has clamped both offsets to grapheme boundaries.
     pub(crate) fn clipped(&self, range: Range<usize>) -> Self {
-        if range.is_empty() || self.text().get(range.clone()).is_none() {
-            return Self::default();
-        }
         if range == (0..self.text().len()) {
             return self.clone();
         }
+        if self.text().get(range.clone()).is_none() {
+            return Self::default();
+        }
         let mut part = ParagraphBuilder::default();
-        part.append(self, range.clone());
+        if range.end == self.text().len()
+            || self.text()[range.end..].starts_with(['\r', '\n', '\u{2029}'])
+        {
+            part.append_through(self, range.clone());
+        } else {
+            part.append(self, range.clone());
+        }
         let clipped = Self::from_parts(part.text, part.runs, part.links)
             .and_then(|doc| doc.with_inline_images(part.images))
+            .and_then(|doc| doc.with_anchors(part.anchors))
             .unwrap_or_default();
         self.slice_paragraphs(range, clipped)
     }
@@ -596,7 +603,7 @@ impl StyledText {
                 .filter(|s| *s != TextStyle::default()),
             link,
         );
-        builder.append(self, replaced.end..text.len());
+        builder.append_through(self, replaced.end..text.len());
         builder.finish_typing(self, replaced, marked)
     }
 }
@@ -605,6 +612,7 @@ impl StyledText {
 struct ParagraphBuilder {
     text: String,
     images: Vec<StyledImage>,
+    anchors: Vec<crate::StyledAnchor>,
     runs: Vec<StyledRun>,
     links: Vec<StyledLink>,
     paragraph: Option<ParagraphStyle>,
@@ -612,6 +620,28 @@ struct ParagraphBuilder {
 }
 
 impl ParagraphBuilder {
+    /// Use for complete fragments and the surviving suffix of a splice.
+    /// A target at the insertion point follows its original text, including
+    /// the zero-width target at the end of an empty paragraph.
+    fn append_through(&mut self, source: &StyledText, range: Range<usize>) {
+        let end = range.end;
+        self.append(source, range);
+        let anchors = source.anchors();
+        if !anchors.is_empty() {
+            let at = anchors.partition_point(|a| a.start < end);
+            let start = self.text.len();
+            self.anchors.extend(
+                anchors[at..]
+                    .iter()
+                    .take_while(|a| a.start == end)
+                    .map(|a| crate::StyledAnchor {
+                        start,
+                        name: a.name.clone(),
+                    }),
+            );
+        }
+    }
+
     fn append(&mut self, source: &StyledText, range: Range<usize>) {
         let base = self.text.len();
         if base == 0 && self.paragraph.is_none() {
@@ -626,6 +656,18 @@ impl ParagraphBuilder {
                 }));
         }
         self.text.push_str(content);
+        if !source.anchors().is_empty() && !range.is_empty() {
+            let first = source.anchors().partition_point(|a| a.start < range.start);
+            self.anchors.extend(
+                source.anchors()[first..]
+                    .iter()
+                    .take_while(|a| a.start < range.end)
+                    .map(|a| crate::StyledAnchor {
+                        start: base + (a.start - range.start),
+                        name: a.name.clone(),
+                    }),
+            );
+        }
         self.images.extend(
             source
                 .images_in(range.clone())
@@ -754,6 +796,7 @@ impl ParagraphBuilder {
             .runs
             .iter()
             .all(|r| boundary(r.start) && boundary(r.end))
+            || !self.anchors.iter().all(|a| boundary(a.start))
             || !self
                 .links
                 .iter()
@@ -776,6 +819,9 @@ impl ParagraphBuilder {
                 run.end = ceiling(run.end);
                 run.start < run.end
             });
+            for anchor in &mut self.anchors {
+                anchor.start = ceiling(anchor.start);
+            }
             self.links.retain_mut(|link| {
                 link.start = ceiling(link.start);
                 link.end = ceiling(link.end);
@@ -799,7 +845,8 @@ impl ParagraphBuilder {
             true
         });
         Ok(StyledText::from_parts(self.text, self.runs, self.links)?
-            .with_inline_images(self.images)?)
+            .with_inline_images(self.images)?
+            .with_anchors(self.anchors)?)
     }
 }
 

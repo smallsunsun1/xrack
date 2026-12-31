@@ -104,6 +104,10 @@ impl StyledText {
         let normalized = |offset: usize| offset - crlf.partition_point(|start| *start < offset);
         let mut runs = self.runs().to_vec();
         let mut links = self.links().to_vec();
+        let mut anchors = self.anchors().to_vec();
+        for anchor in &mut anchors {
+            anchor.start = normalized(anchor.start);
+        }
         for run in &mut runs {
             run.start = normalized(run.start);
             run.end = normalized(run.end);
@@ -124,7 +128,8 @@ impl StyledText {
         Ok(
             Self::from_parts(super::normalize_lines(self.text()), runs, links)?
                 .with_paragraphs(paragraphs)?
-                .with_inline_images(images)?,
+                .with_inline_images(images)?
+                .with_anchors(anchors)?,
         )
     }
 
@@ -141,8 +146,8 @@ impl StyledText {
         }
         let mut builder = ParagraphBuilder::default();
         builder.append(self, 0..range.start);
-        builder.append(fragment, 0..fragment.text().len());
-        builder.append(self, range.end..self.text().len());
+        builder.append_through(fragment, 0..fragment.text().len());
+        builder.append_through(self, range.end..self.text().len());
         self.preserve_paragraphs(range, fragment.text(), Some(fragment), builder.finish()?)
     }
 
@@ -181,7 +186,7 @@ impl StyledText {
             typing.or(inherited).filter(|s| *s != TextStyle::default()),
             link,
         );
-        builder.append(self, range.end..self.text().len());
+        builder.append_through(self, range.end..self.text().len());
         builder.finish_typing(self, range, value)
     }
 

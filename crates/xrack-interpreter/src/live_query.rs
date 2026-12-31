@@ -72,7 +72,7 @@ fn text_reply(key: &str, generation: u64, page: xrack_runtime::InspectedText) ->
             "composing":page.composing,"preeditRange":page.preedit,
             "committed":{"bytes":page.committed[0],"utf16":page.committed[1]},
             "displayed":{"bytes":page.displayed[0],"utf16":page.displayed[1]}},
-        "format":{"runs":page.runs,"links":page.links,"images":page.images,
+        "format":{"runs":page.runs,"links":page.links,"anchors":page.anchors,"images":page.images,
             "paragraphs":page.paragraphs,"tables":page.tables},
         "layout":{"space":"logical-window","viewport":page.viewport,"caret":page.caret,
             "scroll":page.scroll,"maxScroll":page.max_scroll,"lines":page.line_count,

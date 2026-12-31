@@ -125,7 +125,7 @@ impl StyledText {
     }
 
     fn serialize_html(&self, range: Range<usize>, images: HtmlImages<'_>) -> String {
-        if range.is_empty() && self.paragraphs().is_empty() {
+        if range.is_empty() && self.paragraphs().is_empty() && self.anchors().is_empty() {
             return String::new();
         }
         // A cross-paragraph anchor is kept as one inline link. Do not
@@ -415,6 +415,9 @@ impl StyledText {
     fn write_inline(&self, range: Range<usize>, out: &mut String, images: HtmlImages<'_>) {
         let mut active = None;
         let mut anchor = false;
+        let start = self.anchors().partition_point(|a| a.start < range.start);
+        let mut targets = self.anchors()[start..].iter().peekable();
+        let end = range.end;
         for (part, style, link) in self.spans(range) {
             // A single link may span many changes of style. Keep it whole
             // so copying it cannot accidentally amplify a long destination.
@@ -432,6 +435,9 @@ impl StyledText {
                     out.push_str("\" style=\"text-decoration:none\">");
                     anchor = true;
                 }
+            }
+            while let Some(point) = targets.next_if(|point| point.start == part.start) {
+                write_target(out, point, anchor);
             }
             write_span(out, style, |out| {
                 if let Some(image) = self.inline_image_at(part.start) {
@@ -473,14 +479,32 @@ impl StyledText {
                         escape(out, image.alt_or(images.missing_alt));
                     }
                 } else {
-                    escape(out, &self.text()[part]);
+                    let mut from = part.start;
+                    while let Some(point) = targets.next_if(|point| point.start < part.end) {
+                        escape(out, &self.text()[from..point.start]);
+                        write_target(out, point, anchor);
+                        from = point.start;
+                    }
+                    escape(out, &self.text()[from..part.end]);
                 }
             });
         }
         if anchor {
             out.push_str("</a>");
         }
+        if end == self.text().len() || self.text()[end..].starts_with(['\n', '\r', '\u{2029}']) {
+            for point in targets.take_while(|point| point.start == end) {
+                write_target(out, point, false);
+            }
+        }
     }
+}
+
+// A target inside a link must not nest an <a> or split its destination.
+fn write_target(out: &mut String, point: &crate::StyledAnchor, in_link: bool) {
+    out.push_str(if in_link { "<span id=\"" } else { "<a name=\"" });
+    escape(out, &point.name);
+    out.push_str(if in_link { "\"></span>" } else { "\"></a>" });
 }
 
 /// Keep the parent li open until its nested list is complete. A fragment

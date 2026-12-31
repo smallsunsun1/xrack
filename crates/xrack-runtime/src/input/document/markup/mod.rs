@@ -701,7 +701,7 @@ impl Import {
                         && mode == HtmlMode::Document
                         && !tag.self_closing
                         && tag.attributes.is_empty()
-                        && self.tags.last().is_some_and(|t| t.name == "head")
+                        && self.tags.last().is_none_or(|t| t.name == "head")
                         && self.blocks.is_empty()
                         && self.text.is_empty() =>
                 {
@@ -748,11 +748,11 @@ impl Import {
                     tokens.next();
                     if !matches!(tokens.peek(),Some(Ok(Token::StartTag(next))) if paragraph_element(string(&next.name)?))
                     {
-                        self.open(tag)?;
+                        self.open(tag, mode)?;
                         self.close("p")?;
                     }
                 }
-                Token::StartTag(tag) => self.open(tag)?,
+                Token::StartTag(tag) => self.open(tag, mode)?,
                 Token::EndTag(tag) => {
                     self.close(string(&tag.name)?)?;
                     if tag.name == b"table" {
@@ -868,7 +868,7 @@ impl Import {
         }
     }
 
-    fn open(&mut self, tag: StartTag<()>) -> Result<()> {
+    fn open(&mut self, tag: StartTag<()>, mode: HtmlMode<'_>) -> Result<()> {
         let name = string(&tag.name)?;
         let parent = self
             .tags
@@ -883,7 +883,7 @@ impl Import {
             let key = string(key)?;
             let allowed = match key {
                 "lang" | "dir" | "title" | "id" | "class" => true,
-                "href" => name == "a",
+                "href" | "name" => name == "a",
                 "width" => matches!(name, "img" | "td" | "th" | "table" | "hr"),
                 "valign" => matches!(name, "td" | "th" | "tr"),
                 "type" => matches!(name, "ul" | "ol" | "li"),
@@ -1134,16 +1134,37 @@ impl Import {
             "del" | "s" | "strike" => self.text.style.strikethrough = true,
             "sub" => self.text.style.baseline = crate::TextBaseline::Subscript,
             "sup" => self.text.style.baseline = crate::TextBaseline::Superscript,
+            // Qt uses pre for non-wrapping paragraphs even with a proportional font.
+            // In its clipboard format an explicit span carries a monospace face.
+            "pre" if matches!(mode, HtmlMode::QtClipboard(_)) => {}
             "code" | "kbd" | "samp" | "tt" | "pre" => self.text.style.monospace = true,
-            "span" => {}
-            "a" => {
-                let href = attr(&tag, b"href")?.ok_or(Markup("missing link destination"))?;
-                self.check_link(href)?;
-                self.text.begin_link(href.to_owned());
-                // The default HTML decoration precedes author CSS. A link in
-                // Markdown, or an anchor with text-decoration:none, carries a
-                // destination without adding an underline to its text.
-                self.text.style.underline = true;
+            "span" | "a" => {
+                // An anchor target has no extent. Keep it independent of
+                // optional outgoing links and of the surrounding marks.
+                let target = attr(&tag, b"name")?.or(attr(&tag, b"id")?);
+                if let Some(target) = target {
+                    if !crate::StyledAnchor::valid_name(target) {
+                        return Err(Markup("invalid anchor name"));
+                    }
+                    self.text.anchors.push(crate::StyledAnchor {
+                        start: self.text.content().len(),
+                        name: target.to_owned().into(),
+                    });
+                }
+                if name == "a" {
+                    if self.tags.iter().any(|tag| tag.name == "a")
+                        || self.text.active_link.is_some()
+                    {
+                        return Err(Markup("nested anchor"));
+                    }
+                    if let Some(href) = attr(&tag, b"href")? {
+                        self.check_link(href)?;
+                        self.text.begin_link(href.to_owned());
+                        self.text.style.underline = true;
+                    } else if target.is_none() {
+                        return Err(Markup("missing link destination or name"));
+                    }
+                }
             }
             "ul" | "ol" => {
                 let start = if name == "ol" {

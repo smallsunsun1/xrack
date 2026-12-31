@@ -49,7 +49,7 @@ pub(super) fn recover(
         after_grid = fragment.text().ends_with('\n')
             && fragment.table_cell_at(fragment.text().len() - 1).is_some();
         let start = out.text.len();
-        out.append(&fragment, 0..fragment.text().len());
+        out.append_through(&fragment, 0..fragment.text().len());
         paragraphs.extend(fragment.paragraphs().iter().map(|p| StyledParagraph {
             start: start + p.start,
             end: start + p.end,

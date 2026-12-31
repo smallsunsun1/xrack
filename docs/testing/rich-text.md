@@ -113,23 +113,24 @@ Run the same input through Qt Quick TextEdit, the Draft file importer with inlin
 
 ### Windows exchange results with Qt Quick 6.12.1
 
-The expanded run uses 112 authored inputs, including the 40 original examples. Each of five checks passed 112 times. They cover strict XRack import, normalized plain text, paired Qt clipboard input, Qt paste of XRack HTML and structural equality after an XRack HTML round trip. The driver supplies one known local pixel for named images. It normalizes table and paragraph separators and nonbreaking spaces for the text comparison.
+The 158 authored inputs include 121 HTML and 37 Markdown examples. All seven content checks passed on each input. They cover strict import, normalized text, the Qt clipboard pair, Qt paste of XRack HTML, structural equality through both XRack export formats and normalized text after the full Qt → XRack → Qt clipboard path. The driver supplies one known local pixel for approved image references. Text comparisons normalize paragraph, line and table separators and nonbreaking spaces.
 
-Attribute checks use the actual Qt document before and after paste. Compare the saved `peer.json`, `comparison.json` and `exchange.json` for the original property arrays, the two paste paths and the emitted HTML. The driver records per-character properties separately from block and grid data. The default `--check` tests the five content checks. Adding `--check-properties` fails if any additional sample or field differs from the documented observations in the corpus.
+The table compares Qt's source document with what Qt reads from XRack's HTML. The `--check-properties` option checks the exact paths and values of the observations recorded in `qt_changes`. A new difference in the same field fails too. The saved `peer.json`, `comparison.json` and `exchange.json` include the per-character and structural observations, both paste paths and emitted markup.
 
 | Readback property | Matches | Observation |
 | --- | ---: | --- |
-| Table positions, spans and borders | 26 / 26 | Includes nested tables, shared edges and per-side styles. |
-| Table dimensions and cell properties | 24 / 26 | The two Markdown grids have no column width entries. After HTML paste both paths have one automatic width per column. |
-| Floating frames, nonbreaking blocks and page break hints | 16 / 16 | Frame position and side, nonbreaking lines and page break flags. Qt's self-paste differed on seven inputs. |
-| Font family, size, letter and word spacing | 112 / 112 | Relative size keywords are retained when available. |
-| Indentation, line height and paragraph margins | 112 / 112 | Includes explicit zero spacing, lists, code and nested quotes. |
-| Paragraph alignment, heading and list data | 111 / 112 | XRack retains an explicit right alignment in a Markdown delimiter row. |
-| Character marks, color, baseline, case and kerning | 111 / 112 | XRack recognizes the `strike` element. Qt did not apply it on this input. |
-| Destinations on linked text | 11 / 12 | A single-quoted URL with an ampersand entity produced a literal entity in Qt. XRack decodes it. |
-| Declared image size and vertical alignment | 8 / 9 | XRack exports explicit CSS dimensions as image attributes. Qt did not read the dimensions from the original CSS. |
+| Table positions, spans and borders | 29 / 29 | Includes inner tables, shared edges and per-side styles. |
+| Table dimensions and cell properties | 26 / 29 | Three Markdown grids gain automatic widths on both HTML paste paths. |
+| Floating frames, nonbreaking blocks and page break hints | 19 / 19 | Includes side, position and page break flags. |
+| Family, size, letter and word spacing | 158 / 158 | Includes explicit monospace inside Qt clipboard preformatted blocks. |
+| Indentation, line height and paragraph margins | 158 / 158 | Includes explicit zero spacing, lists, code and nested quotes. |
+| Paragraph alignment, heading and list data | 157 / 158 | XRack retains the right alignment requested by a Markdown delimiter row. |
+| Character marks, color, baseline, case and kerning | 154 / 158 | Differences involve `strike`, a bold escaped entity and the weight or link color of two picture placeholders. |
+| Link destinations | 20 / 22 | Qt keeps an ampersand entity in a single-quoted URL. Its Markdown reader omits a link on an image. |
+| Named targets | 1 / 1 | A target following a paragraph separator keeps its offset. |
+| Declared image size and vertical alignment | 19 / 20 | XRack emits explicit CSS dimensions as HTML attributes. Qt ignored the source CSS dimensions. |
 
-All eleven attribute groups matched on 107 of the 112 inputs. A sample can differ in more than one group. The two automatic-width observations are also present when Qt pastes its own HTML. This comparison excludes arbitrary HTML, font rasterization, screen-reader speech and native clipboard policies.
+All twelve groups matched on 149 inputs. A sample can differ in multiple groups. The reverse test separately pastes Qt's clipboard into XRack, re-exports it and reads it in Qt. All properties matched the original Qt document in 138 inputs. The remaining field values also occurred when Qt pasted its own clipboard directly. The guard rejects a field outside both observations. A clipboard can lose information before XRack sees it. For example, Qt's own paste changed margins on 83 inputs. These measurements cover the fixed corpus, with no claim about arbitrary HTML, rasterization or native clipboard policies.
 
 ## Windows frame results
 
